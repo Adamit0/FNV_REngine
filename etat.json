@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T08:29:10Z",
+  "updated": "2026-12-20T08:39:22Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Atelier 3D à distance",
-      "detail": "Construction du bureau interactif et du fil des contributions de REngine.",
-      "stamp": "2026-12-20T08:29:10Z",
+      "task": "Animation des postes en 3D",
+      "detail": "Les cinq robots et les écrans sont en place. Raccordement du journal et des versions aux références GitHub.",
+      "stamp": "2026-12-20T08:39:22Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T08:24:08Z",
+      "code",
+      "Détection des fichiers modifiés pendant une copie",
+      "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T08:19:43Z",
+      "tests",
+      "431 tests réussis sur Linux et autant sous Wine",
+      "585c1bad995581dbaeb56dc24e5c122a84343cf4",
+      "2 ignorés par cible"
+    ],
     [
       "2026-12-20T08:16:40Z",
       "code",
