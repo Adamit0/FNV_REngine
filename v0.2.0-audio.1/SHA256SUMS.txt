@@ -1,0 +1,3 @@
+f5efb41cddd2d5536f9da4d7ffc6dd8a6b80c2a674e8aa698476664ab32a7253  Audio-REngine.pdf
+4a84b93eb7120cd2f3f776d755dc0fb8506701d6e51a3b2cb429663fccc24d20  REngine-Audio-Linux-x64.tar.gz
+d1a48e2d199670d436c9948e3c66131d734fd6051068ae06a092f34009336285  REngine-Audio-Windows-x64.zip
