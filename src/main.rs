@@ -153,6 +153,9 @@ struct Options {
     camera_pos: Option<[f32; 3]>,
     /// Orientation imposée, en degrés (lacet, tangage).
     camera_look: Option<(f32, f32)>,
+    /// Pour `demo` : les séquences à jouer sur un modèle articulé avant de l'afficher, toutes
+    /// jusqu'au bout sauf la dernière, arrêtée à l'instant donné.
+    pose: Option<(Vec<String>, f32)>,
     /// Cellule close où entrer sitôt la zone chargée, par son nom d'éditeur.
     ///
     /// Le pendant de `--camera` pour les lieux : c'est ce qui permet de capturer l'intérieur du
@@ -202,6 +205,7 @@ impl Default for Options {
             size: (1280, 720),
             camera_pos: None,
             camera_look: None,
+            pose: None,
             cellule: None,
             commands: Vec::new(),
             ao: 1.0,
@@ -333,6 +337,11 @@ fn parse_args() -> Result<Options, String> {
             }
             "--cellule" => opts.cellule = Some(next("--cellule")?.to_string()),
             "--commande" | "--command" => opts.commands.push(next("--commande")?),
+            "--pose" => {
+                let names = next("--pose")?.split(',').map(str::to_string).collect();
+                let time = parse_f32(next("--pose")?, "--pose")?;
+                opts.pose = Some((names, time));
+            }
             "--look" => {
                 let yaw = parse_f32(next("--look")?, "--look")?;
                 let pitch = parse_f32(next("--look")?, "--look")?;
@@ -655,7 +664,7 @@ fn load_scene(
                 eprintln!("[Main] Aucun maillage .nif trouvé dans les archives montées.");
                 return world;
             };
-            if let Err(e) = render::world::load_single_mesh(renderer, vfs, &path) {
+            if let Err(e) = render::world::load_single_mesh(renderer, vfs, &path, opts.pose.as_ref()) {
                 eprintln!("[Main] {e}");
             }
         }
@@ -1428,6 +1437,10 @@ struct App {
     message_box: Option<(u32, game::talk::MessageView)>,
     /// Le nom en cours de saisie, quand `GetPlayerName` le demande.
     name_entry: Option<String>,
+    /// Le testeur de VIGUEUR, quand `ShowLoveTesterMenu` l'ouvre.
+    vigor: Option<play::VigorScreen>,
+    /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
+    vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
     seated: Option<(u32, [f32; 3])>,
     /// Où les quêtes ont envoyé chaque personnage, par référence.
@@ -1463,6 +1476,8 @@ impl App {
             dialogue: None,
             message_box: None,
             name_entry: None,
+            vigor: None,
+            vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
             opts,
@@ -1579,6 +1594,7 @@ impl App {
             dialog,
             message_box,
             name_entry,
+            machine: self.vigor.is_some(),
         }
     }
 
@@ -2106,6 +2122,11 @@ impl App {
                 }
             }
 
+            Cmd::Vigueur(page) => match self.open_vigor(false, page) {
+                true => self.console.print("Testeur de VIGUEUR ouvert. Échap le referme."),
+                false => self.console.print("Le testeur de VIGUEUR est introuvable dans les archives."),
+            },
+
             Cmd::Effacer => self.console.clear_log(),
             Cmd::Quitter => event_loop.exit(),
         }
@@ -2604,6 +2625,9 @@ impl App {
             }
             return;
         }
+        if self.menu.screen == Screen::Playing && self.vigor_key(code) {
+            return;
+        }
         if self.menu.screen == Screen::Playing && self.talk_key(code) {
             return;
         }
@@ -2699,6 +2723,7 @@ impl App {
                 // montrerait le monde sans rien de ce qui se dessine par-dessus, et ne pourrait
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
                 self.aim_now();
+                self.tick_vigor(0.0);
                 self.refresh_interface();
                 if let Some(renderer) = self.renderer.as_mut() {
                     save_screenshot(renderer, &path, self.opts.size);
@@ -2918,6 +2943,7 @@ impl App {
         // La parole avance aussi menu ouvert : c'est là que Doc dit ses répliques.
         if world {
             self.tick_dialogue(dt);
+            self.tick_vigor(dt);
         }
 
         // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,

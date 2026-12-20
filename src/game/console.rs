@@ -90,6 +90,9 @@ pub enum Cmd {
     /// Engager la conversation avec quelqu'un, par le nom d'éditeur de sa référence : ce que
     /// fait `StartConversation`, sans attendre que la quête le demande.
     Parler(String, Option<String>),
+    /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
+    /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
+    Vigueur(usize),
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -164,6 +167,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
 
         "scripts" => Ok(Cmd::Scripts),
+
+        "vigueur" | "special" | "showlovetestermenu" => match args.first() {
+            None => Ok(Cmd::Vigueur(0)),
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(page) if page <= 8 => Ok(Cmd::Vigueur(page)),
+                _ => Err(format!("'{raw}' : la page va de 0 (accueil) à 8 (revue).")),
+            },
+        },
 
         "parler" | "talk" | "startconversation" => {
             let name = args.first().ok_or("parler <référence> [sujet], par exemple parler DocMitchellREF.")?;
@@ -270,6 +281,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
     ("capture", "enregistrer screenshot.png"),
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
+    ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
     ("erase", "vider le journal"),
     ("quit", "fermer le jeu"),
 ];

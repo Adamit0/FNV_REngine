@@ -420,7 +420,7 @@ impl Menu {
                 self.talk_hot.clear();
                 // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de
                 // l'écran, là où sont les jauges.
-                if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none()) {
+                if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine) {
                     hud.update(tiles, hud_state);
                     tiles.draw(hud.root, list, &colors, Placement::default());
                 }

@@ -78,6 +78,26 @@ pub fn local_pose(skeleton: &Skeleton, animation: &Animation, time: f32) -> Vec<
     pose
 }
 
+/// Pose sur `pose` ce qu'une séquence dit des nœuds qu'elle nomme, à l'instant donné, et laisse
+/// les autres tels quels.
+///
+/// C'est le comportement du `NiControllerManager` d'une machine : une séquence ne pilote que ses
+/// pièces, et celles qu'elle ne cite pas gardent la position où la séquence précédente les a
+/// laissées. Le testeur de VIGUEUR en dépend — chacune de ses seize séquences ne fait tourner
+/// que les deux pages qu'elle relie, soit 65 des 229 cartes.
+pub fn overlay(pose: &mut [NifTransform], skeleton: &Skeleton, animation: &Animation, time: f32) {
+    for track in &animation.tracks {
+        let Some(bone) = skeleton.find(&track.bone) else { continue };
+        let Some(current) = pose.get(bone).copied() else { continue };
+        let translation = track.translation.sample(time).unwrap_or(current.translation);
+        let scale = track.scale.sample(time).map_or(current.scale, |s| s[0]);
+        pose[bone] = match track.rotation.sample(time) {
+            Some(q) => NifTransform::from_quaternion(q, translation, scale),
+            None => NifTransform { translation, scale, ..current },
+        };
+    }
+}
+
 /// Le nœud d'accumulation du squelette : celui qui porte le nœud « sans accumulation ».
 ///
 /// C'est là que le moteur d'origine écrit la progression du personnage dans le monde. Le

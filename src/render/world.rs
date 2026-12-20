@@ -3285,11 +3285,49 @@ pub fn load_world(
 }
 
 /// Charge un unique maillage (mode démo) et cadre la caméra dessus.
-pub fn load_single_mesh(renderer: &mut Renderer, vfs: &VirtualFileSystem, mesh_path: &str) -> Result<WorldStats, String> {
+pub fn load_single_mesh(
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    mesh_path: &str,
+    pose: Option<&(Vec<String>, f32)>,
+) -> Result<WorldStats, String> {
     let mut stats = WorldStats::default();
 
     let bytes = vfs.read_mesh(mesh_path).map_err(|e| format!("extraction de '{mesh_path}' impossible : {e}"))?;
-    let mut model = nif::parse(&bytes).map_err(|e| format!("parsing NIF de '{mesh_path}' impossible : {e}"))?;
+    let mut model = match pose {
+        None => nif::parse(&bytes).map_err(|e| format!("parsing NIF de '{mesh_path}' impossible : {e}"))?,
+        // Un modèle articulé figé à un instant de ses séquences : voir `machine::bake`.
+        Some((names, time)) => {
+            let mut articulated = nif::parse_articulated(&bytes)
+                .map_err(|e| format!("parsing NIF de '{mesh_path}' impossible : {e}"))?;
+            let mut local: Vec<nif::NifTransform> =
+                articulated.skeleton.bones.iter().map(|b| b.rest).collect();
+            for (number, name) in names.iter().enumerate() {
+                let Some(sequence) =
+                    articulated.sequences.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+                else {
+                    let known: Vec<&str> = articulated.sequences.iter().map(|s| s.name.as_str()).collect();
+                    return Err(format!("séquence '{name}' inconnue ; le fichier a : {}", known.join(", ")));
+                };
+                let at = match number + 1 == names.len() {
+                    true => sequence.start + time,
+                    false => sequence.stop,
+                };
+                crate::game::animation::overlay(&mut local, &articulated.skeleton, sequence, at);
+            }
+            let shown: Vec<bool> = {
+                let mut shown = Vec::new();
+                for (number, bone) in articulated.skeleton.bones.iter().enumerate() {
+                    let parent = bone.parent.is_none_or(|p: usize| shown[p]);
+                    shown.push(parent && !articulated.hidden[number]);
+                }
+                shown
+            };
+            super::machine::bake(&mut articulated, &local, &shown);
+            println!("[Demo] Pose : {} à {time:.2} s.", names.join(" puis "));
+            articulated.model
+        }
+    };
 
     if let Some(rig) = Rig::load(vfs) {
         match rig.pose(&mut model, rig.idle.start) {

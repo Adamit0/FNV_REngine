@@ -54,6 +54,9 @@ pub struct HudState {
     pub message_box: Option<MessageView>,
     /// Le nom en cours de saisie, quand le jeu le demande.
     pub name_entry: Option<String>,
+    /// Une machine occupe l'écran — le testeur de VIGUEUR. Le jeu retire alors tout le HUD :
+    /// c'est elle, le menu.
+    pub machine: bool,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.

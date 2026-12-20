@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod face;
 pub mod interior;
+pub mod machine;
 pub mod particles;
 pub mod shaders;
 pub mod shadow;
@@ -1161,6 +1162,9 @@ pub struct Renderer {
     cast: Vec<u32>,
     /// Premier numéro de corps encore libre. Voir [`Renderer::claim_bodies`].
     bodies_claimed: u32,
+    /// Numéro de la scène chargée, incrémenté à chaque `clear_scene`. Ce qui garde des
+    /// emplacements de casting d'une image à l'autre s'en sert pour savoir s'ils existent encore.
+    scene_epoch: u64,
     /// Buffer d'instances unique pour toute la scène : le culling y réécrit les instances
     /// visibles de tous les lots en un seul `write_buffer` par frame, au lieu d'un buffer et
     /// d'une écriture par lot.
@@ -1442,6 +1446,7 @@ impl Renderer {
             here: 0,
             mobile: Vec::new(),
             cast: Vec::new(),
+            scene_epoch: 0,
             bodies_claimed: 0,
             instance_buffer,
             instance_capacity: 1,
@@ -1676,6 +1681,14 @@ impl Renderer {
         self.write_camera_uniform();
     }
 
+    /// Change le champ de vision vertical, en degrés, et rend l'ancien.
+    pub fn set_field_of_view(&mut self, degrees: f32) -> f32 {
+        let before = self.camera.fovy.to_degrees();
+        self.camera.fovy = degrees.clamp(5.0, 120.0).to_radians();
+        self.write_camera_uniform();
+        before
+    }
+
     /// Fait apparaître la caméra au-dessus d'une scène chargée, regardant légèrement vers le bas.
     pub fn place_camera_above(&mut self, center: [f32; 3], top_z: f32, radius: f32) {
         /// Prendre un quart du rayon met la caméra en orbite dès que la zone est grande. Au-delà
@@ -1768,6 +1781,24 @@ impl Renderer {
         self.bodies_claimed = 0;
         self.textures.clear();
         self.lights.clear();
+        self.scene_epoch += 1;
+    }
+
+    /// Numéro de la scène chargée. Voir le champ du même nom.
+    pub fn scene_epoch(&self) -> u64 {
+        self.scene_epoch
+    }
+
+    /// Réserve des emplacements de casting dans le lieu courant, alors que la scène est déjà
+    /// finalisée, et rend le rang du premier.
+    ///
+    /// Plus coûteux que [`Self::reserve_cast`] appelé au chargement : il faut refaire le tri des
+    /// lots et le tampon d'instances. C'est le prix d'une machine qu'on ne monte qu'à la demande
+    /// — le testeur de VIGUEUR, une fois par partie.
+    pub fn add_cast_slots(&mut self, slots: usize) -> usize {
+        let first = self.reserve_cast(slots, self.here);
+        self.finalize_scene();
+        first
     }
 
     /// Installe les lumières locales de la zone chargée.

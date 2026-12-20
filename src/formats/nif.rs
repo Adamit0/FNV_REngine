@@ -766,7 +766,15 @@ pub fn parse_animation(bytes: &[u8]) -> Result<Animation, NifError> {
     let Some(sequence) = idx.sequences.first() else {
         return Err(NifError::Malformed("aucune séquence : ce n'est pas une animation"));
     };
+    let animation = sequence_animation(&idx, &header, sequence);
+    match animation.tracks.is_empty() {
+        true => Err(NifError::Malformed("séquence sans piste exploitable")),
+        false => Ok(animation),
+    }
+}
 
+/// Ce qu'une `NiControllerSequence` fait à chaque nœud qu'elle nomme.
+fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence) -> Animation {
     let mut animation = Animation {
         name: usize::try_from(sequence.name)
             .ok()
@@ -818,11 +826,64 @@ pub fn parse_animation(bytes: &[u8]) -> Result<Animation, NifError> {
             animation.tracks.push(track);
         }
     }
+    animation
+}
 
-    match animation.tracks.is_empty() {
-        true => Err(NifError::Malformed("séquence sans piste exploitable")),
-        false => Ok(animation),
+/// Un modèle articulé : des pièces rigides, chacune portée par un nœud, et les séquences qui
+/// font bouger ces nœuds.
+///
+/// C'est la forme des quelques machines que le jeu anime par son `NiControllerManager` plutôt
+/// que par un squelette de personnage — au premier rang, le testeur de VIGUEUR de Doc Mitchell,
+/// dont les 229 cartes pivotent sur leur axe au gré de seize séquences. Chaque pièce est
+/// rattachée à son nœud comme une peau à un os unique, de poids 1 : faire tourner le nœud
+/// revient alors à déformer la pièce par le chemin déjà tracé pour les personnages.
+#[derive(Debug, Clone, Default)]
+pub struct Articulated {
+    pub model: NifModel,
+    /// Les nœuds nommés du fichier, parents avant enfants.
+    pub skeleton: Skeleton,
+    /// Nœud masqué dans le fichier (bit 0 de ses drapeaux), par rang de `skeleton`.
+    pub hidden: Vec<bool>,
+    /// Les séquences du fichier, dans leur ordre d'apparition.
+    pub sequences: Vec<Animation>,
+}
+
+/// Lit un modèle articulé. Voir [`Articulated`].
+pub fn parse_articulated(bytes: &[u8]) -> Result<Articulated, NifError> {
+    let (mut model, owners, header, idx) = parse_indexed(bytes)?;
+    let (skeleton, rank) = skeleton_of(&idx, &header);
+    let world = skeleton.rest_pose();
+
+    for (sub, &shape) in model.submeshes.iter_mut().zip(&owners) {
+        if sub.skin.is_some() {
+            continue;
+        }
+        // Le nœud porteur : le plus proche ancêtre nommé. Une forme pend toujours sous un nœud
+        // dans les fichiers du jeu ; à défaut, elle reste où elle est.
+        let mut at = idx.parents.get(&shape).copied();
+        let mut seen = HashSet::new();
+        while let Some(block) = at {
+            if rank.contains_key(&block) || !seen.insert(block) {
+                break;
+            }
+            at = idx.parents.get(&block).copied();
+        }
+        let Some(&bone) = at.and_then(|block| rank.get(&block)) else { continue };
+        let count = sub.positions.len();
+        sub.skin = Some(SkinBinding {
+            bones: vec![skeleton.bones[bone].name.clone()],
+            inverse_bind: vec![world[bone].inverse()],
+            bone_of: vec![[0; BONES_PER_VERTEX]; count],
+            weight_of: vec![[1.0, 0.0, 0.0, 0.0]; count],
+        });
     }
+
+    let mut hidden = vec![false; skeleton.bones.len()];
+    for (&block, &bone) in &rank {
+        hidden[bone] = idx.node_flags.get(&block).is_some_and(|flags| flags & 0x0001 != 0);
+    }
+    let sequences = idx.sequences.iter().map(|s| sequence_animation(&idx, &header, s)).collect();
+    Ok(Articulated { model, skeleton, hidden, sequences })
 }
 
 /// Remet tous les quaternions d'une piste dans le même hémisphère.
@@ -1798,6 +1859,8 @@ struct BlockIndex {
     /// règle du format, et c'est là que beaucoup de maillages — les effets en particulier —
     /// rangent leur `NiAlphaProperty` plutôt que sur chaque forme.
     node_properties: HashMap<usize, Vec<i32>>,
+    /// Drapeaux `NiAVObject` des nœuds. Le bit 0 masque tout le sous-arbre.
+    node_flags: HashMap<usize, u32>,
     /// Enfants de chaque nœud.
     children: HashMap<usize, Vec<i32>>,
     /// Parent de chaque bloc (déduit de `children`).
@@ -2034,6 +2097,7 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         if NODE_TYPES.contains(&type_name) || is_collision_root {
             if let Ok(av) = parse_avobject(c, header.bs_version) {
                 idx.transforms.insert(i, av.transform);
+                idx.node_flags.insert(i, av.flags);
                 if av.name >= 0 {
                     idx.node_by_name.entry(av.name).or_insert(i);
                     idx.name_of_node.insert(i, av.name);
@@ -3205,9 +3269,27 @@ fn parse_transform_data(c: &mut Cursor) -> Option<TransformKeys> {
                 let mut times: Vec<f32> = axes.iter().flatten().map(|&(t, _)| t).collect();
                 times.sort_by(f32::total_cmp);
                 times.dedup();
-                for time in times {
-                    let angle: [f32; 3] = std::array::from_fn(|a| sample_keys(&axes[a], time)[0]);
-                    rotation.push((time, euler_to_quaternion(angle)));
+                let angles = |time: f32| -> [f32; 3] {
+                    std::array::from_fn(|a| sample_keys(&axes[a], time)[0])
+                };
+                // Un quaternion par clé ne suffit pas : les angles d'Euler disent aussi **combien
+                // de tours** on fait, et un quaternion l'oublie. Les cartes du testeur de VIGUEUR
+                // (`nv_vitomaticvigortester_activate.nif`) passent de -180° à +180° en un tiers
+                // de seconde : deux clés qui donnent exactement la même orientation, donc une
+                // carte immobile si l'on s'en tient à elles. On redécoupe chaque intervalle en pas
+                // d'au plus `MAX_STEP`, assez fins pour que l'interpolation suive le bon chemin.
+                const MAX_STEP: f32 = 0.5;
+                for (number, &time) in times.iter().enumerate() {
+                    rotation.push((time, euler_to_quaternion(angles(time))));
+                    let Some(&next) = times.get(number + 1) else { break };
+                    let (from, to) = (angles(time), angles(next));
+                    let turn = (0..3).map(|a| (to[a] - from[a]).abs()).fold(0.0f32, f32::max);
+                    let steps = (turn / MAX_STEP).ceil().min(256.0) as usize;
+                    for step in 1..steps {
+                        let k = step as f32 / steps as f32;
+                        let angle = std::array::from_fn(|a| from[a] + (to[a] - from[a]) * k);
+                        rotation.push((time + (next - time) * k, euler_to_quaternion(angle)));
+                    }
                 }
             }
             // Un quaternion par clé, plus trois paramètres TBC le cas échéant. Les clés
@@ -3596,7 +3678,15 @@ pub fn parse_skeleton(bytes: &[u8]) -> Result<Skeleton, NifError> {
     let mut c = Cursor::new(bytes);
     let header = parse_header(&mut c)?;
     let idx = index_blocks(&mut c, &header);
+    let (skeleton, _) = skeleton_of(&idx, &header);
+    match skeleton.bones.is_empty() {
+        true => Err(NifError::Malformed("aucun nœud nommé : ce n'est pas un squelette")),
+        false => Ok(skeleton),
+    }
+}
 
+/// Les nœuds nommés du fichier mis à plat, et le rang de chacun par numéro de bloc.
+fn skeleton_of(idx: &BlockIndex, header: &NifHeader) -> (Skeleton, HashMap<usize, usize>) {
     // Les blocs d'un NIF sont déjà rangés parents avant enfants, mais rien dans le format ne
     // l'impose. On le garantit en descendant l'arbre depuis ses racines, ce qui permet ensuite de
     // composer les poses monde en une seule passe.
@@ -3634,11 +3724,7 @@ pub fn parse_skeleton(bytes: &[u8]) -> Result<Skeleton, NifError> {
             }
         }
     }
-
-    match skeleton.bones.is_empty() {
-        true => Err(NifError::Malformed("aucun nœud nommé : ce n'est pas un squelette")),
-        false => Ok(skeleton),
-    }
+    (skeleton, rank)
 }
 
 /// Reconstitue l'attache d'une forme au squelette à partir de son `NiSkinInstance`.
@@ -4019,11 +4105,18 @@ pub fn block_type_summary(bytes: &[u8]) -> Result<Vec<(String, usize)>, NifError
 
 /// Parse un fichier NIF et renvoie sa géométrie affichable, découpée par matériau.
 pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
+    parse_indexed(bytes).map(|(model, ..)| model)
+}
+
+/// Comme [`parse`], en gardant pour chaque sous-maillage le bloc de la forme d'où il vient, avec
+/// l'en-tête et l'index : de quoi retrouver ensuite le nœud qui le porte.
+fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, BlockIndex), NifError> {
     let mut c = Cursor::new(bytes);
     let header = parse_header(&mut c)?;
     let idx = index_blocks(&mut c, &header);
 
     let mut model = NifModel { collision: resolve_collision(&idx), ..Default::default() };
+    let mut owners = Vec::new();
 
     for shape in &idx.shapes {
         // Bit 0 des drapeaux NiAVObject : nœud masqué (marqueurs d'éditeur, variantes de LOD
@@ -4096,6 +4189,7 @@ pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
         sub.skin =
             resolve_skin(&mut c, &idx, &header, shape.skin_ref, sub.positions.len(), &transform);
         model.submeshes.push(sub);
+        owners.push(shape.index);
     }
 
     for system in &idx.particle_systems {
@@ -4108,7 +4202,7 @@ pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
     }
 
     trim_stray_collision(&mut model);
-    Ok(model)
+    Ok((model, owners, header, idx))
 }
 
 /// Jette les morceaux de coque qui tombent loin de tout ce que le modèle montre.

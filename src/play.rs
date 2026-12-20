@@ -13,7 +13,44 @@ use crate::game::dialogue::{Cue, Dialogue};
 use crate::game::character::{SKILLS, SPECIAL};
 use crate::game::script::{Effect, Menu as ScriptMenu, actor_value_code};
 use crate::game::talk::{DialogView, MessageView};
+use crate::game::vigor::{self, Vigor};
+use crate::formats::nif::NifTransform;
+use crate::render::machine::Machine;
 use crate::App;
+
+/// Le modèle du testeur de VIGUEUR que montre `ShowLoveTesterMenu`.
+const VIGOR_TESTER: &str = "meshes\\architecture\\goodsprings\\nv_vitomaticvigortester_activate.nif";
+/// Profondeur sous le joueur où l'on pose la machine, en unités : 300 m, sous le sol de toute
+/// cellule du jeu — la plus basse, les égouts de Freeside, ne descend pas à 60 m.
+const VIGOR_DEPTH: f32 = 20_000.0;
+/// Où la caméra regarde la machine, dans le repère du modèle. Les cartes regardent vers +Y ;
+/// les deux panneaux vont de z = 60 à 118, les gâchettes LT / RT descendent à z = 47, soit
+/// 71 unités de haut à cadrer.
+///
+/// De loin et au téléobjectif plutôt que de près : les pages sont des rangées de cartes
+/// empilées tous les 0,5 à 5,7 unités en profondeur, et vues à 46 unités sous le champ de 75°
+/// du jeu, celles de derrière glissaient de deux unités sous celles de devant — on lisait la
+/// page précédente entre les lignes. À 230 unités sous [`VIGOR_FIELD`], le glissement tombe
+/// sous la demi-unité, que les jours entre les cartes cachent.
+const VIGOR_EYE: [f32; 3] = [3.0, 230.0, 83.0];
+/// Champ de vision vertical de la caméra du testeur, en degrés : 2·atan(40 / 230), les 71
+/// unités de la machine et une marge.
+const VIGOR_FIELD: f32 = 20.0;
+
+/// Le testeur de VIGUEUR ouvert : la machine, sa pose et ce que le joueur y règle.
+pub(crate) struct VigorScreen {
+    state: Vigor,
+    machine: Machine,
+    /// La pose locale où les séquences achevées ont laissé chaque nœud.
+    pose: Vec<NifTransform>,
+    /// Où la machine est posée dans le monde.
+    origin: [f32; 3],
+    /// Le regard d'avant, rendu à la fermeture : position, lacet et tangage en degrés, champ de
+    /// vision.
+    camera: ([f32; 3], f32, f32, f32),
+    /// Ouvert par une quête, qui attend la fermeture pour reprendre.
+    quest: bool,
+}
 
 /// Où une quête a envoyé un personnage.
 pub(crate) struct Directed {
@@ -47,6 +84,7 @@ impl App {
     pub(crate) fn talk_menu_open(&self) -> bool {
         self.message_box.is_some()
             || self.name_entry.is_some()
+            || self.vigor.is_some()
             || self.dialogue.as_ref().is_some_and(Dialogue::menu_open)
     }
 
@@ -102,10 +140,10 @@ impl App {
         true
     }
 
-    /// Un écran de création du personnage. Le nom passe par l'écran du jeu ; les autres —
-    /// Reflectron, VIGUEUR, compétences et traits — n'existent pas encore et se referment
-    /// aussitôt, ce qui laisse la quête reprendre exactement comme si le joueur les avait
-    /// validés sans rien changer.
+    /// Un écran de création du personnage. Le nom passe par l'écran du jeu, le S.P.E.C.I.A.L.
+    /// par le testeur de VIGUEUR ; les autres — Reflectron, compétences et traits — n'existent
+    /// pas encore et se referment aussitôt, ce qui laisse la quête reprendre exactement comme si
+    /// le joueur les avait validés sans rien changer.
     fn open_menu(&mut self, menu: ScriptMenu) {
         match menu {
             ScriptMenu::Name if self.opts.screenshot.is_none() => {
@@ -113,10 +151,147 @@ impl App {
                 self.set_mouse_capture(false);
                 return;
             }
+            ScriptMenu::Special if self.opts.screenshot.is_none() && self.open_vigor(true, 0) => return,
             ScriptMenu::TagSkills => self.tag_skills_from_test(),
             _ => {}
         }
         self.scene.machine.menu_closed(menu);
+    }
+
+    // --- Le testeur de VIGUEUR ------------------------------------------------------------
+
+    /// Ouvre le testeur sur la page donnée. Rend `false` si la machine est illisible : le menu
+    /// se referme alors comme avant, et la quête continue.
+    pub(crate) fn open_vigor(&mut self, quest: bool, page: usize) -> bool {
+        if self.vigor.is_some() {
+            return true;
+        }
+        let Some(vfs) = self.vfs.clone() else { return false };
+        let Some(renderer) = self.renderer.as_mut() else { return false };
+        let settings = crate::render::world::game_settings(&vfs);
+        let language = settings.get("General", "sLanguage");
+        let machine = match self.vigor_machine.take() {
+            Some(machine) => machine,
+            None => match Machine::load(&vfs, VIGOR_TESTER, language) {
+                Ok(machine) => machine,
+                Err(e) => {
+                    eprintln!("[VIGUEUR] {e}");
+                    return false;
+                }
+            },
+        };
+        let camera = renderer.camera();
+        let saved = (camera.position, camera.yaw.to_degrees(), camera.pitch.to_degrees(), camera.fovy.to_degrees());
+        let mut origin = self.player.feet;
+        origin[2] -= VIGOR_DEPTH;
+        let mut state = Vigor::new(self.character.special);
+        let mut pose = machine.rest();
+        // Arriver directement sur une page : rejouer jusqu'au bout les séquences qui y mènent.
+        for from in 0..page.min(vigor::PAGES - 1) {
+            if let Some(sequence) = machine.sequence(vigor::FORWARD[from]) {
+                machine.play(&mut pose, sequence, machine.sequences[sequence].stop);
+            }
+        }
+        state.page = page.min(vigor::PAGES - 1);
+        renderer.set_field_of_view(VIGOR_FIELD);
+        println!("[VIGUEUR] Testeur ouvert, {} points à placer.", state.remaining());
+        self.vigor = Some(VigorScreen { state, machine, pose, origin, camera: saved, quest });
+        self.audio.play_interface("uimenuok");
+        self.set_mouse_capture(false);
+        self.tick_vigor(0.0);
+        true
+    }
+
+    /// Une image du testeur : la page qui tourne, les chiffres, la caméra.
+    pub(crate) fn tick_vigor(&mut self, dt: f32) {
+        let Some(screen) = self.vigor.as_mut() else { return };
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let Some(vfs) = self.vfs.clone() else { return };
+        let machine = &screen.machine;
+        let length = |name: &str| machine.sequence(name).map_or(0.0, |s| machine.sequences[s].duration());
+        if let Some(done) = screen.state.advance(dt, length) {
+            // La séquence achevée se pose pour de bon ; la suivante, s'il y en a une en file,
+            // part de là.
+            if let Some(sequence) = machine.sequence(done) {
+                machine.play(&mut screen.pose, sequence, machine.sequences[sequence].stop);
+            }
+        }
+        let mut pose = screen.pose.clone();
+        if let Some(turn) = screen.state.turning {
+            if let Some(sequence) = machine.sequence(turn.sequence) {
+                machine.play(&mut pose, sequence, machine.sequences[sequence].start + turn.time);
+            }
+        }
+        for (node, texture) in screen.state.textures() {
+            screen.machine.set_texture(&node, &texture);
+        }
+        let shown = screen.machine.shown(&|_| false);
+        screen.machine.show(renderer, &vfs, &pose, &shown, screen.origin, 0.0);
+        let eye = std::array::from_fn(|a| screen.origin[a] + VIGOR_EYE[a]);
+        renderer.set_camera_pose(eye, -90.0, 0.0);
+    }
+
+    /// Une touche, tant que le testeur est ouvert. Rend `true` s'il l'est.
+    ///
+    /// Les touches suivent les commandes de `love_tester_menu.xml`, transposées au clavier :
+    /// gâchettes pour tourner les pages (ici Entrée et Retour arrière, ou Page suivante et
+    /// précédente), croix gauche-droite pour la valeur, haut-bas pour choisir une ligne de la
+    /// revue, et le bouton X pour sortir (Échap ou Tab).
+    pub(crate) fn vigor_key(&mut self, code: KeyCode) -> bool {
+        let Some(screen) = self.vigor.as_mut() else { return false };
+        let input = match code {
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::PageDown | KeyCode::KeyE => {
+                vigor::Input::Next
+            }
+            KeyCode::Backspace | KeyCode::PageUp | KeyCode::KeyQ => vigor::Input::Previous,
+            KeyCode::ArrowRight | KeyCode::KeyD | KeyCode::NumpadAdd | KeyCode::Equal => vigor::Input::Increase,
+            KeyCode::ArrowLeft | KeyCode::KeyA | KeyCode::NumpadSubtract | KeyCode::Minus => {
+                vigor::Input::Decrease
+            }
+            KeyCode::ArrowUp | KeyCode::KeyW => vigor::Input::IndexUp,
+            KeyCode::ArrowDown | KeyCode::KeyS => vigor::Input::IndexDown,
+            KeyCode::Escape | KeyCode::Tab => vigor::Input::Done,
+            KeyCode::F2 => {
+                self.screenshot();
+                return true;
+            }
+            _ => return true,
+        };
+        let sound = match screen.state.input(input) {
+            vigor::Outcome::Nothing => None,
+            vigor::Outcome::Turned => Some("uimenuprevnext"),
+            vigor::Outcome::Changed => Some("uimenufocus"),
+            vigor::Outcome::Refused => Some("uimenucancel"),
+            vigor::Outcome::Done => {
+                self.close_vigor();
+                return true;
+            }
+        };
+        if let Some(sound) = sound {
+            self.audio.play_interface(sound);
+        }
+        true
+    }
+
+    /// Valide le testeur : les valeurs passent au personnage et à la machine à scripts, le
+    /// regard revient où il était, et la quête reprend.
+    fn close_vigor(&mut self) {
+        let Some(mut screen) = self.vigor.take() else { return };
+        self.character.special = screen.state.values;
+        println!("[VIGUEUR] S.P.E.C.I.A.L. retenus : {:?}.", screen.state.values);
+        if let Some(renderer) = self.renderer.as_mut() {
+            screen.machine.hide(renderer);
+            let (position, yaw, pitch, field) = screen.camera;
+            renderer.set_field_of_view(field);
+            renderer.set_camera_pose(position, yaw, pitch);
+        }
+        self.vigor_machine = Some(screen.machine);
+        self.audio.play_interface("uimenuok");
+        self.sync_player_values();
+        if screen.quest {
+            self.scene.machine.menu_closed(ScriptMenu::Special);
+        }
+        self.after_talk(true);
     }
 
     /// Les trois compétences les mieux notées au test de Doc, marquées sans menu.

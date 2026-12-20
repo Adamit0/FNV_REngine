@@ -22,6 +22,7 @@ pub mod player;
 pub mod script;
 pub mod sky;
 pub mod talk;
+pub mod vigor;
 pub mod terrain;
 pub mod tile;
 pub mod wake;
