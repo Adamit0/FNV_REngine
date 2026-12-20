@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T22:26:39Z",
+  "updated": "2026-12-20T22:39:59Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Échelle 3D et résolution de l’interface",
-      "detail": "Le menu Affichage passe les essais de clics sur trois formats d’écran. Une sonde publiée à part permet de mesurer le coût des textures avant de choisir les réglages.",
-      "stamp": "2026-12-20T22:26:39Z",
-      "ref": "738201f45b0a7d9e010ce8beb268131a8b9e26d0"
+      "task": "Vérification du rendu FSR 1",
+      "detail": "Résolutions impaires corrigées. Sur un banc synthétique, 1 451 430 pixels comparés au calcul CPU et un niveau d’écart au maximum sur 255. Compilation et vérification du profil en cours.",
+      "stamp": "2026-12-20T22:39:59Z",
+      "ref": "16cf62e90bf2fa3c4abd04852987e459b1936fb8"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T22:39:59Z",
+      "tests",
+      "Les jauges restent à la résolution native avec le décor calculé à 50, 67 et 85 %. Le rendu à 100 % reste identique.",
+      "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
+      "Affichage"
+    ],
     [
       "2026-12-20T22:26:39Z",
       "tests",
