@@ -14,6 +14,8 @@
 pub mod bsa;
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -70,6 +72,28 @@ impl std::fmt::Display for VfsError {
 }
 
 impl std::error::Error for VfsError {}
+
+/// Les plugins sont mappés directement, sans passer par l'index des fichiers libres.
+/// Sous Linux, une copie de l'installation peut avoir changé la casse de leur nom.
+pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
+    // Ne parcourir le dossier que si le nom exact manque. Une erreur de permission
+    // sur le fichier demandé ne doit pas faire charger un autre plugin.
+    let missing = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => e,
+        result => return result,
+    };
+    let Some(name) = path.file_name() else { return Err(missing) };
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+
+    // Comme pour les BSA, départager les variantes par ordre lexical.
+    let actual = std::fs::read_dir(dir)?
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case(name))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .min();
+    File::open(actual.ok_or(missing)?)
+}
 
 pub struct VirtualFileSystem {
     /// Archives montées, **de la plus prioritaire à la moins prioritaire** : la recherche
