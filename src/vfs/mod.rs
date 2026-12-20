@@ -12,6 +12,7 @@
 //! contient les correctifs d'assets officiels) et tous les DLC.
 
 pub mod bsa;
+mod inspect;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

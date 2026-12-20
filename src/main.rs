@@ -17,6 +17,7 @@
 //!   map                  charge une zone du monde extérieur (par défaut)
 //!   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
+//!   source <motif>       explique quelle version de chaque ressource est retenue
 //!   blocks <motif>       recense les types de blocs des NIF correspondants
 //!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
 //!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
@@ -109,6 +110,7 @@ enum Command {
     Map,
     Demo(Option<String>),
     Find(String),
+    Source(String),
     Blocks(String),
     /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
     Extract(String, PathBuf),
@@ -363,6 +365,10 @@ fn parse_args() -> Result<Options, String> {
         Some("find") => Command::Find(
             positional.get(1).cloned().ok_or_else(|| "la commande 'find' attend un motif".to_string())?,
         ),
+        Some("source") => match &positional[1..] {
+            [needle] if !needle.trim().is_empty() => Command::Source(needle.clone()),
+            _ => return Err("usage : source <chemin ou motif>".into()),
+        },
         Some("blocks") => Command::Blocks(
             positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
         ),
@@ -404,6 +410,8 @@ COMMANDES
   map                  charge une zone du monde extérieur (par défaut)
   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
+  source <motif>       affiche la source retenue et les versions masquées
+                       (chemin exact en priorité, sinon 12 résultats au plus)
   blocks <motif>       recense les types de blocs des NIF correspondants, et
                        mesure combien de leurs systèmes de particules sont
                        reconstitués par le moteur
@@ -641,6 +649,7 @@ fn load_scene(
 
     match &opts.command {
         Command::Find(_)
+        | Command::Source(_)
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
@@ -1941,6 +1950,11 @@ impl App {
                 self.use_what_is_aimed_at();
             }
 
+            Cmd::Source(needle) => match &self.vfs {
+                Some(vfs) => self.console.print(vfs.explain(&needle)),
+                None => self.console.print("Aucun dossier Data monté."),
+            },
+
             Cmd::Ou => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let p = renderer.camera().position;
@@ -3220,6 +3234,11 @@ fn main() {
             if hits.len() > 200 {
                 println!("  ... et {} de plus", hits.len() - 200);
             }
+            return;
+        }
+        Command::Source(needle) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            println!("{}", vfs.explain(needle));
             return;
         }
         Command::Blocks(needle) => {

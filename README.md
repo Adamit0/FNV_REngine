@@ -67,3 +67,19 @@ Les options `--save-as` et `--export-fos` exécutent d'abord les éventuelles co
 `--commande`, écrivent dans un fichier neuf puis quittent le moteur. Sans ces options,
 `--load` ouvre la partie pour jouer. Pour tester vos propres fichiers sans les modifier,
 lancez `cargo test saves::tests::installed_fos_roundtrips -- --ignored`.
+
+## D’où vient une ressource ?
+
+Si une texture reste inchangée après l’installation d’un mod, cherchez son nom
+dans la console du jeu (touche `²`) avec `source porte.dds`. La même commande fonctionne aussi dans
+le terminal sans ouvrir de fenêtre.
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" source "Textures/Atelier/porte.dds"
+```
+
+Un chemin exact donne la version que le moteur va lire, puis celles qu’elle masque,
+dans l’ordre de priorité. Un fichier libre passe avant les archives. Un fragment de
+nom donne jusqu’à douze chemins. La recherche ignore la casse, accepte
+les deux types de barres et le préfixe facultatif `Data/`. Elle consulte l’index monté
+sans décompresser les fichiers.

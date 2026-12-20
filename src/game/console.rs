@@ -45,6 +45,8 @@ pub enum Cmd {
     Teleport([f32; 3]),
     /// Dire où l'on est.
     Ou,
+    /// Retrouver le fichier libre ou l'archive qui fournit une ressource.
+    Source(String),
     /// Tourner le regard : lacet et tangage, en degrés.
     Regard(f32, f32),
     /// Activer ce qui est sous le réticule, comme la touche E.
@@ -104,6 +106,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
     let Some(verb) = words.next() else {
         return Err("Ligne vide.".into());
     };
+    // Un chemin peut contenir plusieurs espaces consécutifs.
+    let tail = line[verb.len()..].trim();
     // `player.additem` : le jeu d'origine préfixe ses commandes de la référence qui les subit.
     // Le joueur est ici le seul sujet possible, donc le préfixe ne dit rien de plus.
     let verb = verb
@@ -141,6 +145,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ])),
 
         "ou" | "où" | "pos" | "where" => Ok(Cmd::Ou),
+        "source" | "origine" if tail.is_empty() => Err("source <chemin ou motif>".into()),
+        "source" | "origine" => Ok(Cmd::Source(tail.to_string())),
 
         "regard" | "look" => Ok(Cmd::Regard(number(0, "le lacet")?, number(1, "le tangage")?)),
 
@@ -249,6 +255,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("gamemode 1 | 2", "à pied, ou vol libre"),
     ("tp <x> <y> <z>", "se poser à une position du monde"),
     ("where", "position, cellule et heure courantes"),
+    ("source <motif>", "fichier retenu et versions masquées"),
     ("look <lacet> <tangage>", "tourner le regard, en degrés"),
     ("activate", "activer ce qui est sous le réticule (touche E)"),
     ("time <0-24>", "régler l'heure de jeu"),
@@ -460,6 +467,14 @@ mod tests {
         assert_eq!(parse("/AIDE"), Ok(Cmd::Aide));
         assert_eq!(parse("  aide  "), Ok(Cmd::Aide));
         assert_eq!(parse("?"), Ok(Cmd::Aide));
+    }
+
+    #[test]
+    fn source_preserves_spaces_in_paths() {
+        let path = r"Textures\Porte  en bois.DDS";
+        assert_eq!(parse(&format!("/SOURCE  {path} ")), Ok(Cmd::Source(path.into())));
+        assert_eq!(parse("origine Étage"), Ok(Cmd::Source("Étage".into())));
+        assert!(parse("source ").is_err());
     }
 
     /// Les deux formes que le joueur a en tête : le numéro, et le mot.

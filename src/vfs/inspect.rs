@@ -1,0 +1,160 @@
+//! Diagnostic en lecture seule. L'indice 0 désigne les fichiers libres, puis
+//! viennent les archives dans l'ordre où le VFS les consulte.
+
+use super::{VirtualFileSystem, normalize_path};
+
+type Entry<'a> = (&'a str, usize);
+
+impl VirtualFileSystem {
+    fn source_name(&self, index: usize) -> &str {
+        match index {
+            0 => "Fichiers libres",
+            i => &self.archives[i - 1].name,
+        }
+    }
+
+    /// Chemin exact : une recherche par table, sans balayer tout le VFS.
+    fn versions<'a>(&self, key: &'a str) -> Vec<Entry<'a>> {
+        let mut hits = Vec::new();
+        if self.loose_files.contains_key(key) {
+            hits.push((key, 0));
+        }
+        for (i, archive) in self.archives.iter().enumerate() {
+            if archive.contains(key) {
+                hits.push((key, i + 1));
+            }
+        }
+        hits
+    }
+
+    /// Le tri par (chemin, rang) rapproche toutes les versions d'un même
+    /// fichier, la plus prioritaire en tête. Les chemins restent empruntés.
+    fn matching_entries(&self, needle: &str) -> Vec<Entry<'_>> {
+        let loose = self.loose_files.keys().map(|path| (path.as_str(), 0));
+        let packed = self
+            .archives
+            .iter()
+            .enumerate()
+            .flat_map(|(i, archive)| archive.paths().map(move |path| (path, i + 1)));
+        let mut hits: Vec<_> = loose
+            .chain(packed)
+            .filter(|(path, _)| path.contains(needle))
+            .collect();
+        hits.sort_unstable();
+        hits
+    }
+
+    /// Même réponse pour le terminal et la console en jeu.
+    pub fn explain(&self, query: &str) -> String {
+        const LIMIT: usize = 12;
+        let key = normalize_path(query);
+        let key = key.strip_prefix("data\\").unwrap_or(&key);
+        if key.is_empty() {
+            return "Indiquez un chemin ou un motif.".into();
+        }
+        let mut hits = self.versions(key);
+        if hits.is_empty() {
+            hits = self.matching_entries(key);
+        }
+        if hits.is_empty() {
+            return format!("Aucune ressource trouvée pour « {query} ».");
+        }
+
+        let mut lines = Vec::new();
+        let mut groups = hits.chunk_by(|a, b| a.0 == b.0);
+        for group in groups.by_ref().take(LIMIT) {
+            let (path, first) = group[0];
+            lines.push(path.to_string());
+            lines.push(format!("  Retenu : {}", self.source_name(first)));
+            for &(_, other) in &group[1..] {
+                lines.push(format!("  Masqué : {}", self.source_name(other)));
+            }
+        }
+        let rest = groups.count();
+        if rest > 0 {
+            lines.push(format!(
+                "… et {rest} autre(s) chemin(s). Précisez le motif."
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// BSA 104 d'un seul octet utile, à l'adresse Art\A.dds.
+    fn archive(pixel: u8) -> Vec<u8> {
+        let mut bytes = b"BSA\0".to_vec();
+        // En-tête, puis dossier. L'offset de dossier inclut le bloc des noms.
+        for n in [104u32, 36, 3, 1, 1, 4, 6, 0, 0, 0, 1, 58] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend(b"\x04Art\0");
+        for n in [0u32, 0, 1, 79] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend(b"A.dds\0");
+        bytes.push(pixel);
+        bytes
+    }
+
+    #[test]
+    fn reported_priority_matches_what_the_vfs_reads() {
+        let dir = std::env::temp_dir().join(format!("fnv-priority-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for (name, pixel) in [("A.bsa", 1), ("B.bsa", 2)] {
+            fs::write(dir.join(name), archive(pixel)).unwrap();
+        }
+        let mut vfs = VirtualFileSystem::mount(&dir).unwrap();
+        let key = r"art\a.dds";
+        assert_eq!(vfs.read(key).unwrap(), [2]);
+        assert_eq!(
+            vfs.explain("a.dds"),
+            format!("{key}\n  Retenu : B.bsa\n  Masqué : A.bsa")
+        );
+        let file = dir.join("libre.dds");
+        fs::write(&file, [3]).unwrap();
+        vfs.loose_files.insert(key.into(), file);
+        assert_eq!(vfs.read(key).unwrap(), [3]);
+        assert_eq!(
+            vfs.explain("ART/A.DDS"),
+            format!("{key}\n  Retenu : Fichiers libres\n  Masqué : B.bsa\n  Masqué : A.bsa")
+        );
+        drop(vfs);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn loose_only() -> VirtualFileSystem {
+        VirtualFileSystem {
+            archives: Vec::new(),
+            loose_files: (0..15)
+                .map(|i| (format!("textures\\porte {i:02}.dds"), "inutilisé".into()))
+                .collect(),
+            data_path: "Data".into(),
+        }
+    }
+
+    #[test]
+    fn prioritizes_an_exact_path_over_partial_matches() {
+        let mut vfs = loose_only();
+        vfs.loose_files
+            .insert("textures\\porte 03.dds.bak".into(), "copie".into());
+        assert_eq!(
+            vfs.explain("/DATA/Textures/PoRte 03.dds"),
+            "textures\\porte 03.dds\n  Retenu : Fichiers libres"
+        );
+        assert!(vfs.explain("inconnu").contains("Aucune ressource"));
+        assert!(vfs.explain("Data/").contains("Indiquez"));
+    }
+
+    #[test]
+    fn shortens_broad_searches_by_path_in_sorted_order() {
+        let answer = loose_only().explain("porte");
+        assert!(answer.starts_with("textures\\porte 00.dds\n"));
+        assert_eq!(answer.matches("Retenu").count(), 12);
+        assert!(answer.contains("3 autre(s)"));
+    }
+}
