@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T10:30:40Z",
+  "updated": "2026-12-20T10:42:17Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Compilation de la préversion Windows n° 4",
-      "detail": "L’inspecteur compare les plugins aux sauvegardes FOS v48. Il prévoit aussi les objets affectés et les dépendances bloquées avant un retrait. Tests de la branche terminés, assemblage en cours.",
-      "stamp": "2026-12-20T10:30:40Z",
-      "ref": "21858456e60b09b6737995e2500dffb6015b563a"
+      "task": "Préversion Windows n° 4 publiée",
+      "detail": "Le diagnostic de plugins et le contrôle des sauvegardes FOS sont disponibles. Les fichiers téléchargés ont été revérifiés. Mise à jour de l’atelier en cours.",
+      "stamp": "2026-12-20T10:42:17Z",
+      "ref": "v0.2.0-inspecteur.4"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Vérification des archives",
-      "detail": "Le banc de test vérifie les chemins et le contenu avec des archives fictives. Les scripts sont disponibles avec la préversion Windows.",
-      "stamp": "2026-12-20T07:01:17Z",
-      "ref": "v0.2.0-inspecteur.2"
+      "task": "Contrôle de la préversion n° 4",
+      "detail": "452 tests sous Linux et 450 sous Wine, deux essais locaux ignorés par cible. Sur neuf cellules fictives, les images et les sauvegardes sont identiques entre les deux plateformes.",
+      "stamp": "2026-12-20T10:42:17Z",
+      "ref": "v0.2.0-inspecteur.4"
     },
     {
       "id": "review",
@@ -54,6 +54,41 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T10:41:29Z",
+      "release",
+      "La préversion n° 4 permet de prévoir les effets du retrait d’un mod et de retrouver les plugins manquants d’une partie.",
+      "v0.2.0-inspecteur.4",
+      "Windows x64"
+    ],
+    [
+      "2026-12-20T10:41:20Z",
+      "tests",
+      "3 008 effets de retrait ou d’activation vérifiés dans le rapport. Les essais utilisent des données fictives.",
+      "c5f91f77148e328d49160556936d7d94733d3b03",
+      "Diagnostic de plugins"
+    ],
+    [
+      "2026-12-20T10:40:14Z",
+      "tests",
+      "452 tests réussis sous Linux et 450 sous Wine. Les quatre téléchargements correspondent aux empreintes publiées.",
+      "c5f91f77148e328d49160556936d7d94733d3b03",
+      "Validation Windows"
+    ],
+    [
+      "2026-12-20T10:39:28Z",
+      "code",
+      "Ajout du kit Windows et de la démo autonome de 21 Ko sur le fork.",
+      "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b",
+      "downloads/windows-x64"
+    ],
+    [
+      "2026-12-20T10:34:44Z",
+      "code",
+      "Les quatre lanceurs Windows préservent les rapports existants en choisissant le premier numéro libre.",
+      "c5f91f77148e328d49160556936d7d94733d3b03",
+      "preview/windows-x64"
+    ],
     [
       "2026-12-20T10:30:27Z",
       "tests",
@@ -238,6 +273,12 @@
     ]
   ],
   "releases": [
+    [
+      "v0.2.0-inspecteur.4",
+      "2026-12-20T10:41:29Z",
+      "Conflits de plugins et diagnostic des sauvegardes",
+      "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b"
+    ],
     [
       "v0.2.0-inspecteur.3",
       "2026-12-20T09:02:41Z",
