@@ -17,3 +17,53 @@ Chez Doc Mitchell, **Espace**, **Entrée** ou un **clic gauche** avancent d’un
 Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom par défaut.
 **Échap** rend immédiatement la main. Après les présentations, vous pouvez explorer la maison.
 La suite de la création du personnage et les tests du docteur restent à implémenter.
+
+## Sauvegarder et charger
+
+**Continuer** reprend la partie la plus récente. **Charger** affiche les parties REngine
+et New Vegas avec leur miniature, le personnage, le niveau, la durée et le lieu.
+Parcourez la liste avec les flèches, les touches Page précédente et Page suivante ou
+la molette. Validez avec Entrée ou un clic. Échap ferme la liste.
+
+- **Échap → Sauvegarder la partie** crée un nouveau fichier après le réveil.
+- **F5** remplace la sauvegarde rapide REngine. **F9** la recharge immédiatement.
+- Le passage d'une porte avec changement de zone actualise la sauvegarde automatique.
+
+Par défaut, le moteur cherche les `.fos` dans `%USERPROFILE%\Documents\My Games\FalloutNV\Saves`.
+Les parties natives `.reng` se trouvent dans le sous-dossier `REngine`, y compris
+`Rapide.reng` et `Auto.reng`. Utilisez `--save-dir` si vos documents sont redirigés.
+Les parties natives gardent la fiche du personnage, la position, la caméra, l'horloge,
+l'inventaire, les objets ramassés, les quêtes et l'état de la machine de scripts.
+L'aperçu reste lisible sans décompresser la partie.
+
+### Échanger une partie avec Fallout New Vegas
+
+Ouvrez un **FOS** avec **Charger**. Pour revenir au jeu d'origine, l'option
+`--export-fos` en ligne de commande crée un nouveau fichier et laisse l'original intact.
+Une sauvegarde `.reng` issue d'un import contient aussi le modèle FOS compressé.
+Si vous avez commencé dans REngine, indiquez un modèle avec `--fos-template`.
+Dans ce cas, les objets du modèle absents du sac REngine sont conservés.
+
+**Compatibilité partielle, format PC v48.** Le moteur transfère la position dans le
+Mojave ou un intérieur reconnu du jeu de base, l'orientation, l'heure, les jours écoulés,
+le nom, le niveau affiché, le S.P.E.C.I.A.L., le karma, l'XP et les quantités d'objets.
+Il lit aussi les étapes et objectifs de quête reconnus. À l'export, les quêtes, scripts,
+changements du monde, aptitudes et propriétés de l'équipement restent ceux du modèle.
+Les PV et compétences sont recalculés à l'import. Un objet ramassé dans REngine peut
+donc encore se trouver dans le monde du jeu d'origine. Les zones de DLC, les extensions
+de format inconnues et les fichiers annexes NVSE ne sont pas pris en charge.
+Gardez le même ordre de plugins dans New Vegas et conservez votre partie native.
+
+### Exemples PowerShell
+
+```powershell
+$saves = "$HOME\Documents\My Games\FalloutNV\Saves"
+cargo run --release -- --load "$saves\quicksave.fos" --save-as .\partie.reng
+cargo run --release -- --load .\partie.reng --export-fos "$saves\Retour.fos"
+cargo run --release -- --load .\autre.reng --fos-template "$saves\autosave.fos" --export-fos "$saves\Copie.fos"
+```
+
+Les options `--save-as` et `--export-fos` exécutent d'abord les éventuelles commandes
+`--commande`, écrivent dans un fichier neuf puis quittent le moteur. Sans ces options,
+`--load` ouvre la partie pour jouer. Pour tester vos propres fichiers sans les modifier,
+lancez `cargo test saves::tests::installed_fos_roundtrips -- --ignored`.

@@ -56,6 +56,7 @@ mod audio;
 mod formats;
 mod game;
 mod render;
+mod saves;
 mod vfs;
 
 use std::collections::{HashMap, HashSet};
@@ -125,6 +126,8 @@ enum Command {
 
 #[derive(Debug)]
 struct Options {
+    saves: saves::Options,
+    show_saves: bool,
     data_path: PathBuf,
     esm: String,
     command: Command,
@@ -188,6 +191,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             data_path: PathBuf::from(DEFAULT_DATA_PATH),
+            saves: saves::Options::default(),
+            show_saves: false,
             esm: DEFAULT_ESM.to_string(),
             command: Command::Map,
             world: WorldConfig::default(),
@@ -239,6 +244,11 @@ fn parse_args() -> Result<Options, String> {
         match arg.as_str() {
             "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
             "--data" => opts.data_path = PathBuf::from(next("--data")?),
+            "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
+            "--load" => opts.saves.load = Some(next("--load")?.into()),
+            "--save-as" => opts.saves.save = Some(next("--save-as")?.into()),
+            "--export-fos" => opts.saves.export = Some(next("--export-fos")?.into()),
+            "--fos-template" => opts.saves.template = Some(next("--fos-template")?.into()),
             "--esm" => opts.esm = next("--esm")?,
             "--worldspace" => opts.world.worldspace = next("--worldspace")?,
             "--cell" => {
@@ -275,6 +285,7 @@ fn parse_args() -> Result<Options, String> {
                 let name = next("--menu")?;
                 opts.screen = Some(match name.to_lowercase().as_str() {
                     "principal" | "main" => Screen::Main,
+                    "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
                     "cinematique" | "cinématique" | "intro" => Screen::Cinematic,
@@ -372,6 +383,15 @@ fn parse_args() -> Result<Options, String> {
         Some(other) => return Err(format!("commande inconnue : {other}")),
     };
 
+    if opts.saves.load.is_some() && (opts.skip_intro || opts.screen.is_some() || opts.cellule.is_some()) {
+        return Err("--load est incompatible avec --skip-intro, --menu et --cellule".into());
+    }
+    if opts.saves.save.is_some() || opts.saves.export.is_some() {
+        if opts.screen.is_some() || opts.skip_intro || !matches!(opts.command, Command::Map) {
+            return Err("une sauvegarde en ligne de commande nécessite une partie jouable".into());
+        }
+        opts.skip_menu = true;
+    }
     Ok(opts)
 }
 
@@ -418,6 +438,12 @@ OPTIONS
                            (défaut : 8 ; 0 pour n'en semer aucune)
   --play                   entrer directement dans le monde, sans menu principal
   --skip-intro             nouvelle partie directement chez Doc Mitchell
+  --load <fichier>         ouvrir une partie .reng ou .fos (New Vegas v48)
+  --save-dir <dossier>     dossier des .fos, les .reng vont dans le sous-dossier REngine
+  --save-as <fichier>      écrire une nouvelle partie .reng après les commandes et quitter
+  --export-fos <fichier>   écrire une copie FOS à partir d'une partie importée et quitter
+  --fos-template <fichier> utiliser ce .fos comme modèle (quêtes et scripts conservés)
+  --menu charger           afficher la liste des parties et leurs aperçus
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -457,6 +483,7 @@ CONTRÔLES
   Clic gauche        capturer la souris
   C                  activer/désactiver le culling
   F2                 capture d'écran (screenshot.png)
+  F5 / F9            sauvegarde rapide / chargement rapide REngine
 
   à pied             Espace saute, Ctrl marche, Maj court vite
   en vol libre       Espace / Ctrl monte et descend, Maj accélère,
@@ -1345,6 +1372,7 @@ fn survey_bones(vfs: &VirtualFileSystem, path: &str) {
 }
 
 struct App {
+    saves: saves::Session,
     opts: Options,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -1417,6 +1445,7 @@ impl App {
     fn new(opts: Options) -> Self {
         Self {
             new_game: opts.skip_intro && matches!(opts.command, Command::Map),
+            saves: saves::Session::default(),
             wake: None,
             wake_voice: None,
             opts,
@@ -1551,6 +1580,7 @@ impl App {
         }
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
+        self.saves.overlay(renderer, &mut self.interface, self.menu.palette.pipboy);
         self.console.draw(&mut self.interface, size, &self.menu.palette);
         renderer.set_interface(&self.interface);
     }
@@ -1574,9 +1604,13 @@ impl App {
                 }
             },
             Action::Resume => self.enter_game(),
+            Action::Continue => self.continue_game(),
+            Action::Load => self.browse(),
+            Action::Save => self.manual_save(),
             Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
             Action::MainMenu => {
                 self.set_mouse_capture(false);
+                self.check_saves();
                 self.menu.go_to(Screen::Main);
                 self.audio.silence();
                 self.audio.play_title_theme();
@@ -1645,6 +1679,7 @@ impl App {
     /// besoin du menu et des textes en même temps que du renderer, et les emprunter tous depuis
     /// `&mut self` d'un seul tenant serait refusé.
     fn load_world_now(&mut self, visible: bool) {
+        self.begin_restore();
         let Some(vfs) = self.vfs.clone() else {
             eprintln!("[Main] Rien à charger : aucune archive montée.");
             return;
@@ -1675,10 +1710,17 @@ impl App {
         self.audio.set_hour(self.scene.sky.hour());
         self.last_feet = self.player.feet;
 
-        self.enter_game();
+        self.menu.go_to(Screen::Playing);
+        if visible {
+            self.set_mouse_capture(true);
+        }
 
+        if self.restore_save() {
+            return;
+        }
         let new_game = std::mem::take(&mut self.new_game);
         if new_game {
+            self.saves = saves::Session::default();
             self.character = Character::new(&self.game_data);
             self.controls_allowed = true;
             self.hidden.clear();
@@ -1771,7 +1813,7 @@ impl App {
     /// puis l'écran à ouvrir. Séparé de `load_world_now`, qui n'a pas la boucle d'événements que
     /// les commandes réclament.
     fn after_load(&mut self, event_loop: &ActiveEventLoop) {
-        for line in self.opts.commands.clone() {
+        for line in std::mem::take(&mut self.opts.commands) {
             let before = self.console.line_count();
             self.run_command(&line, event_loop);
             // Recopié sur la sortie standard : une capture n'a pas de console à l'écran, et c'est
@@ -1780,7 +1822,11 @@ impl App {
                 println!("[Console] {line} : {answer}");
             }
         }
-        if let (true, Some(screen)) = (self.opts.skip_menu, self.opts.screen)
+        if let Err(e) = self.cli_save() {
+            eprintln!("[Sauvegarde] {e}");
+            std::process::exit(1);
+        }
+        if let (true, Some(screen)) = (self.opts.skip_menu, self.opts.screen.take())
             && screen != Screen::Cinematic
         {
             if self.wake.is_some() {
@@ -2096,6 +2142,7 @@ impl App {
             let pitch = renderer.camera().pitch.to_degrees();
             renderer.set_camera_pose(eye, yaw, pitch);
         }
+        self.auto_save();
     }
 
     /// Ramasse une référence posée : elle entre dans le sac, et quitte la scène.
@@ -2279,6 +2326,7 @@ impl App {
         }
 
         self.scene.here = cell;
+        self.hide_collected();
         let (location, lights, emitters, name, air) = match self.scene.interiors.get(&cell) {
             Some(mounted) => (
                 mounted.location,
@@ -2458,6 +2506,17 @@ impl App {
 
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+        if self.saves.browsing() {
+            self.browser_key(code);
+            return;
+        }
+        if matches!(self.menu.screen, Screen::Playing | Screen::Pause) && self.world_loaded {
+            match code {
+                KeyCode::F5 => return self.quick_save(),
+                KeyCode::F9 => return self.quick_load(),
+                _ => {}
+            }
+        }
         // Pendant la cinématique, les touches de validation la passent, comme dans le jeu.
         if self.menu.screen == Screen::Cinematic {
             if matches!(code, KeyCode::Escape | KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
@@ -2611,7 +2670,8 @@ impl ApplicationHandler for App {
             return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
         }
 
-        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some();
+        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some()
+            || self.opts.saves.save.is_some() || self.opts.saves.export.is_some();
         let attrs = Window::default_attributes()
             .with_title("Fallout: New Vegas - REngine")
             .with_inner_size(winit::dpi::PhysicalSize::new(self.opts.size.0, self.opts.size.1))
@@ -2633,6 +2693,15 @@ impl ApplicationHandler for App {
 
         self.window = Some(window.clone());
         self.renderer = Some(renderer);
+        self.check_saves();
+        self.menu.go_to(Screen::Main);
+        if self.opts.show_saves {
+            self.browse();
+        }
+        if let Err(e) = self.startup_load() {
+            eprintln!("[Sauvegarde] Chargement impossible : {e}");
+            std::process::exit(1);
+        }
 
         // Mode capture : tout se fait ici. Une fenêtre invisible ne reçoit jamais
         // `RedrawRequested`, donc attendre cet événement pour charger la scène bloquerait
@@ -2738,6 +2807,10 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.saves.browsing() {
+                    self.saves.hover(self.cursor);
+                    return;
+                }
                 if self.menu.screen.wants_cursor() {
                     let before = self.menu.selection();
                     self.menu.hover(self.cursor);
@@ -2753,7 +2826,11 @@ impl ApplicationHandler for App {
                 if state != ElementState::Pressed || self.console.open {
                     return;
                 }
-                if self.menu.screen == Screen::Cinematic {
+                if self.saves.browsing() {
+                    if self.saves.hover(self.cursor) {
+                        self.browser_key(KeyCode::Enter);
+                    }
+                } else if self.menu.screen == Screen::Cinematic {
                     self.end_movie();
                 } else if let Some(wake) = self.wake.as_mut() {
                     let before = wake.phase();
@@ -2769,6 +2846,14 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.saves.browsing() {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    self.saves.navigate(-y.signum() as i32);
+                    return;
+                }
                 // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
                 if self.menu.screen.wants_cursor() || self.wake.is_some() {
                     return;
@@ -2847,6 +2932,9 @@ impl ApplicationHandler for App {
         // La console fait de même — on ne tape pas une téléportation en tombant d'une falaise.
         let running = self.menu.screen.world_runs() && !self.console.open
             && self.controls_allowed && self.wake.is_none();
+        if running {
+            self.saves.tick(dt);
+        }
         if let Some(wake) = self.wake.as_mut() {
             let before = wake.phase();
             wake.advance(dt);

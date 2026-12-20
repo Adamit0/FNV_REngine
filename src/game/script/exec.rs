@@ -51,7 +51,7 @@ pub const BUDGET: u32 = 200_000;
 /// qui sont des FormID. Les confondre dans un `f32` serait tentant — les FormID du jeu tiennent
 /// sur 24 bits, exactement la mantisse d'un flottant — mais un seul plugin de plus déborderait,
 /// et l'erreur serait silencieuse.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Number(f32),
     Ref(u32),
@@ -131,7 +131,7 @@ impl Default for Frame {
 }
 
 /// L'état d'une quête, tel que les scripts le manipulent.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QuestState {
     pub running: bool,
     pub completed: bool,
@@ -148,7 +148,7 @@ pub struct QuestState {
 }
 
 /// Ce que le joueur accumule et que les scripts modifient.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlayerState {
     pub xp: i32,
     pub karma: i32,
@@ -162,7 +162,7 @@ pub struct PlayerState {
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ObjectState {
     enabled: bool,
     deleted: bool,
@@ -200,6 +200,19 @@ pub enum Activation {
     HandledThenDefault,
 }
 
+/// État mutable uniquement. Le code est relié au chargement du plugin.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct MachineSave {
+    pub player: PlayerState,
+    pub quests: HashMap<u32, QuestState>,
+    pub globals: HashMap<String, f32>,
+    memory: HashMap<u32, Vec<Value>>,
+    objects: HashMap<u32, ObjectState>,
+    last_run: HashMap<u32, f32>,
+    clock: f32,
+    rng: u64,
+}
+
 /// La machine.
 pub struct Machine {
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
@@ -221,6 +234,7 @@ pub struct Machine {
     /// Le script de chaque quête, quand elle en a un.
     quest_scripts: HashMap<u32, u32>,
     globals: Vec<f32>,
+    global_names: Vec<String>,
     objects: HashMap<u32, ObjectState>,
     player: PlayerState,
     /// Les textes des `MESG`, pour que `ShowMessage` dise vraiment quelque chose.
@@ -301,7 +315,7 @@ impl Machine {
             }
         }
 
-        let globals: Vec<f32> = linker.globals().into_iter().map(|(_, value)| value).collect();
+        let (global_names, globals) = linker.globals().into_iter().unzip();
         let report = linker.report.clone();
 
         let mut machine = Machine {
@@ -314,6 +328,7 @@ impl Machine {
             quests: HashMap::new(),
             quest_scripts: HashMap::new(),
             globals,
+            global_names,
             objects: HashMap::new(),
             player: PlayerState::default(),
             messages: esm.messages.clone(),
@@ -372,10 +387,35 @@ impl Machine {
             },
             awake: false,
         });
-        self.objects.insert(
-            reference.form_id,
-            ObjectState { enabled: !reference.initially_disabled, deleted: false },
-        );
+        self.objects.entry(reference.form_id).or_insert(ObjectState {
+            enabled: !reference.initially_disabled, deleted: false,
+        });
+    }
+
+    pub fn snapshot(&self) -> MachineSave {
+        MachineSave {
+            player: self.player.clone(), quests: self.quests.clone(),
+            // L'ordre des rangs dépend de l'itération des HashMap au liage.
+            globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
+            memory: self.memory.clone(), objects: self.objects.clone(),
+            last_run: self.last_run.clone(), clock: self.clock, rng: self.rng.0,
+        }
+    }
+
+    pub fn restore(&mut self, saved: MachineSave) {
+        self.player = saved.player;
+        self.quests.extend(saved.quests);
+        for (name, value) in self.global_names.iter().zip(&mut self.globals) {
+            if let Some(v) = saved.globals.get(name) {
+                *value = *v;
+            }
+        }
+        self.memory = saved.memory;
+        self.objects.extend(saved.objects);
+        self.last_run = saved.last_run;
+        self.clock = saved.clock;
+        if saved.rng != 0 { self.rng.0 = saved.rng; }
+        self.effects.clear();
     }
 
     pub fn instance_count(&self) -> usize {

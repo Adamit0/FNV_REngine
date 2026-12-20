@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(p.audio, vec![&[1u8, 2, 3, 4][..]]);
         assert_eq!(p.video, &[9, 9, 9, 9]);
         let p = packet(&file, &header, 1).unwrap();
-        assert_eq!(p.audio, vec![&[][..]]);
+        assert_eq!(p.audio, vec![&[] as &[u8]]);
         assert_eq!(p.video, &[7, 7]);
     }
 }

@@ -1364,12 +1364,12 @@ fn shuffle(seed: u32) -> u32 {
 }
 
 /// Types de records lus avant même qu'une zone existe : les libellés, les écrans de chargement,
-/// les noms des caractéristiques, et le catalogue sonore.
+/// les noms des caractéristiques, le catalogue sonore et les globales à relier lors d'un import FOS.
 ///
 /// Les sons y figurent parce que le menu principal en fait déjà usage — un clic doit s'entendre
 /// avant que la moindre cellule ne soit chargée. Les 3 190 `SOUN` et 20 `MUSC` ne coûtent que
 /// deux millisecondes de plus, à comparer aux trois secondes du plugin entier.
-pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC"];
+pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC", b"GLOB"];
 
 /// Lit et décode un plugin complet.
 pub fn load(path: &Path) -> io::Result<EsmContents> {

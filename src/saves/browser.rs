@@ -1,0 +1,284 @@
+use super::*;
+use crate::render::ui::{Align, Color, FontId, Rect};
+use winit::keyboard::KeyCode;
+const PREVIEW: &str = "<save-preview>";
+const PER_PAGE: usize = 7;
+
+struct Slot {
+    path: PathBuf,
+    info: Info,
+    modified: SystemTime,
+    fos: bool,
+}
+fn slots(opts: &Options) -> Vec<Slot> {
+    let mut list = vec![];
+    for (dir, ext) in [(opts.dir(), "fos"), (opts.local(), "reng")] {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+            {
+                continue;
+            }
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else { continue };
+            if !meta.is_file() || meta.len() > MAX_FILE as u64 {
+                continue;
+            }
+            let mut prefix = vec![];
+            if file.take(16384).read_to_end(&mut prefix).is_err() {
+                continue;
+            }
+            let info = if ext == "fos" {
+                fos::info(&prefix).ok()
+            } else {
+                prefix.strip_prefix(MAGIC).and_then(|mut data| {
+                    serde_json::from_slice(take_block(&mut data, 8192).ok()?).ok()
+                })
+            };
+            if let Some(info) = info {
+                list.push(Slot {
+                    path,
+                    info,
+                    modified: meta.modified().unwrap_or(UNIX_EPOCH),
+                    fos: ext == "fos",
+                });
+            }
+        }
+    }
+    list.sort_by_key(|s| std::cmp::Reverse(s.modified));
+    list
+}
+
+pub(super) struct Browser {
+    slots: Vec<Slot>,
+    index: usize,
+    hot: Vec<(Rect, usize)>,
+    shown: Option<usize>,
+}
+impl Browser {
+    fn preview(&self) -> Result<RgbImage> {
+        let slot = &self.slots[self.index];
+        let mut b = vec![];
+        File::open(&slot.path)
+            .map_err(err)?
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut b)
+            .map_err(err)?;
+        if slot.fos {
+            return fos::thumbnail(&b);
+        }
+        let mut r = b.strip_prefix(MAGIC).ok_or("aperçu absent")?;
+        take_block(&mut r, 8192)?;
+        RgbImage::from_raw(
+            THUMB.0,
+            THUMB.1,
+            take_block(&mut r, 384 * 216 * 3)?.to_vec(),
+        )
+        .ok_or("aperçu invalide".into())
+    }
+
+    fn draw(
+        &mut self,
+        renderer: &mut crate::Renderer,
+        list: &mut ui::DrawList,
+        c: Color,
+        w: f32,
+        h: f32,
+    ) {
+        if self.shown != Some(self.index) {
+            let image = self.preview().unwrap_or_else(|_| RgbImage::new(1, 1));
+            let rgba = image::DynamicImage::ImageRgb8(image).into_rgba8();
+            renderer.set_streamed_image(PREVIEW, rgba.as_raw(), rgba.width(), rgba.height());
+            self.shown = Some(self.index);
+        }
+        let width = (w - 60.).clamp(360., 1320.);
+        let x = (w - width) * 0.5;
+        let left = width * 0.54;
+        let right = x + left + 28.;
+        let rw = width - left - 56.;
+        list.rect(Rect::new(0., 0., w, h), Color::BLACK.alpha(0.86));
+        list.rect(
+            Rect::new(x, 110., width, 740.),
+            Color::rgb8(6, 14, 12).alpha(0.94),
+        );
+        list.rect(Rect::new(x, 110., width, 3.), c);
+        list.text(
+            Rect::new(x + 28., 132., width - 56., 54.),
+            "Charger une partie",
+            FontId(1),
+            c,
+            Align::Left,
+        );
+        list.text(
+            Rect::new(x, 134., width - 28., 50.),
+            format!("{} / {}", self.index + 1, self.slots.len()),
+            FontId(2),
+            c,
+            Align::Right,
+        );
+        self.hot.clear();
+        let start = self.index / PER_PAGE * PER_PAGE;
+        for (i, s) in self.slots.iter().enumerate().skip(start).take(PER_PAGE) {
+            let y = 203. + (i - start) as f32 * 76.;
+            let rect = Rect::new(x + 22., y, left - 26., 70.);
+            self.hot.push((rect, i));
+            let selected = i == self.index;
+            let ink = if selected { Color::BLACK } else { c };
+            list.rect(rect, c.alpha(if selected { 0.95 } else { 0.06 }));
+            list.set_clip(Some(rect));
+            let kind = if s.fos {
+                "FOS"
+            } else if s.path.ends_with(QUICK) {
+                "Rapide"
+            } else if s.path.ends_with(AUTO) {
+                "Auto"
+            } else {
+                "REngine"
+            };
+            list.text(
+                Rect::new(x + 36., y + 1., left - 56., 35.),
+                format!("[{kind}]  {}   Niv. {}", s.info.name, s.info.level),
+                FontId(2),
+                ink,
+                Align::Left,
+            );
+            list.text(
+                Rect::new(x + 36., y + 33., left - 56., 35.),
+                format!("{}   {}", s.info.time, s.info.location),
+                FontId(2),
+                ink,
+                Align::Left,
+            );
+            list.set_clip(None);
+        }
+        let s = &self.slots[self.index];
+        list.image(
+            Rect::new(right, 203., rw, rw * 9. / 16.),
+            PREVIEW,
+            Color::WHITE,
+        );
+        let y = 221. + rw * 9. / 16.;
+        list.set_clip(Some(Rect::new(right, y, rw, 209.)));
+        list.push(ui::Command::Text {
+            rect: Rect::new(right, y, rw, 93.),
+            text: s
+                .path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            font: FontId(2),
+            color: Color::WHITE,
+            align: Align::Left,
+            wrap: true,
+            scale: 0.9,
+        });
+        let note = if s.fos {
+            "Fallout New Vegas • import partiel. Le fichier d'origine reste intact."
+        } else {
+            "Sauvegarde REngine"
+        };
+        list.push(ui::Command::Text {
+            rect: Rect::new(right, y + 96., rw, 110.),
+            text: note.into(),
+            font: FontId(2),
+            color: c,
+            align: Align::Left,
+            wrap: true,
+            scale: 0.9,
+        });
+        list.set_clip(None);
+        list.rect(Rect::new(x + 26., 760., width - 52., 2.), c.dim(0.6));
+        list.text(
+            Rect::new(x + 28., 780., width - 56., 48.),
+            "[Entrée / clic]  Valider       [Molette]  Parcourir       [Échap]  Retour",
+            FontId(2),
+            c,
+            Align::Left,
+        );
+    }
+}
+impl Session {
+    pub(crate) fn browsing(&self) -> bool {
+        self.browser.is_some()
+    }
+    pub(crate) fn navigate(&mut self, delta: i32) {
+        if let Some(b) = &mut self.browser {
+            b.index = (b.index as i32 + delta).rem_euclid(b.slots.len() as i32) as usize
+        }
+    }
+    pub(crate) fn hover(&mut self, point: [f32; 2]) -> bool {
+        if let Some(b) = &mut self.browser
+            && let Some((_, i)) = b.hot.iter().find(|(rect, _)| rect.contains(point))
+        {
+            b.index = *i;
+            return true;
+        }
+        false
+    }
+    pub(crate) fn overlay(
+        &mut self,
+        renderer: &mut crate::Renderer,
+        list: &mut ui::DrawList,
+        c: Color,
+    ) {
+        let [w, h] = ui::canvas_size(renderer.size.width, renderer.size.height);
+        if let Some(b) = &mut self.browser {
+            b.draw(renderer, list, c, w, h)
+        }
+        if let Some((msg, at)) = &self.message
+            && at.elapsed().as_secs() < 5
+        {
+            list.rect(Rect::new(0., 24., w, 56.), Color::BLACK.alpha(0.85));
+            list.text(Rect::new(0., 32., w, 44.), msg, FontId(2), c, Align::Center);
+        }
+    }
+}
+impl App {
+    pub(crate) fn check_saves(&mut self) {
+        self.menu.has_saves = !slots(&self.opts.saves).is_empty();
+    }
+    pub(crate) fn browse(&mut self) {
+        let slots = slots(&self.opts.saves);
+        if slots.is_empty() {
+            self.save_notice("Aucune sauvegarde compatible.".into());
+            return;
+        }
+        self.saves.browser = Some(Browser {
+            slots,
+            index: 0,
+            hot: vec![],
+            shown: None,
+        });
+    }
+    pub(crate) fn continue_game(&mut self) {
+        if let Some(slot) = slots(&self.opts.saves).first() {
+            self.request_load(&slot.path)
+        } else {
+            self.save_notice("Aucune sauvegarde.".into())
+        }
+    }
+    pub(crate) fn browser_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::ArrowUp | KeyCode::KeyW => self.saves.navigate(-1),
+            KeyCode::ArrowDown | KeyCode::KeyS => self.saves.navigate(1),
+            KeyCode::PageUp => self.saves.navigate(-(PER_PAGE as i32)),
+            KeyCode::PageDown => self.saves.navigate(PER_PAGE as i32),
+            KeyCode::Escape => self.saves.browser = None,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                let Some(b) = self.saves.browser.take() else {
+                    return;
+                };
+                self.request_load(&b.slots[b.index].path)
+            }
+            _ => {}
+        }
+    }
+}

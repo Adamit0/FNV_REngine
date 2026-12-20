@@ -114,6 +114,7 @@ const SKILL_PER_LUCK: f32 = 0.5;
 /// (`fAVDHealthEnduranceMult` et `fAVDHealthLevelMult`) mais pas celui-ci.
 const BASE_HEALTH: f32 = 100.0;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Character {
     pub name: String,
     pub level: u32,
@@ -131,7 +132,10 @@ pub struct Character {
 impl Character {
     /// Le personnage tel qu'il commence une partie, calculé d'après les réglages du plugin.
     pub fn new(esm: &EsmContents) -> Self {
-        let special = [STARTING_SPECIAL; 7];
+        Self::from_stats(esm, "Le Courrier".into(), 1, [STARTING_SPECIAL; 7])
+    }
+
+    pub fn from_stats(esm: &EsmContents, name: String, level: u32, special: [u8; 7]) -> Self {
         let luck = special[Special::Luck.index()] as f32;
 
         let skills = std::array::from_fn(|i| {
@@ -142,7 +146,6 @@ impl Character {
             value.clamp(0.0, 100.0) as u8
         });
 
-        let level = 1;
         let value = |name: &str, default: f32| esm.setting(name, default);
         let attribute = |s: Special| special[s.index()] as f32;
 
@@ -152,7 +155,7 @@ impl Character {
             + level as f32 * value("fAVDHealthLevelMult", 5.0);
 
         Self {
-            name: "Le Courrier".to_string(),
+            name,
             level,
             special,
             skills,

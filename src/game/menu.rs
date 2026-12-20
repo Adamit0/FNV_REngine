@@ -100,6 +100,9 @@ pub enum Action {
     None,
     /// Charger le monde et entrer en jeu.
     NewGame,
+    Continue,
+    Load,
+    Save,
     /// Revenir au jeu.
     Resume,
     OpenPipboy,
@@ -163,6 +166,7 @@ fn yes(b: bool) -> &'static str {
 }
 
 pub struct Menu {
+    pub has_saves: bool,
     pub screen: Screen,
     pub palette: Palette,
     /// Entrée mise en évidence. Le son du survol ne doit se jouer qu'au moment où elle change,
@@ -194,6 +198,7 @@ pub struct Menu {
 impl Menu {
     pub fn new(palette: Palette) -> Self {
         let mut menu = Self {
+            has_saves: false,
             screen: Screen::Main,
             movie_size: [1280.0, 720.0],
             palette,
@@ -222,8 +227,7 @@ impl Menu {
     pub fn go_to(&mut self, screen: Screen) {
         self.screen = screen;
         self.hot.clear();
-        // La sélection part de la première entrée active : au menu principal, « Continuer » est
-        // en tête mais éteinte tant qu'il n'y a pas de sauvegarde.
+        // La sélection part de la première entrée active.
         let entries = self.entries(&EsmContents::default());
         self.selected = entries.iter().position(|e| e.enabled).unwrap_or(0);
     }
@@ -258,18 +262,22 @@ impl Menu {
     fn entries(&self, esm: &EsmContents) -> Vec<Entry> {
         let text = |name: &str, fallback: &str| esm.text(name, fallback).to_string();
 
+        let available = |label: String, action| {
+            if self.has_saves { Entry::on(label, action) } else { Entry::off(label) }
+        };
         match self.screen {
             Screen::Main => vec![
-                Entry::off(text("sContinue", "Continuer")),
+                available(text("sContinue", "Continuer"), Action::Continue),
                 Entry::on(text("sNewGame", "Nouvelle partie"), Action::NewGame),
-                Entry::off(text("sLoad", "Charger")),
+                available(text("sLoad", "Charger"), Action::Load),
                 Entry::off(text("sSettings", "Options")),
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
             Screen::Pause => vec![
                 Entry::on(text("sContinue", "Continuer"), Action::Resume),
                 Entry::on("Pip-Boy", Action::OpenPipboy),
-                Entry::off(text("sSaveGame", "Sauvegarder la partie")),
+                Entry::on(text("sSaveGame", "Sauvegarder la partie"), Action::Save),
+                available(text("sLoad", "Charger"), Action::Load),
                 Entry::on(text("sMainMenu", "Menu"), Action::MainMenu),
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
@@ -657,6 +665,18 @@ mod tests {
         assert_eq!(m.selected, 1, "la liste boucle, en sautant « Continuer »");
         m.move_selection(-1, &esm);
         assert_eq!(m.selected, 4);
+    }
+
+    #[test]
+    fn existing_slots_enable_continue_and_load() {
+        let esm = EsmContents::default();
+        let mut m = menu(Screen::Main);
+        m.has_saves = true;
+        m.go_to(Screen::Main);
+        assert_eq!(m.activate(&esm), Action::Continue);
+        m.move_selection(1, &esm);
+        m.move_selection(1, &esm);
+        assert_eq!(m.activate(&esm), Action::Load);
     }
 
     #[test]

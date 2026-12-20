@@ -32,5 +32,5 @@ mod parse;
 
 // Seulement ce que le jeu consomme aujourd'hui : les états de quête et du joueur sont là parce que
 // le Pip-Boy les affiche.
-pub use exec::{Activation, Effect, Frame, Machine, PlayerState, QuestState};
+pub use exec::{Activation, Effect, Frame, Machine, MachineSave, PlayerState, QuestState};
 pub use parse::{parse_fragment, parse_script};

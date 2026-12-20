@@ -1,0 +1,654 @@
+//! Sauvegardes REngine et passerelle vers les fichiers FOS de New Vegas.
+mod browser;
+mod fos;
+
+use crate::{App, Character, Command, EsmContents, Mode, Screen, script, ui};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use image::RgbImage;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+type Result<T> = std::result::Result<T, String>;
+const MAGIC: &[u8; 8] = b"RENGSV01";
+const MAX_FILE: usize = 128 * 1024 * 1024;
+const MAX_STATE: usize = 32 * 1024 * 1024;
+const THUMB: (u32, u32) = (384, 216);
+const QUICK: &str = "Rapide.reng";
+const AUTO: &str = "Auto.reng";
+
+#[derive(Serialize, Deserialize)]
+struct Info {
+    name: String,
+    level: u32,
+    location: String,
+    time: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct State {
+    character: Character,
+    machine: script::MachineSave,
+    elapsed: u64,
+    location: String,
+    cell: u32,
+    feet: [f32; 3],
+    outdoor: Option<[f32; 3]>,
+    yaw: f32,
+    pitch: f32,
+    god: bool,
+    day: u32,
+    hour: f32,
+    hidden: HashSet<u32>,
+    vertical: f32,
+    grounded: bool,
+    center: Option<(i32, i32)>,
+    world: String,
+    esm: String,
+}
+impl State {
+    fn time(&self) -> String {
+        format!(
+            "{:03}.{:02}.{:02}",
+            self.elapsed / 3600,
+            self.elapsed / 60 % 60,
+            self.elapsed % 60
+        )
+    }
+    fn info(&self) -> Info {
+        Info {
+            name: self.character.name.clone(),
+            level: self.character.level,
+            location: self.location.clone(),
+            time: self.time(),
+        }
+    }
+    fn validate(&self) -> Result<()> {
+        if self
+            .feet
+            .iter()
+            .chain(self.outdoor.iter().flatten())
+            .any(|x| !x.is_finite() || x.abs() > 1.0e7)
+            || self
+                .center
+                .is_some_and(|(x, y)| x.unsigned_abs() > 65535 || y.unsigned_abs() > 65535)
+            || !self.yaw.is_finite()
+            || !self.vertical.is_finite()
+            || !self.pitch.is_finite()
+            || self.pitch.abs() > 91.
+            || !(0.0..24.).contains(&self.hour)
+            || self.day > 10_000_000
+            || self.elapsed > 1_000_000_000
+            || self.character.name.is_empty()
+            || self.character.name.len() > 512
+            || !(1..=10000).contains(&self.character.level)
+            || !self.character.special.iter().all(|n| (1..=10).contains(n))
+            || self
+                .machine
+                .player
+                .inventory
+                .values()
+                .any(|&v| v <= 0 || v > 100_000_000)
+        {
+            return Err("données de partie hors limites".into());
+        }
+        Ok(())
+    }
+}
+
+struct Loaded {
+    state: State,
+    base: Option<Vec<u8>>,
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn bytes(path: &Path) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(path)
+        .map_err(err)?
+        .take((MAX_FILE + 1) as u64)
+        .read_to_end(&mut b)
+        .map_err(err)?;
+    if b.len() > MAX_FILE {
+        return Err("fichier de sauvegarde trop volumineux".into());
+    }
+    Ok(b)
+}
+fn take_block<'a>(input: &mut &'a [u8], max: usize) -> Result<&'a [u8]> {
+    let (size, rest) = input.split_at_checked(4).ok_or("taille absente")?;
+    let n = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+    if n > max {
+        return Err("bloc de sauvegarde trop volumineux".into());
+    }
+    let (block, tail) = rest.split_at_checked(n).ok_or("sauvegarde tronquée")?;
+    *input = tail;
+    Ok(block)
+}
+fn block(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend((b.len() as u32).to_le_bytes());
+    out.extend(b);
+}
+fn compress(data: &[u8]) -> Result<Vec<u8>> {
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+    z.write_all(data).map_err(err)?;
+    z.finish().map_err(err)
+}
+fn decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let mut result = Vec::new();
+    ZlibDecoder::new(data)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut result)
+        .map_err(err)?;
+    if result.len() > limit {
+        return Err("bloc décompressé trop grand".into());
+    }
+    Ok(result)
+}
+fn native(state: &State, shot: &RgbImage, base: Option<&[u8]>) -> Result<Vec<u8>> {
+    state.validate()?;
+    let mut b = MAGIC.to_vec();
+    let info = serde_json::to_vec(&state.info()).map_err(err)?;
+    if info.len() > 8192 || shot.dimensions() != THUMB {
+        return Err("aperçu invalide".into());
+    }
+    block(&mut b, &info);
+    block(&mut b, shot.as_raw());
+    // Lister les parties ne décompresse ni la VM ni le modèle FOS.
+    let json = serde_json::to_vec(state).map_err(err)?;
+    if json.len() > MAX_STATE {
+        return Err("état trop volumineux".into());
+    }
+    block(&mut b, &compress(&json)?);
+    if let Some(base) = base {
+        block(&mut b, &compress(base)?);
+    } else {
+        block(&mut b, &[]);
+    }
+    if b.len() > MAX_FILE {
+        return Err("sauvegarde trop volumineuse".into());
+    }
+    Ok(b)
+}
+fn decode(b: Vec<u8>, esm: &EsmContents) -> Result<Loaded> {
+    if b.starts_with(fos::MAGIC) {
+        return Ok(Loaded {
+            state: fos::read(&b, esm)?,
+            base: Some(b),
+        });
+    }
+    let mut input = b
+        .strip_prefix(MAGIC)
+        .ok_or("format de sauvegarde inconnu")?;
+    let _: Info = serde_json::from_slice(take_block(&mut input, 8192)?).map_err(err)?;
+    if take_block(&mut input, THUMB.0 as usize * THUMB.1 as usize * 3)?.len()
+        != THUMB.0 as usize * THUMB.1 as usize * 3
+    {
+        return Err("aperçu incomplet".into());
+    }
+    let data = decompress(take_block(&mut input, MAX_FILE)?, MAX_STATE)?;
+    let state: State = serde_json::from_slice(&data).map_err(err)?;
+    state.validate()?;
+    let base = take_block(&mut input, MAX_FILE)?;
+    if !input.is_empty() {
+        return Err("fin de sauvegarde inattendue".into());
+    }
+    let base = if base.is_empty() {
+        None
+    } else {
+        let b = decompress(base, MAX_FILE)?;
+        fos::info(&b)?;
+        Some(b)
+    };
+    Ok(Loaded { state, base })
+}
+
+fn stamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(err)?;
+    let tmp = parent.join(format!(".rengine-{}-{}.tmp", std::process::id(), stamp()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(err)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(b)?;
+        file.sync_all()?;
+        drop(file);
+        if replace {
+            fs::rename(&tmp, path)
+        } else {
+            // Le lien publie le fichier complet sans jamais remplacer une partie existante.
+            fs::hard_link(&tmp, path)
+        }
+    })();
+    let _ = fs::remove_file(&tmp);
+    result.map_err(|e| format!("{} : {e}", path.display()))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Options {
+    pub dir: Option<PathBuf>,
+    pub load: Option<PathBuf>,
+    pub save: Option<PathBuf>,
+    pub export: Option<PathBuf>,
+    pub template: Option<PathBuf>,
+}
+impl Options {
+    fn dir(&self) -> PathBuf {
+        self.dir.clone().unwrap_or_else(|| {
+            let home = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .unwrap_or_default();
+            PathBuf::from(home).join("Documents/My Games/FalloutNV/Saves")
+        })
+    }
+    fn local(&self) -> PathBuf {
+        self.dir().join("REngine")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    initial_center: Option<(i32, i32)>,
+    pending: Option<Loaded>,
+    base: Option<Vec<u8>>,
+    elapsed: f64,
+    browser: Option<browser::Browser>,
+    message: Option<(String, Instant)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_roundtrip_without_installed_game() {
+        let esm = EsmContents::default();
+        let mut machine = script::MachineSave::default();
+        machine.player.inventory.insert(0xf, 42);
+        machine.player.notes.push(123);
+        machine.quests.entry(80).or_default().stages_done.insert(3);
+        machine.globals.insert("timescale".into(), 15.);
+        let mut state = State {
+            character: Character::from_stats(&esm, "André".into(), 3, [5; 7]),
+            machine,
+            elapsed: 3661,
+            location: "Abri".into(),
+            cell: 0x123,
+            feet: [-2., 4., 7.5],
+            outdoor: Some([10., 11., 12.]),
+            yaw: 123.,
+            pitch: -40.,
+            god: false,
+            day: 2,
+            hour: 13.75,
+            hidden: HashSet::from([777]),
+            vertical: -1.,
+            grounded: false,
+            center: Some((-1, 5)),
+            world: "WastelandNV".into(),
+            esm: "FalloutNV.esm".into(),
+        };
+        state.character.health = 12.;
+        let shot = RgbImage::new(THUMB.0, THUMB.1);
+        let mut data = native(&state, &shot, None).unwrap();
+        let loaded = decode(data.clone(), &esm).unwrap();
+        assert!(loaded.base.is_none());
+        assert_eq!(loaded.state.time(), "001.01.01");
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            serde_json::to_value(&loaded.state).unwrap()
+        );
+        data.pop();
+        assert!(decode(data, &esm).is_err());
+        state.feet[0] = f32::NAN;
+        assert!(native(&state, &shot, None).is_err());
+    }
+
+    #[test]
+    #[ignore = "nécessite les sauvegardes locales de New Vegas"]
+    fn installed_fos_roundtrips() {
+        let mut count = 0;
+        let esm = EsmContents::default();
+        for entry in fs::read_dir(Options::default().dir()).unwrap().flatten() {
+            let p = entry.path();
+            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fos")) {
+                continue;
+            }
+            let b = bytes(&p).unwrap();
+            assert!(fos::read(&b[..b.len() - 1], &esm).is_err());
+            let mut s = fos::read(&b, &esm).unwrap_or_else(|e| panic!("{} : {e}", p.display()));
+            println!(
+                "{} : {:08x} {:?}, {} objets, {} quêtes",
+                p.display(),
+                s.cell,
+                s.feet,
+                s.machine.player.inventory.len(),
+                s.machine.quests.len()
+            );
+            assert!(!s.machine.player.inventory.is_empty());
+            let shot = RgbImage::new(THUMB.0, THUMB.1);
+            let restored = decode(native(&s, &shot, Some(&b)).unwrap(), &esm).unwrap();
+            assert_eq!(restored.base.as_ref(), Some(&b));
+            assert_eq!(
+                restored.state.machine.player.inventory,
+                s.machine.player.inventory
+            );
+            s.character.name = "André REngine".into();
+            s.feet[0] += 10.0;
+            s.hour = 13.25;
+            *s.machine.player.inventory.entry(0xf).or_default() += 42;
+            let out = fos::export(&b, &s, &shot, false).unwrap();
+            let after = fos::read(&out, &esm).unwrap();
+            assert_eq!(after.feet, s.feet);
+            assert_eq!(after.character.name, s.character.name);
+            assert_eq!(after.machine.player.inventory, s.machine.player.inventory);
+            assert_eq!(after.hour, s.hour);
+            assert_eq!(after.machine.quests.len(), s.machine.quests.len());
+            count += 1;
+        }
+        assert!(count > 0);
+    }
+    #[test]
+    fn rejects_truncated_data() {
+        for magic in [MAGIC.as_slice(), fos::MAGIC] {
+            let mut data = magic.to_vec();
+            for _ in 0..200 {
+                assert!(decode(data.clone(), &EsmContents::default()).is_err());
+                data.push(0xff);
+            }
+        }
+    }
+    #[test]
+    fn new_files_never_replace_originals() {
+        let path = std::env::temp_dir().join(format!("rengine-{}.fos", stamp()));
+        publish(&path, b"first", false).unwrap();
+        assert!(publish(&path, b"second", false).is_err());
+        assert_eq!(bytes(&path).unwrap(), b"first");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+impl App {
+    pub(crate) fn save_notice(&mut self, text: String) {
+        println!("[Sauvegarde] {text}");
+        self.console.print(&text);
+        self.saves.message = Some((text, Instant::now()));
+    }
+    fn capture_state(&mut self) -> Result<(State, RgbImage)> {
+        if !self.world_loaded
+            || self.wake.is_some()
+            || !matches!(self.opts.command, Command::Map)
+            || !matches!(self.menu.screen, Screen::Playing | Screen::Pause)
+        {
+            return Err("sauvegarde indisponible sur cet écran".into());
+        }
+        let renderer = self.renderer.as_mut().ok_or("rendu indisponible")?;
+        let camera = renderer.camera();
+        let god = self.player.mode == Mode::God;
+        let mut feet = self.player.feet;
+        if god {
+            feet = camera.position;
+            feet[2] -= self.scene.movement.eye_height;
+        }
+        let location = self
+            .scene
+            .interiors
+            .get(&self.scene.here)
+            .map(|m| m.name.clone())
+            .or_else(|| {
+                let contents = &self.scene.contents;
+                let world = contents.worldspace_by_editor_id(&self.opts.world.worldspace)?;
+                contents.names.get(&world.form_id).cloned()
+            })
+            .unwrap_or_else(|| self.opts.world.worldspace.clone());
+        let state = State {
+            feet,
+            god,
+            cell: self.scene.here,
+            yaw: camera.yaw.to_degrees(),
+            pitch: camera.pitch.to_degrees(),
+            vertical: self.player.vertical_speed,
+            grounded: self.player.on_ground,
+            day: self.scene.sky.days().floor() as u32,
+            hour: self.scene.sky.hour(),
+            character: self.character.clone(),
+            machine: self.scene.machine.snapshot(),
+            hidden: self.hidden.clone(),
+            outdoor: Some(self.outdoor_feet),
+            location,
+            elapsed: self.saves.elapsed as u64,
+            center: Some(self.opts.world.center_cell),
+            world: self.opts.world.worldspace.clone(),
+            esm: self.opts.esm.clone(),
+        };
+        state.validate()?;
+        renderer.set_interface(&ui::DrawList::default());
+        let pixels = renderer.render_to_image(THUMB.0, THUMB.1);
+        let rgba =
+            image::RgbaImage::from_raw(THUMB.0, THUMB.1, pixels).ok_or("capture impossible")?;
+        Ok((state, image::DynamicImage::ImageRgba8(rgba).into_rgb8()))
+    }
+    fn write_game(&mut self, path: &Path, replace: bool) -> Result<()> {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("reng"))
+        {
+            return Err("extension .reng requise".into());
+        }
+        let (s, shot) = self.capture_state()?;
+        let data = native(&s, &shot, self.saves.base.as_deref())?;
+        publish(path, &data, replace)?;
+        self.menu.has_saves = true;
+        println!("[Sauvegarde] {} octets dans {}", data.len(), path.display());
+        Ok(())
+    }
+    fn write_export(&mut self, path: &Path, template: Option<&Path>) -> Result<()> {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("fos"))
+        {
+            return Err("extension .fos requise".into());
+        }
+        let (s, shot) = self.capture_state()?;
+        let source = template.map(bytes).transpose()?;
+        let base = source
+            .as_deref()
+            .or(self.saves.base.as_deref())
+            .ok_or("choisir une sauvegarde modèle avec --fos-template")?;
+        let data = fos::export(base, &s, &shot, source.is_some())?;
+        publish(path, &data, false)?;
+        self.menu.has_saves = true;
+        println!("[FOS] Nouvelle copie : {}", path.display());
+        Ok(())
+    }
+    fn slot_save(&mut self, file: &str, replace: bool) {
+        let path = self.opts.saves.local().join(file);
+        match self.write_game(&path, replace) {
+            Ok(()) => self.save_notice(format!("Partie sauvegardée • {file}")),
+            Err(e) => self.save_notice(format!("Échec de sauvegarde : {e}")),
+        }
+    }
+    pub(crate) fn manual_save(&mut self) {
+        self.slot_save(&format!("Partie {}.reng", stamp()), false)
+    }
+    pub(crate) fn quick_save(&mut self) {
+        self.slot_save(QUICK, true)
+    }
+    pub(crate) fn auto_save(&mut self) {
+        self.slot_save(AUTO, true)
+    }
+    pub(crate) fn quick_load(&mut self) {
+        self.request_load(&self.opts.saves.local().join(QUICK))
+    }
+    fn prepare_load(&mut self, path: &Path) -> Result<()> {
+        let loaded = decode(bytes(path)?, &self.game_data)?;
+        let s = &loaded.state;
+        if !self.opts.esm.eq_ignore_ascii_case(&s.esm)
+            || !self.opts.world.worldspace.eq_ignore_ascii_case(&s.world)
+        {
+            return Err("plugin ou monde différent".into());
+        }
+        if s.cell != 0 {
+            // Vérifier la cellule avant de quitter la partie courante.
+            if self.world_loaded {
+                if !self.scene.contents.interiors.contains_key(&s.cell) {
+                    return Err("cellule intérieure absente".into());
+                }
+            } else {
+                let cells = crate::esm::load_groups(
+                    &self.opts.data_path.join(&self.opts.esm),
+                    Some(&[b"CELL"]),
+                )
+                .map_err(err)?;
+                if !cells.interiors.contains_key(&s.cell) {
+                    return Err("cellule intérieure absente".into());
+                }
+            }
+        }
+        self.saves.pending = Some(loaded);
+        self.new_game = false;
+        self.pressed.clear();
+        Ok(())
+    }
+    pub(crate) fn request_load(&mut self, path: &Path) {
+        if let Err(e) = self.prepare_load(path) {
+            self.save_notice(format!("Chargement impossible : {e}"));
+            return;
+        }
+        self.saves.message = None;
+        self.set_mouse_capture(false);
+        self.audio.silence();
+        self.menu.pick_load_screen(&self.game_data);
+        self.menu.go_to(Screen::Loading);
+        self.load_pending = true;
+    }
+    pub(crate) fn startup_load(&mut self) -> Result<()> {
+        if let Some(path) = self.opts.saves.load.take() {
+            self.prepare_load(&path)?;
+            self.opts.skip_menu = true;
+        }
+        Ok(())
+    }
+    pub(crate) fn begin_restore(&mut self) {
+        self.opts.world.center_cell = *self
+            .saves
+            .initial_center
+            .get_or_insert(self.opts.world.center_cell);
+        if let Some(load) = &self.saves.pending {
+            let s = &load.state;
+            if s.cell == 0 {
+                self.opts.world.center_cell = (
+                    (s.feet[0] / 4096.).floor() as i32,
+                    (s.feet[1] / 4096.).floor() as i32,
+                );
+            } else if let Some(c) = s.center {
+                self.opts.world.center_cell = c;
+            }
+        }
+        if let Some(r) = &mut self.renderer {
+            r.enter(0);
+            r.set_shadows(self.opts.shadows);
+        }
+    }
+
+    pub(crate) fn restore_save(&mut self) -> bool {
+        let Some(Loaded { state: s, base }) = self.saves.pending.take() else {
+            return false;
+        };
+        self.saves.base = base;
+        self.wake = None;
+        self.saves.elapsed = s.elapsed as f64;
+        self.hidden = s.hidden;
+        self.aimed = None;
+        self.notice = None;
+        self.console.open = false;
+        self.controls_allowed = !s.machine.player.controls_disabled;
+        self.character = s.character;
+        self.scene.sky.set_day(s.day);
+        self.scene.sky.set_hour(s.hour);
+        self.audio.set_hour(s.hour);
+        if let Some(r) = &mut self.renderer {
+            r.set_atmosphere(self.scene.sky.atmosphere())
+        }
+        self.outdoor_feet = s.outdoor.unwrap_or(self.player.feet);
+        self.hide_collected();
+        if !self.go_to(s.cell) {
+            self.save_notice("Cellule indisponible, retour à l'extérieur.".into());
+            return true;
+        }
+        self.scene.machine.restore(s.machine);
+        self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
+        self.player.feet = s.feet;
+        self.player.vertical_speed = s.vertical;
+        self.player.on_ground = s.grounded;
+        self.last_feet = s.feet;
+        if let Some(r) = &mut self.renderer {
+            r.set_camera_pose(self.player.eye(&self.scene.movement), s.yaw, s.pitch);
+        }
+        self.last_frame = Instant::now();
+        println!(
+            "[Sauvegarde] {} niv. {} • {} ({:08X}) • {:?} • {:.3} h • {} objets • {} quêtes",
+            self.character.name,
+            self.character.level,
+            s.location,
+            s.cell,
+            s.feet,
+            s.hour,
+            self.scene.machine.player().inventory.len(),
+            self.scene.machine.quests().len()
+        );
+        true
+    }
+
+    pub(crate) fn hide_collected(&mut self) {
+        let Some(r) = self.renderer.as_mut() else {
+            return;
+        };
+        let location = self
+            .scene
+            .interiors
+            .get(&self.scene.here)
+            .map_or(0, |m| m.location);
+        for id in &self.hidden {
+            let Some(item) = self.scene.reachables().get(*id).filter(|i| i.is_portable()) else {
+                continue;
+            };
+            let pos = item.position;
+            r.hide_at(pos, location);
+            if location == 0
+                && let Some(body) = self.scene.physics.retire_at(pos)
+            {
+                r.hide_body(body);
+            }
+        }
+    }
+    pub(crate) fn cli_save(&mut self) -> Result<()> {
+        if let Some(p) = self.opts.saves.save.take() {
+            self.write_game(&p, false)?;
+        }
+        if let Some(p) = self.opts.saves.export.take() {
+            let template = self.opts.saves.template.take();
+            self.write_export(&p, template.as_deref())?;
+        }
+        Ok(())
+    }
+}
+impl Session {
+    pub(crate) fn tick(&mut self, dt: f32) {
+        self.elapsed += dt as f64;
+    }
+}

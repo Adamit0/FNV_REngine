@@ -23,6 +23,14 @@
 *.lip
 *.fnt
 
+# Parties locales, exports et sauvegardes annexes
+*.reng
+*.fos
+*.fos.bak
+*.nvse
+*.nvse.bak
+.rengine-*.tmp
+
 # Fichiers d'assistants et d'éditeurs
 .claude/
 CLAUDE.md
