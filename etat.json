@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T20:47:08Z",
+  "updated": "2026-12-20T21:00:57Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Options audio du jeu",
-      "detail": "Je branche les curseurs du menu XML sur le mélangeur. Deux tests reproduisent le cas d’une musique déjà lancée qui restait muette après une hausse du volume.",
-      "stamp": "2026-12-20T20:47:08Z",
+      "task": "Options audio dans StartMenu",
+      "detail": "Cinq volumes affichés via le XML. Clavier et sauvegarde du profil validés sous Linux. Essais de glissement à la souris.",
+      "stamp": "2026-12-20T21:00:57Z",
       "ref": "b1bf6e1651bdca9cc296d50688a1622f7bd69b31"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:00:57Z",
+      "tests",
+      "Options audio · première vérification au clavier sous Linux",
+      "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T20:47:08Z",
       "review",
