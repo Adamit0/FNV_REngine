@@ -70,7 +70,7 @@ impl Options {
     }
 
     fn ticks(&self, i: usize) -> usize {
-        (Volume::ALL[i].value(self.volumes.levels) * TICKS as f32).round() as usize
+        (Volume::ALL[i].value(self.volumes.current) * TICKS as f32).round() as usize
     }
 
     pub fn input(&mut self, input: Input) {
@@ -88,9 +88,9 @@ impl Options {
             }
             (Page::Audio, Input::Set(i, tick)) if i < Volume::ALL.len() => {
                 self.selected = i;
-                Volume::ALL[i].set(&mut self.volumes.levels, tick.min(TICKS) as f32 / TICKS as f32);
+                Volume::ALL[i].set(&mut self.volumes.current, tick.min(TICKS) as f32 / TICKS as f32);
             }
-            (Page::Audio, Input::Defaults) => self.volumes.levels = self.volumes.defaults,
+            (Page::Audio, Input::Defaults) => self.volumes.current = self.volumes.defaults,
             _ => {}
         }
     }

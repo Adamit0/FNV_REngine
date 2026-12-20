@@ -3,7 +3,7 @@
 
 use super::mixer::Levels;
 use crate::formats::ini::Ini;
-use std::path::PathBuf;
+use crate::preferences::{Profile, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Volume {
@@ -55,119 +55,32 @@ impl Volume {
     }
 }
 
-fn read(ini: &Ini, mut levels: Levels) -> Levels {
-    for volume in Volume::ALL {
-        let value = ini.float("Audio", volume.key(), volume.value(levels));
-        volume.set(&mut levels, value);
-    }
-    levels
-}
+pub type Volumes = Profile<Levels>;
 
-fn personal(text: &str, defaults: Levels) -> Levels {
-    read(&Ini::parse(text.trim_start_matches('\u{feff}')), defaults)
-}
+impl Settings for Levels {
+    const SECTION: &'static str = "Audio";
 
-/// Ne réécrire que les valeurs connues. Conserver les commentaires et les
-/// réglages d'une autre version, même si une clé revient dans une autre section.
-fn updated(text: &str, levels: Levels) -> String {
-    let newline = if text.is_empty() || text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut output = String::new();
-    // Un éditeur Windows peut ajouter le marqueur UTF-8 en tête de fichier.
-    let text = if let Some(rest) = text.strip_prefix('\u{feff}') {
-        output.push('\u{feff}');
-        rest
-    } else {
-        text
-    };
-    let mut audio = false;
-    let mut insert = None;
-    let mut missing = Volume::ALL.to_vec();
-    for line in text.lines() {
-        let code = line.split(';').next().unwrap_or_default();
-        if let Some(name) = code.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            audio = name.trim().eq_ignore_ascii_case("Audio");
-            if audio {
-                insert = Some(output.len() + line.len() + newline.len());
-            }
-        } else if audio
-            && let Some((key, old)) = code.split_once('=')
-            && let Some(v) = Volume::ALL.into_iter().find(|v| key.trim().eq_ignore_ascii_case(v.key()))
-        {
-            missing.retain(|&m| m != v);
-            let (prefix, suffix) = line.split_at(key.len() + 1);
-            output.push_str(prefix);
-            output.push_str(&suffix.replacen(old.trim(), &v.value(levels).to_string(), 1));
-            output.push_str(newline);
-            continue;
+    fn read(ini: &Ini, mut levels: Self) -> Self {
+        for volume in Volume::ALL {
+            let value = ini.float(Self::SECTION, volume.key(), volume.value(levels));
+            volume.set(&mut levels, value);
         }
-        output.push_str(line);
-        output.push_str(newline);
-    }
-    if insert.is_none() {
-        output.push_str("[Audio]");
-        output.push_str(newline);
-    }
-    let mut added = String::new();
-    for v in missing {
-        added.push_str(&format!("{}={}{newline}", v.key(), v.value(levels)));
-    }
-    output.insert_str(insert.unwrap_or(output.len()), &added);
-    output
-}
-
-#[derive(Default)]
-pub struct Volumes {
-    pub levels: Levels,
-    pub defaults: Levels,
-    saved: Levels,
-    path: Option<PathBuf>,
-}
-
-impl Volumes {
-    pub fn load(game: &Ini) -> Self {
-        let path = std::env::home_dir()
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("Documents/My Games/FalloutNV/REngine/Audio.ini"));
-        Self::from_path(game, path)
+        levels
     }
 
-    fn from_path(game: &Ini, path: Option<PathBuf>) -> Self {
-        let defaults = read(game, Levels::default());
-        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let levels = personal(&text, defaults);
-        Self { levels, defaults, saved: levels, path }
-    }
-
-    /// Une écriture à la sortie du sous-menu, même après un glissement de souris.
-    pub fn save(&mut self) -> Result<(), String> {
-        if self.levels == self.saved {
-            return Ok(());
-        }
-        let path = self.path.as_ref().ok_or("dossier personnel introuvable")?;
-        if path.is_symlink() {
-            return Err("Audio.ini est un lien symbolique".into());
-        }
-        let current = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e.to_string()),
-        };
-        if personal(&current, self.defaults) != self.saved {
-            return Err("Audio.ini a été modifié depuis le chargement".into());
-        }
-        crate::saves::publish(path, updated(&current, self.levels).as_bytes(), true)?;
-        self.saved = self.levels;
-        Ok(())
+    fn fields(self) -> Vec<(&'static str, String)> {
+        Volume::ALL.into_iter().map(|v| (v.key(), v.value(self).to_string())).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::{personal, updated};
 
     #[test]
     fn invalid_volumes_keep_the_previous_level() {
-        let levels = read(
+        let levels = Levels::read(
             &Ini::parse(
                 "[audio]\nfDefaultEffectsVolume=-2\nfDefaultMusicVolume=NaN\nfDefaultVoiceVolume=5\nfPlayerFootVolume=inf",
             ),
@@ -210,20 +123,20 @@ mod tests {
         first.save().unwrap();
         assert!(!path.exists());
         for (i, v) in Volume::ALL.into_iter().enumerate() {
-            v.set(&mut first.levels, i as f32 * 0.15);
+            v.set(&mut first.current, i as f32 * 0.15);
         }
         first.save().unwrap();
         let mut next = load();
-        assert_eq!(next.levels, first.levels);
-        next.levels = next.defaults;
+        assert_eq!(next.current, first.current);
+        next.current = next.defaults;
         next.save().unwrap();
-        assert_eq!(load().levels.music, 0.27);
-        assert_eq!(load().levels.speech, 0.77);
-        first.levels.music = 0.99;
+        assert_eq!(load().current.music, 0.27);
+        assert_eq!(load().current.speech, 0.77);
+        first.current.music = 0.99;
         assert!(first.save().is_err());
-        assert_eq!(load().levels.music, 0.27);
+        assert_eq!(load().current.music, 0.27);
         std::fs::write(&path, [0xff, 0xfe])?;
-        next.levels.music = 0.99;
+        next.current.music = 0.99;
         assert!(next.save().is_err());
         assert_eq!(std::fs::read(&path)?, [0xff, 0xfe]);
         std::fs::remove_dir_all(root)

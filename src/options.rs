@@ -27,11 +27,11 @@ impl App {
 
     pub(crate) fn option_input(&mut self, input: Input) {
         let options = &mut self.menu.options;
-        let previous = options.volumes.levels;
+        let previous = options.volumes.current;
         let editing = options.editing();
         options.input(input);
-        if options.volumes.levels != previous {
-            self.audio.set_levels(options.volumes.levels);
+        if options.volumes.current != previous {
+            self.audio.set_levels(options.volumes.current);
             self.audio.play_interface("uimenuprevnext");
         }
         if editing && !options.editing() {

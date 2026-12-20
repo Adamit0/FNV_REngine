@@ -59,6 +59,7 @@ mod game;
 mod render;
 mod play;
 mod options;
+mod preferences;
 mod saves;
 mod vfs;
 
@@ -1554,7 +1555,7 @@ impl App {
         // La carte son s'ouvre ici : les volumes viennent du `.ini` du jeu, et la banque a besoin
         // des archives montées pour indexer ses dossiers de variantes.
         self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
-        self.audio = Audio::new(self.menu.options.volumes.levels);
+        self.audio = Audio::new(self.menu.options.volumes.current);
         self.audio.mount(vfs.clone());
 
         let t = Instant::now();
