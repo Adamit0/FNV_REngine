@@ -118,8 +118,23 @@ Conservez les rapports en dehors de `Data` afin de ne pas les indexer à leur to
 Ils contiennent les noms des fichiers et des mods, sans les données du jeu.
 Les enregistrements ESM et ESP sont hors du périmètre de cet inventaire.
 
+Ouvrez [outils/comparer.html](outils/comparer.html) dans un navigateur depuis
+votre copie locale. Pour un premier essai sans installation, cliquez sur
+**Voir l’exemple**. Déposez ensuite vos deux inventaires dans les cases
+**Avant** et **Après**. Le comparateur traite les fichiers localement.
+Il accepte les rapports HTML et JSON, ainsi que la simulation exportée
+depuis un rapport. Si l’un des rapports est partiel, seuls les chemins
+communs sont comparés. Un chemin omis ne prouve pas qu’il a disparu.
+
+Dans **Modifiés sur place**, le chemin et la source retenue restent identiques.
+**Source modifiée** peut inclure des copies identiques. Le filtre **Contenu
+différent** retrouve les changements d’octets dans les deux catégories.
+Chaque chemin ne compte qu’une fois. Les résultats et les empreintes sont
+exportables en JSON. Si un des inventaires a été créé sans `--contenu`,
+la comparaison se limite aux chemins et aux sources.
+
 Dans le rapport, **Copies identiques** sélectionne les chemins dont toutes les
-versions lisibles coïncident et pour lesquels la lecture a réussi partout.
+versions ont été lues et ont la même empreinte.
 **Remplacement identique** permet de vérifier une désactivation sans incidence
 sur les octets chargés. **Version illisible** retrouve les erreurs, y compris
 dans une archive masquée. Aucune source n’est déplacée par la simulation.
@@ -138,3 +153,7 @@ source sélectionnée et une liste vide si le chemin disparaît. Les archives
 ignorées au montage figurent dans `unavailable`, le nombre d’erreurs de parcours
 de l’installation dans `scanErrors`. Ces deux champs sont omis en l’absence
 d’erreur.
+
+Le test facultatif du comparateur nécessite Python, Playwright et Chromium.
+Lancez `python outils/test_comparateur.py` pour tester l’exemple, les exports,
+les formats incomplets et les dispositions mobile et bureau.
