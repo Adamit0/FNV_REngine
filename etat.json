@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T19:17:05Z",
+  "updated": "2026-12-20T19:29:52Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vidéo · Durée de la dernière image",
-      "detail": "Le chemin corrigé est sur le fork. Je contrôle à présent la fin de la cinématique et je teste les quatre correctifs avec le dernier travail de Pain sur les compétences.",
-      "stamp": "2026-12-20T19:17:05Z",
-      "ref": "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039"
+      "task": "Linux · Console et réglages",
+      "detail": "Je contrôle les touches mortes du clavier et la casse du nom du fichier INI sur une copie séparée. Les deux branches vidéo attendent un essai sur l’installation réelle.",
+      "stamp": "2026-12-20T19:29:52Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
@@ -37,23 +37,30 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Vidéo · 65 536 noms testés sous Linux",
-      "detail": "Avec la vidéo synthétique, l’affichage sous Linux et Windows via Wine donne la même image. Chaque suite passe 416 tests, cinq sont ignorés.",
-      "stamp": "2026-12-20T19:17:05Z",
-      "ref": "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039"
+      "task": "427 tests sur les quatre correctifs réunis",
+      "detail": "ESM, INI, chemin vidéo et dernière image fonctionnent ensemble sur b1bf6e1. Sous Linux et Windows via Wine, 427 tests passent et cinq nécessitent une installation. Les cinq commandes de saut ont chargé le terrain de test.",
+      "stamp": "2026-12-20T19:29:52Z",
+      "ref": "24591c548f3a7fea7bb87f3cb9ee9f1676e49e15"
     },
     {
       "id": "review",
       "title": "Relecture",
       "role": "Revue de code",
       "status": "done",
-      "task": "ESM · Avis favorable sur le jeu installé",
-      "detail": "Sous Windows 11, les deux graphies du nom du plugin permettent de lire les mêmes 3 189 sons dont 3 025 jouables. Le commit est disponible sur le fork.",
-      "stamp": "2026-12-20T18:11:26Z",
-      "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
+      "task": "INI · Avis favorable sous Windows 11",
+      "detail": "Les 79 textures ont été décodées avec les réglages de l’installation. Les fichiers Windows-1252 sont couverts par les tests synthétiques.",
+      "stamp": "2026-12-20T19:29:52Z",
+      "ref": "d4e34b1f5aa873e91b53504da9fbaf364a876345"
     }
   ],
   "events": [
+    [
+      "2026-12-20T19:29:52Z",
+      "tests",
+      "La dernière image prévue pour 500 ms reste visible 489 ms sous Linux et 502 ms sous Wine. Avant la correction, le moteur la retirait avant le dessin.",
+      "24591c548f3a7fea7bb87f3cb9ee9f1676e49e15",
+      "Durée de la dernière image"
+    ],
     [
       "2026-12-20T19:17:05Z",
       "tests",
