@@ -1,5 +1,18 @@
 # REngine pour Windows et Linux x64
 
+## Affichage et commandes
+
+[Préversion v0.3.0-affichage.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-affichage.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/5db398bcd28835c91fe99090dbc3719c2bd0333b)
+
+La version reprend le travail de Pain jusqu’à [1fe6b56](https://github.com/PainDe0Mie/FNV_REngine/commit/1fe6b560e942ea27d38929babb9d5d4694c2afa6). Ouvrez **Options → Affichage** pour régler la cadence, la synchronisation verticale et la définition de la scène. **FSR 1** reconstruit les contours avant le dessin des menus. **Options → Commandes** règle la visée.
+
+- [Windows x64, ZIP](v0.3.0-affichage.1/REngine-Affichage-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-affichage.1/REngine-Affichage-Linux-x64.tar.gz)
+- [Comparaison des filtres et mesures, PDF](v0.3.0-affichage.1/Affichage-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-affichage.1/SHA256SUMS.txt)
+
+Ces exécutables de test non signés nécessitent votre installation du jeu. Chaque paquet inclut un guide, deux correctifs, un essai Rust facultatif et la notice MIT du filtre AMD. Les mesures utilisent un pilote logiciel et un décor synthétique. L’exécutable Windows a été vérifié sous Wine.
+
 ## Options audio
 
 [Préversion v0.2.0-audio.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.2.0-audio.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/ddfb3c486832dda1d3cb4981b9e17814adcb0838)
