@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T08:46:38Z",
+  "updated": "2026-12-20T08:54:53Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle complet de Data",
-      "detail": "Extension du contrôle de copie aux sous-dossiers. Le relevé sera distingué de celui des seules archives à la racine.",
-      "stamp": "2026-12-20T08:46:38Z",
-      "ref": "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8"
+      "task": "Préversion Windows x64",
+      "detail": "Test du comparateur et des trois raccourcis. Préparation du ZIP Windows avec le contrôle complet de Data.",
+      "stamp": "2026-12-20T08:54:53Z",
+      "ref": "2c602940e958755d0205774e6240f8861dd832e2"
     },
     {
       "id": "inspection",
@@ -54,6 +54,27 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T08:54:08Z",
+      "tests",
+      "433 tests réussis sur Linux et sur la cible Windows sous Wine",
+      "2c602940e958755d0205774e6240f8861dd832e2",
+      "2 ignorés par cible"
+    ],
+    [
+      "2026-12-20T08:50:55Z",
+      "code",
+      "Ajout du contrôle complet à la préversion",
+      "2c602940e958755d0205774e6240f8861dd832e2",
+      "preview/windows-x64"
+    ],
+    [
+      "2026-12-20T08:50:48Z",
+      "code",
+      "Contrôle des sous-dossiers et recherche par chemin relatif",
+      "d2bbaf300e47bcb75fe4b2457a3dd389bb3de1cb",
+      "feat/resource-inspector"
+    ],
     [
       "2026-12-20T08:46:30Z",
       "tests",
