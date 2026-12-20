@@ -1,0 +1,332 @@
+//! Système de fichiers virtuel : présente le dossier `Data\` de Fallout New Vegas comme un
+//! seul arbre de fichiers, en fusionnant les archives .bsa et les fichiers "libres" (posés
+//! directement sur le disque par les mods).
+//!
+//! Règles de priorité, calquées sur celles du vrai moteur :
+//!   1. un fichier libre dans `Data\` gagne toujours sur le même chemin dans une archive ;
+//!   2. entre archives, la dernière chargée gagne — donc les DLC écrasent `Update.bsa`,
+//!      qui écrase les archives de base.
+//!
+//! C'est ce qui manquait le plus dans la version précédente : elle ne montait que
+//! `Fallout - Meshes.bsa` et les deux archives de textures, en ignorant `Update.bsa` (qui
+//! contient les correctifs d'assets officiels) et tous les DLC.
+
+pub mod bsa;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use bsa::{normalize_path, BsaArchive};
+
+/// Ordre de chargement des archives du jeu de base, tel que listé par `SArchiveList` dans
+/// `Fallout_default.ini`. Les archives absentes sont simplement ignorées.
+const BASE_ARCHIVES: &[&str] = &[
+    "Fallout - Meshes.bsa",
+    "Fallout - Misc.bsa",
+    "Fallout - Sound.bsa",
+    "Fallout - Voices1.bsa",
+    "Fallout - Textures.bsa",
+    "Fallout - Textures2.bsa",
+    "Update.bsa",
+];
+
+/// Ordre de chargement des DLC officiels (celui du gestionnaire de modules du jeu).
+const DLC_ARCHIVES: &[&str] = &[
+    "DeadMoney - Main.bsa",
+    "DeadMoney - Sounds.bsa",
+    "HonestHearts - Main.bsa",
+    "HonestHearts - Sounds.bsa",
+    "OldWorldBlues - Main.bsa",
+    "OldWorldBlues - Sounds.bsa",
+    "LonesomeRoad - Main.bsa",
+    "LonesomeRoad - Sounds.bsa",
+    "GunRunnersArsenal - Main.bsa",
+    "GunRunnersArsenal - Sounds.bsa",
+    "ClassicPack - Main.bsa",
+    "MercenaryPack - Main.bsa",
+    "TribalPack - Main.bsa",
+    "CaravanPack - Main.bsa",
+];
+
+#[derive(Debug)]
+pub enum VfsError {
+    /// Le dossier `Data\` n'existe pas ou ne contient aucune archive lisible.
+    NotMounted(String),
+    /// Le chemin demandé n'existe ni en fichier libre ni dans aucune archive montée.
+    NotFound(String),
+    /// Le fichier existe mais n'a pas pu être lu / décompressé.
+    Io(String, std::io::Error),
+}
+
+impl std::fmt::Display for VfsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VfsError::NotMounted(m) => write!(f, "VFS non monté : {m}"),
+            VfsError::NotFound(p) => write!(f, "introuvable : {p}"),
+            VfsError::Io(p, e) => write!(f, "lecture de '{p}' impossible : {e}"),
+        }
+    }
+}
+
+impl std::error::Error for VfsError {}
+
+pub struct VirtualFileSystem {
+    /// Archives montées, **de la plus prioritaire à la moins prioritaire** : la recherche
+    /// s'arrête au premier hit, ce qui donne gratuitement la sémantique « le dernier chargé
+    /// gagne » une fois la liste inversée au montage.
+    archives: Vec<BsaArchive>,
+    /// Index des fichiers libres de `Data\` (chemin normalisé -> chemin disque réel). Construit
+    /// une seule fois au montage : tester l'existence sur disque à chaque `read()` coûterait un
+    /// appel système par tentative, sur des dizaines de milliers de tentatives au chargement.
+    loose_files: HashMap<String, PathBuf>,
+    /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
+    /// être indexés comme des ressources : les `.ini` de réglages, à la racine de l'installation.
+    data_path: PathBuf,
+}
+
+impl VirtualFileSystem {
+    /// Monte le dossier `Data\` : indexe les fichiers libres puis ouvre toutes les archives
+    /// trouvées. Échoue seulement si aucune archive n'a pu être montée — un dossier valide
+    /// mais partiel (installation en cours de téléchargement, par ex.) donne un VFS utilisable.
+    pub fn mount(data_path: impl AsRef<Path>) -> Result<Self, VfsError> {
+        let t0 = Instant::now();
+        let data_path = data_path.as_ref().to_path_buf();
+
+        if !data_path.is_dir() {
+            return Err(VfsError::NotMounted(format!("{} n'est pas un dossier", data_path.display())));
+        }
+
+        println!("[VFS] Montage de {}", data_path.display());
+
+        let loose_files = index_loose_files(&data_path);
+        if !loose_files.is_empty() {
+            println!("[VFS] {} fichier(s) libre(s) indexé(s) (prioritaires sur les archives).", loose_files.len());
+        }
+
+        // Ordre de chargement : base -> DLC -> archives inconnues (mods), puis inversion pour
+        // que la recherche parte du plus prioritaire.
+        let mut load_order: Vec<String> = Vec::new();
+        load_order.extend(BASE_ARCHIVES.iter().map(|s| s.to_string()));
+        load_order.extend(DLC_ARCHIVES.iter().map(|s| s.to_string()));
+
+        let mut extra: Vec<String> = std::fs::read_dir(&data_path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let is_bsa = Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bsa"));
+                let already_known = load_order.iter().any(|k| k.eq_ignore_ascii_case(&name));
+                (is_bsa && !already_known).then_some(name)
+            })
+            .collect();
+        extra.sort();
+        if !extra.is_empty() {
+            println!("[VFS] {} archive(s) hors liste officielle détectée(s) (mods) : {}", extra.len(), extra.join(", "));
+        }
+        load_order.extend(extra);
+
+        let mut archives = Vec::new();
+        for file_name in &load_order {
+            let path = data_path.join(file_name);
+            if !path.is_file() {
+                continue;
+            }
+            match BsaArchive::open(&path) {
+                Ok(archive) => {
+                    println!(
+                        "[VFS]   + {} ({} dossiers, {} fichiers)",
+                        archive.name, archive.folder_count, archive.file_count
+                    );
+                    archives.push(archive);
+                }
+                Err(e) => eprintln!("[VFS]   ! {file_name} ignorée : {e}"),
+            }
+        }
+
+        if archives.is_empty() {
+            return Err(VfsError::NotMounted(format!(
+                "aucune archive .bsa lisible dans {}",
+                data_path.display()
+            )));
+        }
+
+        // Le dernier chargé doit gagner -> on cherche dans l'ordre inverse du chargement.
+        archives.reverse();
+
+        let total_files: u32 = archives.iter().map(|a| a.file_count).sum();
+        println!(
+            "[VFS] {} archive(s) montée(s), {} fichiers indexés en {:.2?}.",
+            archives.len(),
+            total_files,
+            t0.elapsed()
+        );
+
+        Ok(Self { archives, loose_files, data_path })
+    }
+
+    /// Lit un fichier du VFS. `path` est un chemin relatif à `Data\`, avec ou sans préfixe de
+    /// dossier, en `/` ou `\`, dans n'importe quelle casse (ex: `meshes/architecture/porte.nif`).
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, VfsError> {
+        let key = normalize_path(path);
+
+        if let Some(disk_path) = self.loose_files.get(&key) {
+            return std::fs::read(disk_path).map_err(|e| VfsError::Io(path.to_string(), e));
+        }
+
+        for archive in &self.archives {
+            if archive.contains(&key) {
+                return archive.extract(&key).map_err(|e| VfsError::Io(path.to_string(), e));
+            }
+        }
+
+        Err(VfsError::NotFound(path.to_string()))
+    }
+
+    /// `true` si le chemin existe (sans le lire ni le décompresser).
+    /// Le dossier `Data\` monté. La racine de l'installation, où vivent les `.ini`, en est le
+    /// parent.
+    pub fn data_path(&self) -> &Path {
+        &self.data_path
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        let key = normalize_path(path);
+        self.loose_files.contains_key(&key) || self.archives.iter().any(|a| a.contains(&key))
+    }
+
+    /// Lit un maillage. Les chemins `MODL` des ESM sont relatifs au dossier `Meshes\`
+    /// (ex: `architecture\porte.nif`) alors que les archives les indexent avec ce dossier
+    /// inclus : on essaie donc les deux formes.
+    pub fn read_mesh(&self, model_path: &str) -> Result<Vec<u8>, VfsError> {
+        self.read_with_prefix(model_path, "meshes")
+    }
+
+    /// Lit une texture. Les chemins stockés dans les NIF incluent en général déjà `textures\`,
+    /// mais pas toujours (certains meshes de mods, et les chemins qu'on fabrique nous-mêmes).
+    pub fn read_texture(&self, texture_path: &str) -> Result<Vec<u8>, VfsError> {
+        self.read_with_prefix(texture_path, "textures")
+    }
+
+    fn read_with_prefix(&self, path: &str, prefix: &str) -> Result<Vec<u8>, VfsError> {
+        let mut key = normalize_path(path);
+        // Quelques NIF stockent un chemin absolu depuis la racine du jeu (`Data\Textures\...`)
+        // au lieu d'un chemin relatif au dossier `Data\`. Les archives, elles, n'indexent
+        // jamais ce préfixe.
+        if let Some(stripped) = key.strip_prefix("data\\") {
+            key = stripped.to_string();
+        }
+        if key.starts_with(&format!("{prefix}\\")) {
+            return self.read(&key);
+        }
+        // Chemin sans son dossier racine : on tente d'abord la forme préfixée (le cas courant),
+        // puis la forme brute, au cas où l'archive stockerait vraiment le fichier à la racine.
+        let prefixed = format!("{prefix}\\{key}");
+        if self.exists(&prefixed) {
+            return self.read(&prefixed);
+        }
+        self.read(&key)
+    }
+
+    /// Range par dossier tous les fichiers situés sous l'un des `prefixes`.
+    ///
+    /// Un seul parcours des 180 869 chemins montés, fait une fois, plutôt qu'une recherche par
+    /// sous-chaîne à chaque déclenchement : plus de la moitié des sons du plugin ne nomment pas un
+    /// fichier mais un **dossier de variantes**, dans lequel il faut tirer au sort à chaque pas.
+    /// Refaire la recherche à chaque fois coûterait un balayage complet des archives deux fois par
+    /// seconde de marche.
+    ///
+    /// Les clés et les valeurs sont des chemins normalisés, prêts pour [`Self::read`].
+    pub fn folder_index(&self, prefixes: &[&str]) -> HashMap<String, Vec<String>> {
+        let prefixes: Vec<String> = prefixes.iter().map(|p| normalize_path(p)).collect();
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+
+        let mut add = |path: &str| {
+            if !prefixes.iter().any(|p| path.starts_with(p.as_str())) {
+                return;
+            }
+            let Some(cut) = path.rfind('\\') else { return };
+            out.entry(path[..=cut].to_string()).or_default().push(path.to_string());
+        };
+
+        for path in self.loose_files.keys() {
+            add(path);
+        }
+        for archive in &self.archives {
+            for path in archive.paths() {
+                add(path);
+            }
+        }
+
+        // Une même variante peut vivre dans deux archives ; l'ordre stable, lui, est ce qui rend
+        // le tirage reproductible d'une exécution à l'autre.
+        for files in out.values_mut() {
+            files.sort();
+            files.dedup();
+        }
+        out
+    }
+
+    /// Cherche tous les chemins contenant `needle` (insensible à la casse). Sert au
+    /// sous-commande `find` de la ligne de commande, pratique pour retrouver le nom exact
+    /// d'un asset avant de le charger.
+    pub fn find(&self, needle: &str) -> Vec<String> {
+        let needle = needle.to_lowercase().replace('/', "\\");
+        let mut hits: Vec<String> = self
+            .loose_files
+            .keys()
+            .filter(|k| k.contains(&needle))
+            .cloned()
+            .collect();
+        for archive in &self.archives {
+            hits.extend(archive.paths().filter(|p| p.contains(&needle)).map(|p| p.to_string()));
+        }
+        hits.sort();
+        hits.dedup();
+        hits
+    }
+}
+
+/// Parcourt récursivement `Data\` pour indexer les fichiers libres, en ignorant les archives
+/// elles-mêmes et les gros dossiers qui ne contiennent aucun asset qu'on sait charger.
+fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
+    /// Dossiers dont le moteur ne sait rien tirer, et qui pèsent lourd sur le disque.
+    ///
+    /// `Music\` et `Sound\` en faisaient partie tant qu'il n'y avait pas de son : ils y sont
+    /// rentrés le jour où il a fallu jouer les 199 musiques et les 48 chansons de radio que le
+    /// jeu pose là en fichiers libres, hors de toute archive. Le coût est nul — 247 entrées
+    /// contre les 180 869 des archives — mais les sauter les rendait tout bonnement introuvables.
+    const SKIPPED_DIRS: &[&str] = &["video", "shaders"];
+
+    let mut out = HashMap::new();
+    let mut stack = vec![(data_path.to_path_buf(), String::new())];
+
+    while let Some((dir, rel)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}\\{name}") };
+
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_dir() {
+                if rel.is_empty() && SKIPPED_DIRS.contains(&name.to_lowercase().as_str()) {
+                    continue;
+                }
+                stack.push((entry.path(), child_rel));
+            } else if file_type.is_file() {
+                // Les .bsa/.esm/.esp ne sont pas des assets adressables par le VFS.
+                let skip = Path::new(&name).extension().is_some_and(|ext| {
+                    ["bsa", "esm", "esp", "nam", "txt", "ini"].iter().any(|k| ext.eq_ignore_ascii_case(k))
+                });
+                if !skip {
+                    out.insert(normalize_path(&child_rel), entry.path());
+                }
+            }
+        }
+    }
+
+    out
+}

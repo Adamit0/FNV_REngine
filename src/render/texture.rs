@@ -1,0 +1,342 @@
+//! Gestion des textures GPU : décodage, mise en cache et upload.
+//!
+//! Trois corrections importantes par rapport à la version précédente, qui appelait
+//! `image::load_from_memory(...).to_rgba8()` puis uploadait un unique niveau non compressé :
+//!
+//! 1. **Les blocs compressés partent tels quels vers le GPU.** Une diffuse 1024x1024 en DXT1
+//!    occupe 512 Ko de VRAM au lieu de 4 Mo, et on économise la décompression CPU de chaque
+//!    texture au chargement.
+//! 2. **La chaîne de mips du fichier est uploadée en entier.** Sans elle, le sol et les objets
+//!    lointains scintillaient à chaque mouvement de caméra, et chaque pixel affiché tapait dans
+//!    une texture pleine résolution — le pire cas pour le cache de texture du GPU.
+//! 3. **Les textures sont dédupliquées par chemin.** Des centaines de modèles partagent les
+//!    mêmes textures de béton, de sable ou de métal ; elles n'étaient chargées, décodées et
+//!    uploadées qu'une fois par modèle.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::formats::dds::{self, DdsFormat};
+
+/// Une texture décodée côté CPU, prête à être uploadée. Volontairement `Send` : la préparation
+/// (lecture VFS + décodage) tourne sur les threads rayon, l'upload sur le thread GPU.
+pub enum PreparedTexture {
+    /// Cas courant : données par blocs, transmises sans transformation.
+    Dds(dds::DdsImage),
+    /// Repli pour les formats que `dds` ne gère pas (DX10) ou les fichiers non-DDS.
+    Rgba8 { width: u32, height: u32, pixels: Vec<u8> },
+}
+
+impl PreparedTexture {
+    /// La texture porte-t-elle une transparence exploitable ? Voir `DdsImage::has_alpha`.
+    ///
+    /// Le repli RGBA8 en a toujours un : soit le fichier en avait un, soit `image` l'a rempli
+    /// d'opaque, et dans les deux cas l'alpha échantillonné veut dire ce qu'il dit.
+    pub fn has_alpha(&self) -> bool {
+        match self {
+            PreparedTexture::Dds(img) => img.has_alpha,
+            PreparedTexture::Rgba8 { .. } => true,
+        }
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            PreparedTexture::Dds(img) => (img.width, img.height),
+            PreparedTexture::Rgba8 { width, height, .. } => (*width, *height),
+        }
+    }
+}
+
+/// Décode des octets de texture. Purement CPU, sans accès GPU : appelable en parallèle.
+///
+/// `supports_bc` indique si le GPU sait échantillonner les formats par blocs. Dans le cas
+/// contraire (très rare sur desktop), on repasse par `image` pour obtenir du RGBA8.
+pub fn prepare(bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
+    if supports_bc {
+        if let Some(img) = dds::parse(bytes.clone()) {
+            return Some(PreparedTexture::Dds(img));
+        }
+    }
+
+    // Repli : `image` sait décoder les DDS DXT1/3/5 vers du RGBA8, ainsi que PNG/TGA/BMP pour
+    // les textures de remplacement posées en fichiers libres par les mods.
+    let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (width, height) = decoded.dimensions();
+    Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
+}
+
+/// Traduit un format DDS en format wgpu. Les diffuses sont interprétées en sRGB (elles ont été
+/// peintes dans cet espace), les canaux techniques (BC4/BC5, normal maps) restent linéaires.
+fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
+    use wgpu::TextureFormat as F;
+    match (format, srgb) {
+        (DdsFormat::Bc1, true) => F::Bc1RgbaUnormSrgb,
+        (DdsFormat::Bc1, false) => F::Bc1RgbaUnorm,
+        (DdsFormat::Bc2, true) => F::Bc2RgbaUnormSrgb,
+        (DdsFormat::Bc2, false) => F::Bc2RgbaUnorm,
+        (DdsFormat::Bc3, true) => F::Bc3RgbaUnormSrgb,
+        (DdsFormat::Bc3, false) => F::Bc3RgbaUnorm,
+        (DdsFormat::Bc4, _) => F::Bc4RUnorm,
+        (DdsFormat::Bc5, _) => F::Bc5RgUnorm,
+        (DdsFormat::Rgba8, true) => F::Rgba8UnormSrgb,
+        (DdsFormat::Rgba8, false) => F::Rgba8Unorm,
+    }
+}
+
+pub struct TextureManager {
+    pub layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// Chemin normalisé -> bind group partagé.
+    cache: HashMap<String, Arc<wgpu::BindGroup>>,
+    /// Texture blanche 1x1, pour tout matériau sans diffuse ou dont la texture a échoué.
+    default: Arc<wgpu::BindGroup>,
+    supports_bc: bool,
+    uploaded_bytes: u64,
+}
+
+impl TextureManager {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, supports_bc: bool, max_anisotropy: u16) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Texture Bind Group Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        // Filtrage trilinéaire + anisotropie : indispensable sur le sol du Mojave, vu à
+        // rasance sur des dizaines de milliers d'unités.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Sampler diffus"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: max_anisotropy.max(1),
+            ..Default::default()
+        });
+
+        let default = Arc::new(create_solid_bind_group(device, queue, &layout, &sampler, [255, 255, 255, 255]));
+
+        Self {
+            layout,
+            sampler,
+            cache: HashMap::new(),
+            default,
+            supports_bc,
+            uploaded_bytes: 0,
+        }
+    }
+
+    pub fn supports_bc(&self) -> bool {
+        self.supports_bc
+    }
+
+    pub fn default_bind_group(&self) -> Arc<wgpu::BindGroup> {
+        self.default.clone()
+    }
+
+    pub fn cached_count(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Mémoire GPU consommée par les textures uploadées, en octets.
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes
+    }
+
+    /// Récupère un bind group déjà en cache.
+    pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
+        self.cache.get(key).cloned()
+    }
+
+    /// Uploade une texture préparée et la met en cache sous `key`. Si `key` est déjà connue, la
+    /// version en cache est renvoyée sans rien uploader.
+    pub fn insert(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        prepared: PreparedTexture,
+    ) -> Arc<wgpu::BindGroup> {
+        if let Some(existing) = self.cache.get(key) {
+            return existing.clone();
+        }
+
+        let Some(view) = self.upload(device, queue, key, prepared) else {
+            return self.default.clone();
+        };
+
+        let bind_group = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(key),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        }));
+
+        self.cache.insert(key.to_string(), bind_group.clone());
+        bind_group
+    }
+
+    /// Uploade une texture et rend sa vue, sans bind group ni cache.
+    ///
+    /// C'est la voie du ciel : ses textures ne se dessinent pas une par une comme les matériaux du
+    /// décor mais toutes ensemble dans un même bind group — quatre couches de nuages, la lune —
+    /// que le shader échantillonne d'un seul tenant.
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        prepared: PreparedTexture,
+    ) -> Option<wgpu::TextureView> {
+        let (width, height) = prepared.dimensions();
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let (format, mip_count) = match &prepared {
+            PreparedTexture::Dds(img) => (wgpu_format(img.format, true), usable_mip_count(img)),
+            PreparedTexture::Rgba8 { .. } => (wgpu::TextureFormat::Rgba8UnormSrgb, 1),
+        };
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(key),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        match &prepared {
+            PreparedTexture::Dds(img) => {
+                for level in 0..mip_count as usize {
+                    let Some((w, h, data)) = img.mip(level) else { continue };
+                    write_level(queue, &texture, level as u32, w, h, data, img.format);
+                    self.uploaded_bytes += data.len() as u64;
+                }
+            }
+            PreparedTexture::Rgba8 { width, height, pixels } => {
+                write_level(queue, &texture, 0, *width, *height, pixels, DdsFormat::Rgba8);
+                self.uploaded_bytes += pixels.len() as u64;
+            }
+        }
+
+        Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+    }
+
+    /// Vide le cache (changement de scène). Les bind groups encore référencés par des groupes
+    /// de rendu restent valides grâce au comptage de références.
+    pub fn clear(&mut self) {
+        self.cache.clear();
+        self.uploaded_bytes = 0;
+    }
+}
+
+/// Nombre de niveaux de mips réellement uploadables.
+///
+/// Pour un format par blocs, wgpu exige que la largeur et la hauteur d'une copie soient des
+/// multiples de la taille de bloc (4). Les derniers niveaux d'une chaîne complète (2x2, 1x1)
+/// ne le sont pas et font échouer la validation, alors qu'ils ne représentent qu'une poignée
+/// d'octets : on s'arrête au dernier niveau qui reste aligné.
+fn usable_mip_count(img: &dds::DdsImage) -> u32 {
+    if !img.format.is_block_compressed() {
+        return img.mip_count();
+    }
+    let usable = (0..img.mip_count())
+        .take_while(|&level| {
+            img.mip(level as usize)
+                .is_some_and(|(w, h, _)| w % 4 == 0 && h % 4 == 0)
+        })
+        .count() as u32;
+    usable.max(1)
+}
+
+fn write_level(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    level: u32,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    format: DdsFormat,
+) {
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(format.bytes_per_row(width)),
+            rows_per_image: Some(format.rows(height)),
+        },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+}
+
+fn create_solid_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    rgba: [u8; 4],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Texture par défaut (blanche)"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &rgba,
+        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+        size,
+    );
+
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Bind group par défaut"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}

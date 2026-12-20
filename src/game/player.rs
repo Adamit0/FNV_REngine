@@ -1,0 +1,430 @@
+//! Le personnage à la première personne : où sont ses pieds, ce qui l'y retient, et à quelle
+//! vitesse il se déplace.
+//!
+//! Les vitesses ne sont pas inventées : elles viennent des `GMST` du plugin, comme dans le jeu
+//! d'origine. La gravité, elle, n'y figure pas — c'est un réglage du monde Havok, et elle se
+//! déduit de l'échelle du moteur (voir `UNITS_PER_METRE`).
+
+use crate::formats::esm::EsmContents;
+use crate::game::collision::CollisionWorld;
+
+/// Combien d'unités du jeu font un mètre.
+///
+/// C'est l'échelle du monde Havok de Gamebryo : les corps rigides des `.nif` sont exprimés dans
+/// une unité qui vaut très exactement 69,99 unités de jeu, et c'est elle qui relie les constantes
+/// physiques réelles aux distances du plugin. Un humain d'1,80 m mesure donc environ 126 unités —
+/// ce qui recoupe bien la taille des portes et des étages du décor.
+pub const UNITS_PER_METRE: f32 = 69.99;
+
+/// Hauteur des yeux au-dessus des pieds : 1,70 m à l'échelle du moteur.
+const EYE_HEIGHT: f32 = 1.70 * UNITS_PER_METRE;
+
+/// Hauteur du saut, en unités du jeu. Fallout 3 la publiait dans un `GMST` (`fJumpHeightMin`) que
+/// New Vegas n'a pas conservé ; on garde sa valeur, qui donne le même saut mou et haut.
+const JUMP_HEIGHT: f32 = 76.0;
+
+/// Multiplicateur de course rapide. Celui-ci n'a aucun équivalent dans le jeu : c'est un confort
+/// de moteur, pour traverser 500 000 unités de désert sans y passer la soirée.
+const SPRINT_MULT: f32 = 3.0;
+
+/// Rayon du corps : la demi-largeur d'épaules d'un adulte, 25 cm à l'échelle du moteur.
+///
+/// C'est le seul chiffre du personnage qui n'ait pas d'équivalent dans les données du jeu — la
+/// capsule du joueur vit dans l'exécutable d'origine, pas dans le plugin. Le décor confirme qu'il
+/// laisse le passage : le battant de `wastelandhomeextdoorint.nif` mesure 96 unités de large, sa
+/// coque Havok 92, contre 35 pour le diamètre du personnage.
+pub const BODY_RADIUS: f32 = 0.25 * UNITS_PER_METRE;
+
+/// Hauteur du corps, du sol au sommet du crâne : les yeux sont dix centimètres plus bas.
+pub const BODY_HEIGHT: f32 = EYE_HEIGHT + 0.10 * UNITS_PER_METRE;
+
+/// Comment le point de vue se déplace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Marche au sol, soumise à la gravité.
+    FirstPerson,
+    /// Vol libre, sans gravité ni sol : le mode « god » de la touche `²`.
+    God,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::FirstPerson => "première personne",
+            Mode::God => "god mode (vol libre)",
+        }
+    }
+}
+
+/// Les constantes de déplacement, telles que le jeu les déclare.
+#[derive(Debug, Clone, Copy)]
+pub struct Movement {
+    /// Vitesse de marche, en unités par seconde (`fMoveBaseSpeed`).
+    pub walk: f32,
+    /// Vitesse de course (`fMoveBaseSpeed * fMoveRunMult`), le régime normal du joueur.
+    pub run: f32,
+    /// Accélération de la pesanteur, en unités par seconde carrée.
+    pub gravity: f32,
+    /// Vitesse verticale initiale d'un saut, calculée pour atteindre `JUMP_HEIGHT`.
+    pub jump_speed: f32,
+    pub eye_height: f32,
+}
+
+impl Default for Movement {
+    fn default() -> Self {
+        Self::from_settings(&EsmContents::default())
+    }
+}
+
+impl Movement {
+    /// Lit les constantes dans les réglages du plugin, avec les valeurs de New Vegas en repli.
+    pub fn from_settings(esm: &EsmContents) -> Self {
+        let walk = esm.setting("fMoveBaseSpeed", 77.0).max(1.0);
+        let gravity = 9.81 * UNITS_PER_METRE;
+        Self {
+            walk,
+            run: walk * esm.setting("fMoveRunMult", 4.0).max(1.0),
+            gravity,
+            // Vitesse nécessaire pour culminer à `JUMP_HEIGHT` : v = racine(2 g h).
+            jump_speed: (2.0 * gravity * JUMP_HEIGHT).sqrt(),
+            eye_height: EYE_HEIGHT,
+        }
+    }
+}
+
+/// Ce que les touches demandent pour ce pas de simulation.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Input {
+    /// Avancer (+1) ou reculer (-1), déjà normalisé avec `right` par l'appelant.
+    pub forward: f32,
+    /// Aller à droite (+1) ou à gauche (-1).
+    pub right: f32,
+    pub jump: bool,
+    /// Course rapide (Maj).
+    pub sprint: bool,
+    /// Marche (Ctrl) : la vitesse lente du jeu, au lieu de la course par défaut.
+    pub walk: bool,
+}
+
+/// Ce qui porte le personnage sous les pieds.
+///
+/// La distinction qui compte est entre les deux derniers. Dehors, sortir des cellules chargées
+/// veut dire qu'on ne sait rien du sol : tomber serait tomber sans fin, donc on garde l'altitude.
+/// Dans une pièce close, il n'y a pas davantage de relief — mais le plancher est là, sous la forme
+/// d'un maillage comme un autre. Confondre les deux cas laissait le joueur flotter dans le saloon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ground {
+    /// Le relief est connu ici, à cette altitude.
+    Terrain(f32),
+    /// Pas de relief, mais du décor solide : la gravité s'applique, la collision rattrape.
+    Solid,
+    /// Rien de chargé : le personnage conserve son altitude.
+    Void,
+}
+
+/// Le personnage : sa position au sol et son état vertical.
+pub struct Player {
+    /// Position des pieds, en unités du jeu.
+    pub feet: [f32; 3],
+    /// Vitesse verticale, positive vers le haut.
+    pub vertical_speed: f32,
+    /// `true` quand les pieds touchent le sol — ce qui autorise le saut.
+    pub on_ground: bool,
+    pub mode: Mode,
+}
+
+impl Player {
+    pub fn new(feet: [f32; 3], mode: Mode) -> Self {
+        Self { feet, vertical_speed: 0.0, on_ground: false, mode }
+    }
+
+    /// Position de la caméra : les yeux, au-dessus des pieds.
+    pub fn eye(&self, movement: &Movement) -> [f32; 3] {
+        [self.feet[0], self.feet[1], self.feet[2] + movement.eye_height]
+    }
+
+    /// Passe en marche ou en vol libre.
+    ///
+    /// `eye` est la position actuelle de la caméra : en repassant en marche, le personnage
+    /// reprend pied juste dessous, puis retombe si le sol est plus bas. Sans ça, quitter le vol
+    /// libre à mi-hauteur téléporterait le point de vue là où il était avant de décoller.
+    ///
+    /// Renvoie `false` si le mode demandé était déjà le sien — la console s'en sert pour ne pas
+    /// annoncer un changement qui n'a pas eu lieu.
+    pub fn set_mode(&mut self, mode: Mode, eye: [f32; 3], movement: &Movement) -> bool {
+        if self.mode == mode {
+            return false;
+        }
+        self.mode = mode;
+        self.feet = [eye[0], eye[1], eye[2] - movement.eye_height];
+        self.vertical_speed = 0.0;
+        self.on_ground = false;
+        true
+    }
+
+    /// Dégage le personnage du décor solide et le pose dessus s'il y a lieu.
+    ///
+    /// Le relief ne suffit pas à choisir une altitude d'apparition : un plancher, une véranda ou
+    /// une passerelle passent au-dessus du terrain qu'ils recouvrent, et y apparaître reviendrait
+    /// à commencer la partie coincé entre les lattes. Renvoie de combien il a fallu le remonter.
+    pub fn settle(&mut self, solid: &CollisionWorld) -> f32 {
+        let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
+        let lift = contact.position[2] - self.feet[2];
+        self.feet = contact.position;
+        self.on_ground |= contact.grounded;
+        lift
+    }
+
+    /// Avance la simulation d'un pas et renvoie la nouvelle position des yeux.
+    ///
+    /// `solid` est le décor qui l'arrête — murs, rochers, meubles. Il passe **après** le relief :
+    /// le terrain dit où est le sol, le décor a ensuite le dernier mot sur la position, car un
+    /// plancher de bâtiment se trouve presque toujours au-dessus du terrain qu'il recouvre.
+    pub fn step(
+        &mut self,
+        ground: Ground,
+        solid: &CollisionWorld,
+        yaw: f32,
+        input: Input,
+        movement: &Movement,
+        dt: f32,
+    ) -> [f32; 3] {
+        let speed = if input.walk { movement.walk } else { movement.run }
+            * if input.sprint { SPRINT_MULT } else { 1.0 };
+
+        // Le déplacement suit le lacet seul : lever les yeux vers le ciel ne doit pas faire
+        // décoller, contrairement à la caméra libre qui avance dans l'axe du regard.
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        self.feet[0] += (cos_yaw * input.forward + sin_yaw * input.right) * speed * dt;
+        self.feet[1] += (sin_yaw * input.forward - cos_yaw * input.right) * speed * dt;
+
+        match ground {
+            Ground::Void => {
+                self.vertical_speed = 0.0;
+                self.on_ground = false;
+            }
+            Ground::Terrain(_) | Ground::Solid => {
+                if input.jump && self.on_ground {
+                    self.vertical_speed = movement.jump_speed;
+                    self.on_ground = false;
+                }
+                self.vertical_speed -= movement.gravity * dt;
+                self.feet[2] += self.vertical_speed * dt;
+
+                // Le plancher du relief, quand il y en a un. Dans une pièce close il n'y en a
+                // aucun : c'est `solid` qui rattrape la chute, un pas plus bas.
+                if let Ground::Terrain(altitude) = ground {
+                    if self.feet[2] <= altitude {
+                        self.feet[2] = altitude;
+                        self.vertical_speed = 0.0;
+                        self.on_ground = true;
+                    }
+                }
+            }
+        }
+
+        let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
+        self.feet = contact.position;
+        // Se poser sur une caisse, c'est être au sol : on peut y sauter, et surtout la chute
+        // doit s'arrêter là. Sans cette remise à zéro, la vitesse continuerait de croître sous
+        // le plancher jusqu'à dépasser le rayon de la capsule en une image — et à le traverser.
+        if contact.grounded {
+            self.on_ground = true;
+            self.vertical_speed = self.vertical_speed.max(0.0);
+        }
+
+        self.eye(movement)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// Un décor posé droit, sans rotation.
+    const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    /// Un marcheur, ses constantes, et un monde sans rien de solide : la plupart de ces essais
+    /// ne portent que sur la gravité et le clavier.
+    fn walker(z: f32) -> (Player, Movement, CollisionWorld) {
+        (
+            Player::new([0.0, 0.0, z], Mode::FirstPerson),
+            Movement::default(),
+            CollisionWorld::default(),
+        )
+    }
+
+    /// Le personnage lâché en l'air doit se poser sur le sol, et y rester.
+    #[test]
+    fn falls_onto_the_ground_and_stays_there() {
+        let (mut player, movement, solid) = walker(500.0);
+        for _ in 0..120 {
+            player.step(Ground::Terrain(100.0), &solid, 0.0, Input::default(), &movement, DT);
+        }
+        assert!(player.on_ground, "le personnage doit avoir atterri");
+        assert!((player.feet[2] - 100.0).abs() < 1e-3, "altitude {}", player.feet[2]);
+        assert_eq!(player.vertical_speed, 0.0);
+    }
+
+    /// Un saut doit culminer à peu près à la hauteur annoncée. La marge tient au pas de temps
+    /// discret : le sommet tombe rarement pile sur une image.
+    #[test]
+    fn a_jump_reaches_about_its_nominal_height() {
+        let (mut player, movement, solid) = walker(0.0);
+        player.step(Ground::Terrain(0.0), &solid, 0.0, Input::default(), &movement, DT);
+        assert!(player.on_ground);
+
+        let jump = Input { jump: true, ..Input::default() };
+        let mut apex: f32 = 0.0;
+        player.step(Ground::Terrain(0.0), &solid, 0.0, jump, &movement, DT);
+        for _ in 0..200 {
+            player.step(Ground::Terrain(0.0), &solid, 0.0, Input::default(), &movement, DT);
+            apex = apex.max(player.feet[2]);
+        }
+        assert!((apex - JUMP_HEIGHT).abs() < 5.0, "sommet du saut à {apex}");
+        assert!(player.on_ground, "le saut doit retomber");
+    }
+
+    /// Dans une pièce close il n'y a pas de relief, et le personnage doit quand même tomber : son
+    /// plancher est un maillage, et c'est la collision qui l'arrête. Confondre ce cas avec « rien
+    /// n'est chargé » le laissait flotter à mi-hauteur du Prospector Saloon.
+    #[test]
+    fn without_terrain_but_over_solid_ground_one_still_falls() {
+        let (mut player, movement, solid) = walker(500.0);
+        for _ in 0..30 {
+            player.step(Ground::Solid, &solid, 0.0, Input::default(), &movement, DT);
+        }
+        assert!(player.feet[2] < 500.0, "altitude {} : la gravité doit s'appliquer", player.feet[2]);
+        assert!(player.vertical_speed < 0.0, "il doit être en train de tomber");
+    }
+
+    /// Hors des cellules chargées, en revanche, on ne sait rien du sol : tomber serait tomber sans
+    /// fin. Le personnage garde alors son altitude.
+    #[test]
+    fn with_nothing_loaded_one_keeps_ones_altitude() {
+        let (mut player, movement, solid) = walker(500.0);
+        for _ in 0..30 {
+            player.step(Ground::Void, &solid, 0.0, Input::default(), &movement, DT);
+        }
+        assert_eq!(player.feet[2], 500.0);
+        assert_eq!(player.vertical_speed, 0.0);
+    }
+
+    /// Sauter n'est possible qu'appuyé sur le sol : sinon on monte indéfiniment en gardant la
+    /// touche enfoncée.
+    #[test]
+    fn cannot_jump_while_airborne() {
+        let (mut player, movement, solid) = walker(1000.0);
+        let jump = Input { jump: true, ..Input::default() };
+        for _ in 0..30 {
+            player.step(Ground::Terrain(0.0), &solid, 0.0, jump, &movement, DT);
+        }
+        assert!(player.feet[2] < 1000.0, "altitude {}", player.feet[2]);
+    }
+
+    /// Le déplacement suit le lacet et ignore le regard vertical.
+    #[test]
+    fn walks_along_the_yaw() {
+        let (mut player, movement, solid) = walker(0.0);
+        let forward = Input { forward: 1.0, ..Input::default() };
+        player.step(Ground::Terrain(0.0), &solid, std::f32::consts::FRAC_PI_2, forward, &movement, DT);
+        assert!(player.feet[0].abs() < 1e-3, "lacet 90 degrés : on avance vers +Y");
+        assert!(player.feet[1] > 0.0);
+    }
+
+    /// La course est le régime par défaut, la marche demande une touche.
+    #[test]
+    fn running_is_the_default_pace() {
+        let movement = Movement::default();
+        assert!(movement.run > movement.walk);
+
+        let (mut running, _, solid) = walker(0.0);
+        let mut walking = Player::new([0.0; 3], Mode::FirstPerson);
+        let forward = Input { forward: 1.0, ..Input::default() };
+        running.step(Ground::Terrain(0.0), &solid, 0.0, forward, &movement, DT);
+        walking.step(Ground::Terrain(0.0), &solid, 0.0, Input { walk: true, ..forward }, &movement, DT);
+        assert!(running.feet[0] > walking.feet[0]);
+    }
+
+    /// Hors des cellules chargées, il n'y a pas de sol : le personnage flotte plutôt que de
+    /// tomber sans fin.
+    #[test]
+    fn without_ground_the_altitude_is_kept() {
+        let (mut player, movement, solid) = walker(4200.0);
+        for _ in 0..120 {
+            player.step(Ground::Void, &solid, 0.0, Input::default(), &movement, DT);
+        }
+        assert_eq!(player.feet[2], 4200.0);
+    }
+
+    /// Un mur en travers du chemin doit arrêter la marche, et non se laisser traverser.
+    #[test]
+    fn a_wall_stops_the_walk() {
+        let (mut player, movement, mut solid) = walker(0.0);
+        // Un panneau vertical à trois cents unités devant, large et haut de reste.
+        let vertices = [
+            [300.0, -400.0, 0.0],
+            [300.0, 400.0, 0.0],
+            [300.0, 400.0, 400.0],
+            [300.0, -400.0, 400.0],
+        ];
+        let shape = solid.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        solid.place(shape, [0.0; 3], IDENTITY, 1.0);
+
+        let forward = Input { forward: 1.0, ..Input::default() };
+        // Deux secondes de course : de quoi parcourir mille unités s'il n'y avait rien.
+        for _ in 0..120 {
+            player.step(Ground::Terrain(0.0), &solid, 0.0, forward, &movement, DT);
+        }
+        assert!(
+            player.feet[0] < 300.0 - BODY_RADIUS + 1.0,
+            "le mur doit arrêter la marche, pieds à x = {}",
+            player.feet[0]
+        );
+        assert!(player.feet[0] > 200.0, "et l'arrêt doit se faire contre lui, pas avant");
+    }
+
+    /// Un plancher au-dessus du terrain porte le personnage : la chute s'y arrête, et il peut y
+    /// sauter. Sans quoi on tomberait au travers de tous les étages du jeu.
+    #[test]
+    fn a_floor_above_the_terrain_carries_the_walker() {
+        let (mut player, movement, mut solid) = walker(400.0);
+        let vertices = [
+            [-300.0, -300.0, 200.0],
+            [300.0, -300.0, 200.0],
+            [300.0, 300.0, 200.0],
+            [-300.0, 300.0, 200.0],
+        ];
+        let shape = solid.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        solid.place(shape, [0.0; 3], IDENTITY, 1.0);
+
+        for _ in 0..120 {
+            player.step(Ground::Terrain(0.0), &solid, 0.0, Input::default(), &movement, DT);
+        }
+        assert!(player.on_ground, "le personnage doit reposer sur le plancher");
+        assert!(
+            (player.feet[2] - 200.0).abs() < 1.0,
+            "et à sa hauteur, pas au sol du terrain : z = {}",
+            player.feet[2]
+        );
+        assert_eq!(player.vertical_speed, 0.0, "la chute doit s'être arrêtée");
+    }
+
+    /// Quitter le vol libre repose les pieds sous la caméra, pas là où on avait décollé.
+    #[test]
+    fn leaving_god_mode_lands_under_the_camera() {
+        let movement = Movement::default();
+        let mut player = Player::new([0.0, 0.0, 0.0], Mode::God);
+        let eye = [10.0, 20.0, 3000.0];
+        assert!(player.set_mode(Mode::FirstPerson, eye, &movement));
+        assert_eq!(player.mode, Mode::FirstPerson);
+        assert_eq!(player.feet[0], 10.0);
+        assert!((player.eye(&movement)[2] - 3000.0).abs() < 1e-3);
+        // Redemander le mode courant ne doit rien déplacer : la console s'en sert pour ne pas
+        // annoncer un changement, et un « oui » ici téléporterait les pieds à chaque appel.
+        assert!(!player.set_mode(Mode::FirstPerson, [0.0; 3], &movement));
+        assert_eq!(player.feet[0], 10.0);
+    }
+}

@@ -1,0 +1,784 @@
+//! Ce qui tombe, roule et se renverse : les objets que le jeu n'a pas cloués au décor.
+//!
+//! La Mojave pose 4 950 objets libres de bouger — boîtes de conserve, assiettes, capsules, pneus,
+//! caddies, motos — au milieu de 92 258 objets fixes. `formats::nif` lit dans leur `bhkRigidBody`
+//! ce qu'il faut pour les faire vivre : masse, frottement, rebond, et le régime que Havok leur
+//! applique. Ce module s'occupe du reste.
+//!
+//! **Tout commence endormi, à la pose que le plugin a donnée.** Ce n'est pas une économie de
+//! façade, c'est la seule façon correcte de procéder : les décorateurs du jeu ont posé chaque
+//! assiette à la main sur son étagère, et rien ne garantit qu'une boîte approchée par un solveur
+//! y tiendrait en équilibre. Réveiller les 4 950 objets au chargement ne ferait pas une Mojave
+//! plus vivante, elle ferait une Mojave où toute la vaisselle a glissé par terre avant que le
+//! joueur n'ait fait un pas. Le moteur d'origine ne fait pas autrement : son Havok laisse le
+//! bric-à-brac inerte jusqu'à ce qu'on le touche.
+//!
+//! Il en découle une propriété qu'on peut vérifier, et qui l'a été : une carte fraîchement chargée
+//! est celle d'avant la physique. Mesuré sur une capture de Goodsprings, l'écart entre les deux
+//! vaut 198 pixels sur 921 600 — moins que les 1 620 pixels qui séparent **deux exécutions du même
+//! binaire**, le rendu n'étant pas déterministe au bit près. Ce qui bouge ne bouge donc que parce
+//! qu'on est allé le bousculer.
+//!
+//! La forme simulée est une boîte, pas la coque Havok. Les objets libres du jeu décrivent presque
+//! tous leur collision par une `bhkConvexVerticesShape` que le moteur ne décode pas en triangles ;
+//! et quand bien même, faire tourner une coque convexe contre une soupe de triangles coûterait
+//! bien plus que ce que la scène y gagnerait. Une boîte a huit coins : elle se pose à plat, elle
+//! bascule sur une arête, elle culbute. C'est tout ce qu'on demande à une assiette qui tombe.
+
+use crate::formats::nif::RigidBodyMotion;
+use crate::game::collision::CollisionWorld;
+use crate::game::player::UNITS_PER_METRE;
+use crate::game::terrain::HeightField;
+
+/// Distance au joueur au-delà de laquelle un corps ne peut ni se réveiller ni rester éveillé.
+///
+/// Trente mètres : de quoi voir bouger ce qu'on vient de bousculer, et de quoi qu'une boîte
+/// poussée du haut d'une colline finisse sa course sous les yeux du joueur plutôt qu'en plein vol.
+const SIMULATION_REACH: f32 = 30.0 * UNITS_PER_METRE;
+
+/// Rayon du point de contact palpé à chaque coin de la boîte.
+///
+/// Un vrai coin est un point, et un point ne rencontre jamais un triangle qu'à la précision des
+/// flottants près. Une petite sphère lui donne l'épaisseur qu'il faut pour que le contact soit
+/// franc — au prix d'un objet qui repose un centimètre au-dessus du sol, ce qui ne se voit pas.
+const CONTACT_RADIUS: f32 = 0.01 * UNITS_PER_METRE;
+
+/// Sous-pas de la simulation. Le solveur y est stable, et une image lente en enchaîne plusieurs
+/// plutôt que d'avancer d'un grand pas dans lequel une boîte traverserait le sol.
+const SUBSTEP: f32 = 1.0 / 120.0;
+
+/// Nombre maximal de sous-pas par image : au-delà, le temps ralentit plutôt que la simulation
+/// n'explose. Une image à 15 Hz reste jouable, une spirale de rattrapage non.
+const MAX_SUBSTEPS: usize = 8;
+
+/// Passes du solveur de contacts par sous-pas.
+///
+/// Une seule laisse une boîte s'enfoncer dans le coin où deux surfaces la prennent en tenaille ;
+/// quatre suffisent, comme pour le dégagement du personnage.
+const SOLVER_PASSES: usize = 4;
+
+/// Part de l'enfoncement corrigée à chaque passe. Corriger tout d'un coup fait rebondir les objets
+/// sur leur propre correction ; en corriger un peu à chaque passe les pose sans les faire vibrer.
+const CORRECTION: f32 = 0.4;
+
+/// En dessous de cette vitesse d'approche, un contact ne fait plus rebondir.
+///
+/// Sans ce seuil, une boîte posée à plat rebondit indéfiniment sur des vitesses infimes que la
+/// pesanteur lui rend à chaque pas : elle grésille sur place au lieu de se taire.
+const RESTITUTION_FLOOR: f32 = 0.5 * UNITS_PER_METRE;
+
+/// Vitesses en deçà desquelles un corps est considéré immobile, et durée qu'il doit y rester avant
+/// de s'endormir.
+const SLEEP_SPEED: f32 = 0.15 * UNITS_PER_METRE;
+const SLEEP_SPIN: f32 = 0.35;
+const SLEEP_DELAY: f32 = 0.4;
+
+/// Amortissements par seconde : l'air, et surtout le frottement de roulement que le modèle de
+/// contact ne capture pas. Sans le second, une boîte de conserve roule sans fin sur un plat.
+const LINEAR_DAMPING: f32 = 0.15;
+const ANGULAR_DAMPING: f32 = 0.6;
+
+/// Chute au-delà de laquelle on renonce : le corps est passé au travers de quelque chose, et
+/// mieux vaut le rendre à sa pose d'origine que le laisser tomber indéfiniment.
+const FALL_LIMIT: f32 = 20.0 * UNITS_PER_METRE;
+
+/// Quantité de mouvement qu'une bousculade du joueur peut transmettre.
+///
+/// C'est ce qui distingue la capsule de Nuka-Cola de la moto : la première pèse 1 et part à la
+/// vitesse du joueur, la seconde pèse 600 et bouge à peine. Un simple « le corps prend la vitesse
+/// du joueur » les enverrait toutes deux au même endroit.
+const PUSH_IMPULSE: f32 = 220.0 * UNITS_PER_METRE;
+
+/// Le joueur tel que la physique le voit : une capsule qui avance.
+#[derive(Debug, Clone, Copy)]
+pub struct Walker {
+    pub feet: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+    pub velocity: [f32; 3],
+}
+
+/// Écart toléré entre deux positions de pose pour les tenir pour la même référence, en unités.
+///
+/// Les deux viennent du même flottant du plugin, recopié sans calcul : l'écart réel est nul. La
+/// marge ne fait qu'absorber un arrondi éventuel, et reste cent fois plus petite que la distance
+/// entre deux bouteilles voisines sur une étagère.
+const RETIRE_TOLERANCE: f32 = 0.5;
+
+/// Un objet libre de bouger, posé dans le monde.
+struct Solid {
+    /// Centre de la boîte dans le repère du fichier : le `.nif` n'y met pas son origine, et une
+    /// boîte qui tournerait autour de l'origine du fichier pivoterait à côté d'elle-même.
+    pivot: [f32; 3],
+    /// Demi-dimensions dans le repère du fichier, échelle du placement déjà appliquée.
+    half: [f32; 3],
+    scale: f32,
+    /// Rotation courante, en lignes comme partout ailleurs : `monde = R . local`.
+    rotation: [[f32; 3]; 3],
+    /// Centre de la boîte dans le monde.
+    position: [f32; 3],
+    velocity: [f32; 3],
+    /// Vitesse de rotation, axe et norme en radians par seconde.
+    spin: [f32; 3],
+    inverse_mass: f32,
+    /// Diagonale de l'inverse du tenseur d'inertie, dans le repère du corps.
+    inverse_inertia: [f32; 3],
+    friction: f32,
+    restitution: f32,
+    /// Rayon de la sphère qui contient la boîte quelle que soit son orientation.
+    radius: f32,
+    /// Pose d'origine, pour le filet de sécurité de `FALL_LIMIT`.
+    origin: ([f32; 3], [[f32; 3]; 3]),
+    /// Position de la référence telle que le plugin la pose : l'origine du fichier, pas le centre
+    /// de la boîte. C'est par elle qu'on retrouve le corps d'une référence qu'on ramasse.
+    placed: [f32; 3],
+    /// Le corps a quitté le monde — il est dans le sac du joueur. Il garde son numéro, que le
+    /// rendu partage, mais plus rien ne le bouge ni ne le réveille.
+    retired: bool,
+    awake: bool,
+    /// Temps passé sous les seuils d'immobilité.
+    still: f32,
+}
+
+/// Les corps libres de la zone chargée.
+#[derive(Default)]
+pub struct PhysicsWorld {
+    bodies: Vec<Solid>,
+    gravity: f32,
+    /// Corps dont la pose a changé à la dernière image : c'est la seule liste que le rendu relit.
+    moved: Vec<u32>,
+}
+
+impl PhysicsWorld {
+    pub fn new(gravity: f32) -> Self {
+        Self { bodies: Vec::new(), gravity, moved: Vec::new() }
+    }
+
+    /// Inscrit une référence libre de bouger et renvoie son numéro.
+    ///
+    /// `bounds` est la boîte du maillage **visible** dans le repère du fichier. C'est elle et non
+    /// la coque Havok qui sert de forme, faute d'avoir les triangles d'une coque convexe — et
+    /// parce qu'un objet doit s'arrêter là où on le voit s'arrêter.
+    pub fn add(
+        &mut self,
+        motion: &RigidBodyMotion,
+        bounds: ([f32; 3], [f32; 3]),
+        position: [f32; 3],
+        rotation: [[f32; 3]; 3],
+        scale: f32,
+    ) -> u32 {
+        let scale = if scale.abs() < 1e-4 { 1.0 } else { scale.abs() };
+        let (min, max) = bounds;
+        let pivot: [f32; 3] = std::array::from_fn(|a| (min[a] + max[a]) * 0.5);
+        // Une dimension nulle — un panneau plat, une plaque — donnerait une inertie infinie sur
+        // son axe. Un demi-pouce de plancher suffit à l'éviter sans se voir.
+        let half: [f32; 3] =
+            std::array::from_fn(|a| ((max[a] - min[a]) * 0.5 * scale).max(0.5));
+
+        let mass = motion.mass.max(0.1);
+        let full: [f32; 3] = std::array::from_fn(|a| half[a] * 2.0);
+        let inertia = |a: usize, b: usize| mass * (full[a] * full[a] + full[b] * full[b]) / 12.0;
+        let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+
+        self.bodies.push(Solid {
+            pivot,
+            half,
+            scale,
+            rotation,
+            position: add(position, rotate(&rotation, scaled(pivot, scale))),
+            velocity: [0.0; 3],
+            spin: [0.0; 3],
+            inverse_mass: 1.0 / mass,
+            inverse_inertia: [
+                1.0 / inertia(1, 2),
+                1.0 / inertia(0, 2),
+                1.0 / inertia(0, 1),
+            ],
+            friction: motion.friction.clamp(0.0, 1.0),
+            restitution: motion.restitution.clamp(0.0, 0.95),
+            radius,
+            origin: (add(position, rotate(&rotation, scaled(pivot, scale))), rotation),
+            placed: position,
+            retired: false,
+            awake: false,
+            still: 0.0,
+        });
+        (self.bodies.len() - 1) as u32
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Retire du monde le corps d'une référence posée à `placed`, et rend son numéro.
+    ///
+    /// La référence est retrouvée par sa position **d'origine**, et non par celle où la physique
+    /// l'a menée : c'est la seule que le plugin et le réticule connaissent. Un corps qu'on a
+    /// bousculé jusqu'à l'autre bout de la pièce se ramasse donc quand même — c'est sa position
+    /// courante, elle, qui décide où le réticule le trouve, et elle n'a rien à faire ici.
+    pub fn retire_at(&mut self, placed: [f32; 3]) -> Option<u32> {
+        let index = self
+            .bodies
+            .iter()
+            .position(|b| !b.retired && distance2(b.placed, placed) < RETIRE_TOLERANCE * RETIRE_TOLERANCE)?;
+        let body = &mut self.bodies[index];
+        body.retired = true;
+        body.awake = false;
+        body.velocity = [0.0; 3];
+        body.spin = [0.0; 3];
+        Some(index as u32)
+    }
+
+    pub fn awake_count(&self) -> usize {
+        self.bodies.iter().filter(|b| b.awake).count()
+    }
+
+    /// Les corps dont la pose a changé à la dernière image.
+    pub fn moved(&self) -> &[u32] {
+        &self.moved
+    }
+
+    /// Matrice d'instance d'un corps, dans la convention de `shaders::create_instance_raw` :
+    /// colonnes en mémoire, et l'origine du **fichier** en translation, pas le centre de la boîte.
+    pub fn model_matrix(&self, body: u32) -> [[f32; 4]; 4] {
+        let solid = &self.bodies[body as usize];
+        let r = &solid.rotation;
+        let s = solid.scale;
+        // L'origine du fichier est à `position - R . (pivot . échelle)`.
+        let origin = sub(solid.position, rotate(r, scaled(solid.pivot, s)));
+        [
+            [r[0][0] * s, r[1][0] * s, r[2][0] * s, 0.0],
+            [r[0][1] * s, r[1][1] * s, r[2][1] * s, 0.0],
+            [r[0][2] * s, r[1][2] * s, r[2][2] * s, 0.0],
+            [origin[0], origin[1], origin[2], 1.0],
+        ]
+    }
+
+    /// Sphère englobante d'un corps, pour le culling du rendu.
+    pub fn bounding_sphere(&self, body: u32) -> ([f32; 3], f32) {
+        let solid = &self.bodies[body as usize];
+        (solid.position, solid.radius)
+    }
+
+    /// Avance la simulation, réveille ce que le joueur bouscule, et endort le reste.
+    ///
+    /// Rien n'est simulé au-delà de `SIMULATION_REACH` : le balayage qui trie les corps est un
+    /// simple test de distance sur les 4 950 corps de la carte, soit moins de travail qu'une seule
+    /// grappe d'instances du culling. Ce qui coûte, c'est le solveur, et il ne voit que les corps
+    /// réveillés — une poignée, sauf à renverser une étagère entière.
+    pub fn step(&mut self, dt: f32, walker: Walker, solid: &CollisionWorld, ground: &HeightField) {
+        self.moved.clear();
+        if dt <= 0.0 {
+            return;
+        }
+
+        let reach2 = SIMULATION_REACH * SIMULATION_REACH;
+        for index in 0..self.bodies.len() {
+            if self.bodies[index].retired {
+                continue;
+            }
+            let near = distance2(self.bodies[index].position, walker.feet) <= reach2;
+            if near {
+                self.shove(index, &walker);
+            } else if self.bodies[index].awake {
+                // Trop loin pour être vu : on l'endort là où il en est. Le laisser tourner
+                // reviendrait à simuler toute la Mojave pour un caillou que personne ne regarde.
+                self.sleep(index);
+                self.moved.push(index as u32);
+            }
+        }
+
+        let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let h = (dt / steps as f32).min(SUBSTEP);
+        for _ in 0..steps {
+            for index in 0..self.bodies.len() {
+                if self.bodies[index].awake {
+                    self.integrate(index, h, solid, ground);
+                }
+            }
+        }
+
+        for index in 0..self.bodies.len() {
+            if self.bodies[index].awake {
+                self.moved.push(index as u32);
+            }
+        }
+    }
+
+    /// Réveille et pousse un corps que la capsule du joueur traverse.
+    fn shove(&mut self, index: usize, walker: &Walker) {
+        let body = &self.bodies[index];
+        // Point de l'axe de la capsule le plus proche du centre du corps.
+        let low = walker.feet[2] + walker.radius;
+        let high = walker.feet[2] + walker.height.max(walker.radius * 2.0) - walker.radius;
+        let axis = [walker.feet[0], walker.feet[1], body.position[2].clamp(low, high)];
+
+        let gap = sub(body.position, axis);
+        let span = body.radius + walker.radius;
+        if dot(gap, gap) >= span * span {
+            return;
+        }
+
+        // La poussée est **horizontale**, quelle qu'ait été la géométrie du recouvrement : le
+        // joueur est une capsule debout, et ce qu'on rencontre en marchant, on le rencontre par
+        // son flanc. Suivre l'écart en trois dimensions enfoncerait dans le sol tout ce qui est
+        // plus bas que la mi-hauteur du personnage — c'est-à-dire l'essentiel du bric-à-brac.
+        let flat = [gap[0], gap[1], 0.0];
+        let direction = match dot(flat, flat) > 1e-4 {
+            true => normalise(flat),
+            // Objet exactement sous les pieds : c'est la marche du joueur qui décide, et s'il ne
+            // marche pas, rien ne le pousse.
+            false => {
+                let step = [walker.velocity[0], walker.velocity[1], 0.0];
+                match dot(step, step) > 1e-4 {
+                    true => normalise(step),
+                    false => return,
+                }
+            }
+        };
+
+        // La vitesse d'approche du joueur, et rien de plus : marcher le long d'une caisse ne doit
+        // pas la faire décoller. Un joueur immobile pousse quand même un peu, sans quoi un objet
+        // dans lequel on s'est arrêté resterait planté dans le personnage.
+        let approach = dot(walker.velocity, direction).max(0.0) + SLEEP_SPEED * 2.0;
+        let body = &mut self.bodies[index];
+        // La quantité de mouvement disponible est plafonnée : c'est ce qui fait qu'une capsule
+        // s'envole là où une moto grogne à peine.
+        let speed = approach.min(PUSH_IMPULSE * body.inverse_mass);
+
+        body.awake = true;
+        body.still = 0.0;
+        for a in 0..3 {
+            body.velocity[a] += direction[a] * speed;
+        }
+        // Un peu de rotation : un objet poussé du pied part en tournant, jamais en glissant à
+        // plat. L'axe est vertical croisé avec la poussée, soit un basculement vers l'avant.
+        let lever = cross([0.0, 0.0, 1.0], direction);
+        for a in 0..3 {
+            body.spin[a] += lever[a] * speed * body.inverse_mass.min(1.0);
+        }
+    }
+
+    /// Un sous-pas : pesanteur, déplacement, contacts, puis sommeil éventuel.
+    fn integrate(&mut self, index: usize, dt: f32, world: &CollisionWorld, ground: &HeightField) {
+        {
+            let body = &mut self.bodies[index];
+            body.velocity[2] -= self.gravity * dt;
+            for a in 0..3 {
+                body.position[a] += body.velocity[a] * dt;
+            }
+            let spin = body.spin;
+            body.rotation = orthonormalise(&integrate_rotation(&body.rotation, spin, dt));
+
+            let linear = (1.0 - LINEAR_DAMPING * dt).max(0.0);
+            let angular = (1.0 - ANGULAR_DAMPING * dt).max(0.0);
+            for a in 0..3 {
+                body.velocity[a] *= linear;
+                body.spin[a] *= angular;
+            }
+        }
+
+        let mut touched = false;
+        for _ in 0..SOLVER_PASSES {
+            touched |= self.solve_contacts(index, world, ground);
+        }
+
+        let body = &mut self.bodies[index];
+        // Passé sous le monde : le corps a traversé quelque chose, on le rend à sa pose d'origine
+        // plutôt que de le laisser tomber pour l'éternité.
+        if body.origin.0[2] - body.position[2] > FALL_LIMIT {
+            (body.position, body.rotation) = body.origin;
+            self.sleep(index);
+            return;
+        }
+
+        let body = &mut self.bodies[index];
+        let slow = dot(body.velocity, body.velocity) < SLEEP_SPEED * SLEEP_SPEED
+            && dot(body.spin, body.spin) < SLEEP_SPIN * SLEEP_SPIN;
+        // Un corps ne s'endort qu'appuyé sur quelque chose : lent en plein vol, c'est le sommet
+        // d'une trajectoire, pas un objet posé.
+        body.still = match slow && touched {
+            true => body.still + dt,
+            false => 0.0,
+        };
+        if body.still >= SLEEP_DELAY {
+            self.sleep(index);
+        }
+    }
+
+    /// Une passe du solveur : contacts aux huit coins, impulsions, puis dégagement du plus profond.
+    ///
+    /// Les impulsions s'appliquent contact par contact — un coin qui rebondit ne doit pas empêcher
+    /// les autres de le faire — mais le **dégagement** ne retient que le plus profond. Sommer les
+    /// huit éjecterait à la verticale une boîte simplement posée à plat, dont les quatre coins bas
+    /// sont enfoncés du même cheveu.
+    fn solve_contacts(
+        &mut self,
+        index: usize,
+        world: &CollisionWorld,
+        ground: &HeightField,
+    ) -> bool {
+        let corners = self.corners(index);
+        let mut deepest: Option<([f32; 3], f32)> = None;
+        let mut touched = false;
+
+        for corner in corners {
+            let mut contacts: [Option<([f32; 3], f32)>; 2] = [None, None];
+            // Le relief d'abord : c'est le sol de la Mojave, celui que 80 % des objets touchent.
+            if let Some(height) = ground.height_at(corner[0], corner[1]) {
+                if corner[2] < height {
+                    contacts[0] = Some((ground_normal(ground, corner), height - corner[2]));
+                }
+            }
+            // Puis le décor solide : planchers, tables, rochers — tout ce qui passe au-dessus.
+            contacts[1] = world.sphere_contact(corner, CONTACT_RADIUS);
+
+            for (normal, depth) in contacts.into_iter().flatten() {
+                touched = true;
+                self.apply_impulse(index, corner, normal);
+                if deepest.is_none_or(|(_, d)| depth > d) {
+                    deepest = Some((normal, depth));
+                }
+            }
+        }
+
+        if let Some((normal, depth)) = deepest {
+            let body = &mut self.bodies[index];
+            for a in 0..3 {
+                body.position[a] += normal[a] * depth * CORRECTION;
+            }
+        }
+        touched
+    }
+
+    /// Impulsion normale et frottement tangentiel en un point de contact.
+    fn apply_impulse(&mut self, index: usize, at: [f32; 3], normal: [f32; 3]) {
+        let body = &mut self.bodies[index];
+        let lever = sub(at, body.position);
+        let point_velocity = add(body.velocity, cross(body.spin, lever));
+        let approach = dot(point_velocity, normal);
+        if approach >= 0.0 {
+            return; // le coin s'éloigne déjà : le dégagement suffira
+        }
+
+        // Masse effective au point de contact : la masse du corps plus ce que son inertie oppose
+        // à la rotation que l'impulsion lui imprimerait.
+        let angular = cross(apply_inertia(body, cross(lever, normal)), lever);
+        let denominator = body.inverse_mass + dot(normal, angular);
+        if denominator <= 1e-9 {
+            return;
+        }
+
+        // Un contact lent ne rebondit pas : voir `RESTITUTION_FLOOR`. Le seuil se mesure sur la
+        // vitesse d'approche, pas sur l'enfoncement, qui n'est qu'une conséquence.
+        let bounce = match -approach > RESTITUTION_FLOOR {
+            true => body.restitution,
+            false => 0.0,
+        };
+        let magnitude = -(1.0 + bounce) * approach / denominator;
+        push(body, lever, scaled(normal, magnitude));
+
+        // Frottement : la part de la vitesse qui glisse le long de la surface, freinée jusqu'à
+        // concurrence de ce que la loi de Coulomb autorise.
+        let point_velocity = add(body.velocity, cross(body.spin, lever));
+        let sliding = sub(point_velocity, scaled(normal, dot(point_velocity, normal)));
+        let speed2 = dot(sliding, sliding);
+        if speed2 < 1e-6 {
+            return;
+        }
+        let tangent = normalise(sliding);
+        let angular = cross(apply_inertia(body, cross(lever, tangent)), lever);
+        let denominator = body.inverse_mass + dot(tangent, angular);
+        if denominator <= 1e-9 {
+            return;
+        }
+        let limit = body.friction * magnitude;
+        let along = (-dot(point_velocity, tangent) / denominator).clamp(-limit, limit);
+        push(body, lever, scaled(tangent, along));
+    }
+
+    /// Les huit coins de la boîte, dans le monde.
+    fn corners(&self, index: usize) -> [[f32; 3]; 8] {
+        let body = &self.bodies[index];
+        std::array::from_fn(|i| {
+            let local: [f32; 3] =
+                std::array::from_fn(|a| match i >> a & 1 { 0 => -body.half[a], _ => body.half[a] });
+            add(body.position, rotate(&body.rotation, local))
+        })
+    }
+
+    fn sleep(&mut self, index: usize) {
+        let body = &mut self.bodies[index];
+        body.awake = false;
+        body.still = 0.0;
+        body.velocity = [0.0; 3];
+        body.spin = [0.0; 3];
+    }
+}
+
+/// Applique une impulsion au centre de masse et au levier qui va avec.
+fn push(body: &mut Solid, lever: [f32; 3], impulse: [f32; 3]) {
+    for a in 0..3 {
+        body.velocity[a] += impulse[a] * body.inverse_mass;
+    }
+    let torque = apply_inertia(body, cross(lever, impulse));
+    for a in 0..3 {
+        body.spin[a] += torque[a];
+    }
+}
+
+/// Multiplie un vecteur du monde par l'inverse du tenseur d'inertie.
+///
+/// Le tenseur est diagonal dans le repère du **corps** : on y ramène le vecteur, on divise axe par
+/// axe, et on le renvoie dans le monde. C'est ce qui fait qu'une planche bascule plus volontiers
+/// dans le sens de sa longueur que dans celui de son épaisseur.
+fn apply_inertia(body: &Solid, v: [f32; 3]) -> [f32; 3] {
+    let local: [f32; 3] = std::array::from_fn(|a| {
+        body.rotation[0][a] * v[0] + body.rotation[1][a] * v[1] + body.rotation[2][a] * v[2]
+    });
+    let scaled: [f32; 3] = std::array::from_fn(|a| local[a] * body.inverse_inertia[a]);
+    rotate(&body.rotation, scaled)
+}
+
+/// Fait tourner une matrice d'une vitesse angulaire pendant `dt`.
+///
+/// L'approximation au premier ordre `R' = R + (w x R) dt` suffit aux vitesses du jeu et ne demande
+/// pas de quaternion ; ce qu'elle coûte, c'est une orthonormalisation derrière — sans quoi la
+/// matrice se déforme d'image en image et finit par étirer l'objet.
+fn integrate_rotation(r: &[[f32; 3]; 3], spin: [f32; 3], dt: f32) -> [[f32; 3]; 3] {
+    let mut out = *r;
+    for column in 0..3 {
+        let axis = [r[0][column], r[1][column], r[2][column]];
+        let delta = cross(spin, axis);
+        for row in 0..3 {
+            out[row][column] += delta[row] * dt;
+        }
+    }
+    out
+}
+
+/// Redresse une matrice de rotation qui a dérivé, par Gram-Schmidt sur ses colonnes.
+fn orthonormalise(r: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let column = |m: &[[f32; 3]; 3], c: usize| [m[0][c], m[1][c], m[2][c]];
+    let x = normalise(column(r, 0));
+    let y = column(r, 1);
+    let y = normalise(sub(y, scaled(x, dot(y, x))));
+    let z = cross(x, y);
+    [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
+}
+
+/// Normale du relief sous un point, par différences finies.
+///
+/// Le pas est celui de la grille de hauteurs du jeu : plus fin, on lirait deux fois le même sommet
+/// et la normale serait toujours verticale.
+fn ground_normal(ground: &HeightField, at: [f32; 3]) -> [f32; 3] {
+    const STEP: f32 = 64.0;
+    let sample = |dx: f32, dy: f32| ground.height_at(at[0] + dx, at[1] + dy);
+    let slope = |lo: Option<f32>, hi: Option<f32>| match (lo, hi) {
+        (Some(lo), Some(hi)) => (hi - lo) / (2.0 * STEP),
+        _ => 0.0,
+    };
+    normalise([
+        -slope(sample(-STEP, 0.0), sample(STEP, 0.0)),
+        -slope(sample(0.0, -STEP), sample(0.0, STEP)),
+        1.0,
+    ])
+}
+
+// --- Petite algèbre, en lignes comme le reste du moteur -------------------------------------
+
+fn rotate(r: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|a| r[a][0] * v[0] + r[a][1] * v[1] + r[a][2] * v[2])
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn scaled(v: [f32; 3], k: f32) -> [f32; 3] {
+    std::array::from_fn(|i| v[i] * k)
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalise(v: [f32; 3]) -> [f32; 3] {
+    let length = dot(v, v).sqrt();
+    match length > 1e-6 {
+        true => scaled(v, 1.0 / length),
+        false => [0.0, 0.0, 1.0],
+    }
+}
+
+fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = sub(a, b);
+    dot(d, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const GRAVITY: f32 = 9.81 * UNITS_PER_METRE;
+
+    fn motion(mass: f32) -> RigidBodyMotion {
+        RigidBodyMotion { mass, friction: 0.5, restitution: 0.4, system: 4, dynamic: true }
+    }
+
+    /// Une boîte de dix unités de côté, posée à `z`.
+    fn crate_at(world: &mut PhysicsWorld, z: f32, mass: f32) -> u32 {
+        world.add(&motion(mass), ([-5.0; 3], [5.0; 3]), [0.0, 0.0, z], IDENTITY, 1.0)
+    }
+
+    fn walker_at(feet: [f32; 3], velocity: [f32; 3]) -> Walker {
+        Walker { feet, radius: 17.0, height: 120.0, velocity }
+    }
+
+    /// Un sol plat à l'altitude zéro, sous toute la zone de test.
+    fn flat_ground() -> HeightField {
+        use crate::formats::esm::LAND_GRID;
+        let mut ground = HeightField::default();
+        for gx in -1..=1 {
+            for gy in -1..=1 {
+                ground.insert((gx, gy), &[[0.0; LAND_GRID]; LAND_GRID]);
+            }
+        }
+        ground
+    }
+
+    /// Rien ne bouge tant que personne n'y touche : c'est la propriété qui garantit qu'une carte
+    /// fraîchement chargée est celle que les décorateurs du jeu ont composée.
+    #[test]
+    fn nothing_stirs_until_someone_touches_it() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let body = crate_at(&mut world, 500.0, 10.0);
+        let before = world.model_matrix(body);
+
+        let far = walker_at([100_000.0, 0.0, 0.0], [0.0; 3]);
+        for _ in 0..120 {
+            world.step(1.0 / 60.0, far, &CollisionWorld::default(), &flat_ground());
+        }
+
+        assert_eq!(world.awake_count(), 0);
+        assert_eq!(world.model_matrix(body), before, "un corps endormi ne bouge pas d'un cheveu");
+    }
+
+    /// Une boîte réveillée en l'air tombe, puis s'arrête sur le relief et finit par s'endormir.
+    #[test]
+    fn a_woken_crate_falls_and_settles_on_the_ground() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let body = crate_at(&mut world, 400.0, 10.0);
+        let ground = flat_ground();
+        // Le joueur passe à côté de la caisse, à hauteur de torse : c'est son flanc qui la touche.
+        let walker = walker_at([0.0, -20.0, 340.0], [0.0, 40.0, 0.0]);
+
+        // Une seule bousculade, puis le joueur s'écarte : le reste est de la chute libre.
+        world.step(1.0 / 60.0, walker, &CollisionWorld::default(), &ground);
+        assert_eq!(world.awake_count(), 1, "le joueur dans la boîte doit la réveiller");
+
+        let away = walker_at([0.0, 0.0, 0.0], [0.0; 3]);
+        for _ in 0..600 {
+            world.step(1.0 / 60.0, away, &CollisionWorld::default(), &ground);
+        }
+
+        let height = world.bounding_sphere(body).0[2];
+        assert!(
+            (height - 5.0).abs() < 2.0,
+            "le centre d'une boîte de dix unités posée au sol est à cinq unités, pas {height}"
+        );
+        assert_eq!(world.awake_count(), 0, "posée et immobile, elle doit s'être endormie");
+    }
+
+    /// La quantité de mouvement du joueur est plafonnée : une capsule s'envole, une moto non.
+    #[test]
+    fn a_shove_moves_the_light_far_more_than_the_heavy() {
+        let ground = flat_ground();
+        let walk = walker_at([0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+
+        let mut light = PhysicsWorld::new(GRAVITY);
+        let cap = crate_at(&mut light, 5.0, 1.0);
+        let mut heavy = PhysicsWorld::new(GRAVITY);
+        let bike = crate_at(&mut heavy, 5.0, 600.0);
+
+        for _ in 0..30 {
+            light.step(1.0 / 60.0, walk, &CollisionWorld::default(), &ground);
+            heavy.step(1.0 / 60.0, walk, &CollisionWorld::default(), &ground);
+        }
+
+        let travel = |w: &PhysicsWorld, b: u32| w.bounding_sphere(b).0[0].abs();
+        assert!(
+            travel(&light, cap) > travel(&heavy, bike) * 4.0,
+            "le léger doit partir bien plus loin que le lourd : {} contre {}",
+            travel(&light, cap),
+            travel(&heavy, bike)
+        );
+    }
+
+    /// Un objet ramassé quitte la simulation : le joueur peut se tenir où il était, plus rien ne
+    /// le réveille. Et on le retrouve par sa pose d'origine, même après l'avoir bousculé.
+    #[test]
+    fn a_picked_up_body_no_longer_moves() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let ground = flat_ground();
+        let body = crate_at(&mut world, 5.0, 1.0);
+        let walk = walker_at([0.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
+        for _ in 0..10 {
+            world.step(1.0 / 60.0, walk, &CollisionWorld::default(), &ground);
+        }
+        assert_eq!(world.retire_at([0.0, 0.0, 5.0]), Some(body), "retrouvé par sa pose d'origine");
+        assert_eq!(world.retire_at([0.0, 0.0, 5.0]), None, "on ne ramasse pas deux fois le même");
+        assert_eq!(world.retire_at([300.0, 0.0, 5.0]), None);
+
+        let at = world.model_matrix(body);
+        for _ in 0..60 {
+            world.step(1.0 / 60.0, walk, &CollisionWorld::default(), &ground);
+        }
+        assert_eq!(world.awake_count(), 0);
+        assert_eq!(world.model_matrix(body), at, "un corps retiré ne bouge plus");
+    }
+
+    /// Un corps réveillé qu'on laisse loin du joueur se rendort, quoi qu'il fasse : c'est ce qui
+    /// borne le coût de la simulation à ce qui se passe autour du joueur.
+    #[test]
+    fn distance_puts_a_body_back_to_sleep() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        crate_at(&mut world, 4000.0, 10.0);
+        let ground = flat_ground();
+
+        world.step(1.0 / 60.0, walker_at([0.0, 0.0, 4000.0], [50.0, 0.0, 0.0]), &CollisionWorld::default(), &ground);
+        assert_eq!(world.awake_count(), 1);
+
+        world.step(1.0 / 60.0, walker_at([100_000.0, 0.0, 0.0], [0.0; 3]), &CollisionWorld::default(), &ground);
+        assert_eq!(world.awake_count(), 0, "hors de portée, la simulation s'arrête");
+    }
+
+    /// La rotation intégrée puis redressée reste une rotation : sans quoi les objets s'étirent.
+    #[test]
+    fn spinning_never_stretches_the_body() {
+        let mut r = IDENTITY;
+        for _ in 0..10_000 {
+            r = orthonormalise(&integrate_rotation(&r, [3.0, -1.5, 0.7], 1.0 / 120.0));
+        }
+        for column in 0..3 {
+            let axis = [r[0][column], r[1][column], r[2][column]];
+            assert!((dot(axis, axis).sqrt() - 1.0).abs() < 1e-3, "colonne {column} dénormalisée");
+        }
+        let x = [r[0][0], r[1][0], r[2][0]];
+        let y = [r[0][1], r[1][1], r[2][1]];
+        assert!(dot(x, y).abs() < 1e-3, "les axes doivent rester perpendiculaires");
+    }
+}

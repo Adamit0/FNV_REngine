@@ -1,0 +1,754 @@
+//! Les écrans du jeu : menu de démarrage, pause, chargement, HUD et Pip-Boy.
+//!
+//! Ce sont ceux du jeu d'origine, interprétés depuis ses fichiers `menus\*.xml` par
+//! [`super::tile`] : `start_menu.xml` pour le menu de démarrage et la pause, `loading_menu.xml`
+//! pour le chargement, `hud_main_menu.xml` pour le HUD, et les trois pages du Pip-Boy. Ce module
+//! fait la part du code du jeu : il décide **quoi** montrer — les entrées d'un menu, l'affiche
+//! d'un chargement, la page du Pip-Boy — et le pose dans les traits que le XML lit.
+//!
+//! Il ne connaît ni wgpu ni winit, et produit une [`DrawList`]. La navigation (entrées éteintes,
+//! sélection qui boucle) se vérifie donc par des tests unitaires, sans GPU ni fichiers du jeu ;
+//! sans écrans XML — dans les tests, ou si les archives sont introuvables — rien ne s'affiche,
+//! mais tout le reste fonctionne.
+
+use crate::formats::esm::EsmContents;
+use crate::formats::ini::Ini;
+use crate::render::ui::{self, Color, DrawList, Rect};
+
+use super::character::Character;
+use super::hud::{Hud, HudState};
+use super::pipboy::{self, Carried, PipboyScreens};
+use super::tile::draw::HotSpot;
+use super::tile::{Placement, ScreenInfo, SystemColors, TileId, Tiles};
+
+/// Les couleurs et marges de l'interface, telles que le jeu les déclare. Les écrans d'origine
+/// lisent leurs teintes dans [`SystemColors`] ; la console, qui n'a pas d'équivalent dans le
+/// jeu, se sert de celle-ci pour ressembler au reste.
+pub struct Palette {
+    /// Teinte du Pip-Boy (`iSystemColorPipboy*`), celle de tous les écrans en jeu.
+    pub pipboy: Color,
+    /// Opacité du voile posé sur la scène derrière un menu (`fMenuBackgroundOpacity`).
+    pub background_opacity: f32,
+    /// Marges de sécurité (`iSafeZoneX` / `iSafeZoneY`), en unités d'interface : `screen()`
+    /// les expose aux écrans sous les noms `cropx` et `cropy`.
+    pub safe_zone: [f32; 2],
+}
+
+impl Palette {
+    pub fn from_settings(settings: &Ini) -> Self {
+        let color = |name: &str, fallback: (u8, u8, u8)| {
+            let channel = |suffix: &str, default: u8| {
+                settings
+                    .float("Interface", &format!("iSystemColor{name}{suffix}"), default as f32)
+                    .clamp(0.0, 255.0) as u8
+            };
+            Color::rgb8(
+                channel("Red", fallback.0),
+                channel("Green", fallback.1),
+                channel("Blue", fallback.2),
+            )
+        };
+
+        Self {
+            pipboy: color("Pipboy", (26, 255, 128)),
+            background_opacity: settings.float("Interface", "fMenuBackgroundOpacity", 0.76).clamp(0.0, 1.0),
+            safe_zone: [
+                settings.float("Interface", "iSafeZoneX", 15.0).clamp(0.0, 100.0),
+                settings.float("Interface", "iSafeZoneY", 15.0).clamp(0.0, 100.0),
+            ],
+        }
+    }
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::from_settings(&Ini::default())
+    }
+}
+
+/// L'écran affiché par-dessus le jeu, s'il y en a un.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Menu principal, avant toute partie.
+    Main,
+    /// Écran de chargement d'une zone.
+    Loading,
+    /// Le jeu, avec son HUD.
+    Playing,
+    Pause,
+    Pipboy,
+}
+
+impl Screen {
+    /// `true` si l'écran attend la souris plutôt que le regard.
+    pub fn wants_cursor(self) -> bool {
+        !matches!(self, Screen::Playing)
+    }
+
+    /// `true` si le temps doit continuer à s'écouler dans le monde.
+    pub fn world_runs(self) -> bool {
+        matches!(self, Screen::Playing)
+    }
+}
+
+/// Ce qu'une entrée de menu déclenche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Rien : l'entrée est inerte, ou aucune n'a été activée.
+    None,
+    /// Charger le monde et entrer en jeu.
+    NewGame,
+    /// Revenir au jeu.
+    Resume,
+    OpenPipboy,
+    /// Retourner au menu principal.
+    MainMenu,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    label: String,
+    action: Action,
+    /// Une entrée éteinte reste affichée — elle montre où ira la fonctionnalité — mais ni la
+    /// navigation ni la souris ne s'y arrêtent. Le XML l'affiche à demi-transparence.
+    enabled: bool,
+}
+
+impl Entry {
+    fn on(label: impl Into<String>, action: Action) -> Self {
+        Self { label: label.into(), action, enabled: true }
+    }
+
+    fn off(label: impl Into<String>) -> Self {
+        Self { label: label.into(), action: Action::None, enabled: false }
+    }
+}
+
+/// Les onglets du Pip-Boy : État, Objets, Données.
+pub const PIPBOY_TABS: usize = 3;
+
+/// Les écrans XML chargés, et ce que le code y a créé.
+pub struct Interface {
+    pub tiles: Tiles,
+    pub colors: SystemColors,
+    start: Option<StartMenu>,
+    loading: Option<LoadingMenu>,
+    hud: Option<Hud>,
+    pipboy: Option<PipboyScreens>,
+}
+
+impl Interface {
+    /// Charge les écrans. Ceux qu'on ne trouve pas sont signalés et simplement absents.
+    pub fn new(mut tiles: Tiles, colors: SystemColors, esm: &EsmContents) -> Self {
+        let start = StartMenu::build(&mut tiles);
+        let loading = LoadingMenu::build(&mut tiles);
+        let hud = Hud::build(&mut tiles, esm);
+        let pipboy = PipboyScreens::build(&mut tiles);
+        println!(
+            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}.",
+            yes(start.is_some()),
+            yes(loading.is_some()),
+            yes(hud.is_some()),
+            yes(pipboy.is_some())
+        );
+        Self { tiles, colors, start, loading, hud, pipboy }
+    }
+}
+
+fn yes(b: bool) -> &'static str {
+    if b { "oui" } else { "non" }
+}
+
+pub struct Menu {
+    pub screen: Screen,
+    pub palette: Palette,
+    /// Entrée mise en évidence. Le son du survol ne doit se jouer qu'au moment où elle change,
+    /// pas à chaque mouvement de souris.
+    selected: usize,
+    /// Les zones que la souris peut désigner à la dernière image, et l'entrée de chacune.
+    hot: Vec<(Rect, usize)>,
+    /// Onglet courant du Pip-Boy.
+    pipboy_tab: usize,
+    /// Sous-onglet choisi dans chaque onglet : on retrouve « Aide » en revenant aux objets.
+    pipboy_sub: [usize; PIPBOY_TABS],
+    /// Ligne choisie dans la liste du sous-onglet courant.
+    pipboy_row: usize,
+    /// Longueur de cette liste à la dernière image : de quoi borner la sélection au clavier sans
+    /// avoir à reconstruire la liste.
+    pipboy_rows: usize,
+
+    /// Avancement du chargement, entre 0 et 1, et l'étape en cours.
+    progress: f32,
+    progress_label: String,
+    /// L'écran de chargement tiré au sort : son image et son texte.
+    load_screen: Option<(String, String)>,
+
+    interface: Option<Interface>,
+}
+
+impl Menu {
+    pub fn new(palette: Palette) -> Self {
+        let mut menu = Self {
+            screen: Screen::Main,
+            palette,
+            selected: 0,
+            hot: Vec::new(),
+            pipboy_tab: 0,
+            pipboy_sub: [0; PIPBOY_TABS],
+            pipboy_row: 0,
+            pipboy_rows: 0,
+            progress: 0.0,
+            progress_label: String::new(),
+            load_screen: None,
+            interface: None,
+        };
+        menu.go_to(Screen::Main);
+        menu
+    }
+
+    /// Branche les écrans du jeu. Sans eux, les menus fonctionnent mais ne s'affichent pas.
+    pub fn attach(&mut self, interface: Interface) {
+        self.interface = Some(interface);
+    }
+
+    // --- État -------------------------------------------------------------------------------
+
+    pub fn go_to(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.hot.clear();
+        // La sélection part de la première entrée active : au menu principal, « Continuer » est
+        // en tête mais éteinte tant qu'il n'y a pas de sauvegarde.
+        let entries = self.entries(&EsmContents::default());
+        self.selected = entries.iter().position(|e| e.enabled).unwrap_or(0);
+    }
+
+    pub fn set_progress(&mut self, fraction: f32, label: impl Into<String>) {
+        self.progress = fraction.clamp(0.0, 1.0);
+        self.progress_label = label.into();
+    }
+
+    /// Tire au sort l'écran de chargement à afficher, parmi ceux que le plugin déclare.
+    ///
+    /// Sans générateur aléatoire : l'horloge suffit à ne pas revoir la même affiche deux fois de
+    /// suite, et ça évite une dépendance pour un tirage par chargement.
+    pub fn pick_load_screen(&mut self, esm: &EsmContents) {
+        let usable: Vec<&crate::formats::esm::LoadScreen> =
+            esm.load_screens.iter().filter(|s| !s.text.is_empty()).collect();
+        if usable.is_empty() {
+            self.load_screen = None;
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0);
+        let chosen = usable[nanos % usable.len()];
+        self.load_screen = Some((chosen.texture.clone(), chosen.text.clone()));
+    }
+
+    // --- Entrées ----------------------------------------------------------------------------
+
+    /// Les entrées de l'écran courant, dans l'ordre du jeu.
+    fn entries(&self, esm: &EsmContents) -> Vec<Entry> {
+        let text = |name: &str, fallback: &str| esm.text(name, fallback).to_string();
+
+        match self.screen {
+            Screen::Main => vec![
+                Entry::off(text("sContinue", "Continuer")),
+                Entry::on(text("sNewGame", "Nouvelle partie"), Action::NewGame),
+                Entry::off(text("sLoad", "Charger")),
+                Entry::off(text("sSettings", "Options")),
+                Entry::on(text("sQuit", "Quitter"), Action::Quit),
+            ],
+            Screen::Pause => vec![
+                Entry::on(text("sContinue", "Continuer"), Action::Resume),
+                Entry::on("Pip-Boy", Action::OpenPipboy),
+                Entry::off(text("sSaveGame", "Sauvegarder la partie")),
+                Entry::on(text("sMainMenu", "Menu"), Action::MainMenu),
+                Entry::on(text("sQuit", "Quitter"), Action::Quit),
+            ],
+            // Les écrans sans entrée : le jeu, le chargement, et le Pip-Boy qui a ses onglets.
+            Screen::Loading | Screen::Playing | Screen::Pipboy => Vec::new(),
+        }
+    }
+
+    /// Rang de l'entrée mise en évidence.
+    pub fn selection(&self) -> usize {
+        match self.screen {
+            Screen::Pipboy => self.pipboy_row,
+            _ => self.selected,
+        }
+    }
+
+    /// Déplace la sélection, en sautant les entrées éteintes.
+    pub fn move_selection(&mut self, delta: i32, esm: &EsmContents) {
+        // Le Pip-Boy n'a pas d'entrées mais des listes, et elles ne bouclent pas : arrivé en bas
+        // de quarante objets, on ne veut pas se retrouver en haut d'un coup.
+        if self.screen == Screen::Pipboy {
+            let last = self.pipboy_rows.saturating_sub(1) as i32;
+            self.pipboy_row = (self.pipboy_row as i32 + delta).clamp(0, last.max(0)) as usize;
+            return;
+        }
+        let entries = self.entries(esm);
+        if entries.is_empty() || !entries.iter().any(|e| e.enabled) {
+            return;
+        }
+        let count = entries.len() as i32;
+        let mut index = self.selected as i32;
+        // Au plus un tour complet : une liste sans aucune entrée active a déjà été écartée.
+        for _ in 0..count {
+            index = (index + delta).rem_euclid(count);
+            if entries[index as usize].enabled {
+                self.selected = index as usize;
+                return;
+            }
+        }
+    }
+
+    /// Déplace la sélection sur l'entrée sous le curseur, s'il y en a une.
+    pub fn hover(&mut self, position: [f32; 2]) {
+        if let Some(&(_, index)) = self.hot.iter().find(|(rect, _)| rect.contains(position)) {
+            self.selected = index;
+        }
+    }
+
+    /// Active l'entrée sélectionnée.
+    pub fn activate(&mut self, esm: &EsmContents) -> Action {
+        let entries = self.entries(esm);
+        match entries.get(self.selected) {
+            Some(entry) if entry.enabled => entry.action,
+            _ => Action::None,
+        }
+    }
+
+    /// Active l'entrée sous le curseur — un clic n'agit que s'il tombe sur une entrée.
+    pub fn click(&mut self, position: [f32; 2], esm: &EsmContents) -> Action {
+        let Some(&(_, index)) = self.hot.iter().find(|(rect, _)| rect.contains(position)) else {
+            return Action::None;
+        };
+        self.selected = index;
+        self.activate(esm)
+    }
+
+    pub fn next_pipboy_tab(&mut self, delta: i32) {
+        self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
+        self.pipboy_row = 0;
+    }
+
+    /// Passe au sous-onglet voisin. Rend `false` si l'onglet courant n'en a pas.
+    pub fn next_pipboy_sub_tab(&mut self, delta: i32) -> bool {
+        let count = pipboy::sub_tab_count(self.pipboy_tab) as i32;
+        if count == 0 {
+            return false;
+        }
+        let sub = &mut self.pipboy_sub[self.pipboy_tab];
+        *sub = (*sub as i32 + delta).rem_euclid(count) as usize;
+        self.pipboy_row = 0;
+        true
+    }
+
+    // --- Dessin -----------------------------------------------------------------------------
+
+    /// Construit la liste de commandes de l'écran courant.
+    pub fn draw(
+        &mut self,
+        list: &mut DrawList,
+        screen_size: (u32, u32),
+        esm: &EsmContents,
+        character: &Character,
+        carried: Option<&Carried>,
+        hud_state: &HudState,
+    ) {
+        list.clear();
+        self.hot.clear();
+
+        let [width, height] = ui::canvas_size(screen_size.0, screen_size.1);
+        let canvas = Rect::new(0.0, 0.0, width, height);
+        let entries = self.entries(esm);
+        let opacity = self.palette.background_opacity;
+        let crop = self.palette.safe_zone;
+        let screen = self.screen;
+        let selected = self.selected;
+        let load_screen = self.load_screen.clone();
+        let (progress, progress_label) = (self.progress, self.progress_label.clone());
+        let pipboy_view = pipboy::View {
+            tab: self.pipboy_tab,
+            sub: self.pipboy_sub[self.pipboy_tab],
+            row: self.pipboy_row,
+        };
+
+        let Some(interface) = self.interface.as_mut() else { return };
+        interface.tiles.set_screen(ScreenInfo { width, height, crop });
+        let tiles = &mut interface.tiles;
+        let colors = interface.colors;
+
+        match screen {
+            Screen::Playing => {
+                if let Some(hud) = &interface.hud {
+                    hud.update(tiles, hud_state);
+                    tiles.draw(hud.root, list, &colors, Placement::default());
+                }
+            }
+            Screen::Main | Screen::Pause => {
+                if screen == Screen::Main {
+                    // Le fond du menu principal est une image du jeu, posée par le code sous le
+                    // menu comme le fait le moteur d'origine.
+                    list.rect(canvas, Color::BLACK);
+                    list.image(canvas, "textures\\interface\\main\\main_background.dds", Color::WHITE);
+                } else {
+                    // En pause, le monde reste visible dessous, assombri de la quantité que le
+                    // jeu déclare.
+                    list.rect(canvas, Color::BLACK.alpha(opacity));
+                }
+                if let Some(start) = interface.start.as_mut() {
+                    start.update(tiles, &entries, selected, screen == Screen::Main, width / height);
+                    let hot = tiles.draw(start.root, list, &colors, Placement::default());
+                    self.hot = start.entry_boxes(&hot);
+                }
+            }
+            Screen::Loading => {
+                list.rect(canvas, Color::BLACK);
+                if let Some(loading) = &interface.loading {
+                    let label = if progress_label.is_empty() {
+                        esm.text("sLoading", "Chargement en cours.").to_string()
+                    } else {
+                        format!("{progress_label}   {} %", (progress * 100.0).round())
+                    };
+                    loading.update(tiles, load_screen.as_ref(), &label);
+                    tiles.draw(loading.root, list, &colors, Placement::default());
+                }
+            }
+            Screen::Pipboy => {
+                list.rect(canvas, Color::BLACK);
+                if let Some(pipboy) = interface.pipboy.as_mut() {
+                    let shown = pipboy.update(tiles, pipboy_view, esm, character, carried);
+                    let placement = pipboy::placement(width, height);
+                    tiles.draw(shown.root, list, &colors, placement);
+                    // La liste a pu rétrécir depuis l'image précédente — un objet consommé, une
+                    // quête achevée.
+                    self.pipboy_row = shown.row;
+                    self.pipboy_rows = shown.rows;
+                }
+            }
+        }
+    }
+}
+
+/// Le menu de démarrage (`start_menu.xml`), qui sert aussi d'écran de pause.
+struct StartMenu {
+    root: TileId,
+    container: Option<TileId>,
+    scrollbar: Option<TileId>,
+    title: Option<TileId>,
+    version: Option<TileId>,
+    /// Les lignes créées dans la liste, et les entrées qu'elles montrent.
+    rows: Vec<TileId>,
+    shown: Vec<Entry>,
+}
+
+impl StartMenu {
+    fn build(tiles: &mut Tiles) -> Option<Self> {
+        let root = tiles.load_menu("start_menu.xml")?;
+        let container = tiles.find(root, "main_container");
+        let scrollbar = container.and_then(|c| tiles.find(c, "lb_scrollbar"));
+        Some(Self {
+            root,
+            container,
+            scrollbar,
+            title: tiles.find(root, "main_title"),
+            version: tiles.find(root, "main_version"),
+            rows: Vec::new(),
+            shown: Vec::new(),
+        })
+    }
+
+    fn update(&mut self, tiles: &mut Tiles, entries: &[Entry], selected: usize, main: bool, aspect: f32) {
+        // `user0` : vrai à partir du 16:9 ; le titre grandit alors d'un tiers.
+        tiles.set(self.root, "user0", aspect >= 16.0 / 9.0 - 0.01);
+        if let Some(title) = self.title {
+            tiles.set(title, "visible", main);
+            tiles.set(title, "alpha", 255.0);
+        }
+        if let Some(version) = self.version {
+            tiles.set(version, "visible", main);
+            tiles.set(version, "string", format!("REngine {}", env!("CARGO_PKG_VERSION")));
+        }
+
+        let Some(container) = self.container else { return };
+        if self.shown != entries {
+            for row in self.rows.drain(..) {
+                tiles.remove(row);
+            }
+            for (index, entry) in entries.iter().enumerate() {
+                let Some(row) = tiles.instantiate(container, "lb_item_template") else { break };
+                tiles.set(row, "string", entry.label.to_uppercase());
+                tiles.set(row, "listindex", index);
+                tiles.set(row, "_enabled", entry.enabled);
+                self.rows.push(row);
+            }
+            self.shown = entries.to_vec();
+        }
+
+        let item_height = tiles.num(self.root, "_item_height").max(1.0);
+        for (index, &row) in self.rows.iter().enumerate() {
+            tiles.set(row, "_y", index as f32 * item_height);
+            tiles.set(row, "_selected", index == selected);
+            tiles.set(row, "mouseover", if index == selected { 1.0 } else { 0.0 });
+        }
+        let count = self.rows.len();
+        tiles.set(container, "_alpha", 255.0);
+        tiles.set(container, "_enabled", true);
+        tiles.set(container, "_number_of_visible_items", count);
+        tiles.set(container, "_highlight_y", selected as f32 * item_height);
+        tiles.set(container, "_selected_height", item_height);
+        if let Some(scrollbar) = self.scrollbar {
+            tiles.set(scrollbar, "_number_of_items", count);
+            tiles.set(scrollbar, "_number_of_visible_items", count);
+        }
+    }
+
+    /// Les cadres des lignes actives, avec leur rang.
+    fn entry_boxes(&self, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
+        hot.iter()
+            .filter_map(|spot| {
+                let index = self.rows.iter().position(|&r| r == spot.tile)?;
+                self.shown.get(index).filter(|e| e.enabled).map(|_| (spot.rect, index))
+            })
+            .collect()
+    }
+}
+
+/// L'écran de chargement (`loading_menu.xml`).
+///
+/// Le fichier laisse au code la position de presque tout (« set in code »). L'affiche couvre
+/// l'écran ; le texte de l'écran de chargement s'inscrit dans le bandeau du bas, sur la largeur
+/// que laissent les marges ; l'avancement, que le jeu ne montre que par une roue animée, se lit
+/// dans la ligne d'information à droite.
+struct LoadingMenu {
+    root: TileId,
+    world_image: Option<TileId>,
+    tip_text: Option<TileId>,
+    tip_matte: Option<TileId>,
+    info_rect: Option<TileId>,
+    info_text: Option<TileId>,
+    objective: Option<TileId>,
+    level_progress: Option<TileId>,
+}
+
+impl LoadingMenu {
+    fn build(tiles: &mut Tiles) -> Option<Self> {
+        let root = tiles.load_menu("loading_menu.xml")?;
+        // Le menu naît transparent et le code le fait apparaître.
+        tiles.set(root, "alpha", 255.0);
+        Some(Self {
+            root,
+            world_image: tiles.find(root, "loading_world_image"),
+            tip_text: tiles.find(root, "tip_text_01"),
+            tip_matte: tiles.find(root, "tip_matte_01"),
+            info_rect: tiles.find(root, "loading_info_rect"),
+            info_text: tiles.find(root, "loading_info_text"),
+            objective: tiles.find(root, "loading_currobj_rect"),
+            level_progress: tiles.find(root, "loading_levelprog_rect"),
+        })
+    }
+
+    fn update(&self, tiles: &mut Tiles, poster: Option<&(String, String)>, label: &str) {
+        let screen = tiles.screen();
+        let margin = screen.crop[0] * 2.0;
+
+        if let Some(image) = self.world_image {
+            let file = poster.map(|(texture, _)| texture.as_str()).unwrap_or("");
+            tiles.set(image, "filename", file);
+            tiles.set(image, "visible", !file.is_empty());
+            // L'affiche garde ses couleurs : la teinte du menu, qu'elle hériterait de sa
+            // branche, est pour les textes et les traits.
+            tiles.set(image, "systemcolor", -1.0);
+        }
+        // L'objectif en cours et la progression de niveau, que le jeu affiche pendant les
+        // chargements d'une partie avancée : le moteur n'a encore ni l'un ni l'autre.
+        for rect in [self.objective, self.level_progress].into_iter().flatten() {
+            tiles.set(rect, "visible", false);
+        }
+
+        let text = poster.map(|(_, text)| text.as_str()).unwrap_or("");
+        let band = 160.0;
+        if let Some(matte) = self.tip_matte {
+            tiles.set(matte, "visible", !text.is_empty());
+            tiles.set(matte, "alpha", 255.0);
+            tiles.set(matte, "y", screen.height - band - margin);
+            tiles.set(matte, "height", band);
+        }
+        if let Some(tip) = self.tip_text {
+            tiles.set(tip, "visible", !text.is_empty());
+            tiles.set(tip, "string", text);
+            tiles.set(tip, "justify", super::tile::CENTER);
+            tiles.set(tip, "wrapwidth", screen.width - 4.0 * margin - 400.0);
+            tiles.set(tip, "x", screen.width / 2.0);
+            tiles.set(tip, "y", screen.height - band - margin + 40.0);
+        }
+        if let Some(rect) = self.info_rect {
+            tiles.set(rect, "x", screen.width - margin);
+            tiles.set(rect, "y", screen.height - margin - 40.0);
+        }
+        if let Some(info) = self.info_text {
+            tiles.set(info, "visible", true);
+            tiles.set(info, "alpha", 255.0);
+            tiles.set(info, "justify", super::tile::RIGHT);
+            tiles.set(info, "string", label);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(screen: Screen) -> Menu {
+        let mut m = Menu::new(Palette::default());
+        m.go_to(screen);
+        m
+    }
+
+    /// Les couleurs viennent de la configuration du jeu, avec celles de New Vegas en repli.
+    #[test]
+    fn the_palette_comes_from_the_configuration() {
+        let palette = Palette::from_settings(&Ini::parse(
+            "[Interface]\niSystemColorPipboyRed=10\niSystemColorPipboyGreen=20\niSystemColorPipboyBlue=30\n",
+        ));
+        assert_eq!(palette.pipboy, Color::rgb8(10, 20, 30));
+        // Non déclarée : l'opacité du voile reste celle du jeu.
+        assert_eq!(palette.background_opacity, 0.76);
+    }
+
+    /// La navigation saute les entrées éteintes, dans les deux sens, et boucle.
+    #[test]
+    fn navigation_skips_disabled_entries() {
+        let esm = EsmContents::default();
+        let mut m = menu(Screen::Main);
+        // Menu principal : « Nouvelle partie » (1) et « Quitter » (4) sont seules actives, et la
+        // sélection part de la première des deux.
+        assert_eq!(m.selected, 1);
+        m.move_selection(1, &esm);
+        assert_eq!(m.selected, 4, "les deux entrées éteintes sont franchies");
+        m.move_selection(1, &esm);
+        assert_eq!(m.selected, 1, "la liste boucle, en sautant « Continuer »");
+        m.move_selection(-1, &esm);
+        assert_eq!(m.selected, 4);
+    }
+
+    #[test]
+    fn activating_returns_the_action_of_the_entry() {
+        let esm = EsmContents::default();
+        let mut m = menu(Screen::Main);
+        assert_eq!(m.activate(&esm), Action::NewGame);
+        m.move_selection(1, &esm);
+        assert_eq!(m.activate(&esm), Action::Quit);
+    }
+
+    /// Une entrée éteinte reste inerte même si la sélection y est posée de force.
+    #[test]
+    fn a_disabled_entry_does_nothing() {
+        let esm = EsmContents::default();
+        let mut m = menu(Screen::Main);
+        m.selected = 2; // « Charger »
+        assert_eq!(m.activate(&esm), Action::None);
+    }
+
+    /// Sans image dessinée, aucun cadre n'est connu : un clic ne peut rien atteindre.
+    #[test]
+    fn clicking_needs_a_drawn_frame() {
+        let esm = EsmContents::default();
+        let mut m = menu(Screen::Main);
+        assert_eq!(m.click([500.0, 500.0], &esm), Action::None);
+        assert_eq!(m.selected, 1);
+    }
+
+    /// Le jeu ne tourne que sans menu, et la souris n'est libérée que quand il y en a un.
+    #[test]
+    fn the_screen_says_what_the_game_should_do() {
+        assert!(Screen::Playing.world_runs());
+        assert!(!Screen::Playing.wants_cursor());
+        for screen in [Screen::Main, Screen::Loading, Screen::Pause, Screen::Pipboy] {
+            assert!(!screen.world_runs(), "{screen:?}");
+            assert!(screen.wants_cursor(), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_pipboy_tabs_wrap_around() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(-1);
+        assert_eq!(m.pipboy_tab, PIPBOY_TABS - 1);
+        m.next_pipboy_tab(1);
+        assert_eq!(m.pipboy_tab, 0);
+    }
+
+    /// Chaque onglet garde sa rubrique, et la sélection ne dépasse jamais la liste qu'on vient
+    /// de dessiner.
+    #[test]
+    fn the_pipboy_remembers_its_sections_and_bounds_its_list() {
+        let mut m = menu(Screen::Pipboy);
+        let items = pipboy::sub_tab_count(1);
+        m.next_pipboy_tab(1);
+        assert!(m.next_pipboy_sub_tab(-1));
+        assert_eq!(m.pipboy_sub[1], items - 1);
+        m.next_pipboy_tab(1);
+        m.next_pipboy_sub_tab(1);
+        m.next_pipboy_tab(-1);
+        assert_eq!(m.pipboy_sub[1], items - 1, "inchangé");
+
+        m.pipboy_rows = 3;
+        let esm = EsmContents::default();
+        for _ in 0..10 {
+            m.move_selection(1, &esm);
+        }
+        assert_eq!(m.selection(), 2);
+        m.move_selection(-5, &esm);
+        assert_eq!(m.selection(), 0);
+    }
+
+    /// L'écran de chargement est tiré parmi ceux qui ont un texte ; sans plugin, il n'y en a pas
+    /// et l'écran doit rester affichable.
+    #[test]
+    fn the_load_screen_is_drawn_from_the_plugin() {
+        let mut esm = EsmContents::default();
+        let mut m = menu(Screen::Loading);
+        m.pick_load_screen(&esm);
+        assert!(m.load_screen.is_none());
+
+        esm.load_screens.push(crate::formats::esm::LoadScreen {
+            texture: "interface\\loading\\affiche.dds".to_string(),
+            text: "Un conseil.".to_string(),
+        });
+        // Un écran sans texte n'est pas un candidat : il n'aurait rien à dire.
+        esm.load_screens.push(crate::formats::esm::LoadScreen {
+            texture: "vide.dds".to_string(),
+            text: String::new(),
+        });
+        m.pick_load_screen(&esm);
+        assert_eq!(m.load_screen.as_ref().map(|(_, t)| t.as_str()), Some("Un conseil."));
+    }
+
+    #[test]
+    fn progress_stays_within_bounds() {
+        let mut m = menu(Screen::Loading);
+        m.set_progress(1.5, "trop");
+        assert_eq!(m.progress, 1.0);
+        m.set_progress(-1.0, "pas assez");
+        assert_eq!(m.progress, 0.0);
+    }
+
+    /// Sans écrans XML, rien ne s'affiche, mais rien ne casse.
+    #[test]
+    fn without_the_game_files_nothing_is_drawn() {
+        let esm = EsmContents::default();
+        let character = Character::new(&esm);
+        for screen in [Screen::Main, Screen::Loading, Screen::Pause, Screen::Pipboy, Screen::Playing] {
+            let mut m = menu(screen);
+            let mut list = DrawList::default();
+            m.draw(&mut list, (1280, 720), &esm, &character, None, &HudState::default());
+            assert!(list.is_empty(), "{screen:?}");
+        }
+    }
+}

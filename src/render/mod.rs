@@ -1,0 +1,3087 @@
+//! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
+
+pub mod camera;
+pub mod interior;
+pub mod particles;
+pub mod shaders;
+pub mod shadow;
+pub mod sky;
+pub mod texture;
+pub mod ui;
+pub mod world;
+
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use crate::formats::ini::Ini;
+use crate::formats::nif::{BlendMode, SubMeshAnimation};
+use crate::game::sky::Atmosphere;
+use crate::vfs::VirtualFileSystem;
+use camera::{Camera, FrameUniform, SceneLight};
+use particles::ParticleSystem;
+use shaders::{InstanceRaw, ModelVertex};
+use sky::SkyTextures;
+use texture::TextureManager;
+use ui::{DrawList, UiAssets, UiRenderer};
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Format dans lequel la scène est dessinée, avant composition.
+///
+/// La scène ne va plus directement à l'écran : l'occlusion ambiante doit la relire pour la
+/// corriger, et une texture ne se lit pas pendant qu'on y écrit. Elle passe donc par une cible
+/// hors écran, composée ensuite sur la fenêtre.
+///
+/// Seize bits flottants par canal plutôt que les huit entiers de la fenêtre. Deux raisons : la
+/// composition relit ces valeurs et les remultiplie, ce qu'un aller-retour en 8 bits sRGB
+/// quantifierait deux fois ; et les mélanges additifs — halos, flammes, poussière au soleil —
+/// cessent d'être écrêtés à 1, ce dont l'exposition HDR aura besoin.
+const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Format du second attachement de la passe de scène : xyz = normale monde repliée dans
+/// `[0, 1]`, w = part d'ambiance. Voir `SceneOutput` dans le shader des modèles.
+///
+/// Huit bits par canal suffisent : une normale y est connue à un quart de degré près, et
+/// l'occlusion ambiante n'en tire que des angles d'horizon lissés ensuite sur sept pixels.
+/// Chaque fragment opaque de la scène écrit dans cette cible, surimpressions comprises — la
+/// moitié de la bande passante que coûteraient seize bits flottants, pour rien de visible.
+const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// L'occlusion elle-même : une seule valeur par pixel, entre 0 (recoin fermé) et 1 (plein ciel).
+const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Les étages du bloom gardent le format de la scène : ce qui déborde déborde parfois de
+/// beaucoup, et un format entier ramènerait le soleil au blanc avant même de l'avoir flouté —
+/// il déborderait alors autant qu'une feuille de papier.
+const BLOOM_FORMAT: wgpu::TextureFormat = SCENE_FORMAT;
+
+/// Nombre maximal d'étages du bloom, le premier étant à la moitié de l'écran.
+///
+/// Six étages portent la traîne jusqu'au soixante-quatrième de l'écran : de quoi qu'un soleil
+/// éclaire tout son quartier de ciel. Au-delà, le flou couvre l'image entière et ne fait plus que
+/// la voiler.
+///
+/// Le compte se paie en passes, et le prix d'une passe est presque tout entier son ouverture :
+/// mesuré sur la vue de Goodsprings depuis les hauteurs, la pyramide entière coûte 1,31 ms
+/// (5,83 ms l'image sans bloom, 7,14 avec) et en retirer deux étages n'en rend que 0,68 — alors
+/// que ces deux étages sont ceux qui portent la traîne large. Démarrer au quart d'écran plutôt
+/// qu'à la moitié n'en rend que 0,19 : ce ne sont pas les pixels qui coûtent. Le bloom se coupe
+/// donc entièrement (`bloom 0`) plutôt que de se rogner par la moitié.
+const BLOOM_LEVELS: usize = 6;
+
+/// Format de la carte d'ombre : la profondeur seule, en flottants 32 bits.
+///
+/// Trente-deux bits pour une valeur qui va de 0 à 1, c'est beaucoup — mais la projection de la
+/// lumière est orthographique, donc sa profondeur est **linéaire** et s'étale sur les cinquante
+/// mille unités que couvre la dernière cascade. En seize bits entiers, un pas vaudrait presque
+/// une unité : le décalage qui évite l'auto-ombrage devrait alors être plus gros que le contact
+/// qu'il a précisément pour but de préserver.
+const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Côté de la carte d'ombre au démarrage, en texels et par cascade.
+///
+/// Mesuré sur la première cascade, à 70° de champ en 16/9 : elle couvre alors deux mille unités
+/// de profondeur pour 2,7 unités par texel, soit quatre centimètres. C'est en dessous de ce que
+/// distingue un pixel d'écran à cette distance, donc le filtrage adoucit le bord sans le flouter.
+/// Les trois tranches coûtent cinquante mégaoctets de mémoire vidéo.
+pub const SHADOW_RESOLUTION: u32 = 2048;
+
+/// Nombre de variantes de pipeline : trois mélanges x deux modes de culling x deux profondeurs.
+const PIPELINE_COUNT: usize = 12;
+
+/// Index du pipeline correspondant à un triplet (mélange, double face, écriture de profondeur).
+fn pipeline_index(blend: BlendMode, two_sided: bool, writes_depth: bool) -> usize {
+    let mode = match blend {
+        BlendMode::Opaque => 0,
+        BlendMode::Alpha => 1,
+        BlendMode::Additive => 2,
+    };
+    mode + usize::from(two_sided) * 3 + usize::from(writes_depth) * 6
+}
+
+/// À quel étage du dessin appartient un lot.
+///
+/// Le mode de mélange ne suffit pas à ranger la scène. Gamebryo dissocie deux réglages que les
+/// moteurs modernes confondent volontiers : `NiAlphaProperty` décide du mélange, `NiZBufferProperty`
+/// de l'écriture de profondeur — et une découpe alpha écrit la profondeur comme n'importe quel
+/// mur. Tout confondre dans un unique seau « translucide » produisait un défaut spectaculaire :
+/// le panneau du Prospector Saloon n'écrivant pas la profondeur, les **couches peintes du
+/// terrain**, dessinées après lui, repassaient par-dessus — on voyait la route et les cailloux à
+/// travers la planche, ce qui donnait exactement l'impression d'un panneau fantôme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    /// Décor plein. Écrit la profondeur, aucun mélange.
+    Solid,
+    /// Décalque posé sur le terrain : une couche peinte partage exactement les sommets du sol
+    /// qu'elle recouvre. Elle se dessine juste après lui et avant tout objet, sinon elle
+    /// repeindrait par-dessus ce qui est posé sur le sol.
+    GroundDecal,
+    /// Découpe par test alpha : feuillage, grillage, panneau ajouré. Un fragment passe ou est
+    /// rejeté, jamais entre les deux : la surface est aussi franche qu'un opaque et doit écrire
+    /// la profondeur.
+    Cutout,
+    /// Vraie translucidité — verre, fumée, halo. Dessinée en dernier et sans écrire la
+    /// profondeur, faute de quoi la première surface rencontrée masquerait celles derrière elle.
+    Translucent,
+}
+
+impl Layer {
+    fn writes_depth(self) -> bool {
+        matches!(self, Layer::Solid | Layer::Cutout)
+    }
+}
+
+/// Un lot de géométrie prêt à être envoyé au GPU, tel que le construit `render::world`.
+pub struct GroupUpload {
+    pub vertices: Vec<ModelVertex>,
+    pub indices: Vec<u32>,
+    pub texture: Arc<wgpu::BindGroup>,
+    /// Comment les fragments se combinent avec le fond.
+    pub blend: BlendMode,
+    /// À quel étage du dessin le lot appartient : c'est lui, et non `blend`, qui décide de
+    /// l'ordre et de l'écriture de profondeur.
+    pub layer: Layer,
+    /// Rendu des deux côtés (végétation, panneaux fins).
+    pub two_sided: bool,
+    pub instances: Vec<InstanceRaw>,
+    /// Sphère englobante monde de chaque instance, pour le culling. Même longueur qu'`instances`.
+    pub instance_spheres: Vec<([f32; 3], f32)>,
+    /// Numéro de corps rigide de chaque instance, pour les lots que la physique déplace. Vide pour
+    /// la géométrie posée une fois pour toutes, soit l'immense majorité de la carte.
+    ///
+    /// C'est le seul lien entre un corps et ses instances, et il ne peut pas être un simple rang :
+    /// `build_clusters` réordonne les instances par voisinage, et un même corps se retrouve dans
+    /// autant de lots que son modèle a de sous-maillages.
+    pub mobile: Vec<u32>,
+    /// Système de particules qui réécrit les instances du lot à chaque image. `None` pour la
+    /// géométrie statique, qui est de loin le cas courant.
+    pub particles: Option<ParticleSystem>,
+    /// Plage de distances à la caméra dans laquelle le lot est dessiné, en unités du jeu.
+    /// C'est le mécanisme de bascule des niveaux de détail : la géométrie fine s'arrête où
+    /// celle de LOD commence, et les deux ne se recouvrent jamais.
+    pub visible_from: f32,
+    pub visible_to: f32,
+    /// Largeur, en unités du jeu, de la bande sur laquelle le lot apparaît et disparaît.
+    ///
+    /// Elle vaut `LOD_FADE_BAND` pour tout ce qui se relaie avec un niveau de détail — les deux
+    /// versions doivent progresser au même rythme pour que leurs tramages soient complémentaires.
+    /// Un objet qui s'efface sans remplaçant a la sienne, proportionnelle à sa distance de
+    /// disparition : une bande fixe de 4 096 unités laisserait un caillou visible jusqu'à 3 000
+    /// unités tramé sur tout son parcours, donc grésillant en permanence.
+    pub fade_band: f32,
+    /// Contrôleurs qui font défiler la texture et varier l'opacité du lot au fil du temps.
+    pub animation: SubMeshAnimation,
+    /// Le lieu auquel le lot appartient : 0 pour le monde extérieur, un numéro par cellule close
+    /// montée. Voir [`Renderer::enter`].
+    pub location: u16,
+}
+
+/// Instant auquel commencer la lecture des contrôleurs d'un lot.
+///
+/// Les effets d'ambiance sont posés par dizaines dans la Mojave : les laisser tous démarrer à
+/// zéro ferait battre toutes les nappes de poussière à l'unisson, ce qui se voit immédiatement.
+/// La position sert de graine, donc le résultat reste reproductible d'une exécution à l'autre.
+fn animation_start(animation: &SubMeshAnimation, origin: &[f32; 4]) -> f32 {
+    let duration = animation.duration();
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    let seed = origin[..3]
+        .iter()
+        .fold(0u32, |acc, &v| acc.wrapping_mul(2_654_435_761).wrapping_add(v.to_bits()));
+    duration * (seed >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Une matrice d'instance qui ramène tout le modèle en un seul point : `at`.
+///
+/// C'est la façon d'effacer une instance sans toucher au tableau qui la contient. Garder la
+/// translation plutôt que tout mettre à zéro laisse une coordonnée homogène de 1 : une matrice
+/// entièrement nulle donnerait `w = 0`, et une division par zéro dans le pipeline.
+fn collapsed(at: [f32; 4]) -> [[f32; 4]; 4] {
+    [[0.0; 4], [0.0; 4], [0.0; 4], [at[0], at[1], at[2], 1.0]]
+}
+
+/// Compose une matrice d'instance avec une similitude exprimée dans l'espace du modèle :
+/// `M' = M . (scale . I | offset)`.
+///
+/// L'ordre compte. Le déplacement d'un nœud animé est décrit dans le repère du fichier, pas dans
+/// celui du monde : c'est la matrice de la référence qui doit l'orienter et le dimensionner. Une
+/// addition directe sur la colonne de translation ferait dériver tous les tourbillons de la
+/// Mojave dans la même direction, quelle que soit l'orientation sous laquelle ils sont posés.
+fn translate_and_scale_model(base: &[[f32; 4]; 4], scale: f32, offset: [f32; 3]) -> [[f32; 4]; 4] {
+    let mut model = *base;
+    for axis in 0..3 {
+        for row in 0..4 {
+            model[axis][row] *= scale;
+            model[3][row] += base[axis][row] * offset[axis];
+        }
+    }
+    model
+}
+
+/// Un morceau de corps à installer dans un emplacement de casting.
+///
+/// Un habitant en compte une quinzaine — le torse, les mains, chaque pièce de vêtement, la
+/// chevelure — parce que le découpage suit les matériaux et non les membres.
+pub struct CastPart<'a> {
+    /// Sommets déjà déformés, en coordonnées du modèle. C'est l'instance qui les place.
+    pub vertices: &'a [ModelVertex],
+    pub indices: &'a [u32],
+    pub texture: Arc<wgpu::BindGroup>,
+    pub two_sided: bool,
+    pub instance: InstanceRaw,
+    /// Sphère englobante monde, culling compris.
+    pub sphere: ([f32; 3], f32),
+    /// Distance de disparition et largeur du fondu, celles-là mêmes que la statue de l'habitant.
+    ///
+    /// Les deux doivent coïncider : sans quoi un habitant qui quitte la scène passerait d'un
+    /// personnage dessiné en plein à une statue déjà effacée, et s'évanouirait d'un coup.
+    pub visible_to: f32,
+    pub fade_band: f32,
+}
+
+/// Un lot instancié résident sur le GPU.
+struct DrawGroup {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    num_indices: u32,
+    texture: Arc<wgpu::BindGroup>,
+    blend: BlendMode,
+    layer: Layer,
+    /// Le lot se découpe au test alpha, et sa carte d'ombre doit donc passer par la texture.
+    ///
+    /// C'est une propriété du **matériau**, pas de l'étage de dessin, et les deux ne coïncident
+    /// pas : un feuillage dont le `NiAlphaProperty` arme le test sans armer le mélange reste un
+    /// opaque du point de vue de l'ordre de dessin — il écrit la profondeur et se dessine avec le
+    /// décor plein — tout en étant ajouré. Le confondre avec `Layer::Cutout` faisait projeter aux
+    /// buissons de la Mojave l'ombre de leur *quad*, un pentagone noir posé sur le sable : le
+    /// worldspace en compte 78 550 instances, soit l'essentiel de sa végétation.
+    alpha_tested: bool,
+    /// Le matériau ne reçoit pas la lumière : sa texture *est* le résultat. Voir `casts_shadow`.
+    unlit: bool,
+    two_sided: bool,
+    /// Instances gardées côté CPU : le culling reconstruit chaque frame la liste de celles
+    /// qui sont réellement visibles. Elles sont rangées par voisinage (cf. `build_clusters`).
+    instances: Vec<InstanceRaw>,
+    instance_spheres: Vec<([f32; 3], f32)>,
+    /// Matrices d'origine des instances, gardées pour les seuls lots dont l'animation déplace la
+    /// géométrie. Le déplacement est recalculé à partir d'elles à chaque image plutôt qu'ajouté
+    /// à la matrice courante : ajouter cumulerait la dérive image après image.
+    base_models: Vec<[[f32; 4]; 4]>,
+    /// Découpage spatial des instances, premier étage du culling.
+    clusters: Vec<Cluster>,
+    /// Grappe de chaque instance, pour retrouver celle qu'il faut réajuster quand la physique
+    /// déplace un corps. Vide pour les lots que rien ne déplace.
+    cluster_of: Vec<u32>,
+    /// Numéro de corps rigide de chaque instance. Gardé ici et non seulement dans l'index du
+    /// renderer parce que les lots se font **réordonner** au tri de l'ordre de dessin : l'index
+    /// se refait à partir de ces listes, qui voyagent avec leur lot.
+    mobile: Vec<u32>,
+    /// Emplacement de casting occupé par ce lot, pour les seuls lots de personnage animé.
+    ///
+    /// Ces lots-là ne sont pas remplis au chargement mais **réattribués** en cours de partie : la
+    /// Mojave compte sept cents habitants, en désinstancier la totalité coûterait 182 Mo de
+    /// mémoire vidéo et dix mille lots de plus, alors qu'une dizaine seulement est assez près du
+    /// joueur pour qu'on voie sa poitrine se soulever.
+    cast: Option<u32>,
+    /// Plages occupées dans le buffer d'instances global, remplies à chaque frame par le culling :
+    /// celle du champ de la caméra en tête, puis une par cascade d'ombre. Elles se suivent, si
+    /// bien qu'un unique téléversement les porte toutes.
+    ranges: [std::ops::Range<u32>; 1 + shadow::CASCADES],
+    /// Simulation qui réécrit `instances` à chaque image, pour les lots de particules.
+    particles: Option<ParticleSystem>,
+    /// Contrôleurs du lot, et l'instant où en est sa lecture.
+    animation: SubMeshAnimation,
+    time: f32,
+    visible_from: f32,
+    visible_to: f32,
+    fade_band: f32,
+    /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
+    ///
+    /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
+    /// est dimensionné à la capacité du fichier mais rarement rempli : ne soumettre que les
+    /// vivantes évite d'envoyer au GPU des centaines de milliers de quads dégénérés par image.
+    active: usize,
+    /// Le lieu auquel ce lot appartient.
+    location: u16,
+}
+
+/// Une grappe d'instances voisines à l'intérieur d'un lot.
+///
+/// Les instances d'un lot sont dispersées sur toute la carte : un même modèle de rocher est posé
+/// des centaines de fois, de Goodsprings à Novac. Les interroger une par une à chaque image, ce
+/// sont sept cent mille tests de sphère pour n'en retenir que quelques dizaines de milliers, et
+/// c'est le poste dominant du temps processeur par image.
+///
+/// Elles sont donc rangées par voisinage au chargement, puis découpées en grappes : un seul test
+/// écarte les soixante-quatre instances d'une grappe hors champ, et quand une grappe est
+/// entièrement dans le champ ses instances partent en bloc, sans être examinées.
+struct Cluster {
+    center: [f32; 3],
+    radius: f32,
+    /// Rayon de la plus grosse instance de la grappe.
+    ///
+    /// C'est ce qui permet d'écarter une grappe entière d'une cascade d'ombre lointaine : si même
+    /// sa plus grosse instance n'y couvrirait pas un texel, aucune ne mérite d'être dessinée. Sur
+    /// le semis d'herbe et les cailloux, qui forment l'essentiel des instances de la carte, c'est
+    /// un seul test au lieu de soixante-quatre.
+    max_radius: f32,
+    /// Plage occupée dans `instances` et `instance_spheres`.
+    range: std::ops::Range<usize>,
+}
+
+/// Nombre maximal d'instances par grappe. Au-delà, le rejet groupé devient trop grossier : une
+/// seule instance visible obligerait à examiner tout le paquet.
+const CLUSTER_MAX_INSTANCES: usize = 64;
+
+/// Étendue maximale d'une grappe, en unités du jeu (quatre cellules).
+///
+/// Sans cette borne, un lot de cinquante instances éparpillées sur toute la Mojave formerait une
+/// grappe unique large de 500 000 unités, que rien ne pourrait jamais écarter.
+const CLUSTER_MAX_SPAN: f32 = 4.0 * crate::formats::esm::CELL_SIZE;
+
+/// Range les instances d'un lot par voisinage et les découpe en grappes.
+///
+/// Le tri se fait sur un code de Morton : entrelacer les bits des deux coordonnées de cellule met
+/// côte à côte les cellules voisines dans les deux directions à la fois, là où un tri
+/// lexicographique donnerait des bandes larges d'une cellule et longues comme la carte.
+fn build_clusters(
+    instances: &mut Vec<InstanceRaw>,
+    spheres: &mut Vec<([f32; 3], f32)>,
+    mobile: &mut Vec<u32>,
+) -> Vec<Cluster> {
+    let mut order: Vec<usize> = (0..spheres.len()).collect();
+    order.sort_unstable_by_key(|&i| morton_key(spheres[i].0));
+    *instances = order.iter().map(|&i| instances[i]).collect();
+    *spheres = order.iter().map(|&i| spheres[i]).collect();
+    // Les numéros de corps suivent leurs instances, sans quoi la physique déplacerait le voisin.
+    if !mobile.is_empty() {
+        *mobile = order.iter().map(|&i| mobile[i]).collect();
+    }
+
+    let mut clusters = Vec::new();
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let mut start = 0usize;
+
+    for (index, &(center, radius)) in spheres.iter().enumerate() {
+        let grown_min: [f32; 3] = std::array::from_fn(|a| min[a].min(center[a] - radius));
+        let grown_max: [f32; 3] = std::array::from_fn(|a| max[a].max(center[a] + radius));
+        let span = (0..3).map(|a| grown_max[a] - grown_min[a]).fold(0.0f32, f32::max);
+
+        // La grappe en cours est pleine, ou déborderait trop : on la ferme et on repart de cette
+        // instance. Le test `index > start` garantit qu'une instance seule, fût-elle immense,
+        // forme toujours une grappe valide plutôt qu'une grappe vide.
+        if index > start && (index - start >= CLUSTER_MAX_INSTANCES || span > CLUSTER_MAX_SPAN) {
+            clusters.push(bounding_cluster(start..index, min, max, spheres));
+            start = index;
+            min = std::array::from_fn(|a| center[a] - radius);
+            max = std::array::from_fn(|a| center[a] + radius);
+        } else {
+            min = grown_min;
+            max = grown_max;
+        }
+    }
+    if start < spheres.len() {
+        clusters.push(bounding_cluster(start..spheres.len(), min, max, spheres));
+    }
+    clusters
+}
+
+/// Refait la grappe d'une plage d'instances à partir de leurs sphères du moment.
+///
+/// Le découpage, lui, ne bouge pas : une instance déplacée reste dans la grappe où le voisinage
+/// l'avait rangée, quitte à l'élargir. Redécouper obligerait à réordonner les instances, donc à
+/// renuméroter tout ce qui les désigne — pour un culling à peine plus serré autour de la poignée
+/// d'objets qu'un joueur bouscule.
+fn refreshed_cluster(range: std::ops::Range<usize>, spheres: &[([f32; 3], f32)]) -> Cluster {
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for &(center, radius) in &spheres[range.clone()] {
+        for a in 0..3 {
+            min[a] = min[a].min(center[a] - radius);
+            max[a] = max[a].max(center[a] + radius);
+        }
+    }
+    bounding_cluster(range, min, max, spheres)
+}
+
+/// Sphère englobante d'une boîte, et la grappe qui va avec.
+fn bounding_cluster(
+    range: std::ops::Range<usize>,
+    min: [f32; 3],
+    max: [f32; 3],
+    spheres: &[([f32; 3], f32)],
+) -> Cluster {
+    let center: [f32; 3] = std::array::from_fn(|a| (min[a] + max[a]) * 0.5);
+    let radius = (0..3)
+        .map(|a| {
+            let half = (max[a] - min[a]) * 0.5;
+            half * half
+        })
+        .sum::<f32>()
+        .sqrt();
+    let max_radius = spheres[range.clone()].iter().map(|s| s.1).fold(0.0f32, f32::max);
+    Cluster { center, radius, max_radius, range }
+}
+
+/// Code de Morton d'une position, sur la grille des cellules.
+fn morton_key(center: [f32; 3]) -> u32 {
+    // Décalage puis borne : les coordonnées de cellule de la Mojave tiennent entre -128 et 128,
+    // mais un plugin peut placer n'importe quoi n'importe où, et un débordement d'entier ferait
+    // simplement voisiner deux instances qui ne le sont pas.
+    let cell = |v: f32| ((v / crate::formats::esm::CELL_SIZE).floor() as i64 + 0x8000).clamp(0, 0xFFFF) as u32;
+    spread_bits(cell(center[0])) | (spread_bits(cell(center[1])) << 1)
+}
+
+/// Carré de la distance entre deux points. Comparer des carrés évite une racine par test, et sur
+/// la carte entière l'immense majorité des instances ne va pas plus loin que cette comparaison.
+fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum()
+}
+
+/// Écarte les 16 bits d'une valeur un sur deux, pour les entrelacer avec ceux d'une autre.
+fn spread_bits(value: u32) -> u32 {
+    let mut v = value & 0xFFFF;
+    v = (v | (v << 8)) & 0x00FF_00FF;
+    v = (v | (v << 4)) & 0x0F0F_0F0F;
+    v = (v | (v << 2)) & 0x3333_3333;
+    (v | (v << 1)) & 0x5555_5555
+}
+
+/// Largeur de la bande sur laquelle deux niveaux de détail se relaient, en unités du jeu.
+///
+/// Les deux versions d'un même morceau de paysage se recouvrent sur cette bande, chacune ne
+/// dessinant qu'une fraction des pixels (voir `dither_threshold` dans le shader). Une cellule
+/// entière : assez large pour que le glissement s'étale sur plusieurs secondes de marche, assez
+/// étroite pour que le surcoût — deux géométries soumises au lieu d'une — reste marginal.
+pub const LOD_FADE_BAND: f32 = 4096.0;
+
+impl DrawGroup {
+    /// Fraction du lot à dessiner à cette distance, dans l'encodage attendu par le shader :
+    /// `1` = tout, `0..1` = version lointaine en cours d'apparition, négatif = version fine en
+    /// cours de disparition.
+    ///
+    /// Les bornes du lot débordent volontairement de part et d'autre du point de bascule, d'une
+    /// demi-bande chacune. Les deux versions couvrent donc le même intervalle et y progressent au
+    /// même rythme, ce qui rend leurs tramages exactement complémentaires.
+    fn lod_fade(&self, distance: f32) -> f32 {
+        let band = self.fade_band.max(1.0);
+        if self.visible_to.is_finite() {
+            let fade_start = self.visible_to - band;
+            if distance > fade_start {
+                return -((distance - fade_start) / band).clamp(0.0, 1.0);
+            }
+        }
+        if self.visible_from > 0.0 {
+            let progress = (distance - self.visible_from) / band;
+            if progress < 1.0 {
+                return progress.clamp(0.0, 1.0);
+            }
+        }
+        1.0
+    }
+
+    /// Ce lot bouche-t-il la lumière ?
+    ///
+    /// Le décor plein et les découpes alpha, oui — ce sont eux qui remplissent le tampon de
+    /// profondeur. Les couches peintes du sol partagent exactement les sommets du terrain
+    /// qu'elles recouvrent : leur ombre serait celle du terrain, à l'auto-ombrage près, et une
+    /// route projetterait la sienne sur la terre qu'elle est censée être. Le verre, la fumée et
+    /// les halos laissent passer la lumière ; une vitre qui projette une ombre pleine est le
+    /// contresens le plus visible qu'on puisse commettre ici.
+    ///
+    /// Restent les matériaux **auto-illuminés**, qui ne sont d'aucun étage en particulier : un
+    /// `BSShaderNoLightingProperty` peut être opaque, découpé ou mélangé. Ce ne sont pas des
+    /// surfaces mais des apparences — nappes de poussière, coulées de vent, flammes, faisceaux.
+    /// Le jeu en pose 918 sur le worldspace, à plat sur le désert, et leur laisser boucher la
+    /// lumière y couchait de longues traînées noires venues de nulle part.
+    fn casts_shadow(&self) -> bool {
+        matches!(self.layer, Layer::Solid | Layer::Cutout) && !self.unlit
+    }
+
+    /// Ce lot est-il celui qui projette à cette distance ?
+    ///
+    /// Le fondu de niveau de détail dessine les deux versions à la fois sur toute la bande de
+    /// transition, chacune pour une moitié des pixels. C'est le bon procédé pour l'image, où les
+    /// deux tramages se complètent ; ce serait le mauvais pour une carte d'ombre, où il n'y a pas
+    /// de pixels à se partager : les deux géométries se disputeraient la profondeur, et la plus
+    /// haute des deux ombrerait l'autre en travers de toute la bande. On tranche donc net au
+    /// milieu, là où les deux versions se relaient exactement.
+    fn casts_at(&self, distance: f32) -> bool {
+        let half = self.fade_band * 0.5;
+        let from = match self.visible_from > 0.0 {
+            true => self.visible_from + half,
+            false => f32::NEG_INFINITY,
+        };
+        let to = match self.visible_to.is_finite() {
+            true => self.visible_to - half,
+            false => f32::INFINITY,
+        };
+        distance >= from && distance < to
+    }
+}
+
+// ==============================================================================================
+// Ombres portées
+// ==============================================================================================
+
+/// Ce que la passe d'ombre a besoin de savoir, pour une cascade.
+///
+/// Le vent y est recopié depuis l'uniforme d'image, auquel cette passe n'a pas accès : sans lui,
+/// la carte d'ombre garderait la végétation dans sa pose de repos et l'ombre de chaque buisson se
+/// décollerait du buisson dès la première rafale.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct CascadeUniform {
+    view_proj: camera::Mat4,
+    /// xy = direction du vent, z = amplitude, w = temps en secondes.
+    wind: [f32; 4],
+}
+
+/// Les cartes d'ombre, leurs pipelines de remplissage, et de quoi les relire.
+///
+/// Les dispositions de ressources et les pipelines sont construits une fois pour toutes ; seules
+/// les textures se refont, quand on change la résolution. C'est nécessaire : la disposition de
+/// lecture est le troisième groupe du pipeline des modèles, et la remplacer obligerait à
+/// recompiler celui-ci.
+struct Shadows {
+    /// Côté d'une tranche, en texels. `1` quand les ombres sont éteintes — la carte est alors
+    /// réduite au minimum plutôt que supprimée, ce qui évite au reste du moteur d'avoir à
+    /// distinguer les deux cas.
+    resolution: u32,
+    /// Ce que lit le shader d'éclairage : le tableau de tranches et son échantillonneur.
+    read_layout: wgpu::BindGroupLayout,
+    read: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    /// Une vue par tranche, pour y dessiner.
+    slices: Vec<wgpu::TextureView>,
+    /// L'uniforme de la cascade en cours. Un petit tampon par tranche plutôt qu'un seul réécrit
+    /// entre les passes : les trois passes s'enregistrent d'affilée dans le même encodeur, et
+    /// rien n'est exécuté au moment où on l'enregistre.
+    cascade_layout: wgpu::BindGroupLayout,
+    cascade_buffers: Vec<wgpu::Buffer>,
+    cascade_binds: Vec<wgpu::BindGroup>,
+    /// Décor plein : profondeur seule, sans étage de fragments.
+    opaque: wgpu::RenderPipeline,
+    /// Découpes alpha : il faut la texture pour ne projeter que ce qui existe.
+    cutout: wgpu::RenderPipeline,
+}
+
+impl Shadows {
+    fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, resolution: u32) -> Self {
+        let read_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Ombres Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // Échantillonneur de comparaison : c'est le matériel qui tranche « devant ou
+                    // derrière », et qui rend la moyenne bilinéaire des quatre comparaisons.
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Cascade Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Comparaison d'ombre"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            // « Éclairé si ma profondeur ne dépasse pas celle inscrite. »
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shader carte d'ombre"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{}{}", shaders::WIND_SWAY, shaders::SHADOW_SHADER).into(),
+            ),
+        });
+
+        let build = |label: &str, groups: &[&wgpu::BindGroupLayout], fragment: bool| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: groups,
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: "vs_main",
+                    buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+                },
+                // Sans découpe alpha, il n'y a pas d'étage de fragments du tout : le rastériseur
+                // écrit la profondeur et s'arrête là.
+                fragment: fragment.then(|| wgpu::FragmentState {
+                    module: &module,
+                    entry_point: "fs_cutout",
+                    targets: &[],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    // Aucune face éliminée, contrairement à la passe de scène. La végétation de
+                    // la Mojave est faite de quads croisés sans envers et les clôtures n'ont
+                    // qu'une face : en éliminer une moitié laisserait la lumière passer au
+                    // travers de tout ce qui est fin.
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: SHADOW_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    // Un biais de pente, en complément du décalage de normale que fait le shader
+                    // d'éclairage. Les deux ne traitent pas le même défaut : celui-ci recule les
+                    // faces vues de biais par la lumière, où un texte couvre beaucoup de
+                    // profondeur ; celui-là déplace le point interrogé le long de la surface.
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            })
+        };
+
+        let opaque = build("Ombre (plein)", &[&cascade_layout], false);
+        let cutout = build("Ombre (découpe)", &[&cascade_layout, texture_layout], true);
+
+        let mut shadows = Self {
+            resolution: 0,
+            read: placeholder_bind_group(device, &read_layout, &sampler, 1),
+            read_layout,
+            sampler,
+            slices: Vec::new(),
+            cascade_buffers: Vec::new(),
+            cascade_binds: Vec::new(),
+            cascade_layout,
+            opaque,
+            cutout,
+        };
+        shadows.allocate(device, resolution);
+        shadows
+    }
+
+    /// (Re)crée les cartes à une résolution donnée. `0` les éteint.
+    fn allocate(&mut self, device: &wgpu::Device, resolution: u32) {
+        let side = resolution.clamp(1, 8192);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Carte d'ombre"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: shadow::CASCADES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+
+        self.slices = (0..shadow::CASCADES)
+            .map(|layer| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("Tranche d'ombre"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let array = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Cartes d'ombre"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        self.read = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ombres"),
+            layout: &self.read_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&array) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+
+        // Les uniformes de cascade ne dépendent pas de la résolution : on ne les refait qu'au
+        // premier passage.
+        if self.cascade_buffers.is_empty() {
+            self.cascade_buffers = (0..shadow::CASCADES)
+                .map(|slot| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(&format!("Cascade {slot}")),
+                        size: std::mem::size_of::<CascadeUniform>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+                .collect();
+            self.cascade_binds = self
+                .cascade_buffers
+                .iter()
+                .map(|buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Cascade"),
+                        layout: &self.cascade_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                })
+                .collect();
+        }
+
+        self.resolution = side;
+    }
+
+    /// `true` si la carte a la résolution d'un vrai rendu, et non celle du minimum syndical.
+    fn enabled(&self) -> bool {
+        self.resolution > 1
+    }
+}
+
+/// Une carte d'ombre minuscule, le temps que `allocate` pose la vraie. Le groupe de liaison ne
+/// peut pas être laissé vide : il fait partie du pipeline des modèles, qui est construit avant.
+fn placeholder_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    side: u32,
+) -> wgpu::BindGroup {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Carte d'ombre (vide)"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: shadow::CASCADES as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SHADOW_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Ombres (vide)"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+/// L'astre qui porte les ombres d'une image, et les cascades cadrées sur lui.
+struct ShadowFrame {
+    /// Direction **vers** l'astre.
+    light: [f32; 3],
+    /// Force des ombres, de 0 à 1.
+    strength: f32,
+    cascades: shadow::Cascades,
+}
+
+// ==============================================================================================
+// Après-rendu
+// ==============================================================================================
+
+/// Les pipelines d'après-rendu et leurs dispositions de ressources.
+///
+/// Trois passes plein écran s'enchaînent après la scène : l'occlusion ambiante lit la profondeur
+/// et les normales, le débruitage la lisse en deux temps sans franchir les arêtes, la composition
+/// pose le tout sur la fenêtre. Aucune n'a de sommets ni de sampler — un triangle débordant et des
+/// `textureLoad` sur des coordonnées entières.
+struct Post {
+    /// Profondeur + surfaces -> occlusion.
+    occlusion_layout: wgpu::BindGroupLayout,
+    occlusion: wgpu::RenderPipeline,
+    /// Profondeur + occlusion -> occlusion lissée. Deux pipelines, un par axe.
+    blur_layout: wgpu::BindGroupLayout,
+    blur: [wgpu::RenderPipeline; 2],
+    /// Scène + surfaces + occlusion -> image, encore en flottant.
+    composite_layout: wgpu::BindGroupLayout,
+    composite: wgpu::RenderPipeline,
+    /// Un étage du bloom -> le suivant. Seuil, descente, remontée.
+    bloom_layout: wgpu::BindGroupLayout,
+    bloom: [wgpu::RenderPipeline; 3],
+    /// Image + bloom -> la fenêtre, développés par la courbe filmique.
+    tonemap_layout: wgpu::BindGroupLayout,
+    tonemap: wgpu::RenderPipeline,
+    /// Le bloom change de résolution à chaque étage : lui seul filtre au lieu de lire.
+    sampler: wgpu::Sampler,
+}
+
+/// Les trois pipelines de `Post::bloom`, dans l'ordre.
+const SEUIL: usize = 0;
+const DESCENTE: usize = 1;
+const REMONTEE: usize = 2;
+
+impl Post {
+    fn new(device: &wgpu::Device, frame_layout: &wgpu::BindGroupLayout, output: wgpu::TextureFormat) -> Self {
+        // Toutes les textures sont lues par `textureLoad`, jamais échantillonnées : on les
+        // déclare non filtrables, ce qui accepte aussi bien celles qui le seraient.
+        let read = |binding: u32, sample: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: sample,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let depth = wgpu::TextureSampleType::Depth;
+        let color = wgpu::TextureSampleType::Float { filterable: false };
+
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+        };
+        // Le bloom, lui, échantillonne : ses textures doivent être filtrables et son sampler
+        // annoncé comme tel.
+        let filtered = wgpu::TextureSampleType::Float { filterable: true };
+        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+
+        let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
+        let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
+        let composite_layout =
+            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color)]);
+        let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
+        let tonemap_layout =
+            layout("Développement Layout", &[read(0, color), read(1, filtered), sampler_entry(2)]);
+
+        let module = |label, source: String| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let occlusion_module = module("Shader occlusion", shaders::ao_shader());
+        let blur_module = module("Shader débruitage", shaders::ao_blur_shader());
+        let composite_module = module("Shader composition", shaders::composite_shader());
+        let bloom_module = module("Shader bloom", shaders::bloom_shader());
+        let tonemap_module = module("Shader développement", shaders::tonemap_shader());
+
+        let build = |label: &str,
+                     group: &wgpu::BindGroupLayout,
+                     shader: &wgpu::ShaderModule,
+                     entry: &'static str,
+                     format: wgpu::TextureFormat,
+                     blend: wgpu::BlendState| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[frame_layout, group],
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState { module: shader, entry_point: "vs_main", buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: entry,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                // Une passe plein écran n'a que faire de la profondeur : elle repeint tout.
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            })
+        };
+
+        // La remontée du bloom s'ajoute à l'étage d'accueil au lieu de le remplacer : c'est la
+        // somme des étages, du plus serré au plus large, qui fait la traîne continue.
+        let replace = wgpu::BlendState::REPLACE;
+        let add = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+
+        Self {
+            occlusion: build("Occlusion", &occlusion_layout, &occlusion_module, "fs_main", AO_FORMAT, replace),
+            blur: [
+                build("Débruitage X", &blur_layout, &blur_module, "fs_horizontal", AO_FORMAT, replace),
+                build("Débruitage Y", &blur_layout, &blur_module, "fs_vertical", AO_FORMAT, replace),
+            ],
+            composite: build("Composition", &composite_layout, &composite_module, "fs_main", SCENE_FORMAT, replace),
+            bloom: [
+                build("Bloom seuil", &bloom_layout, &bloom_module, "fs_threshold", BLOOM_FORMAT, replace),
+                build("Bloom descente", &bloom_layout, &bloom_module, "fs_down", BLOOM_FORMAT, replace),
+                build("Bloom remontée", &bloom_layout, &bloom_module, "fs_up", BLOOM_FORMAT, add),
+            ],
+            tonemap: build("Développement", &tonemap_layout, &tonemap_module, "fs_main", output, replace),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Bloom"),
+                // Les bords se prolongent : un flou qui reboucle ferait déborder le soleil
+                // couchant de l'autre côté de l'écran.
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            occlusion_layout,
+            blur_layout,
+            composite_layout,
+            bloom_layout,
+            tonemap_layout,
+        }
+    }
+}
+
+/// Les cibles hors écran d'une résolution donnée, et les groupes de liaison qui les enchaînent.
+///
+/// Elles vivent ensemble parce qu'elles se refont ensemble : changer la taille de la fenêtre
+/// invalide les textures *et* les groupes qui les désignent, et en oublier un donnerait une passe
+/// lisant une texture à l'ancienne taille.
+struct Targets {
+    depth: wgpu::TextureView,
+    scene: wgpu::TextureView,
+    surface: wgpu::TextureView,
+    /// Deux tampons d'occlusion : le débruitage sépare ses deux axes, donc lit l'un en écrivant
+    /// l'autre. Le résultat final revient toujours dans le premier.
+    occlusion: [wgpu::TextureView; 2],
+    /// L'image composée, occlusion comprise, toujours sans plafond.
+    image: wgpu::TextureView,
+    /// Les étages du bloom, du plus fin — la moitié de l'écran — au plus grossier.
+    bloom: Vec<wgpu::TextureView>,
+    occlusion_bind: wgpu::BindGroup,
+    blur_bind: [wgpu::BindGroup; 2],
+    composite_bind: wgpu::BindGroup,
+    /// Un groupe par source possible du bloom : l'image en tête, puis chaque étage. La descente
+    /// lit le rang `n` pour écrire le `n + 1`, la remontée fait le trajet inverse.
+    bloom_bind: Vec<wgpu::BindGroup>,
+    tonemap_bind: wgpu::BindGroup,
+}
+
+impl Targets {
+    fn new(device: &wgpu::Device, post: &Post, width: u32, height: u32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let sized = |label: &str, format: wgpu::TextureFormat, width: u32, height: u32| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let make = |label: &str, format: wgpu::TextureFormat| sized(label, format, width, height);
+
+        let depth = make("Profondeur", DEPTH_FORMAT);
+        let scene = make("Scène", SCENE_FORMAT);
+        let surface = make("Surfaces", SURFACE_FORMAT);
+        let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
+        let image = make("Image", SCENE_FORMAT);
+
+        // Les étages s'arrêtent avant de devenir dégénérés : sous huit pixels de côté, le motif
+        // de treize prises déborde de la texture entière et ne moyenne plus que ses bords. Il en
+        // reste toujours un, fût-il au plancher : la passe finale lit le premier étage sans
+        // condition, et lui donner l'image elle-même la ferait s'ajouter à sa propre traîne.
+        let levels = (0..BLOOM_LEVELS)
+            .take_while(|level| (width >> (level + 1)) >= 8 && (height >> (level + 1)) >= 8)
+            .count()
+            .max(1);
+        let bloom: Vec<wgpu::TextureView> = (0..levels)
+            .map(|level| {
+                let (w, h) = ((width >> (level + 1)).max(8), (height >> (level + 1)).max(8));
+                sized(&format!("Bloom {level}"), BLOOM_FORMAT, w, h)
+            })
+            .collect();
+
+        // `sampled` dit si la disposition finit par un sampler : celles du bloom et du
+        // développement filtrent, les autres se contentent de `textureLoad`.
+        let group = |label: &str, layout: &wgpu::BindGroupLayout, views: &[&wgpu::TextureView], sampled: bool| {
+            let mut entries: Vec<wgpu::BindGroupEntry> = views
+                .iter()
+                .enumerate()
+                .map(|(i, view)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: wgpu::BindingResource::TextureView(view),
+                })
+                .collect();
+            if sampled {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: views.len() as u32,
+                    resource: wgpu::BindingResource::Sampler(&post.sampler),
+                });
+            }
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries,
+            })
+        };
+        let bind = |label: &str, layout: &wgpu::BindGroupLayout, views: &[&wgpu::TextureView]| {
+            group(label, layout, views, false)
+        };
+
+        // Le premier groupe part de l'image entière — c'est le seuil qui la réduit de moitié —,
+        // les suivants de chaque étage déjà rempli.
+        let bloom_bind: Vec<wgpu::BindGroup> = std::iter::once(&image)
+            .chain(bloom.iter())
+            .enumerate()
+            .map(|(level, view)| {
+                group(&format!("Bloom source {level}"), &post.bloom_layout, &[view], true)
+            })
+            .collect();
+
+        Self {
+            occlusion_bind: bind("Occlusion", &post.occlusion_layout, &[&depth, &surface]),
+            blur_bind: [
+                bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
+                bind("Débruitage Y", &post.blur_layout, &[&depth, &surface, &occlusion[1]]),
+            ],
+            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0]]),
+            tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
+            bloom_bind,
+            depth,
+            scene,
+            surface,
+            occlusion,
+            image,
+            bloom,
+        }
+    }
+}
+
+/// Compteurs de la dernière frame, affichés dans le titre de la fenêtre.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameStats {
+    pub draw_calls: u32,
+    pub instances_drawn: u32,
+    pub instances_total: u32,
+    pub triangles: u32,
+}
+
+pub struct Renderer {
+    pub surface: wgpu::Surface<'static>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub config: wgpu::SurfaceConfiguration,
+    pub size: winit::dpi::PhysicalSize<u32>,
+    pub adapter_name: String,
+
+    pub textures: TextureManager,
+
+    // Pipeline de secours : un triangle vert tant qu'aucune géométrie n'est chargée, pour ne
+    // jamais laisser un écran vide quand le chargement échoue.
+    debug_pipeline: wgpu::RenderPipeline,
+    debug_vertex_buffer: wgpu::Buffer,
+    debug_num_vertices: u32,
+
+    /// Six variantes : opaque / alpha / additif, x face arrière éliminée / double face.
+    pipelines: [wgpu::RenderPipeline; PIPELINE_COUNT],
+    /// Le ciel : un seul triangle, aucun sommet à téléverser.
+    sky_pipeline: wgpu::RenderPipeline,
+    /// Les nuages et la lune que le plugin lui donne.
+    sky_textures: SkyTextures,
+
+    camera: Camera,
+    /// État du ciel de la dernière image. Le renderer ne fait pas avancer l'horloge — c'est le
+    /// jeu qui la tient — mais il doit garder de quoi redessiner sans qu'on la lui repasse.
+    atmosphere: Atmosphere,
+    /// Toutes les lumières locales de la zone chargée. Le tri par distance se fait à l'image.
+    lights: Vec<SceneLight>,
+    /// Temps écoulé depuis le lancement, en secondes : c'est lui qui fait dériver la poussière.
+    elapsed: f32,
+    camera_buffer: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+
+    groups: Vec<DrawGroup>,
+    /// Le lieu où se tient le joueur : seuls les lots qui en font partie sont dessinés.
+    ///
+    /// Les 388 cellules closes du jeu partagent un repère et s'y chevauchent — il ne s'agit donc
+    /// pas d'écarter du lointain mais de trancher entre des géométries qui occupent *le même
+    /// endroit*. Aucun test de distance ne saurait le faire ; seule l'appartenance le peut.
+    here: u16,
+    /// Où loge chaque corps rigide : `mobile[corps]` liste ses couples (lot, instance).
+    ///
+    /// Un corps en occupe autant que son modèle a de sous-maillages — une moto en a huit — parce
+    /// que le lot est découpé par matériau et non par objet. Les déplacer ensemble est tout ce
+    /// qui empêche un objet de se démonter en tombant.
+    mobile: Vec<Vec<(u32, u32)>>,
+    /// Où loge chaque emplacement de casting : `cast[emplacement]` est son numéro de lot. Refait
+    /// au même endroit que `mobile`, et pour la même raison — le tri renumérote les lots.
+    cast: Vec<u32>,
+    /// Premier numéro de corps encore libre. Voir [`Renderer::claim_bodies`].
+    bodies_claimed: u32,
+    /// Buffer d'instances unique pour toute la scène : le culling y réécrit les instances
+    /// visibles de tous les lots en un seul `write_buffer` par frame, au lieu d'un buffer et
+    /// d'une écriture par lot.
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: u32,
+    /// Tampon CPU réutilisé entre les frames pour éviter de réallouer à chaque culling.
+    visible_scratch: Vec<InstanceRaw>,
+    /// Un tampon par cascade, réutilisé d'un lot à l'autre : il permet de ne changer de repère
+    /// qu'une fois par instance au lieu d'une fois par cascade. Voir `cull_and_upload_instances`.
+    shadow_scratch: [Vec<InstanceRaw>; shadow::CASCADES],
+
+    /// Les cartes d'ombre, et le cadrage de l'image en cours. `None` quand aucun astre n'est
+    /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
+    shadows: Shadows,
+    shadow_frame: Option<ShadowFrame>,
+
+    /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
+    post: Post,
+    targets: Targets,
+    /// Force de l'occlusion ambiante, en exposant : 0 l'éteint (et court-circuite ses passes),
+    /// 1 laisse le résultat physique, au-delà on creuse. Voir `set_ambient_occlusion`.
+    ao_strength: f32,
+    /// Afficher l'occlusion seule au lieu de l'image.
+    ao_debug: bool,
+    /// Correction de luminosité, en multiple de l'exposition que la météo commande. Au-dessus
+    /// de 1 l'image s'éclaircit, en dessous elle s'assombrit ; 1 laisse décider l'heure.
+    exposure_bias: f32,
+    /// Force du bloom : ce qu'on ajoute de la traîne à l'image. `0` court-circuite sa pyramide.
+    bloom: f32,
+    /// Multiplicateur du vent que la météo commande. `0` fige la végétation, ce qui rend deux
+    /// captures comparables au pixel près.
+    wind_scale: f32,
+
+    /// Le calque 2D, dessiné par-dessus la scène.
+    interface: UiRenderer,
+    /// Polices et images de l'interface. `None` tant que le VFS n'est pas monté — le renderer
+    /// s'initialise avant lui, et doit pouvoir dessiner une image sans interface.
+    interface_assets: Option<UiAssets>,
+
+    pub stats: FrameStats,
+    /// Désactive le culling (touche C) : pratique pour vérifier que rien ne disparaît à tort.
+    pub culling_enabled: bool,
+}
+
+impl Renderer {
+    pub async fn new(window: Arc<Window>) -> Self {
+        let size = window.inner_size();
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY, // Vulkan / DX12 sur Windows
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window).expect("création de la surface impossible");
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .expect("aucun adaptateur graphique compatible");
+
+        // Les textures de Fallout NV sont toutes en BC (DXT). Si le GPU sait les échantillonner
+        // — le cas de tout matériel desktop depuis ~2005 — on les lui envoie compressées.
+        let mut features = wgpu::Features::empty();
+        let supports_bc = adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        if supports_bc {
+            features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+        }
+
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    required_features: features,
+                    required_limits: adapter.limits(),
+                    label: Some("Périphérique REngine"),
+                },
+                None,
+            )
+            .await
+            .expect("initialisation du périphérique GPU impossible");
+
+        let info = adapter.get_info();
+        let adapter_name = info.name.clone();
+        println!("[GPU] {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        if !supports_bc {
+            println!("[GPU] Compression BC indisponible : les textures seront décompressées en RGBA8.");
+        }
+
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(surface_caps.formats[0]);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: surface_caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        let mut textures = TextureManager::new(&device, &queue, supports_bc, 16);
+        let sky_textures = SkyTextures::empty(&device, &queue, &mut textures);
+
+        // --- Caméra ---
+        let camera_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Camera Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let aspect = config.width as f32 / config.height as f32;
+        let camera = Camera::spawn([0.0, 0.0, 0.0], aspect, 1000.0);
+        let atmosphere = Atmosphere::default();
+
+        let mut frame_uniform = FrameUniform::new();
+        frame_uniform.update_camera(&camera, 0.0);
+        frame_uniform.update_sky(&atmosphere);
+        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Frame Buffer"),
+            contents: bytemuck::cast_slice(&[frame_uniform]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Camera Bind Group"),
+            layout: &camera_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() }],
+        });
+
+        // --- Pipelines ---
+        let debug_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shader debug"),
+            source: wgpu::ShaderSource::Wgsl(shaders::DEBUG_SHADER.into()),
+        });
+        let debug_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Debug Pipeline Layout"),
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let debug_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Debug Pipeline"),
+            layout: Some(&debug_layout),
+            vertex: wgpu::VertexState {
+                module: &debug_shader,
+                entry_point: "vs_main",
+                buffers: &[shaders::DebugVertex::desc()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &debug_shader,
+                entry_point: "fs_main",
+                targets: &scene_targets(wgpu::BlendState::REPLACE, true),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(depth_state(true)),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
+        let debug_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Debug Vertex Buffer"),
+            contents: bytemuck::cast_slice(shaders::TRIANGLE_VERTICES),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        // Les ombres avant les modèles : leur disposition de lecture est le troisième groupe du
+        // pipeline des modèles, et il faut donc qu'elle existe déjà.
+        let shadows = Shadows::new(&device, &textures.layout, SHADOW_RESOLUTION);
+
+        let model_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shader modèle"),
+            source: wgpu::ShaderSource::Wgsl(shaders::model_shader().into()),
+        });
+        let model_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Model Pipeline Layout"),
+            bind_group_layouts: &[&camera_bind_group_layout, &textures.layout, &shadows.read_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipelines = std::array::from_fn(|i| {
+            let blend = [BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive][i % 3];
+            let two_sided = (i / 3) % 2 == 1;
+            let writes_depth = i >= 6;
+            make_model_pipeline(&device, &model_layout, &model_shader, blend, two_sided, writes_depth)
+        });
+
+        // --- Ciel ---
+        // Ni sommets ni instances : rien qu'un triangle plein écran, les uniformes de l'image, et
+        // les textures que le plugin donne à la météo.
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shader ciel"),
+            source: wgpu::ShaderSource::Wgsl(shaders::sky_shader().into()),
+        });
+        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Sky Pipeline Layout"),
+            bind_group_layouts: &[&camera_bind_group_layout, &sky_textures.layout],
+            push_constant_ranges: &[],
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Sky Pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState { module: &sky_shader, entry_point: "vs_main", buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: "fs_main",
+                targets: &scene_targets(wgpu::BlendState::REPLACE, true),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                // Le ciel remplit le fond sans jamais rien masquer : il est dessiné en premier,
+                // n'écrit pas la profondeur, et laisse donc toute la scène passer devant lui.
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
+        // Buffer d'instances vide au départ : `finalize_scene` le dimensionne une fois la
+        // scène connue.
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Instance Buffer"),
+            size: std::mem::size_of::<InstanceRaw>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let post = Post::new(&device, &camera_bind_group_layout, config.format);
+        let targets = Targets::new(&device, &post, config.width, config.height);
+
+        let interface = UiRenderer::new(&device, config.format, &textures);
+
+        Self {
+            surface,
+            device,
+            queue,
+            config,
+            size,
+            adapter_name,
+            textures,
+            interface,
+            interface_assets: None,
+            debug_pipeline,
+            debug_vertex_buffer,
+            debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
+            pipelines,
+            sky_pipeline,
+            sky_textures,
+            camera,
+            atmosphere,
+            lights: Vec::new(),
+            elapsed: 0.0,
+            camera_buffer,
+            camera_bind_group,
+            groups: Vec::new(),
+            here: 0,
+            mobile: Vec::new(),
+            cast: Vec::new(),
+            bodies_claimed: 0,
+            instance_buffer,
+            instance_capacity: 1,
+            visible_scratch: Vec::new(),
+            shadow_scratch: std::array::from_fn(|_| Vec::new()),
+            shadows,
+            shadow_frame: None,
+            post,
+            targets,
+            ao_strength: 1.0,
+            ao_debug: false,
+            exposure_bias: 1.0,
+            bloom: 1.0,
+            wind_scale: 1.0,
+            stats: FrameStats::default(),
+            culling_enabled: true,
+        }
+    }
+
+    // --- Interface --------------------------------------------------------------------------
+
+    /// Charge les nuages de la météo et les phases de la lune. À appeler une fois la zone lue.
+    pub fn load_sky(&mut self, vfs: &VirtualFileSystem, sky: &crate::game::sky::Sky) {
+        self.sky_textures.load(
+            &self.device,
+            &self.queue,
+            &mut self.textures,
+            vfs,
+            &sky.cloud_textures(),
+            sky.moon_phase(),
+        );
+    }
+
+    /// Charge les polices et prépare le calque 2D. À appeler une fois le VFS monté.
+    pub fn load_interface(&mut self, vfs: Arc<VirtualFileSystem>, settings: &Ini) {
+        self.interface_assets =
+            Some(UiAssets::load(vfs, settings, &self.device, &self.queue, &mut self.textures));
+    }
+
+    /// Remplace le contenu du calque 2D pour les images à venir.
+    ///
+    /// Séparé du rendu : une liste préparée sert aussi bien à l'image affichée qu'à une capture,
+    /// et un menu qui ne bouge pas n'a pas à être reconstruit deux fois.
+    pub fn set_interface(&mut self, list: &DrawList) {
+        let Some(assets) = self.interface_assets.as_mut() else { return };
+        let screen = (self.config.width, self.config.height);
+        self.interface
+            .prepare(list, assets, &mut self.textures, &self.device, &self.queue, screen);
+    }
+
+    // --- Caméra -----------------------------------------------------------------------------
+
+    pub fn camera(&self) -> &Camera {
+        &self.camera
+    }
+
+    /// Règle l'occlusion ambiante : sa force en exposant, et l'affichage de contrôle.
+    ///
+    /// L'uniforme est réécrit tout de suite plutôt qu'à la prochaine image : la console met le
+    /// monde en pause, et rien ne le réécrirait tant qu'elle est ouverte — le réglage ne
+    /// prendrait effet qu'une fois la console refermée, ce qui est exactement le moment où on
+    /// ne peut plus le comparer.
+    pub fn set_ambient_occlusion(&mut self, strength: f32, debug: bool) {
+        self.ao_strength = strength.max(0.0);
+        self.ao_debug = debug;
+        self.write_camera_uniform();
+    }
+
+    pub fn ambient_occlusion(&self) -> (f32, bool) {
+        (self.ao_strength, self.ao_debug)
+    }
+
+    /// Règle la luminosité et le bloom. `bias` multiplie l'exposition de l'heure, `bloom` dose
+    /// la traîne des sources vives — `0` éteint sa pyramide de passes.
+    pub fn set_tonemap(&mut self, bias: f32, bloom: f32) {
+        self.exposure_bias = bias.max(0.0);
+        self.bloom = bloom.max(0.0);
+        self.write_camera_uniform();
+    }
+
+    pub fn tonemap(&self) -> (f32, f32) {
+        (self.exposure_bias, self.bloom)
+    }
+
+    /// De combien multiplier la scène avant de la développer.
+    ///
+    /// Elle ne se mesure pas sur l'image mais se **déduit du ciel**, qui est déjà connu heure par
+    /// heure. Une mesure sur l'image serait une boucle : elle réagirait à ce qu'on regarde, si
+    /// bien que balayer l'horizon ferait respirer toute la scène, et un mur sombre qui remplit
+    /// l'écran l'éclaircirait jusqu'à révéler ce que l'obscurité devait cacher. Le ciel, lui, ne
+    /// dépend pas de l'orientation de la caméra : l'exposition est parfaitement stable, et deux
+    /// captures prises au même instant sont comparables.
+    ///
+    /// L'exposant est inférieur à 1, et c'est tout l'intérêt : à lumière divisée par six entre
+    /// midi et minuit, l'exposition n'est multipliée que par quatre. La nuit reste donc plus
+    /// sombre que le jour — un œil s'accommode, il ne compense pas.
+    ///
+    /// Encore faut-il que la lumière baisse. Elle baisse ici *beaucoup* moins qu'on ne l'attend :
+    /// mesurée sur la météo claire de la Mojave, l'ambiance de minuit vaut 0,68 contre 0,46 à
+    /// midi — le plugin écrit sa nuit *plus claire* que son jour, et ne compte que sur ses
+    /// couleurs bleutées pour la faire lire comme une nuit. Le calcul rend donc 1,04 à minuit
+    /// contre 0,88 à midi : l'exposition ne bouge presque pas, et c'est bien la scène elle-même,
+    /// par [`shaders::MOONLIGHT`] et par un ciel réellement noir, qui fait la nuit.
+    fn exposure(&self) -> f32 {
+        /// Ce qu'on veut lire comme « bien exposé », en unités de scène. Réglé par balayage :
+        /// à midi sur Goodsprings, luminance moyenne 115 sur 255, cinquièmes centiles à 60 et
+        /// 168 — le désert éclatant sans que le sable parte au blanc.
+        const KEY: f32 = 1.5;
+        /// Part de l'accommodation. 1 rendrait la nuit aussi claire que le jour, 0 ne
+        /// l'accommoderait pas du tout.
+        const ADAPTATION: f32 = 0.8;
+        /// Part de la directionnelle que reçoit une surface d'orientation quelconque. Une moitié
+        /// du décor lui tourne le dos, et le reste la prend de biais.
+        const KEY_SHARE: f32 = 0.4;
+
+        let sky = &self.atmosphere;
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let directional = luminance(sky.sunlight)
+            * (sky.daylight() + sky.moon_visibility * shaders::MOONLIGHT)
+            * shaders::SUN_GAIN;
+        // Sous un toit, la lumière n'est pas celle du ciel : le lieu la porte lui-même, lampes
+        // comprises. Voir `Atmosphere::key`.
+        let light = sky.key.unwrap_or_else(|| luminance(sky.ambient) + directional * KEY_SHARE);
+        KEY / light.max(1e-3).powf(ADAPTATION) * self.exposure_bias
+    }
+
+    /// Règle la finesse des ombres portées : le côté d'une cascade en texels, `0` les éteint.
+    ///
+    /// Recrée les cartes, ce qui n'est pas gratuit — cinquante mégaoctets de mémoire vidéo en
+    /// 2048 — mais reste un réglage qu'on veut pouvoir comparer en jeu.
+    pub fn set_shadows(&mut self, resolution: u32) {
+        if resolution.clamp(1, 8192) == self.shadows.resolution {
+            return;
+        }
+        self.shadows.allocate(&self.device, resolution);
+        // Éteintes, les cartes gardent la dernière image dessinée : on efface le cadrage pour que
+        // le shader d'éclairage cesse tout de suite de les lire.
+        if !self.shadows.enabled() {
+            self.shadow_frame = None;
+        }
+        self.write_camera_uniform();
+    }
+
+    /// Côté d'une cascade en texels, ou `0` si les ombres sont éteintes.
+    pub fn shadows(&self) -> u32 {
+        match self.shadows.enabled() {
+            true => self.shadows.resolution,
+            false => 0,
+        }
+    }
+
+    pub fn rotate_camera(&mut self, dx: f32, dy: f32) {
+        self.camera.look_from_mouse(dx, dy);
+        self.write_camera_uniform();
+    }
+
+    /// La molette règle la vitesse de déplacement : l'échelle d'une carte Fallout NV n'a rien
+    /// d'intuitif au premier lancement, pouvoir accélérer d'un cran aide beaucoup.
+    pub fn adjust_move_speed(&mut self, scroll: f32) {
+        self.camera.move_speed = (self.camera.move_speed * (1.0 + scroll * 0.15)).clamp(10.0, 200_000.0);
+    }
+
+    pub fn move_camera(&mut self, forward: f32, right: f32, up: f32, dt: f32, boost: bool) {
+        if forward == 0.0 && right == 0.0 && up == 0.0 {
+            return;
+        }
+        let speed = self.camera.move_speed * if boost { 6.0 } else { 1.0 };
+        self.camera.move_by(forward * speed * dt, right * speed * dt, up * speed * dt);
+        self.write_camera_uniform();
+    }
+
+    /// Déplace la caméra sans toucher à son orientation.
+    ///
+    /// C'est ce que fait le mode première personne : le regard appartient à la souris, la
+    /// position au personnage.
+    pub fn set_camera_position(&mut self, position: [f32; 3]) {
+        self.camera.position = position;
+        self.write_camera_uniform();
+    }
+
+    /// Cadre la caméra sur une sphère englobante (mode démo, un seul modèle).
+    pub fn frame_camera(&mut self, center: [f32; 3], radius: f32) {
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        self.camera = Camera::framing(center, radius, aspect);
+        self.write_camera_uniform();
+    }
+
+    /// Place la caméra à une position et une orientation précises (option `--camera`).
+    /// Pratique pour reproduire exactement le même point de vue d'une exécution à l'autre et
+    /// comparer deux captures.
+    pub fn set_camera_pose(&mut self, position: [f32; 3], yaw_degrees: f32, pitch_degrees: f32) {
+        self.camera.position = position;
+        self.camera.yaw = yaw_degrees.to_radians();
+        self.camera.pitch = pitch_degrees.to_radians().clamp(
+            -std::f32::consts::FRAC_PI_2 + 0.01,
+            std::f32::consts::FRAC_PI_2 - 0.01,
+        );
+        self.write_camera_uniform();
+    }
+
+    /// Fait apparaître la caméra au-dessus d'une scène chargée, regardant légèrement vers le bas.
+    pub fn place_camera_above(&mut self, center: [f32; 3], top_z: f32, radius: f32) {
+        /// Prendre un quart du rayon met la caméra en orbite dès que la zone est grande. Au-delà
+        /// de quelques centaines d'unités on ne voit plus le décor, seulement le relief.
+        const MAX_SPAWN_HEIGHT: f32 = 1_500.0;
+
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let height = top_z + (radius * 0.25).min(MAX_SPAWN_HEIGHT);
+        let mut cam = Camera::spawn([center[0], center[1], height], aspect, radius);
+        cam.pitch = -0.45;
+        self.camera = cam;
+        self.write_camera_uniform();
+    }
+
+    // --- Ciel -------------------------------------------------------------------------------
+
+    /// Installe l'état du ciel pour les images à venir : couleurs, direction du soleil, brouillard.
+    ///
+    /// Les distances de brouillard viennent de la météo, mais elles sont bornées par la portée de
+    /// vue de la caméra : les météos claires du jeu annoncent cent mille unités de visibilité, ce
+    /// qui est bien au-delà de ce que le moteur charge — le décor s'arrêterait alors net sur le
+    /// ciel, sans rien pour masquer la coupure. On garde donc la plus courte des deux.
+    pub fn set_atmosphere(&mut self, atmosphere: Atmosphere) {
+        let reach = self.camera.zfar;
+        self.camera.fog_end = atmosphere.fog_range.1.max(1.0).min(reach);
+        self.camera.fog_start = atmosphere.fog_range.0.clamp(0.0, self.camera.fog_end * 0.75);
+        self.atmosphere = atmosphere;
+        // La phase de lune ne bouge qu'une fois tous les trois jours de jeu ; l'appel ne
+        // reconstruit le bind group que lorsqu'elle change réellement.
+        self.sky_textures.set_phase(&self.device, atmosphere.moon_phase);
+        self.write_camera_uniform();
+    }
+
+    /// Le vent tel que les deux passes le lisent : direction, amplitude, et l'horloge.
+    ///
+    /// La même valeur part dans l'uniforme d'image et dans celui de chaque cascade. C'est une
+    /// duplication, mais elle est la seule façon de garantir que l'ombre d'un buisson est bien
+    /// celle du buisson ployé — les deux passes n'ont aucun autre uniforme en commun.
+    fn wind_uniform(&self) -> [f32; 4] {
+        let [x, y, amplitude] = self.atmosphere.wind;
+        [x, y, (amplitude * self.wind_scale).max(0.0), self.elapsed]
+    }
+
+    /// Exagère ou coupe le vent que la météo commande. `1` la laisse dire.
+    pub fn set_wind(&mut self, scale: f32) {
+        self.wind_scale = scale.clamp(0.0, 8.0);
+        self.write_camera_uniform();
+    }
+
+
+    fn write_camera_uniform(&self) {
+        let mut uniform = FrameUniform::new();
+        uniform.update_camera(&self.camera, self.elapsed);
+        uniform.update_sky(&self.atmosphere);
+        uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
+        uniform.view_params[2] = self.ao_strength.max(0.0);
+        uniform.view_params[3] = f32::from(self.ao_debug);
+        // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui
+        // allait devenir blanc, et le coude prend le quart d'échelle qui le précède.
+        uniform.tonemap = [self.exposure(), self.bloom, 1.0, 0.25];
+        uniform.wind = self.wind_uniform();
+        if let Some(frame) = self.shadow_frame.as_ref() {
+            frame.cascades.write(&mut uniform, frame.light, frame.strength);
+        }
+        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[uniform]));
+    }
+
+    pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
+        if new_size.width == 0 || new_size.height == 0 {
+            return;
+        }
+        self.size = new_size;
+        self.config.width = new_size.width;
+        self.config.height = new_size.height;
+        self.surface.configure(&self.device, &self.config);
+        self.targets = Targets::new(&self.device, &self.post, self.config.width, self.config.height);
+        self.camera.aspect = new_size.width as f32 / new_size.height as f32;
+        self.write_camera_uniform();
+    }
+
+    // --- Contenu de la scène ------------------------------------------------------------------
+
+    pub fn clear_scene(&mut self) {
+        self.groups.clear();
+        // Les numéros de corps ne valent que pour les lots qui viennent d'être jetés : les garder
+        // ferait pointer la physique de la zone suivante dans le vide. Le menu principal charge sa
+        // propre scène avant celle de la partie, si bien que le cas se présente au premier pas.
+        self.mobile.clear();
+        self.cast.clear();
+        self.bodies_claimed = 0;
+        self.textures.clear();
+        self.lights.clear();
+    }
+
+    /// Installe les lumières locales de la zone chargée.
+    ///
+    /// Elles sont gardées **toutes**, sans découpage spatial : le worldspace entier n'en compte
+    /// que trois cents, et les trier par distance à chaque image coûte moins qu'une grille à
+    /// entretenir.
+    pub fn set_lights(&mut self, lights: Vec<SceneLight>) {
+        self.lights = lights;
+        self.write_camera_uniform();
+    }
+
+    pub fn add_group(&mut self, upload: GroupUpload) {
+        if upload.vertices.is_empty() || upload.indices.is_empty() || upload.instances.is_empty() {
+            return;
+        }
+        debug_assert_eq!(upload.instances.len(), upload.instance_spheres.len());
+
+        let instances_origin = upload.instances[0].model_matrix[3];
+        let instance_count = upload.instances.len();
+        let has_particles = upload.particles.is_some();
+
+        let mut instances = upload.instances;
+        let mut instance_spheres = upload.instance_spheres;
+        let mut mobile = upload.mobile;
+        // Un lot de particules n'est pas regroupable : ses instances sont réécrites à chaque
+        // image et ne correspondent pas une à une aux sphères stockées — celles-ci décrivent le
+        // système entier, pas chaque particule. Une grappe unique, donc, qui le couvre en bloc.
+        let clusters = if has_particles {
+            vec![Cluster {
+                center: instance_spheres[0].0,
+                radius: instance_spheres[0].1,
+                max_radius: instance_spheres[0].1,
+                range: 0..instance_count,
+            }]
+        } else {
+            build_clusters(&mut instances, &mut instance_spheres, &mut mobile)
+        };
+
+        // Un lot mobile garde de quoi retrouver la grappe de chacune de ses instances : déplacer un
+        // corps sans corriger la sphère de sa grappe le ferait disparaître dès qu'il en sortirait,
+        // le culling rejetant la grappe entière sur des bornes devenues fausses.
+        let cluster_of = match mobile.is_empty() {
+            true => Vec::new(),
+            false => {
+                let mut of = vec![0u32; instances.len()];
+                for (number, cluster) in clusters.iter().enumerate() {
+                    of[cluster.range.clone()].fill(number as u32);
+                }
+                of
+            }
+        };
+
+        let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Vertex Buffer"),
+            contents: bytemuck::cast_slice(&upload.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Index Buffer"),
+            contents: bytemuck::cast_slice(&upload.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        // Après le regroupement, qui réordonne les instances : les matrices d'origine doivent
+        // rester en face des leurs.
+        let base_models = match upload.animation.node_motion(0.0).is_some() {
+            true => instances.iter().map(|i| i.model_matrix).collect(),
+            false => Vec::new(),
+        };
+
+        self.groups.push(DrawGroup {
+            vertex_buffer,
+            index_buffer,
+            num_indices: upload.indices.len() as u32,
+            texture: upload.texture,
+            blend: upload.blend,
+            layer: upload.layer,
+            // Le seuil voyage avec l'instance, mais il vient du matériau du sous-maillage : toutes
+            // les instances d'un lot portent le même. La première suffit donc à le connaître.
+            alpha_tested: instances[0].alpha_threshold > 0.0,
+            unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
+            two_sided: upload.two_sided,
+            instances,
+            instance_spheres,
+            base_models,
+            clusters,
+            cluster_of,
+            mobile,
+            cast: None,
+            ranges: std::array::from_fn(|_| 0..0),
+            particles: upload.particles,
+            // Deux exemplaires du même effet ne doivent pas jouer la même image au même
+            // instant : on décale la lecture d'après la position, ce qui reste déterministe
+            // (deux exécutions donnent la même scène) tout en désynchronisant les copies.
+            time: animation_start(&upload.animation, &instances_origin),
+            animation: upload.animation,
+            // Un lot de particules ne montre rien tant qu'il n'a pas été simulé : ses
+            // emplacements ne contiennent encore aucune particule.
+            active: if has_particles { 0 } else { instance_count },
+            visible_from: upload.visible_from,
+            visible_to: upload.visible_to,
+            fade_band: upload.fade_band,
+            location: upload.location,
+        });
+    }
+
+    /// Réserve des emplacements pour les personnages animés. À appeler avant `finalize_scene`.
+    ///
+    /// Un emplacement est un lot ordinaire — il passe par le même culling, les mêmes cascades
+    /// d'ombre et le même pipeline que le décor — mais vide, et dont la géométrie sera réécrite en
+    /// cours de partie. Ses tampons naissent minuscules et grandissent à la demande : la taille
+    /// d'un morceau de corps va de trente sommets pour une paire de lunettes à quatre mille pour
+    /// un manteau, et les dimensionner tous au plus gros gaspillerait l'essentiel.
+    ///
+    /// Les emplacements appartiennent au lieu `location`, comme n'importe quel lot : ceux d'une
+    /// cellule close ne se dessinent que lorsqu'on y est, ceux du dehors que dehors. Renvoie le
+    /// rang du premier, que la scène ajoute aux siens pour désigner ses emplacements.
+    pub fn reserve_cast(&mut self, slots: usize, location: u16) -> usize {
+        let texture = self.textures.default_bind_group();
+        let first = self.groups.iter().filter(|group| group.cast.is_some()).count();
+        for slot in first..first + slots {
+            let empty = |label, usage| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: 4,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            self.groups.push(DrawGroup {
+                vertex_buffer: empty(
+                    "Cast Vertex Buffer",
+                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                ),
+                index_buffer: empty(
+                    "Cast Index Buffer",
+                    wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                ),
+                num_indices: 0,
+                texture: texture.clone(),
+                blend: BlendMode::Opaque,
+                // Tout le casting passe par la découpe alpha. C'est l'étage qui convient aux deux
+                // matériaux qu'on trouve sur un habitant : une peau pleine, dont le test passe
+                // partout, et une chevelure ajourée, qui en a besoin. Un seul étage évite d'avoir
+                // à retrier les lots chaque fois qu'un emplacement change d'occupant.
+                layer: Layer::Cutout,
+                alpha_tested: true,
+                unlit: false,
+                two_sided: false,
+                instances: vec![shaders::identity_instance(0.0, 0)],
+                instance_spheres: vec![([0.0; 3], 0.0)],
+                base_models: Vec::new(),
+                clusters: vec![Cluster {
+                    center: [0.0; 3],
+                    radius: 0.0,
+                    max_radius: 0.0,
+                    range: 0..1,
+                }],
+                cluster_of: Vec::new(),
+                mobile: Vec::new(),
+                cast: Some(slot as u32),
+                ranges: std::array::from_fn(|_| 0..0),
+                particles: None,
+                animation: SubMeshAnimation::default(),
+                time: 0.0,
+                // Un emplacement libre ne porte aucune instance vivante : le culling le saute
+                // entièrement, sans même regarder sa sphère.
+                active: 0,
+                visible_from: 0.0,
+                visible_to: f32::INFINITY,
+                fade_band: LOD_FADE_BAND,
+                // Chaque lieu a son casting. Entrer dans une cellule close éteint donc d'office
+                // celui du dehors, ce qui est exactement ce qu'il faut : les repères se recouvrant,
+                // un emplacement rempli d'après la position du joueur y montrerait un passant de
+                // la Mojave debout au milieu du saloon.
+                location,
+            });
+        }
+        first
+    }
+
+    /// Retient `count` numéros de corps consécutifs, et renvoie le premier.
+    ///
+    /// Un numéro de corps désigne des instances que [`Renderer::move_body`] déplace ensemble : un
+    /// tonneau que la physique fait rouler, ou la statue qu'on retire à un habitant pendant qu'il
+    /// est animé. Le dehors et chaque cellule close en prennent leur part, à la suite : deux lieux
+    /// qui se partageraient un numéro escamoteraient chacun l'habitant de l'autre.
+    pub fn claim_bodies(&mut self, count: u32) -> u32 {
+        let first = self.bodies_claimed;
+        self.bodies_claimed += count;
+        first
+    }
+
+    /// Installe une partie de corps dans un emplacement, ou le vide si `part` est `None`.
+    ///
+    /// Coûteux comparé à `reskin_cast` : il réécrit les indices et peut réallouer les tampons.
+    /// À n'appeler que quand le casting change, c'est-à-dire quand le joueur s'est assez déplacé
+    /// pour que ses voisins ne soient plus les mêmes.
+    pub fn fill_cast_slot(&mut self, slot: usize, part: Option<CastPart>) {
+        let Some(&group) = self.cast.get(slot) else { return };
+        let group = &mut self.groups[group as usize];
+
+        let Some(part) = part else {
+            group.active = 0;
+            group.num_indices = 0;
+            return;
+        };
+
+        Self::write_growing(
+            &self.device,
+            &self.queue,
+            &mut group.vertex_buffer,
+            "Cast Vertex Buffer",
+            wgpu::BufferUsages::VERTEX,
+            bytemuck::cast_slice(part.vertices),
+        );
+        Self::write_growing(
+            &self.device,
+            &self.queue,
+            &mut group.index_buffer,
+            "Cast Index Buffer",
+            wgpu::BufferUsages::INDEX,
+            bytemuck::cast_slice(part.indices),
+        );
+
+        group.num_indices = part.indices.len() as u32;
+        group.texture = part.texture;
+        group.two_sided = part.two_sided;
+        group.alpha_tested = part.instance.alpha_threshold > 0.0;
+        group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
+        group.instances[0] = part.instance;
+        group.visible_to = part.visible_to;
+        group.fade_band = part.fade_band;
+        group.active = 1;
+        group.instance_spheres[0] = part.sphere;
+        group.clusters[0] = Cluster {
+            center: part.sphere.0,
+            radius: part.sphere.1,
+            max_radius: part.sphere.1,
+            range: 0..1,
+        };
+    }
+
+    /// Réécrit les seuls sommets d'un emplacement déjà installé : c'est l'appel de chaque image.
+    ///
+    /// La sphère suit, parce qu'un personnage qui lève le bras ou fait un pas sort de celle de sa
+    /// pose de repos, et disparaîtrait en bord d'écran au moment précis où il bouge.
+    pub fn reskin_cast(
+        &mut self,
+        slot: usize,
+        vertices: &[ModelVertex],
+        sphere: ([f32; 3], f32),
+        model: Option<[[f32; 4]; 4]>,
+    ) {
+        let Some(&group) = self.cast.get(slot) else { return };
+        let group = &mut self.groups[group as usize];
+        if group.active == 0 {
+            return;
+        }
+        self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+        // La peau est déformée dans le repère du modèle : elle ne dit pas où le personnage se
+        // tient ni de quel côté il regarde, et c'est la matrice qui doit suivre sa marche.
+        if let Some(model) = model {
+            group.instances[0].model_matrix = model;
+        }
+        group.instance_spheres[0] = sphere;
+        group.clusters[0].center = sphere.0;
+        group.clusters[0].radius = sphere.1;
+        group.clusters[0].max_radius = sphere.1;
+    }
+
+    /// Téléverse dans un tampon, en le réallouant s'il est devenu trop petit.
+    fn write_growing(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: &mut wgpu::Buffer,
+        label: &str,
+        usage: wgpu::BufferUsages,
+        bytes: &[u8],
+    ) {
+        // `write_buffer` exige un multiple de quatre octets, et les indices comme les sommets le
+        // sont déjà ; la marge ne sert qu'à ne pas réallouer à chaque sommet de différence.
+        if (buffer.size() as usize) < bytes.len() {
+            *buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (bytes.len() * 3 / 2).next_multiple_of(256) as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        queue.write_buffer(buffer, 0, bytes);
+    }
+
+    /// Repose un corps rigide : toutes ses instances prennent la matrice et la sphère données.
+    ///
+    /// Appelée pour les seuls corps que la physique a bougés dans l'image — une poignée, le reste
+    /// de la Mojave dormant. La sphère de la grappe concernée est refaite dans la foulée : elle
+    /// borne le culling, et un corps sorti d'une grappe aux bornes périmées disparaîtrait de
+    /// l'écran en même temps que ses voisins immobiles.
+    pub fn move_body(&mut self, body: u32, model: [[f32; 4]; 4], sphere: ([f32; 3], f32)) {
+        let Some(slots) = self.mobile.get(body as usize) else { return };
+        for &(group, instance) in slots {
+            let group = &mut self.groups[group as usize];
+            let instance = instance as usize;
+            group.instances[instance].model_matrix = model;
+            group.instance_spheres[instance] = sphere;
+            let Some(&cluster) = group.cluster_of.get(instance) else { continue };
+            let cluster = &mut group.clusters[cluster as usize];
+            *cluster = refreshed_cluster(cluster.range.clone(), &group.instance_spheres);
+        }
+    }
+
+    /// Escamote ce qui est posé exactement à `position` dans le lieu `location` : un objet que le
+    /// joueur vient de ramasser. Rend le nombre d'instances escamotées — une par sous-maillage
+    /// du modèle, zéro si rien n'était là.
+    ///
+    /// Les lots ne savent pas à quelle référence appartient chacune de leurs instances : ils sont
+    /// regroupés par modèle, puis triés par voisinage. Mais la position d'une instance est la
+    /// position de sa référence recopiée telle quelle, sans calcul, et deux objets ne se posent
+    /// pas au même point au demi-pouce près. On la retrouve donc par là, au prix d'un parcours de
+    /// tous les lots — une fois par objet ramassé, soit rien du tout à l'échelle d'une image.
+    ///
+    /// L'instance n'est pas retirée du tableau, ce qui décalerait les grappes du culling et les
+    /// numéros de corps : elle est **écrasée en un point**. Ses triangles, d'aire nulle, ne
+    /// produisent plus un seul pixel ni une seule ombre.
+    pub fn hide_at(&mut self, position: [f32; 3], location: u16) -> usize {
+        const TOLERANCE: f32 = 0.5;
+        let mut hidden = 0;
+        for group in &mut self.groups {
+            if group.location != location || group.particles.is_some() || group.cast.is_some() {
+                continue;
+            }
+            for (instance, sphere) in group.instances.iter_mut().zip(group.instance_spheres.iter_mut()) {
+                let at = instance.model_matrix[3];
+                let gap = (0..3).map(|a| (at[a] - position[a]).abs()).fold(0.0f32, f32::max);
+                if gap > TOLERANCE || instance.model_matrix[0] == [0.0; 4] {
+                    continue;
+                }
+                instance.model_matrix = collapsed(at);
+                sphere.1 = 0.0;
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+
+    /// Escamote un corps rigide, où que la physique l'ait mené. Voir [`Self::hide_at`].
+    pub fn hide_body(&mut self, body: u32) {
+        let Some(&(group, instance)) = self.mobile.get(body as usize).and_then(|slots| slots.first()) else {
+            return;
+        };
+        let at = self.groups[group as usize].instances[instance as usize].model_matrix[3];
+        self.move_body(body, collapsed(at), ([at[0], at[1], at[2]], 0.0));
+    }
+
+    /// Fait avancer toutes les simulations de particules et réécrit leurs instances.
+    ///
+    /// Séparé du rendu : la simulation dépend du temps écoulé, le rendu non. Une capture
+    /// d'écran peut ainsi rejouer un état sans avancer le temps.
+    pub fn advance(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        // Le temps de l'image sert aussi à faire dériver la poussière en suspension : il vit dans
+        // l'uniforme, donc il faut le réécrire même quand ni la caméra ni le ciel n'ont bougé.
+        self.elapsed += dt;
+        self.write_camera_uniform();
+
+        let (right, up) = self.camera.screen_axes();
+        let eye = self.camera.position;
+        // Au-delà du plan lointain, le brouillard a déjà tout effacé : simuler ces systèmes ne
+        // changerait aucun pixel. Sur la carte entière, la moitié d'un million de particules
+        // vivent hors de portée, et c'est le poste de calcul dominant si on les avance toutes.
+        // Le critère est une distance, pas le frustum : se retourner ne doit pas révéler des
+        // particules figées.
+        let cutoff = self.camera.zfar;
+        for group in &mut self.groups {
+            if let Some(system) = group.particles.as_mut() {
+                let (center, radius) = group.instance_spheres[0];
+                if distance2(center, eye) > (cutoff + radius) * (cutoff + radius) {
+                    continue;
+                }
+                system.step(dt);
+                group.active = system.write_instances(right, up, &mut group.instances);
+            }
+            if !group.animation.is_empty() {
+                group.time += dt;
+                let (uv_matrix, uv_offset) = group.animation.uv_transform(group.time);
+                // Une piste d'opacité *remplace* celle du matériau : c'est elle qui décide, et
+                // c'est ce qui fait respirer une nappe de poussière au lieu de la figer.
+                let alpha = (!group.animation.alpha.is_empty())
+                    .then(|| (group.animation.alpha.sample(group.time).clamp(0.0, 1.0) * 255.0) as u8);
+                let motion = group.animation.node_motion(group.time);
+                for (index, instance) in group.instances.iter_mut().enumerate() {
+                    instance.uv_matrix = uv_matrix;
+                    instance.uv_offset = uv_offset;
+                    if let Some(alpha) = alpha {
+                        instance.tint[3] = alpha;
+                    }
+                    // Le déplacement est exprimé dans l'espace du fichier : c'est la matrice de
+                    // l'instance qui l'oriente et le met à l'échelle de la référence posée dans
+                    // le monde. Sans ça, un tourbillon dériverait plein est où qu'il soit posé.
+                    if let (Some((scale, offset)), Some(base)) = (motion, group.base_models.get(index)) {
+                        instance.model_matrix = translate_and_scale_model(base, scale, offset);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Amorce les systèmes de particules jusqu'à leur régime permanent.
+    ///
+    /// Sans ça, la première image d'une scène fraîchement chargée ne montre aucune particule,
+    /// puis une bouffée pendant une seconde ou deux — visible au chargement, et inutilisable
+    /// pour une capture d'écran.
+    pub fn prime_particles(&mut self) {
+        const STEP: f32 = 1.0 / 30.0;
+
+        let longest = self
+            .groups
+            .iter()
+            .filter_map(|g| g.particles.as_ref().map(|s| s.max_life()))
+            .fold(0.0f32, f32::max);
+
+        let steps = ((longest / STEP).ceil() as usize).min(600);
+        for _ in 0..steps {
+            self.advance(STEP);
+        }
+    }
+
+
+    /// Dimensionne le buffer d'instances une fois tous les lots ajoutés.
+    pub fn finalize_scene(&mut self) {
+        let total: usize = self.groups.iter().map(|g| g.instances.len()).sum();
+        let capacity = total.max(1) as u32;
+
+        self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Instance Buffer"),
+            size: capacity as u64 * std::mem::size_of::<InstanceRaw>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.instance_capacity = capacity;
+        self.visible_scratch = Vec::with_capacity(total);
+        self.stats.instances_total = total as u32;
+
+        // L'ordre de dessin suit les étages de `Layer` : le décor plein remplit d'abord le tampon
+        // de profondeur, les décalques du sol se posent dessus, les découpes alpha viennent
+        // ensuite en écrivant la profondeur à leur tour, et la vraie translucidité passe en
+        // dernier — l'additif tout au bout, puisqu'il ne fait qu'ajouter de la lumière à ce qui
+        // est déjà là.
+        //
+        // Les lots qui écrivent la profondeur sont en outre regroupés par texture : changer de
+        // jeu de textures est l'opération la plus chère du dessin, et les lots consécutifs qui
+        // partagent la leur n'en demandent qu'un seul. Les translucides, eux, gardent l'ordre du
+        // chargement — c'est lui qui décide quelle couche se peint par-dessus quelle autre, et le
+        // tri est stable pour le préserver.
+        self.groups.sort_by_key(|g| {
+            let blend = match g.blend {
+                BlendMode::Opaque => 0u8,
+                BlendMode::Alpha => 1,
+                BlendMode::Additive => 2,
+            };
+            let texture = match g.layer.writes_depth() {
+                true => Arc::as_ptr(&g.texture) as usize,
+                false => 0,
+            };
+            (g.layer, blend, texture)
+        });
+
+        // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
+        // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
+        // seul qui touche à l'ordre des lots.
+        self.mobile.clear();
+        self.cast.clear();
+        for (number, group) in self.groups.iter().enumerate() {
+            for (slot, &body) in group.mobile.iter().enumerate() {
+                let body = body as usize;
+                if self.mobile.len() <= body {
+                    self.mobile.resize(body + 1, Vec::new());
+                }
+                self.mobile[body].push((number as u32, slot as u32));
+            }
+            if let Some(slot) = group.cast {
+                let slot = slot as usize;
+                if self.cast.len() <= slot {
+                    self.cast.resize(slot + 1, 0);
+                }
+                self.cast[slot] = number as u32;
+            }
+        }
+    }
+
+    /// Change le lieu dessiné : le monde extérieur (0) ou une cellule close déjà montée.
+    ///
+    /// Rien n'est libéré ni retéléversé — les lots de l'ancien lieu restent en mémoire vidéo et
+    /// cessent simplement d'être soumis. C'est ce qui rend le retour instantané : ressortir du
+    /// saloon ne recharge pas la Mojave, alors que la reconstruire coûterait dix secondes.
+    pub fn enter(&mut self, location: u16) {
+        self.here = location;
+    }
+
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// Nombre de grappes du premier étage de culling, tous lots confondus.
+    pub fn cluster_count(&self) -> usize {
+        self.groups.iter().map(|g| g.clusters.len()).sum()
+    }
+
+    pub fn is_scene_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    // --- Rendu ------------------------------------------------------------------------------
+
+    /// Sélectionne les instances visibles et remplit le buffer d'instances global.
+    ///
+    /// Deux sélections en une seule boucle : celle du champ de la caméra, et celle des projeteurs
+    /// de chaque cascade d'ombre. Les faire séparément coûterait quatre parcours de toutes les
+    /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
+    /// temps processeur par image.
+    fn cull_and_upload_instances(&mut self) {
+        let frustum = self.camera.frustum();
+        let eye = self.camera.position;
+        let shadows = self.fit_shadows();
+        self.visible_scratch.clear();
+
+        let mut drawn = 0u32;
+        let here = self.here;
+        for group in &mut self.groups {
+            let start = self.visible_scratch.len() as u32;
+
+            // Un lot d'un autre lieu ne se dessine pas, et ne projette pas d'ombre non plus : on
+            // vide ses plages sans même regarder ses grappes. C'est aussi ce qui rend une cellule
+            // close gratuite tant qu'on n'y est pas entré.
+            if group.location != here {
+                group.ranges = std::array::from_fn(|_| 0..0);
+                continue;
+            }
+
+            if self.culling_enabled {
+                // Borne supérieure de la distance acceptée : sur la carte entière, la très grande
+                // majorité des instances échouent ici. Ce test est un carré scalaire là où le
+                // frustum coûte six produits scalaires, et il vaut donc d'être passé en premier
+                // même s'il est moins sélectif.
+                let far = if group.visible_to.is_finite() { group.visible_to } else { f32::MAX.sqrt() };
+                // En deçà, aucune instance ne peut être en train de se tramer : le lot est soit
+                // absent, soit entier.
+                let solid_until = group.visible_to - group.fade_band;
+
+                for cluster in &group.clusters {
+                    // Les lots de particules ne remplissent qu'un préfixe de leurs emplacements.
+                    let end = cluster.range.end.min(group.active);
+                    if cluster.range.start >= end {
+                        continue;
+                    }
+
+                    let limit = far + cluster.radius;
+                    if distance2(cluster.center, eye) > limit * limit {
+                        continue;
+                    }
+                    if !frustum.intersects_sphere(cluster.center, cluster.radius) {
+                        continue;
+                    }
+                    let distance = distance2(cluster.center, eye).sqrt();
+
+                    // Grappe entièrement dans le champ, et entièrement dans la plage où le lot se
+                    // dessine en plein : aucune de ses instances ne peut être écartée ni tramée.
+                    // On recopie le bloc sans l'examiner — c'est le cas courant du décor proche,
+                    // et il remplace soixante-quatre tests par un `memcpy`.
+                    if group.visible_from <= 0.0
+                        && distance + cluster.radius <= solid_until
+                        && frustum.contains_sphere(cluster.center, cluster.radius)
+                    {
+                        self.visible_scratch
+                            .extend_from_slice(&group.instances[cluster.range.start..end]);
+                        continue;
+                    }
+
+                    for index in cluster.range.start..end {
+                        let (center, radius) = group.instance_spheres[index];
+                        let squared = distance2(center, eye);
+                        let limit = far + radius;
+                        if squared > limit * limit {
+                            continue;
+                        }
+                        if !frustum.intersects_sphere(center, radius) {
+                            continue;
+                        }
+
+                        // La distance se mesure au plus proche de la sphère englobante : sur une
+                        // cellule de terrain de 4096 unités, prendre son centre ferait basculer le
+                        // niveau de détail alors qu'on a déjà les pieds dessus.
+                        //
+                        // Le plancher à zéro n'est pas cosmétique : dès que la caméra entre dans la
+                        // sphère — ce qui arrive en permanence quand on marche sur le terrain — la
+                        // soustraction passe sous zéro, et la comparaison à `visible_from` écartait
+                        // alors la cellule qu'on a sous les pieds. C'est ce qui faisait disparaître
+                        // le sol et les gros objets quand on s'en approchait.
+                        let surface = (squared.sqrt() - radius).max(0.0);
+                        if surface < group.visible_from || surface > group.visible_to {
+                            continue;
+                        }
+
+                        let mut instance = group.instances[index];
+                        instance.lod_fade = group.lod_fade(surface);
+                        self.visible_scratch.push(instance);
+                    }
+                }
+            } else {
+                self.visible_scratch.extend_from_slice(&group.instances[..group.active]);
+            }
+
+            let end = self.visible_scratch.len() as u32;
+            group.ranges[0] = start..end;
+            drawn += end - start;
+
+            // --- Projeteurs d'ombre ---
+            //
+            // La sélection n'est pas celle du champ de vue : un rocher hors champ projette
+            // parfaitement son ombre dans l'image, et c'est même le cas le plus courant quand le
+            // soleil est dans le dos. Le critère est la boîte de la cascade, prolongée du côté
+            // de l'astre pour attraper ce qui surplombe.
+            //
+            // Les trois cascades se remplissent d'un même parcours, chacune dans son propre
+            // tampon : le changement de repère vers la lumière est alors payé une fois par
+            // instance et non trois — les cascades partagent leur rotation, seule leur boîte
+            // diffère. Les tampons sont recopiés bout à bout juste après, pour que les plages du
+            // lot restent contiguës dans le tampon d'instances.
+            for list in self.shadow_scratch.iter_mut() {
+                list.clear();
+            }
+            if let Some(frame) = shadows.as_ref().filter(|_| group.casts_shadow()) {
+                for cluster in &group.clusters {
+                    let last = cluster.range.end.min(group.active);
+                    if cluster.range.start >= last {
+                        continue;
+                    }
+                    // Quelles cascades cette grappe peut-elle intéresser ? Une grappe dont même
+                    // la plus grosse instance ne couvrirait pas un texel n'en intéresse aucune —
+                    // et sur le semis d'herbe et les cailloux, qui font l'essentiel des instances
+                    // de la carte, ce seul test écarte tout.
+                    let at = frame.cascades.to_light(cluster.center);
+                    let mut wanted = 0u32;
+                    for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                        let useful = cluster.max_radius >= cascade.min_caster
+                            && cascade.accepts(at, cluster.radius);
+                        wanted |= u32::from(useful) << slot;
+                    }
+                    if wanted == 0 {
+                        continue;
+                    }
+
+                    for index in cluster.range.start..last {
+                        let (center, radius) = group.instance_spheres[index];
+                        // Le niveau de détail se choisit toujours d'après la caméra : c'est la
+                        // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
+                        // cesseraient de coïncider.
+                        if !group.casts_at((distance2(center, eye).sqrt() - radius).max(0.0)) {
+                            continue;
+                        }
+                        let at = frame.cascades.to_light(center);
+                        for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                            if wanted & (1 << slot) == 0 || !cascade.accepts(at, radius) {
+                                continue;
+                            }
+                            let mut instance = group.instances[index];
+                            // Pas de tramage dans une carte d'ombre : voir `casts_at`.
+                            instance.lod_fade = 1.0;
+                            self.shadow_scratch[slot].push(instance);
+                        }
+                    }
+                }
+            }
+            for (slot, list) in self.shadow_scratch.iter().enumerate() {
+                let start = self.visible_scratch.len() as u32;
+                self.visible_scratch.extend_from_slice(list);
+                group.ranges[1 + slot] = start..self.visible_scratch.len() as u32;
+            }
+        }
+
+        // Les cascades gonflent la liste bien au-delà de ce que la scène compte d'instances : le
+        // tampon suit, et ne rétrécit jamais — deux images de suite se ressemblent trop pour que
+        // le réallouer à chaque fois ait un sens.
+        let needed = self.visible_scratch.len() as u32;
+        if needed > self.instance_capacity {
+            self.instance_capacity = needed.next_power_of_two();
+            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Instance Buffer"),
+                size: self.instance_capacity as u64 * std::mem::size_of::<InstanceRaw>() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !self.visible_scratch.is_empty() {
+            self.queue
+                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&self.visible_scratch));
+        }
+        self.stats.instances_drawn = drawn;
+
+        // Les matrices des cascades, puis l'uniforme de l'image qui les référence. C'est ici et
+        // pas ailleurs : les cascades sont recadrées à chaque image sur la caméra du moment.
+        if let Some(frame) = shadows.as_ref() {
+            let wind = self.wind_uniform();
+            for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                let uniform = CascadeUniform { view_proj: cascade.view_proj, wind };
+                self.queue.write_buffer(
+                    &self.shadows.cascade_buffers[slot],
+                    0,
+                    bytemuck::cast_slice(&[uniform]),
+                );
+            }
+        }
+        self.shadow_frame = shadows;
+        self.write_camera_uniform();
+    }
+
+    /// L'astre qui porte les ombres de cette image, et les cascades cadrées sur lui.
+    ///
+    /// Le soleil le jour, la lune la nuit. Les deux ne sont jamais hauts en même temps — la lune
+    /// du jeu suit l'arc du soleil douze heures plus tard — et le shader d'éclairage les traite
+    /// déjà comme un unique terme directionnel : une seule carte suffit donc pour les deux.
+    ///
+    /// Le choix se fait sur le produit « ce que l'astre éclaire » x « à quelle hauteur il est ».
+    /// C'est ce qui rend le relais continu au crépuscule : quand le soleil passe l'horizon, son
+    /// terme s'annule par la hauteur, celui de la lune est encore presque nul par la visibilité,
+    /// et les ombres sont éteintes des deux côtés de la bascule. Elles ne reviennent qu'une fois
+    /// la lune franchement établie, dans sa direction à elle.
+    fn fit_shadows(&self) -> Option<ShadowFrame> {
+        if !self.shadows.enabled() {
+            return None;
+        }
+        let sky = &self.atmosphere;
+        let candidates = [
+            (sky.sun_direction, sky.daylight()),
+            (sky.moon_direction, sky.moon_visibility * shaders::MOONLIGHT),
+        ];
+        let total: f32 = candidates.iter().map(|(_, weight)| weight).sum();
+        let (light, score) = candidates
+            .map(|(direction, weight)| (direction, weight * shadow::strength(direction[2])))
+            .into_iter()
+            .fold(([0.0, 0.0, 1.0], 0.0), |best, next| if next.1 > best.1 { next } else { best });
+
+        // La force est la part de directionnelle que cet astre porte à lui seul : au crépuscule,
+        // là où les deux comptent, aucun des deux n'a le droit d'ombrer la lumière de l'autre.
+        let strength = score / total.max(1e-4);
+        if strength <= 1e-3 {
+            return None;
+        }
+        Some(ShadowFrame {
+            cascades: shadow::Cascades::fit(&self.camera, light, self.shadows.resolution),
+            light,
+            strength,
+        })
+    }
+
+    /// Remplit les cartes d'ombre : une passe par cascade, profondeur seule.
+    ///
+    /// Rien n'y est calculé — ni couleur, ni éclairage, ni brouillard. Les lots sont parcourus
+    /// dans l'ordre où `finalize_scene` les a rangés, si bien que tout le décor plein passe
+    /// d'abord sous un unique pipeline sans étage de fragments, et que les découpes alpha, qui
+    /// seules ont besoin de leur texture, viennent groupées derrière.
+    fn encode_shadows(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        if self.shadow_frame.is_none() || self.groups.is_empty() {
+            return 0;
+        }
+
+        let mut calls = 0;
+        for slot in 0..shadow::CASCADES {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Carte d'ombre"),
+                // Aucune couleur : seule la profondeur est écrite, et c'est tout ce qu'on lira.
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadows.slices[slot],
+                    depth_ops: Some(wgpu::Operations {
+                        // 1 = infiniment loin, donc « rien devant » : c'est la valeur qui laisse
+                        // le ciel entier atteindre le sol.
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+
+            pass.set_bind_group(0, &self.shadows.cascade_binds[slot], &[]);
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+
+            let mut cutout = false;
+            let mut started = false;
+            let mut current_texture = std::ptr::null();
+            for group in &self.groups {
+                let range = group.ranges[1 + slot].clone();
+                if range.is_empty() {
+                    continue;
+                }
+                let needs_cutout = group.alpha_tested;
+                if !started || needs_cutout != cutout {
+                    pass.set_pipeline(match needs_cutout {
+                        true => &self.shadows.cutout,
+                        false => &self.shadows.opaque,
+                    });
+                    (cutout, started, current_texture) = (needs_cutout, true, std::ptr::null());
+                }
+                if needs_cutout {
+                    let texture = Arc::as_ptr(&group.texture);
+                    if texture != current_texture {
+                        pass.set_bind_group(1, group.texture.as_ref(), &[]);
+                        current_texture = texture;
+                    }
+                }
+
+                pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
+                pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..group.num_indices, 0, range);
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// Enregistre la passe de rendu de la scène dans `encoder`.
+    fn encode_scene(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets) -> FrameStats {
+        let mut stats = FrameStats {
+            instances_drawn: self.stats.instances_drawn,
+            instances_total: self.stats.instances_total,
+            ..Default::default()
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Render Pass"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.scene,
+                    resolve_target: None,
+                    // Le ciel repeint chaque pixel, mais pas quand la scène est vide et que seul
+                    // le triangle de secours s'affiche : on efface, la cible étant de toute façon
+                    // hors écran et jamais présentée telle quelle.
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.surface,
+                    resolve_target: None,
+                    // Zéro = ni normale ni ambiance, donc rien à occulter. C'est la valeur que
+                    // gardent les pixels où seul du translucide s'est posé.
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    // Conservée, et non jetée à la fin de la passe : l'occlusion ambiante la relit
+                    // comme une texture. C'est elle qui porte toute la géométrie de la scène.
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+
+        // Le ciel en premier : il donne le fond sur lequel le brouillard fera fondre le décor
+        // lointain, et son dégradé doit être exactement la couleur vers laquelle celui-ci tend.
+        pass.set_pipeline(&self.sky_pipeline);
+        pass.set_bind_group(1, &self.sky_textures.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        stats.draw_calls = 1;
+
+        if self.groups.is_empty() {
+            // Le triangle de secours ne sert qu'à ne pas laisser un écran vide quand le
+            // chargement échoue. Derrière un menu, il passerait pour un bug.
+            if self.interface.is_empty() {
+                pass.set_pipeline(&self.debug_pipeline);
+                pass.set_vertex_buffer(0, self.debug_vertex_buffer.slice(..));
+                pass.draw(0..self.debug_num_vertices, 0..1);
+                stats.draw_calls += 1;
+            }
+            return stats;
+        }
+
+        // Le buffer d'instances est le même pour toute la scène : le lier une fois suffit, et
+        // c'est autant d'appels de moins. À cinq mille lots par image, chaque commande épargnée
+        // se voit — le coût du dessin est ici celui de la validation côté processeur, pas celui
+        // des triangles.
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+
+        let mut current_pipeline = usize::MAX;
+        let mut current_texture = std::ptr::null();
+        for group in &self.groups {
+            if group.ranges[0].is_empty() {
+                continue;
+            }
+
+            let index = pipeline_index(group.blend, group.two_sided, group.layer.writes_depth());
+            if index != current_pipeline {
+                pass.set_pipeline(&self.pipelines[index]);
+                // Les cartes d'ombre valent pour tout le décor, mais elles ne peuvent être
+                // posées qu'une fois un pipeline de modèle en place : celui du ciel n'a que deux
+                // groupes, et lui succéder invalide tout ce qui était lié au-delà du premier.
+                pass.set_bind_group(2, &self.shadows.read, &[]);
+                current_pipeline = index;
+            }
+
+            let texture = Arc::as_ptr(&group.texture);
+            if texture != current_texture {
+                pass.set_bind_group(1, group.texture.as_ref(), &[]);
+                current_texture = texture;
+            }
+
+            pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
+            pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..group.num_indices, 0, group.ranges[0].clone());
+
+            stats.draw_calls += 1;
+            stats.triangles += (group.num_indices / 3) * group.ranges[0].len() as u32;
+        }
+
+        stats
+    }
+
+    /// Enchaîne les passes d'après-rendu et pose le résultat sur `output`.
+    ///
+    /// Le développement est le seul obligatoire : c'est lui qui fait passer la scène hors écran
+    /// sur la fenêtre. Occlusion éteinte, ses deux passes de calcul et leur débruitage sautent
+    /// purement et simplement — le shader de composition sait alors qu'il ne doit pas lire un
+    /// tampon d'occlusion périmé. Bloom éteint, sa pyramide saute de même, et la passe finale
+    /// n'ajoutera rien puisque sa force est nulle.
+    fn encode_post(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, output: &wgpu::TextureView) -> u32 {
+        // (étiquette, pipeline, source, destination, ce qu'on fait de l'existant)
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+        let mut steps: Vec<(&str, &wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)> =
+            Vec::with_capacity(4 + 2 * targets.bloom.len());
+
+        if self.ao_strength > 0.0 {
+            steps.push(("Occlusion", &self.post.occlusion, &targets.occlusion_bind, &targets.occlusion[0], clear));
+            steps.push(("Débruitage X", &self.post.blur[0], &targets.blur_bind[0], &targets.occlusion[1], clear));
+            steps.push(("Débruitage Y", &self.post.blur[1], &targets.blur_bind[1], &targets.occlusion[0], clear));
+        }
+        steps.push(("Composition", &self.post.composite, &targets.composite_bind, &targets.image, clear));
+
+        if self.bloom > 0.0 {
+            // Descente : le seuil réduit l'image de moitié, puis chaque étage moyenne le
+            // précédent. Le premier pas ne se distingue que par son pipeline — la source de
+            // l'étage `n` est toujours le groupe de rang `n`, l'image occupant le rang zéro.
+            for level in 0..targets.bloom.len() {
+                let pipeline = match level {
+                    0 => &self.post.bloom[SEUIL],
+                    _ => &self.post.bloom[DESCENTE],
+                };
+                steps.push(("Bloom descente", pipeline, &targets.bloom_bind[level], &targets.bloom[level], clear));
+            }
+            // Remontée : chaque étage grossier s'ajoute à celui d'en dessous, jusqu'à ce que le
+            // premier porte la somme de tous. Le mélange du pipeline fait l'addition, d'où le
+            // chargement de l'existant au lieu d'un effacement.
+            for level in (1..targets.bloom.len()).rev() {
+                let source = &targets.bloom_bind[level + 1];
+                let into = &targets.bloom[level - 1];
+                steps.push(("Bloom remontée", &self.post.bloom[REMONTEE], source, into, wgpu::LoadOp::Load));
+            }
+        }
+
+        steps.push(("Développement", &self.post.tonemap, &targets.tonemap_bind, output, clear));
+
+        for (label, pipeline, bind, view, load) in &steps {
+            self.fullscreen(encoder, label, pipeline, bind, view, *load);
+        }
+        steps.len() as u32
+    }
+
+    /// Une passe plein écran : trois sommets, deux groupes de liaison, aucun tampon.
+    fn fullscreen(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        label: &str,
+        pipeline: &wgpu::RenderPipeline,
+        bind: &wgpu::BindGroup,
+        view: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                // Le triangle couvre l'écran entier : rien à conserver de l'image d'avant, sauf
+                // pour la remontée du bloom, qui s'y ajoute.
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Enregistre le calque 2D dans une seconde passe, par-dessus la scène.
+    ///
+    /// Une passe séparée plutôt qu'une continuation de la première : l'interface n'a ni test ni
+    /// écriture de profondeur, et son ordre de dessin est celui de ses commandes.
+    fn encode_interface(&self, encoder: &mut wgpu::CommandEncoder, color_view: &wgpu::TextureView) -> u32 {
+        if self.interface.is_empty() {
+            return 0;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Interface"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        self.interface.encode(&mut pass)
+    }
+
+    /// Rend une image ne contenant que le calque 2D, sur fond noir.
+    ///
+    /// C'est ce qu'affiche l'écran de chargement : la scène est en cours de construction, ses lots
+    /// arrivent un à un et le buffer d'instances n'est dimensionné qu'à la fin — la parcourir
+    /// avant n'aurait pas de sens, et déborderait.
+    pub fn render_interface_only(&mut self) -> Result<(), wgpu::SurfaceError> {
+        let output = self.surface.get_current_texture()?;
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Interface Encoder") });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Interface seule"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            self.interface.encode(&mut pass);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+        Ok(())
+    }
+
+    pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
+        self.cull_and_upload_instances();
+
+        let output = self.surface.get_current_texture()?;
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
+
+        let shadow_calls = self.encode_shadows(&mut encoder);
+        self.stats = self.encode_scene(&mut encoder, &self.targets);
+        self.stats.draw_calls += shadow_calls;
+        self.stats.draw_calls += self.encode_post(&mut encoder, &self.targets, &view);
+        self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+        Ok(())
+    }
+
+    /// Rend une frame hors écran et renvoie l'image en RGBA8.
+    ///
+    /// Sert au mode `--screenshot` : il permet de vérifier le rendu (et de comparer deux
+    /// versions du moteur) sans ouvrir de fenêtre ni faire de capture manuelle.
+    /// Temps moyen par image, mesuré hors écran.
+    ///
+    /// Comparer deux réglages de niveau de détail demande un chiffre, pas une impression : sans
+    /// ça on choisit une distance de bascule à l'intuition. Tout le travail d'une vraie image est
+    /// refait à chaque tour — sélection des instances, envoi au GPU, encodage, dessin ; seule la
+    /// présentation à l'écran manque.
+    pub fn frame_time(&mut self, frames: u32, width: u32, height: u32) -> std::time::Duration {
+        let (width, height) = (width.max(1), height.max(1));
+        let frames = frames.max(1);
+
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Cible de mesure"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        // Tout le chemin d'une vraie image, après-rendu compris : mesurer la scène seule
+        // donnerait un chiffre qui ne correspond à rien de ce que le joueur voit.
+        let targets = Targets::new(&self.device, &self.post, width, height);
+
+        let previous_aspect = self.camera.aspect;
+        self.camera.aspect = width as f32 / height as f32;
+        self.write_camera_uniform();
+
+        let cull_total = std::cell::Cell::new(std::time::Duration::ZERO);
+        let run = |renderer: &mut Self| {
+            let t = std::time::Instant::now();
+            renderer.cull_and_upload_instances();
+            cull_total.set(cull_total.get() + t.elapsed());
+            let mut encoder = renderer
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mesure") });
+            let shadow_calls = renderer.encode_shadows(&mut encoder);
+            renderer.stats = renderer.encode_scene(&mut encoder, &targets);
+            renderer.stats.draw_calls += shadow_calls;
+            renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
+            renderer.queue.submit(std::iter::once(encoder.finish()));
+        };
+
+        // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
+        run(self);
+        self.device.poll(wgpu::Maintain::Wait);
+
+        cull_total.set(std::time::Duration::ZERO);
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            run(self);
+        }
+        self.device.poll(wgpu::Maintain::Wait);
+        let elapsed = start.elapsed();
+        println!(
+            "[Mesure] Sélection des instances : {:.2} ms par image ; le reste, c'est l'encodage des commandes de dessin.",
+            cull_total.get().as_secs_f64() * 1000.0 / frames as f64
+        );
+
+        self.camera.aspect = previous_aspect;
+        self.write_camera_uniform();
+        elapsed / frames
+    }
+
+    pub fn render_to_image(&mut self, width: u32, height: u32) -> Vec<u8> {
+        let (width, height) = (width.max(1), height.max(1));
+
+        // On réutilise le format de la surface pour que les pipelines déjà compilés
+        // s'appliquent tels quels ; la conversion vers RGBA se fait à la lecture.
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Capture couleur"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let targets = Targets::new(&self.device, &self.post, width, height);
+
+        let previous_aspect = self.camera.aspect;
+        self.camera.aspect = width as f32 / height as f32;
+        self.write_camera_uniform();
+        self.cull_and_upload_instances();
+
+        // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
+        // `write_texture` : on rembourre puis on retire le padding à la lecture.
+        let unpadded_row = width * 4;
+        let padded_row = unpadded_row.div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Capture staging"),
+            size: (padded_row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Capture Encoder") });
+        let shadow_calls = self.encode_shadows(&mut encoder);
+        self.stats = self.encode_scene(&mut encoder, &targets);
+        self.stats.draw_calls += shadow_calls;
+        self.stats.draw_calls += self.encode_post(&mut encoder, &targets, &color_view);
+        // Une capture doit montrer ce que le joueur voit, menus compris.
+        self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &buffer,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv().expect("mapping du buffer de capture interrompu").expect("mapping échoué");
+
+        let mapped = slice.get_mapped_range();
+        let bgra = self.config.format == wgpu::TextureFormat::Bgra8UnormSrgb
+            || self.config.format == wgpu::TextureFormat::Bgra8Unorm;
+
+        let mut pixels = Vec::with_capacity((unpadded_row * height) as usize);
+        for row in 0..height {
+            let start = (row * padded_row) as usize;
+            let line = &mapped[start..start + unpadded_row as usize];
+            if bgra {
+                for px in line.chunks_exact(4) {
+                    pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            } else {
+                pixels.extend_from_slice(line);
+            }
+        }
+
+        drop(mapped);
+        buffer.unmap();
+
+        self.camera.aspect = previous_aspect;
+        self.write_camera_uniform();
+
+        pixels
+    }
+}
+
+fn depth_state(writes_depth: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        // Les surfaces vraiment translucides n'écrivent pas la profondeur : sinon la première
+        // dessinée masquerait celles derrière elle, quel que soit leur ordre. Les découpes alpha,
+        // elles, l'écrivent comme n'importe quel mur — voir `Layer`.
+        depth_write_enabled: writes_depth,
+        // `LessEqual` et non `Less` pour celles qui n'écrivent pas : les couches peintes du
+        // terrain partagent *exactement* les sommets de la texture de base qu'elles recouvrent,
+        // donc exactement sa profondeur. Avec un test strict, aucune route ne passerait le test.
+        depth_compare: match writes_depth {
+            true => wgpu::CompareFunction::Less,
+            false => wgpu::CompareFunction::LessEqual,
+        },
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+/// Les deux attachements de la passe de scène.
+///
+/// `writes_surface` dit si le lot **décrit une surface**. Le décor plein et les découpes alpha
+/// oui : ce sont eux qui remplissent le tampon de profondeur, donc eux que l'occlusion ira
+/// interroger. Le verre, la fumée et les halos non — ils se posent par-dessus sans rien cacher,
+/// et la normale d'un panneau de fumée ne veut rien dire. On leur coupe l'écriture du second
+/// attachement, ce qui leur fait hériter de la surface qu'ils voilent : une vitre devant un
+/// recoin sombre s'assombrit avec lui, ce qui est exactement ce qu'on veut.
+fn scene_targets(blend: wgpu::BlendState, writes_surface: bool) -> [Option<wgpu::ColorTargetState>; 2] {
+    [
+        Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        }),
+        Some(wgpu::ColorTargetState {
+            format: SURFACE_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: match writes_surface {
+                true => wgpu::ColorWrites::ALL,
+                false => wgpu::ColorWrites::empty(),
+            },
+        }),
+    ]
+}
+
+fn make_model_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    blend: BlendMode,
+    two_sided: bool,
+    writes_depth: bool,
+) -> wgpu::RenderPipeline {
+    // En additif, la source s'ajoute au fond au lieu de le remplacer. Le facteur source reste
+    // `SrcAlpha` : les textures d'effets modulent leur intensité par leur canal alpha, et un
+    // facteur `One` ferait rayonner les zones censées être éteintes.
+    let additive = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(match blend {
+            BlendMode::Opaque => "Model Pipeline (opaque)",
+            BlendMode::Alpha => "Model Pipeline (alpha)",
+            BlendMode::Additive => "Model Pipeline (additif)",
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: "vs_main",
+            buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: "fs_main",
+            targets: &scene_targets(
+                match blend {
+                    BlendMode::Opaque => wgpu::BlendState::REPLACE,
+                    BlendMode::Alpha => wgpu::BlendState::ALPHA_BLENDING,
+                    BlendMode::Additive => additive,
+                },
+                writes_depth,
+            ),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(depth_state(writes_depth)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+    })
+}
+

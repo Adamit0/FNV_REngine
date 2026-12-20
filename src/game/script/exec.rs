@@ -1,0 +1,1602 @@
+//! La machine : ce qui fait tourner le code lié.
+//!
+//! Elle ne touche à rien. Elle lit un instantané du monde — l'heure, la position du joueur, le
+//! temps écoulé — et rend une liste d'[`Effect`] que l'appelant applique. C'est ce qui permet de
+//! l'éprouver sans fenêtre, sans GPU et sans plugin : un test monte trois scripts à la main et
+//! vérifie ce qui en sort.
+//!
+//! **Ce qui tourne, et ce qui ne tourne pas.** La Mojave compte 1 160 références à bloc
+//! `GameMode`, soit 87 089 lignes de source cumulées ; les faire toutes tourner à chaque image
+//! serait à la fois inutile et faux. Le moteur d'origine ne fait vivre que les cellules chargées
+//! autour du joueur, et c'est la règle reprise ici : au-delà de [`ACTIVE_RANGE`], une référence
+//! dort. Les scripts de quête, eux, ne tournent pas à l'image mais à leur propre cadence — cinq
+//! secondes par défaut, que `SetQuestDelay` règle.
+//!
+//! **Le garde-fou.** Un script qui boucle ne doit pas figer le jeu. Chaque image dispose d'un
+//! plafond d'instructions ; passé ce plafond l'exécution s'arrête net et le dit une fois. Mieux
+//! vaut un script en retard qu'une fenêtre morte.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::formats::esm::{self, EsmContents};
+
+use super::func::Func;
+use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
+use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
+
+/// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
+///
+/// Deux cellules et demie, soit la grille que le moteur d'origine garde chargée autour du joueur.
+/// Ce n'est donc pas une économie inventée pour la circonstance : c'est la portée qu'a toujours eue
+/// un bloc `GameMode`, et un script écrit pour le jeu ne peut pas la remarquer.
+pub const ACTIVE_RANGE: f32 = esm::CELL_SIZE * 2.5;
+
+/// Cadence par défaut d'un script de quête, en secondes de jeu.
+///
+/// Le moteur d'origine appelle ça le « quest delay » et le fixe à cinq secondes ; `SetQuestDelay`
+/// le change quête par quête, et 120 appels du plugin le font.
+pub const QUEST_DELAY: f32 = 5.0;
+
+/// Nombre maximal d'instructions exécutées par image, tous scripts confondus.
+///
+/// Choisi large — les 1 160 références actives du pire cas n'en consomment qu'une fraction — mais
+/// fini : c'est la seule chose qui garantisse qu'un script fautif ralentisse le jeu au lieu de
+/// l'arrêter.
+pub const BUDGET: u32 = 200_000;
+
+/// Une valeur du langage.
+///
+/// Deux types seulement, et c'est le langage qui le veut : tout est nombre, sauf les références,
+/// qui sont des FormID. Les confondre dans un `f32` serait tentant — les FormID du jeu tiennent
+/// sur 24 bits, exactement la mantisse d'un flottant — mais un seul plugin de plus déborderait,
+/// et l'erreur serait silencieuse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value {
+    Number(f32),
+    Ref(u32),
+}
+
+impl Value {
+    pub const ZERO: Value = Value::Number(0.0);
+
+    pub fn number(self) -> f32 {
+        match self {
+            Value::Number(n) => n,
+            // Une référence vaut « vrai » dès qu'elle existe : c'est ce que testent les
+            // innombrables `if rTarget` du plugin.
+            Value::Ref(0) => 0.0,
+            Value::Ref(_) => 1.0,
+        }
+    }
+
+    pub fn form(self) -> u32 {
+        match self {
+            Value::Ref(f) => f,
+            Value::Number(_) => 0,
+        }
+    }
+
+    fn truth(self) -> bool {
+        self.number() != 0.0
+    }
+
+    fn of(condition: bool) -> Value {
+        Value::Number(if condition { 1.0 } else { 0.0 })
+    }
+}
+
+/// Ce que la machine demande au reste du moteur.
+///
+/// Elle ne le fait pas elle-même : elle n'a ni renderer, ni carte son, ni fenêtre. L'appelant
+/// vide cette liste à chaque image et applique ce qu'il sait appliquer — le reste est ignoré,
+/// visiblement, plutôt que silencieusement perdu.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Un texte à afficher au joueur.
+    Message(String),
+    /// Une référence à faire apparaître ou disparaître.
+    Shown { form: u32, visible: bool },
+    /// Une référence à retirer définitivement de la scène.
+    Removed(u32),
+    /// Une référence à déplacer devant une autre.
+    Moved { form: u32, to: u32, offset: [f32; 3] },
+    /// Un lieu à révéler sur la carte.
+    MapMarker(u32),
+    /// Les commandes du joueur à rendre ou à retirer.
+    PlayerControls(bool),
+    /// Une quête vient de franchir une étape : de quoi mettre le journal à jour.
+    StageReached { quest: u32, stage: u16 },
+}
+
+/// Ce que la machine peut lire du monde à l'instant du tour.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    /// Secondes réelles écoulées depuis l'image précédente.
+    pub delta: f32,
+    /// Heure du jeu, de 0 à 24.
+    pub hour: f32,
+    /// Jours de jeu écoulés depuis le début de la partie.
+    pub days: f32,
+    /// Où se tient le joueur.
+    pub player: [f32; 3],
+    /// Dans quel lieu : 0 dehors, le FormID de la cellule quand il est entré quelque part.
+    pub here: u32,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self { delta: 0.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0 }
+    }
+}
+
+/// L'état d'une quête, tel que les scripts le manipulent.
+#[derive(Debug, Default, Clone)]
+pub struct QuestState {
+    pub running: bool,
+    pub completed: bool,
+    /// La dernière étape franchie.
+    pub stage: u16,
+    /// Toutes les étapes franchies, car `GetStageDone` interroge n'importe laquelle.
+    pub stages_done: HashSet<u16>,
+    pub objectives_displayed: HashSet<i32>,
+    pub objectives_completed: HashSet<i32>,
+    /// Cadence du script de quête, en secondes de jeu.
+    pub delay: f32,
+    /// Temps restant avant le prochain tour.
+    countdown: f32,
+}
+
+/// Ce que le joueur accumule et que les scripts modifient.
+#[derive(Debug, Default, Clone)]
+pub struct PlayerState {
+    pub xp: i32,
+    pub karma: i32,
+    /// Réputation par faction : (bonne, mauvaise), comme le jeu les compte séparément.
+    pub reputation: HashMap<u32, (f32, f32)>,
+    /// Ce que le joueur porte, par FormID d'objet.
+    pub inventory: HashMap<u32, i32>,
+    /// Les notes ramassées, dans l'ordre.
+    pub notes: Vec<u32>,
+    pub controls_disabled: bool,
+}
+
+/// L'état d'une référence posée, pour ce que les scripts en font.
+#[derive(Debug, Clone)]
+struct ObjectState {
+    enabled: bool,
+    deleted: bool,
+}
+
+/// Une référence scriptée posée dans le monde.
+#[derive(Debug, Clone)]
+struct Instance {
+    form: u32,
+    script: u32,
+    position: [f32; 3],
+    /// L'objet de base dont elle est une occurrence : ce que teste `GetIsID`.
+    base: u32,
+    /// La référence liée (`XLKR`) : ce que rend `GetLinkedRef`.
+    linked: u32,
+    /// Le lieu où elle se trouve : 0 pour le monde extérieur, le FormID de la cellule pour une
+    /// pièce close.
+    ///
+    /// Ce n'est pas un raffinement : les 388 cellules closes du jeu partagent un repère et s'y
+    /// chevauchent. Sans ce champ, se tenir au bon endroit de la Mojave réveillerait les scripts
+    /// d'un saloon qu'on n'a jamais ouvert, et la distance seule ne saurait pas les en empêcher.
+    here: u32,
+    /// La référence est entrée en scène : son `OnLoad` a été tiré.
+    awake: bool,
+}
+
+/// Ce qu'une activation a donné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activation {
+    /// Aucun script n'a répondu : au moteur de faire ce qu'il ferait normalement.
+    Default,
+    /// Un script a répondu et n'a pas rappelé `Activate` : il prend la main, le moteur s'abstient.
+    Handled,
+    /// Un script a répondu puis a rappelé `Activate` : les deux se font.
+    HandledThenDefault,
+}
+
+/// La machine.
+pub struct Machine {
+    /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
+    routines: HashMap<u32, Rc<Routine>>,
+    /// Le code des étapes de quête, par (quête, étape).
+    stage_results: HashMap<(u32, u16), Rc<Vec<Step>>>,
+    /// Les variables de chaque instance, par FormID de son porteur.
+    memory: HashMap<u32, Vec<Value>>,
+    /// Horloge du dernier tour de chaque script, par FormID de son porteur.
+    ///
+    /// À part des instances, car une quête n'en est pas une et a pourtant sa propre cadence :
+    /// c'est de cette table que `GetSecondsPassed` tire sa réponse.
+    last_run: HashMap<u32, f32>,
+    /// Les références scriptées posées sur la carte.
+    instances: Vec<Instance>,
+    /// Où trouver une instance par son FormID.
+    by_form: HashMap<u32, usize>,
+    quests: HashMap<u32, QuestState>,
+    /// Le script de chaque quête, quand elle en a un.
+    quest_scripts: HashMap<u32, u32>,
+    globals: Vec<f32>,
+    objects: HashMap<u32, ObjectState>,
+    player: PlayerState,
+    /// Les textes des `MESG`, pour que `ShowMessage` dise vraiment quelque chose.
+    messages: HashMap<u32, String>,
+    /// Les `GMST` numériques, pour `GetGameSetting`.
+    settings: HashMap<String, f32>,
+    /// Nom affichable de chaque objet, pour les messages faute de corps.
+    names: HashMap<u32, String>,
+    /// Le FormID du joueur, tel que le plugin le nomme.
+    player_form: u32,
+
+    effects: Vec<Effect>,
+    /// Fonctions reconnues mais non tenues, déjà signalées : une fois suffit.
+    announced: HashSet<Func>,
+    /// Ce que le liage a trouvé, gardé pour pouvoir le dire.
+    pub report: Report,
+    /// Le journal des manques rencontrés à l'exécution, dans l'ordre de découverte.
+    pub missing: Vec<String>,
+
+    now: Frame,
+    /// Horloge cumulée, en secondes de jeu.
+    clock: f32,
+    /// Compteur d'appels à `Activate`, qui sert à savoir si un script a relayé l'activation.
+    activations: u32,
+    /// Plafond d'instructions par image, remis en jeu à chaque tour.
+    ceiling: u32,
+    budget: u32,
+    /// Le plafond d'instructions a été atteint au moins une fois.
+    pub starved: bool,
+    rng: Rng,
+}
+
+impl Default for Machine {
+    /// Une machine sans plugin : rien à faire tourner, et rien qui plante pour autant.
+    ///
+    /// C'est l'état du moteur avant qu'une zone soit chargée, et celui du mode démo qui n'en
+    /// charge jamais.
+    fn default() -> Machine {
+        Machine::load(&EsmContents::default())
+    }
+}
+
+impl Machine {
+    /// Lie tous les scripts du plugin et place leurs instances.
+    pub fn load(esm: &EsmContents) -> Machine {
+        let mut linker = Linker::new(esm);
+        let mut routines = HashMap::new();
+        let mut stage_results = HashMap::new();
+
+        for (&form, script) in &esm.scripts {
+            let Ok(program) = parse::parse_script(&script.source) else { continue };
+            routines.insert(form, Rc::new(linker.link(&program)));
+        }
+
+        // Le code des étapes s'exécute dans le contexte de la quête : il voit les variables du
+        // script de celle-ci, et c'est ainsi que le plugin s'en sert.
+        for (&quest_form, quest) in &esm.quests {
+            let variables = esm
+                .object_scripts
+                .get(&quest_form)
+                .and_then(|s| esm.scripts.get(s))
+                .map(|s| {
+                    s.variables
+                        .iter()
+                        .map(|name| parse::Variable { name: name.clone(), kind: VarKind::Integer })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for stage in &quest.stages {
+                for entry in &stage.entries {
+                    if entry.result.trim().is_empty() {
+                        continue;
+                    }
+                    let Ok(body) = parse::parse_fragment(&entry.result) else { continue };
+                    let steps = linker.link_fragment(&body, &variables);
+                    stage_results.insert((quest_form, stage.index), Rc::new(steps));
+                }
+            }
+        }
+
+        let globals: Vec<f32> = linker.globals().into_iter().map(|(_, value)| value).collect();
+        let report = linker.report.clone();
+
+        let mut machine = Machine {
+            routines,
+            stage_results,
+            memory: HashMap::new(),
+            last_run: HashMap::new(),
+            instances: Vec::new(),
+            by_form: HashMap::new(),
+            quests: HashMap::new(),
+            quest_scripts: HashMap::new(),
+            globals,
+            objects: HashMap::new(),
+            player: PlayerState::default(),
+            messages: esm.messages.clone(),
+            settings: esm.settings.clone(),
+            names: esm.names.clone(),
+            player_form: esm.forms_by_name.get("playerref").copied().unwrap_or(super::link::PLAYER),
+            effects: Vec::new(),
+            announced: HashSet::new(),
+            report,
+            missing: Vec::new(),
+            now: Frame::default(),
+            clock: 0.0,
+            activations: 0,
+            ceiling: BUDGET,
+            budget: BUDGET,
+            starved: false,
+            rng: Rng::new(0x5EED_1234_ABCD_0001),
+        };
+
+        for (&form, quest) in &esm.quests {
+            machine.quests.insert(
+                form,
+                QuestState {
+                    running: quest.start_enabled,
+                    delay: if quest.delay > 0.0 { quest.delay } else { QUEST_DELAY },
+                    ..Default::default()
+                },
+            );
+            if let Some(&script) = esm.object_scripts.get(&form) {
+                machine.quest_scripts.insert(form, script);
+            }
+        }
+
+        machine
+    }
+
+    /// Déclare une référence scriptée posée dans le monde.
+    ///
+    /// Prend la référence entière plutôt que sa seule position : `GetIsID`, `GetLinkedRef` et
+    /// `IsInInterior` répondent tous à partir de champs qu'elle porte déjà, et les redemander
+    /// plus tard obligerait la machine à garder un lien vers le plugin.
+    pub fn place(&mut self, reference: &esm::Reference, script: u32) {
+        if !self.routines.contains_key(&script) {
+            return;
+        }
+        self.by_form.insert(reference.form_id, self.instances.len());
+        self.instances.push(Instance {
+            form: reference.form_id,
+            script,
+            position: reference.position,
+            base: reference.base_id,
+            linked: reference.linked,
+            here: match reference.worldspace {
+                0 => reference.cell_form,
+                _ => 0,
+            },
+            awake: false,
+        });
+        self.objects.insert(
+            reference.form_id,
+            ObjectState { enabled: !reference.initially_disabled, deleted: false },
+        );
+    }
+
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn routine_count(&self) -> usize {
+        self.routines.len()
+    }
+
+    pub fn quests(&self) -> &HashMap<u32, QuestState> {
+        &self.quests
+    }
+
+    pub fn player(&self) -> &PlayerState {
+        &self.player
+    }
+
+    /// Met des objets dans le sac du joueur, ou en retire si `count` est négatif.
+    ///
+    /// C'est le même compte que celui qu'`AddItem` et `GetItemCount` manipulent : un objet donné
+    /// par la console ou ramassé par terre est vu des scripts exactement comme s'ils l'avaient
+    /// donné eux-mêmes. Une ligne qui tombe à zéro disparaît, au lieu de rester affichée vide.
+    pub fn give(&mut self, item: u32, count: i32) {
+        let held = self.player.inventory.entry(item).or_insert(0);
+        *held = (*held + count).max(0);
+        if *held == 0 {
+            self.player.inventory.remove(&item);
+        }
+    }
+
+    /// Le joueur ramasse une référence posée : ses exemplaires entrent dans le sac — dans les
+    /// notes, pour une note — et elle cesse d'exister dans le monde.
+    ///
+    /// Elle est marquée supprimée et non désactivée : un `Enable` de script ne doit pas pouvoir
+    /// faire réapparaître sur l'étagère la bouteille qu'on a dans la poche.
+    pub fn pick_up(&mut self, form: u32, item: u32, count: i32, note: bool) {
+        match note {
+            true if !self.player.notes.contains(&item) => self.player.notes.push(item),
+            true => {}
+            false => self.give(item, count.max(1)),
+        }
+        if let Some(state) = self.objects.get_mut(&form) {
+            state.deleted = true;
+        }
+    }
+
+    /// La valeur d'une variable d'instance, par son rang.
+    ///
+    /// Surface d'inspection : c'est par elle que les tests constatent qu'un script a réellement
+    /// tourné, faute de quoi ils ne vérifieraient que l'absence de panique.
+    #[allow(dead_code)]
+    pub fn variable(&self, form: u32, slot: u16) -> Value {
+        self.memory
+            .get(&form)
+            .and_then(|cells| cells.get(slot as usize))
+            .copied()
+            .unwrap_or(Value::ZERO)
+    }
+
+    /// Abaisse le plafond d'instructions par image.
+    ///
+    /// Sert à éprouver le garde-fou sans écrire un script réellement infini, et à le resserrer si
+    /// une machine modeste peinait.
+    #[allow(dead_code)]
+    pub fn cap_budget(&mut self, ceiling: u32) {
+        self.ceiling = ceiling.max(1);
+    }
+
+    /// Les effets accumulés depuis le dernier appel, à appliquer puis oublier.
+    pub fn drain_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// Un tour de jeu : les objets proches, puis les quêtes qui sont à l'heure.
+    ///
+    /// Rend le nombre d'instances qui ont réellement tourné, pour pouvoir le mesurer plutôt que
+    /// l'espérer.
+    pub fn tick(&mut self, frame: Frame) -> usize {
+        self.now = frame;
+        self.clock += frame.delta;
+        self.budget = self.ceiling;
+
+        let mut ran = 0;
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            let form = instance.form;
+            // Le bon lieu d'abord, la distance ensuite : une pièce close et la Mojave peuvent
+            // occuper les mêmes coordonnées, et le second test seul y confondrait les deux.
+            let near = instance.here == frame.here
+                && distance(instance.position, frame.player) <= ACTIVE_RANGE;
+            let alive = self.objects.get(&form).is_some_and(|o| o.enabled && !o.deleted);
+
+            if !near || !alive {
+                self.instances[index].awake = false;
+                continue;
+            }
+            // La référence vient d'entrer en scène.
+            if !self.instances[index].awake {
+                self.instances[index].awake = true;
+                self.last_run.insert(form, self.clock);
+                self.fire(form, &Event::OnLoad, 0);
+            }
+            if self.run_event(form, &Event::GameMode) {
+                ran += 1;
+            }
+        }
+
+        // Les quêtes ne tournent pas à l'image : chacune a sa cadence, cinq secondes par défaut.
+        // C'est ce qui fait qu'un jeu peut porter 436 quêtes sans que le temps d'image s'en
+        // ressente — au plus une poignée d'entre elles sont à l'heure au même tour.
+        for quest in self.quests.keys().copied().collect::<Vec<_>>() {
+            let Some(state) = self.quests.get_mut(&quest) else { continue };
+            if !state.running {
+                continue;
+            }
+            state.countdown -= frame.delta;
+            if state.countdown > 0.0 {
+                continue;
+            }
+            state.countdown = state.delay;
+            if self.run_event(quest, &Event::GameMode) {
+                ran += 1;
+            }
+        }
+        ran
+    }
+
+    /// Le joueur active une référence.
+    pub fn activate(&mut self, form: u32, by: u32) -> Activation {
+        let before = self.activations;
+        if !self.fire(form, &Event::OnActivate, by) {
+            return Activation::Default;
+        }
+        match self.activations > before {
+            true => Activation::HandledThenDefault,
+            false => Activation::Handled,
+        }
+    }
+
+    /// Tire un événement sur une référence, et dit si un bloc y a répondu.
+    pub fn fire(&mut self, form: u32, event: &Event, action: u32) -> bool {
+        self.budget = self.budget.max(1);
+        self.run_with(form, event, action)
+    }
+
+    fn run_event(&mut self, form: u32, event: &Event) -> bool {
+        self.run_with(form, event, 0)
+    }
+
+    fn run_with(&mut self, form: u32, event: &Event, action: u32) -> bool {
+        let Some(script) = self.script_of(form) else { return false };
+        let Some(routine) = self.routines.get(&script).cloned() else { return false };
+        let Some(handler) = routine.handler(event) else { return false };
+
+        let slots = self.memory.remove(&form).unwrap_or_else(|| vec![Value::ZERO; routine.variables.len()]);
+        // Depuis le tour précédent *de ce script*, et non depuis l'image précédente. La
+        // différence n'est pas cosmétique : un script de quête qui tourne toutes les cinq
+        // secondes verrait s'écouler une seconde là où cinq ont passé, et tous les
+        // compte-à-rebours du jeu s'en trouveraient cinq fois trop lents.
+        let last = self.last_run.insert(form, self.clock).unwrap_or(self.clock - self.now.delta);
+        let elapsed = (self.clock - last).max(0.0);
+        let mut context = Context { self_ref: form, action, slots, elapsed, routine: routine.clone() };
+
+        let body = handler.body.clone();
+        self.block(&body, &mut context);
+        self.memory.insert(form, context.slots);
+        true
+    }
+
+    /// Exécute le code de résultat d'une étape de quête.
+    fn run_stage_result(&mut self, quest: u32, stage: u16) {
+        let Some(steps) = self.stage_results.get(&(quest, stage)).cloned() else { return };
+        let slots = self.memory.remove(&quest).unwrap_or_default();
+        let routine = self
+            .script_of(quest)
+            .and_then(|s| self.routines.get(&s).cloned())
+            .unwrap_or_else(|| Rc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
+        let mut slots = slots;
+        slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
+        let mut context = Context {
+            self_ref: quest,
+            action: 0,
+            slots,
+            elapsed: self.now.delta,
+            routine,
+        };
+        self.block(&steps, &mut context);
+        self.memory.insert(quest, context.slots);
+    }
+
+    fn script_of(&self, form: u32) -> Option<u32> {
+        if let Some(&index) = self.by_form.get(&form) {
+            return Some(self.instances[index].script);
+        }
+        self.quest_scripts.get(&form).copied()
+    }
+
+    // --- L'exécution proprement dite -----------------------------------------------------------
+
+    fn block(&mut self, body: &[Step], context: &mut Context) -> Flow {
+        for step in body {
+            if self.budget == 0 {
+                if !self.starved {
+                    self.starved = true;
+                    eprintln!(
+                        "[Script] Plafond de {BUDGET} instructions atteint : un script tourne en \
+                         rond. Le jeu continue, en retard plutôt qu'arrêté."
+                    );
+                }
+                return Flow::Stop;
+            }
+            self.budget -= 1;
+
+            match step {
+                Step::Return => return Flow::Stop,
+                Step::Do(code) => {
+                    self.eval(code, context);
+                }
+                Step::Set { slot, value } => {
+                    let value = self.eval(value, context);
+                    self.store(slot, value, context);
+                }
+                Step::If { branches, otherwise } => {
+                    let mut taken = false;
+                    for (condition, body) in branches {
+                        if self.eval(condition, context).truth() {
+                            taken = true;
+                            if self.block(body, context) == Flow::Stop {
+                                return Flow::Stop;
+                            }
+                            break;
+                        }
+                    }
+                    if !taken && self.block(otherwise, context) == Flow::Stop {
+                        return Flow::Stop;
+                    }
+                }
+            }
+        }
+        Flow::Go
+    }
+
+    fn store(&mut self, slot: &Slot, value: Value, context: &mut Context) {
+        match slot {
+            Slot::Local(rank) => {
+                // Le langage tronque à l'affectation quand la variable est entière : un script
+                // qui compte `set i to i + 0.5` ne bougera jamais, et c'est ce que fait le jeu.
+                let kind = super::link::kind_of(&context.routine.variables, *rank);
+                let value = match (kind, value) {
+                    (VarKind::Integer, Value::Number(n)) => Value::Number(n.trunc()),
+                    _ => value,
+                };
+                if let Some(cell) = context.slots.get_mut(*rank as usize) {
+                    *cell = value;
+                }
+            }
+            Slot::Remote { owner, slot } => {
+                let form = self.owner_form(*owner, context);
+                if form == 0 {
+                    return;
+                }
+                let size = self
+                    .script_of(form)
+                    .and_then(|s| self.routines.get(&s))
+                    .map_or(0, |r| r.variables.len());
+                let cells = self.memory.entry(form).or_insert_with(|| vec![Value::ZERO; size]);
+                if cells.len() <= *slot as usize {
+                    cells.resize(*slot as usize + 1, Value::ZERO);
+                }
+                cells[*slot as usize] = value;
+            }
+            Slot::Global(rank) => {
+                if let Some(cell) = self.globals.get_mut(*rank as usize) {
+                    *cell = value.number();
+                }
+            }
+            Slot::Nowhere(_) => {}
+        }
+    }
+
+    fn eval(&mut self, code: &Code, context: &mut Context) -> Value {
+        match code {
+            Code::Number(n) => Value::Number(*n),
+            Code::Text(_) | Code::Word(_) => Value::ZERO,
+            Code::Form(form) => Value::Ref(*form),
+            Code::Local(rank) => context.slots.get(*rank as usize).copied().unwrap_or(Value::ZERO),
+            Code::Global(rank) => Value::Number(self.globals.get(*rank as usize).copied().unwrap_or(0.0)),
+            Code::Remote { owner, slot } => {
+                let form = self.owner_form(*owner, context);
+                self.memory
+                    .get(&form)
+                    .and_then(|cells| cells.get(*slot as usize))
+                    .copied()
+                    .unwrap_or(Value::ZERO)
+            }
+            Code::Unary { op, value } => {
+                let value = self.eval(value, context).number();
+                match op {
+                    UnaryOp::Neg => Value::Number(-value),
+                }
+            }
+            Code::Binary { op, left, right } => {
+                let a = self.eval(left, context);
+                let b = self.eval(right, context);
+                binary(*op, a, b)
+            }
+            Code::Call { func, on, args } => {
+                let on = on.map(|owner| self.owner_form(owner, context)).unwrap_or(context.self_ref);
+                let values: Vec<Value> = args.iter().map(|a| self.eval(a, context)).collect();
+                self.call(*func, on, &values, args, context)
+            }
+        }
+    }
+
+    fn owner_form(&self, owner: Owner, context: &Context) -> u32 {
+        match owner {
+            Owner::Form(form) => form,
+            Owner::Local(rank) => context.slots.get(rank as usize).map_or(0, |v| v.form()),
+            Owner::Nobody => 0,
+        }
+    }
+}
+
+// --- Les fonctions du moteur -------------------------------------------------------------------
+
+impl Machine {
+    /// Exécute une fonction du moteur.
+    ///
+    /// `raw` est nécessaire en plus des valeurs déjà calculées : quelques fonctions ne veulent pas
+    /// la valeur de leur argument mais l'argument lui-même — le `X` de `GetPos X` est un mot-clé,
+    /// le nom d'un `GetGameSetting` n'a aucune valeur numérique.
+    fn call(
+        &mut self,
+        func: Func,
+        on: u32,
+        values: &[Value],
+        raw: &[Code],
+        context: &mut Context,
+    ) -> Value {
+        let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
+        let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
+        let word = |i: usize| match raw.get(i) {
+            Some(Code::Word(w)) => w.clone(),
+            Some(Code::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+
+        match func {
+            // --- Quêtes : la moitié des appels du jeu, et rien à simuler. ---
+            Func::SetStage => Value::of(self.set_stage(form(0), num(1) as u16)),
+            Func::GetStage => Value::Number(self.quests.get(&form(0)).map_or(0.0, |q| q.stage as f32)),
+            Func::GetStageDone => Value::of(
+                self.quests
+                    .get(&form(0))
+                    .is_some_and(|q| q.stages_done.contains(&(num(1) as u16))),
+            ),
+            Func::SetObjectiveDisplayed => {
+                let (quest, index, shown) = (form(0), num(1) as i32, num(2) != 0.0);
+                if let Some(state) = self.quests.get_mut(&quest) {
+                    match shown {
+                        true => state.objectives_displayed.insert(index),
+                        false => state.objectives_displayed.remove(&index),
+                    };
+                }
+                Value::ZERO
+            }
+            Func::SetObjectiveCompleted => {
+                let (quest, index, done) = (form(0), num(1) as i32, num(2) != 0.0);
+                if let Some(state) = self.quests.get_mut(&quest) {
+                    match done {
+                        true => state.objectives_completed.insert(index),
+                        false => state.objectives_completed.remove(&index),
+                    };
+                }
+                Value::ZERO
+            }
+            Func::GetObjectiveDisplayed => Value::of(
+                self.quests
+                    .get(&form(0))
+                    .is_some_and(|q| q.objectives_displayed.contains(&(num(1) as i32))),
+            ),
+            Func::GetObjectiveCompleted => Value::of(
+                self.quests
+                    .get(&form(0))
+                    .is_some_and(|q| q.objectives_completed.contains(&(num(1) as i32))),
+            ),
+            Func::StartQuest => {
+                if let Some(state) = self.quests.get_mut(&form(0)) {
+                    state.running = true;
+                    state.countdown = 0.0;
+                }
+                Value::ZERO
+            }
+            Func::StopQuest => {
+                if let Some(state) = self.quests.get_mut(&form(0)) {
+                    state.running = false;
+                }
+                Value::ZERO
+            }
+            Func::CompleteQuest => {
+                if let Some(state) = self.quests.get_mut(&form(0)) {
+                    state.completed = true;
+                    state.running = false;
+                }
+                Value::ZERO
+            }
+            // Cocher tous les objectifs d'un coup : de la comptabilité pure, comme le reste de
+            // cette famille. C'est ainsi que le jeu solde une quête dont les branches se
+            // terminent ensemble.
+            Func::CompleteAllObjectives => {
+                if let Some(state) = self.quests.get_mut(&form(0)) {
+                    let shown: Vec<i32> = state.objectives_displayed.iter().copied().collect();
+                    state.objectives_completed.extend(shown);
+                }
+                Value::ZERO
+            }
+            Func::GetQuestRunning => Value::of(self.quests.get(&form(0)).is_some_and(|q| q.running)),
+            Func::GetQuestCompleted => Value::of(self.quests.get(&form(0)).is_some_and(|q| q.completed)),
+            Func::SetQuestDelay => {
+                if let Some(state) = self.quests.get_mut(&form(0)) {
+                    state.delay = num(1).max(0.0);
+                }
+                Value::ZERO
+            }
+
+            // --- Le monde. ---
+            Func::Activate => {
+                // On ne relance pas le script : compter suffit. C'est ce compteur que lit
+                // `activate` pour savoir si le script a relayé l'activation au moteur.
+                self.activations += 1;
+                Value::ZERO
+            }
+            Func::GetSelf => Value::Ref(context.self_ref),
+            Func::GetActionRef => Value::Ref(context.action),
+            Func::IsActionRef => Value::of(context.action != 0 && context.action == form(0)),
+            Func::GetLinkedRef => Value::Ref(self.instance(on).map_or(0, |i| i.linked)),
+            Func::Enable | Func::Disable => {
+                let visible = func == Func::Enable;
+                if let Some(state) = self.objects.get_mut(&on) {
+                    if state.enabled != visible {
+                        state.enabled = visible;
+                        self.effects.push(Effect::Shown { form: on, visible });
+                    }
+                }
+                Value::ZERO
+            }
+            Func::GetDisabled => Value::of(self.objects.get(&on).is_some_and(|o| !o.enabled)),
+            Func::MarkForDelete => {
+                if let Some(state) = self.objects.get_mut(&on) {
+                    state.deleted = true;
+                }
+                self.effects.push(Effect::Removed(on));
+                Value::ZERO
+            }
+            Func::GetIsID => Value::of(self.instance(on).is_some_and(|i| i.base == form(0))),
+            Func::IsInInterior => Value::of(self.instance(on).is_some_and(|i| i.here != 0)),
+            // « Cette référence est-elle dans cette cellule-là ? » L'argument est le nom
+            // d'éditeur d'une `CELL`, que le liage a déjà résolu en FormID. Seules les cellules
+            // closes en portent un ici : une référence du dehors répond donc toujours faux, ce qui
+            // est correct — les 30 096 cellules extérieures de la Mojave n'ont pas de nom, et
+            // aucun script du jeu n'en nomme une.
+            Func::GetInCell => Value::of(
+                form(0) != 0 && self.instance(on).is_some_and(|i| i.here == form(0)),
+            ),
+            Func::GetDistance => {
+                let here = self.where_is(on);
+                let there = self.where_is(form(0));
+                match (here, there) {
+                    (Some(a), Some(b)) => Value::Number(distance(a, b)),
+                    _ => Value::ZERO,
+                }
+            }
+            Func::GetPos => {
+                let axis = word(0).to_ascii_lowercase();
+                let index = match axis.as_str() {
+                    "x" => 0,
+                    "y" => 1,
+                    _ => 2,
+                };
+                Value::Number(self.where_is(on).map_or(0.0, |p| p[index]))
+            }
+            Func::SetPos => Value::ZERO,
+            Func::MoveTo => {
+                self.effects.push(Effect::Moved {
+                    form: on,
+                    to: form(0),
+                    offset: [num(1), num(2), num(3)],
+                });
+                Value::ZERO
+            }
+
+            // --- Le joueur. ---
+            Func::ShowMessage | Func::MessageBox => {
+                let text = match func {
+                    Func::MessageBox => word(0),
+                    _ => self.messages.get(&form(0)).cloned().unwrap_or_else(|| {
+                        // Faute de corps, le titre : mieux vaut un nom qu'un silence.
+                        self.names.get(&form(0)).cloned().unwrap_or_default()
+                    }),
+                };
+                if !text.is_empty() {
+                    self.effects.push(Effect::Message(text));
+                }
+                Value::ZERO
+            }
+            // Un avertissement est un message dont le texte est écrit sur place.
+            Func::ShowWarning => {
+                let text = word(0);
+                if !text.is_empty() {
+                    self.effects.push(Effect::Message(text));
+                }
+                Value::ZERO
+            }
+            // -1 signifie « aucun bouton pressé pour l'instant », et c'est exactement vrai tant
+            // qu'aucune boîte à boutons n'est affichée. Un script qui attend attendra.
+            Func::GetButtonPressed => Value::Number(-1.0),
+            Func::RewardXP => {
+                self.player.xp += num(0) as i32;
+                Value::ZERO
+            }
+            Func::RewardKarma => {
+                self.player.karma += num(0) as i32;
+                Value::ZERO
+            }
+            Func::AddReputation | Func::SetReputation => {
+                let (faction, infamy, amount) = (form(0), num(1) != 0.0, num(2));
+                let entry = self.player.reputation.entry(faction).or_insert((0.0, 0.0));
+                let slot = match infamy {
+                    true => &mut entry.1,
+                    false => &mut entry.0,
+                };
+                *slot = match func {
+                    Func::AddReputation => *slot + amount,
+                    _ => amount,
+                };
+                Value::ZERO
+            }
+            Func::GetReputation => {
+                let entry = self.player.reputation.get(&form(0)).copied().unwrap_or((0.0, 0.0));
+                Value::Number(match num(1) != 0.0 {
+                    true => entry.1,
+                    false => entry.0,
+                })
+            }
+            // Seul le sac du joueur existe. Ce qu'un script donne à quelqu'un d'autre —
+            // `CraigBooneRef.AddItem`, ou un `AddItem` nu dans le script d'un coffre, qui vise le
+            // coffre — n'a nulle part où aller, et surtout pas dans le Pip-Boy du joueur.
+            Func::AddItem | Func::RemoveItem => {
+                if on == self.player_form {
+                    let count = num(1).max(0.0) as i32;
+                    let signed = match func {
+                        Func::AddItem => count,
+                        _ => -count,
+                    };
+                    self.give(form(0), signed);
+                }
+                Value::ZERO
+            }
+            Func::GetItemCount => match on == self.player_form {
+                true => Value::Number(self.player.inventory.get(&form(0)).copied().unwrap_or(0) as f32),
+                false => Value::ZERO,
+            },
+            Func::AddNote => {
+                let note = form(0);
+                if note != 0 && !self.player.notes.contains(&note) {
+                    self.player.notes.push(note);
+                }
+                Value::ZERO
+            }
+            Func::ShowMap => {
+                self.effects.push(Effect::MapMarker(form(0)));
+                Value::ZERO
+            }
+            Func::DisablePlayerControls | Func::EnablePlayerControls => {
+                let disabled = func == Func::DisablePlayerControls;
+                self.player.controls_disabled = disabled;
+                self.effects.push(Effect::PlayerControls(!disabled));
+                Value::ZERO
+            }
+            Func::GetPlayerControlsDisabled => Value::of(self.player.controls_disabled),
+            // Niveau 1 : c'est la vérité d'une partie qui commence, pas un bouche-trou.
+            Func::GetPlayerLevel => Value::Number(1.0),
+
+            // --- Le temps et le hasard. ---
+            //
+            // `GetSecondsPassed` compte depuis le tour précédent *de ce script*, et non depuis
+            // l'image précédente : un script de quête qui tourne toutes les cinq secondes doit
+            // lire cinq, sinon tous les compte-à-rebours du jeu s'écoulent trois cents fois trop
+            // lentement.
+            Func::GetSecondsPassed => Value::Number(context.elapsed),
+            Func::GameDaysPassed => Value::Number(self.now.days),
+            Func::GetCurrentTime => Value::Number(self.now.hour),
+            Func::GetDayOfWeek => Value::Number((self.now.days as i32 % 7) as f32),
+            Func::GetRandomPercent => Value::Number(self.rng.percent()),
+
+            // --- Arithmétique et réglages. ---
+            Func::Abs => Value::Number(num(0).abs()),
+            Func::GetGameSetting => {
+                Value::Number(self.settings.get(&word(0).to_ascii_lowercase()).copied().unwrap_or(0.0))
+            }
+            // L'argument s'est déjà résolu en `Code::Global` au liage : sa valeur est la réponse.
+            Func::GetGlobalValue => values.first().copied().unwrap_or(Value::ZERO),
+            Func::SetGlobalValue => {
+                if let Some(Code::Global(rank)) = raw.first() {
+                    if let Some(cell) = self.globals.get_mut(*rank as usize) {
+                        *cell = num(1);
+                    }
+                }
+                Value::ZERO
+            }
+
+            // Reconnue, pas tenue : rend 0, et le dit une fois.
+            other => self.unmet(other),
+        }
+    }
+
+    /// Fait franchir une étape à une quête, et rend `true` si c'est la première fois.
+    ///
+    /// Publique parce que la console s'en sert pour vérifier une quête sans la jouer — et elle
+    /// passe par ici, et non par un raccourci, pour que ce qui se produit alors soit exactement
+    /// ce que `SetStage` produirait.
+    pub fn set_stage(&mut self, quest: u32, stage: u16) -> bool {
+        let Some(state) = self.quests.get_mut(&quest) else { return false };
+        // Franchir une étape démarre la quête : c'est ainsi que la plupart des quêtes du jeu
+        // commencent, sans jamais passer par `StartQuest`.
+        state.running = true;
+        state.stage = stage;
+        if !state.stages_done.insert(stage) {
+            return false;
+        }
+        self.effects.push(Effect::StageReached { quest, stage });
+        self.run_stage_result(quest, stage);
+        true
+    }
+
+    /// Signale une fonction non tenue, une seule fois par partie.
+    ///
+    /// Une seule fois, et c'est tout l'intérêt : signalée à chaque image, elle noierait la sortie
+    /// et coûterait plus cher que le script lui-même.
+    fn unmet(&mut self, func: Func) -> Value {
+        if self.announced.insert(func) {
+            let reason = match func.support() {
+                super::func::Support::Pending(why) => why,
+                super::func::Support::Kept => "aucun effet écrit",
+            };
+            let line = format!("{} : {reason}", func.label());
+            eprintln!("[Script] {line} — rend 0.");
+            self.missing.push(line);
+        }
+        Value::ZERO
+    }
+
+    fn instance(&self, form: u32) -> Option<&Instance> {
+        self.by_form.get(&form).map(|&index| &self.instances[index])
+    }
+
+    /// Où se trouve une référence.
+    ///
+    /// Le joueur n'est pas une instance scriptée — il ne figure donc pas dans `by_form` — mais il
+    /// est la cible la plus fréquente de `GetDistance` de tout le plugin.
+    fn where_is(&self, form: u32) -> Option<[f32; 3]> {
+        if form == self.player_form {
+            return Some(self.now.player);
+        }
+        self.instance(form).map(|instance| instance.position)
+    }
+
+    /// Les fonctions reconnues mais non tenues rencontrées jusqu'ici.
+    pub fn unmet_functions(&self) -> &[String] {
+        &self.missing
+    }
+}
+
+/// Ce qu'un bloc laisse faire à la suite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Go,
+    Stop,
+}
+
+/// Le contexte d'un script en train de tourner.
+struct Context {
+    /// La référence sur laquelle le script tourne : le `GetSelf` du langage.
+    self_ref: u32,
+    /// Qui a déclenché l'événement : le `GetActionRef`.
+    action: u32,
+    slots: Vec<Value>,
+    /// Secondes écoulées depuis le tour précédent *de ce script*.
+    elapsed: f32,
+    routine: Rc<Routine>,
+}
+
+fn binary(op: BinOp, a: Value, b: Value) -> Value {
+    let (x, y) = (a.number(), b.number());
+    match op {
+        BinOp::Add => Value::Number(x + y),
+        BinOp::Sub => Value::Number(x - y),
+        BinOp::Mul => Value::Number(x * y),
+        // Le jeu ne plante pas sur une division par zéro : il rend zéro.
+        BinOp::Div => Value::Number(if y == 0.0 { 0.0 } else { x / y }),
+        BinOp::Rem => Value::Number(if y == 0.0 { 0.0 } else { x % y }),
+        // Deux références se comparent par identité, pas par leur valeur numérique.
+        BinOp::Eq => match (a, b) {
+            (Value::Ref(p), Value::Ref(q)) => Value::of(p == q),
+            _ => Value::of(x == y),
+        },
+        BinOp::Ne => match (a, b) {
+            (Value::Ref(p), Value::Ref(q)) => Value::of(p != q),
+            _ => Value::of(x != y),
+        },
+        BinOp::Lt => Value::of(x < y),
+        BinOp::Le => Value::of(x <= y),
+        BinOp::Gt => Value::of(x > y),
+        BinOp::Ge => Value::of(x >= y),
+        BinOp::And => Value::of(a.truth() && b.truth()),
+        BinOp::Or => Value::of(a.truth() || b.truth()),
+    }
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Un générateur suffisant pour `GetRandomPercent`.
+///
+/// Xorshift : ce n'est pas celui du jeu, et ça n'a pas d'importance — aucun script ne dépend de
+/// la suite exacte, seulement de sa répartition.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed | 1)
+    }
+
+    fn percent(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 33) as f32 % 100.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::{Quest, QuestLogEntry, QuestStage, Reference, Script, ScriptKind};
+
+    const SCRIPT: u32 = 0x9000;
+    const QUEST: u32 = 0x1000;
+    const DOOR: u32 = 0x2000;
+
+    /// Un plugin réduit à ce qu'il faut : un script, et de quoi le nommer.
+    fn plugin(source: &str, variables: &[&str]) -> EsmContents {
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.insert("playerref".into(), 0x14);
+        esm.forms_by_name.insert("maquete".into(), QUEST);
+        esm.forms_by_name.insert("laporte".into(), DOOR);
+        esm.scripts.insert(
+            SCRIPT,
+            Script {
+                editor_id: "MonScript".into(),
+                kind: ScriptKind::Object,
+                source: source.into(),
+                variables: variables.iter().map(|v| v.to_string()).collect(),
+            },
+        );
+        esm
+    }
+
+    fn with_quest(mut esm: EsmContents, quest: Quest) -> EsmContents {
+        esm.quests.insert(QUEST, quest);
+        esm
+    }
+
+    fn quest(stages: Vec<QuestStage>) -> Quest {
+        Quest {
+            editor_id: "MaQuete".into(),
+            name: "Ma quête".into(),
+            script: 0,
+            start_enabled: false,
+            priority: 0,
+            delay: 0.0,
+            stages,
+            objectives: Vec::new(),
+        }
+    }
+
+    fn stage(index: u16, result: &str) -> QuestStage {
+        QuestStage {
+            index,
+            entries: vec![QuestLogEntry {
+                text: String::new(),
+                result: result.into(),
+                completes: false,
+                fails: false,
+            }],
+        }
+    }
+
+    fn reference(form: u32, position: [f32; 3]) -> Reference {
+        Reference {
+            form_id: form,
+            base_id: 0x500,
+            position,
+            rotation: [0.0; 3],
+            scale: 1.0,
+            worldspace: 0x3C,
+            cell: None,
+            cell_form: 0,
+            initially_disabled: false,
+            teleport: None,
+            linked: 0,
+            radius_delta: None,
+            count: 1,
+        }
+    }
+
+    fn here() -> Frame {
+        Frame { delta: 1.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0 }
+    }
+
+    /// Une référence d'une cellule close, au même endroit qu'une du dehors.
+    fn indoors(form: u32, cell: u32, position: [f32; 3]) -> Reference {
+        Reference { worldspace: 0, cell_form: cell, ..reference(form, position) }
+    }
+
+    /// Le piège des repères qui se recouvrent : les 388 cellules closes du jeu partagent un
+    /// système de coordonnées avec la Mojave. Un script du Prospector Saloon ne doit pas se
+    /// réveiller parce que le joueur passe au point de la carte qui porte les mêmes chiffres — la
+    /// distance seule ne saurait pas l'en empêcher, et le moteur d'origine ne fait vivre que la
+    /// cellule où l'on se trouve.
+    #[test]
+    fn a_script_in_a_closed_cell_sleeps_while_one_stands_outside() {
+        let esm = plugin("scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nend\n", &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&indoors(0x100, 0x106185, [0.0; 3]), SCRIPT);
+
+        // Dehors, aux mêmes coordonnées : rien ne doit tourner.
+        for _ in 0..3 {
+            machine.tick(here());
+        }
+        assert_eq!(machine.variable(0x100, 0), Value::ZERO, "le saloon ne pense pas depuis le désert");
+
+        // Une fois entré, le même point de l'espace réveille le script.
+        let inside = Frame { here: 0x106185, ..here() };
+        for _ in 0..3 {
+            machine.tick(inside);
+        }
+        assert_eq!(machine.variable(0x100, 0), Value::Number(3.0));
+    }
+
+    /// Seul le sac du joueur existe : ce qu'un script donne à un autre — un `AddItem` nu dans le
+    /// script d'un coffre vise le coffre — ne doit pas atterrir dans le Pip-Boy.
+    #[test]
+    fn only_the_player_receives_items() {
+        let mut esm = plugin(
+            "scn S\nbegin GameMode\nplayer.AddItem Bouteille 3\nAddItem Bouteille 50\n\
+             player.RemoveItem Bouteille 1\nend\n",
+            &[],
+        );
+        esm.forms_by_name.insert("bouteille".into(), 0x777);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.tick(here());
+        assert_eq!(machine.player().inventory.get(&0x777), Some(&2), "3 donnés, 1 repris, 50 ailleurs");
+    }
+
+    /// Ramasser retire la référence du monde — ses scripts cessent — et en verse le compte au sac.
+    /// Une ligne qui tombe à zéro disparaît plutôt que de rester affichée vide.
+    #[test]
+    fn picking_up_moves_a_reference_into_the_bag() {
+        let esm = plugin("scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nend\n", &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.tick(here());
+
+        machine.pick_up(0x100, 0x500, 24, false);
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0), "plus rien ne tourne une fois ramassé");
+        assert_eq!(machine.player().inventory.get(&0x500), Some(&24));
+
+        machine.give(0x500, -30);
+        assert!(!machine.player().inventory.contains_key(&0x500));
+
+        machine.pick_up(0x101, 0x600, 1, true);
+        machine.pick_up(0x102, 0x600, 1, true);
+        assert_eq!(machine.player().notes, [0x600], "une note ne se lit qu'une fois");
+    }
+
+    /// `GetInCell` désigne une cellule par son nom d'éditeur, que le liage résout en FormID.
+    #[test]
+    fn get_in_cell_answers_for_the_cell_that_holds_the_reference() {
+        let esm = plugin(
+            "scn S\nshort iHere\nbegin GameMode\nset iHere to GetInCell GSProspectorSaloonInterior\nend\n",
+            &["iHere"],
+        );
+        let mut esm = esm;
+        esm.forms_by_name.insert("gsprospectorsalooninterior".into(), 0x106185);
+        let mut machine = Machine::load(&esm);
+        machine.place(&indoors(0x100, 0x106185, [0.0; 3]), SCRIPT);
+        machine.place(&indoors(0x101, 0x999999, [0.0; 3]), SCRIPT);
+
+        machine.tick(Frame { here: 0x106185, ..here() });
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
+
+        machine.tick(Frame { here: 0x999999, ..here() });
+        assert_eq!(machine.variable(0x101, 0), Value::ZERO, "une autre cellule répond non");
+    }
+
+    /// Ce que la machine doit savoir faire de plus simple : compter, d'une image sur l'autre.
+    #[test]
+    fn a_gamemode_block_runs_every_frame_and_remembers() {
+        let esm = plugin("scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nend\n", &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        for _ in 0..3 {
+            machine.tick(here());
+        }
+        assert_eq!(machine.variable(0x100, 0), Value::Number(3.0));
+    }
+
+    /// La promesse du modèle : deux exemplaires du même script ne partagent pas leurs compteurs.
+    /// C'est ce qui fait qu'un `DoOnce` posé sur trente portes s'y déclenche trente fois.
+    #[test]
+    fn two_references_of_one_script_count_apart() {
+        let esm = plugin("scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nend\n", &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.place(&reference(0x101, [500.0, 0.0, 0.0]), SCRIPT);
+
+        machine.tick(here());
+        machine.tick(here());
+        // La seconde est posée plus loin mais reste à portée : les deux ont tourné deux fois,
+        // chacune sur son propre compteur.
+        assert_eq!(machine.variable(0x100, 0), Value::Number(2.0));
+        assert_eq!(machine.variable(0x101, 0), Value::Number(2.0));
+    }
+
+    /// Le vrai moteur ne fait vivre que les cellules chargées. Sans cette règle, les 87 089 lignes
+    /// de source des 1 160 références à bloc `GameMode` tourneraient toutes, à chaque image.
+    #[test]
+    fn a_distant_reference_sleeps() {
+        let esm = plugin("scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nend\n", &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [ACTIVE_RANGE * 2.0, 0.0, 0.0]), SCRIPT);
+
+        assert_eq!(machine.tick(here()), 0, "rien ne doit tourner si loin");
+        assert_eq!(machine.variable(0x100, 0), Value::ZERO);
+
+        // Le joueur s'approche : la référence se réveille.
+        let mut near = here();
+        near.player = [ACTIVE_RANGE * 2.0, 0.0, 0.0];
+        assert_eq!(machine.tick(near), 1);
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
+    }
+
+    #[test]
+    fn onload_fires_once_when_the_reference_enters_the_scene() {
+        let esm = plugin(
+            "scn S\nshort iLoads\nbegin OnLoad\nset iLoads to iLoads + 1\nend\nbegin GameMode\nend\n",
+            &["iLoads"],
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        machine.tick(here());
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0), "une entrée en scène, une seule");
+    }
+
+    /// La fonction la plus structurante du jeu : elle franchit l'étape, la note, prévient le
+    /// journal, et exécute le code que l'étape porte.
+    #[test]
+    fn setstage_advances_the_quest_and_runs_what_the_stage_carries() {
+        let esm = with_quest(
+            plugin("scn S\nbegin GameMode\nSetStage MaQuete 10\nend\n", &[]),
+            quest(vec![stage(10, "RewardXP 250\n")]),
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        let state = &machine.quests()[&QUEST];
+        assert_eq!(state.stage, 10);
+        assert!(state.running, "franchir une étape démarre la quête");
+        assert!(state.stages_done.contains(&10));
+        assert_eq!(machine.player().xp, 250, "le code de l'étape a tourné");
+        assert!(machine.drain_effects().contains(&Effect::StageReached { quest: QUEST, stage: 10 }));
+    }
+
+    /// Une étape déjà franchie ne se refranchit pas : sinon le code de l'étape tournerait à
+    /// chaque image et le joueur gagnerait 250 points d'expérience soixante fois par seconde.
+    #[test]
+    fn a_stage_is_only_crossed_once() {
+        let esm = with_quest(
+            plugin("scn S\nbegin GameMode\nSetStage MaQuete 10\nend\n", &[]),
+            quest(vec![stage(10, "RewardXP 250\n")]),
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        for _ in 0..10 {
+            machine.tick(here());
+        }
+        assert_eq!(machine.player().xp, 250);
+    }
+
+    /// Un objectif s'affiche, se coche, et se relit — c'est tout ce que demandent les trois
+    /// fonctions les plus appelées du jeu.
+    #[test]
+    fn objectives_can_be_shown_completed_and_read_back() {
+        let esm = with_quest(
+            plugin(
+                "scn S\nshort bSeen\nbegin GameMode\n\
+                 SetObjectiveDisplayed MaQuete 10 1\nSetObjectiveCompleted MaQuete 10 1\n\
+                 set bSeen to GetObjectiveCompleted MaQuete 10\nend\n",
+                &["bSeen"],
+            ),
+            quest(Vec::new()),
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
+        let state = &machine.quests()[&QUEST];
+        assert!(state.objectives_displayed.contains(&10));
+        assert!(state.objectives_completed.contains(&10));
+    }
+
+    /// Le garde-fou. Un script qui boucle doit mettre le jeu en retard, jamais l'arrêter.
+    #[test]
+    fn a_runaway_script_hits_the_ceiling_instead_of_freezing() {
+        // `while` n'existe pas dans ce langage : une boucle s'y écrit avec un `Label`/`Goto`, que
+        // l'analyseur ne connaît pas. On éprouve donc le plafond en le rabaissant sur un script
+        // long mais fini — ce qui vérifie exactement la même chose : que l'exécution s'arrête.
+        let body = "set iTick to iTick + 1\n".repeat(50);
+        let esm = plugin(&format!("scn S\nshort iTick\nbegin GameMode\n{body}end\n"), &["iTick"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.cap_budget(20);
+        machine.tick(here());
+        assert!(machine.starved, "le plafond doit se signaler");
+        assert_eq!(
+            machine.variable(0x100, 0),
+            Value::Number(20.0),
+            "l'exécution s'arrête au plafond, elle ne le dépasse pas"
+        );
+    }
+
+    /// Une fonction non tenue rend 0 — et le dit une fois, pas à chaque image.
+    #[test]
+    fn an_unmet_function_answers_zero_and_says_so_once() {
+        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to GetDead\nend\n", &["x"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        for _ in 0..5 {
+            machine.tick(here());
+        }
+        assert_eq!(machine.variable(0x100, 0), Value::ZERO);
+        assert_eq!(machine.unmet_functions().len(), 1, "signalée une fois pour cinq images");
+        assert!(machine.unmet_functions()[0].contains("getdead"));
+    }
+
+    /// Une quête ne tourne pas à l'image : elle a sa cadence, et `GetSecondsPassed` doit la
+    /// refléter. Sinon tous les compte-à-rebours du jeu s'écoulent au mauvais rythme.
+    #[test]
+    fn a_quest_script_runs_at_its_own_pace() {
+        let mut esm = plugin(
+            "scn Q\nfloat fWaited\nbegin GameMode\nset fWaited to fWaited + GetSecondsPassed\nend\n",
+            &["fWaited"],
+        );
+        esm.quests.insert(QUEST, Quest { start_enabled: true, delay: 5.0, ..quest(Vec::new()) });
+        esm.object_scripts.insert(QUEST, SCRIPT);
+        let mut machine = Machine::load(&esm);
+
+        // Onze secondes de jeu, une seconde par image.
+        for _ in 0..11 {
+            machine.tick(here());
+        }
+        let Value::Number(waited) = machine.variable(QUEST, 0) else {
+            panic!("un flottant");
+        };
+        // Le script n'a tourné que trois fois — à 1 s, 6 s et 11 s — mais il doit avoir compté
+        // les onze secondes. C'est l'invariant qui compte : quelle que soit sa cadence, la somme
+        // des `GetSecondsPassed` d'un script égale le temps réellement écoulé. Sans elle, un
+        // compte-à-rebours de quête s'écoulerait cinq fois trop lentement.
+        assert!((waited - 11.0).abs() < 1e-3, "attendu 11 s cumulées, obtenu {waited}");
+    }
+
+    /// `Disable` cache l'objet, le signale, et l'endort : un objet éteint ne pense plus.
+    #[test]
+    fn a_disabled_object_vanishes_and_stops_thinking() {
+        let esm = plugin(
+            "scn S\nshort iTick\nbegin GameMode\nset iTick to iTick + 1\nDisable\nend\n",
+            &["iTick"],
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        assert!(machine.drain_effects().contains(&Effect::Shown { form: 0x100, visible: false }));
+        machine.tick(here());
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0), "un seul tour avant l'extinction");
+    }
+
+    /// Le langage tronque à l'affectation quand la variable est entière. Un script qui compte
+    /// `set i to i + 0.5` sur une `short` ne bougera jamais — et c'est le vrai comportement.
+    #[test]
+    fn an_integer_variable_truncates_what_it_receives() {
+        let esm = plugin(
+            "scn S\nshort iEntier\nfloat fReel\nbegin GameMode\n\
+             set iEntier to 2.7\nset fReel to 2.7\nend\n",
+            &["iEntier", "fReel"],
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(2.0));
+        assert_eq!(machine.variable(0x100, 1), Value::Number(2.7));
+    }
+
+    /// Trois réponses possibles à une activation, et elles ne veulent pas dire la même chose :
+    /// un script qui ne rappelle pas `Activate` *interdit* au moteur d'ouvrir la porte.
+    #[test]
+    fn activation_says_whether_the_script_took_over() {
+        let silent = plugin("scn S\nbegin OnActivate\nend\n", &[]);
+        let mut machine = Machine::load(&silent);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert_eq!(machine.activate(0x100, 0x14), Activation::Handled);
+
+        let relaying = plugin("scn S\nbegin OnActivate\nActivate\nend\n", &[]);
+        let mut machine = Machine::load(&relaying);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert_eq!(machine.activate(0x100, 0x14), Activation::HandledThenDefault);
+
+        // Une référence sans bloc `OnActivate` laisse le moteur faire.
+        let mute = plugin("scn S\nbegin GameMode\nend\n", &[]);
+        let mut machine = Machine::load(&mute);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert_eq!(machine.activate(0x100, 0x14), Activation::Default);
+    }
+
+    /// `GetActionRef` et `IsActionRef` disent qui a activé. C'est par là que passent les 376
+    /// `if IsActionRef player` du plugin.
+    #[test]
+    fn a_script_knows_who_activated_it() {
+        let esm = plugin(
+            "scn S\nshort bParLeJoueur\nbegin OnActivate\nset bParLeJoueur to IsActionRef player\nend\n",
+            &["bParLeJoueur"],
+        );
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.activate(0x100, 0x14);
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
+
+        machine.activate(0x100, 0x999);
+        assert_eq!(machine.variable(0x100, 0), Value::ZERO);
+    }
+
+    /// Une référence en désigne une autre par son nom, et lit la variable de son script.
+    #[test]
+    fn a_script_reads_another_scripts_variable() {
+        let mut esm = plugin(
+            "scn S\nshort vu\nbegin GameMode\nset vu to MaQuete.iCompteur\nend\n",
+            &["vu"],
+        );
+        esm.object_scripts.insert(QUEST, 0x9001);
+        esm.scripts.insert(
+            0x9001,
+            Script {
+                editor_id: "QScript".into(),
+                kind: ScriptKind::Quest,
+                source: "scn QScript\nshort iCompteur\nbegin GameMode\nset iCompteur to 7\nend\n".into(),
+                variables: vec!["iCompteur".into()],
+            },
+        );
+        esm.quests.insert(QUEST, Quest { start_enabled: true, ..quest(Vec::new()) });
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        // Deux tours : le premier fait tourner la quête, le second laisse l'objet la relire.
+        machine.tick(here());
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(7.0));
+    }
+
+    #[test]
+    fn showmessage_delivers_the_text_of_the_message_record() {
+        let mut esm = plugin("scn S\nbegin GameMode\nShowMessage LeMot\nend\n", &[]);
+        esm.forms_by_name.insert("lemot".into(), 0x700);
+        esm.messages.insert(0x700, "Vous avez trouvé une clé.".into());
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+
+        machine.tick(here());
+        assert_eq!(
+            machine.drain_effects(),
+            [Effect::Message("Vous avez trouvé une clé.".into())]
+        );
+    }
+
+    /// Le liage n'accélère rien s'il se trompe de nom : on vérifie que la mesure de couverture
+    /// compte bien des appels, et qu'elle voit les manques.
+    #[test]
+    fn the_report_measures_coverage_over_real_calls() {
+        let esm = plugin(
+            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nStartCombat player\nend\n",
+            &[],
+        );
+        let machine = Machine::load(&esm);
+        assert_eq!(machine.report.kept, 2);
+        assert_eq!(machine.report.pending, 1);
+    }
+}

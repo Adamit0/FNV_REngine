@@ -1,0 +1,674 @@
+//! Le calque 2D : menus, écrans de chargement, Pip-Boy.
+//!
+//! Le moteur d'origine décrit ses écrans dans une centaine de fichiers `menus\*.xml`, écrits dans
+//! un langage à traits où chaque valeur peut être une expression qui en interroge une autre
+//! (`<copy src="screen()" trait="width"/>`, `<sub src="me()" trait="height"/>`). Interpréter ce
+//! langage est un chantier à part entière ; ce module fait autre chose : il fournit le socle —
+//! des rectangles, des images et du texte à l'écran — et va chercher dans les données du jeu tout
+//! ce qui donne à l'interface son apparence, à savoir ses **polices**, ses **images** et ses
+//! **couleurs**. Ce qui est réécrit ici, c'est la disposition, pas le contenu.
+//!
+//! La séparation avec `game::menu` est nette : celui-ci décide quoi afficher et produit une
+//! [`DrawList`] — une liste de commandes sans le moindre type wgpu, donc testable sans GPU —, et
+//! celui-là la transforme en triangles.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+
+use crate::formats::fnt::{self, BitmapFont};
+use crate::formats::ini::Ini;
+use crate::vfs::VirtualFileSystem;
+
+use super::shaders::UiVertex;
+use super::texture::{self, TextureManager};
+
+/// Hauteur de l'espace virtuel dans lequel les menus se dessinent, en pixels.
+///
+/// C'est celui du jeu d'origine : ses fichiers d'interface placent tout dans un cadre de
+/// 1280 x 960 — un `GMST` du plugin le rappelle noir sur blanc aux concepteurs d'écrans de
+/// chargement — et ses polices sont dessinées pour cette taille. Travailler dans le même cadre
+/// évite d'inventer une échelle, et rend la disposition indépendante de la résolution : seule la
+/// largeur suit le format de l'écran, pour qu'un écran large montre plus de désert plutôt que des
+/// menus étirés.
+pub const CANVAS_HEIGHT: f32 = 960.0;
+
+/// Dimensions du cadre virtuel pour une fenêtre donnée.
+pub fn canvas_size(width: u32, height: u32) -> [f32; 2] {
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    [CANVAS_HEIGHT * aspect, CANVAS_HEIGHT]
+}
+
+/// Convertit une position en pixels de fenêtre vers le cadre virtuel, pour pouvoir la comparer
+/// aux rectangles que les menus ont dessinés.
+pub fn to_canvas(position: (f64, f64), width: u32, height: u32) -> [f32; 2] {
+    let canvas = canvas_size(width, height);
+    [
+        position.0 as f32 / width.max(1) as f32 * canvas[0],
+        position.1 as f32 / height.max(1) as f32 * canvas[1],
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn contains(&self, point: [f32; 2]) -> bool {
+        point[0] >= self.x && point[0] < self.right() && point[1] >= self.y && point[1] < self.bottom()
+    }
+
+}
+
+/// Une couleur d'interface, en sRGB — l'espace dans lequel le jeu déclare les siennes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn rgb8(r: u8, g: u8, b: u8) -> Self {
+        Self { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
+    }
+
+    pub const BLACK: Color = Color::rgb8(0, 0, 0);
+    pub const WHITE: Color = Color::rgb8(255, 255, 255);
+
+    pub fn alpha(self, a: f32) -> Self {
+        Self { a: a.clamp(0.0, 1.0), ..self }
+    }
+
+    /// La même teinte, assombrie. Sert aux éléments présents mais inactifs : le jeu ne grise pas
+    /// ses entrées de menu, il les éteint.
+    pub fn dim(self, factor: f32) -> Self {
+        Self { r: self.r * factor, g: self.g * factor, b: self.b * factor, ..self }
+    }
+
+    /// Conversion vers l'espace linéaire, celui dans lequel le GPU mélange les fragments avant de
+    /// réencoder la surface en sRGB. Sans elle, toutes les couleurs sortent trop claires.
+    fn to_linear(self) -> [f32; 4] {
+        fn channel(c: f32) -> f32 {
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        [channel(self.r), channel(self.g), channel(self.b), self.a]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Une police, désignée par son numéro dans la section `[Fonts]` du fichier de configuration —
+/// la même numérotation que celle qu'emploient les écrans du jeu (`<font> 2 </font>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontId(pub usize);
+
+impl FontId {
+    /// `Fixedsys_Comp_uniform_width` : les petites lignes, celle de la console du jeu.
+    pub const SMALL: FontId = FontId(5);
+}
+
+pub enum Command {
+    Rect { rect: Rect, color: Color },
+    /// Une image, ou la portion `uv` (gauche, haut, droite, bas, en coordonnées de texture) d'une
+    /// image. Au-delà de 1, la texture se répète : c'est ainsi que se dessinent les jauges à
+    /// graduations et la bande de la boussole.
+    Image { rect: Rect, path: String, color: Color, uv: [f32; 4] },
+    /// Du texte. `scale` agrandit la police : les pages du Pip-Boy, dessinées dans un cadre plus
+    /// petit que l'écran, en ont besoin.
+    Text { rect: Rect, text: String, font: FontId, color: Color, align: Align, wrap: bool, scale: f32 },
+}
+
+/// Ce qu'un écran demande à afficher, dans le cadre virtuel et sans aucun type GPU.
+#[derive(Default)]
+pub struct DrawList {
+    /// Chaque commande, avec le rectangle hors duquel rien d'elle ne doit paraître.
+    commands: Vec<(Command, Option<Rect>)>,
+    clip: Option<Rect>,
+}
+
+impl DrawList {
+    pub fn clear(&mut self) {
+        self.commands.clear();
+        self.clip = None;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    /// Les commandes suivantes ne dessineront qu'à l'intérieur de `clip` — une liste qui défile
+    /// ne doit pas déborder de son cadre.
+    pub fn set_clip(&mut self, clip: Option<Rect>) {
+        self.clip = clip;
+    }
+
+    pub fn push(&mut self, command: Command) {
+        self.commands.push((command, self.clip));
+    }
+
+    /// Les commandes, pour les tests.
+    #[cfg(test)]
+    pub fn commands(&self) -> impl Iterator<Item = &Command> {
+        self.commands.iter().map(|(c, _)| c)
+    }
+
+    pub fn rect(&mut self, rect: Rect, color: Color) {
+        self.push(Command::Rect { rect, color });
+    }
+
+    /// Une image du jeu, étirée dans le rectangle. `path` est un chemin du VFS.
+    pub fn image(&mut self, rect: Rect, path: &str, color: Color) {
+        self.image_part(rect, path, color, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    /// Une portion d'image : `uv` en donne les bords gauche, haut, droit et bas.
+    pub fn image_part(&mut self, rect: Rect, path: &str, color: Color, uv: [f32; 4]) {
+        self.push(Command::Image { rect, path: path.to_string(), color, uv });
+    }
+
+    /// Une ligne de texte, alignée dans la largeur du rectangle et posée sur son bord haut.
+    pub fn text(&mut self, rect: Rect, text: impl Into<String>, font: FontId, color: Color, align: Align) {
+        self.push(Command::Text { rect, text: text.into(), font, color, align, wrap: false, scale: 1.0 });
+    }
+}
+
+/// Une police chargée : ses métriques et son atlas sur le GPU.
+struct LoadedFont {
+    font: BitmapFont,
+    atlas: Arc<wgpu::BindGroup>,
+}
+
+/// Les ressources d'interface tirées des données du jeu.
+///
+/// Elles sont chargées à la demande et gardées : un menu redessine les mêmes images à chaque
+/// image, et une texture manquante ne doit être signalée qu'une fois.
+pub struct UiAssets {
+    vfs: Arc<VirtualFileSystem>,
+    fonts: HashMap<usize, LoadedFont>,
+    /// `None` mémorise un échec, pour ne pas retenter la lecture soixante fois par seconde.
+    images: HashMap<String, Option<Arc<wgpu::BindGroup>>>,
+}
+
+impl UiAssets {
+    /// Charge les polices déclarées dans la section `[Fonts]` de la configuration.
+    ///
+    /// Le fichier en liste neuf, numérotées : c'est cette numérotation que les écrans du jeu
+    /// emploient, et la suivre permet de désigner une police comme eux.
+    pub fn load(
+        vfs: Arc<VirtualFileSystem>,
+        settings: &Ini,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &mut TextureManager,
+    ) -> Self {
+        let mut fonts = HashMap::new();
+
+        for index in 1..=16usize {
+            let Some(path) = settings.get("Fonts", &format!("sFontFile_{index}")) else { continue };
+            let Ok(bytes) = vfs.read(path) else {
+                eprintln!("[UI] Police {index} introuvable : {path}");
+                continue;
+            };
+            let Some(font) = fnt::parse(&bytes) else {
+                eprintln!("[UI] Police {index} illisible : {path}");
+                continue;
+            };
+            let atlas_path = font.atlas_path();
+            let Some(atlas) = load_texture(&vfs, &atlas_path, device, queue, textures) else {
+                eprintln!("[UI] Atlas introuvable pour la police {index} : {atlas_path}");
+                continue;
+            };
+            fonts.insert(index, LoadedFont { font, atlas });
+        }
+
+        if fonts.is_empty() {
+            eprintln!("[UI] Aucune police chargée : les menus n'auront pas de texte.");
+        } else {
+            println!("[UI] {} police(s) chargée(s) depuis la section [Fonts].", fonts.len());
+        }
+
+        Self { vfs, fonts, images: HashMap::new() }
+    }
+
+    /// La police demandée, ou n'importe laquelle d'autre : mieux vaut un menu à la mauvaise taille
+    /// qu'un menu muet.
+    fn font(&self, id: FontId) -> Option<&LoadedFont> {
+        self.fonts.get(&id.0).or_else(|| self.fonts.values().next())
+    }
+
+    fn image(
+        &mut self,
+        path: &str,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        textures: &mut TextureManager,
+    ) -> Option<Arc<wgpu::BindGroup>> {
+        if let Some(cached) = self.images.get(path) {
+            return cached.clone();
+        }
+        let loaded = load_texture(&self.vfs, path, device, queue, textures);
+        if loaded.is_none() {
+            eprintln!("[UI] Image d'interface introuvable : {path}");
+        }
+        self.images.insert(path.to_string(), loaded.clone());
+        loaded
+    }
+}
+
+fn load_texture(
+    vfs: &VirtualFileSystem,
+    path: &str,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &mut TextureManager,
+) -> Option<Arc<wgpu::BindGroup>> {
+    if let Some(cached) = textures.get(path) {
+        return Some(cached);
+    }
+    let bytes = vfs.read_texture(path).ok()?;
+    let prepared = texture::prepare(bytes, textures.supports_bc())?;
+    Some(textures.insert(device, queue, path, prepared))
+}
+
+/// Une suite de quads partageant la même texture, donc dessinables d'un seul appel.
+struct Batch {
+    bind_group: Arc<wgpu::BindGroup>,
+    indices: std::ops::Range<u32>,
+}
+
+pub struct UiRenderer {
+    pipeline: wgpu::RenderPipeline,
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    vertex_capacity: usize,
+    index_capacity: usize,
+
+    vertices: Vec<UiVertex>,
+    indices: Vec<u32>,
+    batches: Vec<Batch>,
+    /// Texture blanche 1x1 : les aplats sont des quads comme les autres, ce qui évite un second
+    /// pipeline juste pour eux.
+    white: Arc<wgpu::BindGroup>,
+    /// Le découpage de la commande en cours.
+    clip: Option<Rect>,
+}
+
+impl UiRenderer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, textures: &TextureManager) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shader interface"),
+            source: wgpu::ShaderSource::Wgsl(super::shaders::UI_SHADER.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("UI Pipeline Layout"),
+            bind_group_layouts: &[&textures.layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("UI Pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_main",
+                buffers: &[UiVertex::desc()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            // L'interface se pose par-dessus la scène : ni test ni écriture de profondeur, c'est
+            // l'ordre des commandes qui décide de ce qui recouvre quoi.
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
+        let empty = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("UI Buffer"),
+                size: 4,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+
+        Self {
+            pipeline,
+            vertex_buffer: empty(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
+            index_buffer: empty(wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST),
+            vertex_capacity: 0,
+            index_capacity: 0,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            batches: Vec::new(),
+            white: textures.default_bind_group(),
+            clip: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.batches.is_empty()
+    }
+
+    /// Transforme une liste de commandes en sommets, et les envoie au GPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        list: &DrawList,
+        assets: &mut UiAssets,
+        textures: &mut TextureManager,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: (u32, u32),
+    ) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.batches.clear();
+        // L'écran de jeu ne pose rien sur l'image : pas de liste, pas de passe d'interface.
+        if list.is_empty() {
+            return;
+        }
+
+        let canvas = canvas_size(screen.0, screen.1);
+
+        for (command, clip) in &list.commands {
+            self.clip = *clip;
+            match command {
+                Command::Rect { rect, color } => {
+                    let white = self.white.clone();
+                    self.push_quad(white, *rect, [0.0, 0.0], [1.0, 1.0], *color, canvas, false);
+                }
+                Command::Image { rect, path, color, uv } => {
+                    if let Some(bind_group) = assets.image(path, device, queue, textures) {
+                        self.push_quad(bind_group, *rect, [uv[0], uv[1]], [uv[2], uv[3]], *color, canvas, false);
+                    }
+                }
+                Command::Text { rect, text, font, color, align, wrap, scale } => {
+                    self.push_text(assets, *rect, text, *font, *color, *align, *wrap, *scale, canvas);
+                }
+            }
+        }
+        self.clip = None;
+
+        if self.indices.is_empty() {
+            return;
+        }
+        self.upload(device, queue);
+    }
+
+    /// Enregistre le dessin de l'interface dans une passe déjà ouverte.
+    pub fn encode<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) -> u32 {
+        if self.batches.is_empty() {
+            return 0;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        for batch in &self.batches {
+            pass.set_bind_group(0, batch.bind_group.as_ref(), &[]);
+            pass.draw_indexed(batch.indices.clone(), 0, 0..1);
+        }
+        self.batches.len() as u32
+    }
+
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        // Les buffers ne grandissent jamais que vers le haut : un menu se redessine à l'identique
+        // à chaque image, donc la première alloue et les suivantes se contentent d'écrire.
+        if self.vertices.len() > self.vertex_capacity {
+            self.vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("UI Vertex Buffer"),
+                contents: bytemuck::cast_slice(&self.vertices),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+            self.vertex_capacity = self.vertices.len();
+        } else {
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
+        }
+
+        if self.indices.len() > self.index_capacity {
+            self.index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("UI Index Buffer"),
+                contents: bytemuck::cast_slice(&self.indices),
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            });
+            self.index_capacity = self.indices.len();
+        } else {
+            queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&self.indices));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_quad(
+        &mut self,
+        bind_group: Arc<wgpu::BindGroup>,
+        rect: Rect,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        color: Color,
+        canvas: [f32; 2],
+        glyph: bool,
+    ) {
+        if rect.width <= 0.0 || rect.height <= 0.0 || color.a <= 0.0 {
+            return;
+        }
+        let (rect, uv_min, uv_max) = match self.clip {
+            Some(clip) => match clip_quad(rect, uv_min, uv_max, clip) {
+                Some(clipped) => clipped,
+                None => return,
+            },
+            None => (rect, uv_min, uv_max),
+        };
+
+        let base = self.vertices.len() as u32;
+        let linear = color.to_linear();
+        // Cadre virtuel -> coordonnées normalisées, l'axe Y descendant du premier vers l'axe
+        // montant du second.
+        let ndc = |x: f32, y: f32| [x / canvas[0] * 2.0 - 1.0, 1.0 - y / canvas[1] * 2.0];
+        let glyph = f32::from(glyph);
+
+        for (x, y, u, v) in [
+            (rect.x, rect.y, uv_min[0], uv_min[1]),
+            (rect.right(), rect.y, uv_max[0], uv_min[1]),
+            (rect.right(), rect.bottom(), uv_max[0], uv_max[1]),
+            (rect.x, rect.bottom(), uv_min[0], uv_max[1]),
+        ] {
+            self.vertices.push(UiVertex { position: ndc(x, y), uv: [u, v], color: linear, glyph });
+        }
+
+        let start = self.indices.len() as u32;
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        let end = self.indices.len() as u32;
+
+        // On prolonge le lot en cours tant que la texture ne change pas.
+        match self.batches.last_mut() {
+            Some(last) if Arc::ptr_eq(&last.bind_group, &bind_group) => last.indices.end = end,
+            _ => self.batches.push(Batch { bind_group, indices: start..end }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_text(
+        &mut self,
+        assets: &UiAssets,
+        rect: Rect,
+        text: &str,
+        font: FontId,
+        color: Color,
+        align: Align,
+        wrap: bool,
+        scale: f32,
+        canvas: [f32; 2],
+    ) {
+        let Some(loaded) = assets.font(font) else { return };
+        let atlas = loaded.atlas.clone();
+        let font = &loaded.font;
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+
+        let lines = if wrap { wrap_lines(font, text, rect.width / scale) } else { vec![text.to_string()] };
+
+        for (row, line) in lines.iter().enumerate() {
+            let width = font.measure(line) * scale;
+            let mut pen_x = match align {
+                Align::Left => rect.x,
+                Align::Center => rect.x + (rect.width - width) * 0.5,
+                Align::Right => rect.right() - width,
+            };
+            // La ligne de base est posée sous le haut de la ligne, à la hauteur des capitales ;
+            // l'ascendante de chaque glyphe le remonte ensuite depuis là.
+            let baseline = rect.y + (font.line_height * row as f32 + font.baseline()) * scale;
+
+            for c in line.chars() {
+                let Some(glyph) = font.glyph(c) else { continue };
+                if glyph.is_drawn() {
+                    let quad = Rect::new(
+                        pen_x + glyph.bearing * scale,
+                        baseline - glyph.ascent * scale,
+                        glyph.size[0] * scale,
+                        glyph.size[1] * scale,
+                    );
+                    self.push_quad(atlas.clone(), quad, glyph.uv_min, glyph.uv_max, color, canvas, true);
+                }
+                pen_x += glyph.advance * scale;
+            }
+        }
+    }
+}
+
+/// Coupe un texte aux espaces pour qu'aucune ligne ne dépasse `width`.
+fn wrap_lines(font: &BitmapFont, text: &str, width: f32) -> Vec<String> {
+    font.wrap(text, width)
+}
+
+/// Rogne un quad à un rectangle, en rognant ses coordonnées de texture dans la même proportion.
+fn clip_quad(rect: Rect, uv_min: [f32; 2], uv_max: [f32; 2], clip: Rect) -> Option<(Rect, [f32; 2], [f32; 2])> {
+    let left = rect.x.max(clip.x);
+    let top = rect.y.max(clip.y);
+    let right = rect.right().min(clip.right());
+    let bottom = rect.bottom().min(clip.bottom());
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let u = |x: f32| uv_min[0] + (uv_max[0] - uv_min[0]) * (x - rect.x) / rect.width;
+    let v = |y: f32| uv_min[1] + (uv_max[1] - uv_min[1]) * (y - rect.y) / rect.height;
+    Some((Rect::new(left, top, right - left, bottom - top), [u(left), v(top)], [u(right), v(bottom)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une police de test : tous les caractères font 10 x 20 pixels, avance comprise.
+    fn uniform_font() -> BitmapFont {
+        let mut bytes = vec![0u8; 296 + 256 * 56];
+        bytes[0..4].copy_from_slice(&20.0f32.to_le_bytes());
+        bytes[12..17].copy_from_slice(b"atlas");
+        for code in 33..127usize {
+            let base = 296 + code * 56;
+            bytes[base + 36..base + 40].copy_from_slice(&10.0f32.to_le_bytes());
+            bytes[base + 40..base + 44].copy_from_slice(&20.0f32.to_le_bytes());
+        }
+        // L'espace n'a pas de dessin, seulement une avance.
+        let space = 296 + 32 * 56;
+        bytes[space + 48..space + 52].copy_from_slice(&10.0f32.to_le_bytes());
+        fnt::parse(&bytes).expect("police de test valide")
+    }
+
+    #[test]
+    fn the_canvas_follows_the_aspect_ratio() {
+        assert_eq!(canvas_size(1280, 720), [CANVAS_HEIGHT * 16.0 / 9.0, CANVAS_HEIGHT]);
+        // Un écran carré ne déforme rien : la hauteur reste la référence.
+        assert_eq!(canvas_size(600, 600), [CANVAS_HEIGHT, CANVAS_HEIGHT]);
+        // Une taille dégénérée ne doit pas produire de division par zéro.
+        assert!(canvas_size(0, 0).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn wrapping_breaks_between_words() {
+        let font = uniform_font();
+        // 45 pixels : quatre caractères par ligne au plus.
+        let lines = wrap_lines(&font, "abcd ef ghij", 45.0);
+        assert_eq!(lines, vec!["abcd", "ef", "ghij"]);
+    }
+
+    /// Un mot plus large que la boîte occupe sa ligne entière plutôt que de disparaître.
+    #[test]
+    fn an_oversized_word_keeps_its_own_line() {
+        let font = uniform_font();
+        assert_eq!(wrap_lines(&font, "court interminable", 55.0), vec!["court", "interminable"]);
+    }
+
+    #[test]
+    fn explicit_line_breaks_are_kept() {
+        let font = uniform_font();
+        assert_eq!(wrap_lines(&font, "ab\ncd", 1000.0), vec!["ab", "cd"]);
+    }
+
+    /// Le noir et le blanc sont les mêmes dans les deux espaces ; entre les deux, la conversion
+    /// assombrit — c'est tout l'intérêt, une couleur sRGB envoyée telle quelle ressort délavée.
+    #[test]
+    fn colors_are_converted_to_the_linear_space() {
+        assert_eq!(Color::BLACK.to_linear()[..3], [0.0, 0.0, 0.0]);
+        assert_eq!(Color::WHITE.to_linear()[..3], [1.0, 1.0, 1.0]);
+        let grey = Color::rgb8(128, 128, 128).to_linear();
+        assert!(grey[0] < 0.25, "un gris moyen sRGB vaut environ 0,22 en linéaire, pas {}", grey[0]);
+        // L'alpha n'est pas une couleur : il ne subit pas la conversion.
+        assert_eq!(Color::WHITE.alpha(0.5).to_linear()[3], 0.5);
+    }
+
+    /// Une liste qui défile : la ligne à moitié sortie de son cadre n'en montre que la moitié,
+    /// texture comprise.
+    #[test]
+    fn a_clipped_quad_keeps_its_texture_in_place() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let (clipped, uv_min, uv_max) =
+            clip_quad(rect, [0.0, 0.0], [1.0, 1.0], Rect::new(50.0, -10.0, 100.0, 100.0)).unwrap();
+        assert_eq!(clipped, Rect::new(50.0, 0.0, 50.0, 20.0));
+        assert_eq!(uv_min, [0.5, 0.0]);
+        assert_eq!(uv_max, [1.0, 1.0]);
+        assert!(clip_quad(rect, [0.0, 0.0], [1.0, 1.0], Rect::new(200.0, 0.0, 10.0, 10.0)).is_none());
+    }
+
+    #[test]
+    fn a_rectangle_knows_what_it_contains() {
+        let r = Rect::new(10.0, 20.0, 100.0, 50.0);
+        assert!(r.contains([10.0, 20.0]));
+        assert!(r.contains([109.0, 69.0]));
+        assert!(!r.contains([110.0, 40.0]), "le bord droit est exclu");
+        assert!(!r.contains([9.0, 40.0]));
+    }
+}

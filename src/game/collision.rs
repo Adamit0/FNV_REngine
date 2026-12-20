@@ -1,0 +1,589 @@
+//! Ce contre quoi le personnage bute : les murs, les rochers, les carcasses de voitures.
+//!
+//! Le relief seul ne suffit pas à faire un lieu. Tant qu'on traverse le Prospector Saloon comme
+//! un fantôme, Goodsprings n'est qu'un décor peint sur une colline — on ne peut ni y entrer, ni
+//! en faire le tour, ni s'abriter derrière quoi que ce soit. C'est la différence entre un moteur
+//! qui affiche la Mojave et un jeu qui s'y déroule.
+//!
+//! Le jeu décrit ses collisions en Havok, dans une partie du `.nif` qui n'a aucun sommet en commun
+//! avec la géométrie visible : une coque plus grossière, sans texture ni normale, faite pour être
+//! traversée par un algorithme et non regardée. `formats::nif` la ramène à une soupe de triangles
+//! par modèle ; ce module la pose dans le monde et la fait pousser le joueur.
+//!
+//! **Le décor n'est jamais dupliqué.** Les 92 258 objets solides de la Mojave se partagent 1 816
+//! coques ; les recopier dans le repère du monde ferait vingt millions de triangles, soit près
+//! d'un gigaoctet. Chaque objet ne garde donc que le numéro de sa coque et sa pose, et c'est la
+//! **requête** qu'on ramène dans le repère du modèle — l'inverse d'une similitude coûte trois
+//! divisions.
+
+use std::collections::HashMap;
+
+use crate::formats::esm::CELL_SIZE;
+
+/// Côté des cases de la grille de recherche, en unités du jeu.
+///
+/// Un quart de cellule. Assez fin pour qu'une case de désert vide ne contienne rien, assez large
+/// pour qu'une maison n'occupe que quelques cases : le décor de la Mojave a une taille médiane de
+/// quelques centaines d'unités, et un objet plus grand qu'une case ne coûte que les cases qu'il
+/// recouvre vraiment.
+const GRID_STEP: f32 = CELL_SIZE / 4.0;
+
+/// Au-delà de cette pente, une surface est un mur : on s'y adosse, on ne s'y tient pas debout.
+///
+/// Quarante-six degrés, soit une composante verticale de 0,7 sur la normale. C'est ce qui sépare
+/// un talus qu'on gravit d'un rocher qu'on contourne ; plus permissif, on marcherait sur les
+/// façades, plus strict, on glisserait sur les rampes du jeu.
+const WALKABLE_NORMAL_Z: f32 = 0.7;
+
+/// Nombre de passes de dégagement par pas de simulation.
+///
+/// Une seule suffit contre un mur isolé. Il en faut plusieurs dans un coin, où sortir du premier
+/// mur enfonce dans le second ; quatre stabilisent les angles droits du décor sans jamais se
+/// remarquer.
+const RESOLVE_PASSES: usize = 4;
+
+/// Une coque de collision, dans le repère de son fichier.
+struct Shape {
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    /// Rayon de la sphère englobante, centrée sur l'origine du fichier : sert à écarter d'un test
+    /// un objet dont on est manifestement loin.
+    radius: f32,
+}
+
+/// Un objet solide posé dans le monde.
+struct Body {
+    shape: usize,
+    position: [f32; 3],
+    /// Rotation du placement, en lignes.
+    rotation: [[f32; 3]; 3],
+    scale: f32,
+    /// Rayon de la coque une fois mise à l'échelle, autour de `position`.
+    radius: f32,
+}
+
+/// Le décor solide de la zone chargée.
+#[derive(Default)]
+pub struct CollisionWorld {
+    shapes: Vec<Shape>,
+    bodies: Vec<Body>,
+    /// Case de la grille -> objets qui la touchent.
+    grid: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl CollisionWorld {
+    /// Enregistre une coque et renvoie son numéro, à donner ensuite à `place`.
+    ///
+    /// Renvoie `None` pour une coque vide : la végétation du jeu n'en a pas, et rien ne sert de
+    /// lui réserver une place.
+    pub fn add_shape(&mut self, vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<usize> {
+        if triangles.is_empty() || vertices.is_empty() {
+            return None;
+        }
+        let radius = vertices
+            .iter()
+            .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+            .fold(0.0f32, f32::max);
+        self.shapes.push(Shape {
+            vertices: vertices.to_vec(),
+            triangles: triangles.to_vec(),
+            radius,
+        });
+        Some(self.shapes.len() - 1)
+    }
+
+    /// Pose une occurrence d'une coque dans le monde.
+    pub fn place(&mut self, shape: usize, position: [f32; 3], rotation: [[f32; 3]; 3], scale: f32) {
+        let Some(source) = self.shapes.get(shape) else { return };
+        let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
+        let radius = source.radius * scale.abs();
+        let index = self.bodies.len() as u32;
+        self.bodies.push(Body { shape, position, rotation, scale, radius });
+
+        let (lo, hi) = cell_range(position, radius);
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                self.grid.entry((gx, gy)).or_default().push(index);
+            }
+        }
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    pub fn shape_count(&self) -> usize {
+        self.shapes.len()
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.shapes.iter().map(|s| s.triangles.len()).sum()
+    }
+
+    /// Dégage la capsule du personnage hors du décor et dit ce qu'elle a rencontré.
+    ///
+    /// Le personnage est une capsule verticale : un cylindre de rayon `radius` et de hauteur
+    /// `height`, arrondi aux deux bouts. C'est la forme qui glisse le long d'un mur sans
+    /// s'accrocher aux arêtes, et dont le bas arrondi franchit une marche basse sans qu'on ait
+    /// besoin de la traiter à part.
+    ///
+    /// On ne balaie pas le trajet, on **dégage** la position d'arrivée : aux vitesses du jeu, un
+    /// pas de simulation avance de cinq unités en marche et d'une vingtaine en course rapide,
+    /// toujours moins que le rayon de la capsule. Rien ne peut donc traverser un mur entre deux
+    /// images, et le dégagement suffit — pour bien moins de code qu'un balayage continu.
+    pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
+        let mut position = feet;
+        let mut contact = Contact::default();
+        if self.bodies.is_empty() {
+            return Contact { position, ..contact };
+        }
+
+        // La capsule dépasse à peine du rayon de recherche : un objet plus loin que ça ne peut
+        // pas la toucher, quelle que soit sa forme.
+        let reach = radius + height;
+        for _ in 0..RESOLVE_PASSES {
+            let mut push = [0.0f32; 3];
+            let mut touched = false;
+            self.for_each_nearby(position, reach, |shape, body| {
+                let (a, b) = capsule_core(position, radius, height);
+                if let Some((normal, depth)) = penetration(shape, body, a, b, radius) {
+                    touched = true;
+                    if normal[2] > WALKABLE_NORMAL_Z {
+                        contact.grounded = true;
+                        // Sur une surface praticable, on ressort **à la verticale** au lieu de
+                        // suivre la normale. Sortir en biais suffirait à faire dériver un
+                        // personnage immobile : la pesanteur l'enfonce d'un cheveu à chaque
+                        // image, et chaque dégagement le décalerait d'autant sur le côté. Mesuré
+                        // sur la véranda du saloon de Goodsprings, ce glissement valait un sixième
+                        // d'unité par seconde — invisible sur une image, dix unités par minute.
+                        push[2] += depth / normal[2];
+                    } else {
+                        for k in 0..3 {
+                            push[k] += normal[k] * depth;
+                        }
+                    }
+                }
+            });
+            if !touched {
+                break;
+            }
+            for k in 0..3 {
+                position[k] += push[k];
+            }
+        }
+
+        Contact { position, ..contact }
+    }
+
+    /// Le contact le plus profond entre une sphère et le décor : par où sortir, et de combien.
+    ///
+    /// C'est la requête des corps rigides, qui ne dégagent pas une capsule debout mais interrogent
+    /// le décor en huit points — les coins de leur boîte. Une capsule dont les deux extrémités se
+    /// confondent *est* une sphère : tout le travail de `penetration` sert donc tel quel, et il n'y
+    /// a pas deux façons de tester le décor dans le moteur, ce qui serait la meilleure façon de les
+    /// voir diverger.
+    ///
+    /// À la différence de `resolve`, rien n'est corrigé ici et le contact le plus profond est
+    /// renvoyé seul : c'est le solveur d'impulsions qui décide quoi en faire, car un rebond dépend
+    /// de la vitesse au point de contact, que ce module ne connaît pas.
+    pub fn sphere_contact(&self, at: [f32; 3], radius: f32) -> Option<([f32; 3], f32)> {
+        let mut best: Option<([f32; 3], f32)> = None;
+        self.for_each_nearby(at, radius, |shape, body| {
+            if let Some((normal, depth)) = penetration(shape, body, at, at, radius) {
+                if best.is_none_or(|(_, d)| depth > d) {
+                    best = Some((normal, depth));
+                }
+            }
+        });
+        best
+    }
+
+    /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
+    fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
+        let (lo, hi) = cell_range(at, reach);
+        // Une même case peut être visitée plusieurs fois par un gros objet ; le test de sphère
+        // ci-dessous est assez bon marché pour qu'un dédoublonnage coûterait plus qu'il ne
+        // rapporte, mais un objet vu deux fois pousserait deux fois. D'où le suivi.
+        let mut seen: Vec<u32> = Vec::new();
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
+                for &index in cell {
+                    if seen.contains(&index) {
+                        continue;
+                    }
+                    seen.push(index);
+                    let body = &self.bodies[index as usize];
+                    let span = body.radius + reach;
+                    let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
+                    if d2 <= span * span {
+                        visit(&self.shapes[body.shape], body);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ce que le dégagement a trouvé.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Contact {
+    /// La position des pieds une fois sortie du décor.
+    pub position: [f32; 3],
+    /// `true` si le personnage repose sur une surface assez plate pour s'y tenir.
+    pub grounded: bool,
+}
+
+/// Les deux extrémités du segment intérieur de la capsule.
+fn capsule_core(feet: [f32; 3], radius: f32, height: f32) -> ([f32; 3], [f32; 3]) {
+    let top = (height - radius).max(radius);
+    (
+        [feet[0], feet[1], feet[2] + radius],
+        [feet[0], feet[1], feet[2] + top],
+    )
+}
+
+/// Cases de la grille qu'une sphère recouvre.
+fn cell_range(at: [f32; 3], radius: f32) -> ((i32, i32), (i32, i32)) {
+    let low = |v: f32| ((v - radius) / GRID_STEP).floor() as i32;
+    let high = |v: f32| ((v + radius) / GRID_STEP).floor() as i32;
+    ((low(at[0]), low(at[1])), (high(at[0]), high(at[1])))
+}
+
+/// Cherche de combien la capsule s'enfonce dans une coque, et dans quelle direction en sortir.
+///
+/// Le travail se fait dans le repère du **modèle**, où les triangles sont écrits : y ramener les
+/// deux points de la capsule coûte deux produits matrice-vecteur, contre un par sommet dans
+/// l'autre sens. La normale trouvée est ensuite renvoyée dans le monde.
+///
+/// Quand plusieurs triangles touchent la capsule — un coin de mur, une arête — c'est le plus
+/// profond qui gagne. Sommer les dégagements les ferait se cumuler et éjecterait le personnage ;
+/// la boucle de `resolve` s'occupe des autres à la passe suivante.
+fn penetration(
+    shape: &Shape,
+    body: &Body,
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+) -> Option<([f32; 3], f32)> {
+    let scale = body.scale.abs().max(1e-4);
+    let local = |p: [f32; 3]| {
+        let d = [
+            p[0] - body.position[0],
+            p[1] - body.position[1],
+            p[2] - body.position[2],
+        ];
+        // Transposée = inverse pour une rotation ; l'échelle se défait par division.
+        std::array::from_fn(|r| {
+            (body.rotation[0][r] * d[0] + body.rotation[1][r] * d[1] + body.rotation[2][r] * d[2])
+                / scale
+        })
+    };
+    let la: [f32; 3] = local(a);
+    let lb: [f32; 3] = local(b);
+    let local_radius = radius / scale;
+
+    let mut best: Option<([f32; 3], f32)> = None;
+    for tri in &shape.triangles {
+        let p = [
+            shape.vertices[tri[0] as usize],
+            shape.vertices[tri[1] as usize],
+            shape.vertices[tri[2] as usize],
+        ];
+        let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
+        if best.is_none_or(|(_, d)| depth > d) {
+            best = Some((normal, depth));
+        }
+    }
+
+    let (normal, depth) = best?;
+    // Retour au monde : la rotation seule pour la direction, l'échelle pour la profondeur.
+    let world_normal = [
+        body.rotation[0][0] * normal[0] + body.rotation[0][1] * normal[1] + body.rotation[0][2] * normal[2],
+        body.rotation[1][0] * normal[0] + body.rotation[1][1] * normal[1] + body.rotation[1][2] * normal[2],
+        body.rotation[2][0] * normal[0] + body.rotation[2][1] * normal[1] + body.rotation[2][2] * normal[2],
+    ];
+    Some((world_normal, depth * scale))
+}
+
+/// Enfoncement d'une capsule dans un triangle : direction de sortie et profondeur.
+///
+/// Le principe : trouver le point du triangle le plus proche de l'axe de la capsule, puis le
+/// point de l'axe le plus proche de celui-là. Si les deux sont plus près que le rayon, la capsule
+/// mord le triangle, et le vecteur qui les sépare dit par où sortir.
+///
+/// Ce n'est pas la distance exacte entre un segment et un triangle — l'exacte demande de traiter
+/// séparément les trois arêtes — mais l'écart ne se manifeste que sur des configurations très
+/// obliques, et la boucle de dégagement de `resolve` le rattrape à la passe suivante.
+fn capsule_triangle(
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+    tri: &[[f32; 3]; 3],
+) -> Option<([f32; 3], f32)> {
+    let ab = sub(tri[1], tri[0]);
+    let ac = sub(tri[2], tri[0]);
+    let normal = cross(ab, ac);
+    let area = dot(normal, normal);
+    if area < 1e-12 {
+        return None; // triangle dégénéré : le fichier en contient quelques-uns
+    }
+
+    // Où l'axe de la capsule croise le plan du triangle, borné au segment. C'est le point de
+    // référence : pour un mur vertical et une capsule debout, il tombe à la bonne hauteur.
+    let axis = sub(b, a);
+    let denominator = dot(normal, axis);
+    let reference = match denominator.abs() < 1e-6 {
+        // Axe parallèle au plan : n'importe quel point de l'axe est à la même distance, on prend
+        // celui du milieu.
+        true => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5],
+        false => {
+            let t = (dot(normal, sub(tri[0], a)) / denominator).clamp(0.0, 1.0);
+            [a[0] + axis[0] * t, a[1] + axis[1] * t, a[2] + axis[2] * t]
+        }
+    };
+
+    let on_triangle = closest_on_triangle(reference, tri, ab, ac, normal, area);
+    let on_axis = closest_on_segment(a, b, on_triangle);
+
+    let away = sub(on_axis, on_triangle);
+    let distance = dot(away, away).sqrt();
+    if distance >= radius {
+        return None;
+    }
+
+    // Capsule pile sur la surface : on sort du côté d'où elle vient, que la normale du triangle
+    // indique. Sans ce repli, la division par zéro ferait un `NaN` qui téléporterait le joueur.
+    let direction = match distance > 1e-5 {
+        true => [away[0] / distance, away[1] / distance, away[2] / distance],
+        false => {
+            let length = area.sqrt();
+            let n = [normal[0] / length, normal[1] / length, normal[2] / length];
+            match dot(sub(on_axis, tri[0]), n) < 0.0 {
+                true => [-n[0], -n[1], -n[2]],
+                false => n,
+            }
+        }
+    };
+    Some((direction, radius - distance))
+}
+
+/// Point d'un triangle le plus proche de `p`, par coordonnées barycentriques bornées.
+fn closest_on_triangle(
+    p: [f32; 3],
+    tri: &[[f32; 3]; 3],
+    ab: [f32; 3],
+    ac: [f32; 3],
+    normal: [f32; 3],
+    area: f32,
+) -> [f32; 3] {
+    // Projection sur le plan, puis coordonnées barycentriques par aires signées.
+    let distance = dot(sub(p, tri[0]), normal) / area;
+    let flat: [f32; 3] = std::array::from_fn(|k| p[k] - normal[k] * distance);
+
+    let v = sub(flat, tri[0]);
+    let u = dot(cross(v, ac), normal) / area;
+    let w = dot(cross(ab, v), normal) / area;
+
+    if u >= 0.0 && w >= 0.0 && u + w <= 1.0 {
+        return flat;
+    }
+
+    // Hors du triangle : le plus proche est sur l'une des trois arêtes.
+    let mut best = closest_on_segment(tri[0], tri[1], p);
+    let mut best_d2 = distance2(best, p);
+    for (from, to) in [(tri[1], tri[2]), (tri[2], tri[0])] {
+        let candidate = closest_on_segment(from, to, p);
+        let d2 = distance2(candidate, p);
+        if d2 < best_d2 {
+            best = candidate;
+            best_d2 = d2;
+        }
+    }
+    best
+}
+
+fn closest_on_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> [f32; 3] {
+    let ab = sub(b, a);
+    let length2 = dot(ab, ab);
+    if length2 < 1e-12 {
+        return a;
+    }
+    let t = (dot(sub(p, a), ab) / length2).clamp(0.0, 1.0);
+    [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    dot(sub(a, b), sub(a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const RADIUS: f32 = 20.0;
+    const HEIGHT: f32 = 120.0;
+
+    /// Un carré horizontal de `size` de côté, centré sur l'origine, à l'altitude `z`.
+    fn floor(size: f32, z: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let h = size * 0.5;
+        (
+            vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+    }
+
+    /// Un mur vertical dans le plan x = 0, face à -X.
+    fn wall(size: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let h = size * 0.5;
+        (
+            vec![[0.0, -h, 0.0], [0.0, h, 0.0], [0.0, h, size], [0.0, -h, size]],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+    }
+
+    /// Le même carré, incliné de `slope` en X : une rampe encore praticable.
+    fn ramp(size: f32, slope: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let h = size * 0.5;
+        (
+            vec![
+                [-h, -h, -h * slope],
+                [h, -h, h * slope],
+                [h, h, h * slope],
+                [-h, h, -h * slope],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+    }
+
+    fn world_with(shape: (Vec<[f32; 3]>, Vec<[u32; 3]>), at: [f32; 3]) -> CollisionWorld {
+        let mut world = CollisionWorld::default();
+        let id = world.add_shape(&shape.0, &shape.1).expect("coque non vide");
+        world.place(id, at, IDENTITY, 1.0);
+        world
+    }
+
+    /// Sur une pente praticable, un personnage que la pesanteur renfonce sans cesse ne doit pas
+    /// dériver latéralement : c'est le glissement qu'on voyait sur la véranda du saloon.
+    #[test]
+    fn a_walkable_slope_does_not_drag_a_standing_walker() {
+        let world = world_with(ramp(400.0, 0.3), [0.0; 3]);
+        let mut feet = [0.0, 0.0, 0.0];
+        for _ in 0..600 {
+            feet[2] -= 0.02; // l'enfoncement d'une image de chute libre
+            feet = world.resolve(feet, RADIUS, HEIGHT).position;
+        }
+        assert!(feet[0].abs() < 0.5, "dérive en X de {} unités", feet[0]);
+        assert!(feet[1].abs() < 0.5, "dérive en Y de {} unités", feet[1]);
+    }
+
+    #[test]
+    fn an_empty_world_lets_everything_through() {
+        let world = CollisionWorld::default();
+        let contact = world.resolve([10.0, 20.0, 30.0], RADIUS, HEIGHT);
+        assert_eq!(contact.position, [10.0, 20.0, 30.0]);
+        assert!(!contact.grounded);
+    }
+
+    /// Une coque vide — la végétation du jeu — ne doit pas même occuper une place.
+    #[test]
+    fn vegetation_registers_no_shape() {
+        let mut world = CollisionWorld::default();
+        assert!(world.add_shape(&[], &[]).is_none());
+        assert!(world.add_shape(&[[0.0; 3]], &[]).is_none());
+        assert_eq!(world.shape_count(), 0);
+    }
+
+    /// Des pieds enfoncés sous un plancher doivent remonter dessus, et s'y savoir posés.
+    #[test]
+    fn the_floor_pushes_the_feet_back_up() {
+        let world = world_with(floor(400.0, 0.0), [0.0; 3]);
+        let contact = world.resolve([0.0, 0.0, -15.0], RADIUS, HEIGHT);
+        assert!(contact.grounded, "un plancher est une surface praticable");
+        assert!(
+            (contact.position[2] - 0.0).abs() < 0.5,
+            "les pieds doivent se poser sur le plancher, pas à {}",
+            contact.position[2]
+        );
+        assert!(contact.position[0].abs() < 0.01, "sans dérive latérale");
+    }
+
+    /// Le cas qui donne son nom à la tâche : marcher dans un mur ne doit pas le traverser.
+    ///
+    /// Le dégagement sort toujours **par le côté le plus proche**, et non par celui d'où l'on
+    /// vient — il ne connaît pas le trajet, seulement la position. Ce n'est pas une approximation
+    /// gênante : à cinq unités par pas en marche et vingt en course rapide, on ne franchit jamais
+    /// le milieu d'une capsule de vingt de rayon en une image, donc le côté le plus proche est
+    /// toujours celui d'où l'on vient.
+    #[test]
+    fn a_wall_stops_the_walker_sideways() {
+        let world = world_with(wall(400.0), [0.0; 3]);
+        // Le marcheur venait de -X et vient d'entamer le mur de six unités.
+        let contact = world.resolve([-14.0, 0.0, 0.0], RADIUS, HEIGHT);
+        assert!(!contact.grounded, "un mur vertical ne doit surtout pas compter comme un sol");
+        assert!(
+            contact.position[0] <= -RADIUS + 0.5,
+            "le marcheur doit être recraché à distance de rayon, pas laissé à x = {}",
+            contact.position[0]
+        );
+    }
+
+    /// L'échelle et la rotation du placement doivent être prises en compte : la même coque posée
+    /// deux fois différemment n'arrête pas au même endroit.
+    #[test]
+    fn placement_scale_and_rotation_are_honoured() {
+        let mut world = CollisionWorld::default();
+        let (v, t) = floor(100.0, 0.0);
+        let id = world.add_shape(&v, &t).unwrap();
+        // Deux fois plus grand, et posé cent unités plus haut.
+        world.place(id, [0.0, 0.0, 100.0], IDENTITY, 2.0);
+
+        // À 60 unités de l'axe, on est hors du plancher d'origine (50) mais dans l'agrandi (100).
+        let contact = world.resolve([60.0, 0.0, 90.0], RADIUS, HEIGHT);
+        assert!(contact.grounded, "l'échelle doit élargir le plancher");
+        assert!((contact.position[2] - 100.0).abs() < 0.5, "z = {}", contact.position[2]);
+    }
+
+    /// Un objet loin de la capsule ne doit pas être testé — c'est ce qui rend la grille utile.
+    #[test]
+    fn distant_bodies_are_not_reached() {
+        let world = world_with(floor(400.0, 0.0), [0.0; 3]);
+        let far = world.resolve([50_000.0, 0.0, -15.0], RADIUS, HEIGHT);
+        assert_eq!(far.position, [50_000.0, 0.0, -15.0]);
+        assert!(!far.grounded);
+    }
+
+    /// Un coin, où sortir d'un mur enfonce dans l'autre : les passes successives doivent en venir
+    /// à bout au lieu de laisser le personnage dans la pierre.
+    #[test]
+    fn a_corner_resolves_on_both_walls() {
+        let mut world = CollisionWorld::default();
+        let (v, t) = wall(400.0);
+        let id = world.add_shape(&v, &t).unwrap();
+        world.place(id, [0.0; 3], IDENTITY, 1.0);
+        // Le même mur tourné d'un quart de tour : son plan devient y = 0.
+        let quarter = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        world.place(id, [0.0; 3], quarter, 1.0);
+
+        let contact = world.resolve([-14.0, -14.0, 10.0], RADIUS, HEIGHT);
+        assert!(contact.position[0] <= -RADIUS + 1.0, "x = {}", contact.position[0]);
+        assert!(contact.position[1] <= -RADIUS + 1.0, "y = {}", contact.position[1]);
+    }
+}

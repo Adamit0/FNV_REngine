@@ -1,0 +1,963 @@
+//! Le Pip-Boy : ses trois pages d'origine, « Stats », « Objets » et « Données ».
+//!
+//! Elles viennent des fichiers du jeu — `stats_menu.xml`, `inventory_menu.xml` et
+//! `map_menu.xml` — et sont dessinées par [`super::tile`]. Ce module fait ce que le code du jeu y
+//! fait : remplir les listes, poser les valeurs dans les cartouches de l'en-tête, choisir la
+//! rubrique. Il lit pour cela ce que la machine à scripts a accumulé — le sac du joueur, ses
+//! notes, l'état de chaque quête — et ce que le plugin en dit : le nom, le prix et le poids d'un
+//! objet, le titre d'une quête et le texte de ses objectifs.
+//!
+//! Les listes elles-mêmes sont construites par des fonctions séparées de l'affichage, et c'est
+//! sur elles que portent la plupart des tests.
+
+use std::collections::HashMap;
+
+use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind};
+
+use super::character::{Character, SKILLS, SPECIAL};
+use super::script::{PlayerState, QuestState};
+use super::tile::{Placement, TileId, Tiles, Value};
+
+/// FormID des capsules (`Caps001`), si le plugin ne les nomme pas.
+///
+/// Elles ne figurent pas dans la liste « Divers » du Pip-Boy, où elles noieraient tout le reste
+/// sous un compte à quatre chiffres : le jeu les affiche à part, à côté du poids porté.
+const CAPS_FALLBACK: u32 = 0x0000_000F;
+
+/// Nombre de caractères au-delà duquel un nom est coupé dans une liste.
+///
+/// La liste des objets fait 400 unités de large, et le texte commence à 40 : à la largeur
+/// moyenne d'un caractère de `Monofonto_Large`, 34 caractères la remplissent. Les plus longs
+/// noms du plugin — « Tamb. étendus - PM sil. .22 » est déjà une abréviation — tiennent
+/// presque tous en dessous.
+const NAME_MAX_CHARS: usize = 34;
+
+/// Ce que la partie en cours donne à lire au Pip-Boy.
+pub struct Carried<'a> {
+    /// Le plugin **entier**. Celui que le menu reçoit au démarrage ne contient que les libellés,
+    /// et ni les objets ni les quêtes n'y figurent.
+    pub contents: &'a EsmContents,
+    pub player: &'a PlayerState,
+    pub quests: &'a HashMap<u32, QuestState>,
+}
+
+/// Une ligne de l'inventaire : une sorte d'objet et combien on en porte.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub form: u32,
+    pub name: String,
+    pub count: i32,
+    /// Poids unitaire.
+    pub weight: f32,
+    /// Prix unitaire, en capsules.
+    pub value: i32,
+}
+
+/// Une quête telle que l'onglet « Données » la montre.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestLine {
+    pub name: String,
+    pub completed: bool,
+    /// Les objectifs affichés, dans l'ordre du plugin, et s'ils sont remplis.
+    pub objectives: Vec<(String, bool)>,
+    /// Le dernier paragraphe inscrit au journal, s'il y en a un.
+    pub log: String,
+    priority: u8,
+}
+
+impl Carried<'_> {
+    fn caps_form(&self) -> u32 {
+        self.contents.forms_by_name.get("caps001").copied().unwrap_or(CAPS_FALLBACK)
+    }
+
+    /// Les capsules portées.
+    pub fn caps(&self) -> i32 {
+        self.player.inventory.get(&self.caps_form()).copied().unwrap_or(0)
+    }
+
+    /// Combien on porte d'un objet, désigné par son identifiant d'éditeur.
+    pub fn count(&self, editor_id: &str) -> i32 {
+        self.contents
+            .forms_by_name
+            .get(&editor_id.to_lowercase())
+            .and_then(|form| self.player.inventory.get(form))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Le poids de tout ce qu'on porte.
+    pub fn total_weight(&self) -> f32 {
+        self.player
+            .inventory
+            .iter()
+            .filter_map(|(form, &count)| Some(self.contents.items.get(form)?.weight * count as f32))
+            .sum()
+    }
+
+    /// Ce qu'on porte sous un onglet, par ordre alphabétique.
+    ///
+    /// Un objet que le plugin ne décrit pas — une liste de niveau donnée par un script, qu'on ne
+    /// tire pas encore — va dans « Divers » sous son nom, plutôt que de disparaître en silence.
+    pub fn lines(&self, kind: ItemKind) -> Vec<Line> {
+        let caps = self.caps_form();
+        let mut lines: Vec<Line> = self
+            .player
+            .inventory
+            .iter()
+            .filter(|&(&form, &count)| count > 0 && form != caps)
+            .filter_map(|(&form, &count)| {
+                let item = self.contents.items.get(&form);
+                let shelved = item.map_or(ItemKind::Misc, |i| i.kind);
+                (shelved == kind).then(|| Line {
+                    form,
+                    name: self.name(form),
+                    count,
+                    weight: item.map_or(0.0, |i| i.weight),
+                    value: item.map_or(0, |i| i.value),
+                })
+            })
+            .collect();
+        lines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.form.cmp(&b.form)));
+        lines
+    }
+
+    /// Les quêtes que le joueur connaît : celles dont au moins un objectif est affiché.
+    ///
+    /// C'est le critère du jeu, et il écarte d'office les trois quarts des 436 `QUST` du plugin,
+    /// qui ne sont que des porte-scripts et n'affichent jamais rien. Les quêtes en cours viennent
+    /// d'abord, par priorité, les achevées ensuite.
+    pub fn journal(&self) -> Vec<QuestLine> {
+        let mut lines: Vec<QuestLine> = self
+            .quests
+            .iter()
+            .filter(|(_, state)| !state.objectives_displayed.is_empty())
+            .filter_map(|(form, state)| {
+                let quest = self.contents.quests.get(form)?;
+                if quest.name.is_empty() {
+                    return None;
+                }
+                let objectives = quest
+                    .objectives
+                    .iter()
+                    .filter(|o| state.objectives_displayed.contains(&o.index))
+                    .map(|o| (o.text.clone(), state.objectives_completed.contains(&o.index)))
+                    .collect();
+                let log = quest
+                    .stages
+                    .iter()
+                    .rev()
+                    .filter(|stage| state.stages_done.contains(&stage.index))
+                    .flat_map(|stage| stage.entries.first())
+                    .map(|entry| entry.text.trim())
+                    .find(|text| !text.is_empty())
+                    .unwrap_or_default()
+                    .to_string();
+                Some(QuestLine {
+                    name: quest.name.clone(),
+                    completed: state.completed,
+                    objectives,
+                    log,
+                    priority: quest.priority,
+                })
+            })
+            .collect();
+        lines.sort_by(|a, b| {
+            a.completed
+                .cmp(&b.completed)
+                .then(b.priority.cmp(&a.priority))
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        lines
+    }
+
+    /// Les notes ramassées, dans l'ordre où elles l'ont été.
+    pub fn notes(&self) -> Vec<String> {
+        self.player.notes.iter().map(|&note| self.name(note)).collect()
+    }
+
+    fn name(&self, form: u32) -> String {
+        self.contents.names.get(&form).cloned().unwrap_or_else(|| format!("{form:08X}"))
+    }
+}
+
+/// Le libellé d'un onglet d'objets, tel que le plugin le traduit.
+pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
+    match kind {
+        ItemKind::Weapon => esm.text("sInventoryWeapons", "Armes"),
+        // Le plugin français ne nomme pas cet onglet-là : aucun `GMST` ne porte « Apparel ».
+        ItemKind::Apparel => "Tenues",
+        ItemKind::Aid => esm.text("sInventoryAid", "Aide"),
+        ItemKind::Misc => esm.text("sInventoryMisc", "Divers"),
+        ItemKind::Ammo => esm.text("sInventoryAmmoTab", "Mun."),
+        ItemKind::Note => esm.text("sMiscTabText", "Divers"),
+    }
+    .to_uppercase()
+}
+
+/// Les rubriques de « Données » que le moteur sait remplir : quêtes et notes.
+///
+/// Le jeu en a cinq — carte locale, carte du monde, quêtes, divers, radio — et le fichier les
+/// désigne par leur rang dans cette liste : la liste des quêtes n'est visible que si
+/// `_CurrentTab` vaut 2, celle des notes que s'il vaut 3. Les cartes et la radio viendront
+/// quand le moteur saura les produire.
+pub const DATA_TABS: usize = 2;
+const DATA_TAB_INDEX: [usize; DATA_TABS] = [2, 3];
+
+/// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
+/// aptitudes, général. Le menu les sélectionne par son trait `user0`.
+pub const STATS_PAGES: usize = 5;
+
+/// Le nombre de rubriques d'un onglet du Pip-Boy.
+pub fn sub_tab_count(tab: usize) -> usize {
+    match tab {
+        0 => STATS_PAGES,
+        1 => ITEM_KINDS.len(),
+        _ => DATA_TABS,
+    }
+}
+
+/// Ce que le menu veut voir : l'onglet, sa rubrique, la ligne choisie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub tab: usize,
+    pub sub: usize,
+    pub row: usize,
+}
+
+/// Ce qui a été affiché : la racine à dessiner, et la sélection ramenée dans la liste.
+pub struct Shown {
+    pub root: TileId,
+    pub row: usize,
+    pub rows: usize,
+}
+
+/// Le cadre où poser le Pip-Boy.
+///
+/// Ses trois menus sont mis en page dans un écran de 1024 × 768 (`_pipboy_width` et
+/// `_pipboy_height` dans `globals.xml`), celui de l'appareil au bras du personnage. Sans le
+/// modèle 3D du Pip-Boy, on pose cet écran à plat, à la hauteur du nôtre — 960 / 768, soit
+/// 1,25 — et centré : les côtés d'un écran large restent noirs.
+pub fn placement(width: f32, height: f32) -> Placement {
+    let scale = height / 768.0;
+    Placement { origin: [(width - 1024.0 * scale) / 2.0, 0.0], scale, alpha: 1.0 }
+}
+
+/// Les trois pages, une fois chargées.
+pub struct PipboyScreens {
+    stats: Option<StatsPage>,
+    items: Option<ItemsPage>,
+    data: Option<DataPage>,
+}
+
+impl PipboyScreens {
+    /// Charge les pages. Rend `None` si aucune n'est trouvée.
+    pub fn build(tiles: &mut Tiles) -> Option<Self> {
+        let screens = Self {
+            stats: StatsPage::build(tiles),
+            items: ItemsPage::build(tiles),
+            data: DataPage::build(tiles),
+        };
+        (screens.stats.is_some() || screens.items.is_some() || screens.data.is_some()).then_some(screens)
+    }
+
+    /// Remplit la page de l'onglet demandé. Sans elle — son fichier manquait —, rien n'est
+    /// affiché et la sélection retombe à zéro.
+    pub fn update(
+        &mut self,
+        tiles: &mut Tiles,
+        view: View,
+        esm: &EsmContents,
+        character: &Character,
+        carried: Option<&Carried>,
+    ) -> Shown {
+        let (root, rows) = match view.tab {
+            0 => match self.stats.as_mut() {
+                Some(page) => (page.root, page.update(tiles, view, esm, character, carried)),
+                None => return Shown { root: usize::MAX, row: 0, rows: 0 },
+            },
+            1 => match self.items.as_mut() {
+                Some(page) => (page.root, page.update(tiles, view, esm, character, carried)),
+                None => return Shown { root: usize::MAX, row: 0, rows: 0 },
+            },
+            _ => match self.data.as_mut() {
+                Some(page) => (page.root, page.update(tiles, view, esm, carried)),
+                None => return Shown { root: usize::MAX, row: 0, rows: 0 },
+            },
+        };
+        Shown { root, row: view.row.min(rows.saturating_sub(1)), rows }
+    }
+}
+
+/// Une ligne de liste : son texte, et les traits propres au gabarit qui la montre.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    label: String,
+    traits: Vec<(&'static str, Value)>,
+}
+
+impl Row {
+    fn new(label: impl Into<String>) -> Self {
+        Self { label: label.into(), traits: Vec::new() }
+    }
+
+    fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+        self.traits.push((name, value.into()));
+        self
+    }
+}
+
+/// Une liste du jeu (`list_box.xml`) et les lignes que le code y a créées.
+///
+/// Le fichier ne place pas les lignes : chacune a un `_y` que le code calcule en empilant les
+/// hauteurs, et la liste défile par son ascenseur (`lb_scrollbar`), dont `_current_value` compte
+/// en pas de `_scroll_delta` (26). La sélection, elle, est un cadre (`lb_highlight_box`) que le
+/// code pose sur la ligne choisie par `_highlight_y` et `_selected_height`.
+struct List {
+    container: TileId,
+    scrollbar: Option<TileId>,
+    template: &'static str,
+    items: Vec<TileId>,
+    shown: Vec<Row>,
+    /// Le nombre de lignes à montrer, quand le fichier le fixe au lieu d'une hauteur : les
+    /// listes de « Stats » n'ont pas de `<height>`, mais `_number_of_visible_items` à 9, et le
+    /// code en déduit la hauteur.
+    fixed_rows: Option<f32>,
+}
+
+impl List {
+    fn find(tiles: &Tiles, root: TileId, name: &str, template: &'static str) -> Option<Self> {
+        Some(Self::new(tiles, tiles.find(root, name)?, template))
+    }
+
+    fn new(tiles: &Tiles, container: TileId, template: &'static str) -> Self {
+        let fixed_rows = (tiles.num(container, "height") <= 0.0)
+            .then(|| tiles.num(container, "_number_of_visible_items"))
+            .filter(|&n| n > 0.0);
+        Self {
+            container,
+            scrollbar: tiles.find(container, "lb_scrollbar"),
+            template,
+            items: Vec::new(),
+            shown: Vec::new(),
+            fixed_rows,
+        }
+    }
+
+    /// Montre `rows`, la ligne `selected` mise en évidence. Rend la sélection ramenée dans la
+    /// liste.
+    fn fill(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize) -> usize {
+        if self.shown != rows {
+            for item in self.items.drain(..) {
+                tiles.remove(item);
+            }
+            for (index, row) in rows.iter().enumerate() {
+                let Some(item) = tiles.instantiate(self.container, self.template) else { break };
+                tiles.set(item, "string", row.label.as_str());
+                tiles.set(item, "listindex", index);
+                for (name, value) in &row.traits {
+                    tiles.set(item, name, value.clone());
+                }
+                self.items.push(item);
+            }
+            self.shown = rows.to_vec();
+        }
+
+        let selected = selected.min(self.items.len().saturating_sub(1));
+        // La hauteur d'une ligne : son texte, plus l'espacement que déclare le gabarit
+        // (`_VerticalSpacing`, 20) — 51 unités avec `Monofonto_Large`, soit neuf lignes dans
+        // les 468 de la liste des objets, comme dans le jeu.
+        //
+        // Le texte est posé 20 unités sous le haut de sa ligne (`y` du gabarit) : il en occupe
+        // donc le bas. Le cadre de sélection, lui, est centré sur les lettres — le milieu des
+        // capitales tombe aux deux cinquièmes de la hauteur d'une ligne de texte.
+        let mut rows = Vec::with_capacity(self.items.len());
+        let mut y = 0.0;
+        for &item in &self.items {
+            let text = tiles.find(item, "listitemtext");
+            let (text_y, text_height) = text.map_or((20.0, 31.0), |t| (tiles.num(t, "y"), tiles.num(t, "height")));
+            let height = text_height + tiles.num(item, "_verticalspacing");
+            tiles.set(item, "_y", y);
+            tiles.set(item, "height", height);
+            let centre = text_y + text_height * 0.4;
+            rows.push((y, height, (centre - height / 2.0).max(0.0)));
+            y += height;
+        }
+
+        if let Some(count) = self.fixed_rows {
+            let row = rows.first().map_or(51.0, |r| r.1);
+            tiles.set(self.container, "height", count * row);
+        }
+        let view = tiles.num(self.container, "height").max(1.0);
+        let delta = tiles.num(self.container, "_scroll_delta").max(1.0);
+        let (top, height, shift) = rows.get(selected).copied().unwrap_or((0.0, 0.0, 0.0));
+        // Le défilement minimal qui garde la ligne choisie entière à l'écran.
+        let steps = ((top + height + shift - view) / delta).ceil().max(0.0);
+        let offset = steps * delta;
+        let visible = rows.iter().filter(|(t, h, _)| *t - offset >= 0.0 && *t + *h - offset <= view).count();
+
+        tiles.set(self.container, "_number_of_visible_items", visible);
+        tiles.set(self.container, "_highlight_y", if self.items.is_empty() { -1.0 } else { top + shift - offset });
+        tiles.set(self.container, "_selected_height", height);
+        if let Some(scrollbar) = self.scrollbar {
+            tiles.set(scrollbar, "_number_of_items", self.items.len());
+            tiles.set(scrollbar, "_number_of_visible_items", visible.max(1));
+            tiles.set(scrollbar, "_current_value", steps);
+        }
+        selected
+    }
+}
+
+/// Une barre d'onglets du jeu (`tabline.xml`) et ses boutons.
+///
+/// Le fichier attend du code la position de chaque bouton (`_x`) et la longueur des traits qui
+/// les relient (`_LeftLineLength`) : on répartit l'espace libre en parts égales entre les
+/// boutons et aux deux bouts, chaque bouton recevant un trait de cette longueur à sa gauche.
+struct Tabline {
+    rect: TileId,
+    buttons: Vec<TileId>,
+    labels: Vec<String>,
+}
+
+impl Tabline {
+    fn find(tiles: &Tiles, root: TileId, name: &str) -> Option<Self> {
+        Some(Self { rect: tiles.find(root, name)?, buttons: Vec::new(), labels: Vec::new() })
+    }
+
+    fn update(&mut self, tiles: &mut Tiles, labels: &[String], indices: &[usize], current: usize) {
+        if self.labels != labels {
+            for button in self.buttons.drain(..) {
+                tiles.remove(button);
+            }
+            for (label, &index) in labels.iter().zip(indices) {
+                let Some(button) = tiles.instantiate(self.rect, "TabButtonTemplate") else { break };
+                tiles.set(button, "string", label.as_str());
+                tiles.set(button, "listindex", index);
+                self.buttons.push(button);
+            }
+            self.labels = labels.to_vec();
+        }
+
+        tiles.set(self.rect, "_buttoncount", self.buttons.len());
+        tiles.set(self.rect, "_currenttab", current);
+        let width = tiles.num(self.rect, "width");
+        let widths: Vec<f32> = self.buttons.iter().map(|&b| tiles.num(b, "width")).collect();
+        let gap = ((width - widths.iter().sum::<f32>()) / (self.buttons.len() + 1) as f32).max(0.0);
+        tiles.set(self.rect, "_leftlinelength", gap.floor());
+        let mut x = 0.0;
+        for (&button, w) in self.buttons.iter().zip(&widths) {
+            x += gap;
+            tiles.set(button, "_x", x.floor());
+            x += w;
+        }
+    }
+}
+
+/// Pose une valeur dans un cartouche (`card_info.xml`).
+fn card(tiles: &mut Tiles, root: TileId, name: &str, value: impl Into<Value>) {
+    if let Some(tile) = tiles.find(root, name) {
+        tiles.set(tile, "_value", value);
+    }
+}
+
+fn show(tiles: &mut Tiles, root: TileId, name: &str, visible: bool) {
+    if let Some(tile) = tiles.find(root, name) {
+        tiles.set(tile, "visible", visible);
+    }
+}
+
+/// « Stats » (`stats_menu.xml`).
+struct StatsPage {
+    root: TileId,
+    special: Option<List>,
+    skills: Option<List>,
+    perks: Option<List>,
+    general: Option<List>,
+    icon: Option<TileId>,
+    description: Option<TileId>,
+    body_ready: bool,
+}
+
+/// Les membres du Vault Boy de la page « État », leur image, et la jauge de leur état.
+const BODY: [(&str, &str); 7] = [
+    ("stats_player_head", "interface\\stats\\head.dds"),
+    ("stats_player_face", "interface\\stats\\face_00.dds"),
+    ("stats_player_torso", "interface\\stats\\torso.dds"),
+    ("stats_player_leftarm", "interface\\stats\\left_arm.dds"),
+    ("stats_player_rightarm", "interface\\stats\\right_arm.dds"),
+    ("stats_player_leftleg", "interface\\stats\\left_leg.dds"),
+    ("stats_player_rightleg", "interface\\stats\\right_leg.dds"),
+];
+
+impl StatsPage {
+    fn build(tiles: &mut Tiles) -> Option<Self> {
+        let root = tiles.load_menu("stats_menu.xml")?;
+        let template = "stats_list_template";
+        Some(Self {
+            root,
+            special: List::find(tiles, root, "stats_special_container", template),
+            skills: List::find(tiles, root, "stats_skills_container", template),
+            perks: List::find(tiles, root, "stats_perks_container", template),
+            general: List::find(tiles, root, "stats_general_container", template),
+            icon: {
+                // Les descriptions tiennent dans leur cadre : leur ascenseur reste caché.
+                if let Some(scrollbar) = tiles.find(root, "stats_description_scrollbar") {
+                    tiles.set(scrollbar, "_number_of_items", 1.0);
+                }
+                tiles.find(root, "stats_icon")
+            },
+            description: tiles.find(root, "stats_description"),
+            body_ready: false,
+        })
+    }
+
+    fn update(
+        &mut self,
+        tiles: &mut Tiles,
+        view: View,
+        esm: &EsmContents,
+        character: &Character,
+        carried: Option<&Carried>,
+    ) -> usize {
+        let root = self.root;
+        let page = view.sub.min(STATS_PAGES - 1);
+        // Les deux soins de la page « État », avec le nombre qu'on en porte : le jeu les écrit
+        // ainsi sur leurs boutons, « Stimpak (3) ».
+        for (button, editor_id, fallback) in [
+            ("stats_stimpak_button", "stimpak", "Stimpak"),
+            ("stats_drbag_button", "doctorsbag", "Sac de médecin"),
+        ] {
+            let Some(tile) = tiles.find(root, button) else { continue };
+            let count = carried.map_or(0, |c| c.count(editor_id));
+            let name = carried
+                .and_then(|c| c.contents.forms_by_name.get(editor_id).and_then(|f| c.contents.names.get(f)))
+                .map_or(fallback, String::as_str);
+            tiles.set(tile, "string", format!("{name} ({count})"));
+        }
+        // Les valeurs de l'en-tête : le menu les lit dans ses traits `user5` à `user8`.
+        tiles.set(root, "user0", page);
+        tiles.set(root, "user5", format!("{}/{}", character.health.round(), character.max_health.round()));
+        tiles.set(root, "user6", format!("{}/{}", character.action_points.round(), character.action_points.round()));
+        tiles.set(root, "user7", "0");
+        tiles.set(root, "user8", character.level as f32);
+        if let Some(title) = tiles.find(root, "stats_title") {
+            tiles.set(title, "string", esm.text("sStats", "Stats").to_uppercase());
+        }
+
+        if !self.body_ready {
+            // Le Vault Boy de la page « État », en pleine santé : chaque membre à 100 %.
+            for (name, file) in BODY {
+                if let Some(tile) = tiles.find(root, name) {
+                    tiles.set(tile, "filename", file);
+                }
+            }
+            for limb in ["head", "torso", "leftarm", "rightarm", "leftleg", "rightleg"] {
+                if let Some(meter) = tiles.find(root, &format!("stats_player_{limb}_pct_meter")) {
+                    tiles.set(meter, "_value", 1.0);
+                }
+            }
+            if let Some(name) = tiles.find(root, "stats_player_name") {
+                tiles.set(name, "string", character.name.as_str());
+            }
+            self.body_ready = true;
+        }
+
+        // La page choisie, sa liste, et ce qu'on décrit de la ligne choisie.
+        let mut described: Option<(String, String)> = None;
+        let mut rows = 0;
+        match page {
+            1 => {
+                let lines: Vec<Row> = SPECIAL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Row::new(esm.actor_value(s.editor_id(), s.fallback_name())).with("user1", character.special[i] as f32))
+                    .collect();
+                if let Some(list) = self.special.as_mut() {
+                    let row = list.fill(tiles, &lines, view.row);
+                    described = esm.actor_values.get(&SPECIAL[row].editor_id().to_lowercase()).map(|v| (v.icon.clone(), v.description.clone()));
+                    rows = lines.len();
+                }
+            }
+            2 => {
+                let lines: Vec<Row> = SKILLS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Row::new(esm.actor_value(s.editor_id, s.fallback_name)).with("user1", character.skills[i] as f32))
+                    .collect();
+                if let Some(list) = self.skills.as_mut() {
+                    let row = list.fill(tiles, &lines, view.row);
+                    described = esm.actor_values.get(&SKILLS[row].editor_id.to_lowercase()).map(|v| (v.icon.clone(), v.description.clone()));
+                    rows = lines.len();
+                }
+            }
+            3 => {
+                // Pas encore d'aptitudes : le moteur ne les attribue pas.
+                if let Some(list) = self.perks.as_mut() {
+                    list.fill(tiles, &[], 0);
+                }
+            }
+            4 => {
+                let lines = vec![
+                    Row::new(esm.text("sStatsLVLAbbrev", "Niveau")).with("user1", character.level as f32),
+                    Row::new(esm.actor_value("AVHealth", "Santé")).with("user1", character.max_health.round()),
+                    Row::new(esm.actor_value("AVActionPoints", "Points d'action")).with("user1", character.action_points.round()),
+                    Row::new(esm.actor_value("AVCarryWeight", "Charge maximale")).with("user1", character.carry_weight.round()),
+                    Row::new(esm.actor_value("AVMeleeDamage", "Dégâts au corps à corps")).with("user1", character.melee_damage.round()),
+                ];
+                if let Some(list) = self.general.as_mut() {
+                    list.fill(tiles, &lines, view.row);
+                    rows = lines.len();
+                }
+            }
+            _ => {}
+        }
+
+        let (icon, text) = described.unwrap_or_default();
+        if let Some(tile) = self.icon {
+            tiles.set(tile, "filename", icon.as_str());
+            tiles.set(tile, "visible", !icon.is_empty() || !text.is_empty());
+        }
+        if let Some(tile) = self.description {
+            tiles.set(tile, "string", text);
+        }
+        rows
+    }
+}
+
+/// « Objets » (`inventory_menu.xml`).
+struct ItemsPage {
+    root: TileId,
+    list: Option<List>,
+    tabs: Option<Tabline>,
+    info: Option<TileId>,
+}
+
+impl ItemsPage {
+    fn build(tiles: &mut Tiles) -> Option<Self> {
+        let root = tiles.load_menu("inventory_menu.xml")?;
+        // Ni manette ni trousseau : les boutons d'équipement attendent l'une ou l'autre.
+        tiles.set(root, "_equippableitem", false);
+        // Le jeu affiche le seuil de dégâts de New Vegas à la place de la résistance de
+        // Fallout 3, au même endroit de l'en-tête.
+        show(tiles, root, "im_headline_playerdrinfo", false);
+        Some(Self {
+            root,
+            list: List::find(tiles, root, "im_inventorylist", "IM_InventoryListTemplate"),
+            tabs: Tabline::find(tiles, root, "im_tabline"),
+            info: tiles.find(root, "im_iteminforect"),
+        })
+    }
+
+    fn update(&mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, character: &Character, carried: Option<&Carried>) -> usize {
+        let root = self.root;
+        let kind = ITEM_KINDS[view.sub.min(ITEM_KINDS.len() - 1)];
+
+        let carried_weight = carried.map_or(0.0, |c| c.total_weight());
+        card(tiles, root, "im_headline_playerwginfo", format!("{}/{}", carried_weight.round(), character.carry_weight.round()));
+        card(tiles, root, "im_headline_playerhpinfo", format!("{}/{}", character.health.round(), character.max_health.round()));
+        card(tiles, root, "im_headline_playerdtinfo", "0");
+        card(tiles, root, "im_headline_playercapsinfo", carried.map_or(0, |c| c.caps()));
+
+        if let Some(tabs) = self.tabs.as_mut() {
+            let labels: Vec<String> = ITEM_KINDS.iter().map(|&k| kind_label(esm, k)).collect();
+            let indices: Vec<usize> = (0..labels.len()).collect();
+            tabs.update(tiles, &labels, &indices, view.sub);
+        }
+
+        let lines = carried.map(|c| c.lines(kind)).unwrap_or_default();
+        let rows: Vec<Row> = lines
+            .iter()
+            .map(|line| match line.count {
+                1 => Row::new(shorten(&line.name)),
+                n => Row::new(format!("{} ({n})", shorten(&line.name))),
+            })
+            .collect();
+        let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+
+        // La fiche de l'objet choisi : son poids et sa valeur, dans les cartouches du bas.
+        let chosen = lines.get(selected);
+        if let Some(info) = self.info {
+            // Les autres cartouches — dégâts, état, effets, munitions, modifications — attendent
+            // des données que le moteur ne lit pas encore : ils restent cachés.
+            for card in tiles.children(info).to_vec() {
+                tiles.set(card, "visible", false);
+            }
+            for name in ["weightinfo", "valueinfo"] {
+                show(tiles, info, name, chosen.is_some());
+            }
+            if let Some(line) = chosen {
+                card(tiles, info, "weightinfo", weight(line.weight));
+                card(tiles, info, "valueinfo", line.value);
+            }
+        }
+        lines.len()
+    }
+}
+
+/// « Données » (`map_menu.xml`) : quêtes et notes.
+struct DataPage {
+    root: TileId,
+    tabs: Option<Tabline>,
+    quests: Option<List>,
+    notes: Option<List>,
+    objectives: Option<List>,
+    data: Option<TileId>,
+    text: Option<TileId>,
+}
+
+impl DataPage {
+    fn build(tiles: &mut Tiles) -> Option<Self> {
+        let root = tiles.load_menu("map_menu.xml")?;
+        let objectives = tiles
+            .find(root, "mm_questobjectiveslist")
+            .map(|container| List::new(tiles, container, "MM_ListMarkerTemplate"));
+        // Le texte d'une note tient dans son cadre : son ascenseur n'a rien à faire défiler.
+        if let Some(scrollbar) = tiles.find(root, "mm_textscrollbar") {
+            tiles.set(scrollbar, "_number_of_items", 1.0);
+        }
+        Some(Self {
+            root,
+            tabs: Tabline::find(tiles, root, "mm_tabline"),
+            quests: List::find(tiles, root, "mm_questslist", "MM_ListTemplate"),
+            notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
+            objectives,
+            data: tiles.find(root, "mm_datarect"),
+            text: tiles.find(root, "mm_datatext"),
+        })
+    }
+
+    fn update(&mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, carried: Option<&Carried>) -> usize {
+        let root = self.root;
+        let sub = view.sub.min(DATA_TABS - 1);
+        if let Some(tabs) = self.tabs.as_mut() {
+            let labels = [
+                esm.text("sQuestsTabText", "Quêtes").to_uppercase(),
+                esm.text("sMiscTabText", "Divers").to_uppercase(),
+            ];
+            tabs.update(tiles, &labels, &DATA_TAB_INDEX, DATA_TAB_INDEX[sub]);
+        }
+        // La date et l'heure, en haut à droite : celles du calendrier du jeu (`GameDay`,
+        // `GameMonth`, `GameYear`, `GameHour`), au 19 octobre 2281 à 9 h 30 si le plugin ne les
+        // donne pas. Le mois y compte depuis zéro.
+        if let Some(date) = tiles.find(root, "mm_headline_timedateinfo") {
+            let global = |name: &str, default: f32| carried.map_or(default, |c| c.contents.global(name, default));
+            let hour = global("GameHour", 9.5);
+            let text = format!(
+                "{:02}.{:02}.{}, {}:{:02}",
+                global("GameDay", 19.0) as i32,
+                global("GameMonth", 9.0) as i32 + 1,
+                global("GameYear", 2281.0) as i32,
+                hour.floor() as i32,
+                (hour.fract() * 60.0).floor() as i32,
+            );
+            tiles.set(date, "string", text);
+        }
+
+        let mut item_type = 0.0;
+        let rows = if sub == 0 {
+            let journal = carried.map(|c| c.journal()).unwrap_or_default();
+            let rows: Vec<Row> = journal.iter().map(|q| Row::new(q.name.as_str())).collect();
+            let selected = self.quests.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+            // Les objectifs de la quête choisie, chacun devant sa case : pleine s'il est rempli.
+            // Le gabarit choisit l'image par `_selected` (0 ou 1) et ne montre la case vide que
+            // si on le lui demande.
+            if let Some(quest) = journal.get(selected) {
+                item_type = 4.0;
+                let objectives: Vec<Row> = quest
+                    .objectives
+                    .iter()
+                    .map(|(text, done)| {
+                        Row::new(text.as_str()).with("_showemptymarker", true).with("_selected", if *done { 1.0 } else { 0.0 })
+                    })
+                    .collect();
+                if let Some(list) = self.objectives.as_mut() {
+                    list.fill(tiles, &objectives, usize::MAX);
+                    tiles.set(list.container, "_highlight_y", -1.0);
+                }
+            }
+            journal.len()
+        } else {
+            let notes = carried.map(|c| c.notes()).unwrap_or_default();
+            let rows: Vec<Row> = notes.iter().map(Row::new).collect();
+            let selected = self.notes.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+            if let (Some(note), Some(text)) = (notes.get(selected), self.text) {
+                item_type = 1.0;
+                tiles.set(text, "string", note.as_str());
+            }
+            notes.len()
+        };
+        if let Some(data) = self.data {
+            tiles.set(data, "visible", item_type > 0.0);
+            tiles.set(data, "_itemtype", item_type);
+        }
+        rows
+    }
+}
+
+fn shorten(name: &str) -> String {
+    match name.chars().count() > NAME_MAX_CHARS {
+        true => format!("{}...", name.chars().take(NAME_MAX_CHARS - 3).collect::<String>().trim_end()),
+        false => name.to_string(),
+    }
+}
+
+/// Un poids tel que le Pip-Boy l'écrit : entier quand il l'est, au dixième sinon.
+fn weight(w: f32) -> String {
+    match (w - w.round()).abs() < 0.05 {
+        true => format!("{}", w.round()),
+        false => format!("{w:.1}"),
+    }
+    .replace('.', ",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    fn plugin() -> EsmContents {
+        let mut esm = EsmContents::default();
+        let mut item = |form: u32, name: &str, kind: ItemKind, value: i32, weight: f32| {
+            esm.items.insert(form, Item { kind, value, weight });
+            esm.names.insert(form, name.to_string());
+        };
+        item(0x0F, "Capsule", ItemKind::Misc, 1, 0.0);
+        item(0x100, "Stimpak", ItemKind::Aid, 75, 0.0);
+        item(0x101, "Pistolet 9 mm", ItemKind::Weapon, 200, 3.0);
+        item(0x102, "Bière", ItemKind::Aid, 5, 1.0);
+        item(0x103, "Clé du saloon", ItemKind::Misc, 0, 0.0);
+        esm.forms_by_name.insert("caps001".into(), 0x0F);
+        esm.quests.insert(
+            0x200,
+            Quest {
+                editor_id: "VMS01".into(),
+                name: "Encore un effort".into(),
+                script: 0,
+                start_enabled: true,
+                priority: 50,
+                delay: 5.0,
+                stages: vec![
+                    QuestStage {
+                        index: 10,
+                        entries: vec![QuestLogEntry { text: "Le doc m'a recousu.".into(), result: String::new(), completes: false, fails: false }],
+                    },
+                    QuestStage { index: 20, entries: vec![] },
+                ],
+                objectives: vec![
+                    QuestObjective { index: 10, text: "Parler au doc".into(), targets: vec![] },
+                    QuestObjective { index: 20, text: "Sortir".into(), targets: vec![] },
+                    QuestObjective { index: 30, text: "Pas encore montré".into(), targets: vec![] },
+                ],
+            },
+        );
+        // Une quête qui n'est qu'un porte-script : pas de titre, jamais affichée.
+        esm.quests.insert(0x201, Quest { name: String::new(), ..esm.quests[&0x200].clone() });
+        esm
+    }
+
+    fn state() -> (PlayerState, HashMap<u32, QuestState>) {
+        let mut player = PlayerState::default();
+        player.inventory.extend([(0x0F, 120), (0x100, 3), (0x101, 1), (0x102, 6), (0x103, 1), (0x999, 2)]);
+        let mut quest = QuestState::default();
+        quest.objectives_displayed.extend([10, 20]);
+        quest.objectives_completed.insert(10);
+        quest.stages_done.extend([10, 20]);
+        let mut hidden = QuestState::default();
+        hidden.objectives_displayed.insert(10);
+        (player, HashMap::from([(0x200, quest), (0x201, hidden)]))
+    }
+
+    #[test]
+    fn items_are_shelved_by_kind_and_sorted_by_name() {
+        let esm = plugin();
+        let (player, quests) = state();
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+
+        let aid: Vec<String> = carried.lines(ItemKind::Aid).into_iter().map(|l| l.name).collect();
+        assert_eq!(aid, ["Bière", "Stimpak"]);
+        assert_eq!(carried.lines(ItemKind::Weapon)[0].value, 200);
+        assert!(carried.lines(ItemKind::Ammo).is_empty());
+    }
+
+    /// Les capsules se comptent à part, et ce que le plugin ne décrit pas tombe dans « Divers »
+    /// au lieu de disparaître.
+    #[test]
+    fn caps_stand_apart_and_unknown_forms_are_kept() {
+        let esm = plugin();
+        let (player, quests) = state();
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+
+        assert_eq!(carried.caps(), 120);
+        let misc: Vec<String> = carried.lines(ItemKind::Misc).into_iter().map(|l| l.name).collect();
+        assert_eq!(misc, ["00000999", "Clé du saloon"], "pas de capsules dans la liste");
+    }
+
+    #[test]
+    fn the_load_counts_every_unit() {
+        let esm = plugin();
+        let (player, quests) = state();
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        assert_eq!(carried.total_weight(), 3.0 + 6.0, "un pistolet et six bières");
+    }
+
+    /// Une quête apparaît dès qu'un objectif est affiché, avec ses seuls objectifs affichés et le
+    /// dernier paragraphe de journal écrit. Un porte-script sans titre n'apparaît jamais.
+    #[test]
+    fn the_journal_lists_known_quests_only() {
+        let esm = plugin();
+        let (player, quests) = state();
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+
+        let journal = carried.journal();
+        assert_eq!(journal.len(), 1);
+        let quest = &journal[0];
+        assert_eq!(quest.name, "Encore un effort");
+        assert_eq!(quest.objectives, [("Parler au doc".to_string(), true), ("Sortir".to_string(), false)]);
+        assert_eq!(quest.log, "Le doc m'a recousu.", "l'étape 20 est muette : on remonte à la 10");
+    }
+
+    #[test]
+    fn completed_quests_come_last() {
+        let mut esm = plugin();
+        let other = Quest { name: "Achevée".into(), priority: 99, ..esm.quests[&0x200].clone() };
+        esm.quests.insert(0x202, other);
+        let (player, mut quests) = state();
+        let mut done = quests[&0x200].clone();
+        done.completed = true;
+        quests.insert(0x202, done);
+
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let names: Vec<String> = carried.journal().into_iter().map(|q| q.name).collect();
+        assert_eq!(names, ["Encore un effort", "Achevée"], "malgré sa priorité plus haute");
+    }
+
+    #[test]
+    fn weights_are_written_like_the_game() {
+        assert_eq!(weight(3.0), "3");
+        assert_eq!(weight(0.5), "0,5");
+        assert_eq!(weight(12.25), "12,2");
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        let long = "a".repeat(60);
+        assert_eq!(shorten(&long).chars().count(), NAME_MAX_CHARS);
+        assert_eq!(shorten("Stimpak"), "Stimpak");
+    }
+
+    /// Chaque onglet a ses rubriques : les cinq pages de « Stats », les cinq étagères du sac,
+    /// et les deux rubriques de « Données » que le moteur sait remplir.
+    #[test]
+    fn every_tab_has_its_sections() {
+        assert_eq!(sub_tab_count(0), 5);
+        assert_eq!(sub_tab_count(1), ITEM_KINDS.len());
+        assert_eq!(sub_tab_count(2), 2);
+    }
+
+    /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.
+    #[test]
+    fn the_pipboy_screen_is_scaled_and_centred() {
+        let placement = placement(1706.0, 960.0);
+        assert_eq!(placement.scale, 1.25);
+        assert_eq!(placement.origin, [(1706.0 - 1280.0) / 2.0, 0.0]);
+    }
+}

@@ -1,0 +1,2057 @@
+//! Formats de sommets envoyés au GPU et sources WGSL des shaders.
+
+use std::mem;
+
+// ==========================================================================================
+// 1. Triangle de debug (affiché tant qu'aucun modèle n'est chargé)
+// ==========================================================================================
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DebugVertex {
+    pub position: [f32; 3],
+    pub color: [f32; 3],
+}
+
+impl DebugVertex {
+    const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: mem::size_of::<DebugVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+pub const TRIANGLE_VERTICES: &[DebugVertex] = &[
+    DebugVertex { position: [0.0, 0.5, 0.0], color: [0.1, 0.9, 0.2] },
+    DebugVertex { position: [-0.5, -0.5, 0.0], color: [0.1, 0.9, 0.2] },
+    DebugVertex { position: [0.5, -0.5, 0.0], color: [0.1, 0.9, 0.2] },
+];
+
+pub const DEBUG_SHADER: &str = r#"
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec3<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) color: vec3<f32>,
+};
+
+@vertex
+fn vs_main(model: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.color = model.color;
+    out.clip_position = vec4<f32>(model.position, 1.0);
+    return out;
+}
+
+// Deux cibles, comme tout ce qui se dessine dans la passe de scène : la couleur, et la surface
+// que l'occlusion ambiante interrogera. Le triangle de secours n'a pas de surface à décrire.
+struct SceneOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+@fragment
+fn fs_main(in: VertexOutput) -> SceneOutput {
+    return SceneOutput(vec4<f32>(in.color, 1.0), vec4<f32>(0.0));
+}
+"#;
+
+// ==========================================================================================
+// 1 bis. Interface 2D
+// ==========================================================================================
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct UiVertex {
+    /// Position déjà en coordonnées d'écran normalisées : l'interface tient en quelques milliers
+    /// de sommets par image, les convertir côté processeur évite un uniforme et un bind group.
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    /// Couleur linéaire. Les couleurs de l'interface sont déclarées en sRGB dans les fichiers du
+    /// jeu ; la conversion se fait à la construction des sommets, une fois pour toutes.
+    pub color: [f32; 4],
+    /// 0 pour une image, 1 pour un glyphe. Les atlas de polices ne portent pas une couleur mais
+    /// une couverture : leur RGB vaut à peu près leur alpha, et les multiplier une seconde fois
+    /// donnerait du texte terne.
+    pub glyph: f32,
+}
+
+impl UiVertex {
+    const ATTRIBS: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: mem::size_of::<UiVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+pub const UI_SHADER: &str = r#"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) glyph: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) glyph: f32,
+};
+
+@group(0) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(0) @binding(1) var s_diffuse: sampler;
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = vec4<f32>(in.position, 0.0, 1.0);
+    out.uv = in.uv;
+    out.color = in.color;
+    out.glyph = in.glyph;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = textureSample(t_diffuse, s_diffuse, in.uv);
+    // Un glyphe ne fournit qu'une couverture : la teinte vient entièrement du sommet.
+    let glyph = vec4<f32>(in.color.rgb, texel.a * in.color.a);
+    return select(texel * in.color, glyph, in.glyph > 0.5);
+}
+"#;
+
+// ==========================================================================================
+// 2. Modèles Fallout NV
+// ==========================================================================================
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ModelVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// Couleur par sommet, RGBA sur 8 bits. Deux usages : les couleurs que portent les
+    /// `NiTriShapeData` (occlusion et teinte pré-calculées par les artistes, très présentes sur
+    /// les rochers et l'architecture), et l'**alpha des couches de terrain** — c'est lui qui
+    /// fait fondre le bitume d'une route dans la terre environnante au lieu d'un bord net.
+    ///
+    /// 4 octets plutôt que 4 flottants : la différence se paie sur chaque sommet de la scène.
+    pub color: [u8; 4],
+}
+
+impl ModelVertex {
+    const ATTRIBS: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: mem::size_of::<ModelVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// Couleur neutre : ni teinte ni transparence supplémentaire.
+pub const OPAQUE_WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// Le matériau ne réagit pas à la lumière : sa texture est renvoyée telle quelle.
+/// Correspond à `BSShaderNoLightingProperty` — les halos, panneaux lumineux, flammes et la
+/// plupart des maillages d'effets. Les éclairer les rend gris et ternes.
+pub const MATERIAL_UNLIT: u32 = 0x1;
+/// Le matériau est mélangé en additif. Le brouillard doit alors *atténuer* la couleur au lieu
+/// de la teinter : ajouter du gris de brouillard à un halo additif l'éclaircirait au loin.
+pub const MATERIAL_ADDITIVE: u32 = 0x2;
+/// Sol : la texture est échantillonnée en cassant sa répétition (voir `sample_ground` dans le
+/// shader). Réservé au terrain, où la même image se répète des centaines de fois de suite.
+pub const MATERIAL_GROUND: u32 = 0x4;
+/// Le matériau porte une carte de halo : le canal alpha de sa diffuse est le masque des zones
+/// qui s'éclairent d'elles-mêmes. Voir `NifMaterial::glow`.
+pub const MATERIAL_GLOW: u32 = 0x8;
+/// Nappe d'eau : la surface n'a pas de texture, elle réfléchit le ciel. Voir `water_surface`
+/// dans le shader.
+pub const MATERIAL_WATER: u32 = 0x10;
+
+/// Surface qui ploie sous le vent : herbe et feuillage.
+///
+/// L'alpha des couleurs par sommet y change de sens — il ne dit plus l'opacité mais la prise au
+/// vent, nulle au pied de la plante et entière à sa pointe. Voir `world::Sway`.
+pub const MATERIAL_SWAY: u32 = 0x20;
+
+/// Une instance à dessiner : sa transformation monde, plus les réglages de son matériau.
+///
+/// Faire voyager ces réglages avec l'instance plutôt que dans un uniform par matériau évite un
+/// troisième bind group (ou des offsets dynamiques) : les bind groups de texture restent
+/// partagés par chemin de fichier, ce qui est la clé du cache de `render::texture`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct InstanceRaw {
+    pub model_matrix: [[f32; 4]; 4],
+    /// Les fragments dont l'alpha est sous ce seuil sont rejetés. 0 = pas de test alpha.
+    pub alpha_threshold: f32,
+    /// Combinaison de `MATERIAL_*`.
+    pub flags: u32,
+    /// Teinte et opacité propres à l'instance. Neutre (`OPAQUE_WHITE`) pour la géométrie
+    /// statique ; c'est ce qui permet aux particules d'un même système, qui partagent leur
+    /// maillage et leur texture, d'avoir chacune sa couleur et son fondu.
+    pub tint: [u8; 4],
+    /// Partie linéaire de la transformation des coordonnées de texture, en colonnes
+    /// (`NiTextureTransformController` : rotation et mise à l'échelle). Identité = `[1, 0, 0, 1]`.
+    pub uv_matrix: [f32; 4],
+    /// Translation des coordonnées de texture. C'est elle qui fait défiler la fumée, la brume et
+    /// la poussière : leur géométrie ne bouge pas, seule leur texture glisse dessus.
+    pub uv_offset: [f32; 2],
+    /// Intensité de l'auto-illumination (`NiMaterialProperty.Emissive Mult`). 0 = aucune.
+    pub emissive: f32,
+    /// Fondu de niveau de détail, appliqué par tramage dans le fragment shader.
+    ///
+    /// `1` = dessiné entièrement. Entre `0` et `1` : version lointaine en cours d'apparition,
+    /// dont la fraction de pixels conservés vaut cette valeur. Négatif : version fine en cours de
+    /// disparition, dont la fraction *rejetée* vaut la valeur absolue. Les deux motifs sont
+    /// complémentaires, donc chaque pixel de la bande de transition est couvert exactement une
+    /// fois. Voir `DrawGroup::lod_fade`.
+    pub lod_fade: f32,
+}
+
+/// Transformation d'UV neutre.
+pub const IDENTITY_UV_MATRIX: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+impl Default for InstanceRaw {
+    fn default() -> Self {
+        Self {
+            model_matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            alpha_threshold: 0.0,
+            flags: 0,
+            tint: OPAQUE_WHITE,
+            uv_matrix: IDENTITY_UV_MATRIX,
+            uv_offset: [0.0, 0.0],
+            emissive: 0.0,
+            lod_fade: 1.0,
+        }
+    }
+}
+
+impl InstanceRaw {
+    const ATTRIBS: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+        4 => Float32x4,
+        5 => Float32x4,
+        6 => Float32x4,
+        7 => Float32x4,
+        8 => Float32,
+        9 => Uint32,
+        10 => Unorm8x4,
+        11 => Float32x4,
+        12 => Float32x2,
+        13 => Float32,
+        14 => Float32
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: mem::size_of::<InstanceRaw>() as wgpu::BufferAddress,
+            // On avance d'une entrée par instance, pas par sommet : c'est tout l'intérêt de
+            // l'instanciation (un même rocher dessiné 400 fois ne coûte qu'un appel de dessin).
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// Construit la matrice de transformation d'une référence du monde.
+///
+/// `rot` vient du sous-record `DATA` d'un `REFR` : trois angles d'Euler en radians. `scale`
+/// vient de `XSCL` — sans lui, tout objet redimensionné dans l'éditeur (très courant sur les
+/// rochers et les débris) apparaît à sa taille de base.
+///
+/// # Convention de rotation
+///
+/// Deux pièges se cumulent ici, et il faut les deux pour obtenir le bon résultat.
+///
+/// **1. Les angles sont négatifs.** Gamebryo les stocke à l'envers de la convention
+/// mathématique usuelle : le sinus de chaque angle change de signe.
+///
+/// **2. L'ordre de composition est Z, puis Y, puis X.** L'éditeur travaille en vecteurs-lignes
+/// (`v' = v.Rz.Ry.Rx`) là où WGSL multiplie des vecteurs-colonnes. En transposant, la matrice à
+/// construire est
+///
+/// ```text
+/// M = Rx(-rx) . Ry(-ry) . Rz(-rz)
+/// ```
+///
+/// c'est-à-dire la transposée de `Rz(rz).Ry(ry).Rx(rx)`.
+///
+/// Ces deux erreurs sont indépendantes et se manifestent sur des objets différents, ce qui rend
+/// leur diagnostic trompeur :
+///
+/// - Ignorer la négation donne une rotation *miroir* autour de la verticale. Ça désaligne
+///   absolument tout ce qui doit s'emboîter : voie ferrée, routes, clôtures, murs modulaires.
+/// - Inverser l'ordre ne change **rien** pour une référence qui n'a qu'un lacet, donc pour la
+///   très grande majorité du décor. L'écart n'apparaît que sur les objets combinant lacet et
+///   inclinaison — convoyeurs de mine, poteaux électriques renversés, débris jetés au sol — qui
+///   se retrouvent alors couchés ou suspendus dans le vide.
+///
+/// Convention TRS classique par ailleurs : mise à l'échelle, puis rotation, puis translation.
+pub fn create_instance_raw(
+    pos: [f32; 3],
+    rot: [f32; 3],
+    scale: f32,
+    alpha_threshold: f32,
+    flags: u32,
+) -> InstanceRaw {
+    let r = placement_rotation(rot);
+    InstanceRaw {
+        // Les lignes deviennent des colonnes : WGSL lit la matrice colonne par colonne.
+        model_matrix: [
+            [r[0][0] * scale, r[1][0] * scale, r[2][0] * scale, 0.0],
+            [r[0][1] * scale, r[1][1] * scale, r[2][1] * scale, 0.0],
+            [r[0][2] * scale, r[1][2] * scale, r[2][2] * scale, 0.0],
+            [pos[0], pos[1], pos[2], 1.0],
+        ],
+        alpha_threshold,
+        flags,
+        ..Default::default()
+    }
+}
+
+/// La rotation seule d'une référence, en lignes : `monde = R . local`.
+///
+/// Même convention que [`create_instance_raw`], dont c'est le cœur — et c'est bien pour ça
+/// qu'elle vit ici plutôt que d'être réécrite ailleurs. Le décor solide en a besoin sans la
+/// translation ni l'échelle (voir `game::collision`), et une seconde copie de ces neuf lignes
+/// finirait immanquablement par dériver de celle-ci : les murs et leur image cesseraient de
+/// coïncider, avec des collisions invisibles à côté du mur qu'on voit.
+pub fn placement_rotation(rot: [f32; 3]) -> [[f32; 3]; 3] {
+    // `(-a).sin_cos()` = `(-sin a, cos a)` : seul le sinus change de signe.
+    let (sx, cx) = (-rot[0]).sin_cos();
+    let (sy, cy) = (-rot[1]).sin_cos();
+    let (sz, cz) = (-rot[2]).sin_cos();
+
+    // Produit Rx * Ry * Rz.
+    [
+        [cy * cz, -cy * sz, sy],
+        [cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy],
+        [sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy],
+    ]
+}
+
+/// Matrice d'une géométrie déjà exprimée en coordonnées monde (terrain, particules) : identité
+/// plus les réglages de matériau.
+pub fn identity_instance(alpha_threshold: f32, flags: u32) -> InstanceRaw {
+    create_instance_raw([0.0; 3], [0.0; 3], 1.0, alpha_threshold, flags)
+}
+
+// ==========================================================================================
+// 3. Ciel
+// ==========================================================================================
+
+/// Bloc d'uniformes partagé par le shader de ciel et celui des modèles.
+///
+/// Écrit une seule fois et collé au début des deux sources : les deux lisent le même buffer, et
+/// une divergence entre les deux déclarations serait un bug silencieux — le GPU ne vérifie que la
+/// taille, pas la signification des champs.
+/// La taille du tableau de lumières vient de Rust : les deux déclarations doivent coïncider au
+/// bit près, et la dupliquer à la main dans le WGSL serait un décalage d'uniforme en attente.
+fn frame_uniform() -> String {
+    format!(
+        "const MAX_LIGHTS: u32 = {}u;\nconst CASCADES: i32 = {};\n{FRAME_UNIFORM}",
+        super::camera::MAX_LIGHTS,
+        super::shadow::CASCADES,
+    )
+}
+
+const FRAME_UNIFORM: &str = r#"
+struct Frame {
+    view_proj: mat4x4<f32>,
+    // xyz = œil, w = temps en secondes
+    camera_pos: vec4<f32>,
+    // xyz = axe horizontal de l'écran, w = tangente du demi-champ vertical
+    camera_right: vec4<f32>,
+    // xyz = axe vertical de l'écran, w = rapport d'aspect
+    camera_up: vec4<f32>,
+    camera_forward: vec4<f32>,
+    // xyz = direction vers le soleil, w = fraction de jour
+    sun_direction: vec4<f32>,
+    // rgb = zénith, w = visibilité des étoiles
+    sky_upper: vec4<f32>,
+    // rgb = ciel bas, w = intensité du halo
+    sky_lower: vec4<f32>,
+    horizon: vec4<f32>,
+    sun_disc: vec4<f32>,
+    fog_color: vec4<f32>,
+    sunlight: vec4<f32>,
+    ambient: vec4<f32>,
+    // x = début du brouillard, y = fin, z = intensité, w = hauteur de décroissance
+    fog_params: vec4<f32>,
+    // x = plan proche, y = plan lointain, z = force de l'occlusion ambiante,
+    // w > 0 = montrer l'occlusion seule au lieu de l'image
+    view_params: vec4<f32>,
+    // x = exposition, y = force du bloom, z = seuil du bloom, w = douceur du seuil
+    tonemap: vec4<f32>,
+    // xy = direction du vent, z = amplitude en unités du jeu
+    wind: vec4<f32>,
+    // Monde -> (u, v, profondeur) dans la carte d'ombre, une matrice par cascade
+    shadow_matrix: array<mat4x4<f32>, CASCADES>,
+    // xyz = direction vers l'astre qui projette les ombres, w = leur force (0 = éteintes)
+    shadow_light: vec4<f32>,
+    // Portée de chaque cascade, puis la distance où les ombres ont fini de s'éteindre
+    shadow_splits: vec4<f32>,
+    // Côté monde d'un texel de chaque cascade, puis le début de l'extinction
+    shadow_texels: vec4<f32>,
+    // Une par couche de nuages : rgb = teinte du moment, w = vitesse de défilement
+    cloud_layers: array<vec4<f32>, 4>,
+    // xyz = direction vers la lune, w = sa visibilité
+    moon: vec4<f32>,
+    // x = nombre de lumières locales renseignées
+    light_count: vec4<f32>,
+    // xyz = position monde, w = portée
+    light_position: array<vec4<f32>, MAX_LIGHTS>,
+    // rgb = couleur x intensité, w = exposant d'atténuation
+    light_color: array<vec4<f32>, MAX_LIGHTS>,
+};
+@group(0) @binding(0) var<uniform> frame: Frame;
+"#;
+
+/// Le ciel, dessiné sans aucune géométrie.
+///
+/// Trois sommets couvrent l'écran, et chaque pixel reconstruit son rayon de vue à partir des axes
+/// de la caméra. Un dôme maillé donnerait le même dégradé au prix d'une tessellation à choisir,
+/// de coutures aux pôles, et d'un rayon à garder cohérent avec le plan lointain. Ici il n'y a ni
+/// sommets à téléverser ni distance à régler : le ciel est à l'infini par construction.
+///
+/// Tout ce qui suit — le dégradé, le disque, le halo — est piloté par les couleurs que le plugin
+/// donne à la météo. Seule la forme des dégradés est du code.
+pub const SKY_SHADER: &str = r#"
+// Le sampler des nuages répète, celui de la lune s'arrête au bord : un carrelage d'un côté, une
+// vignette unique de l'autre. Puis les quatre couches dans leur ordre de dessin, et la lune.
+@group(1) @binding(0) var s_wrap: sampler;
+@group(1) @binding(1) var s_clamp: sampler;
+@group(1) @binding(2) var t_cloud_upper: texture_2d<f32>;
+@group(1) @binding(3) var t_cloud_horizon_near: texture_2d<f32>;
+@group(1) @binding(4) var t_cloud_horizon_far: texture_2d<f32>;
+@group(1) @binding(5) var t_cloud_lower: texture_2d<f32>;
+@group(1) @binding(6) var t_moon: texture_2d<f32>;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+/// La seconde cible de la passe de scène : xyz = normale monde repliée dans `[0, 1]`,
+/// w = part d'ambiance dans la couleur écrite. Le ciel n'est ni une surface ni éclairé — sa
+/// part d'ambiance nulle est le « rien à occulter » que la passe d'occlusion attend.
+struct SceneOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<f32>,
+};
+
+/// Un triangle qui déborde de l'écran : moins cher qu'un quad, et sans diagonale au milieu où les
+/// dérivées des deux triangles se rejoindraient mal.
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let x = f32(i32(index) / 2) * 4.0 - 1.0;
+    let y = f32(i32(index) & 1) * 4.0 - 1.0;
+    var out: VertexOutput;
+    out.ndc = vec2<f32>(x, y);
+    // Profondeur 1 : le ciel occupe le fond, et tout ce qui est dessiné ensuite passe devant.
+    out.clip_position = vec4<f32>(x, y, 1.0, 1.0);
+    return out;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+/// Champ d'étoiles : une par cellule d'une grille fine, placée au hasard dans sa case et de
+/// magnitude variable. Assez d'étoiles faibles pour donner du grain, assez de brillantes pour
+/// qu'il en reste quand la lune du crépuscule les efface.
+fn starfield(direction: vec3<f32>) -> f32 {
+    let grid = direction * 180.0;
+    let cell = floor(grid);
+    var light = 0.0;
+    // Les trois cellules voisines de chaque axe : une étoile près d'un bord doit déborder sur la
+    // case d'à côté, sinon la grille se devine.
+    for (var dx = -1; dx <= 1; dx++) {
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dz = -1; dz <= 1; dz++) {
+                let neighbour = cell + vec3<f32>(f32(dx), f32(dy), f32(dz));
+                let seed = neighbour.xy + neighbour.z * 57.0;
+                let magnitude = hash21(seed);
+                // Une case sur vingt porte une étoile.
+                if (magnitude < 0.95) { continue; }
+                let offset = vec3<f32>(hash21(seed + 11.0), hash21(seed + 23.0), hash21(seed + 37.0));
+                let distance = length(grid - (neighbour + offset));
+                light += pow(1.0 - clamp(distance, 0.0, 1.0), 24.0) * (magnitude - 0.95) * 20.0;
+            }
+        }
+    }
+    return clamp(light, 0.0, 1.0);
+}
+
+/// Projection des deux plafonds de nuages : le rayon de vue percé sur un plan horizontal.
+///
+/// Une division franche par la hauteur du rayon donnerait la vraie perspective d'un plan infini,
+/// mais elle diverge à l'horizon, et la texture s'y replierait en moiré. La constante ajoutée au
+/// dénominateur borne le rapport : entre le zénith et l'horizon, les nuages ne s'écrasent plus
+/// que d'un facteur `1 / curve`, ce qui suffit largement à donner la fuite du plan.
+fn cloud_plane(direction: vec3<f32>, curve: f32, scale: f32, drift: vec2<f32>) -> vec2<f32> {
+    return direction.xy / (max(direction.z, 0.0) + curve) * scale + drift;
+}
+
+/// Projection des deux anneaux d'horizon : un bandeau cylindrique posé autour de l'observateur.
+///
+/// `u` fait le tour de l'horizon, `v` monte du sol au sommet du bandeau. C'est ce que réclament
+/// les textures `wastelandcloudhorizon01` et `02`, dont les cumulus sont alignés sur les arêtes
+/// horizontales de l'image et ne veulent donc surtout pas d'une projection en plan.
+fn cloud_band(direction: vec3<f32>, height_rad: f32, drift: f32) -> vec2<f32> {
+    let azimuth = atan2(direction.y, direction.x) / 6.2831853;
+    let elevation = asin(clamp(direction.z, -1.0, 1.0));
+    return vec2<f32>(azimuth * 2.0 + drift, 1.0 - clamp(elevation / height_rad, 0.0, 1.0));
+}
+
+/// Superpose une couche de nuages sur le ciel déjà peint.
+///
+/// L'opacité vient du canal alpha de la texture, jamais du plugin : les 1320 octets alpha des
+/// sous-records `PNAM` du jeu valent tous zéro, et c'est pour cela que toutes les textures de
+/// nuages sont livrées en DXT5. `fade` éteint la couche au ras de l'horizon, là où la projection
+/// écrase les texels au point de scintiller.
+fn cloud_over(base: vec3<f32>, texel: vec4<f32>, tint: vec3<f32>, fade: f32) -> vec3<f32> {
+    return mix(base, texel.rgb * tint, texel.a * fade);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> SceneOutput {
+    let tan_half = frame.camera_right.w;
+    let aspect = frame.camera_up.w;
+    let direction = normalize(
+        frame.camera_forward.xyz
+        + frame.camera_right.xyz * in.ndc.x * tan_half * aspect
+        + frame.camera_up.xyz * in.ndc.y * tan_half
+    );
+
+    // --- Dégradé vertical ---
+    // Le ciel du jeu est décrit par trois couleurs étagées. La bande d'horizon doit rester
+    // serrée — au jour clair de la Mojave elle vaut (221, 233, 236), presque du blanc, et
+    // l'étaler sur un quart du ciel délave tout le bleu au-dessus — mais elle ne doit pas non
+    // plus s'arrêter net : un `smoothstep` a une dérivée nulle à ses deux bouts, ce qui posait
+    // une arête franche au sommet de la bande, visible comme un liseré blanc tout autour de
+    // l'horizon. Une décroissance exponentielle garde la bande aussi courte sans jamais finir.
+    let height = direction.z;
+    let low = mix(frame.horizon.rgb, frame.sky_lower.rgb, 1.0 - exp(-max(height, 0.0) * 26.0));
+    var color = mix(low, frame.sky_upper.rgb, 1.0 - exp(-max(height, 0.0) * 3.4));
+
+    // Sous l'horizon le ciel n'est jamais vu qu'à travers les trous du décor : on le referme sur
+    // la couleur du brouillard, celle-là même vers laquelle le relief lointain s'estompe, pour
+    // que la jonction ne se voie pas.
+    color = mix(color, frame.fog_color.rgb, 1.0 - smoothstep(-0.10, 0.0, height));
+
+    // --- Étoiles ---
+    // Elles s'ajoutent sous le ciel plutôt que par-dessus : une étoile ne se voit que là où le
+    // ciel est sombre, ce qui les fait disparaître d'elles-mêmes au lever du jour.
+    let stars = frame.sky_upper.w;
+    if (stars > 0.01) {
+        let twinkle = starfield(direction) * stars * smoothstep(-0.05, 0.25, height);
+        color += vec3<f32>(twinkle) * 0.9;
+    }
+
+    // --- Lune ---
+    // Un panneau plat toujours face à l'observateur, dont la texture est celle de la phase du
+    // jour. Les huit images du jeu dessinent chacune leur croissant à sa place dans un carré de
+    // même cadrage : il suffit donc de projeter le rayon de vue sur les deux axes du panneau et
+    // d'échantillonner, sans rien avoir à découper. La texture porte son propre halo, d'où
+    // l'addition plutôt qu'un mélange — un halo se pose sur le ciel, il ne le remplace pas.
+    let moon_visibility = frame.moon.w;
+    if (moon_visibility > 0.01) {
+        let toward_moon = dot(direction, frame.moon.xyz);
+        if (toward_moon > 0.0) {
+            // Deux axes perpendiculaires à la direction de la lune ; le premier reste horizontal
+            // pour que le croissant garde son inclinaison au fil de la nuit.
+            let right = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), frame.moon.xyz));
+            let up = cross(frame.moon.xyz, right);
+            // MOON_HALF_ANGLE : demi-ouverture du panneau. Le disque n'occupe qu'un tiers de la
+            // largeur de l'image, le reste étant son halo, si bien qu'il fait quatre degrés de
+            // diamètre — la lune ostensiblement grosse des jeux, pas le demi-degré du ciel réel.
+            let uv = vec2<f32>(dot(direction, right), -dot(direction, up)) / (0.12 * toward_moon)
+                   * 0.5 + vec2<f32>(0.5);
+            if (all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0))) {
+                let texel = textureSample(t_moon, s_clamp, uv);
+                color += texel.rgb * texel.a * moon_visibility;
+            }
+        }
+    }
+
+    // --- Soleil ---
+    let toward_sun = dot(direction, frame.sun_direction.xyz);
+    // Le halo, en deux étages : une auréole serrée autour du disque, et une lueur large qui
+    // éclaircit tout ce quartier du ciel. Un seul exposant donne soit une tache dure, soit un
+    // voile sans centre. Éteint dès que le soleil passe sous l'horizon.
+    let above = smoothstep(-0.15, 0.05, frame.sun_direction.z);
+    let intensity = frame.sky_lower.w * above;
+    color += frame.sun_disc.rgb * pow(max(toward_sun, 0.0), 700.0) * intensity * 3.5;
+    color += frame.sun_disc.rgb * pow(max(toward_sun, 0.0), 12.0) * intensity * 0.16;
+    // Puis le disque lui-même. Le soleil fait un demi-degré de large ; on l'élargit un peu, sans
+    // quoi il ne couvrirait qu'un pixel ou deux et scintillerait au moindre mouvement.
+    //
+    // Il vaut quarante fois le blanc de l'écran, et ce nombre n'a rien d'arbitraire : c'est le
+    // seul endroit de la scène qui *soit* une source, et le seul dont on attende qu'il éblouisse.
+    // La courbe de développement le ramènera au blanc comme tout le reste — mais le bloom, lui,
+    // aura lu le dépassement, et c'est de lui que viendra l'éblouissement.
+    let disc = smoothstep(0.99988, 0.99994, toward_sun) * above;
+    color += frame.sun_disc.rgb * disc * 40.0;
+
+    // --- Nuages ---
+    // Les quatre couches de la météo, dessinées dans l'ordre du record : le plafond haut au fond,
+    // les deux anneaux d'horizon, puis le plafond bas par-dessus tout. C'est l'ordre qu'impose le
+    // maillage `meshes\sky\clouds.nif` du jeu, dont les sous-maillages se suivent ainsi.
+    //
+    // Elles passent après le soleil et la lune, et les masquent donc : c'est le sens même d'un
+    // nuage. Elles s'éteignent au ras de l'horizon, où la projection écrase tant les texels que
+    // la couche s'y mettrait à scintiller, et où le jeu lui-même cache la jonction sous sa bande
+    // d'horizon.
+    let time = frame.camera_pos.w;
+    let ceiling_fade = smoothstep(0.0, 0.10, height);
+    let band_fade = smoothstep(-0.01, 0.03, height);
+
+    let upper = frame.cloud_layers[0];
+    color = cloud_over(
+        color,
+        textureSample(t_cloud_upper, s_wrap, cloud_plane(direction, 0.55, 1.1, vec2<f32>(time * upper.w * 0.006, 0.0))),
+        upper.rgb, ceiling_fade);
+
+    let near = frame.cloud_layers[1];
+    color = cloud_over(
+        color,
+        textureSample(t_cloud_horizon_near, s_wrap, cloud_band(direction, 0.52, time * near.w * 0.004)),
+        near.rgb, band_fade);
+
+    let far = frame.cloud_layers[2];
+    color = cloud_over(
+        color,
+        textureSample(t_cloud_horizon_far, s_wrap, cloud_band(direction, 0.40, time * far.w * 0.004)),
+        far.rgb, band_fade);
+
+    let lower = frame.cloud_layers[3];
+    color = cloud_over(
+        color,
+        textureSample(t_cloud_lower, s_wrap, cloud_plane(direction, 0.30, 0.85, vec2<f32>(time * lower.w * 0.010, 0.0))),
+        lower.rgb, ceiling_fade);
+
+    return SceneOutput(vec4<f32>(color, 1.0), vec4<f32>(0.0));
+}
+"#;
+
+/// De quoi faire ployer une plante. Collé dans le shader de scène **et** dans celui de la carte
+/// d'ombre : les deux doivent déplacer le sommet exactement de la même façon, sinon l'ombre d'un
+/// buisson se décollerait du buisson.
+///
+/// Le déplacement ne dépend que de la position monde du sommet, du temps et du vent — jamais de
+/// la caméra ni d'un état accumulé. C'est ce qui permet aux deux passes de tomber d'accord sans
+/// rien se transmettre, et ce qui rend une capture d'écran reproductible à heure fixe.
+pub const WIND_SWAY: &str = r#"
+/// Déplacement d'un sommet exposé au vent.
+///
+/// `hold` est sa prise, de 0 au pied de la plante à 1 à sa pointe. `wind` porte la direction
+/// horizontale en `xy` et l'amplitude d'une pointe d'herbe en `z`, en unités du jeu — la même
+/// graduation que `fGrassWindMagnitude` dans le `.ini` du moteur d'origine.
+fn wind_sway(world_position: vec3<f32>, hold: f32, wind: vec4<f32>, time: f32) -> vec3<f32> {
+    let amplitude = wind.z * hold;
+    if (amplitude <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let direction = wind.xy;
+
+    // La phase recule avec la distance parcourue dans l'axe du vent : la rafale **traverse** le
+    // paysage. Sans ce terme, tout un versant de collines ploierait au même instant, ce qui se
+    // lit immédiatement comme une pulsation de moteur et non comme du vent. Le coefficient donne
+    // une longueur d'onde de quinze cents unités, soit une vingtaine de mètres.
+    let travel = dot(world_position.xy, direction) * 0.004;
+
+    // Deux harmoniques : la longue est le balancement, la courte le frémissement des pointes.
+    let sway = sin(time * 2.3 - travel) * 0.75 + sin(time * 5.1 - travel * 2.7) * 0.25;
+    // Et une enveloppe lente par-dessus : le vent respire, il ne bat pas la mesure.
+    let gust = 0.55 + 0.45 * sin(time * 0.29 - travel * 0.13);
+
+    let lean = amplitude * gust * sway;
+    // Ce que la plante prend de côté, elle le perd en hauteur : une tige ploie, elle ne s'étire
+    // pas. Sans ce rappel, l'herbe couchée par une rafale paraît pousser d'un coup.
+    return vec3<f32>(direction * lean, -abs(lean) * 0.12);
+}
+"#;
+
+// ==========================================================================================
+// 4. Modèles Fallout NV — éclairage, brouillard atmosphérique
+// ==========================================================================================
+
+pub const MODEL_SHADER_BODY: &str = r#"
+@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(1) var s_diffuse: sampler;
+
+// Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
+const FLAG_UNLIT: u32 = 1u;
+const FLAG_ADDITIVE: u32 = 2u;
+const FLAG_GROUND: u32 = 4u;
+const FLAG_GLOW: u32 = 8u;
+const FLAG_WATER: u32 = 16u;
+const FLAG_SWAY: u32 = 32u;
+
+// --- Cassage de la répétition du sol ------------------------------------------------------
+//
+// Une texture de sable de 512 pixels étirée sur une cellule de 4096 unités n'est qu'un aplat :
+// il faut donc la répéter, et la répétition se voit — un quadrillage régulier apparaît dès
+// qu'on regarde le sol de loin, avec les mêmes cailloux aux mêmes endroits.
+//
+// La parade : ne pas échantillonner la texture une fois mais deux, à deux décalages différents
+// tirés au sort par un bruit basse fréquence, puis fondre entre les deux. Chaque zone du sol
+// tombe ainsi sur une « variante virtuelle » différente de la même image, et le quadrillage
+// disparaît sans coûter la moindre texture supplémentaire en mémoire.
+
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+/// Bruit de valeur bilinéaire, lissé par une courbe en S.
+fn value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = hash21(cell);
+    let b = hash21(cell + vec2<f32>(1.0, 0.0));
+    let c = hash21(cell + vec2<f32>(0.0, 1.0));
+    let d = hash21(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+/// Échantillonne la diffuse du sol en cassant sa répétition.
+///
+/// Les dérivées sont passées en argument et calculées en amont : `textureSample` choisit son
+/// niveau de mipmap tout seul, mais seulement dans un flux d'exécution uniforme, ce qui n'est
+/// pas le cas ici puisque le branchement dépend d'un drapeau par instance.
+fn sample_ground(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    // Une variante tous les huit motifs environ : assez large pour ne pas se remarquer, assez
+    // serré pour casser les grandes surfaces.
+    let choice = value_noise(uv * 0.125) * 8.0;
+    let index = floor(choice);
+    let blend = fract(choice);
+
+    // N'importe quelle fonction rapidement décorrélée fait l'affaire pour tirer les décalages.
+    let offset_a = sin(vec2<f32>(3.0, 7.0) * index);
+    let offset_b = sin(vec2<f32>(3.0, 7.0) * (index + 1.0));
+
+    let a = textureSampleGrad(t_diffuse, s_diffuse, uv + offset_a, ddx, ddy);
+    let b = textureSampleGrad(t_diffuse, s_diffuse, uv + offset_b, ddx, ddy);
+
+    // Le terme correctif fait passer la transition par les endroits où les deux variantes se
+    // ressemblent déjà : sans lui, le fondu laisse un flou visible à mi-chemin.
+    let difference = dot(a.rgb - b.rgb, vec3<f32>(1.0));
+    let mixed = mix(a, b, smoothstep(0.2, 0.8, blend - 0.1 * difference));
+
+    // Une dernière modulation, très basse fréquence, pour que les grandes étendues plates ne
+    // soient pas d'une luminosité parfaitement uniforme.
+    return vec4<f32>(mixed.rgb * mix(0.86, 1.14, value_noise(uv * 0.021)), mixed.a);
+}
+
+// --- L'eau ---------------------------------------------------------------------------------
+//
+// Le plugin ne donne qu'une cote par cellule : la surface est un plan, et tout ce qui la fait
+// lire comme de l'eau doit être calculé ici.
+//
+// Trois choses y suffisent, et une seule est indispensable. La **réflexion du ciel**, dosée par
+// la loi de Fresnel : à la verticale on voit le fond, de biais on ne voit plus que le ciel, et
+// c'est ce basculement le long du regard qui distingue une nappe d'eau d'un aplat bleu. Les
+// **rides**, deux nappes de bruit qui dérivent à des vitesses différentes, dont on ne garde que
+// la pente — la surface reste géométriquement plate, seule sa normale bouge. Et le **glaçage du
+// soleil**, une tache spéculaire très serrée : c'est elle qui déborde par le bloom, et c'est à
+// son scintillement qu'on reconnaît de l'eau du premier coup d'œil.
+
+/// Normale de la surface : la somme de quatre trains de vagues.
+///
+/// Des sinusoïdes, et non le bruit qui sert au sol. Ce qu'on veut d'une surface d'eau n'est pas sa
+/// hauteur mais sa **pente**, et une pente se lit sur toute l'image : la moindre discontinuité s'y
+/// voit. Le bruit de valeur, interpolé par une courbe en S, a une pente continue mais dont la
+/// dérivée ne l'est pas — ses cellules carrées ressortaient alors en un dallage de rectangles
+/// clairs sur tout le lac. Une somme de cosinus, elle, se dérive exactement : aucune grille, aucun
+/// pas d'échantillonnage à choisir, et le tout pour quatre cosinus.
+///
+/// Les quatre trains tournent d'un angle qui ne divise pas le tour et leurs longueurs d'onde sont
+/// dans un rapport irrationnel : rien ne se remet en phase, donc aucun motif ne se répète à
+/// l'échelle où on le verrait. Les vagues courtes avancent moins vite que les longues, comme en
+/// eau profonde.
+///
+/// `strength` aplatit le tout ; c'est la distance qui le commande. Passé quelques milliers
+/// d'unités, une vaguelette ne couvre plus un pixel entier : lui laisser sa pente fait tirer au
+/// sort la normale à chaque pixel, et le glaçage du soleil se met à grésiller en une poudre de
+/// points blancs qui danse dès que la caméra bouge. Un lac vu de loin est un miroir — c'est ce
+/// qu'il faut lui rendre, et c'est aussi ce que la moyenne de toutes ces vaguelettes vaut.
+fn water_normal(p: vec2<f32>, time: f32, strength: f32) -> vec3<f32> {
+    // Première longueur d'onde : environ 500 unités, soit sept mètres — la ride d'un lac par
+    // vent faible, pas la houle d'un océan.
+    //
+    // Ce qu'un train ajoute à la pente vaut son amplitude *fois sa fréquence* : décroître
+    // l'amplitude moins vite que la fréquence ne croît donnerait la pente aux vagues les plus
+    // courtes, celles qui font à peine un pixel, et le lac se couvrirait d'un moiré de velours
+    // côtelé. Le rapport retenu, 0,42 contre 1,9, laisse chaque train peser quatre cinquièmes du
+    // précédent : ce sont les grandes vagues qui portent la forme, les petites qui l'ourlent.
+    var direction = vec2<f32>(0.83, 0.56);
+    var frequency = 0.012;
+    var amplitude = 1.0;
+    var speed = 95.0;
+    var slope = vec2<f32>(0.0);
+    for (var i = 0; i < 5; i++) {
+        let phase = dot(p, direction) * frequency + time * speed * frequency;
+        slope += direction * (cos(phase) * amplitude * frequency);
+        direction = vec2<f32>(direction.x * 0.6 - direction.y * 0.8,
+                              direction.x * 0.8 + direction.y * 0.6);
+        frequency *= 1.9;
+        amplitude *= 0.42;
+        speed *= 0.8;
+    }
+    return normalize(vec3<f32>(-slope * (3.0 * strength), 1.0));
+}
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) color: vec4<f32>,
+};
+
+struct InstanceInput {
+    @location(4) model_matrix_0: vec4<f32>,
+    @location(5) model_matrix_1: vec4<f32>,
+    @location(6) model_matrix_2: vec4<f32>,
+    @location(7) model_matrix_3: vec4<f32>,
+    @location(8) alpha_threshold: f32,
+    @location(9) flags: u32,
+    @location(10) tint: vec4<f32>,
+    @location(11) uv_matrix: vec4<f32>,
+    @location(12) uv_offset: vec2<f32>,
+    @location(13) emissive: f32,
+    @location(14) lod_fade: f32,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) world_position: vec3<f32>,
+    @location(3) @interpolate(flat) alpha_threshold: f32,
+    @location(4) color: vec4<f32>,
+    @location(5) @interpolate(flat) flags: u32,
+    @location(6) @interpolate(flat) lod_fade: f32,
+    @location(7) @interpolate(flat) emissive: f32,
+};
+
+/// Ce que la passe de scène écrit, et qui n'est pas la couleur.
+///
+/// L'occlusion ambiante a besoin de deux choses que seul le shader d'éclairage connaît : la
+/// **normale** de la surface — la reconstruire depuis la profondeur donnerait n'importe quoi sur
+/// un grillage ou un buisson découpé à l'alpha, dont la silhouette n'est pas celle de la
+/// géométrie — et **la part d'ambiance** dans la couleur finale.
+///
+/// Cette seconde valeur est le cœur du procédé. Une occlusion ambiante ne doit assombrir que la
+/// lumière qui vient de partout ; le soleil, lui, projette des ombres et ne se laisse pas éteindre
+/// par un recoin. Appliquer l'occlusion sur l'image finie — ce que fait tout filtre posé après
+/// coup — noircirait la lumière directe avec le reste, et c'est ce qui donne aux occlusions
+/// ambiantes mal branchées leur cerne gris caractéristique autour de chaque objet en plein soleil.
+/// En transportant la fraction ambiante, la composition sait exactement combien elle a le droit
+/// de retirer.
+struct SceneOutput {
+    @location(0) color: vec4<f32>,
+    /// xyz = normale monde, w = part d'ambiance dans `color`.
+    @location(1) surface: vec4<f32>,
+};
+
+/// Luminance perçue. La part d'ambiance est un scalaire et non une couleur : la retirer
+/// canal par canal demanderait une seconde cible, pour une différence de teinte que le fondu
+/// très doux de l'occlusion ne laisse pas voir.
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fondu de niveau de détail
+// ---------------------------------------------------------------------------------------------
+//
+// Basculer d'un coup de la géométrie fine à sa version lointaine se voit, même très loin : tout
+// un pan de paysage change de silhouette sur une seule image. Un fondu classique demanderait de
+// mélanger deux géométries opaques, donc de les trier — impossible à faire proprement.
+//
+// La parade est le tramage : sur la bande de transition, chaque pixel est tiré au sort et revient
+// soit à la version fine, soit à la version lointaine, l'autre étant rejetée par `discard`. Les
+// deux tirages utilisent le *même* motif avec des seuils complémentaires, donc chaque pixel est
+// couvert exactement une fois — ni trou sur le ciel, ni double écriture. À mesure qu'on s'éloigne,
+// la proportion glisse de l'une vers l'autre, et le tampon de profondeur fait le reste.
+
+/// Bruit à gradient entrelacé (Jimenez) : un motif fin, sans structure visible, et stable d'une
+/// image à l'autre puisqu'il ne dépend que de la position du pixel à l'écran.
+fn dither_threshold(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lumières locales
+// ---------------------------------------------------------------------------------------------
+//
+// Le jeu pose des sources ponctuelles partout où il faut de la lumière sans soleil : un bidon en
+// flammes, une ampoule sous un auvent, un néon de casino. Elles n'ont ni direction ni ombre —
+// mesuré sur les 305 lumières de la Mojave, aucune n'est un projecteur — donc une sphère de
+// couleur et de portée suffit à les décrire toutes.
+//
+// L'atténuation s'annule *à* la portée et non asymptotiquement : sans ça, il faudrait éclairer
+// toute la carte avec chaque lampe. La fenêtre quadratique `1 - (d/r)²` a l'avantage d'arriver à
+// zéro avec une pente nulle, donc sans le cercle net qu'un `1 - d/r` laisserait au sol. Le plugin
+// donne un exposant par lumière ; il vaut 1 pour 288 des 305, et le reste se partage entre un
+// halo plus large (0,5) et plus resserré (2).
+fn local_lights(world_position: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var total = vec3<f32>(0.0);
+    let count = u32(frame.light_count.x);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let light = frame.light_position[i];
+        let to_light = light.xyz - world_position;
+        let distance = length(to_light);
+        if (distance >= light.w) {
+            continue;
+        }
+
+        let falloff = 1.0 - (distance / light.w) * (distance / light.w);
+        // Une ampoule n'est pas un point : elle a une taille, et sa lumière déborde un peu
+        // derrière l'arête qu'elle éclaire. Sans ce débord, les faces rasantes basculent d'un
+        // coup dans le noir et le décor se découpe en facettes.
+        let lambert = clamp((dot(n, to_light / max(distance, 0.001)) + 0.2) / 1.2, 0.0, 1.0);
+        total = total + frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w) * lambert;
+    }
+    return total;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ombres portées
+// ---------------------------------------------------------------------------------------------
+//
+// La carte d'ombre a été remplie depuis l'astre : chaque texel y retient la distance du premier
+// obstacle rencontré dans cette direction. Un point est éclairé si sa propre distance à l'astre
+// est celle qui y est inscrite, à l'ombre si elle est plus grande — quelque chose est passé
+// devant. Le découpage en cascades et le cadrage des cartes sont dans `render::shadow`.
+
+@group(2) @binding(0) var t_shadow: texture_depth_2d_array;
+// Échantillonneur de **comparaison** : le GPU compare lui-même la profondeur demandée à celle
+// qu'il lit, et rend la moyenne bilinéaire des quatre comparaisons. Un seul accès donne donc
+// déjà un filtrage 2 x 2, gratuitement.
+@group(2) @binding(1) var s_shadow: sampler_comparison;
+
+/// Interroge une cascade. Rend la part de lumière qui parvient au point, de 0 à 1.
+fn shadow_in_cascade(slice: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32 {
+    // Décalage le long de la **normale**, et non de la profondeur.
+    //
+    // Le défaut classique d'une carte d'ombre est l'auto-ombrage. Un texel couvre plusieurs
+    // pixels et n'en retient qu'une seule profondeur ; sur une surface inclinée, la moitié des
+    // pixels du texel se retrouvent donc plus loin que ce qui est inscrit, et se déclarent à
+    // l'ombre d'eux-mêmes. Il en sort des rayures — l'« acné » des cartes d'ombre.
+    //
+    // Reculer la profondeur comparée les efface, mais décolle du même coup les ombres du sol :
+    // l'objet paraît flotter au-dessus de la sienne, ce qu'on appelle l'effet Peter Pan. Décaler
+    // le **point interrogé** le long de la normale, lui, glisse le long de la surface : le
+    // contact reste net et l'auto-ombrage disparaît. Le décalage vaut un texel, agrandi quand la
+    // lumière rase la surface — c'est là qu'un texel couvre le plus de profondeur.
+    let texel = frame.shadow_texels[slice];
+    let grazing = 1.0 - abs(dot(n, frame.shadow_light.xyz));
+    let probe = world_position + n * texel * (1.0 + grazing * 2.0);
+
+    let projected = frame.shadow_matrix[slice] * vec4<f32>(probe, 1.0);
+    // La projection est orthographique : pas de division par w à faire, et la matrice a déjà
+    // replié le résultat en coordonnées de texture.
+    let uv = projected.xy;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || projected.z > 1.0) {
+        return 1.0;
+    }
+
+    // Neuf prélèvements en carré. Chacun valant déjà une moyenne de quatre texels, le filtre
+    // couvre six texels de côté pour neuf accès mémoire — de quoi adoucir le bord d'ombre sans
+    // le rendre flou.
+    let step = 1.0 / f32(textureDimensions(t_shadow).x);
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * step;
+            lit = lit + textureSampleCompareLevel(t_shadow, s_shadow, at, slice, projected.z);
+        }
+    }
+    return lit / 9.0;
+}
+
+/// Part de lumière directionnelle qui atteint réellement ce point.
+fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
+    let strength = frame.shadow_light.w;
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+
+    // La profondeur **le long de l'axe de vue**, celle sur laquelle les tranches ont été
+    // découpées. Prendre la distance à l'œil ferait désigner la cascade suivante dans les coins
+    // de l'image, où elle est plus grande de moitié.
+    let depth = dot(world_position - frame.camera_pos.xyz, frame.camera_forward.xyz);
+
+    // Extinction au loin : sans elle, la dernière cascade s'arrêterait sur une frontière nette
+    // en travers du paysage, et la frontière avancerait avec le joueur.
+    let fade_from = frame.shadow_texels.w;
+    let fade_to = frame.shadow_splits.w;
+    let fade = clamp((fade_to - depth) / max(fade_to - fade_from, 1.0), 0.0, 1.0);
+    if (fade <= 0.0) {
+        return 1.0;
+    }
+
+    var slice = -1;
+    var slice_from = 0.0;
+    for (var i = 0; i < CASCADES; i++) {
+        if (depth < frame.shadow_splits[i]) {
+            slice = i;
+            break;
+        }
+        slice_from = frame.shadow_splits[i];
+    }
+    if (slice < 0) {
+        return 1.0;
+    }
+
+    var lit = shadow_in_cascade(slice, world_position, n);
+    // Les deux cascades voisines n'ont ni la même résolution ni le même ancrage : passer de
+    // l'une à l'autre d'un pixel au suivant laisserait une couture visible en travers du sol.
+    // On les mélange sur le dernier dixième de la tranche.
+    let split = frame.shadow_splits[slice];
+    let blend_from = mix(split, slice_from, 0.1);
+    if (slice + 1 < CASCADES && depth > blend_from) {
+        let t = (depth - blend_from) / max(split - blend_from, 1.0);
+        lit = mix(lit, shadow_in_cascade(slice + 1, world_position, n), clamp(t, 0.0, 1.0));
+    }
+
+    return 1.0 - (1.0 - lit) * strength * fade;
+}
+
+@vertex
+fn vs_main(model: VertexInput, instance: InstanceInput) -> VertexOutput {
+    let model_matrix = mat4x4<f32>(
+        instance.model_matrix_0,
+        instance.model_matrix_1,
+        instance.model_matrix_2,
+        instance.model_matrix_3,
+    );
+
+    var out: VertexOutput;
+    var world_position = model_matrix * vec4<f32>(model.position, 1.0);
+    // L'herbe et le feuillage ploient. La prise au vent voyage dans l'alpha des couleurs par
+    // sommet, qui perd du même coup son sens d'opacité (rendu à 1 dans l'étage de fragments).
+    if ((instance.flags & FLAG_SWAY) != 0u) {
+        world_position = vec4<f32>(
+            world_position.xyz
+                + wind_sway(world_position.xyz, model.color.a, frame.wind, frame.camera_pos.w),
+            1.0,
+        );
+    }
+    out.world_position = world_position.xyz;
+    out.clip_position = frame.view_proj * world_position;
+
+    // L'échelle des instances étant uniforme, la partie 3x3 de la matrice suffit pour les
+    // normales : pas besoin de son inverse transposée.
+    let normal_matrix = mat3x3<f32>(
+        model_matrix[0].xyz,
+        model_matrix[1].xyz,
+        model_matrix[2].xyz,
+    );
+    out.world_normal = normal_matrix * model.normal;
+    // Transformation des coordonnées de texture : partie linéaire (rotation, échelle) puis
+    // translation. L'identité laisse les UV du fichier intactes, ce qui est le cas général.
+    let uv_matrix = mat2x2<f32>(instance.uv_matrix.xy, instance.uv_matrix.zw);
+    out.uv = uv_matrix * model.uv + instance.uv_offset;
+    out.alpha_threshold = instance.alpha_threshold;
+    out.color = model.color * instance.tint;
+    out.flags = instance.flags;
+    out.lod_fade = instance.lod_fade;
+    out.emissive = instance.emissive;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> SceneOutput {
+    // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
+    // de sens que si les quatre du bloc les évaluent.
+    let ddx = dpdx(in.uv);
+    let ddy = dpdy(in.uv);
+
+    if (in.lod_fade < 1.0) {
+        let threshold = dither_threshold(in.clip_position.xy);
+        if (in.lod_fade >= 0.0) {
+            // Version lointaine, qui apparaît : on ne garde que la fraction déjà acquise.
+            if (threshold >= in.lod_fade) {
+                discard;
+            }
+        } else if (threshold < -in.lod_fade) {
+            // Version fine, qui s'efface : exactement le complément du test ci-dessus.
+            discard;
+        }
+    }
+
+    var tex_color: vec4<f32>;
+    if ((in.flags & FLAG_GROUND) != 0u) {
+        tex_color = sample_ground(in.uv, ddx, ddy);
+    } else {
+        tex_color = textureSample(t_diffuse, s_diffuse, in.uv);
+    }
+    // La couleur par sommet module la diffuse : occlusion pré-calculée sur les modèles, et
+    // opacité des couches de terrain (routes fondues dans la terre).
+    //
+    // Sauf sur une plante, où son alpha a été réquisitionné pour dire la prise au vent. Le
+    // laisser passer effacerait le pied de chaque touffe d'herbe, puis la touffe entière une
+    // fois le test alpha appliqué — c'est très exactement le défaut que `FLAG_SWAY` hérite de
+    // `TallGrassShaderProperty`, sauf qu'il vaut désormais aussi pour le feuillage.
+    var vertex_color = in.color;
+    if ((in.flags & FLAG_SWAY) != 0u) {
+        vertex_color.a = 1.0;
+    }
+    let base = tex_color * vertex_color;
+
+    // Test alpha : feuillages, grillages, panneaux ajourés. Le rejet doit venir avant tout
+    // calcul d'éclairage pour ne pas payer inutilement.
+    if (in.alpha_threshold > 0.0 && base.a < in.alpha_threshold) {
+        discard;
+    }
+
+    var lit: vec3<f32>;
+    var opacity = base.a;
+    // Ce que l'ambiance seule apporte, et la normale : les deux voyagent vers la passe
+    // d'occlusion. Nuls par défaut, ce qui met d'office hors de sa portée tout ce qui ne
+    // reçoit pas de lumière — flammes, halos, panneaux lumineux.
+    var ambient_term = vec3<f32>(0.0);
+    var surface_normal = vec3<f32>(0.0);
+    if ((in.flags & FLAG_WATER) != 0u) {
+        let from_eye = frame.camera_pos.xyz - in.world_position;
+        let n = water_normal(in.world_position.xy, frame.camera_pos.w, 3000.0 / (3000.0 + length(from_eye)));
+        surface_normal = n;
+        let to_eye = normalize(from_eye);
+        // Fresnel de Schlick, à la réflectance de l'eau : 2 % au zénith, tout au ras.
+        let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, to_eye), 0.0, 1.0), 5.0);
+        let reflected = reflect(-to_eye, n);
+
+        // Le ciel réfléchi, approché par son seul dégradé vertical. On n'a pas de seconde passe
+        // pour le rendre vraiment, mais un plan d'eau ne réfléchit de toute façon presque que le
+        // ciel : ce qui manque, ce sont les berges, et elles ne bordent qu'une frange de l'image.
+        let sky = mix(frame.horizon.rgb, frame.sky_upper.rgb, clamp(reflected.z, 0.0, 1.0));
+        // Le fond, teinté du vert d'un lac et éclairé comme le reste du monde.
+        let deep = frame.ambient.rgb * vec3<f32>(0.22, 0.52, 0.55);
+
+        // Le glaçage du soleil, éteint par l'ombre portée : une falaise qui couvre le lac lui
+        // retire ses paillettes, ce qui est la moitié de ce qui rend une ombre lisible sur l'eau.
+        let shade = sun_shadow(in.world_position, vec3<f32>(0.0, 0.0, 1.0));
+        let glint = pow(max(dot(reflected, frame.sun_direction.xyz), 0.0), 400.0)
+                  * frame.sun_direction.w * shade;
+        lit = mix(deep, sky, fresnel) + frame.sun_disc.rgb * glint * 25.0;
+
+        // Vue de haut, on distingue le fond ; de biais, la réflexion le masque entièrement.
+        opacity = mix(0.55, 0.97, fresnel);
+    } else if ((in.flags & FLAG_UNLIT) != 0u) {
+        // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
+        // assombrir une flamme ou un halo censé être sa propre source de lumière.
+        lit = base.rgb;
+    } else {
+        let n = normalize(in.world_normal);
+        surface_normal = n;
+
+        // Le soleil et l'ambiance viennent de la météo du plugin, qui les donne heure par heure :
+        // orange rasant à l'aube, crème à midi, lavande la nuit. Le terme d'ambiance est
+        // hémisphérique — plus de ciel au-dessus, plus de rebond du sol en dessous — pour que les
+        // faces à l'ombre gardent du relief au lieu d'un aplat uniforme.
+        // La directionnelle suit **l'astre qui est dans le ciel**, pas le soleil quoi qu'il
+        // arrive. Le plugin ne donne qu'une couleur de « soleil » par moment du jour, mais celle
+        // qu'il donne à la nuit est un bleu pâle de clair de lune — (166, 191, 210) pour la météo
+        // claire de la Mojave. Envoyée le long du soleil, qui est alors sous terre, elle
+        // n'éclairait que les *dessous* des rochers et le désert restait plat. La lune est par
+        // construction au-dessus de l'horizon dès que le soleil n'y est plus : les deux termes ne
+        // se recouvrent jamais, et le relais se fait tout seul au crépuscule.
+        let sun = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
+        let moon = max(dot(n, frame.moon.xyz), 0.0) * frame.moon.w * MOONLIGHT;
+        // Le sol renvoie une lumière plus chaude et plus sourde que le ciel : l'ambiance est
+        // teintée vers le brouillard en dessous, ce qui accroche les dessous de rochers.
+        let bounce = frame.ambient.rgb * mix(0.55, 1.0, n.z * 0.5 + 0.5)
+                   + frame.fog_color.rgb * (1.0 - (n.z * 0.5 + 0.5)) * 0.25;
+        // L'ombre portée ne mord que sur la directionnelle. L'ambiance vient du ciel entier et
+        // continue d'éclairer ce que le soleil ne touche plus — c'est elle qui donne sa couleur
+        // à l'ombre au lieu du noir, et c'est l'occlusion ambiante, pas l'ombre portée, qui a
+        // le droit de la retirer. Les lampes, elles, ont leur propre position et le recoin
+        // qu'elles éclairent est éclairé.
+        let shade = sun_shadow(in.world_position, n);
+        ambient_term = base.rgb * bounce;
+        lit = ambient_term + base.rgb * (frame.sunlight.rgb * ((sun + moon) * shade) * SUN_GAIN
+                                       + local_lights(in.world_position, n));
+    }
+
+    // --- Atmosphère -------------------------------------------------------------------------
+    //
+    // Trois effets se cumulent, et c'est leur superposition qui donne de l'épaisseur à l'air au
+    // lieu d'un simple voile gris :
+    //
+    // 1. la densité **décroît avec l'altitude**, donc les vallées se remplissent pendant que les
+    //    crêtes émergent — c'est ce qui fait lire le brouillard comme un volume et non comme un
+    //    rideau posé à distance fixe ;
+    // 2. une **modulation par du bruit qui dérive** avec le vent : des bancs de poussière plus
+    //    ou moins denses passent lentement devant le paysage ;
+    // 3. la **diffusion avant** : en regardant vers le soleil, l'air prend sa couleur, ce qui
+    //    creuse le contre-jour du matin et du soir.
+    var fog_density = 0.0;
+    if (frame.fog_params.z > 0.0) {
+        let to_eye = in.world_position - frame.camera_pos.xyz;
+        let distance = length(to_eye);
+        let travelled = clamp(
+            (distance - frame.fog_params.x) / max(frame.fog_params.y - frame.fog_params.x, 1.0),
+            0.0, 1.0
+        );
+        // L'exposant vient du plugin (`WTHR.FNAM`), et il vaut moins de 1 : le brouillard monte
+        // vite sur les premières dizaines de milliers d'unités puis se tasse. C'est ce qui donne
+        // la perspective aérienne — un relief déjà voilé bien avant d'avoir disparu. Une rampe
+        // linéaire sur les deux cent mille unités que la météo claire annonce ne voilerait
+        // strictement rien à distance de jeu.
+        var density = pow(travelled, frame.fog_color.w) * frame.fog_params.z;
+
+        // Altitude : on prend celle du milieu du segment œil-fragment, la seule qui décrive la
+        // colonne d'air réellement traversée. Sur une vue plongeante depuis une crête, prendre
+        // celle du fragment noierait la vallée d'un coup au lieu de l'estomper.
+        let mid_height = (in.world_position.z + frame.camera_pos.z) * 0.5;
+        // La référence est le niveau des vallées de la Mojave, pas l'origine du monde.
+        density *= clamp(exp(-max(mid_height - 4000.0, 0.0) / max(frame.fog_params.w, 1.0)), 0.15, 1.0);
+
+        // Poussière en suspension : deux nappes de bruit à des échelles et des vitesses
+        // différentes, pour qu'aucune période ne se devine.
+        let wind = frame.camera_pos.w * 0.012;
+        let drift = in.world_position.xy * 0.00035;
+        let dust = value_noise(drift + vec2<f32>(wind, wind * 0.35))
+                 * 0.65
+                 + value_noise(drift * 2.7 - vec2<f32>(wind * 0.6, wind * 0.2)) * 0.35;
+        density = clamp(density * mix(0.72, 1.32, dust), 0.0, 1.0);
+        fog_density = density;
+
+        if ((in.flags & FLAG_ADDITIVE) != 0u) {
+            // En additif, la couleur s'ajoute au fond : le brouillard doit la faire disparaître
+            // en la ramenant vers zéro, pas y ajouter du gris (ce qui éclaircirait au loin).
+            lit = lit * (1.0 - density);
+        } else {
+            // Diffusion avant : l'air éclairé de face renvoie la couleur du soleil.
+            let toward_sun = max(dot(normalize(to_eye), frame.sun_direction.xyz), 0.0);
+            let scatter = pow(toward_sun, 6.0) * frame.sun_direction.w;
+            let air = mix(frame.fog_color.rgb, frame.sun_disc.rgb, scatter * 0.6);
+            lit = mix(lit, air, density);
+        }
+    }
+
+    // Le brouillard remplace la couleur éclairée par celle de l'air : ce qu'il en reste, et
+    // lui seul, garde une part d'ambiance qu'un recoin peut assombrir. Un rocher noyé dans la
+    // poussière lointaine ne doit plus rien recevoir de l'occlusion, sans quoi on verrait des
+    // creux sombres flotter dans le voile.
+    var out: SceneOutput;
+    out.color = vec4<f32>(lit, opacity);
+    out.surface = vec4<f32>(
+        // Repliée dans [0, 1] : la cible est en entiers non signés.
+        surface_normal * 0.5 + vec3<f32>(0.5),
+        clamp(luminance(ambient_term * (1.0 - fog_density)) / max(luminance(lit), 1e-4), 0.0, 1.0),
+    );
+    return out;
+}
+"#;
+
+/// Part de la couleur directionnelle du moment que la lune porte réellement.
+///
+/// Le plugin n'a qu'une seule famille pour la directionnelle, quelle que soit l'heure : sa valeur
+/// de nuit est déjà un clair de lune, mais elle est écrite au même niveau que le plein soleil de
+/// midi. La reprendre entière donnerait une nuit aussi lisible qu'un jour couvert — un désert
+/// bleuté sans mystère. Six dixièmes gardent le relief que la lune dessine (une pente face à elle
+/// se distingue de son revers) tout en laissant la nuit deux fois plus sombre que le jour : mesuré
+/// sur Goodsprings, luminance moyenne 51 contre 99 à midi — 43 sans ce terme. Le jour n'y perd
+/// rien : 98,6 des deux côtés, puisque la lune y est sous l'horizon.
+///
+/// Elle vit en Rust et non dans le WGSL parce que le renderer en a besoin lui aussi : c'est ce
+/// facteur qui dit lequel du soleil ou de la lune éclaire assez pour mériter la carte d'ombre.
+pub const MOONLIGHT: f32 = 0.6;
+
+/// De combien le soleil et les lampes l'emportent sur l'ambiance, une fois rendu à la lumière
+/// directe l'avance que l'ancien pipeline lui interdisait.
+///
+/// Le plugin donne ses couleurs de soleil et d'ambiance en octets, donc bornées à 1, et le moteur
+/// d'origine les additionnait telles quelles dans une image bornée à 1 elle aussi. Il fallait donc
+/// que leur *somme* tienne sous 1 : un soleil deux fois et demie plus fort que l'ambiance, pas
+/// davantage, sans quoi tout ce qu'il touchait s'écrasait en blanc.
+///
+/// C'est là qu'est le délavé, et non dans les textures : dehors, en plein jour, le soleil vaut
+/// plutôt dix fois le ciel. Un rapport de deux et demie donne des ombres à peine plus sombres que
+/// le reste, et une image dont tout le contenu tient dans le tiers du milieu de l'échelle —
+/// mesuré avant ce facteur : luminance médiane 0,16 et maximum 0,81, jamais un blanc.
+///
+/// La scène étant maintenant en virgule flottante et développée par une courbe, elle n'a plus de
+/// plafond à respecter. Ce facteur porte la directionnelle et laisse l'ambiance où elle est,
+/// puisque c'est leur rapport qui fait le relief. Il vit en Rust parce que l'exposition doit le
+/// connaître : c'est lui qui dit combien de lumière tombe réellement sur la scène.
+///
+/// **Les lampes ne le prennent pas.** Le raisonnement ci-dessus ne vaut que pour le soleil : sa
+/// couleur est un octet, et rien d'autre ne pouvait la pousser au-delà de 1. Une lampe, si — son
+/// `FNAM` multiplie sa couleur jusqu'à 4,0, et les artistes s'en sont servis : dans le Prospector
+/// Saloon, les lumières de fenêtre valent déjà 1,3 et 2,2 contre une ambiance de 0,16, huit à
+/// treize fois plus. Leur rapport à l'ambiance est donc intact, et le gain le portait à trente.
+/// Mesuré là, sous `000695C5` qui pend à 35 unités d'un plateau de table : le plateau partait au
+/// blanc pur et son bloom noyait la pièce, comme la chevelure du PNJ passant sous la lampe du
+/// billard. Sans le gain, le grain du métal reparaît et la flaque de lumière reste une flaque.
+/// L'exposition d'une pièce (`interior::room_light`) compte d'ailleurs ses lampes sans ce
+/// facteur ; le shader le leur donnait quand même, et la pièce était surexposée d'autant.
+pub const SUN_GAIN: f32 = 2.6;
+
+/// Source complète du shader des modèles : le bloc d'uniformes partagé, puis le corps.
+pub fn model_shader() -> String {
+    format!(
+        "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
+         const SUN_GAIN: f32 = {SUN_GAIN};\n\
+         {WIND_SWAY}{MODEL_SHADER_BODY}",
+        frame_uniform(),
+    )
+}
+
+/// Source complète du shader de ciel.
+pub fn sky_shader() -> String {
+    format!("{}{SKY_SHADER}", frame_uniform())
+}
+
+// ==========================================================================================
+// 4 bis. Remplissage de la carte d'ombre
+// ==========================================================================================
+
+/// La scène vue depuis l'astre, dont on ne garde que la profondeur.
+///
+/// Rien d'autre n'est calculé : ni éclairage, ni brouillard, ni couleur. Le décor plein n'a même
+/// pas d'étage de fragments — le rastériseur écrit la profondeur et s'arrête là, ce qui est le
+/// chemin le plus court que propose le matériel.
+///
+/// La seule exception est la **découpe alpha**. Un buisson, un grillage, une passerelle en
+/// caillebotis sont des rectangles dont la texture décide, pixel par pixel, ce qui existe : sans
+/// le test, chacun projetterait l'ombre de son rectangle. C'est très visible sur la végétation de
+/// la Mojave, qui est faite de quelques quads croisés. Ces lots-là passent donc par un étage de
+/// fragments qui ne fait que rejeter, et par leur texture.
+///
+/// La matrice de la cascade en cours vit dans son propre petit uniforme plutôt que dans celui de
+/// l'image : les trois passes s'enchaînent dans le même encodeur, et une écriture de tampon entre
+/// deux passes n'aurait pas l'effet attendu — les commandes ne sont pas exécutées au moment où on
+/// les enregistre.
+pub const SHADOW_SHADER: &str = r#"
+const FLAG_SWAY: u32 = 32u;
+
+struct Cascade {
+    view_proj: mat4x4<f32>,
+    // xy = direction du vent, z = amplitude, w = temps en secondes. Recopiés depuis l'uniforme
+    // d'image : la passe d'ombre n'a pas accès à celui-ci, et sans eux l'ombre d'un buisson
+    // resterait plantée là pendant que le buisson ploie.
+    wind: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> cascade: Cascade;
+
+@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(1) var s_diffuse: sampler;
+
+// Les mêmes tampons de sommets et d'instances que la passe de scène, dont on ne déclare que ce
+// qui sert ici : la position, les coordonnées de texture et leur transformation, le seuil alpha,
+// et — pour la végétation — la prise au vent que porte l'alpha des couleurs par sommet.
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) color: vec4<f32>,
+};
+
+struct InstanceInput {
+    @location(4) model_matrix_0: vec4<f32>,
+    @location(5) model_matrix_1: vec4<f32>,
+    @location(6) model_matrix_2: vec4<f32>,
+    @location(7) model_matrix_3: vec4<f32>,
+    @location(8) alpha_threshold: f32,
+    @location(9) flags: u32,
+    @location(11) uv_matrix: vec4<f32>,
+    @location(12) uv_offset: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) alpha_threshold: f32,
+};
+
+@vertex
+fn vs_main(model: VertexInput, instance: InstanceInput) -> VertexOutput {
+    let model_matrix = mat4x4<f32>(
+        instance.model_matrix_0,
+        instance.model_matrix_1,
+        instance.model_matrix_2,
+        instance.model_matrix_3,
+    );
+
+    var world_position = (model_matrix * vec4<f32>(model.position, 1.0)).xyz;
+    if ((instance.flags & FLAG_SWAY) != 0u) {
+        world_position += wind_sway(world_position, model.color.a, cascade.wind, cascade.wind.w);
+    }
+
+    var out: VertexOutput;
+    out.clip_position = cascade.view_proj * vec4<f32>(world_position, 1.0);
+    let uv_matrix = mat2x2<f32>(instance.uv_matrix.xy, instance.uv_matrix.zw);
+    out.uv = uv_matrix * model.uv + instance.uv_offset;
+    out.alpha_threshold = instance.alpha_threshold;
+    return out;
+}
+
+// Aucune couleur en sortie : la passe n'a pas d'attachement de couleur, seulement la profondeur.
+// Seul le rejet compte.
+//
+// L'opacité par sommet et la teinte de l'instance sont ignorées, contrairement à la passe de
+// scène : la première ne module que les couches peintes du terrain, qui ne projettent rien, et
+// la seconde n'appartient qu'aux particules, qui n'en projettent pas davantage.
+@fragment
+fn fs_cutout(in: VertexOutput) {
+    if (textureSample(t_diffuse, s_diffuse, in.uv).a < in.alpha_threshold) {
+        discard;
+    }
+}
+"#;
+
+// ==========================================================================================
+// 5. Après-rendu : occlusion ambiante en espace écran
+// ==========================================================================================
+
+/// Le triangle plein écran des passes d'après-rendu, et de quoi relire la scène.
+///
+/// Tout se fait ici par `textureLoad` et non par échantillonnage : les coordonnées sont des
+/// numéros de pixels entiers, il n'y a ni filtrage à choisir ni demi-texel à compenser, et le
+/// GPU n'a besoin d'aucun sampler. Une recherche d'horizon veut de toute façon le pixel exact,
+/// pas une moyenne de ses voisins.
+const POST_PRELUDE: &str = r#"
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    /// Coordonnée de texture du même point, pour les rares passes qui échantillonnent au lieu
+    /// de lire : le bloom change de résolution à chaque étage, si bien qu'un numéro de pixel de
+    /// la destination ne désigne rien dans la source.
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let x = f32(i32(index) / 2) * 4.0 - 1.0;
+    let y = f32(i32(index) & 1) * 4.0 - 1.0;
+    var out: VertexOutput;
+    out.clip_position = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>(x, -y) * 0.5 + vec2<f32>(0.5);
+    return out;
+}
+
+const PI: f32 = 3.14159265359;
+
+/// Distance à l'œil, le long de l'axe de vue, d'un pixel du tampon de profondeur.
+///
+/// La profondeur écrite par le GPU n'est pas linéaire : elle serre la précision près de la
+/// caméra, ce qui est exactement ce qu'il faut pour trancher entre deux surfaces mais inutilisable
+/// pour mesurer un écart. On revient donc à la distance vraie, en unités du jeu.
+fn linear_depth(raw: f32) -> f32 {
+    let near = frame.view_params.x;
+    let far = frame.view_params.y;
+    return near * far / (far - raw * (far - near));
+}
+
+/// Le rayon de vue d'un pixel, en coordonnées monde, **non normalisé** : sa composante le long de
+/// l'axe de la caméra vaut exactement 1. Le multiplier par la distance linéaire redonne donc
+/// directement la position du fragment, mesurée depuis l'œil. C'est le même calcul que celui du
+/// ciel, et pour la même raison : reconstruire une position sans jamais inverser de matrice.
+fn view_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let tan_half = frame.camera_right.w;
+    return frame.camera_forward.xyz
+         + frame.camera_right.xyz * ndc.x * tan_half * frame.camera_up.w
+         + frame.camera_up.xyz * ndc.y * tan_half;
+}
+"#;
+
+/// L'occlusion ambiante proprement dite, façon GTAO (*ground-truth ambient occlusion*).
+///
+/// # Ce que le procédé calcule
+///
+/// L'ambiance du moteur suppose que la lumière du ciel arrive de partout à la fois. C'est vrai au
+/// milieu du désert, et faux partout ailleurs : sous un porche, dans l'angle de deux murs, entre
+/// deux caisses, la moitié du ciel est bouchée par le décor lui-même. Sans correction, tout le
+/// jeu baigne dans la même clarté plate — c'est ce qui donne aux moteurs de cette génération leur
+/// aspect « décor posé sur le sol » plutôt qu'enfoncé dedans.
+///
+/// # Pourquoi GTAO plutôt qu'un ramassis de points
+///
+/// L'occlusion ambiante d'origine (Crytek, 2007) tire des points au hasard dans une sphère et
+/// compte ceux qui tombent derrière une surface. C'est une estimation, avec le grain qui va avec,
+/// et elle assombrit trop : elle ne sait pas qu'un occultant proche cache plus de ciel qu'un
+/// occultant lointain de même taille apparente.
+///
+/// GTAO fait autre chose. Il découpe l'hémisphère en quelques **tranches** passant par l'œil,
+/// cherche dans chacune l'angle d'**horizon** de part et d'autre — jusqu'où le décor monte avant
+/// de masquer le ciel — puis **intègre analytiquement** la portion de ciel restante, pondérée par
+/// le cosinus comme le veut l'éclairage. Le résultat n'est pas une estimation mais la valeur
+/// exacte de ce que les horizons trouvés impliquent, ce qui lui vaut son nom.
+///
+/// La différence se voit surtout là où l'ancienne méthode échoue : une surface plate en plein
+/// ciel ressort à exactement 1, sans le voile gris que laisse un tirage de points.
+pub const AO_SHADER: &str = r#"
+@group(1) @binding(0) var t_depth: texture_depth_2d;
+@group(1) @binding(1) var t_surface: texture_2d<f32>;
+
+/// Portée de la recherche, en unités du jeu. Deux mètres : à cette distance un mur assombrit
+/// nettement le sol à son pied, et un caillou n'assombrit plus rien. Chercher plus loin ferait
+/// de l'occlusion ambiante une ombre portée — ce qu'elle n'est pas, et ce que le soleil fait
+/// déjà.
+const RADIUS: f32 = 140.0;
+/// Bornes de la recherche en pixels. Le plancher évite de fouiller un disque plus petit que le
+/// pixel lui-même ; le plafond garde le coût constant quand on colle le nez contre un mur, où le
+/// rayon couvrirait sinon la moitié de l'écran.
+const MIN_PIXELS: f32 = 2.0;
+const MAX_PIXELS: f32 = 96.0;
+/// Tranches de l'hémisphère, et pas de recherche le long de chacune.
+const SLICES: i32 = 3;
+const STEPS: i32 = 4;
+
+/// Sinus de l'angle minimal au-dessus du plan tangent pour qu'un échantillon compte.
+///
+/// **C'est la correction sans laquelle le procédé s'effondre sur les sols vus en enfilade.**
+/// L'intégrale de GTAO suppose que chaque horizon trouvé est un vrai obstacle ; or le premier
+/// obstacle qu'un pixel rencontre est *la surface elle-même*, qui s'étend de part et d'autre
+/// dans son propre plan tangent. Tant que le regard est de face, ces échantillons tombent
+/// exactement sur le bord de l'hémisphère et la formule les neutralise. Vu de biais, ils
+/// arrivent du côté du regard, la formule les prend pour un mur droit devant, et referme
+/// l'hémisphère sur lui-même.
+///
+/// Mesuré sur un plan infini simulé hors GPU : sans ce rejet, un sol parfaitement plat à
+/// vingt degrés sous l'horizon rend 0,84 au lieu de 1 — un voile gris sur tout le désert. Avec,
+/// il rend 0,99, à la non-uniformité près des trois tranches. Le seuil est un sinus : quatre
+/// centièmes, soit deux degrés au-dessus de la tangente, assez pour absorber la précision du
+/// tampon de profondeur sans jamais effacer le contact d'un mur avec son sol, où l'échantillon
+/// monte franchement.
+const TANGENT_BIAS: f32 = 0.04;
+
+/// Rotation et décalage de départ propres à chaque pixel, sur un pavé de 4 x 4.
+///
+/// Trois tranches et quatre pas ne suffisent jamais à décrire un hémisphère : pris seuls, ils
+/// donnent des bandes. La parade est de faire tourner les tranches d'un pixel à l'autre selon un
+/// motif qui parcourt seize orientations différentes sur un pavé de 4 x 4, puis de laisser le
+/// débruitage rassembler ce que les seize voisins ont vu — soit quarante-huit tranches pour le
+/// prix de trois. Ce sont les deux suites de l'article d'origine.
+fn slice_rotation(p: vec2<u32>) -> f32 {
+    return 0.0625 * f32(((p.x + p.y) & 3u) * 4u + (p.x & 3u));
+}
+
+fn step_offset(p: vec2<u32>) -> f32 {
+    return 0.25 * f32((p.y - p.x) & 3u);
+}
+
+/// Position d'un pixel voisin, relative à l'œil. Rend `false` hors de l'écran : `textureLoad`
+/// y renverrait zéro, c'est-à-dire un occultant collé au plan proche, et tout le pourtour de
+/// l'image se retrouverait cerné de noir.
+fn sample_position(coord: vec2<i32>, size: vec2<i32>, out_position: ptr<function, vec3<f32>>) -> bool {
+    if (any(coord < vec2<i32>(0)) || any(coord >= size)) {
+        return false;
+    }
+    let raw = textureLoad(t_depth, coord, 0);
+    if (raw >= 1.0) {
+        return false; // le ciel n'occulte rien
+    }
+    let uv = (vec2<f32>(coord) + 0.5) / vec2<f32>(size);
+    *out_position = view_ray(uv) * linear_depth(raw);
+    return true;
+}
+
+/// L'intégrale de la portion de ciel visible entre l'horizon `h` et la normale, pondérée par le
+/// cosinus. C'est la formule fermée de l'article : le seul endroit du procédé où il n'y a rien à
+/// approximer.
+fn arc(h: f32, n: f32) -> f32 {
+    return 0.25 * (-cos(2.0 * h - n) + cos(n) + 2.0 * h * sin(n));
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) f32 {
+    let strength = frame.view_params.z;
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+
+    let size = vec2<i32>(textureDimensions(t_depth));
+    let coord = vec2<i32>(in.clip_position.xy);
+    let raw = textureLoad(t_depth, coord, 0);
+    let surface = textureLoad(t_surface, coord, 0);
+
+    // Ciel, ou surface que l'ambiance n'éclaire pas : rien à occulter.
+    if (raw >= 1.0 || surface.w <= 0.001) {
+        return 1.0;
+    }
+
+    let eye_distance = linear_depth(raw);
+    let uv = (vec2<f32>(coord) + 0.5) / vec2<f32>(size);
+    let position = view_ray(uv) * eye_distance;
+    // Vers l'œil. Toute la recherche se fait dans ce repère centré sur la caméra : les angles
+    // et les distances y sont ceux du monde, sans avoir à passer par l'espace de vue.
+    let eye = normalize(-position);
+    let normal = normalize(surface.xyz * 2.0 - vec3<f32>(1.0));
+
+    // Combien de pixels couvre le rayon de recherche à cette distance. Un objet de taille R vu
+    // à la distance d occupe R / (d . tan(fov/2)) de la demi-hauteur de l'écran.
+    let span = RADIUS / (eye_distance * frame.camera_right.w) * f32(size.y) * 0.5;
+    if (span < MIN_PIXELS) {
+        return 1.0; // trop loin pour que le voisinage dise quoi que ce soit
+    }
+    let reach = min(span, MAX_PIXELS);
+
+    let pixel = vec2<u32>(coord);
+    let rotation = slice_rotation(pixel);
+    let offset = step_offset(pixel);
+
+    var visibility = 0.0;
+    for (var slice = 0; slice < SLICES; slice++) {
+        // Les tranches se partagent un demi-tour : au-delà, on retrouverait les mêmes plans.
+        let phi = (f32(slice) / f32(SLICES) + rotation) * PI;
+        let screen_dir = vec2<f32>(cos(phi), sin(phi));
+        let world_dir = frame.camera_right.xyz * screen_dir.x + frame.camera_up.xyz * screen_dir.y;
+
+        // Le plan de la tranche contient l'œil et cette direction d'écran ; sa normale les
+        // exclut tous deux.
+        let plane = normalize(cross(world_dir, eye));
+        // Dans ce plan, deux axes : le regard, et l'écran vers `screen_dir`.
+        let tangent = cross(eye, plane);
+
+        // La normale de la surface, rabattue dans le plan de la tranche. Sa longueur dit quelle
+        // part de l'hémisphère cette tranche représente : une tranche vue par la tranche compte
+        // moins qu'une tranche vue de face.
+        let projected = normal - plane * dot(normal, plane);
+        let weight = length(projected);
+        if (weight < 1e-4) {
+            continue;
+        }
+        let axis = projected / weight;
+        // Angle de la normale au regard, signé du côté de `tangent`.
+        let n = sign(dot(axis, tangent)) * acos(clamp(dot(axis, eye), -1.0, 1.0));
+
+        // Cosinus de l'horizon de chaque côté. -1 = rien en vue, l'hémisphère est ouvert
+        // jusqu'à l'arrière.
+        var horizon = vec2<f32>(-1.0, -1.0);
+        for (var s = 0; s < STEPS; s++) {
+            let march = (f32(s) + offset + 0.5) / f32(STEPS) * reach;
+            let delta = vec2<i32>(round(screen_dir * march));
+
+            for (var side = 0; side < 2; side++) {
+                let neighbour = select(coord - delta, coord + delta, side == 1);
+                var found = vec3<f32>(0.0);
+                if (!sample_position(neighbour, size, &found)) {
+                    continue;
+                }
+                let to_sample = found - position;
+                let length_sq = dot(to_sample, to_sample);
+                if (length_sq < 1e-4) {
+                    continue;
+                }
+                let span_to_sample = sqrt(length_sq);
+                // Ce qui est derrière le plan tangent ne peut rien cacher du ciel : la surface
+                // elle-même, ses voisins coplanaires, et le sol qui fuit vers l'horizon.
+                if (dot(to_sample, normal) <= span_to_sample * TANGENT_BIAS) {
+                    continue;
+                }
+                // Au-delà du rayon, l'occultant s'efface progressivement. Sans cette
+                // extinction, un mur lointain découperait un bord franc dans l'occlusion, et
+                // le bord se déplacerait avec la caméra.
+                let fade = clamp(2.0 - 2.0 * span_to_sample / RADIUS, 0.0, 1.0);
+                let cosine = mix(-1.0, dot(to_sample, eye) / span_to_sample, fade);
+                horizon[side] = max(horizon[side], cosine);
+            }
+        }
+
+        // Les deux horizons, ramenés dans l'hémisphère de la normale : le décor situé derrière
+        // la surface ne peut rien lui cacher.
+        let back = acos(clamp(horizon[0], -1.0, 1.0));
+        let front = acos(clamp(horizon[1], -1.0, 1.0));
+        let h1 = n + max(-back - n, -PI * 0.5);
+        let h2 = n + min(front - n, PI * 0.5);
+        visibility += weight * (arc(h1, n) + arc(h2, n));
+    }
+
+    let ao = clamp(visibility / f32(SLICES), 0.0, 1.0);
+    // La force joue en exposant : 1 laisse le résultat physique, au-delà on creuse, à 0 la
+    // passe s'est déjà arrêtée plus haut.
+    return pow(ao, strength);
+}
+"#;
+
+/// Débruitage de l'occlusion, en deux passes séparables.
+///
+/// Le motif de 4 x 4 qui fait tourner les tranches laisse un grain régulier : chaque pixel n'a
+/// regardé qu'une orientation sur seize. Moyenner ses voisins reconstitue les autres — mais
+/// seulement ceux qui sont sur la **même surface**, faute de quoi l'ombre d'un mur baverait sur
+/// le désert qui est cent mètres derrière.
+///
+/// # Comparer à la surface, pas à la profondeur
+///
+/// La façon naïve de distinguer les deux cas est de comparer les profondeurs et de rejeter les
+/// écarts. Elle échoue exactement là où on a le plus besoin du débruitage : **sur un sol vu en
+/// enfilade**. Le désert qui fuit vers l'horizon gagne des mètres de profondeur d'un pixel à
+/// l'autre, si bien que le filtre rejette tous les voisins et se réduit au pixel central. Le
+/// motif de 4 x 4 ressort alors tel quel, en hachures diagonales sur toute l'étendue plate.
+///
+/// Ce qu'il faut mesurer n'est pas l'écart de profondeur mais l'écart **au plan de la surface** :
+/// la normale du pixel central donne son plan tangent, et un voisin posé dessus vaut zéro quelle
+/// que soit l'inclinaison du sol. Un vrai décrochement, lui, s'en écarte tout de suite.
+pub const AO_BLUR_SHADER: &str = r#"
+@group(1) @binding(0) var t_depth: texture_depth_2d;
+@group(1) @binding(1) var t_surface: texture_2d<f32>;
+@group(1) @binding(2) var t_ao: texture_2d<f32>;
+
+const BLUR_RADIUS: i32 = 3;
+
+fn blur(coord: vec2<i32>, direction: vec2<i32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(t_ao));
+    let dimensions = vec2<f32>(size);
+    let eye_distance = linear_depth(textureLoad(t_depth, coord, 0));
+    let normal = normalize(textureLoad(t_surface, coord, 0).xyz * 2.0 - vec3<f32>(1.0));
+    let center = view_ray((vec2<f32>(coord) + 0.5) / dimensions) * eye_distance;
+    // La normale étant unitaire, ce produit scalaire *est* la distance signée du plan tangent
+    // à l'œil : un voisin coplanaire rend exactement la même valeur.
+    let plane = dot(center, normal);
+    // Un demi-centième de la distance : de quoi absorber la précision du tampon de profondeur
+    // sans jamais franchir une arête franche.
+    let tolerance = max(eye_distance * 0.005, 2.0);
+
+    var total = 0.0;
+    var weights = 0.0;
+    for (var i = -BLUR_RADIUS; i <= BLUR_RADIUS; i++) {
+        let at = clamp(coord + direction * i, vec2<i32>(0), size - vec2<i32>(1));
+        let ray = view_ray((vec2<f32>(at) + 0.5) / dimensions);
+        let neighbour = ray * linear_depth(textureLoad(t_depth, at, 0));
+        let weight = exp(-abs(dot(neighbour, normal) - plane) / tolerance);
+        total += textureLoad(t_ao, at, 0).r * weight;
+        weights += weight;
+    }
+    return total / max(weights, 1e-4);
+}
+
+@fragment
+fn fs_horizontal(in: VertexOutput) -> @location(0) f32 {
+    return blur(vec2<i32>(in.clip_position.xy), vec2<i32>(1, 0));
+}
+
+@fragment
+fn fs_vertical(in: VertexOutput) -> @location(0) f32 {
+    return blur(vec2<i32>(in.clip_position.xy), vec2<i32>(0, 1));
+}
+"#;
+
+/// La composition : la scène hors écran reçoit son occlusion, en gardant toute sa dynamique.
+///
+/// C'est ici que la part transportée par la passe de scène est dépensée. `surface.w` vaut la
+/// fraction de la couleur qui vient de la lumière diffuse du ciel ; le reste — soleil, lune,
+/// lampes, brouillard, matériaux auto-illuminés — traverse la composition sans y perdre un
+/// photon.
+///
+/// Le résultat n'est pas l'image : il reste en virgule flottante, sans plafond, parce que le
+/// bloom doit encore lire *combien* le soleil dépasse et non un blanc écrêté.
+pub const COMPOSITE_SHADER: &str = r#"
+@group(1) @binding(0) var t_scene: texture_2d<f32>;
+@group(1) @binding(1) var t_surface: texture_2d<f32>;
+@group(1) @binding(2) var t_ao: texture_2d<f32>;
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coord = vec2<i32>(in.clip_position.xy);
+    let scene = textureLoad(t_scene, coord, 0);
+    let share = textureLoad(t_surface, coord, 0).w;
+    // Occlusion éteinte : ses passes n'ont pas tourné et le tampon contient l'image d'avant.
+    let ao = select(1.0, textureLoad(t_ao, coord, 0).r, frame.view_params.z > 0.0);
+    // Vue de contrôle : l'occlusion seule, en niveaux de gris. Une plaine plate doit y être
+    // parfaitement blanche — c'est le test qui débusque l'auto-occultation, qui la voilerait
+    // uniformément sans que l'image finale le laisse voir.
+    if (frame.view_params.w > 0.5) {
+        return vec4<f32>(vec3<f32>(ao), 1.0);
+    }
+    return vec4<f32>(scene.rgb * (1.0 - share * (1.0 - ao)), 1.0);
+}
+"#;
+
+/// Le bloom : la lumière qui déborde de ce qui brille.
+///
+/// Un objectif — et un œil — ne concentre pas toute la lumière d'un point en un point. Une source
+/// très vive bave sur son voisinage, et c'est à cette bavure qu'on lit qu'elle est *vive* plutôt
+/// que simplement blanche : sur un écran, le disque du soleil et une feuille de papier ont la même
+/// couleur maximale, et seul le débordement les distingue.
+///
+/// La chaîne classique en trois temps : on ne garde que ce qui dépasse le seuil, on descend cette
+/// image par moitiés successives — chaque étage floute deux fois plus large pour le même coût —
+/// puis on remonte en additionnant les étages. Additionner des flous de rayons doublants donne une
+/// décroissance douce et sans anneau, là où un seul flou large laisserait voir son rayon.
+///
+/// La descente prend treize prises en quinconce plutôt que quatre : quatre suffisent à réduire,
+/// mais laissent passer les pixels isolés très vifs — une étincelle d'un pixel survit d'étage en
+/// étage en clignotant dès que la caméra bouge d'un demi-pixel. Le motif large moyenne son
+/// voisinage et l'éteint pour de bon.
+pub const BLOOM_SHADER: &str = r#"
+@group(1) @binding(0) var t_source: texture_2d<f32>;
+@group(1) @binding(1) var s_linear: sampler;
+
+fn tap(uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(t_source, s_linear, uv + offset, 0.0).rgb;
+}
+
+/// Premier étage : l'image exposée, dont on ne retient que le dépassement.
+///
+/// Le seuil s'applique **après** l'exposition, donc en unités d'écran : 1 est exactement ce qui
+/// allait devenir blanc. Régler la luminosité ne déplace ainsi jamais ce qui déborde.
+///
+/// Le coude évite la frontière franche. Sans lui, un dégradé qui traverse le seuil — le ciel
+/// autour du soleil, une joue éclairée — se coupe net sur une ligne de niveau, et cette ligne
+/// glisse sur l'image dès que la lumière change.
+@fragment
+fn fs_threshold(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(t_source));
+    // Quatre prises : la destination fait la moitié de la source, chacune tombe donc pile entre
+    // quatre texels et le filtre linéaire en moyenne seize d'un coup.
+    var color = tap(in.uv, texel * vec2<f32>(-1.0, -1.0))
+              + tap(in.uv, texel * vec2<f32>( 1.0, -1.0))
+              + tap(in.uv, texel * vec2<f32>(-1.0,  1.0))
+              + tap(in.uv, texel * vec2<f32>( 1.0,  1.0));
+    color *= 0.25 * frame.tonemap.x;
+
+    let threshold = frame.tonemap.z;
+    let knee = max(frame.tonemap.w, 1e-4);
+    // La composante la plus vive décide : une lumière saturée — un néon rouge — déborde autant
+    // qu'un blanc de même intensité, alors que sa luminance le placerait sous le seuil.
+    let peak = max(color.r, max(color.g, color.b));
+    let soft = clamp(peak - threshold + knee, 0.0, 2.0 * knee);
+    let keep = max(soft * soft / (4.0 * knee), peak - threshold) / max(peak, 1e-4);
+    return vec4<f32>(color * keep, 1.0);
+}
+
+/// Descente d'un étage : le motif treize prises de Jimenez.
+///
+/// Les quatre prises centrales pèsent la moitié du résultat à elles seules ; les neuf autres,
+/// deux fois plus écartées, élargissent le voisinage sans le rendre flou avant l'heure.
+@fragment
+fn fs_down(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(t_source));
+    let centre = tap(in.uv, vec2<f32>(0.0));
+    let inner = tap(in.uv, texel * vec2<f32>(-1.0, -1.0))
+              + tap(in.uv, texel * vec2<f32>( 1.0, -1.0))
+              + tap(in.uv, texel * vec2<f32>(-1.0,  1.0))
+              + tap(in.uv, texel * vec2<f32>( 1.0,  1.0));
+    let side = tap(in.uv, texel * vec2<f32>(-2.0,  0.0))
+             + tap(in.uv, texel * vec2<f32>( 2.0,  0.0))
+             + tap(in.uv, texel * vec2<f32>( 0.0, -2.0))
+             + tap(in.uv, texel * vec2<f32>( 0.0,  2.0));
+    let corner = tap(in.uv, texel * vec2<f32>(-2.0, -2.0))
+               + tap(in.uv, texel * vec2<f32>( 2.0, -2.0))
+               + tap(in.uv, texel * vec2<f32>(-2.0,  2.0))
+               + tap(in.uv, texel * vec2<f32>( 2.0,  2.0));
+    return vec4<f32>(centre * 0.125 + inner * 0.125 + side * 0.0625 + corner * 0.03125, 1.0);
+}
+
+/// Remontée d'un étage : un filtre en tente, dont le résultat s'ajoute à l'étage d'accueil.
+///
+/// L'addition se fait par le mélange du pipeline, pas ici : l'étage d'accueil contient déjà son
+/// propre flou, plus serré, et c'est leur somme qui fait la traîne continue.
+@fragment
+fn fs_up(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(t_source));
+    let a = tap(in.uv, texel * vec2<f32>(-1.0,  1.0)) + tap(in.uv, texel * vec2<f32>( 1.0,  1.0))
+          + tap(in.uv, texel * vec2<f32>(-1.0, -1.0)) + tap(in.uv, texel * vec2<f32>( 1.0, -1.0));
+    let b = tap(in.uv, texel * vec2<f32>( 0.0,  1.0)) + tap(in.uv, texel * vec2<f32>( 0.0, -1.0))
+          + tap(in.uv, texel * vec2<f32>(-1.0,  0.0)) + tap(in.uv, texel * vec2<f32>( 1.0,  0.0));
+    let centre = tap(in.uv, vec2<f32>(0.0));
+    return vec4<f32>((a + b * 2.0 + centre * 4.0) / 16.0, 1.0);
+}
+"#;
+
+/// Le développement : d'une scène sans plafond à une image d'écran.
+///
+/// La scène est mesurée en lumière, pas en pixels : le sable au soleil y vaut plusieurs fois le
+/// même sable à l'ombre, et le disque du soleil des dizaines de fois le sable. Rien de tout cela
+/// ne tient dans les 0 à 1 d'un écran, et c'est le rôle de cette passe de choisir *quoi* y faire
+/// tenir.
+///
+/// **L'exposition** décide du milieu : elle place à mi-course ce qui doit être lu comme « la bonne
+/// luminosité », et laisse le reste tomber de part et d'autre. Elle vient de l'heure et de la
+/// météo (voir `Renderer::exposure`), donc la nuit reste une nuit — plus sombre que le jour, mais
+/// pas noire.
+///
+/// **La courbe** décide des deux bouts. Une simple coupure à 1 donnerait des aplats blancs à bords
+/// nets dès qu'une surface dépasse ; une division `x/(1+x)` — Reinhard — ne coupe rien mais tasse
+/// tout le milieu vers le gris, et c'est exactement l'image délavée qu'on cherche à quitter. La
+/// courbe retenue est l'ajustement de Stephen Hill du rendu ACES : un pied qui écrase les noirs,
+/// une épaule qui approche le blanc sans jamais l'atteindre, et entre les deux une pente
+/// supérieure à 1 qui *rend* le contraste au lieu de le manger.
+///
+/// Les deux changements de repère qui l'encadrent ne sont pas décoratifs : la fraction s'applique
+/// canal par canal, et l'appliquer directement sur du RVB écran ferait dériver la teinte des
+/// couleurs vives — un ciel bleu vif tournerait au cyan en s'éclaircissant. Le repère ACES est
+/// choisi pour que cette dérive reste imperceptible.
+pub const TONEMAP_SHADER: &str = r#"
+@group(1) @binding(0) var t_image: texture_2d<f32>;
+@group(1) @binding(1) var t_bloom: texture_2d<f32>;
+@group(1) @binding(2) var s_linear: sampler;
+
+// Colonnes, et non lignes : `M * v` en WGSL lit la matrice par colonnes.
+const ACES_IN = mat3x3<f32>(
+    vec3<f32>(0.59719, 0.07600, 0.02840),
+    vec3<f32>(0.35458, 0.90834, 0.13383),
+    vec3<f32>(0.04823, 0.01566, 0.83777),
+);
+const ACES_OUT = mat3x3<f32>(
+    vec3<f32>( 1.60475, -0.10208, -0.00327),
+    vec3<f32>(-0.53108,  1.10813, -0.07276),
+    vec3<f32>(-0.07367, -0.00605,  1.07602),
+);
+
+fn aces(color: vec3<f32>) -> vec3<f32> {
+    let v = ACES_IN * color;
+    let numerator = v * (v + vec3<f32>(0.0245786)) - vec3<f32>(0.000090537);
+    let denominator = v * (0.983729 * v + vec3<f32>(0.4329510)) + vec3<f32>(0.238081);
+    return clamp(ACES_OUT * (numerator / denominator), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coord = vec2<i32>(in.clip_position.xy);
+    var color = textureLoad(t_image, coord, 0).rgb;
+    // Vue de contrôle : l'occlusion seule, déjà en niveaux de gris d'écran. La développer
+    // reviendrait à mesurer une grandeur au travers de la courbe qu'on est en train de régler.
+    if (frame.view_params.w > 0.5) {
+        return vec4<f32>(color, 1.0);
+    }
+    color *= frame.tonemap.x;
+    // Le bloom arrive déjà exposé : il s'ajoute, il ne remplace pas. Un fondu vers le flou
+    // voilerait toute l'image d'un gris uniforme au lieu de ne faire déborder que les sources.
+    color += textureSampleLevel(t_bloom, s_linear, in.uv, 0.0).rgb * frame.tonemap.y;
+    // La sortie est linéaire : le format d'écran est en sRGB et se charge lui-même de l'encoder.
+    return vec4<f32>(aces(color), 1.0);
+}
+"#;
+
+/// Sources complètes des passes d'après-rendu. Toutes lisent le même bloc d'uniformes que la
+/// scène : la reconstruction des positions a besoin des axes de la caméra, et la relinéarisation
+/// de la profondeur, de ses deux plans.
+pub fn ao_shader() -> String {
+    format!("{}{POST_PRELUDE}{AO_SHADER}", frame_uniform())
+}
+
+pub fn ao_blur_shader() -> String {
+    format!("{}{POST_PRELUDE}{AO_BLUR_SHADER}", frame_uniform())
+}
+
+pub fn composite_shader() -> String {
+    format!("{}{POST_PRELUDE}{COMPOSITE_SHADER}", frame_uniform())
+}
+
+pub fn bloom_shader() -> String {
+    format!("{}{POST_PRELUDE}{BLOOM_SHADER}", frame_uniform())
+}
+
+pub fn tonemap_shader() -> String {
+    format!("{}{POST_PRELUDE}{TONEMAP_SHADER}", frame_uniform())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Applique une matrice colonne-major à un point.
+    fn apply(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+        [
+            m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+            m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+            m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+        ]
+    }
+
+    fn assert_close(got: [f32; 3], expected: [f32; 3]) {
+        for i in 0..3 {
+            assert!(
+                (got[i] - expected[i]).abs() < 1e-5,
+                "axe {i} : obtenu {got:?}, attendu {expected:?}"
+            );
+        }
+    }
+
+    /// Le cœur de la convention : un lacet de +90° dans le plugin fait tourner l'objet dans le
+    /// sens *horaire* vu du dessus, parce que les angles sont stockés négatifs.
+    /// Avec la convention naïve (angles positifs), +X irait vers +Y — le miroir exact.
+    #[test]
+    fn yaw_rotates_clockwise_seen_from_above() {
+        let m = create_instance_raw([0.0; 3], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 1.0, 0.0, 0).model_matrix;
+        assert_close(apply(&m, [1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
+        assert_close(apply(&m, [0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]);
+        assert_close(apply(&m, [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+    }
+
+    /// Le second point de la convention : l'ordre de composition. Avec un roulis et un lacet de
+    /// +90°, `Rx.Ry.Rz` envoie +X vers +Z alors que l'ordre inverse l'enverrait vers -Y. C'est
+    /// le seul cas de figure qui distingue les deux — les objets n'ayant qu'un lacet donnent
+    /// exactement le même résultat dans les deux ordres, d'où la difficulté à repérer l'erreur.
+    #[test]
+    fn axes_compose_in_z_then_y_then_x_order() {
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let m = create_instance_raw([0.0; 3], [quarter, 0.0, quarter], 1.0, 0.0, 0).model_matrix;
+        assert_close(apply(&m, [1.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
+    }
+
+    /// Deux rotations opposées doivent se composer en l'identité, quel que soit l'axe : c'est
+    /// vrai de toute convention cohérente, et ça vérifie qu'on n'a pas mélangé les signes.
+    #[test]
+    fn opposite_rotations_cancel_on_each_axis() {
+        for axis in 0..3 {
+            let mut rot = [0.0f32; 3];
+            rot[axis] = 0.7;
+            let a = create_instance_raw([0.0; 3], rot, 1.0, 0.0, 0).model_matrix;
+            rot[axis] = -0.7;
+            let b = create_instance_raw([0.0; 3], rot, 1.0, 0.0, 0).model_matrix;
+
+            let p = [0.3, -0.5, 0.8];
+            assert_close(apply(&b, apply(&a, p)), p);
+        }
+    }
+
+    /// La rotation ne doit ni étirer ni retourner la géométrie : la matrice reste orthonormée
+    /// et de déterminant positif une fois l'échelle retirée.
+    #[test]
+    fn rotation_preserves_lengths_and_handedness() {
+        let m = create_instance_raw([5.0, 6.0, 7.0], [0.4, -1.1, 2.3], 1.0, 0.0, 0).model_matrix;
+        let origin = apply(&m, [0.0; 3]);
+
+        let mut axes = [[0.0f32; 3]; 3];
+        for (i, axis) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+            let p = apply(&m, axis);
+            axes[i] = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+            let len = (axes[i][0].powi(2) + axes[i][1].powi(2) + axes[i][2].powi(2)).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "l'axe {i} doit rester unitaire");
+        }
+
+        // X ^ Y doit valoir Z : sinon la transformation retourne l'espace.
+        let cross = [
+            axes[0][1] * axes[1][2] - axes[0][2] * axes[1][1],
+            axes[0][2] * axes[1][0] - axes[0][0] * axes[1][2],
+            axes[0][0] * axes[1][1] - axes[0][1] * axes[1][0],
+        ];
+        assert_close(cross, axes[2]);
+    }
+
+    #[test]
+    fn scale_and_translation_apply() {
+        let m = create_instance_raw([10.0, 20.0, 30.0], [0.0; 3], 2.0, 0.0, 0).model_matrix;
+        assert_close(apply(&m, [1.0, 0.0, 0.0]), [12.0, 20.0, 30.0]);
+    }
+}

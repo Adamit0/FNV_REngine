@@ -1,0 +1,32 @@
+[package]
+name = "fnv_rengine"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+winit = "0.30.13"
+wgpu = "0.19"
+pollster = "0.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+flate2 = "1.1.9"
+image = { version = "0.25.10", default-features = false, features = ["dds", "png", "bmp", "jpeg", "tga"] }
+rayon = "1.12.0"
+# Les .bsa font jusqu'à 1,2 Go et sont lues depuis plusieurs threads rayon en même temps.
+# Un `File` derrière un Mutex sérialisait toutes ces lectures ; un mapping mémoire les rend
+# concurrentes et évite une copie noyau -> userspace par fichier extrait.
+memmap2 = "0.9"
+cpal = "0.18.1"
+symphonia = { version = "0.6.0", default-features = false, features = ["mp3", "vorbis", "ogg"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# Le parsing NIF/ESM et la décompression zlib dominent le temps de chargement, y compris en
+# debug. Sans ça, charger une zone prend des dizaines de secondes en `cargo run` simple.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1

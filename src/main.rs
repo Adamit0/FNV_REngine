@@ -1,0 +1,2863 @@
+//! Fallout: New Vegas - REngine
+//!
+//! Réimplémentation du moteur de Fallout New Vegas : lecture directe des archives et des données
+//! du jeu d'origine, rendu moderne via wgpu (Vulkan / DX12).
+//!
+//! La touche `²` ouvre une console de commandes, à tout moment et depuis n'importe quel écran.
+//!
+//! Le programme démarre sur le menu principal ; le monde n'est lu que lorsqu'une partie est
+//! demandée. Seuls les trois groupes de records dont l'interface a besoin — libellés, écrans de
+//! chargement, caractéristiques — sont décodés au lancement, ce qui prend deux millisecondes là
+//! où le plugin entier en prend trois mille.
+//!
+//! ```text
+//! fnv_rengine [OPTIONS] [COMMANDE]
+//!
+//! COMMANDES
+//!   map                  charge une zone du monde extérieur (par défaut)
+//!   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
+//!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
+//!   blocks <motif>       recense les types de blocs des NIF correspondants
+//!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
+//!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
+//!   os [chemin|motif]    vérifie qu'un maillage habillé se recolle bien à son squelette
+//!
+//! OPTIONS
+//!   --data <chemin>          dossier Data\ de l'installation
+//!   --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
+//!   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
+//!   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
+//!   --radius <n|all>         rayon en cellules autour du centre (défaut : tout)
+//!   --all                    charge le worldspace entier
+//!   --lod <cellules>         distance de bascule vers les niveaux de détail (défaut : 16)
+//!   --god                    démarrer en vol libre au lieu de marcher
+//!   --hour <h>               heure de jeu au démarrage (0 à 24)
+//!   --day <n>                jour de jeu au démarrage (phase de la lune)
+//!   --grass <cellules>       rayon du semis d'herbe (0 = aucune)
+//!   --play                   entrer directement dans le monde, sans menu principal
+//!   --menu <écran>           ouvrir un écran seul (principal, chargement, pause, pipboy) ;
+//!                            avec --play, l'ouvrir une fois le monde chargé
+//!   --commande <ligne>       jouer une ligne de console après le chargement (répétable)
+//!   --no-terrain             ne pas générer le relief
+//!   --include-disabled       inclure les références désactivées dans le plugin
+//!   --screenshot <fic.png>   rend une image hors écran puis quitte
+//!   --avance <secondes>      joue n secondes d'animation avant la capture
+//!   --ao <force>             occlusion ambiante : 0 l'éteint, 1 la laisse physique (défaut 1)
+//!   --ao-debug               affiche l'occlusion seule, en niveaux de gris
+//!   --ombres <texels>        finesse des ombres portées (0 les éteint, défaut 2048)
+//!   --expo <facteur>         corrige la luminosité, 1 laissant décider l'heure (défaut 1)
+//!   --bloom <force>          débordement des sources vives : 0 l'éteint (défaut 1)
+//!   --vent <force>           vent, en multiple de celui de la météo : 0 le coupe (défaut 1)
+//!   --bench <n>              chronomètre n images hors écran puis quitte
+//!   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
+//! ```
+
+mod audio;
+mod formats;
+mod game;
+mod render;
+mod vfs;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowId};
+
+use audio::{Audio, Emitter, SoundData};
+use formats::esm::{self, CELL_SIZE, EsmContents};
+use formats::ini::Ini;
+use game::activate::{Reachables, Target};
+use game::character::Character;
+use game::collision::CollisionWorld;
+use game::physics::{PhysicsWorld, Walker};
+use game::console::{Cmd, Console};
+use game::hud::{HudState, Message, Prompt};
+use game::menu::{Action, Interface, Menu, Palette, Screen};
+use game::tile::{Library, SystemColors, Tiles};
+use game::player::{self, Mode, Movement, Player};
+use game::script;
+use game::sky::Sky;
+use game::terrain::HeightField;
+use render::ui::{self, DrawList};
+use render::world::WorldConfig;
+use render::Renderer;
+use vfs::VirtualFileSystem;
+
+/// Emplacement par défaut du dossier `Data\`, pour une installation Steam standard.
+const DEFAULT_DATA_PATH: &str = "C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data";
+const DEFAULT_ESM: &str = "FalloutNV.esm";
+
+/// La touche qui ouvre la console : le carré d'un clavier AZERTY, à gauche du 1, celle-là même
+/// que le jeu d'origine emploie.
+///
+/// winit nomme les touches par leur **position** et non par le caractère qu'elles produisent :
+/// cette position s'appelle `Backquote`, l'accent grave d'un clavier américain. C'est ce qui
+/// fait que la console s'ouvre au même endroit du clavier quelle que soit la disposition.
+const CONSOLE_KEY: KeyCode = KeyCode::Backquote;
+
+#[derive(Debug)]
+enum Command {
+    Map,
+    Demo(Option<String>),
+    Find(String),
+    Blocks(String),
+    /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
+    Extract(String, PathBuf),
+    /// Recense les sons du plugin et vérifie qu'on sait tous les retrouver et les décoder.
+    ///
+    /// Le second champ, s'il est donné, demande en plus d'écrire un tour d'horizon spatialisé
+    /// dans ce fichier : le premier son correspondant au motif y fait le tour de l'auditeur.
+    Sounds(String, Option<PathBuf>),
+    /// Vérifie l'attache d'un maillage habillé au squelette du jeu.
+    Bones(String),
+}
+
+#[derive(Debug)]
+struct Options {
+    data_path: PathBuf,
+    esm: String,
+    command: Command,
+    world: WorldConfig,
+    screenshot: Option<PathBuf>,
+    /// Nombre d'images à chronométrer hors écran, au lieu d'afficher la fenêtre.
+    bench: Option<u32>,
+    /// Force de l'occlusion ambiante au démarrage. La console peut la changer ensuite.
+    ao: f32,
+    /// Afficher l'occlusion seule, en niveaux de gris.
+    ao_debug: bool,
+    /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
+    shadows: u32,
+    /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
+    expo: f32,
+    /// Force du bloom. `0` l'éteint.
+    bloom: f32,
+    /// Force du vent, en multiple de celle de la météo. `0` fige la végétation.
+    vent: f32,
+    size: (u32, u32),
+    /// Position imposée à la caméra après chargement, au lieu du cadrage automatique.
+    camera_pos: Option<[f32; 3]>,
+    /// Orientation imposée, en degrés (lacet, tangage).
+    camera_look: Option<(f32, f32)>,
+    /// Cellule close où entrer sitôt la zone chargée, par son nom d'éditeur.
+    ///
+    /// Le pendant de `--camera` pour les lieux : c'est ce qui permet de capturer l'intérieur du
+    /// Prospector Saloon sans avoir à traverser Goodsprings pour aller pousser sa porte.
+    cellule: Option<String>,
+    /// Lignes de console à jouer sitôt le monde chargé, dans l'ordre (`--commande`).
+    ///
+    /// Le pendant de `--cellule` pour tout le reste : remplir le sac, avancer une quête, régler
+    /// l'heure — de quoi capturer un Pip-Boy rempli sans avoir à jouer jusque-là.
+    commands: Vec<String>,
+    /// Démarrer en vol libre plutôt qu'à pied.
+    god: bool,
+    /// Heure de jeu imposée au démarrage, entre 0 et 24.
+    hour: Option<f32>,
+    /// Jour de jeu imposé, ce qui revient à choisir la phase de la lune.
+    day: Option<u32>,
+    /// Entrer directement dans le monde, sans passer par le menu principal.
+    skip_menu: bool,
+    /// Ouvrir directement un écran donné, sans charger de zone. Sert à examiner — et à
+    /// capturer — un menu sans avoir à traverser le jeu pour l'atteindre.
+    screen: Option<Screen>,
+    /// Onglet du Pip-Boy à ouvrir avec lui : 0 État, 1 Objets, 2 Données.
+    pipboy_tab: i32,
+    /// Rubrique de cet onglet : `--menu special` ouvre la deuxième page de « Stats ».
+    pipboy_sub: i32,
+    /// Secondes d'animation à jouer avant la capture.
+    ///
+    /// Une capture rend la scène telle qu'elle est au chargement. C'est ce qu'il faut pour
+    /// comparer deux géométries, mais pas pour vérifier qu'un effet *bouge* : il faut deux
+    /// images prises à des instants différents, et donc pouvoir choisir l'instant.
+    advance: f32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            data_path: PathBuf::from(DEFAULT_DATA_PATH),
+            esm: DEFAULT_ESM.to_string(),
+            command: Command::Map,
+            world: WorldConfig::default(),
+            screenshot: None,
+            bench: None,
+            size: (1280, 720),
+            camera_pos: None,
+            camera_look: None,
+            cellule: None,
+            commands: Vec::new(),
+            ao: 1.0,
+            ao_debug: false,
+            shadows: render::SHADOW_RESOLUTION,
+            expo: 1.0,
+            bloom: 1.0,
+            vent: 1.0,
+            god: false,
+            hour: None,
+            day: None,
+            skip_menu: false,
+            screen: None,
+            pipboy_tab: 0,
+            pipboy_sub: 0,
+            advance: 0.0,
+        }
+    }
+}
+
+fn parse_args() -> Result<Options, String> {
+    let mut opts = Options::default();
+    let mut args = std::env::args().skip(1).peekable();
+    let mut positional: Vec<String> = Vec::new();
+    let mut tour: Option<PathBuf> = None;
+
+    // Petit parseur maison : la ligne de commande reste simple, et ça évite d'ajouter `clap`
+    // (et ses ~15 dépendances transitives) pour une poignée d'options.
+    while let Some(arg) = args.next() {
+        let mut next = |name: &str| -> Result<String, String> {
+            args.next().ok_or_else(|| format!("l'option {name} attend une valeur"))
+        };
+        let parse_i32 = |v: String, name: &str| -> Result<i32, String> {
+            v.parse().map_err(|_| format!("{name} : '{v}' n'est pas un entier"))
+        };
+        let parse_f32 = |v: String, name: &str| -> Result<f32, String> {
+            v.parse().map_err(|_| format!("{name} : '{v}' n'est pas un nombre"))
+        };
+
+        match arg.as_str() {
+            "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
+            "--data" => opts.data_path = PathBuf::from(next("--data")?),
+            "--esm" => opts.esm = next("--esm")?,
+            "--worldspace" => opts.world.worldspace = next("--worldspace")?,
+            "--cell" => {
+                let x = parse_i32(next("--cell")?, "--cell")?;
+                let y = parse_i32(next("--cell")?, "--cell")?;
+                opts.world.center_cell = (x, y);
+            }
+            "--radius" => {
+                let value = next("--radius")?;
+                opts.world.radius_cells = match value.as_str() {
+                    "all" | "tout" => None,
+                    _ => Some(parse_i32(value, "--radius")?),
+                };
+            }
+            "--all" => opts.world.radius_cells = None,
+            "--lod" => {
+                let cells = parse_f32(next("--lod")?, "--lod")?.max(0.0);
+                opts.world.lod_distance = cells * formats::esm::CELL_SIZE;
+            }
+            "--god" => opts.god = true,
+            "--hour" | "--heure" => {
+                opts.hour = Some(parse_f32(next("--hour")?, "--hour")?.rem_euclid(24.0));
+            }
+            "--grass" | "--herbe" => {
+                let cells = parse_f32(next("--grass")?, "--grass")?;
+                opts.world.grass_cells = cells.clamp(0.0, 64.0) as i32;
+            }
+            "--day" | "--jour" => {
+                opts.day = Some(parse_f32(next("--day")?, "--day")?.clamp(0.0, 1e6) as u32);
+            }
+            "--play" | "--jouer" => opts.skip_menu = true,
+            "--menu" => {
+                let name = next("--menu")?;
+                opts.screen = Some(match name.to_lowercase().as_str() {
+                    "principal" | "main" => Screen::Main,
+                    "chargement" | "loading" => Screen::Loading,
+                    "pause" => Screen::Pause,
+                    "pipboy" | "pip-boy" | "etat" | "état" => Screen::Pipboy,
+                    "special" | "competences" | "compétences" | "general" | "général" => {
+                        opts.pipboy_sub = match name.to_lowercase().as_str() {
+                            "special" => 1,
+                            "general" | "général" => 4,
+                            _ => 2,
+                        };
+                        Screen::Pipboy
+                    }
+                    "objets" | "items" => {
+                        opts.pipboy_tab = 1;
+                        Screen::Pipboy
+                    }
+                    "donnees" | "données" | "data" => {
+                        opts.pipboy_tab = 2;
+                        Screen::Pipboy
+                    }
+                    other => return Err(format!("--menu : écran inconnu '{other}'")),
+                });
+            }
+            "--no-terrain" => opts.world.load_terrain = false,
+            "--include-disabled" => opts.world.include_disabled = true,
+            "--screenshot" => opts.screenshot = Some(PathBuf::from(next("--screenshot")?)),
+            "--avance" | "--advance" => {
+                opts.advance = parse_f32(next("--avance")?, "--avance")?.clamp(0.0, 3600.0);
+            }
+            "--ao" => opts.ao = parse_f32(next("--ao")?, "--ao")?.clamp(0.0, 4.0),
+            "--ao-debug" => opts.ao_debug = true,
+            "--ombres" | "--shadows" => {
+                opts.shadows = parse_i32(next("--ombres")?, "--ombres")?.clamp(0, 8192) as u32;
+            }
+            "--expo" => opts.expo = parse_f32(next("--expo")?, "--expo")?.clamp(0.05, 8.0),
+            "--bloom" => opts.bloom = parse_f32(next("--bloom")?, "--bloom")?.clamp(0.0, 4.0),
+            "--vent" | "--wind" => opts.vent = parse_f32(next("--vent")?, "--vent")?.clamp(0.0, 8.0),
+            "--bench" => opts.bench = Some(parse_i32(next("--bench")?, "--bench")?.max(1) as u32),
+            "--camera" => {
+                let x = parse_f32(next("--camera")?, "--camera")?;
+                let y = parse_f32(next("--camera")?, "--camera")?;
+                let z = parse_f32(next("--camera")?, "--camera")?;
+                opts.camera_pos = Some([x, y, z]);
+            }
+            "--cellule" => opts.cellule = Some(next("--cellule")?.to_string()),
+            "--commande" | "--command" => opts.commands.push(next("--commande")?),
+            "--look" => {
+                let yaw = parse_f32(next("--look")?, "--look")?;
+                let pitch = parse_f32(next("--look")?, "--look")?;
+                opts.camera_look = Some((yaw, pitch));
+            }
+            "--size" => {
+                let w = parse_i32(next("--size")?, "--size")?.max(1) as u32;
+                let h = parse_i32(next("--size")?, "--size")?.max(1) as u32;
+                opts.size = (w, h);
+            }
+            "--help" | "-h" => {
+                println!("{}", HELP);
+                std::process::exit(0);
+            }
+            other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
+            other => positional.push(other.to_string()),
+        }
+    }
+
+    // Compatibilité avec l'ancienne ligne de commande : `fnv_rengine <Data> map|<mesh.nif>`.
+    if positional.first().is_some_and(|p| PathBuf::from(p).is_dir()) {
+        opts.data_path = PathBuf::from(positional.remove(0));
+    }
+
+    opts.command = match positional.first().map(String::as_str) {
+        None => Command::Map,
+        Some("map") => Command::Map,
+        Some("demo") => Command::Demo(positional.get(1).cloned()),
+        Some("find") => Command::Find(
+            positional.get(1).cloned().ok_or_else(|| "la commande 'find' attend un motif".to_string())?,
+        ),
+        Some("blocks") => Command::Blocks(
+            positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
+        ),
+        Some("extract") => Command::Extract(
+            positional.get(1).cloned().ok_or_else(|| "la commande 'extract' attend un motif".to_string())?,
+            positional.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("extrait")),
+        ),
+        Some("sons") => Command::Sounds(positional.get(1).cloned().unwrap_or_default(), tour),
+        Some("os") => Command::Bones(
+            positional.get(1).cloned().unwrap_or_else(|| SKINNED_SAMPLE.to_string()),
+        ),
+        // Un argument isolé qui ressemble à un chemin de maillage : mode démo.
+        Some(other) if other.to_lowercase().ends_with(".nif") => Command::Demo(Some(other.to_string())),
+        Some(other) => return Err(format!("commande inconnue : {other}")),
+    };
+
+    Ok(opts)
+}
+
+const HELP: &str = r#"Fallout: New Vegas - REngine
+
+USAGE
+  fnv_rengine [OPTIONS] [COMMANDE]
+
+COMMANDES
+  map                  charge une zone du monde extérieur (par défaut)
+  demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
+  find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
+  blocks <motif>       recense les types de blocs des NIF correspondants, et
+                       mesure combien de leurs systèmes de particules sont
+                       reconstitués par le moteur
+  extract <motif> [d]  extrait sur le disque les fichiers du VFS dont le chemin
+                       contient <motif> (dossier 'extrait' par défaut)
+  sons [motif]         recense les 3 190 sons du plugin, les résout dans les
+                       archives et les décode ; <motif> détaille ceux dont
+                       l'identifiant d'éditeur le contient
+  os [chemin|motif]    remet un maillage habillé dans la pose de repos du
+                       squelette et mesure ce qui reste d'écart ; avec un motif
+                       plutôt qu'un fichier, recense la couverture
+
+OPTIONS
+  --data <chemin>          dossier Data\ de l'installation
+  --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
+  --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
+  --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
+  --radius <n|all>         rayon en cellules autour du centre (défaut : all, soit la
+                           Mojave entière ; un petit rayon charge bien plus vite)
+  --all                    charge le worldspace entier (équivaut à --radius all)
+  --lod <cellules>         distance à laquelle le décor fin cède la place aux
+                           niveaux de détail (défaut : 16 cellules)
+  --god                    démarrer en vol libre au lieu de marcher au sol
+  --hour <h>               heure de jeu au démarrage, de 0 à 24 (le temps avance
+                           ensuite trente fois plus vite que le temps réel)
+  --day <n>                jour de jeu au démarrage : c'est lui qui règle la phase
+                           de la lune, une phase durant trois jours
+  --grass <cellules>       rayon en cellules sur lequel semer l'herbe du sol
+                           (défaut : 8 ; 0 pour n'en semer aucune)
+  --play                   entrer directement dans le monde, sans menu principal
+  --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
+                           pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
+                           la zone est chargée puis l'écran ouvert
+  --no-terrain             ne pas générer le relief
+  --include-disabled       inclure les références désactivées dans le plugin
+  --ao <force>             occlusion ambiante : 0 l'éteint, 1 laisse le résultat
+                           physique, au-delà creuse les recoins (défaut : 1)
+  --ao-debug               affiche l'occlusion seule, en niveaux de gris
+  --ombres <texels>        finesse des ombres portées, par cascade : de 128 à 8192
+                           (défaut : 2048 ; 0 les éteint)
+  --expo <facteur>         corrige la luminosité, en multiple de l'exposition que
+                           l'heure commande (défaut : 1)
+  --bloom <force>          débordement des sources vives (défaut : 1 ; 0 l'éteint)
+  --vent <force>           force du vent qui fait ployer l'herbe et le feuillage, en
+                           multiple de celle de la météo (défaut : 1 ; 0 le coupe)
+  --screenshot <fic.png>   rend une image hors écran puis quitte
+  --avance <secondes>      joue ce nombre de secondes d'animation avant la capture,
+                           pour voir bouger ce qui bouge (défaut : 0)
+  --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
+  --cellule <nom>          entrer dans une cellule close sitôt la zone chargée
+  --commande <ligne>       jouer une ligne de console après le chargement, par
+                           exemple --commande "additem Stimpak 3" (répétable)
+  --camera <x> <y> <z>     position imposée de la caméra (unités du jeu)
+  --look <lacet> <tangage> orientation imposée, en degrés
+  -h, --help               affiche cette aide
+
+CONTRÔLES
+  dans les menus     flèches ou ZS pour se déplacer, Entrée pour valider,
+                     souris et clic gauche également
+  Échap              ouvrir le menu pause, ou revenir au jeu
+  Tab                ouvrir le Pip-Boy, ou revenir au jeu
+  ²                  basculer entre première personne et god mode (vol libre)
+  ZQSD / WASD        déplacement
+  Clic gauche        capturer la souris
+  C                  activer/désactiver le culling
+  F2                 capture d'écran (screenshot.png)
+
+  à pied             Espace saute, Ctrl marche, Maj court vite
+  en vol libre       Espace / Ctrl monte et descend, Maj accélère,
+                     molette règle la vitesse"#;
+
+/// Cherche un maillage de démonstration quand l'utilisateur n'en précise aucun.
+fn pick_demo_mesh(vfs: &VirtualFileSystem) -> Option<String> {
+    for needle in ["meshes\\weapons", "meshes\\architecture", "meshes\\clutter"] {
+        if let Some(path) = vfs.find(needle).into_iter().find(|p| p.ends_with(".nif")) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// L'écran de chargement, et ce qu'il faut pour le redessiner entre deux étapes.
+///
+/// Le chargement d'une zone ne rend pas la main à la boucle d'événements : il faut donc pouvoir
+/// dessiner depuis l'intérieur du chargeur. Cette structure rassemble les emprunts nécessaires,
+/// ce qui permet de les prendre séparément des autres champs de l'application.
+struct LoadingScreen<'a> {
+    menu: &'a mut Menu,
+    list: &'a mut DrawList,
+    data: &'a EsmContents,
+    character: &'a Character,
+    size: (u32, u32),
+    /// Faux en mode capture : il n'y a alors pas de fenêtre à rafraîchir.
+    visible: bool,
+}
+
+impl LoadingScreen<'_> {
+    /// Affiche l'étape en cours. Le monde n'est pas dessiné : il est en cours de construction.
+    fn step(&mut self, renderer: &mut Renderer, fraction: f32, label: &str) {
+        if !self.visible {
+            return;
+        }
+        self.menu.set_progress(fraction, label);
+        self.menu.draw(self.list, self.size, self.data, self.character, None, &HudState::default());
+        renderer.set_interface(self.list);
+        let _ = renderer.render_interface_only();
+    }
+}
+
+/// La zone chargée, telle que la simulation la voit — par opposition au renderer, qui en garde sa
+/// propre copie en triangles.
+///
+/// Ces quatre pièces naissent du même chargement et meurent au suivant ; les tenir ensemble évite
+/// le n-uplet de plus en plus long qu'il fallait sinon promener de fonction en fonction.
+#[derive(Default)]
+struct Scene {
+    /// Le relief, interrogé à chaque pas pour savoir où poser les pieds.
+    heights: HeightField,
+    /// Les murs, les rochers et les meubles : ce qui arrête le personnage.
+    collision: CollisionWorld,
+    /// Les objets libres de bouger, et le solveur qui les fait tomber quand on les bouscule.
+    physics: PhysicsWorld,
+    movement: Movement,
+    /// L'heure du jeu et la météo : c'est de là que le rendu tire toutes ses couleurs.
+    sky: Sky,
+    /// Les sons posés sur la carte : leurs positions, le catalogue étant lu au démarrage.
+    emitters: Vec<Emitter>,
+    /// Les habitants, et de quoi faire respirer ceux qui sont près du joueur.
+    cast: Option<render::world::Cast>,
+    /// Les scripts du jeu, liés et en train de tourner.
+    machine: script::Machine,
+    /// Ce que le joueur peut viser et activer, dehors.
+    reachables: Reachables,
+    /// Les lumières du dehors, pour les remettre en ressortant.
+    lights: Vec<render::camera::SceneLight>,
+    /// Le plugin lu, gardé entier : c'est de lui qu'une cellule close est montée, au moment où le
+    /// joueur en pousse la porte.
+    contents: Arc<EsmContents>,
+    /// Les cellules closes déjà montées, par FormID de `CELL`.
+    ///
+    /// On n'en démonte aucune. Une pièce pèse quelques mégaoctets là où reconstruire la Mojave
+    /// coûte dix secondes : ressortir du saloon puis y rentrer doit être instantané, et c'est le
+    /// seul endroit où ce choix se paie.
+    interiors: HashMap<u32, render::interior::Mounted>,
+    /// Où se tient le joueur : 0 dehors, le FormID de la cellule sinon.
+    here: u32,
+    /// Prochain numéro de lieu à attribuer à une cellule montée. Jamais 0, qui est le dehors.
+    next_location: u16,
+}
+
+impl Scene {
+    /// Le décor qui arrête le joueur, là où il se trouve.
+    ///
+    /// Les deux mondes ne se mêlent jamais : les repères se recouvrant, garder la Mojave solide
+    /// pendant qu'on est dans le saloon ferait buter le joueur sur un rocher situé ailleurs.
+    fn solid(&self) -> &CollisionWorld {
+        match self.interiors.get(&self.here) {
+            Some(mounted) => &mounted.collision,
+            None => &self.collision,
+        }
+    }
+
+    /// Les habitants qu'on peut animer là où se trouve le joueur : ceux du dehors, ou ceux de la
+    /// pièce. Jamais les deux — les repères se recouvrent, et chaque scène vit dans le sien.
+    fn cast_here(&mut self) -> Option<&mut render::world::Cast> {
+        match self.here {
+            0 => self.cast.as_mut(),
+            cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
+        }
+    }
+
+    /// Ce que le joueur peut viser, là où il se trouve.
+    fn reachables(&self) -> &Reachables {
+        match self.interiors.get(&self.here) {
+            Some(mounted) => &mounted.reachables,
+            None => &self.reachables,
+        }
+    }
+
+    /// Comment le sol porte le joueur ici.
+    fn ground_under(&self, feet: [f32; 3]) -> player::Ground {
+        if self.here != 0 {
+            // Une pièce close n'a pas de relief : son plancher est un maillage, et c'est la
+            // collision qui rattrape la chute.
+            return player::Ground::Solid;
+        }
+        match self.heights.height_at(feet[0], feet[1]) {
+            Some(altitude) => player::Ground::Terrain(altitude),
+            None => player::Ground::Void,
+        }
+    }
+}
+
+/// Le seuil qu'une porte du jeu désigne à l'intérieur d'une cellule donnée.
+///
+/// C'est le seul endroit d'une pièce dont on sache avec certitude qu'il est praticable : le plugin
+/// l'a placé là pour y déposer le joueur, et un seuil est par construction dégagé. Tout autre point
+/// — l'origine du repère, le barycentre des meubles, la position d'une porte — tombe dans un mur
+/// une fois sur deux, et le dégagement du décor solide y jette alors le joueur sur le toit.
+fn arrival_inside(contents: &EsmContents, cell: u32) -> Option<[f32; 3]> {
+    contents
+        .references
+        .iter()
+        .chain(contents.interiors.values().flat_map(|c| &c.references))
+        .filter_map(|reference| reference.teleport)
+        .find(|teleport| contents.door_cells.get(&teleport.door) == Some(&cell))
+        .map(|teleport| teleport.position)
+}
+
+/// Charge ce que la commande demande. Tout est « au mieux » : en cas d'échec on l'affiche et le
+/// triangle de debug reste à l'écran, pour pouvoir continuer à travailler sur le reste du moteur.
+fn load_scene(
+    renderer: &mut Renderer,
+    opts: &Options,
+    vfs: &VirtualFileSystem,
+    screen: &mut LoadingScreen,
+) -> Scene {
+    // Un relief vide, rien de solide, les constantes de repli et un ciel de secours : c'est ce qui
+    // reste si le chargement échoue, et ça suffit à voler librement au-dessus de rien.
+    let mut world = Scene::default();
+
+    match &opts.command {
+        Command::Find(_)
+        | Command::Blocks(_)
+        | Command::Extract(..)
+        | Command::Sounds(..)
+        | Command::Bones(_) => {
+            unreachable!("traités avant l'ouverture de la fenêtre")
+        }
+
+        Command::Demo(path) => {
+            let Some(path) = path.clone().or_else(|| pick_demo_mesh(vfs)) else {
+                eprintln!("[Main] Aucun maillage .nif trouvé dans les archives montées.");
+                return world;
+            };
+            if let Err(e) = render::world::load_single_mesh(renderer, vfs, &path) {
+                eprintln!("[Main] {e}");
+            }
+        }
+
+        Command::Map => {
+            let esm_path = opts.data_path.join(&opts.esm);
+            let t = Instant::now();
+            let mut progress = |renderer: &mut Renderer, fraction: f32, label: &str| {
+                screen.step(renderer, fraction, label);
+            };
+            match render::world::load_world(renderer, vfs, &esm_path, &opts.world, &mut progress) {
+                Ok(loaded) => {
+                    let stats = &loaded.stats;
+                    println!(
+                    "[Main] Zone chargée en {:.2?} : {} références placées, {} modèles ({} manquants), \
+                     {} sous-maillages, {} textures, {} cellules de terrain, {} couches peintes, \
+                     {} nappes d'eau, {} systèmes de particules, {} sous-maillages animés, \
+                     {} au vent, LOD {} cellules + {} blocs, {} triangles, {} objets solides.",
+                    t.elapsed(),
+                    stats.references_placed,
+                    stats.models_loaded,
+                    stats.models_missing,
+                    stats.submeshes,
+                    stats.textures_unique - stats.textures_missing,
+                    stats.terrain_cells,
+                    stats.terrain_layers,
+                    stats.water_cells,
+                    stats.particle_systems,
+                    stats.submeshes_animated,
+                    stats.swaying_submeshes,
+                    stats.terrain_lod_cells,
+                    stats.object_lod_blocks,
+                    stats.triangles,
+                    stats.solid_bodies,
+                    );
+                    world = Scene {
+                        heights: loaded.heights,
+                        collision: loaded.collision,
+                        physics: loaded.physics,
+                        movement: loaded.movement,
+                        sky: loaded.sky,
+                        emitters: loaded.emitters,
+                        cast: loaded.cast,
+                        machine: loaded.machine,
+                        reachables: loaded.reachables,
+                        lights: loaded.lights,
+                        contents: loaded.contents,
+                        ..Scene::default()
+                    };
+                }
+                Err(e) => eprintln!("[Main] Chargement de la carte impossible : {e}"),
+            }
+        }
+    }
+
+    // Point de vue imposé : appliqué après le chargement, qui règle sinon la caméra lui-même.
+    if opts.camera_pos.is_some() || opts.camera_look.is_some() {
+        let camera = renderer.camera();
+        let position = opts.camera_pos.unwrap_or(camera.position);
+        let (yaw, pitch) = opts
+            .camera_look
+            .unwrap_or((camera.yaw.to_degrees(), camera.pitch.to_degrees()));
+        renderer.set_camera_pose(position, yaw, pitch);
+        println!("[Main] Caméra : position {position:?}, lacet {yaw:.0}°, tangage {pitch:.0}°.");
+    }
+
+    world
+}
+
+/// Charge la scène, puis y installe le personnage.
+///
+/// Fonction libre plutôt que méthode : elle a besoin du renderer *et* de l'état de l'application
+/// en même temps, ce qu'un `&mut self` interdirait.
+fn install_scene(
+    opts: &Options,
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    screen: &mut LoadingScreen,
+) -> (Player, Scene) {
+    let mut scene = load_scene(renderer, opts, vfs, screen);
+
+    // Une heure imposée sert à comparer deux captures au même instant — et à regarder le
+    // coucher de soleil sans attendre les quarante-huit minutes que dure une journée de jeu.
+    if let Some(hour) = opts.hour {
+        scene.sky.set_hour(hour);
+    }
+    // Le jour imposé sert à la lune : sa phase n'avance que d'un cran tous les trois jours de
+    // jeu, soit toutes les deux minutes et demie de temps réel.
+    if let Some(day) = opts.day {
+        scene.sky.set_day(day);
+    }
+    if opts.hour.is_some() || opts.day.is_some() {
+        renderer.set_atmosphere(scene.sky.atmosphere());
+    }
+    // Une capture doit être reproductible : deux exécutions au même endroit doivent donner la
+    // même image, donc le ciel ne bouge pas quand on ne fait que photographier.
+    scene.sky.running = opts.screenshot.is_none() && opts.bench.is_none();
+
+    // Le vol libre s'impose quand il n'y a pas de sol à fouler, quand la ligne de commande
+    // réclame un point de vue précis — le respecter compte plus que de marcher — ou quand on
+    // regarde un modèle isolé.
+    let free = opts.god
+        || scene.heights.is_empty()
+        || opts.camera_pos.is_some()
+        || !matches!(opts.command, Command::Map);
+    if free {
+        println!("[Jeu] Mode : {}. Console : touche ².", Mode::God.label());
+        return (Player::new(renderer.camera().position, Mode::God), scene);
+    }
+
+    // À pied, on apparaît debout au centre de la cellule demandée, et non au-dessus d'elle.
+    let cell = opts.world.center_cell;
+    let (x, y) = ((cell.0 as f32 + 0.5) * CELL_SIZE, (cell.1 as f32 + 0.5) * CELL_SIZE);
+    let ground = scene.heights.height_at(x, y).unwrap_or(0.0);
+    let mut player = Player::new([x, y, ground], Mode::FirstPerson);
+    let lift = player.settle(&scene.collision);
+
+    let yaw = renderer.camera().yaw.to_degrees();
+    renderer.set_camera_pose(player.eye(&scene.movement), yaw, 0.0);
+    println!(
+        "[Jeu] Mode : {} — au sol en ({x:.0}, {y:.0}), altitude {ground:.0}{}. Console : touche ².",
+        Mode::FirstPerson.label(),
+        if lift.abs() < 0.5 {
+            String::new()
+        } else {
+            format!(", décor solide à {:.0}", player.feet[2])
+        }
+    );
+    (player, scene)
+}
+
+/// Joue `seconds` secondes d'animation, par pas fixes, avant une capture.
+///
+/// Le pas est celui du rendu à soixante images par seconde : les simulations de particules sont
+/// sensibles à sa taille, et un unique bond de trente secondes ne donnerait pas la même scène
+/// qu'une lecture continue.
+fn advance_animation(
+    renderer: &mut Renderer,
+    mut cast: Option<&mut render::world::Cast>,
+    hour: f32,
+    seconds: f32,
+) {
+    const STEP: f32 = 1.0 / 60.0;
+
+    let eye = renderer.camera().position;
+    // Les habitants se distribuent même sans temps à jouer : sans ce premier pas, leur scène
+    // resterait vide et une capture ne montrerait que les statues du chargement.
+    if let Some(cast) = cast.as_deref_mut() {
+        cast.animate(renderer, eye, hour, 0.0);
+    }
+    if seconds <= 0.0 {
+        return;
+    }
+    let steps = (seconds / STEP).round() as u32;
+    let mut spent = std::time::Duration::ZERO;
+    let mut alive = 0;
+    // Une capture ne montre qu'un instant : sans cette mesure, rien ne distingue une foule qui
+    // vaque d'une foule figée dont on aurait simplement photographié deux fois la même pose.
+    let before = cast.as_deref().map(|cast| cast.whereabouts()).unwrap_or_default();
+    for _ in 0..steps {
+        renderer.advance(STEP);
+        if let Some(cast) = cast.as_deref_mut() {
+            let t = Instant::now();
+            alive = cast.animate(renderer, eye, hour, STEP);
+            spent += t.elapsed();
+        }
+    }
+    // Un pas de moins d'une unité est du sur-place : le personnage se recale sur le sol du plan
+    // de marche, ou pivote vers son but sans avancer encore.
+    let walked: Vec<f32> = cast
+        .as_deref()
+        .map(|cast| cast.whereabouts())
+        .unwrap_or_default()
+        .iter()
+        .zip(&before)
+        .map(|(to, from)| ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt())
+        .filter(|&step| step >= 1.0)
+        .collect();
+    println!(
+        "[Main] {seconds:.1} s d'animation jouées avant la capture, dont {:.2} ms par image \
+         pour {alive} habitant(s) en scène ; {} habitant(s) ont marché, de {:.0} unités en \
+         moyenne et {:.0} au plus.",
+        spent.as_secs_f64() * 1000.0 / steps.max(1) as f64,
+        walked.len(),
+        walked.iter().sum::<f32>() / walked.len().max(1) as f32,
+        walked.iter().copied().fold(0.0, f32::max),
+    );
+}
+
+fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, u32)) {
+    let pixels = renderer.render_to_image(size.0, size.1);
+    match image::RgbaImage::from_raw(size.0, size.1, pixels) {
+        Some(img) => match img.save(path) {
+            Ok(()) => println!(
+                "[Main] Capture enregistrée : {} ({} appels de dessin, {}/{} instances, {} k triangles).",
+                path.display(),
+                renderer.stats.draw_calls,
+                renderer.stats.instances_drawn,
+                renderer.stats.instances_total,
+                renderer.stats.triangles / 1000
+            ),
+            Err(e) => eprintln!("[Main] Écriture de '{}' impossible : {e}", path.display()),
+        },
+        None => eprintln!("[Main] Dimensions de capture incohérentes."),
+    }
+}
+
+fn mount_or_exit(opts: &Options) -> Option<VirtualFileSystem> {
+    match VirtualFileSystem::mount(&opts.data_path) {
+        Ok(vfs) => Some(vfs),
+        Err(e) => {
+            eprintln!("[Main] {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Sort du VFS, sur le disque, tous les fichiers dont le chemin contient `needle`.
+///
+/// Le pendant de `find` : celle-ci dit quels fichiers existent, celle-là permet de les regarder.
+/// Indispensable pour travailler sur un format qu'on ne sait pas encore lire — les `.xml`
+/// d'interface et les `.fnt` de polices vivent tous dans les archives.
+fn extract_files(vfs: &VirtualFileSystem, needle: &str, destination: &std::path::Path) {
+    let paths = vfs.find(needle);
+    println!("[Extract] {} fichier(s) pour '{needle}' vers {}", paths.len(), destination.display());
+
+    let (mut written, mut failed) = (0usize, 0usize);
+    for path in &paths {
+        let target = destination.join(path.replace('\\', "/"));
+        let write = || -> Result<(), String> {
+            let bytes = vfs.read(path).map_err(|e| e.to_string())?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&target, bytes).map_err(|e| e.to_string())
+        };
+        match write() {
+            Ok(()) => written += 1,
+            Err(e) => {
+                eprintln!("[Extract] ! {path} : {e}");
+                failed += 1;
+            }
+        }
+    }
+    println!("[Extract] {written} écrit(s), {failed} en échec.");
+}
+
+/// Écrit un tour d'horizon spatialisé : le son fait le tour de l'auditeur, puis s'éloigne.
+///
+/// Le mélangeur ne s'entend pas dans un test unitaire, et une capture d'écran ne l'aidera pas.
+/// Ce fichier est la seule preuve qui se juge d'une oreille : au casque, le son doit passer
+/// franchement d'un côté à l'autre, s'assourdir en passant derrière la tête, et s'éloigner en
+/// perdant ses aigus avant son volume.
+fn write_spatial_tour(clip: Arc<audio::decode::Clip>, falloff: audio::mixer::Falloff, path: &std::path::Path) {
+    use audio::mixer::{Bus, Command, Mixer, Start};
+
+    /// Le tour complet, puis l'éloignement.
+    const TURN: f32 = 8.0;
+    const AWAY: f32 = 4.0;
+    const RATE: u32 = 48_000;
+    /// Rayon de l'orbite : dans la zone de plein volume du son, pour que seule la direction parle.
+    const ORBIT: f32 = 250.0;
+
+    let mut mixer = Mixer::new(RATE);
+    mixer.apply(Command::Start(Box::new(Start {
+        id: 1,
+        clip,
+        position: [ORBIT, 0.0, 0.0],
+        falloff: Some(falloff),
+        gain: 1.0,
+        pitch: 1.0,
+        looping: true,
+        fade_in: 0.0,
+        bus: Bus::Effect,
+    })));
+
+    // Rendu par tranches d'un centième de seconde : c'est la cadence à laquelle le jeu déplace
+    // réellement son auditeur, et rendre le tour d'un seul bloc ne dirait rien du lissage.
+    const SLICE: usize = RATE as usize / 100;
+    let mut out: Vec<f32> = Vec::new();
+    let mut block = vec![0.0f32; SLICE * 2];
+    let slices = ((TURN + AWAY) * 100.0) as usize;
+    for i in 0..slices {
+        let t = i as f32 / 100.0;
+        let position = if t < TURN {
+            // Un tour complet, en partant de droit devant.
+            let angle = t / TURN * std::f32::consts::TAU;
+            [ORBIT * angle.cos(), -ORBIT * angle.sin(), 0.0]
+        } else {
+            // Puis tout droit devant, jusqu'à la limite d'audibilité.
+            [ORBIT + (t - TURN) / AWAY * (falloff.max - ORBIT), 0.0, 0.0]
+        };
+        mixer.apply(Command::Move { id: 1, position });
+        mixer.render(&mut block);
+        out.extend_from_slice(&block);
+    }
+
+    // Un WAV PCM 16 bits, que n'importe quel lecteur ouvre.
+    let samples: Vec<u8> = out
+        .iter()
+        .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
+        .collect();
+    let mut file = b"RIFF".to_vec();
+    file.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+    file.extend_from_slice(b"WAVEfmt ");
+    file.extend_from_slice(&16u32.to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    file.extend_from_slice(&2u16.to_le_bytes()); // stéréo
+    file.extend_from_slice(&RATE.to_le_bytes());
+    file.extend_from_slice(&(RATE * 4).to_le_bytes());
+    file.extend_from_slice(&4u16.to_le_bytes());
+    file.extend_from_slice(&16u16.to_le_bytes());
+    file.extend_from_slice(b"data");
+    file.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    file.extend_from_slice(&samples);
+
+    match std::fs::write(path, &file) {
+        Ok(()) => println!(
+            "[Sons] Tour d'horizon écrit dans {} : {TURN:.0} s de rotation puis {AWAY:.0} s d'éloignement.",
+            path.display()
+        ),
+        Err(e) => eprintln!("[Sons] Écriture de {} impossible : {e}", path.display()),
+    }
+}
+
+/// Le son d'interface qui accompagne un choix de menu.
+///
+/// Le jeu distingue les deux : on valide avec un déclic sec, on recule avec un son plus mat.
+/// Confondre les deux fait perdre l'information la plus utile que porte un menu sonore — savoir,
+/// sans regarder, si on vient d'avancer ou de reculer.
+fn sound_of(action: Action) -> &'static str {
+    match action {
+        Action::None => "uimenufocus",
+        Action::MainMenu | Action::Quit => "uimenucancel",
+        _ => "uimenuok",
+    }
+}
+
+/// Recense les 3 190 sons du plugin, les résout dans les archives et les décode réellement.
+///
+/// C'est la vérification que le reste du moteur ne peut pas faire : jouer une zone n'entend qu'une
+/// dizaine de sons, alors que la chaîne complète — un `FNAM` qui désigne un dossier, une extension
+/// qui a changé depuis l'écriture du record, un Vorbis ou un MPEG à dérouler — ne se juge que sur
+/// l'ensemble du catalogue. `motif` restreint l'affichage détaillé, jamais le recensement.
+fn survey_sounds(
+    vfs: Arc<VirtualFileSystem>,
+    esm_path: &std::path::Path,
+    needle: &str,
+    tour: Option<&std::path::Path>,
+) {
+    let t = Instant::now();
+    let contents = match esm::load_groups(esm_path, Some(&[b"SOUN"])) {
+        Ok(c) => c,
+        Err(e) => return eprintln!("[Sons] Plugin illisible : {e}"),
+    };
+    println!("[Sons] {} record(s) SOUN lus en {:.2?}.", contents.sounds.len(), t.elapsed());
+
+    let needle = needle.to_lowercase();
+    let mut bank = audio::bank::SoundBank::new(vfs.clone(), 1);
+    let mut by_name: Vec<(&String, &u32)> = contents.sounds_by_name.iter().collect();
+    by_name.sort();
+
+    let t = Instant::now();
+    let (mut playable, mut mute, mut seconds, mut variants) = (0u32, 0u32, 0.0f32, 0usize);
+    let mut shown = 0;
+    let mut silent: Vec<String> = Vec::new();
+    for &(name, &id) in &by_name {
+        let Some(sound) = contents.sounds.get(&id) else { continue };
+        let paths = bank.variants_of(id, sound).to_vec();
+        variants += paths.len();
+        // Une seule variante décodée par record : elles partagent le format, et en dérouler
+        // neuf mille prendrait dix minutes pour la même conclusion.
+        let clip = paths.first().and_then(|p| bank.load(p));
+        match &clip {
+            Some(c) => {
+                playable += 1;
+                seconds += c.seconds();
+            }
+            None => {
+                mute += 1;
+                silent.push(sound.file.to_lowercase());
+            }
+        }
+
+        if !needle.is_empty() && name.contains(&needle) && shown < 40 {
+            shown += 1;
+            // Le tour d'horizon porte sur le premier son trouvé : c'est le motif qui le choisit.
+            if let (Some(path), Some(clip), 1) = (tour, clip.clone(), shown) {
+                write_spatial_tour(
+                    clip,
+                    audio::mixer::Falloff {
+                        min: sound.min_distance,
+                        max: sound.max_distance,
+                        curve: sound.curve,
+                        fixed: sound.fixed_gain(),
+                    },
+                    path,
+                );
+            }
+            let detail = match &clip {
+                Some(c) => format!("{:.2} s, {} canal/aux, {} Hz", c.seconds(), c.channels, c.rate),
+                None => "INTROUVABLE".to_string(),
+            };
+            println!(
+                "  {name:<28} {:<38} {} variante(s), {:.0}-{:.0} u, -{:.1} dB{}{} — {detail}",
+                sound.file,
+                paths.len(),
+                sound.min_distance,
+                sound.max_distance,
+                sound.attenuation,
+                if sound.looping() { ", boucle" } else { "" },
+                if sound.flat() { ", plat" } else { "" },
+            );
+        }
+    }
+
+    let stats = bank.stats;
+    println!(
+        "[Sons] {playable} jouable(s), {mute} muet(s) sur {} — {variants} variante(s) au total, \
+         {:.0} s de son décodé en {:.2?}.",
+        by_name.len(),
+        seconds,
+        t.elapsed()
+    );
+    println!(
+        "[Sons] Résolution : {} fichier(s) trouvé(s) tels quels, {} après changement d'extension, \
+         {} dossier(s) de variantes, {} introuvable(s).",
+        stats.direct, stats.re_extended, stats.folders, stats.missing
+    );
+    println!(
+        "[Sons] Cache : {} clip(s) gardé(s), {:.1} Mo.",
+        stats.cached,
+        stats.cached_bytes as f32 / (1024.0 * 1024.0)
+    );
+    // Les musiques nommées par le plugin. Presque toutes désignent un morceau que le moteur ne
+    // sait pas encore déclencher — il faudrait suivre la cellule courante — mais les recenser dit
+    // au moins si leurs fichiers sont là.
+    let mut tracks: Vec<&esm::MusicTrack> = contents.music.values().collect();
+    tracks.sort_by(|a, b| a.file.cmp(&b.file));
+    let found = tracks
+        .iter()
+        .filter(|t| !t.file.is_empty())
+        .filter(|t| {
+            let path = format!("music\\{}", t.file.replace('/', "\\").to_lowercase());
+            path.ends_with('\\') || vfs.exists(&path)
+        })
+        .count();
+    println!("[Sons] Musiques (`MUSC`) : {} record(s), {found} fichier(s) présent(s).", tracks.len());
+    for track in tracks.iter().take(6) {
+        println!("  {:<52} {:+.2} dB", track.file, track.decibels);
+    }
+
+    // Les muets, rangés par dossier. Le regroupement compte plus que la liste : il montre d'un
+    // coup d'œil s'il s'agit d'un défaut de lecture — qui frapperait au hasard — ou d'assets
+    // réellement absents, qui se regroupent alors par provenance.
+    if !silent.is_empty() {
+        let mut folders: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for path in &silent {
+            let parts: Vec<&str> = path.split('\\').collect();
+            *folders.entry(parts[..parts.len().min(3) - 1].join("\\")).or_default() += 1;
+        }
+        let mut folders: Vec<_> = folders.into_iter().collect();
+        folders.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("[Sons] Les {} muets, par dossier :", silent.len());
+        for (folder, count) in folders.iter().take(12) {
+            println!("  {count:4}  {folder}\\");
+        }
+    }
+}
+
+/// Recense les types de blocs de tous les NIF dont le chemin contient `needle`.
+///
+/// C'est l'outil qui dit quelles fonctionnalités du format les assets réclament *réellement*,
+/// plutôt que celles que la spécification autorise. Il évite d'implémenter à l'aveugle : le
+/// premier usage a été de constater que les effets de Fallout NV n'emploient presque jamais de
+/// `NiParticleSystem` mais des `NiTriStrips` animés par des contrôleurs.
+fn survey_blocks(vfs: &VirtualFileSystem, needle: &str) {
+    // Les .kf sont des NIF comme les autres — même en-tête, mêmes blocs — mais ne portent que des
+    // animations. Les recenser avec le reste est le seul moyen de voir ce qu'elles contiennent.
+    let paths: Vec<String> = vfs
+        .find(needle)
+        .into_iter()
+        .filter(|p| p.ends_with(".nif") || p.ends_with(".kf"))
+        .collect();
+    println!("[Blocks] Analyse de {} fichier(s) contenant '{needle}'...", paths.len());
+
+    let mut counts: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+    let mut parsed = 0usize;
+    let mut failed = 0usize;
+    // Combien de systèmes de particules le fichier déclare, et combien le moteur sait
+    // effectivement reconstituer : l'écart mesure ce qui reste à faire.
+    let mut declared_systems = 0usize;
+    let mut recognised_systems = 0usize;
+    let mut examples: Vec<&str> = Vec::new();
+
+    for path in &paths {
+        let Ok(bytes) = vfs.read(path) else {
+            failed += 1;
+            continue;
+        };
+        match formats::nif::block_type_summary(&bytes) {
+            Ok(summary) => {
+                parsed += 1;
+                for (block_type, count) in summary {
+                    if block_type == "NiParticleSystem" {
+                        declared_systems += count;
+                    }
+                    let entry = counts.entry(block_type).or_insert((0, 0));
+                    entry.0 += count; // occurrences totales
+                    entry.1 += 1; // fichiers concernés
+                }
+            }
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
+        }
+        if let Ok(model) = formats::nif::parse(&bytes) {
+            recognised_systems += model.particle_systems.len();
+            if !model.particle_systems.is_empty() && examples.len() < 5 {
+                examples.push(path);
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, (usize, usize))> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then_with(|| a.0.cmp(&b.0)));
+
+    println!("[Blocks] {parsed} fichier(s) lu(s), {failed} illisible(s).");
+    if declared_systems > 0 {
+        println!(
+            "[Blocks] Particules : {recognised_systems}/{declared_systems} système(s) reconstitué(s) par le moteur."
+        );
+        for path in &examples {
+            println!("[Blocks]   exemple : {path}");
+        }
+    }
+    println!("[Blocks] {:<38} {:>8} {:>10}", "type de bloc", "total", "fichiers");
+    for (block_type, (total, files)) in ranked.iter().take(60) {
+        println!("[Blocks] {block_type:<38} {total:>8} {files:>10}");
+    }
+    if ranked.len() > 60 {
+        println!("[Blocks] ... et {} autre(s) type(s).", ranked.len() - 60);
+    }
+}
+
+/// Maillage habillé pris par défaut par la commande `os` : le torse masculin de base.
+const SKINNED_SAMPLE: &str = r"meshes\characters\_male\upperbody.nif";
+
+/// Vérifie qu'un maillage habillé se recolle bien à son squelette.
+///
+/// L'épreuve est celle-ci : un maillage rangé au repos et remis en pose **de repos** doit revenir
+/// exactement sur lui-même. Si l'écart n'est pas nul, c'est que la lecture est fausse quelque part
+/// — matrice de repos inverse, ordre des os, ou convention de composition — et l'erreur se lit
+/// alors en unités du jeu plutôt qu'en membres tordus à l'écran.
+fn survey_bones(vfs: &VirtualFileSystem, path: &str) {
+    let bytes = match vfs.read(render::world::SKELETON_MESH) {
+        Ok(bytes) => bytes,
+        Err(e) => return eprintln!("[Os] Squelette illisible : {e:?}"),
+    };
+    let skeleton = match formats::nif::parse_skeleton(&bytes) {
+        Ok(skeleton) => skeleton,
+        Err(e) => return eprintln!("[Os] Squelette illisible : {e:?}"),
+    };
+    println!("[Os] Squelette : {} os depuis {}.", skeleton.bones.len(), render::world::SKELETON_MESH);
+    for bone in skeleton.bones.iter().take(6) {
+        let parent = bone.parent.map_or("-", |p| skeleton.bones[p].name.as_str());
+        println!("[Os]   {} (parent {parent})", bone.name);
+    }
+
+    let rest = skeleton.rest_pose();
+
+    // L'animation de repos, sur laquelle se lisent d'un coup les deux façons dont le jeu range ses
+    // pistes : huit os en clés explicites, cinquante-deux en B-splines compressées.
+    if let Ok(bytes) = vfs.read(render::world::IDLE_ANIMATION) {
+        match formats::nif::parse_animation(&bytes) {
+            Err(e) => eprintln!("[Os] Animation illisible : {e:?}"),
+            Ok(animation) => {
+                let known = animation.tracks.iter().filter(|t| skeleton.find(&t.bone).is_some());
+                println!(
+                    "[Os] Animation '{}' : {:.2}s, {} piste(s) dont {} sur un os connu.",
+                    animation.name,
+                    animation.duration(),
+                    animation.tracks.len(),
+                    known.count(),
+                );
+
+                // Un quaternion mal déquantifié ou lu au mauvais rang n'a aucune raison de rester
+                // de norme 1 : c'est l'épreuve la plus sévère qu'on puisse faire passer à la
+                // lecture des B-splines, et elle ne coûte rien.
+                let mut worst = 0.0f32;
+                for step in 0..=20 {
+                    let time = animation.start + animation.duration() * step as f32 / 20.0;
+                    for track in &animation.tracks {
+                        let Some(q) = track.rotation.sample(time) else { continue };
+                        let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        worst = worst.max((norm - 1.0).abs());
+                    }
+                }
+                println!("[Os]   écart maximal à la norme des quaternions : {worst:.5}.");
+
+                let local = game::animation::local_pose(&skeleton, &animation, animation.start);
+                let posed = skeleton.to_world(&local);
+                for name in ["Bip01 Head", "Bip01 L Hand", "Bip01 R Foot"] {
+                    let Some(bone) = skeleton.find(name) else { continue };
+                    let (at, was) = (posed[bone].translation, rest[bone].translation);
+                    println!(
+                        "[Os]   {name} : repos ({:.0} {:.0} {:.0}) -> pose ({:.0} {:.0} {:.0})",
+                        was[0], was[1], was[2], at[0], at[1], at[2],
+                    );
+                }
+            }
+        }
+    }
+
+    // Un motif plutôt qu'un fichier : on recense alors combien de formes habillées le moteur sait
+    // rattacher au squelette, sans détailler chacune.
+    if !path.to_lowercase().ends_with(".nif") {
+        let mut dressed = 0usize;
+        let mut bare = 0usize;
+        let mut unknown: HashSet<String> = HashSet::new();
+        let paths: Vec<String> = vfs.find(path).into_iter().filter(|p| p.ends_with(".nif")).collect();
+        for file in &paths {
+            let Ok(bytes) = vfs.read(file) else { continue };
+            let Ok(model) = formats::nif::parse(&bytes) else { continue };
+            for sub in &model.submeshes {
+                match &sub.skin {
+                    None => bare += 1,
+                    Some(skin) => {
+                        dressed += 1;
+                        unknown.extend(
+                            skin.bones.iter().filter(|n| skeleton.find(n).is_none()).cloned(),
+                        );
+                    }
+                }
+            }
+        }
+        println!(
+            "[Os] '{path}' : {} fichier(s), {dressed} forme(s) habillée(s), {bare} sans habillage.",
+            paths.len()
+        );
+        let mut listed: Vec<String> = unknown.into_iter().collect();
+        listed.sort();
+        if !listed.is_empty() {
+            println!("[Os] {} os inconnus du squelette : {}", listed.len(), listed.join(", "));
+        }
+        return;
+    }
+
+    let bytes = match vfs.read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return eprintln!("[Os] '{path}' illisible : {e:?}"),
+    };
+    let model = match formats::nif::parse(&bytes) {
+        Ok(model) => model,
+        Err(e) => return eprintln!("[Os] '{path}' illisible : {e:?}"),
+    };
+
+    for (number, sub) in model.submeshes.iter().enumerate() {
+        let Some(skin) = &sub.skin else {
+            println!("[Os] Sous-maillage {number} : sans habillage.");
+            continue;
+        };
+        let missing: Vec<&str> = skin
+            .bones
+            .iter()
+            .filter(|name| skeleton.find(name).is_none())
+            .map(String::as_str)
+            .collect();
+
+        // Remise en pose de repos, sommet par sommet.
+        let mut worst = 0.0f32;
+        let mut culprit = (0usize, [0.0f32; 3], [0.0f32; 3]);
+        for (vertex, position) in sub.positions.iter().enumerate() {
+            let mut moved = [0.0f32; 3];
+            for slot in 0..formats::nif::BONES_PER_VERTEX {
+                let weight = skin.weight_of[vertex][slot];
+                if weight <= 0.0 {
+                    continue;
+                }
+                let bone = skin.bone_of[vertex][slot] as usize;
+                let Some(pose) = skeleton.find(&skin.bones[bone]).map(|b| rest[b]) else { continue };
+                let local = skin.inverse_bind[bone].apply_point(*position);
+                let world = pose.apply_point(local);
+                for a in 0..3 {
+                    moved[a] += world[a] * weight;
+                }
+            }
+            let gap = (0..3).map(|a| (moved[a] - position[a]).powi(2)).sum::<f32>().sqrt();
+            if gap > worst {
+                worst = gap;
+                culprit = (vertex, *position, moved);
+            }
+        }
+        if worst > 1.0 {
+            let (vertex, from, to) = culprit;
+            println!(
+                "[Os]   sommet {vertex} : ({:.1} {:.1} {:.1}) -> ({:.1} {:.1} {:.1}), os {:?} poids {:?}",
+                from[0], from[1], from[2], to[0], to[1], to[2],
+                skin.bone_of[vertex].map(|b| skin.bones[b as usize].as_str()),
+                skin.weight_of[vertex],
+            );
+        }
+
+        println!(
+            "[Os] Sous-maillage {number} : {} sommets, {} os, écart max au repos {worst:.4} unité(s){}.",
+            sub.positions.len(),
+            skin.bones.len(),
+            match missing.is_empty() {
+                true => String::new(),
+                false => format!(", {} os absents du squelette : {}", missing.len(), missing.join(", ")),
+            }
+        );
+    }
+}
+
+struct App {
+    opts: Options,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+
+    pressed: HashSet<KeyCode>,
+    mouse_captured: bool,
+    last_frame: Instant,
+    /// Compteur de FPS lissé, affiché dans le titre.
+    fps_accumulator: f32,
+    fps_frames: u32,
+
+    /// Le personnage : c'est lui qui décide où la caméra a le droit d'être.
+    player: Player,
+    /// La zone chargée : le sol, le solide, les vitesses et le ciel.
+    scene: Scene,
+    /// La carte son : les émetteurs du décor, les pas, la musique.
+    audio: Audio,
+    /// Position du personnage à l'image précédente, pour mesurer la distance parcourue —
+    /// c'est elle, et non le temps, qui cadence les pas.
+    last_feet: [f32; 3],
+
+    /// Le VFS monté une seule fois, partagé entre le monde et l'interface — celle-ci y puise
+    /// ses polices et ses images à la demande.
+    vfs: Option<Arc<VirtualFileSystem>>,
+    /// Réglages du moteur d'origine (`Fallout_default.ini`).
+    settings: Ini,
+    /// Libellés, écrans de chargement et noms de caractéristiques, lus dans le plugin sans
+    /// toucher au monde.
+    game_data: EsmContents,
+    menu: Menu,
+    /// La console de commandes, ouverte par `²`. Elle se superpose à tout écran et met le
+    /// monde en pause tant qu'elle est là.
+    console: Console,
+    character: Character,
+    /// Reconstruite à chaque image, gardée pour ne pas réallouer.
+    interface: DrawList,
+    /// Position du curseur dans le cadre virtuel des menus.
+    cursor: [f32; 2],
+    /// Une zone est chargée : quitter le menu pause ramène dedans.
+    world_loaded: bool,
+    /// Le chargement est demandé et démarrera à la prochaine image, une fois l'écran d'attente
+    /// affiché au moins une fois.
+    load_pending: bool,
+    /// Ce que le réticule désigne, recalculé à chaque image.
+    aimed: Option<Target>,
+    /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
+    notice: Option<(String, Instant)>,
+    /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
+    hidden: HashSet<u32>,
+    /// Un script peut retirer les commandes au joueur, le temps d'une scène.
+    controls_allowed: bool,
+    /// Les natures d'effet déjà signalées comme non appliquées : une fois suffit.
+    unapplied: HashSet<String>,
+    /// Où le joueur se tenait dehors avant d'entrer quelque part par la console.
+    ///
+    /// Une porte sait où elle ramène ; la console, non — elle dépose dans la pièce sans y avoir
+    /// laissé de chemin de retour. Sans cette mémoire, en ressortir mettrait le joueur aux
+    /// coordonnées de l'intérieur, quelque part sous le désert.
+    outdoor_feet: [f32; 3],
+}
+
+impl App {
+    fn new(opts: Options) -> Self {
+        Self {
+            opts,
+            window: None,
+            renderer: None,
+            pressed: HashSet::new(),
+            mouse_captured: false,
+            last_frame: Instant::now(),
+            fps_accumulator: 0.0,
+            fps_frames: 0,
+            player: Player::new([0.0; 3], Mode::God),
+            scene: Scene::default(),
+            // Ouverte plus tard, dans `boot` : elle a besoin des réglages du `.ini`, que le VFS
+            // seul sait retrouver.
+            audio: Audio::silent(),
+            last_feet: [0.0; 3],
+            vfs: None,
+            settings: Ini::default(),
+            game_data: EsmContents::default(),
+            menu: Menu::new(Palette::default()),
+            console: Console::default(),
+            character: Character::new(&EsmContents::default()),
+            interface: DrawList::default(),
+            cursor: [0.0, 0.0],
+            world_loaded: false,
+            load_pending: false,
+            aimed: None,
+            notice: None,
+            hidden: HashSet::new(),
+            controls_allowed: true,
+            unapplied: HashSet::new(),
+            outdoor_feet: [0.0; 3],
+        }
+    }
+
+    /// Monte le VFS, charge les polices et lit les textes du plugin.
+    ///
+    /// Seuls trois groupes de records sont décodés : le menu principal doit s'afficher tout de
+    /// suite, et le monde n'a aucune raison d'être lu tant que le joueur n'a pas demandé à y
+    /// entrer.
+    fn boot(&mut self, renderer: &mut Renderer) {
+        let vfs = match VirtualFileSystem::mount(&self.opts.data_path) {
+            Ok(v) => Arc::new(v),
+            Err(e) => {
+                eprintln!("[Main] {e}");
+                eprintln!("[Main] Indiquez le bon dossier avec --data \"<chemin vers Data>\".");
+                return;
+            }
+        };
+
+        self.settings = render::world::game_settings(&vfs);
+        renderer.load_interface(vfs.clone(), &self.settings);
+        self.menu = Menu::new(Palette::from_settings(&self.settings));
+
+        // La carte son s'ouvre ici : les volumes viennent du `.ini` du jeu, et la banque a besoin
+        // des archives montées pour indexer ses dossiers de variantes.
+        self.audio = Audio::new(&self.settings);
+        self.audio.mount(vfs.clone());
+
+        let t = Instant::now();
+        let esm_path = self.opts.data_path.join(&self.opts.esm);
+        self.game_data = esm::load_groups(&esm_path, Some(esm::INTERFACE_GROUPS)).unwrap_or_else(|e| {
+            eprintln!("[Main] Textes du plugin illisibles ({e}) : l'interface emploiera ses libellés de repli.");
+            EsmContents::default()
+        });
+        println!(
+            "[Jeu] Textes lus en {:.2?} : {} libellés, {} écran(s) de chargement, {} caractéristique(s).",
+            t.elapsed(),
+            self.game_data.texts.len(),
+            self.game_data.load_screens.len(),
+            self.game_data.actor_values.len()
+        );
+
+        self.audio.set_catalogue(SoundData::from_esm(&self.game_data));
+        self.character = Character::new(&self.game_data);
+
+        // Les écrans du jeu : ses fichiers `menus\*.xml`, ses textures et ses polices, avec les
+        // libellés du plugin pour les `&-sNom;` qu'ils contiennent.
+        let t = Instant::now();
+        let library = Library::load(vfs.clone(), &self.settings, self.game_data.texts.clone());
+        let tiles = Tiles::new(library);
+        let colors = SystemColors::from_settings(&self.settings);
+        self.menu.attach(Interface::new(tiles, colors, &self.game_data));
+        println!("[Interface] Écrans du jeu prêts en {:.2?}.", t.elapsed());
+        self.vfs = Some(vfs);
+    }
+
+    /// Ce que le HUD montre à cette image.
+    fn hud_state(&self) -> HudState {
+        // Le cap de la boussole compte depuis le nord, dans le sens des aiguilles d'une montre ;
+        // le lacet de la caméra, depuis l'est (+X) vers le nord (+Y).
+        let yaw = self.renderer.as_ref().map_or(0.0, |r| r.camera().yaw.to_degrees());
+        let prompt = self.aimed.as_ref().map(|target| Prompt {
+            verb: target.verb.clone(),
+            name: target.name.clone(),
+            count: target.count,
+            stats: self.scene.contents.items.get(&target.item).map(|item| (item.weight, item.value)),
+        });
+        // Un message reste trois secondes, puis s'efface en une.
+        let message = self.notice.as_ref().and_then(|(text, since)| {
+            let age = since.elapsed().as_secs_f32();
+            (age < 4.0).then(|| Message { text: text.clone(), alpha: (4.0 - age).min(1.0) })
+        });
+        HudState {
+            prompt,
+            health: [self.character.health, self.character.max_health],
+            action_points: [self.character.action_points, self.character.action_points],
+            heading: (90.0 - yaw).rem_euclid(360.0),
+            message,
+        }
+    }
+
+    /// Redessine l'écran courant dans la liste de commandes de l'interface.
+    fn refresh_interface(&mut self) {
+        // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
+        let hud = self.hud_state();
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let size = (renderer.size.width, renderer.size.height);
+        // Le sac et le journal ne se lisent qu'une partie lancée : avant, la machine à scripts et
+        // le plugin entier n'existent pas encore.
+        let carried = self.world_loaded.then(|| game::pipboy::Carried {
+            contents: &self.scene.contents,
+            player: self.scene.machine.player(),
+            quests: self.scene.machine.quests(),
+        });
+        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+        // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
+        // se laisse cacher par rien.
+        self.console.draw(&mut self.interface, size, &self.menu.palette);
+        renderer.set_interface(&self.interface);
+    }
+
+    /// Applique le choix d'une entrée de menu.
+    fn apply(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        match action {
+            Action::None => {}
+            Action::NewGame => {
+                self.menu.pick_load_screen(&self.game_data);
+                self.menu.go_to(Screen::Loading);
+                self.load_pending = true;
+            }
+            Action::Resume => self.enter_game(),
+            Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
+            Action::MainMenu => {
+                self.set_mouse_capture(false);
+                self.menu.go_to(Screen::Main);
+                self.audio.silence();
+                self.audio.play_title_theme();
+            }
+            Action::Quit => event_loop.exit(),
+        }
+    }
+
+    /// Revient au jeu : plus de menu, et la souris repart à la visée.
+    fn enter_game(&mut self) {
+        self.menu.go_to(Screen::Playing);
+        self.set_mouse_capture(true);
+    }
+
+    /// Charge la zone, écran d'attente à l'appui, puis entre en jeu.
+    ///
+    /// Le renderer est sorti de son `Option` le temps du chargement : l'écran de chargement a
+    /// besoin du menu et des textes en même temps que du renderer, et les emprunter tous depuis
+    /// `&mut self` d'un seul tenant serait refusé.
+    fn load_world_now(&mut self, visible: bool) {
+        let Some(vfs) = self.vfs.clone() else {
+            eprintln!("[Main] Rien à charger : aucune archive montée.");
+            return;
+        };
+        let Some(mut renderer) = self.renderer.take() else { return };
+
+        let size = (renderer.size.width, renderer.size.height);
+        let loaded = {
+            let mut screen = LoadingScreen {
+                menu: &mut self.menu,
+                list: &mut self.interface,
+                data: &self.game_data,
+                character: &self.character,
+                size,
+                visible,
+            };
+            install_scene(&self.opts, &mut renderer, &vfs, &mut screen)
+        };
+
+        (self.player, self.scene) = loaded;
+        self.renderer = Some(renderer);
+        self.world_loaded = true;
+
+        // Le son suit la zone : catalogue, émetteurs posés, et l'heure qu'il est — c'est elle qui
+        // départage la musique de jour de celle de nuit. Les émetteurs sont copiés et non pris :
+        // ressortir d'une cellule close doit pouvoir les remettre.
+        self.audio.set_emitters(self.scene.emitters.clone());
+        self.audio.set_hour(self.scene.sky.hour());
+        self.last_feet = self.player.feet;
+
+        self.enter_game();
+
+        // Entrer d'emblée quelque part, quand la ligne de commande le demande.
+        if let Some(name) = self.opts.cellule.clone() {
+            self.enter_command(Some(&name));
+        }
+    }
+
+    /// Ce que la ligne de commande demande une fois le monde en place : ses lignes de console,
+    /// puis l'écran à ouvrir. Séparé de `load_world_now`, qui n'a pas la boucle d'événements que
+    /// les commandes réclament.
+    fn after_load(&mut self, event_loop: &ActiveEventLoop) {
+        for line in self.opts.commands.clone() {
+            let before = self.console.line_count();
+            self.run_command(&line, event_loop);
+            // Recopié sur la sortie standard : une capture n'a pas de console à l'écran, et c'est
+            // pourtant là que la commande dit ce qu'elle a fait.
+            for answer in self.console.lines_since(before) {
+                println!("[Console] {line} : {answer}");
+            }
+        }
+        if let (true, Some(screen)) = (self.opts.skip_menu, self.opts.screen) {
+            self.set_mouse_capture(false);
+            self.menu.go_to(screen);
+            self.menu.next_pipboy_tab(self.opts.pipboy_tab);
+            self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
+        }
+    }
+
+    /// Ouvre ou ferme la console.
+    fn toggle_console(&mut self) {
+        if self.console.toggle() {
+            // Les touches encore enfoncées appartiennent au jeu, pas à la console : sans ce
+            // nettoyage, le personnage continuerait d'avancer pendant qu'on tape.
+            self.pressed.clear();
+            self.set_mouse_capture(false);
+        } else if self.menu.screen == Screen::Playing {
+            self.set_mouse_capture(true);
+        }
+    }
+
+    /// Une touche pendant que la console est ouverte : elle lui appartient entièrement, jeu et
+    /// menus compris. Les répétitions y sont les bienvenues — on efface en maintenant la touche.
+    fn console_key(&mut self, code: KeyCode, text: Option<&str>, event_loop: &ActiveEventLoop) {
+        match code {
+            KeyCode::Backquote | KeyCode::Escape => self.toggle_console(),
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Some(line) = self.console.submit() {
+                    self.run_command(&line, event_loop);
+                }
+            }
+            KeyCode::Backspace => self.console.backspace(),
+            KeyCode::ArrowUp => self.console.recall(-1),
+            KeyCode::ArrowDown => self.console.recall(1),
+            KeyCode::PageUp => self.console.scroll_by(8),
+            KeyCode::PageDown => self.console.scroll_by(-8),
+            // La capture reste accessible : c'est souvent la console elle-même qu'on veut
+            // montrer, ou l'effet qu'on vient d'y régler.
+            KeyCode::F2 => self.screenshot(),
+            // Tout le reste est de la frappe, et vient du *texte* produit par la touche : lui
+            // seul connaît la disposition du clavier. La touche d'ouverture n'arrive jamais
+            // ici, elle est prise au-dessus.
+            _ => {
+                if let Some(text) = text {
+                    self.console.type_text(text);
+                }
+            }
+        }
+    }
+
+    /// Exécute une ligne de console.
+    fn run_command(&mut self, line: &str, event_loop: &ActiveEventLoop) {
+        let command = match game::console::parse(line) {
+            Ok(command) => command,
+            Err(message) => return self.console.print(message),
+        };
+
+        match command {
+            Cmd::Aide => {
+                for (name, what) in game::console::HELP {
+                    self.console.print(format!("  {name:<18} {what}"));
+                }
+            }
+
+            Cmd::GameMode(mode) => {
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                let eye = renderer.camera().position;
+                let changed = self.player.set_mode(mode, eye, &self.scene.movement);
+                self.console.print(match changed {
+                    true => format!("Mode : {}.", mode.label()),
+                    false => format!("Déjà en {}.", mode.label()),
+                });
+            }
+
+            Cmd::Teleport(position) => {
+                self.player.feet = position;
+                self.player.vertical_speed = 0.0;
+                self.player.on_ground = false;
+                // À pied, on dégage le personnage du décor : se poser dans un mur au chiffre
+                // près est la façon normale de rater une téléportation.
+                let eye = match self.player.mode {
+                    Mode::God => position,
+                    Mode::FirstPerson => {
+                        self.player.settle(&self.scene.collision);
+                        self.player.eye(&self.scene.movement)
+                    }
+                };
+                self.last_feet = self.player.feet;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_camera_position(eye);
+                }
+                self.console.print(format!("Arrivé en ({:.0}, {:.0}, {:.0}).", eye[0], eye[1], eye[2]));
+            }
+
+            Cmd::Regard(yaw, pitch) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    let position = renderer.camera().position;
+                    renderer.set_camera_pose(position, yaw, pitch);
+                }
+                self.aim_now();
+            }
+
+            Cmd::Activer => {
+                self.aim_now();
+                match self.aimed.as_ref() {
+                    Some(target) => self.console.print(format!("Activé : {}.", target.prompt)),
+                    None => self.console.print("Rien sous le réticule."),
+                }
+                self.use_what_is_aimed_at();
+            }
+
+            Cmd::Ou => {
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                let p = renderer.camera().position;
+                let cell = |v: f32| (v / CELL_SIZE).floor() as i32;
+                let report = format!(
+                    "({:.0}, {:.0}, {:.0}) — cellule {} {} — {} — {}",
+                    p[0], p[1], p[2],
+                    cell(p[0]), cell(p[1]),
+                    self.scene.sky.clock(),
+                    self.player.mode.label(),
+                );
+                self.console.print(report);
+            }
+
+            Cmd::Heure(hour) => {
+                self.scene.sky.set_hour(hour);
+                self.audio.set_hour(hour);
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_atmosphere(self.scene.sky.atmosphere());
+                }
+                self.console.print(format!("Il est {}.", self.scene.sky.clock()));
+            }
+
+            Cmd::Occlusion(strength) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let (_, debug) = renderer.ambient_occlusion();
+                renderer.set_ambient_occlusion(strength, debug);
+                self.console.print(match strength > 0.0 {
+                    true => format!("Occlusion ambiante : force {strength}."),
+                    false => "Occlusion ambiante éteinte.".to_string(),
+                });
+            }
+
+            Cmd::OcclusionVue(debug) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let (strength, _) = renderer.ambient_occlusion();
+                renderer.set_ambient_occlusion(strength, debug);
+                self.console.print(match debug {
+                    true => "Occlusion seule : blanc = plein ciel, noir = recoin fermé.",
+                    false => "Retour à l'image.",
+                });
+            }
+
+            Cmd::Ombres(side) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.set_shadows(side);
+                self.console.print(match renderer.shadows() {
+                    0 => "Ombres portées éteintes.".to_string(),
+                    side => format!("Ombres portées : {side} texels par cascade."),
+                });
+            }
+
+            Cmd::Expo(bias) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let (_, bloom) = renderer.tonemap();
+                renderer.set_tonemap(bias, bloom);
+                self.console.print(format!("Luminosité : {bias} fois celle de l'heure."));
+            }
+
+            Cmd::Bloom(force) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let (bias, _) = renderer.tonemap();
+                renderer.set_tonemap(bias, force);
+                self.console.print(match force > 0.0 {
+                    true => format!("Bloom : force {force}."),
+                    false => "Bloom éteint.".to_string(),
+                });
+            }
+
+            Cmd::Vent(force) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.set_wind(force);
+                self.console.print(match force > 0.0 {
+                    true => format!("Vent : {force} fois celui de la météo."),
+                    false => "Vent coupé : la végétation ne bouge plus.".to_string(),
+                });
+            }
+
+            Cmd::Culling(state) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.culling_enabled = state.unwrap_or(!renderer.culling_enabled);
+                self.console.print(match renderer.culling_enabled {
+                    true => "Élimination hors champ activée.",
+                    false => "Élimination hors champ désactivée : tout est soumis au GPU.",
+                });
+            }
+
+            Cmd::Capture => {
+                self.screenshot();
+                self.console.print("Capture enregistrée dans screenshot.png.");
+            }
+
+            Cmd::Quete(name, stage) => self.quest_command(&name, stage),
+
+            Cmd::Cellule(name) => self.enter_command(name.as_deref()),
+
+            Cmd::AjouterObjet(name, count) => self.add_item_command(&name, count),
+
+            Cmd::Scripts => {
+                let machine = &self.scene.machine;
+                let report = &machine.report;
+                self.console.print(format!(
+                    "{} script(s) liés, {} instance(s) posée(s), {} objet(s) visable(s). \
+                     {:.1} % des appels du jeu tombent sur une fonction tenue.",
+                    machine.routine_count(),
+                    machine.instance_count(),
+                    self.scene.reachables().len(),
+                    report.coverage() * 100.0,
+                ));
+                // Ce qui a réellement manqué depuis le chargement, et non ce qui pourrait
+                // manquer : la liste se remplit à l'usage, ce qui la rend beaucoup plus courte
+                // et beaucoup plus utile que le catalogue des fonctions non tenues.
+                let unmet = machine.unmet_functions().to_vec();
+                match unmet.is_empty() {
+                    true => self.console.print("Aucune fonction manquante rencontrée jusqu'ici."),
+                    false => {
+                        self.console.print(format!("{} manque(s) rencontré(s) :", unmet.len()));
+                        for line in unmet.iter().take(12) {
+                            self.console.print(format!("  {line}"));
+                        }
+                    }
+                }
+            }
+
+            Cmd::Effacer => self.console.clear_log(),
+            Cmd::Quitter => event_loop.exit(),
+        }
+    }
+
+    /// Le joueur appuie sur E : ce qu'il vise reçoit son activation.
+    ///
+    /// L'ordre suit celui du moteur d'origine, et il compte : le script parle **avant** le moteur,
+    /// et peut lui interdire de parler. Un `begin OnActivate` qui ne rappelle pas `Activate` est
+    /// la façon dont le jeu verrouille une porte, refuse un terminal, ou remplace l'ouverture d'un
+    /// coffre par une réplique.
+    fn use_what_is_aimed_at(&mut self) {
+        let Some(target) = self.aimed.clone() else {
+            println!("[Jeu] E : rien sous le réticule.");
+            return;
+        };
+        println!("[Jeu] E : « {} » (0x{:08X}).", target.prompt, target.form);
+        let player = 0x14;
+
+        let outcome = self.scene.machine.activate(target.form, player);
+        self.apply_script_effects();
+        if outcome == game::script::Activation::Handled {
+            return;
+        }
+
+        // Le moteur fait ce qu'il fait par défaut : ramasser ce qui se porte, ouvrir les portes.
+        let Some(item) = self.scene.reachables().get(target.form) else { return };
+        if item.is_portable() {
+            let (base, count, position) = (item.item, item.count, item.position);
+            self.pick_up(target.form, base, count, position);
+            return;
+        }
+        // Le son d'abord : il se déclenche là où la porte est, pas là où l'on arrive. Le jouer
+        // après la téléportation le ferait sonner à l'autre bout de la carte.
+        let (sound, position, teleport) = (item.open_sound, item.position, item.teleport);
+        self.audio.play_at(sound, position);
+        let Some(teleport) = teleport else { return };
+
+        // Où mène cette porte : la cellule qui contient la porte d'en face. Le plugin ne le dit
+        // pas autrement — une porte nomme sa jumelle, jamais un lieu.
+        //
+        // Une cellule **extérieure** compte pour le dehors, c'est-à-dire pour le lieu 0. Les 30 096
+        // cellules du désert ne sont pas des lieux distincts : elles forment un seul monde, déjà
+        // chargé. Les confondre avec des pièces closes faisait échouer tout chemin retour — le
+        // moteur essayait de monter Goodsprings comme on monte un saloon.
+        let destination = self
+            .scene
+            .contents
+            .door_cells
+            .get(&teleport.door)
+            .copied()
+            .filter(|cell| self.scene.contents.interiors.contains_key(cell))
+            .unwrap_or(0);
+        if !self.go_to(destination) {
+            return;
+        }
+
+        self.player.feet = teleport.position;
+        self.player.vertical_speed = 0.0;
+        self.player.on_ground = false;
+        // Le `XTEL` donne la position des **pieds**. En vol libre, la prendre telle quelle collait
+        // la caméra au plancher, et l'on ressortait de chaque porte le nez dans le parquet.
+        let eye = match self.player.mode {
+            Mode::God => self.player.eye(&self.scene.movement),
+            Mode::FirstPerson => {
+                self.player.settle(self.scene.solid());
+                self.player.eye(&self.scene.movement)
+            }
+        };
+        self.last_feet = self.player.feet;
+        if let Some(renderer) = self.renderer.as_mut() {
+            // Le `XTEL` porte l'orientation d'arrivée : on ressort face à ce que la porte
+            // regarde, et non dans la direction où l'on marchait.
+            let yaw = teleport.rotation[2].to_degrees();
+            let pitch = renderer.camera().pitch.to_degrees();
+            renderer.set_camera_pose(eye, yaw, pitch);
+        }
+    }
+
+    /// Ramasse une référence posée : elle entre dans le sac, et quitte la scène.
+    ///
+    /// Quitter la scène, c'est trois choses distinctes, parce que trois systèmes la gardaient : le
+    /// réticule ne doit plus la viser, le renderer ne doit plus la dessiner, et la physique ne doit
+    /// plus la faire rouler si c'est un objet libre du dehors.
+    fn pick_up(&mut self, form: u32, item: u32, count: i32, position: [f32; 3]) {
+        let kind = self.scene.contents.items.get(&item).map(|i| i.kind);
+        let note = kind == Some(esm::ItemKind::Note);
+        self.scene.machine.pick_up(form, item, count, note);
+        self.hidden.insert(form);
+
+        let location = self.scene.interiors.get(&self.scene.here).map_or(0, |m| m.location);
+        if let Some(renderer) = self.renderer.as_mut() {
+            let mut erased = renderer.hide_at(position, location);
+            if self.scene.here == 0 {
+                if let Some(body) = self.scene.physics.retire_at(position) {
+                    renderer.hide_body(body);
+                    erased += 1;
+                }
+            }
+            if erased == 0 {
+                println!("[Jeu] 0x{form:08X} ramassé, mais aucune instance à cette position.");
+            }
+        }
+
+        // Le bruit du jeu pour chaque famille d'objets : une arme ne se ramasse pas comme un
+        // chiffon.
+        self.audio.play_interface(match kind {
+            Some(esm::ItemKind::Weapon) => "uiitemgunssmallup",
+            Some(esm::ItemKind::Apparel) => "uiitemsclothingup",
+            Some(esm::ItemKind::Ammo) => "uiitemsammobbsup",
+            _ => "uiitemgenericup",
+        });
+        let name = self.scene.contents.names.get(&item).cloned().unwrap_or_else(|| format!("{item:08X}"));
+        let added = self.scene.contents.texts.get("saddeditem").cloned().unwrap_or_else(|| "ajouté".into());
+        let message = match count > 1 {
+            true => format!("{name} ({count}) {added}."),
+            false => format!("{name} {added}."),
+        };
+        self.console.print(message.clone());
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// `additem <objet> [n]` : par nom d'éditeur, ou par FormID en hexadécimal comme dans la
+    /// console du jeu (`additem f 100` pour cent capsules).
+    fn add_item_command(&mut self, name: &str, count: i32) {
+        if !self.world_loaded {
+            self.console.print("Aucune partie en cours : lancez-en une avant de remplir le sac.");
+            return;
+        }
+        let contents = &self.scene.contents;
+        let form = contents
+            .forms_by_name
+            .get(&name.to_lowercase())
+            .copied()
+            .or_else(|| u32::from_str_radix(name.trim_start_matches("0x"), 16).ok())
+            .filter(|form| contents.items.contains_key(form));
+        let Some(form) = form else {
+            self.console.print(format!("'{name}' n'est pas un objet qu'on peut porter."));
+            return;
+        };
+        let label = contents.names.get(&form).cloned().unwrap_or_else(|| format!("{form:08X}"));
+        match contents.items[&form].kind {
+            esm::ItemKind::Note => self.scene.machine.pick_up(0, form, 1, true),
+            _ => self.scene.machine.give(form, count),
+        }
+        let held = self.scene.machine.player().inventory.get(&form).copied().unwrap_or(0);
+        self.console.print(format!("{label} : {held} dans le sac."));
+    }
+
+    /// `cellule <nom>` entre dans une cellule close, `cellule` seul en ressort.
+    ///
+    /// Sans argument on revient dehors, à la position qu'on y avait laissée : c'est le seul moyen
+    /// de ressortir d'une pièce où l'on est entré par la console, faute d'y être arrivé par une
+    /// porte qui en connaîtrait le chemin retour.
+    fn enter_command(&mut self, name: Option<&str>) {
+        let Some(name) = name else {
+            let outside = self.outdoor_feet;
+            if self.go_to(0) {
+                self.place_player_at(outside);
+            }
+            return;
+        };
+
+        let Some(&cell) = self.scene.contents.forms_by_name.get(&name.to_lowercase()) else {
+            self.console.print(format!("Aucun lieu ne s'appelle '{name}'."));
+            return;
+        };
+        let Some(interior) = self.scene.contents.interiors.get(&cell) else {
+            self.console.print(format!("'{name}' existe, mais n'est pas une cellule close."));
+            return;
+        };
+
+        // Où atterrir : le seuil que le jeu lui-même désigne. Une porte qui mène ici porte dans son
+        // `XTEL` l'endroit exact où le joueur doit se retrouver debout — c'est la seule position
+        // dont on sache qu'elle est dans la pièce et pas dans un mur. La position de la porte
+        // elle-même ne conviendrait pas : elle est *dans* la cloison, et le dégagement du décor
+        // solide poussait alors le joueur sur le toit.
+        let landing = arrival_inside(&self.scene.contents, cell)
+            .or_else(|| interior.references.first().map(|r| r.position));
+        let Some(landing) = landing else {
+            self.console.print(format!("'{name}' n'a aucun seuil connu où déposer le joueur."));
+            return;
+        };
+
+        if self.scene.here == 0 {
+            self.outdoor_feet = self.player.feet;
+        }
+        if self.go_to(cell) {
+            self.place_player_at(landing);
+        }
+    }
+
+    /// Pose le joueur à un endroit, le dégage du décor, et y amène la caméra.
+    ///
+    /// Un point de vue imposé en ligne de commande l'emporte : `--camera` sert justement à cadrer
+    /// une capture, et se laisser recentrer sur un seuil la rendrait inutilisable.
+    fn place_player_at(&mut self, feet: [f32; 3]) {
+        if self.opts.camera_pos.is_some() {
+            return;
+        }
+        self.player.feet = feet;
+        self.player.vertical_speed = 0.0;
+        self.player.on_ground = false;
+        let eye = match self.player.mode {
+            Mode::God => self.player.eye(&self.scene.movement),
+            Mode::FirstPerson => {
+                self.player.settle(self.scene.solid());
+                self.player.eye(&self.scene.movement)
+            }
+        };
+        self.last_feet = self.player.feet;
+        if let Some(renderer) = self.renderer.as_mut() {
+            let camera = renderer.camera();
+            let (yaw, pitch) = (camera.yaw.to_degrees(), camera.pitch.to_degrees());
+            renderer.set_camera_pose(eye, yaw, pitch);
+        }
+    }
+
+    /// Emmène le joueur dans un lieu : le dehors (`0`) ou une cellule close, montée au besoin.
+    ///
+    /// Renvoie `false` si le lieu n'a pas pu être ouvert — la porte reste alors close et le joueur
+    /// où il est, ce qui vaut mieux que de le déposer dans le vide.
+    fn go_to(&mut self, cell: u32) -> bool {
+        if cell == self.scene.here {
+            return true;
+        }
+        // Monter la cellule si c'est la première fois qu'on y entre. Les suivantes sont gratuites :
+        // sa géométrie n'a jamais quitté la mémoire vidéo.
+        if cell != 0 && !self.scene.interiors.contains_key(&cell) {
+            let Some(renderer) = self.renderer.as_mut() else { return false };
+            let location = self.scene.next_location.max(1);
+            let rig = self.scene.cast.as_ref().map(|cast| cast.rig());
+            let Some(vfs) = self.vfs.clone() else { return false };
+            let contents = self.scene.contents.clone();
+            let mounted = render::interior::mount(
+                renderer,
+                &vfs,
+                &contents,
+                &mut self.scene.machine,
+                rig,
+                cell,
+                location,
+            );
+            match mounted {
+                Ok(mounted) => {
+                    self.scene.next_location = location + 1;
+                    self.scene.interiors.insert(cell, mounted);
+                }
+                Err(reason) => {
+                    self.console.print(format!("Cette porte ne mène nulle part : {reason}."));
+                    eprintln!("[Main] Cellule 0x{cell:08X} non montée : {reason}");
+                    return false;
+                }
+            }
+        }
+
+        self.scene.here = cell;
+        let (location, lights, emitters, name, air) = match self.scene.interiors.get(&cell) {
+            Some(mounted) => (
+                mounted.location,
+                mounted.lights.clone(),
+                mounted.emitters.clone(),
+                mounted.name.clone(),
+                mounted.atmosphere,
+            ),
+            None => (
+                0,
+                self.scene.lights.clone(),
+                self.scene.emitters.clone(),
+                String::new(),
+                self.scene.sky.atmosphere(),
+            ),
+        };
+        let shadows = self.opts.shadows;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.enter(location);
+            renderer.set_lights(lights);
+            // Tout de suite, et pas à l'image suivante : une capture d'écran ne passe pas par la
+            // boucle de jeu, et montrerait sinon le ciel de la Mojave au plafond du saloon.
+            renderer.set_atmosphere(air);
+            // Aucune ombre portée sous un toit. Ce que le plugin appelle la directionnelle d'une
+            // cellule close n'est pas un astre : c'est une lampe fictive, sans position ni
+            // trajectoire, que le moteur d'origine emploie pour que les murs ne soient pas
+            // parfaitement plats. Lui faire projeter des ombres dessinerait dans le saloon
+            // l'ombre franche d'un soleil qui n'existe pas — et paierait trois cascades pour ça.
+            renderer.set_shadows(match cell {
+                0 => shadows,
+                _ => 0,
+            });
+        }
+        // Le décor sonore change de lieu avec le reste : le vent du désert n'a rien à faire dans
+        // une cave, et le générateur de la cave rien à faire dehors.
+        self.audio.set_emitters(emitters);
+        let where_to = match name.is_empty() {
+            true => "Retour à l'extérieur.".to_string(),
+            false => format!("Vous entrez : {name}."),
+        };
+        println!("[Jeu] {where_to}");
+        self.console.print(where_to);
+        true
+    }
+
+    /// Recalcule ce que le réticule désigne.
+    ///
+    /// Un seul endroit pour deux appelants — la boucle de jeu et la capture d'écran — parce qu'une
+    /// capture qui viserait autrement que le jeu ne vérifierait rien.
+    fn aim_now(&mut self) {
+        let Some(renderer) = self.renderer.as_ref() else { return };
+        let camera = renderer.camera();
+        let (eye, forward) = (camera.position, camera.forward());
+        let hidden = &self.hidden;
+        let found = self.scene.reachables().aim(eye, forward, &|form| hidden.contains(&form));
+        self.aimed = found;
+    }
+
+    /// Montre l'état d'une quête, ou l'amène à une étape.
+    ///
+    /// Amener une quête à une étape n'est pas de la triche mais la seule voie de vérification :
+    /// atteindre la même étape en jouant demanderait le dialogue, le combat et l'inventaire, dont
+    /// aucun n'existe. Le franchissement passe par la machine et non par un raccourci, si bien
+    /// que ce qui se produit est exactement ce qui se produirait en jeu.
+    fn quest_command(&mut self, name: &str, stage: Option<u16>) {
+        // Le plugin entier, et non `game_data` : celui-là ne contient que les libellés de
+        // l'interface, et aucune quête n'y figure.
+        let Some(&form) = self.scene.contents.forms_by_name.get(&name.to_lowercase()) else {
+            self.console.print(format!("Aucune quête ne s'appelle '{name}'."));
+            return;
+        };
+        let Some(quest) = self.scene.contents.quests.get(&form).cloned() else {
+            self.console.print(format!("'{name}' existe, mais n'est pas une quête."));
+            return;
+        };
+
+        if let Some(stage) = stage {
+            if !quest.stages.iter().any(|s| s.index == stage) {
+                let known: Vec<String> = quest.stages.iter().map(|s| s.index.to_string()).collect();
+                self.console.print(format!(
+                    "L'étape {stage} n'existe pas. Étapes connues : {}.",
+                    known.join(", ")
+                ));
+                return;
+            }
+            self.scene.machine.set_stage(form, stage);
+            self.apply_script_effects();
+        }
+
+        let Some(state) = self.scene.machine.quests().get(&form).cloned() else { return };
+        let title = match quest.name.is_empty() {
+            true => quest.editor_id.clone(),
+            false => quest.name.clone(),
+        };
+        self.console.print(format!(
+            "« {title} » — {}, étape {} sur {} connue(s){}.",
+            if state.completed {
+                "terminée"
+            } else if state.running {
+                "en cours"
+            } else {
+                "pas commencée"
+            },
+            state.stage,
+            quest.stages.len(),
+            match state.objectives_displayed.len() {
+                0 => String::new(),
+                n => format!(", {n} objectif(s) affiché(s)"),
+            }
+        ));
+
+        // Le texte du journal de l'étape atteinte : c'est ce que le Pip-Boy affichera.
+        if let Some(entry) = quest
+            .stages
+            .iter()
+            .find(|s| s.index == state.stage)
+            .and_then(|s| s.entries.iter().find(|e| !e.text.is_empty()))
+        {
+            self.console.print(format!("  {}", entry.text));
+        }
+        let player = self.scene.machine.player();
+        self.console.print(format!("  Joueur : {} XP, karma {}.", player.xp, player.karma));
+    }
+
+    /// Applique ce que les scripts ont demandé pendant l'image.
+    fn apply_script_effects(&mut self) {
+        for effect in self.scene.machine.drain_effects() {
+            match effect {
+                game::script::Effect::Message(text) => self.console.print(text),
+                // La référence cesse d'être visable et de penser — la machine s'en charge — mais
+                // son maillage reste dessiné : le renderer groupe ses instances par modèle et ne
+                // sait pas encore en retrouver une par son FormID.
+                game::script::Effect::Shown { form, visible } => {
+                    match visible {
+                        true => self.hidden.remove(&form),
+                        false => self.hidden.insert(form),
+                    };
+                }
+                game::script::Effect::Removed(form) => {
+                    self.hidden.insert(form);
+                }
+                game::script::Effect::PlayerControls(allowed) => {
+                    self.controls_allowed = allowed;
+                }
+                game::script::Effect::StageReached { quest, stage } => {
+                    let name = self
+                        .scene
+                        .contents
+                        .quests
+                        .get(&quest)
+                        .map(|q| q.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("{quest:08X}"));
+                    self.console.print(format!("Quête « {name} » : étape {stage}."));
+                }
+                // Reconnu, pas appliqué. On ne le dit qu'une fois par nature d'effet, sans quoi
+                // un script bavard remplirait la console.
+                other => {
+                    let label = match other {
+                        game::script::Effect::Moved { .. } => "déplacer un objet",
+                        game::script::Effect::MapMarker(_) => "révéler un lieu sur la carte",
+                        _ => "un effet",
+                    };
+                    if self.unapplied.insert(label.to_string()) {
+                        self.console.print(format!("Les scripts demandent : {label} — pas encore fait."));
+                    }
+                }
+            }
+        }
+    }
+
+    fn screenshot(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let size = (renderer.size.width, renderer.size.height);
+        save_screenshot(renderer, std::path::Path::new("screenshot.png"), size);
+    }
+
+    /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
+    fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+        if self.menu.screen.wants_cursor() {
+            match code {
+                KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS => {
+                    let delta = if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) { -1 } else { 1 };
+                    let before = self.menu.selection();
+                    self.menu.move_selection(delta, &self.game_data);
+                    if self.menu.selection() != before {
+                        self.audio.play_interface(match self.menu.screen {
+                            Screen::Pipboy => "uipipboyscroll",
+                            _ => "uimenufocus",
+                        });
+                    }
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                    let action = self.menu.activate(&self.game_data);
+                    self.audio.play_interface(sound_of(action));
+                    self.apply(action, event_loop);
+                }
+                KeyCode::ArrowLeft | KeyCode::ArrowRight if self.menu.screen == Screen::Pipboy => {
+                    self.menu.next_pipboy_tab(if code == KeyCode::ArrowLeft { -1 } else { 1 });
+                    self.audio.play_interface("uipipboymode");
+                }
+                // Les rubriques d'un onglet, sous la main gauche : Q et D sur un clavier AZERTY,
+                // là où A et D tombent sur un clavier américain — winit nomme les touches par leur
+                // position.
+                KeyCode::KeyA | KeyCode::KeyD if self.menu.screen == Screen::Pipboy => {
+                    if self.menu.next_pipboy_sub_tab(if code == KeyCode::KeyA { -1 } else { 1 }) {
+                        self.audio.play_interface("uipipboytab");
+                    }
+                }
+                // Depuis un écran de jeu, on revient au monde ; depuis le menu principal, il n'y
+                // a nulle part où revenir.
+                KeyCode::Escape | KeyCode::Tab
+                    if self.world_loaded && matches!(self.menu.screen, Screen::Pause | Screen::Pipboy) =>
+                {
+                    self.enter_game()
+                }
+                KeyCode::F2 => self.screenshot(),
+                _ => {}
+            }
+            return;
+        }
+
+        match code {
+            KeyCode::Escape => {
+                self.set_mouse_capture(false);
+                self.menu.go_to(Screen::Pause);
+            }
+            KeyCode::Tab => {
+                self.set_mouse_capture(false);
+                self.menu.go_to(Screen::Pipboy);
+            }
+            KeyCode::KeyC => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.culling_enabled = !renderer.culling_enabled;
+                println!(
+                    "[Rendu] Culling frustum {}.",
+                    if renderer.culling_enabled { "activé" } else { "désactivé" }
+                );
+            }
+            // La touche du jeu d'origine, et celle qu'on cherche instinctivement.
+            KeyCode::KeyE => self.use_what_is_aimed_at(),
+            KeyCode::F2 => self.screenshot(),
+            _ => {}
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // Le chargement n'est lancé qu'à l'image suivant sa demande : l'écran d'attente est
+        // ainsi déjà affiché quand la boucle d'événements cesse de répondre.
+        if self.load_pending {
+            self.load_pending = false;
+            self.load_world_now(true);
+            self.after_load(event_loop);
+
+            if let Some(path) = self.opts.screenshot.clone() {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    let hour = self.scene.sky.hour();
+                    advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
+                }
+                // La capture sort avant la première image de jeu : sans ces deux appels, elle
+                // montrerait le monde sans rien de ce qui se dessine par-dessus, et ne pourrait
+                // donc rien vérifier du réticule ni de ce qu'il désigne.
+                self.aim_now();
+                self.refresh_interface();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    save_screenshot(renderer, &path, self.opts.size);
+                }
+                event_loop.exit();
+                return;
+            }
+        }
+
+        self.refresh_interface();
+
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        // Sans monde chargé, il n'y a que le menu : inutile de parcourir une scène vide, et le
+        // fond noir vaut mieux que la couleur de ciel.
+        let outcome = if self.world_loaded { renderer.render() } else { renderer.render_interface_only() };
+
+        match outcome {
+            Ok(()) => {}
+            // Surface périmée (redimensionnement pendant le rendu) : on la reconfigure.
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                let size = renderer.size;
+                renderer.resize(size);
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                eprintln!("[GPU] Mémoire GPU épuisée, arrêt.");
+                event_loop.exit();
+            }
+            Err(e) => eprintln!("[GPU] Erreur de rendu : {e:?}"),
+        }
+    }
+
+    /// -1 / 0 / +1 selon l'état des deux touches d'un axe.
+    fn axis(&self, positive: KeyCode, negative: KeyCode) -> f32 {
+        f32::from(self.pressed.contains(&positive)) - f32::from(self.pressed.contains(&negative))
+    }
+
+    fn set_mouse_capture(&mut self, capture: bool) {
+        let Some(window) = &self.window else { return };
+        if capture {
+            // `Locked` (souris figée, deltas bruts) n'est pas supporté partout ; `Confined`
+            // est le repli habituel sur Windows.
+            let grabbed = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            if grabbed.is_err() {
+                return;
+            }
+        } else if window.set_cursor_grab(CursorGrabMode::None).is_err() {
+            return;
+        }
+        window.set_cursor_visible(!capture);
+        self.mouse_captured = capture;
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
+        }
+
+        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some();
+        let attrs = Window::default_attributes()
+            .with_title("Fallout: New Vegas - REngine")
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.opts.size.0, self.opts.size.1))
+            .with_visible(!headless);
+
+        let window = Arc::new(event_loop.create_window(attrs).expect("création de la fenêtre impossible"));
+        let mut renderer = pollster::block_on(Renderer::new(window.clone()));
+        renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
+        renderer.set_shadows(self.opts.shadows);
+        renderer.set_tonemap(self.opts.expo, self.opts.bloom);
+        renderer.set_wind(self.opts.vent);
+
+        // Une image vide avant tout le reste : la fenêtre apparaît immédiatement, au lieu de
+        // rester un rectangle blanc « ne répond pas » pendant le montage des archives.
+        if !headless {
+            let _ = renderer.render_interface_only();
+        }
+        self.boot(&mut renderer);
+
+        self.window = Some(window.clone());
+        self.renderer = Some(renderer);
+
+        // Mode capture : tout se fait ici. Une fenêtre invisible ne reçoit jamais
+        // `RedrawRequested`, donc attendre cet événement pour charger la scène bloquerait
+        // indéfiniment.
+        if headless {
+            match self.opts.screen {
+                // Un écran seul : rien à charger, on le pose et on le capture tel quel.
+                Some(screen) if !self.opts.skip_menu => {
+                    self.menu.pick_load_screen(&self.game_data);
+                    self.menu.go_to(screen);
+                    self.menu.next_pipboy_tab(self.opts.pipboy_tab);
+                    self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
+                    if screen == Screen::Loading {
+                        self.menu.set_progress(0.42, "Lecture des maillages");
+                    }
+                    self.refresh_interface();
+                }
+                _ => {
+                    self.load_world_now(false);
+                    self.after_load(event_loop);
+                    // Une capture doit montrer ce que le joueur verrait, interface comprise. Sans
+                    // ces deux appels elle rend le monde nu : ni réticule, ni nom de ce qu'on
+                    // vise, et rien de ce qui s'affiche par-dessus ne peut donc être vérifié.
+                    self.aim_now();
+                    self.refresh_interface();
+                }
+            }
+            let Some(renderer) = self.renderer.as_mut() else {
+                event_loop.exit();
+                return;
+            };
+            if let Some(path) = self.opts.screenshot.clone() {
+                let hour = self.scene.sky.hour();
+                advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
+                save_screenshot(renderer, &path, self.opts.size);
+            }
+            if let Some(frames) = self.opts.bench {
+                let average = renderer.frame_time(frames, self.opts.size.0, self.opts.size.1);
+                println!(
+                    "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",
+                    average.as_secs_f64() * 1000.0,
+                    1.0 / average.as_secs_f64(),
+                    renderer.stats.draw_calls,
+                    renderer.stats.instances_drawn,
+                    renderer.stats.instances_total
+                );
+            }
+            event_loop.exit();
+            return;
+        }
+
+        // Le menu principal n'a de sens que pour une partie. Le mode démo montre un modèle, et
+        // `--play` sert à retomber sur l'ancien comportement pour travailler sur le rendu.
+        match self.opts.screen {
+            Some(screen) if !self.opts.skip_menu => {
+                self.menu.pick_load_screen(&self.game_data);
+                self.menu.go_to(screen);
+                if screen == Screen::Loading {
+                    self.menu.set_progress(0.42, "Lecture des maillages");
+                }
+            }
+            _ if self.opts.skip_menu || !matches!(self.opts.command, Command::Map) => {
+                self.menu.pick_load_screen(&self.game_data);
+                self.menu.go_to(Screen::Loading);
+                self.load_pending = true;
+            }
+            _ => {}
+        }
+        // Le thème du menu principal, quelle que soit la façon dont on y a atterri.
+        if self.menu.screen == Screen::Main {
+            self.audio.play_title_theme();
+        }
+
+        self.refresh_interface();
+        window.request_redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(size);
+                }
+            }
+
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.menu.screen.wants_cursor() {
+                    let before = self.menu.selection();
+                    self.menu.hover(self.cursor);
+                    // Au changement d'entrée seulement : le survol se déclenche à chaque pixel
+                    // parcouru, et un clic par pixel serait un grésillement continu.
+                    if self.menu.selection() != before {
+                        self.audio.play_interface("uimenufocus");
+                    }
+                }
+            }
+
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state != ElementState::Pressed {
+                    return;
+                }
+                if self.menu.screen.wants_cursor() {
+                    let action = self.menu.click(self.cursor, &self.game_data);
+                    self.audio.play_interface(sound_of(action));
+                    self.apply(action, event_loop);
+                } else if !self.mouse_captured && !self.console.open {
+                    self.set_mouse_capture(true);
+                }
+            }
+
+            WindowEvent::MouseWheel { delta, .. } => {
+                // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
+                if self.menu.screen.wants_cursor() {
+                    return;
+                }
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
+                };
+                renderer.adjust_move_speed(amount);
+            }
+
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                match event.state {
+                    ElementState::Pressed => {
+                        // La console passe avant tout le reste, et sa touche l'ouvre depuis
+                        // n'importe quel écran : c'est le seul moyen d'y accéder sous un menu.
+                        if self.console.open {
+                            self.console_key(code, event.text.as_deref(), event_loop);
+                        } else if code == CONSOLE_KEY {
+                            self.toggle_console();
+                        } else if !event.repeat {
+                            self.pressed.insert(code);
+                            self.key_pressed(code, event_loop);
+                        }
+                    }
+                    ElementState::Released => {
+                        self.pressed.remove(&code);
+                    }
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    /// Mouvement souris brut : indépendant de la position du curseur, donc utilisable quand il
+    /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
+    /// `CursorMoved` s'arrêtait au bord de la fenêtre.
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if !self.mouse_captured {
+            return;
+        }
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.rotate_camera(dx as f32, dy as f32);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1); // borne les à-coups (debug, pause)
+        self.last_frame = now;
+
+        // On lit les entrées avant d'emprunter le renderer en mutable.
+        let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
+        let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
+        let up = self.axis(KeyCode::Space, KeyCode::ControlLeft);
+        let sprint = self.pressed.contains(&KeyCode::ShiftLeft);
+        let jump = self.pressed.contains(&KeyCode::Space);
+        let walk = self.pressed.contains(&KeyCode::ControlLeft);
+
+        // On normalise le plan horizontal pour ne pas aller plus vite en diagonale.
+        let (mut f, mut r) = (forward, right);
+        let len = (f * f + r * r).sqrt();
+        if len > 1.0 {
+            f /= len;
+            r /= len;
+        }
+
+        // Un menu ouvert met le monde en pause : ni déplacement, ni particules qui avancent.
+        // La console fait de même — on ne tape pas une téléportation en tombant d'une falaise.
+        let running =
+            self.menu.screen.world_runs() && !self.console.open && self.controls_allowed;
+        self.console.tick(dt);
+        // Remplis pendant que le renderer est emprunté, consommés après : la machine à scripts a
+        // besoin de `&mut self`, que l'emprunt interdit.
+        let mut script_frame = None;
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| running) {
+            match self.player.mode {
+                // Vol libre : la caméra se déplace elle-même, dans l'axe du regard, et la
+                // montée reste indépendante — comme sur toute caméra spectateur.
+                Mode::God => renderer.move_camera(f, r, up, dt, sprint),
+                // À pied : c'est le personnage qui se déplace, et la caméra le suit.
+                Mode::FirstPerson => {
+                    let yaw = renderer.camera().yaw;
+                    let feet = self.player.feet;
+                    let ground = self.scene.ground_under(feet);
+                    let input = player::Input { forward: f, right: r, jump, sprint, walk };
+                    let eye = self.player.step(
+                        ground,
+                        self.scene.solid(),
+                        yaw,
+                        input,
+                        &self.scene.movement,
+                        dt,
+                    );
+                    renderer.set_camera_position(eye);
+                }
+            }
+            // Les objets libres. Ils dorment tous tant qu'on ne les touche pas, si bien que cet
+            // appel ne coûte, l'immense majorité du temps, qu'un test de distance par corps.
+            //
+            // En vol libre la caméra tient lieu de présence : ce qu'on a bousculé finit de tomber
+            // sous les yeux, mais on ne renverse rien en traversant les murs.
+            let flying = matches!(self.player.mode, Mode::God);
+            let feet = match flying {
+                true => renderer.camera().position,
+                false => self.player.feet,
+            };
+            let walker = Walker {
+                feet,
+                radius: player::BODY_RADIUS,
+                height: player::BODY_HEIGHT,
+                // La vitesse se mesure au chemin parcouru, pas aux touches enfoncées : marcher
+                // contre un mur ne pousse rien, et c'est bien ce qu'on veut.
+                velocity: match flying {
+                    true => [0.0; 3],
+                    false => std::array::from_fn(|a| (feet[a] - self.last_feet[a]) / dt),
+                },
+            };
+            // Les corps libres et les habitants animés sont ceux du dehors. Sous un toit, les
+            // laisser tourner les ferait vivre à des coordonnées qui ne sont plus les leurs : les
+            // repères des cellules closes recouvrent celui de la Mojave, et le tonneau qu'on
+            // pousserait alors est à trois kilomètres de là.
+            if self.scene.here == 0 {
+                self.scene.physics.step(dt, walker, &self.scene.collision, &self.scene.heights);
+                for &body in self.scene.physics.moved() {
+                    let pose = self.scene.physics.model_matrix(body);
+                    renderer.move_body(body, pose, self.scene.physics.bounding_sphere(body));
+                }
+
+                // Les habitants proches respirent et vaquent, comme la physique ne réveille que
+                // les corps proches : c'est la même borne, et pour la même raison. L'heure de jeu
+                // décide de qui est de service — les paquets d'IA du plugin ont des horaires.
+                let hour = self.scene.sky.hour();
+                if let Some(cast) = self.scene.cast.as_mut() {
+                    cast.animate(renderer, renderer.camera().position, hour, dt);
+                }
+            } else {
+                // Sous un toit, ce sont les habitants de la pièce qui respirent, et eux seuls.
+                let hour = self.scene.sky.hour();
+                if let Some(cast) = self.scene.cast_here() {
+                    cast.animate(renderer, renderer.camera().position, hour, dt);
+                }
+            }
+
+            // Les scripts du jeu. Ils tournent après le déplacement, pour que ce qu'ils lisent de
+            // la position du joueur soit celle de l'image en cours et non de la précédente.
+            let camera = renderer.camera();
+            script_frame = Some(script::Frame {
+                delta: dt,
+                hour: self.scene.sky.hour(),
+                days: self.scene.sky.days(),
+                player: match flying {
+                    true => camera.position,
+                    false => self.player.feet,
+                },
+                here: self.scene.here,
+            });
+            // Les particules avancent avec le temps réel, indépendamment du rendu.
+            renderer.advance(dt);
+            // Puis l'heure. Le ciel change lentement — trois minutes de jeu par seconde réelle —
+            // mais il faut le réécrire à chaque image : c'est lui qui porte la couleur du
+            // brouillard et la direction de la lumière, et un décalage d'une image se verrait
+            // sur la ligne d'horizon.
+            // L'heure avance sous un toit comme dehors — on ressort d'une cave au crépuscule —
+            // mais elle n'y change rien de ce qu'on voit : une pièce close a son éclairage à elle,
+            // fixe, que le plugin range dans son `XCLL`.
+            self.scene.sky.advance(dt);
+            renderer.set_atmosphere(match self.scene.interiors.get(&self.scene.here) {
+                Some(mounted) => mounted.atmosphere,
+                None => self.scene.sky.atmosphere(),
+            });
+        }
+
+        // Les scripts, hors de l'emprunt du renderer. Ce qu'ils demandent ne s'applique pas
+        // ici mais dans `apply_script_effects` : la machine ne connaît ni fenêtre ni console.
+        // Ce que le réticule désigne, recalculé à chaque image : l'invite suit le regard sans
+        // que rien n'ait à la déclencher.
+        self.aim_now();
+        if let Some(frame) = script_frame {
+            self.scene.machine.tick(frame);
+            self.apply_script_effects();
+        }
+
+        // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,
+        // pas la musique. Seuls les pas et les émetteurs du décor se taisent, ce qui découle de
+        // soi-même puisque plus rien ne bouge.
+        if let Some(renderer) = self.renderer.as_ref() {
+            // L'oreille est à la caméra, et regarde là où elle regarde. Les pas, eux, se comptent
+            // à la distance parcourue au sol : une cadence tirée du temps donnerait des pas qui
+            // continuent quand le personnage bute contre un mur.
+            let feet = self.player.feet;
+            let travelled = ((feet[0] - self.last_feet[0]).powi(2)
+                + (feet[1] - self.last_feet[1]).powi(2))
+            .sqrt();
+            self.last_feet = feet;
+            let walking = running && matches!(self.player.mode, Mode::FirstPerson);
+            let gait = audio::Walk {
+                travelled: if walking { travelled } else { 0.0 },
+                on_ground: self.player.on_ground,
+                sprinting: sprint,
+                sneaking: walk,
+                material: self.scene.heights.material_at(feet[0], feet[1]),
+            };
+            let camera = renderer.camera();
+            self.audio.set_hour(self.scene.sky.hour());
+            self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);
+        }
+
+        self.fps_accumulator += dt;
+        self.fps_frames += 1;
+        if self.fps_accumulator >= 0.5 {
+            if let (Some(window), Some(renderer)) = (&self.window, &self.renderer) {
+                let fps = self.fps_frames as f32 / self.fps_accumulator;
+                let s = renderer.stats;
+                let state = match self.menu.screen {
+                    Screen::Playing => self.player.mode.label(),
+                    Screen::Main => "menu principal",
+                    Screen::Loading => "chargement",
+                    Screen::Pause => "pause",
+                    Screen::Pipboy => "Pip-Boy",
+                };
+                // Le nombre de corps réveillés dit d'un coup d'œil si la physique tient sa
+                // promesse : il doit retomber à zéro dès qu'on s'éloigne de ce qu'on a bousculé.
+                let awake = self.scene.physics.awake_count();
+                // Même promesse pour les habitants : le compte doit rester petit et borné, quel
+                // que soit le nombre de gens que compte la Mojave.
+                let alive = self.scene.cast_here().map_or(0, |cast| cast.on_stage());
+                window.set_title(&format!(
+                    "FNV REngine | {fps:.0} FPS - {state} - {} - {} lots, {}/{} instances,                      {} k triangles, {awake} corps éveillés, {alive} habitant(s) animé(s) - {}",
+                    self.scene.sky.clock(),
+                    s.draw_calls,
+                    s.instances_drawn,
+                    s.instances_total,
+                    s.triangles / 1000,
+                    renderer.adapter_name,
+                ));
+            }
+            self.fps_accumulator = 0.0;
+            self.fps_frames = 0;
+        }
+
+        // Rendu continu façon jeu : on redemande une frame dès que la boucle va se mettre en
+        // attente.
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
+
+fn main() {
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("[Main] {e}\n\n{HELP}");
+            std::process::exit(2);
+        }
+    };
+
+    // `find` et `blocks` n'ont besoin ni de fenêtre ni de GPU : on les traite avant tout le reste.
+    match &opts.command {
+        Command::Find(needle) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            let hits = vfs.find(needle);
+            println!("[Find] {} résultat(s) pour '{needle}' :", hits.len());
+            for path in hits.iter().take(200) {
+                println!("  {path}");
+            }
+            if hits.len() > 200 {
+                println!("  ... et {} de plus", hits.len() - 200);
+            }
+            return;
+        }
+        Command::Blocks(needle) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            survey_blocks(&vfs, needle);
+            return;
+        }
+        Command::Extract(needle, destination) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            extract_files(&vfs, needle, destination);
+            return;
+        }
+        Command::Sounds(needle, tour) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            survey_sounds(Arc::new(vfs), &opts.data_path.join(&opts.esm), needle, tour.as_deref());
+            return;
+        }
+        Command::Bones(path) => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            survey_bones(&vfs, path);
+            return;
+        }
+        _ => {}
+    }
+
+    let event_loop = EventLoop::new().expect("création de la boucle d'événements impossible");
+    event_loop.set_control_flow(ControlFlow::Poll);
+
+    let mut app = App::new(opts);
+    event_loop.run_app(&mut app).expect("erreur dans la boucle d'événements");
+}

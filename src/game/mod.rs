@@ -1,0 +1,23 @@
+//! Ce que le moteur simule plutôt que ce qu'il dessine : le sol tel qu'on le touche, le
+//! personnage qui marche dessus, sa fiche, et les écrans qui s'interposent entre lui et le joueur.
+//!
+//! La frontière avec `render` est celle-ci : `render` ne connaît qu'une caméra — une position et
+//! deux angles — et des triangles. `game` décide *où* cette position a le droit d'être, et *quoi*
+//! afficher. Aucun de ces modules n'ouvre de fenêtre ni ne parle au GPU : ils se testent tous sans.
+
+pub mod activate;
+pub mod animation;
+pub mod character;
+pub mod collision;
+pub mod console;
+pub mod hud;
+pub mod menu;
+pub mod navigation;
+pub mod people;
+pub mod physics;
+pub mod pipboy;
+pub mod player;
+pub mod script;
+pub mod sky;
+pub mod terrain;
+pub mod tile;

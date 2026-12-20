@@ -1,0 +1,5048 @@
+//! Chargement d'une zone du monde : lit un `.esm`, résout chaque référence vers son maillage,
+//! charge chaque modèle unique une seule fois et l'instancie sur le renderer.
+//!
+//! Le travail se fait en trois étapes, séparées pour que tout ce qui est parallélisable le soit
+//! réellement :
+//!
+//! 1. **Parsing du plugin** (mono-thread, mais sur un fichier mappé en mémoire).
+//! 2. **Préparation** (parallèle, `rayon`) : extraction BSA, décompression zlib, parsing NIF,
+//!    décodage des en-têtes DDS. C'est là que passe l'essentiel du temps de chargement, et rien
+//!    n'y touche au GPU.
+//! 3. **Upload** (séquentiel) : création des buffers et des textures. `wgpu::Device` et `Queue`
+//!    sont partageables entre threads, mais l'état du `Renderer` (lots, cache de textures) vit
+//!    derrière un `&mut self`.
+//!
+//! Les textures sont dédupliquées **globalement** avant l'upload : sur une ville entière, une
+//! poignée de textures de béton et de sable est référencée par des centaines de modèles.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
+use crate::audio::Emitter;
+use crate::formats::ini;
+use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
+use crate::game::activate::{Activatable, Reachables};
+use crate::game::animation;
+use crate::game::navigation;
+use crate::game::people::{self, Crowd, Person};
+use crate::game::player::Movement;
+use crate::game::script;
+use crate::game::sky::Sky;
+use crate::game::collision::CollisionWorld;
+use crate::game::physics::PhysicsWorld;
+use crate::game::terrain::HeightField;
+use crate::render::particles;
+use crate::render::texture::{self, PreparedTexture};
+use crate::vfs::VirtualFileSystem;
+
+use super::shaders::{self, ModelVertex};
+use super::{GroupUpload, Renderer};
+
+/// Matière retenue pour un quadrant de terrain qui n'en déclare pas : de la terre battue, ce dont
+/// le Mojave est fait presque partout.
+const DEFAULT_MATERIAL: u8 = 2;
+
+/// Pourquoi un modèle est écarté de la scène.
+///
+/// Les maillages d'effets figuraient ici : ils sont désormais rendus (non éclairés, en mélange
+/// additif quand leur `NiAlphaProperty` le demande), ce qui était la vraie correction. Les
+/// écarter n'était qu'un pansement sur un pipeline qui les affichait en dômes blancs opaques.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkipReason {
+    /// Marqueur d'éditeur (sonore, de carte, de patrouille) : présent dans le plugin, jamais
+    /// affiché par le jeu. Sans ce filtre, des cubes et des croix flottent en plein paysage.
+    EditorMarker,
+    /// Volume technique : boîte de déclenchement, collision explicite.
+    TriggerVolume,
+    /// Cône ou halo peint : deux triangles non éclairés, en mélange additif, sur lesquels une
+    /// texture de dégradé imite la lumière d'une lampe. Voir `PAINTED_LIGHT`.
+    PaintedLight,
+}
+
+/// Ce qu'un nom de fichier doit contenir pour être un cône ou un halo peint.
+///
+/// Le moteur de 2010 n'éclairait pas une pièce, alors ses artistes ont peint la lumière : sous
+/// chaque lampe pend un plan additif portant `FXSoftGlowBeamMulti.dds`, et ce qu'il montre ne
+/// dépend ni de l'heure, ni de ce qu'il y a dessous. Le cône traverse le mur sans l'éclaircir
+/// d'un pixel, et reste allumé quand la lampe ne l'est pas.
+///
+/// Ces six racines attrapent les **6 093** plans posés dans le jeu, répartis sur cinquante
+/// modèles, et rien d'autre : la géométrie qui porte les mêmes mots — `StreetLight01`,
+/// `HospitalLight`, `FloodLight01`, `WoodBeam01`, `IndBeamRegMid01` — passe intacte, car c'est
+/// une vraie lampe et non son halo. Le critère est le nom de fichier seul : le dossier
+/// `Effects\Ambient\` mêle les cônes à la fumée, au brouillard et aux vautours, et ne peut donc
+/// pas trancher.
+///
+/// Les retirer ne laisse pas de trou : **95 %** de ces cônes ont un vrai `LIGH` à moins de 512
+/// unités, 81 % à moins de 256 — c'est le même point lumineux, décrit deux fois. Celui du perron
+/// de Goodsprings a le sien, un `ExtLightWarm` de portée 238, à **39 unités** ; il éclaire
+/// maintenant la porte pour de bon.
+const PAINTED_LIGHT: [&str; 6] =
+    ["lightbeam", "lightray", "lightcone", "glowsimp", "brightspot", "basicglow"];
+
+/// Traduit un record `LIGH` et la référence qui le pose en lumière prête à éclairer.
+///
+/// Trois choses viennent d'ailleurs que du record lui-même :
+///
+/// - la **portée** est corrigée par le `XRDS` de la référence, qui s'y ajoute. C'est ce qui fait
+///   qu'un même `Barrel02Fire512` éclaire un campement large ou un recoin selon l'endroit ;
+/// - l'**intensité** est le `FNAM` du record, entre 0,8 et 4,0 dans le jeu. L'ignorer aplatit
+///   toutes les lumières au même éclat, et un feu de camp brille alors autant qu'un néon ;
+/// - la **phase** du vacillement est tirée de la position. Cinquante-huit `FireBrightOrange` sont
+///   posés dans la Mojave ; les faire vaciller ensemble se verrait immédiatement.
+pub(super) fn scene_light(light: &esm::Light, reference: &esm::Reference) -> super::camera::SceneLight {
+    use esm::light_flag;
+
+    /// Amplitude du vacillement, en fraction de l'intensité nominale.
+    const FLICKER_AMOUNT: f32 = 0.22;
+    /// Cycles par seconde d'un vacillement rapide, puis lent.
+    const FLICKER_FAST: f32 = 3.1;
+    const FLICKER_SLOW: f32 = 0.8;
+
+    let radius = (light.radius + reference.radius_delta.unwrap_or(0.0)).max(1.0);
+    let (flicker, speed) = match light.flags {
+        f if f & light_flag::FLICKER != 0 => (FLICKER_AMOUNT, FLICKER_FAST),
+        f if f & light_flag::FLICKER_SLOW != 0 => (FLICKER_AMOUNT, FLICKER_SLOW),
+        // Un pulsement est une respiration régulière, pas un crépitement : moins ample, et sur
+        // une seule onde puisque l'irrégularité n'est pas recherchée.
+        f if f & light_flag::PULSE != 0 => (FLICKER_AMOUNT * 0.5, 0.5),
+        f if f & light_flag::PULSE_SLOW != 0 => (FLICKER_AMOUNT * 0.5, 0.2),
+        _ => (0.0, 0.0),
+    };
+
+    super::camera::SceneLight {
+        position: reference.position,
+        radius,
+        // La couleur du plugin est en espace gamma, comme celles du soleil et de l'ambiance
+        // auxquelles elle s'ajoute : la linéariser saturerait chaque feu de camp d'orange pur.
+        color: std::array::from_fn(|c| f32::from(light.color[c]) / 255.0 * light.fade),
+        falloff: light.falloff,
+        flicker,
+        flicker_speed: speed,
+        phase: hash_position(reference.position),
+    }
+}
+
+/// Décide si un modèle doit être écarté, et pourquoi. `None` = à afficher normalement.
+pub(super) fn skip_reason(model_path: &str) -> Option<SkipReason> {
+    let lower = model_path.to_lowercase().replace('/', "\\");
+    let file_name = lower.rsplit('\\').next().unwrap_or(&lower);
+
+    if lower.contains("\\markers\\") || lower.starts_with("markers\\") || file_name.starts_with("marker") {
+        return Some(SkipReason::EditorMarker);
+    }
+    if lower.starts_with("triggers\\") || lower.contains("\\triggers\\") {
+        return Some(SkipReason::TriggerVolume);
+    }
+    if PAINTED_LIGHT.iter().any(|mark| file_name.contains(mark)) {
+        return Some(SkipReason::PaintedLight);
+    }
+    None
+}
+
+/// Distance par défaut à laquelle la géométrie fine cède la place aux niveaux de détail.
+///
+/// Le moteur d'origine tenait cinq cellules de décor fin autour du joueur, ce qu'imposait la
+/// mémoire de 2008. Rien n'oblige à s'y tenir. Mesuré sur la Mojave entière, vue depuis une
+/// hauteur dégagée, en 1280x720 (`--bench 200`) :
+///
+/// ```text
+///  5 cellules   2 911 appels de dessin    ~10 ms/image
+/// 12 cellules   4 756 appels de dessin    ~13 ms/image
+/// 16 cellules   6 646 appels de dessin    ~17 ms/image
+/// 20 cellules   8 547 appels de dessin    ~21 ms/image
+/// ```
+///
+/// Seize cellules — 65 000 unités, soit toute la vallée de Goodsprings d'un bloc — laissent
+/// encore soixante images par seconde tout en repoussant la bascule là où le brouillard commence
+/// à mordre. Réglable par `--lod`.
+pub const DEFAULT_LOD_DISTANCE: f32 = 16.0 * CELL_SIZE;
+
+/// Rayon par défaut du semis d'herbe, en cellules autour du centre chargé.
+///
+/// Huit cellules font trente-deux mille unités de marche dans toutes les directions, soit sept
+/// fois la portée à laquelle l'herbe s'efface, pour quelques dizaines de milliers de touffes.
+/// Réglable par `--herbe`.
+pub const DEFAULT_GRASS_CELLS: i32 = 8;
+
+/// Le squelette humanoïde du jeu.
+///
+/// Un seul fichier sert à tous les personnages : corps, tête, mains et vêtements viennent de
+/// fichiers séparés qui ne se connaissent que par les noms d'os qu'ils citent, et c'est ce
+/// squelette-là qui donne à ces noms une position. Les créatures ont chacune le leur, au même
+/// nom, dans leur propre dossier.
+pub const SKELETON_MESH: &str = r"meshes\characters\_male\skeleton.nif";
+
+/// L'animation que joue un personnage debout qui ne fait rien.
+///
+/// C'est la pose dans laquelle le jeu montre l'immense majorité de ses habitants : le corps du
+/// fichier, lui, est rangé bras écartés, une posture qui n'apparaît jamais en jeu et qui n'existe
+/// que pour donner aux poids de la peau un repère commode.
+pub const IDLE_ANIMATION: &str = r"meshes\characters\_male\locomotion\mtidle.kf";
+
+/// Le cycle de marche, par sexe. Les deux démarches diffèrent assez pour que le jeu les range
+/// dans deux dossiers séparés — et il n'y a pas de version commune à la racine.
+pub const WALK_ANIMATIONS: [&str; 2] = [
+    r"meshes\characters\_male\locomotion\male\mtforward.kf",
+    r"meshes\characters\_male\locomotion\female\mtforward.kf",
+];
+
+/// Côtés, en cellules, des atlas de LOD paysager livrés par le jeu, du plus fin au plus grossier.
+///
+/// Les images font toutes 256x256 quelle que soit l'échelle : le niveau 4 donne donc 64 pixels
+/// par cellule là où le niveau 32 n'en donne que 8. Prendre systématiquement le plus fin qui
+/// existe pour une cellule vaut seize fois plus de texels que le niveau 16, pour une trentaine de
+/// mégaoctets sur la carte entière — le meilleur rapport qualité/coût de tout le LOD.
+const LOD_TEXTURE_LEVELS: [i32; 4] = [4, 8, 16, 32];
+
+/// Portée maximale du plan lointain et du brouillard, en unités du jeu (une dizaine de cellules).
+///
+/// La Mojave complète fait plus de 500 000 unités de côté. Dimensionner le plan lointain sur
+/// cette étendue ruinerait la précision du tampon de profondeur — les faces coplanaires du
+/// terrain et de ses couches peintes se mettraient à clignoter — et noierait toute la scène
+/// dans le gris du brouillard. On plafonne donc la portée : l'horizon très lointain disparaît,
+/// mais tout ce qui est à distance de jeu reste net.
+const MAX_VIEW_DISTANCE: f32 = 81_920.0;
+
+/// Texture de sol de repli, quand une cellule ne déclare rien pour un quadrant.
+///
+/// Le jeu nomme la sienne dans `[Landscape] SDefaultLandDiffuseTexture` : c'est exactement la
+/// question posée, autant la lui poser. Les candidats devinés ne servent plus que si le `.ini`
+/// manque.
+fn fallback_terrain_texture(vfs: &VirtualFileSystem, settings: &ini::Ini) -> Option<String> {
+    let declared = settings
+        .get("Landscape", "SDefaultLandDiffuseTexture")
+        .map(|name| format!(r"textures\landscape\{}", name.to_lowercase()));
+
+    declared
+        .into_iter()
+        .chain(TERRAIN_TEXTURE_CANDIDATES.iter().map(|s| s.to_string()))
+        .find(|path| vfs.exists(path))
+}
+
+/// Candidats de repli quand le `.ini` du jeu est introuvable : le nom exact varie selon les
+/// archives.
+const TERRAIN_TEXTURE_CANDIDATES: &[&str] = &[
+    "textures\\landscape\\dirt01.dds",
+    "textures\\landscape\\wastelanddirt01.dds",
+    "textures\\landscape\\sand01.dds",
+    "textures\\landscape\\ground\\dirt01.dds",
+];
+
+/// Quoi charger. Par défaut : la Mojave entière, vue depuis Goodsprings.
+#[derive(Debug, Clone)]
+pub struct WorldConfig {
+    /// Identifiant d'éditeur du worldspace (`WastelandNV` pour la carte principale).
+    pub worldspace: String,
+    /// Cellule au centre de la zone chargée.
+    pub center_cell: (i32, i32),
+    /// Rayon en cellules autour du centre, ou `None` pour charger le worldspace entier.
+    /// Une cellule fait 4096 unités de côté.
+    pub radius_cells: Option<i32>,
+    pub load_terrain: bool,
+    /// Inclure les références marquées « initialement désactivée » dans le plugin.
+    pub include_disabled: bool,
+    /// Distance de bascule vers les niveaux de détail, en unités du jeu.
+    pub lod_distance: f32,
+    /// Rayon, en cellules autour du centre, sur lequel l'herbe est semée. 0 = pas d'herbe.
+    ///
+    /// L'herbe est le seul décor dont le nombre d'instances soit proportionnel à la **surface**
+    /// chargée : plusieurs centaines de touffes par cellule, contre quelques dizaines d'objets.
+    /// La semer sur la Mojave entière coûterait des millions d'instances pour rien, puisqu'elle
+    /// s'efface au bout de 4 500 unités — un peu plus d'une cellule.
+    pub grass_cells: i32,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        Self {
+            worldspace: "WastelandNV".to_string(),
+            center_cell: (-13, -1),
+            // La carte entière. Le culling hiérarchique et le fondu par taille rendent la Mojave
+            // complète tenable : ce qui coûte, c'est ce qu'on dessine, pas ce qu'on garde en
+            // mémoire. `--radius <n>` reste là pour charger vite en développement.
+            radius_cells: None,
+            load_terrain: true,
+            include_disabled: false,
+            lod_distance: DEFAULT_LOD_DISTANCE,
+            grass_cells: DEFAULT_GRASS_CELLS,
+        }
+    }
+}
+
+/// Bornes de visibilité des deux niveaux de détail, déduites de la distance de bascule.
+///
+/// Les deux se recouvrent d'une bande complète, sur laquelle le tramage du shader fait glisser
+/// l'un vers l'autre. Sans ce recouvrement il resterait un intervalle où la version fine a déjà
+/// commencé à s'effacer sans que la lointaine ait commencé à apparaître, et le ciel se verrait au
+/// travers.
+fn lod_ranges(lod_distance: f32) -> (f32, f32) {
+    let half = super::LOD_FADE_BAND * 0.5;
+    ((lod_distance + half).max(super::LOD_FADE_BAND), (lod_distance - half).max(0.0))
+}
+
+/// Distance à laquelle un objet cesse d'être dessiné, en fonction de sa taille.
+///
+/// C'est ce qui rend tenable une portée de vue de seize cellules. Le décor de la Mojave, ce sont
+/// d'abord des cailloux, des buissons, des débris et des piquets de quelques dizaines d'unités :
+/// les soumettre jusqu'à 65 000 unités revient à traiter des centaines de milliers d'instances
+/// pour un pixel chacune. Le moteur d'origine ne les dessine pas si loin, et il publie sa règle
+/// dans `Fallout_default.ini`, section `[LOD]` :
+///
+/// ```text
+/// distance = rayon englobant x fLODBoundRadiusMult x fLODFadeOutMultObjects
+///            (au minimum iFadeNodeMinNearDistance)
+/// le fondu commence à fLODFadeOutPercent de cette distance
+/// ```
+///
+/// Avec les valeurs livrées (10 et 5), un caillou de 60 unités de rayon disparaît à 3 000 unités,
+/// une carcasse de voiture de 250 à 12 500. Les objets marqués « visibles de loin » dans le
+/// plugin y échappent : ce sont eux qui composent les blocs de LOD, et les effacer avant que
+/// ceux-ci prennent le relais creuserait un trou dans la silhouette du paysage.
+#[derive(Debug, Clone, Copy)]
+struct ObjectFade {
+    /// Produit `fLODBoundRadiusMult x fLODFadeOutMultObjects`.
+    radius_mult: f32,
+    /// Plancher : en deçà, même le plus petit objet reste visible.
+    minimum: f32,
+    /// Fraction de la distance à laquelle le fondu commence.
+    start: f32,
+}
+
+impl ObjectFade {
+    fn from_settings(settings: &ini::Ini) -> Self {
+        Self {
+            radius_mult: settings.float("LOD", "fLODBoundRadiusMult", 10.0).max(0.0)
+                * settings.float("LOD", "fLODFadeOutMultObjects", 5.0).max(0.0),
+            minimum: settings.float("LOD", "iFadeNodeMinNearDistance", 500.0).max(0.0),
+            start: settings.float("LOD", "fLODFadeOutPercent", 0.6).clamp(0.0, 0.95),
+        }
+    }
+
+    /// Bornes de visibilité d'un objet de ce rayon : `(distance de disparition, largeur du fondu)`.
+    ///
+    /// `fine_until` borne le tout : au-delà, c'est de toute façon le LOD qui prend le relais, et
+    /// la bande de fondu doit alors être celle du LOD pour rester complémentaire de la sienne.
+    fn range(&self, radius: f32, fine_until: f32) -> (f32, f32) {
+        let distance = (radius * self.radius_mult).max(self.minimum);
+        if distance >= fine_until {
+            return (fine_until, super::LOD_FADE_BAND);
+        }
+        (distance, distance * (1.0 - self.start))
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct WorldStats {
+    pub references_in_region: usize,
+    pub references_placed: usize,
+    pub references_without_model: usize,
+    /// Marqueurs d'éditeur et volumes techniques écartés (cf. `skip_reason`).
+    pub references_markers: usize,
+    /// Cônes et halos peints écartés au profit des vraies lumières (cf. `PAINTED_LIGHT`).
+    pub references_painted_lights: usize,
+    /// Objets du décor dotés d'une coque de collision.
+    pub solid_bodies: usize,
+    pub unique_models: usize,
+    pub models_loaded: usize,
+    pub models_missing: usize,
+    pub submeshes: usize,
+    /// Sous-maillages écartés faute de texture diffuse résolue.
+    pub submeshes_untextured: usize,
+    /// Sous-maillages écartés parce qu'ils ne montrent que de la chair de démembrement.
+    pub submeshes_gore: usize,
+    /// Sous-maillages ramenés à l'opaque parce que leur texture n'a aucune transparence.
+    pub submeshes_forced_opaque: usize,
+    /// Personnages et créatures placés dans la zone.
+    pub actors_placed: usize,
+    /// Références d'acteur dont aucun maillage n'a pu être tiré.
+    pub actors_without_body: usize,
+    /// Sous-maillages animés par un contrôleur (défilement d'UV, fondu d'opacité).
+    pub submeshes_animated: usize,
+    /// Systèmes de particules simulés dans la zone.
+    pub particle_systems: usize,
+    /// Systèmes reconnus mais écartés faute de texture.
+    pub particle_systems_untextured: usize,
+    /// Somme des capacités des systèmes : le nombre de particules simultanées au maximum.
+    pub particles_max: usize,
+    pub textures_unique: usize,
+    pub textures_missing: usize,
+    pub terrain_cells: usize,
+    /// Couches de sol peintes réellement dessinées (routes, gravier, transitions).
+    pub terrain_layers: usize,
+    /// Couches dont la texture n'a pas pu être résolue.
+    pub terrain_layers_missing: usize,
+    /// Cellules dotées d'une version décimée pour le lointain.
+    pub terrain_lod_cells: usize,
+    /// Blocs de LOD d'objets chargés (bâtiments lointains).
+    pub object_lod_blocks: usize,
+    /// Touffes d'herbe semées sur le relief.
+    pub grass_clumps: usize,
+    /// Lumières locales posées dans la zone (`LIGH`).
+    pub lights: usize,
+    /// Cellules dont la nappe d'eau a été posée.
+    pub water_cells: usize,
+    /// Sous-maillages qui ploient sous le vent (herbe et feuillage).
+    pub swaying_submeshes: usize,
+    pub triangles: usize,
+}
+
+/// Pose les nappes d'eau du worldspace : un plan horizontal par cellule qui en déclare.
+///
+/// Un seul lot pour toute la carte, et une instance par cellule. Le maillage est un carré unité
+/// que l'échelle de l'instance porte à la taille d'une cellule : c'est exactement le modèle que
+/// le plugin décrit — il ne donne pas de géométrie d'eau, seulement une cote par cellule — et
+/// cela laisse au découpage en grappes le soin de n'envoyer que les nappes en vue.
+///
+/// Deux triangles par cellule, 437 cellules sur la Mojave : le coût est entièrement dans les
+/// pixels, pas dans la géométrie.
+fn add_water(
+    renderer: &mut Renderer,
+    contents: &esm::EsmContents,
+    worldspace: u32,
+    (min_x, max_x): (f32, f32),
+    (min_y, max_y): (f32, f32),
+) -> usize {
+    // Un carré unité centré sur l'origine, à plat. La normale monte : c'est celle d'une surface
+    // d'eau au repos, et le shader lui superpose ses rides.
+    let corner = |x: f32, y: f32, u: f32, v: f32| shaders::ModelVertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [u, v],
+        color: [255; 4],
+    };
+    let vertices = vec![
+        corner(-0.5, -0.5, 0.0, 0.0),
+        corner(0.5, -0.5, 1.0, 0.0),
+        corner(0.5, 0.5, 1.0, 1.0),
+        corner(-0.5, 0.5, 0.0, 1.0),
+    ];
+    let indices = vec![0, 1, 2, 0, 2, 3];
+
+    let mut instances = Vec::new();
+    let mut spheres = Vec::new();
+    for water in &contents.waters {
+        if water.worldspace != worldspace {
+            continue;
+        }
+        let centre = [
+            (water.grid.0 as f32 + 0.5) * CELL_SIZE,
+            (water.grid.1 as f32 + 0.5) * CELL_SIZE,
+            water.height,
+        ];
+        if centre[0] < min_x || centre[0] > max_x || centre[1] < min_y || centre[1] > max_y {
+            continue;
+        }
+        instances.push(shaders::create_instance_raw(
+            centre,
+            [0.0; 3],
+            CELL_SIZE,
+            0.0,
+            shaders::MATERIAL_WATER,
+        ));
+        // La demi-diagonale, pas le demi-côté : une sphère de 2 048 laisserait les coins dehors.
+        spheres.push((centre, CELL_SIZE * std::f32::consts::SQRT_2 * 0.5));
+    }
+
+    let count = instances.len();
+    if count > 0 {
+        renderer.add_group(GroupUpload {
+            vertices,
+            indices,
+            texture: renderer.textures.default_bind_group(),
+            blend: nif::BlendMode::Alpha,
+            // Translucide : on voit le fond au travers, et une nappe qui écrirait la profondeur
+            // masquerait le relief immergé qu'elle est justement censée laisser deviner. C'est
+            // aussi ce qui la dispense de projeter une ombre.
+            layer: super::Layer::Translucent,
+            // Vue de dessous — depuis le fond d'un lac, ou sous le barrage — la surface doit
+            // rester là : une nappe à une seule face disparaîtrait dès qu'on passe dessous.
+            two_sided: true,
+            instances,
+            instance_spheres: spheres,
+            mobile: Vec::new(),
+            particles: None,
+            animation: SubMeshAnimation::default(),
+            visible_from: 0.0,
+            visible_to: f32::INFINITY,
+            fade_band: 0.0,
+            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+            // qu'on n'est entré nulle part.
+            location: 0,
+        });
+    }
+    count
+}
+
+/// Le nécessaire pour qu'un personnage se tienne debout : le squelette commun à tous, et
+/// l'animation qu'il joue.
+///
+/// Les corps du jeu sont rangés bras écartés — une posture qui n'existe que pour donner aux poids
+/// de la peau un repère commode, et qu'on ne voit jamais en jeu. Sans cet appareillage, toute la
+/// Mojave se tiendrait ainsi, ce qui était l'état des lieux avant cette étape.
+/// Un cycle de déplacement, et l'allure qu'il impose.
+pub struct Gait {
+    pub clip: nif::Animation,
+    /// Vitesse au sol, en unités par seconde, lue sur la séquence elle-même.
+    pub pace: f32,
+}
+
+pub struct Rig {
+    pub skeleton: nif::Skeleton,
+    pub idle: nif::Animation,
+    /// La marche, par sexe. `None` si les fichiers manquent : les habitants restent alors sur
+    /// leur marque plutôt que de glisser sans bouger les jambes.
+    pub walk: Option<[Gait; 2]>,
+    /// La pose de repos en coordonnées monde, calculée une fois. Elle est relue à chaque coiffure
+    /// de chaque habitant et de chaque image : la recalculer y ferait soixante-six compositions
+    /// de matrices et une allocation pour rien.
+    rest: Vec<nif::NifTransform>,
+    /// L'os de la tête et tout ce qui pend dessous — la nuque du crâne, les mèches. Ce sont les os
+    /// que le regard entraîne, et ils sont recensés une fois pour ne pas reparcourir le squelette
+    /// à chaque habitant et à chaque image.
+    head: Vec<usize>,
+}
+
+impl Rig {
+    /// Lit le squelette et l'animation de repos. Renvoie `None` si l'un des deux manque : mieux
+    /// vaut des personnages en croix que des personnages disloqués.
+    pub fn load(vfs: &VirtualFileSystem) -> Option<Rig> {
+        let bones = vfs.read(SKELETON_MESH).ok()?;
+        let skeleton = nif::parse_skeleton(&bones)
+            .inspect_err(|e| eprintln!("[World] Squelette illisible : {e}"))
+            .ok()?;
+        let keys = vfs.read(IDLE_ANIMATION).ok()?;
+        let idle = nif::parse_animation(&keys)
+            .inspect_err(|e| eprintln!("[World] Animation de repos illisible : {e}"))
+            .ok()?;
+        let head = skeleton.descendants(HEAD_BONE);
+
+        // Le pas se lit sur la séquence, il ne se choisit pas : c'est ce qui garantit que les
+        // pieds ne patinent pas. Un homme couvre 102 unités par cycle de 1,2 s, soit 85 u/s.
+        let gaits: Vec<Gait> = WALK_ANIMATIONS
+            .iter()
+            .filter_map(|path| vfs.read(path).ok())
+            .filter_map(|keys| nif::parse_animation(&keys).ok())
+            .map(|clip| Gait {
+                pace: match clip.duration() > 0.0 {
+                    true => animation::stride(&skeleton, &clip) / clip.duration(),
+                    false => 0.0,
+                },
+                clip,
+            })
+            .collect();
+        let walk: Option<[Gait; 2]> = gaits
+            .into_iter()
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+            .filter(|pair: &[Gait; 2]| pair.iter().all(|gait| gait.pace > 0.0));
+        if walk.is_none() {
+            eprintln!("[World] Cycle de marche introuvable : les habitants tiendront leur marque.");
+        }
+
+        Some(Rig { rest: skeleton.rest_pose(), head, skeleton, idle, walk })
+    }
+
+    /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
+    pub fn pace(&self) -> f32 {
+        self.walk.as_ref().map_or(0.0, |gaits| (gaits[0].pace + gaits[1].pace) / 2.0)
+    }
+
+    /// Met les formes habillées d'un modèle dans la pose de l'animation, et dit combien l'ont été.
+    ///
+    /// La déformation est appliquée aux sommets eux-mêmes, une fois pour toutes au chargement :
+    /// un figurant immobile n'a aucune raison d'être recalculé à chaque image, et la Mojave en
+    /// compte plusieurs milliers.
+    pub fn pose(&self, model: &mut nif::NifModel, time: f32) -> usize {
+        let world = self.skeleton.to_world(&animation::local_pose(&self.skeleton, &self.idle, time));
+        let (mut positions, mut normals) = (Vec::new(), Vec::new());
+        let mut posed = 0;
+
+        for sub in model.submeshes.iter_mut() {
+            let Some(skin) = sub.skin.clone() else { continue };
+            let palette = animation::palette(&skin, &self.skeleton, &world);
+            animation::deform(
+                &sub.positions,
+                &sub.normals,
+                &skin,
+                &palette,
+                &mut positions,
+                &mut normals,
+            );
+            std::mem::swap(&mut sub.positions, &mut positions);
+            if !normals.is_empty() {
+                std::mem::swap(&mut sub.normals, &mut normals);
+            }
+            posed += 1;
+        }
+        posed
+    }
+
+    /// Pose un maillage **rigide** sur un os, et dit combien de formes ont bougé.
+    ///
+    /// Une coiffure n'est pas habillée : ses sommets sont rangés autour de l'origine, à l'échelle
+    /// d'un crâne, et c'est le moteur qui les accroche au nœud de la tête. La conséquence de ne pas
+    /// le faire est visible de loin — un tas de cheveux entre les pieds du personnage, et un crâne
+    /// nu au-dessus.
+    ///
+    /// Attention au repère : un os du squelette suit la convention Biped et pointe selon son axe
+    /// **X**, si bien que celui de la tête a son X vers le ciel et son Z vers l'arrière. Une
+    /// coiffure, elle, est rangée droite, l'axe Z vers le haut. Ce n'est donc pas le repère de l'os
+    /// qu'il faut appliquer mais le **déplacement** qu'il a subi depuis le repos — ce qui, au
+    /// repos justement, se réduit à poser la coiffure à la hauteur du crâne sans la tourner.
+    pub fn attach(&self, model: &mut nif::NifModel, bone: &str, time: f32) -> usize {
+        let Some(number) = self.skeleton.find(bone) else { return 0 };
+        let world = self.skeleton.to_world(&animation::local_pose(&self.skeleton, &self.idle, time));
+        let attachment = self.attachment(&world, number);
+
+        for sub in model.submeshes.iter_mut() {
+            for position in sub.positions.iter_mut() {
+                *position = attachment.apply_point(*position);
+            }
+            for normal in sub.normals.iter_mut() {
+                *normal = attachment.apply_normal(*normal);
+            }
+        }
+        model.submeshes.len()
+    }
+
+    /// Le repère dans lequel poser un maillage rigide accroché à l'os `bone`, la pose du squelette
+    /// étant déjà résolue en coordonnées monde dans `world`.
+    ///
+    /// Ce n'est pas le repère de l'os : c'est le **déplacement** qu'il a subi depuis le repos,
+    /// composé avec sa position de repos. Voir `attach` pour la raison.
+    fn attachment(&self, world: &[nif::NifTransform], bone: usize) -> nif::NifTransform {
+        let rest = self.rest[bone];
+        let moved = nif::NifTransform::combine(&world[bone], &rest.inverse());
+        nif::NifTransform::combine(
+            &moved,
+            &nif::NifTransform { translation: rest.translation, ..nif::NifTransform::identity() },
+        )
+    }
+}
+
+/// L'os auquel s'accroche tout ce qui se porte sur la tête.
+pub(super) const HEAD_BONE: &str = "Bip01 Head";
+
+/// Comment un os tire un morceau de corps.
+#[derive(Clone)]
+enum Hold {
+    /// Sommet par sommet, chacun réparti entre quatre os : le corps et les vêtements.
+    Skin(nif::SkinBinding),
+    /// En bloc, sur un seul os : la chevelure, rangée droite autour de l'origine.
+    Bone(usize),
+}
+
+/// La géométrie de repos d'une forme animable, mise de côté avant que la pose du chargement ne
+/// l'écrase.
+///
+/// Les sommets d'un maillage habillé sont rangés bras écartés, et c'est *cette* posture-là que les
+/// matrices de la peau savent défaire. Une fois le corps mis dans la pose de repos, ils ne le
+/// savent plus : rejouer la déformation sur un maillage déjà déformé le disloquerait. La scène
+/// animée a donc besoin de l'original, pas de ce qui est parti au GPU.
+pub(super) struct RestShape {
+    /// Rang du sous-maillage dans le modèle, d'où viennent matériau, indices et coordonnées.
+    sub: usize,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    hold: Hold,
+}
+
+/// Met de côté les formes animables d'un modèle, dans leur posture d'origine.
+///
+/// À appeler **avant** de le mettre en pose : c'est cette posture-là, et elle seule, que les
+/// matrices de la peau savent défaire. `on_head` désigne une coiffure, qui suit l'os de la tête
+/// en bloc au lieu d'être habillée sommet par sommet.
+pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Vec<RestShape> {
+    let mut rest = Vec::new();
+    for (number, sub) in model.submeshes.iter().enumerate() {
+        let hold = match (on_head, &sub.skin) {
+            _ if sub.dismember_cap => None,
+            (true, _) => rig.skeleton.find(HEAD_BONE).map(Hold::Bone),
+            (false, Some(skin)) => Some(Hold::Skin(skin.clone())),
+            (false, None) => None,
+        };
+        let Some(hold) = hold else { continue };
+        rest.push(RestShape {
+            sub: number,
+            positions: sub.positions.clone(),
+            normals: normals_or_computed(sub),
+            hold,
+        });
+    }
+    rest
+}
+
+/// Un morceau de corps prêt à être déformé : sa géométrie de repos et son matériau.
+struct Part {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    /// Sommets complets au repos. La déformation n'en réécrit que position et normale — l'UV et
+    /// la couleur par sommet ne bougent pas, et les recopier à chaque image serait du gâchis.
+    vertices: Vec<ModelVertex>,
+    indices: Vec<u32>,
+    hold: Hold,
+    texture: Arc<wgpu::BindGroup>,
+    two_sided: bool,
+    alpha_threshold: f32,
+    flags: u32,
+    opacity: u8,
+    emissive: f32,
+}
+
+/// Une tenue : les morceaux qui la composent, et de quoi la borner.
+struct Outfit {
+    /// Rangs dans `Cast::parts`. Plusieurs tenues partagent les mêmes morceaux — deux gardes en
+    /// uniforme portent le même manteau —, donc rien n'est dupliqué ici.
+    parts: Vec<usize>,
+    /// Sphère englobante dans le repère du modèle, élargie de ce que l'animation fait bouger.
+    center: [f32; 3],
+    radius: f32,
+    /// Distance de disparition et largeur du fondu, reprises de la règle du jeu sur la taille des
+    /// objets. Elles sont celles de la statue, pour que l'entrée en scène ne se voie pas.
+    fade_to: f32,
+    fade_band: f32,
+}
+
+/// Le petit théâtre des habitants proches : ce qu'il faut pour qu'ils respirent.
+///
+/// Ceux qui sont sur scène ont chacun leur géométrie, redéformée et téléversée à chaque image ;
+/// leur statue instanciée, celle que le chargement a posée, est escamotée le temps qu'ils y
+/// restent. Les autres — la quasi-totalité de la Mojave — n'en savent rien et ne coûtent rien.
+pub struct Cast {
+    /// Partagé avec les cellules closes : chacune a sa propre scène, mais un seul squelette.
+    rig: Arc<Rig>,
+    /// Tous les morceaux de corps rencontrés, sans doublon.
+    parts: Vec<Part>,
+    outfits: Vec<Outfit>,
+    crowd: Crowd,
+    /// Premier numéro de corps réservé aux habitants : celui d'un habitant est ce nombre plus son
+    /// rang. Les corps rigides de la physique occupent les numéros d'avant.
+    handle_base: u32,
+    /// Ce que chaque emplacement de rendu porte : `(rang en scène, morceau)`.
+    ///
+    /// Le rang, et non le numéro de l'habitant : c'est lui qui indexe les poses de l'image, et
+    /// une pose se calcule par habitant quand une déformation se fait par morceau.
+    filled: Vec<Option<(usize, usize)>>,
+    /// Les habitants à qui on a réellement retiré leur statue, pour la leur rendre.
+    hidden: Vec<usize>,
+    /// Un tampon de déformation par emplacement.
+    ///
+    /// Un par emplacement et non un seul réutilisé : les morceaux se déforment en parallèle, ce
+    /// qui est le seul moyen de ne pas payer sur le fil du rendu les trente mille sommets d'une
+    /// douzaine d'habitants. Ils gardent leur capacité d'une image à l'autre.
+    skinned: Vec<Vec<ModelVertex>>,
+    /// Sphère englobante monde de chaque habitant en scène, par rang.
+    spheres: Vec<([f32; 3], f32)>,
+    /// Où l'on a le droit de marcher.
+    navigation: Arc<navigation::Navigation>,
+    /// Rang, parmi tous les emplacements du renderer, du premier qui revient à cette scène.
+    ///
+    /// Le dehors et chaque cellule close ont leurs emplacements à eux, réservés à la suite les
+    /// uns des autres : partager les mêmes obligerait à tout réinstaller à chaque porte franchie.
+    slot_base: usize,
+}
+
+/// Une rotation pure d'angle `angle` autour d'un axe unitaire.
+fn turn_about(axis: [f32; 3], angle: f32) -> nif::NifTransform {
+    let (sin, cos) = (angle * 0.5).sin_cos();
+    nif::NifTransform::from_quaternion(
+        [cos, axis[0] * sin, axis[1] * sin, axis[2] * sin],
+        [0.0; 3],
+        1.0,
+    )
+}
+
+/// Déforme un morceau de corps dans `out`, selon la pose déjà résolue du squelette.
+///
+/// Le sommet de repos porte déjà sa coordonnée de texture et sa couleur, que rien ne déforme :
+/// seules la position et la normale sont réécrites par-dessus.
+fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
+    out.clear();
+    out.extend_from_slice(&source.vertices);
+    match &source.hold {
+        Hold::Skin(skin) => {
+            let palette = animation::palette(skin, &rig.skeleton, world);
+            animation::deform_each(
+                &source.positions,
+                &source.normals,
+                skin,
+                &palette,
+                |vertex, moved, turned| {
+                    if let Some(slot) = out.get_mut(vertex) {
+                        slot.position = moved;
+                        slot.normal = turned;
+                    }
+                },
+            );
+        }
+        &Hold::Bone(bone) => {
+            let attachment = rig.attachment(world, bone);
+            for (vertex, slot) in out.iter_mut().enumerate() {
+                slot.position = attachment.apply_point(source.positions[vertex]);
+                if let Some(&normal) = source.normals.get(vertex) {
+                    slot.normal = attachment.apply_normal(normal);
+                }
+            }
+        }
+    }
+}
+
+/// Matrice qui écrase une instance sur un point : tous ses triangles deviennent dégénérés et elle
+/// ne couvre plus aucun pixel.
+///
+/// C'est ainsi qu'on escamote la statue d'un habitant monté sur scène, et non en l'envoyant au
+/// loin : le culling range les instances en grappes dont il tient une sphère englobante commune,
+/// et un seul membre expédié à mille kilomètres l'étirerait jusque là — la grappe entière
+/// deviendrait alors impossible à écarter, ses voisins immobiles compris.
+fn crushed(position: [f32; 3]) -> [[f32; 4]; 4] {
+    [
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+        [position[0], position[1], position[2], 1.0],
+    ]
+}
+
+impl Cast {
+    /// Combien d'habitants respirent en ce moment.
+    /// Le squelette et la pose de repos, lus une fois pour toute la partie.
+    ///
+    /// Les cellules closes s'en servent pour poser leurs habitants sans relire les fichiers : une
+    /// pièce en compte huit, et rouvrir le squelette à chaque porte franchie serait payer trois
+    /// fois le prix d'une porte.
+    pub fn rig(&self) -> &Arc<Rig> {
+        &self.rig
+    }
+
+    pub fn on_stage(&self) -> usize {
+        self.crowd.on_stage().len()
+    }
+
+    pub fn population(&self) -> usize {
+        self.crowd.people().len()
+    }
+
+    /// Où se tient chaque habitant, dans l'ordre de la population.
+    ///
+    /// Sert à comparer deux instants : c'est la seule façon de vérifier qu'une foule bouge quand
+    /// on ne dispose que d'images fixes.
+    pub fn whereabouts(&self) -> Vec<[f32; 3]> {
+        self.crowd.people().iter().map(|who| who.position).collect()
+    }
+
+    /// Fait vivre les habitants proches du joueur, et dit combien le sont.
+    ///
+    /// Deux régimes : la **distribution**, qui réinstalle les géométries et ne se produit que
+    /// lorsque le joueur s'est assez déplacé pour changer de voisins, et la **déformation**, qui
+    /// a lieu à chaque image et ne réécrit que des sommets.
+    pub fn animate(
+        &mut self,
+        renderer: &mut Renderer,
+        eye: [f32; 3],
+        hour: f32,
+        dt: f32,
+    ) -> usize {
+        if self.crowd.is_empty() {
+            return 0;
+        }
+        self.crowd.advance(dt);
+        // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
+        // et non sur celles de l'image précédente.
+        self.crowd.stir(&self.navigation, eye, hour, self.rig.pace(), dt);
+        if self.crowd.restage(eye) {
+            self.recast(renderer, eye);
+        }
+        // Ceux qui marchent hors de la scène n'ont que leur statue : il faut la déplacer avec eux,
+        // sinon ils resteraient plantés à leur marque et sauteraient en entrant en scène.
+        self.follow(renderer);
+
+        // La pose du squelette se calcule une fois par habitant et non une fois par morceau : un
+        // corps en compte une quinzaine, et la recalculer pour chacun d'eux coûtait à elle seule
+        // les trois quarts du temps de la scène.
+        let poses = self.poses(eye);
+
+        // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
+        // sommets par image sont le poste dominant du coût de la scène animée.
+        let Cast { parts, rig, filled, skinned, .. } = self;
+        skinned
+            .par_iter_mut()
+            .zip(filled.par_iter())
+            .for_each(|(out, filled)| {
+                let Some((rank, part)) = *filled else { return };
+                skin_part(&parts[part], rig, &poses[rank], out);
+            });
+
+        // Le téléversement, lui, reste en série : il passe par la file du GPU. La matrice suit les
+        // sommets : un habitant qui marche change de place et de cap dans la même image.
+        let stage: Vec<usize> = self.crowd.on_stage().to_vec();
+        for (slot, filled) in self.filled.iter().enumerate() {
+            let Some((rank, _)) = *filled else { continue };
+            let matrix = stage.get(rank).map(|&person| self.statue(person).0);
+            renderer.reskin_cast(
+                self.slot_base + slot,
+                &self.skinned[slot],
+                self.spheres[rank],
+                matrix,
+            );
+        }
+        self.crowd.on_stage().len()
+    }
+
+    /// Fait suivre sa statue à chaque habitant qui marche hors de la scène.
+    ///
+    /// Seulement à ceux-là : réécrire l'instance d'un figurant immobile coûterait, pour rien, le
+    /// recalcul de la sphère de la grappe qui l'héberge — et la Mojave en compte sept cents.
+    fn follow(&mut self, renderer: &mut Renderer) {
+        for person in 0..self.crowd.people().len() {
+            if !self.crowd.people()[person].is_walking() || self.hidden.contains(&person) {
+                continue;
+            }
+            let (matrix, sphere) = self.statue(person);
+            renderer.move_body(self.handle_base + person as u32, matrix, sphere);
+        }
+    }
+
+    /// La pose du squelette de chaque habitant en scène, et sa sphère englobante monde.
+    ///
+    /// La sphère ne dépend pas de la pose : c'est celle de la tenue entière, posée à la place de
+    /// l'habitant. Un bras qui se lève n'en sort pas, la marge de l'assemblage y pourvoit.
+    fn poses(&mut self, eye: [f32; 3]) -> Vec<Vec<nif::NifTransform>> {
+        self.spheres.clear();
+        self.crowd
+            .on_stage()
+            .to_vec()
+            .into_iter()
+            .map(|person| {
+                self.spheres.push(self.statue(person).1);
+                let time =
+                    self.crowd.read_head(person, self.rig.idle.start, self.rig.idle.duration());
+                let pose = animation::local_pose(&self.rig.skeleton, &self.rig.idle, time);
+                let pose = match self.stepping(person) {
+                    Some((gait, weight)) => {
+                        let time = self.crowd.read_head(person, gait.clip.start, gait.clip.duration());
+                        let walking = animation::local_pose(&self.rig.skeleton, &gait.clip, time);
+                        animation::blend(&pose, &walking, weight)
+                    }
+                    None => pose,
+                };
+                let mut world = self.rig.skeleton.to_world(&pose);
+                self.glance(&mut world, person, eye);
+                world
+            })
+            .collect()
+    }
+
+    /// Le cycle de marche de cet habitant et la part qu'il prend sur le repos, s'il marche.
+    ///
+    /// Le fondu est proportionnel à la vitesse : un personnage qui démarre ou s'arrête passe
+    /// progressivement de l'un à l'autre au lieu de changer de posture d'un coup.
+    fn stepping(&self, person: usize) -> Option<(&Gait, f32)> {
+        let who = self.crowd.people().get(person)?;
+        let gaits = self.rig.walk.as_ref()?;
+        let gait = &gaits[usize::from(who.female)];
+        let weight = (who.speed / gait.pace.max(1e-3)).clamp(0.0, 1.0);
+        (weight > 0.0).then_some((gait, weight))
+    }
+
+    /// Fait suivre le joueur du regard.
+    ///
+    /// C'est ce qui manque le plus à un figurant par ailleurs bien animé : garder les yeux droit
+    /// devant pendant qu'on lui tourne autour le trahit immédiatement comme une figurine. Seule la
+    /// tête tourne, et pas au-delà de ce qu'un cou permet — au-delà, ce serait au corps de pivoter,
+    /// donc de faire un pas.
+    ///
+    /// La rotation est appliquée dans le repère du **modèle**, autour du pivot de la tête, et non
+    /// dans celui de l'os : un os du squelette suit la convention Biped, dont les axes n'ont rien
+    /// à voir avec le haut et le devant du personnage (cf. `Rig::attach`).
+    fn glance(&self, world: &mut [nif::NifTransform], person: usize, eye: [f32; 3]) {
+        /// Ce qu'un cou permet, en radians. Au-delà, l'habitant regarde droit devant.
+        const LIMIT: f32 = 1.05;
+
+        let Some(&head) = self.rig.head.first() else { return };
+        let who = &self.crowd.people()[person];
+
+        // La direction du joueur, ramenée dans le repère du modèle. Le lacet de la référence
+        // tourne le personnage dans le monde ; le regard, lui, se calcule avant ce tour. La
+        // hauteur des yeux est celle de l'os de la tête, et non un chiffre écrit à la main : elle
+        // vaut alors pour un enfant comme pour un super-mutant.
+        let eyes = self.rig.rest[head].translation[2] * who.scale;
+        let to =
+            [eye[0] - who.position[0], eye[1] - who.position[1], eye[2] - who.position[2] - eyes];
+        let (sin, cos) = who.yaw.sin_cos();
+        let local = [to[0] * cos - to[1] * sin, to[0] * sin + to[1] * cos];
+
+        // Le personnage est rangé face au **+Y** de son modèle : l'écart au regard droit devant se
+        // mesure donc depuis cet axe-là, et non depuis le +X qu'`atan2` prend d'ordinaire pour
+        // origine. Une rotation d'angle positif autour de +Z emmène ce +Y vers les X négatifs, d'où
+        // le signe.
+        let turn = (-local[0]).atan2(local[1]).clamp(-LIMIT, LIMIT);
+        let pitch = to[2]
+            .atan2((local[0] * local[0] + local[1] * local[1]).sqrt())
+            .clamp(-LIMIT * 0.5, LIMIT * 0.5);
+        if turn.abs() < 1e-3 && pitch.abs() < 1e-3 {
+            return;
+        }
+
+        // `T(p) . R . T(-p)` : la tête tourne sur son propre pivot, pas sur celui du personnage.
+        let pivot = world[head].translation;
+        let about = nif::NifTransform::combine(
+            &nif::NifTransform { translation: pivot, ..nif::NifTransform::identity() },
+            &nif::NifTransform::combine(
+                &turn_about([0.0, 0.0, 1.0], turn),
+                &nif::NifTransform::combine(
+                    &turn_about([1.0, 0.0, 0.0], pitch),
+                    &nif::NifTransform {
+                        translation: [-pivot[0], -pivot[1], -pivot[2]],
+                        ..nif::NifTransform::identity()
+                    },
+                ),
+            ),
+        );
+        for &bone in &self.rig.head {
+            world[bone] = nif::NifTransform::combine(&about, &world[bone]);
+        }
+    }
+
+    /// Réattribue les emplacements de rendu à la nouvelle distribution.
+    fn recast(&mut self, renderer: &mut Renderer, eye: [f32; 3]) {
+        // On rend d'abord sa statue à tout le monde : ceux qui restent en scène se la verront
+        // reprendre juste après, et ceux qui l'ont quittée la retrouvent sans qu'on ait à
+        // comparer les deux distributions.
+        for &person in &self.hidden {
+            let (matrix, sphere) = self.statue(person);
+            renderer.move_body(self.handle_base + person as u32, matrix, sphere);
+        }
+        self.hidden.clear();
+        self.filled.iter_mut().for_each(|slot| *slot = None);
+
+        let poses = self.poses(eye);
+        let stage: Vec<usize> = self.crowd.on_stage().to_vec();
+        let mut slot = 0;
+
+        for (rank, person) in stage.into_iter().enumerate() {
+            let outfit = self.crowd.people()[person].body;
+            let parts = self.outfits[outfit].parts.len();
+            // Un habitant entre en scène tout entier ou pas du tout : à moitié dessiné, il serait
+            // à la fois animé et statufié, chaque moitié dans une pose différente. Et une tenue
+            // dont aucun morceau n'a de texture ne monte pas du tout, faute de quoi on lui
+            // retirerait sa statue sans rien mettre à la place.
+            if parts == 0 || slot + parts > self.filled.len() {
+                continue;
+            }
+            let who = self.crowd.people()[person].clone();
+            for index in 0..parts {
+                let part = self.outfits[outfit].parts[index];
+                let Cast { parts: catalogue, rig, skinned, .. } = self;
+                let source = &catalogue[part];
+                skin_part(source, rig, &poses[rank], &mut skinned[slot]);
+
+                let mut instance = shaders::create_instance_raw(
+                    who.position,
+                    [0.0, 0.0, who.yaw],
+                    who.scale,
+                    source.alpha_threshold,
+                    source.flags,
+                );
+                instance.tint[3] = source.opacity;
+                instance.emissive = source.emissive;
+                renderer.fill_cast_slot(
+                    self.slot_base + slot,
+                    Some(super::CastPart {
+                        vertices: &self.skinned[slot],
+                        indices: &self.parts[part].indices,
+                        texture: self.parts[part].texture.clone(),
+                        two_sided: self.parts[part].two_sided,
+                        instance,
+                        sphere: self.spheres[rank],
+                        visible_to: self.outfits[outfit].fade_to,
+                        fade_band: self.outfits[outfit].fade_band,
+                    }),
+                );
+                self.filled[slot] = Some((rank, part));
+                slot += 1;
+            }
+            self.hidden.push(person);
+            // La sphère reste celle de la statue : la grappe qui l'héberge ne bouge donc pas, et
+            // l'instance escamotée ne coûte plus qu'un envoi sans un seul pixel.
+            renderer.move_body(
+                self.handle_base + person as u32,
+                crushed(who.position),
+                self.spheres[rank],
+            );
+        }
+        for empty in slot..self.filled.len() {
+            renderer.fill_cast_slot(self.slot_base + empty, None);
+        }
+    }
+
+    /// Rassemble ce qu'il faut pour animer les habitants : leurs corps de repos et leurs tenues.
+    ///
+    /// Rien n'est dupliqué par habitant. Un morceau de corps est gardé une fois par **modèle**, et
+    /// une tenue n'est qu'une liste de rangs — c'est ce qui permet de tenir sept cents habitants
+    /// dans quelques mégaoctets là où leur donner à chacun sa géométrie en coûterait cent
+    /// quatre-vingts.
+    ///
+    /// `models` donne, pour chaque modèle lu, son chemin, ses sous-maillages et ses formes de
+    /// repos ; `fade` la distance de disparition et la largeur du fondu d'une tenue de ce rayon.
+    /// Les emplacements de rendu ne sont pas encore réservés : c'est le rôle de [`Cast::reserve`].
+    pub(super) fn assemble<'a>(
+        rig: Arc<Rig>,
+        models: impl IntoIterator<Item = (&'a str, &'a [NifSubMesh], &'a [RestShape])>,
+        texture_of: &dyn Fn(&str) -> Option<Arc<wgpu::BindGroup>>,
+        without_alpha: &HashSet<String>,
+        people: PeopleStats,
+        handle_base: u32,
+        fade: &dyn Fn(f32) -> (f32, f32),
+        navigation: Arc<navigation::Navigation>,
+    ) -> Cast {
+        let mut parts: Vec<Part> = Vec::new();
+        let mut bounds: Vec<([f32; 3], [f32; 3])> = Vec::new();
+        let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+
+        for (path, submeshes, rest) in models {
+            let mut mine = Vec::new();
+            for shape in rest {
+                let sub = &submeshes[shape.sub];
+                let Some(texture) = sub.material.diffuse.as_deref().and_then(texture_of) else {
+                    continue;
+                };
+                // Même règle que pour la géométrie statique : un mélange alpha que rien ne rend
+                // translucide coûte du z-fighting pour rien. Voir la boucle d'envoi.
+                let solid = sub.material.alpha >= 1.0
+                    && sub.material.diffuse.as_ref().is_some_and(|p| without_alpha.contains(p));
+                mine.push(parts.len());
+                // La sphère se mesure sur le corps **posé**, pas sur la posture d'origine : c'est
+                // celle-là qui dit où l'habitant occupe la place, et une chevelure au repos est
+                // rangée autour de l'origine, à mille unités de la tête qui la porte.
+                bounds.push(submesh_bounds(sub));
+                parts.push(Part {
+                    positions: shape.positions.clone(),
+                    normals: shape.normals.clone(),
+                    vertices: build_vertices_swaying(sub, Sway::None),
+                    indices: sub.indices.clone(),
+                    hold: shape.hold.clone(),
+                    texture,
+                    two_sided: sub.material.two_sided,
+                    alpha_threshold: match solid {
+                        true => 0.0,
+                        false => sub.material.alpha_threshold.unwrap_or(0.0),
+                    },
+                    flags: material_flags(&sub.material),
+                    opacity: material_opacity(&sub.material),
+                    emissive: material_emissive(&sub.material),
+                });
+            }
+            if !mine.is_empty() {
+                by_path.insert(path, mine);
+            }
+        }
+
+        let outfits: Vec<Outfit> = people
+            .wardrobe
+            .iter()
+            .map(|worn| {
+                let parts: Vec<usize> = worn
+                    .iter()
+                    .filter_map(|model| by_path.get(model.as_str()))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);
+                for &part in &parts {
+                    for a in 0..3 {
+                        min[a] = min[a].min(bounds[part].0[a]);
+                        max[a] = max[a].max(bounds[part].1[a]);
+                    }
+                }
+                let center: [f32; 3] = std::array::from_fn(|a| (min[a] + max[a]) * 0.5);
+                let radius = (0..3)
+                    .map(|a| ((max[a] - min[a]) * 0.5).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+                    // Marge pour ce que l'animation fait déborder : un bras qui se lève sort de
+                    // la boîte du repos, et une sphère ajustée ferait disparaître l'habitant en
+                    // bord d'écran au moment précis où il bouge.
+                    * 1.25;
+                let radius = radius.max(1.0);
+                let (fade_to, fade_band) = fade(radius);
+                Outfit { parts, center, radius, fade_to, fade_band }
+            })
+            .collect();
+
+        // Assez d'emplacements pour que la tenue la plus fournie tienne pour chaque habitant en
+        // scène. La borne haute protège d'un mod dont un personnage porterait cent pièces.
+        let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32);
+
+        Cast {
+            rig,
+            parts,
+            outfits,
+            crowd: Crowd::new(people.crowd),
+            handle_base,
+            filled: vec![None; people::STAGE_SIZE * per_person],
+            hidden: Vec::new(),
+            skinned: vec![Vec::new(); people::STAGE_SIZE * per_person],
+            spheres: Vec::new(),
+            navigation,
+            slot_base: 0,
+        }
+    }
+
+    /// Réserve dans le renderer les emplacements de cette scène, rattachés au lieu `location`.
+    ///
+    /// À appeler avant `finalize_scene`, qui construit l'index des emplacements.
+    pub(super) fn reserve(&mut self, renderer: &mut Renderer, location: u16) {
+        self.slot_base = renderer.reserve_cast(self.filled.len(), location);
+    }
+
+    /// La matrice et la sphère qu'un habitant a quand il n'est pas en scène.
+    fn statue(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
+        let who = &self.crowd.people()[person];
+        let instance =
+            shaders::create_instance_raw(who.position, [0.0, 0.0, who.yaw], who.scale, 0.0, 0);
+        let outfit = &self.outfits[who.body];
+        (
+            instance.model_matrix,
+            (
+                transform_point(&instance.model_matrix, outfit.center),
+                outfit.radius * who.scale.abs().max(1e-3),
+            ),
+        )
+    }
+}
+
+/// Où poser une instance d'un modèle : sa position, ses trois angles d'Euler, son échelle.
+pub(super) type Placement = ([f32; 3], [f32; 3], f32);
+
+/// Toutes les instances d'un même modèle, regroupées pour n'en lire le fichier qu'une fois.
+pub(super) type ModelPlacements = HashMap<String, Vec<Placement>>;
+
+/// Combien d'habitants la zone contient, et ce qu'on a su en faire.
+#[derive(Debug, Default)]
+pub(super) struct PeopleStats {
+    placed: usize,
+    /// Personnages dont au moins un vêtement de l'inventaire a fourni un modèle.
+    clothed: usize,
+    /// Créatures, qui portent leur maillage entier et n'ont donc ni race ni vêtements.
+    creatures: usize,
+    /// Références d'acteur dont on n'a pu tirer aucun maillage.
+    without_body: usize,
+    /// Nombre de silhouettes différentes parmi les personnages habillés.
+    ///
+    /// C'est la mesure du déroulé des listes de niveau : une liste mal tirée rend le même
+    /// vêtement à tout le monde, et ce compte tombe alors à un ou deux pour toute une ville.
+    distinct: usize,
+    /// Les habitants, dans l'ordre où ils ont été posés. `Person::body` désigne une entrée de
+    /// `wardrobe`.
+    crowd: Vec<Person>,
+    /// Le vestiaire : la liste de modèles de chaque tenue distincte.
+    wardrobe: Vec<Vec<String>>,
+    /// Pour chaque modèle, quel habitant occupe chacune de ses instances, dans l'ordre où elles
+    /// ont été versées dans `by_model`.
+    ///
+    /// C'est le seul lien entre un habitant et sa statue, et il permet de l'escamoter le temps
+    /// qu'il est animé — faute de quoi on le verrait deux fois, immobile et vivant.
+    wearers: HashMap<String, Vec<usize>>,
+}
+
+impl PeopleStats {
+    /// Combien d'habitants ont un corps.
+    pub(super) fn population(&self) -> usize {
+        self.crowd.len()
+    }
+
+    /// Combien de références d'acteur n'ont donné aucun maillage.
+    pub(super) fn without_body(&self) -> usize {
+        self.without_body
+    }
+
+    /// Qui porte chaque instance de ce modèle, ou `None` s'il n'habille personne.
+    pub(super) fn wearers(&self, model: &str) -> Option<&[usize]> {
+        self.wearers.get(model).map(Vec::as_slice)
+    }
+}
+
+/// Ce qu'une référence offre au réticule, si elle offre quelque chose.
+///
+/// Deux conditions, et la seconde a été trouvée en jeu. **Ce qu'on peut activer** : les portes,
+/// activateurs, conteneurs, terminaux et meubles le sont par nature, tout ce qui se ramasse
+/// aussi, et tout ce qui porte un script, puisque son bloc `OnActivate` n'aurait sinon aucun
+/// moyen d'être atteint.
+/// **Ce qu'on peut voir** : un objet sans maillage affichable ne se vise pas.
+///
+/// Le jeu pose devant ses portes des volumes de déclenchement — des `ACTI` sans modèle, qui se
+/// déclenchent au passage et non à la main. Sans la seconde condition, le réticule posé sur la
+/// porte du Prospector Saloon annonçait « Activer Déclencheur de Sortie du Prospector Saloon » et
+/// la touche E ne faisait rien : le volume, plus proche le long du rayon, prenait la porte de
+/// vitesse. On ne vise pas ce qui n'a pas de corps.
+pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Option<Activatable> {
+    let base = contents.base_objects.get(&r.base_id)?;
+    if skip_reason(&base.model).is_some() {
+        return None;
+    }
+    let scripted = contents.object_scripts.contains_key(&r.base_id);
+    let portable = contents.items.contains_key(&r.base_id);
+    if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"FURN") {
+        return None;
+    }
+    Some(Activatable {
+        form: r.form_id,
+        position: r.position,
+        name: contents.name_of(r).unwrap_or_default().to_string(),
+        kind: base.kind,
+        teleport: r.teleport,
+        open_sound: contents.object_sounds.get(&r.base_id).map_or(0, |s| s.open),
+        item: if portable { r.base_id } else { 0 },
+        count: r.count,
+    })
+}
+
+/// Ce qu'un personnage de base donne à dessiner, et comment on y est arrivé.
+#[derive(Default, Clone)]
+pub(super) struct Dressed {
+    pub models: Vec<String>,
+    pub clothed: bool,
+    pub creature: bool,
+    /// Nom affiché du personnage, pour dire qui peuple la zone.
+    pub name: String,
+    pub female: bool,
+    /// Ses paquets d'IA, par priorité décroissante.
+    pub packages: Vec<u32>,
+}
+
+/// Assemble le corps d'un personnage de base, suivant la règle du jeu.
+///
+/// La race donne un corps complet, puis chaque vêtement porté **remplace** les morceaux qu'il
+/// recouvre. Un manteau qui couvre le torse et les deux mains (`BMDT` = torse | main gauche | main
+/// droite) fournit un seul maillage à la place des trois, ce qui est exactement pourquoi les mains
+/// nues ne dépassent pas d'une manche.
+///
+/// `on_head` recueille les modèles **accrochés** à l'os de la tête plutôt que posés : les
+/// coiffures. Leurs sommets sont rangés à l'échelle d'un crâne, autour de l'origine ; posés tels
+/// quels à la position du personnage, ils lui feraient un tas de cheveux entre les pieds.
+pub(super) fn dress(
+    contents: &esm::EsmContents,
+    base_id: u32,
+    on_head: &mut HashSet<String>,
+) -> Dressed {
+    use esm::biped;
+
+    let Some(actor) = contents.resolved_actor(base_id) else {
+        return Dressed::default();
+    };
+
+    // Une créature porte son maillage entier : ni race ni vêtements à composer.
+    let Some(race) = contents.races.get(&actor.race) else {
+        return Dressed {
+            models: Vec::from_iter((!actor.model.is_empty()).then(|| actor.model.clone())),
+            creature: !actor.model.is_empty(),
+            clothed: false,
+            name: actor.name.clone(),
+            female: actor.female,
+            packages: actor.packages.clone(),
+        };
+    };
+
+    let mut models = Vec::new();
+    let mut covered = 0u32;
+
+    // L'inventaire ne cite qu'exceptionnellement un vêtement : il cite des listes de
+    // niveau, qu'il faut dérouler jusqu'aux `ARMO` qu'elles finissent par contenir.
+    let seed = base_id;
+    let worn = actor.inventory.iter().flat_map(|&item| contents.unroll_item(item, seed));
+    for item in worn {
+        let Some(armor) = contents.armors.get(&item) else { continue };
+        // Ce que ce vêtement apporterait de neuf. Un personnage porte souvent plusieurs
+        // pièces qui se recouvrent — une tenue *et* un chapeau *et* des lunettes — et
+        // seule la première à réclamer un emplacement doit le remplir.
+        if armor.slots & !covered == 0 {
+            continue;
+        }
+        if let Some(model) = armor.model(actor.female) {
+            models.push(model.to_string());
+            covered |= armor.slots;
+        }
+    }
+    let clothed = !models.is_empty();
+
+    // Puis la peau, partout où le tissu ne va pas.
+    let body = race.body(actor.female);
+    for (slot, part) in [
+        (biped::HEAD | biped::HAIR, &body.head),
+        (biped::UPPER_BODY, &body.upper_body),
+        (biped::LEFT_HAND, &body.left_hand),
+        (biped::RIGHT_HAND, &body.right_hand),
+    ] {
+        if covered & slot == 0 {
+            models.extend(part.clone());
+        }
+    }
+
+    // Enfin la coiffure, si rien ne la couvre. Un personnage n'en déclare presque jamais
+    // — c'est la race qui en donne une par défaut, et sans elle toute la Mojave est chauve.
+    if covered & biped::HAIR == 0 {
+        let hair = match actor.hair {
+            0 => race.hair(actor.female),
+            own => own,
+        };
+        if let Some(model) = contents.hairs.get(&hair) {
+            models.push(model.clone());
+            on_head.insert(model.clone());
+        }
+    }
+    Dressed {
+        models,
+        clothed,
+        creature: false,
+        name: actor.name.clone(),
+        female: actor.female,
+        packages: actor.packages.clone(),
+    }
+}
+
+/// Pose un habitant dans `by_model`, l'inscrit dans `people`, et dit s'il avait un corps à montrer.
+///
+/// Le chemin court, celui des cellules closes : pas de recensement ni de paquets d'IA — une pièce
+/// n'a pas de plan de marche lu, et ses habitants respirent à leur place sans la quitter. Mais le
+/// même vestiaire partagé que dehors, et le même lien entre un habitant et sa statue : c'est ce
+/// qui permet de la lui retirer pendant qu'il est animé.
+pub(super) fn enlist(
+    contents: &esm::EsmContents,
+    actor_ref: &esm::Reference,
+    by_model: &mut ModelPlacements,
+    on_head: &mut HashSet<String>,
+    people: &mut PeopleStats,
+) -> bool {
+    let dressed = dress(contents, actor_ref.base_id, on_head);
+    if dressed.models.is_empty() {
+        people.without_body += 1;
+        return false;
+    }
+    people.placed += 1;
+    let body = match people.wardrobe.iter().position(|worn| *worn == dressed.models) {
+        Some(known) => known,
+        None => {
+            people.wardrobe.push(dressed.models.clone());
+            people.wardrobe.len() - 1
+        }
+    };
+    let person = people.crowd.len();
+    let mut who = Person::new(
+        actor_ref.position,
+        actor_ref.rotation[2],
+        actor_ref.scale,
+        body,
+        actor_ref.base_id,
+    );
+    who.female = dressed.female;
+    people.crowd.push(who);
+
+    for model in &dressed.models {
+        by_model
+            .entry(model.clone())
+            .or_default()
+            // Un personnage n'est jamais penché : le jeu ne retient de sa référence que le lacet.
+            .push((actor_ref.position, [0.0, 0.0, actor_ref.rotation[2]], actor_ref.scale));
+        people.wearers.entry(model.clone()).or_default().push(person);
+    }
+    true
+}
+
+/// Résout les références d'acteurs de la zone en maillages, et les verse dans `by_model`.
+///
+/// L'assemblage suit la règle du jeu : la race donne un corps complet, puis chaque vêtement porté
+/// **remplace** les morceaux qu'il recouvre. Un manteau qui couvre le torse et les deux mains
+/// (`BMDT` = torse | main gauche | main droite) fournit un seul maillage à la place des trois, ce
+/// qui est exactement pourquoi les mains nues ne dépassent pas d'une manche.
+///
+/// `on_head` recueille les modèles qui ne sont pas habillés mais **accrochés** à l'os de la tête :
+/// les coiffures. Leurs sommets sont rangés autour de l'origine, à l'échelle d'un crâne ; posés
+/// tels quels à la position du personnage, ils lui feraient un tas de cheveux entre les pieds.
+fn place_actors(
+    contents: &esm::EsmContents,
+    worldspace_id: u32,
+    config: &WorldConfig,
+    in_region: &dyn Fn(&[f32; 3]) -> bool,
+    by_model: &mut ModelPlacements,
+    on_head: &mut HashSet<String>,
+) -> PeopleStats {
+    // Les marqueurs de patrouille et les cibles de voyage sont des références ordinaires : un
+    // paquet ne les désigne que par leur FormID, et il faut pouvoir les retrouver.
+    let landmarks: HashMap<u32, ([f32; 3], u32)> = contents
+        .references
+        .iter()
+        .chain(&contents.actor_refs)
+        .filter(|reference| reference.worldspace == worldspace_id)
+        .map(|reference| (reference.form_id, (reference.position, reference.linked)))
+        .collect();
+
+    let mut stats = PeopleStats::default();
+    // Un même figurant est posé des dizaines de fois sur la carte ; sa tenue ne se résout qu'une
+    // fois, et le résultat sert à toutes ses copies.
+    let mut outfits: HashMap<u32, Dressed> = HashMap::new();
+    // Qui habite la zone. Un recensement dit d'un coup d'œil si les habitants sont ceux qu'on
+    // attend — et repère un modèle entier qui manquerait à l'appel.
+    let mut census: HashMap<String, usize> = HashMap::new();
+    let mut wardrobe: Vec<Vec<String>> = Vec::new();
+
+    for actor_ref in &contents.actor_refs {
+        if actor_ref.worldspace != worldspace_id || !in_region(&actor_ref.position) {
+            continue;
+        }
+        if actor_ref.initially_disabled && !config.include_disabled {
+            continue;
+        }
+
+        let outfit = outfits
+            .entry(actor_ref.base_id)
+            .or_insert_with(|| dress(contents, actor_ref.base_id, on_head));
+
+        if outfit.models.is_empty() {
+            stats.without_body += 1;
+            continue;
+        }
+        stats.placed += 1;
+        stats.clothed += usize::from(outfit.clothed);
+        stats.creatures += usize::from(outfit.creature);
+        if !outfit.name.is_empty() {
+            *census.entry(outfit.name.clone()).or_default() += 1usize;
+        }
+
+        // Deux figurants habillés pareil partagent leur entrée de vestiaire : la géométrie de
+        // repos ne se garde donc qu'une fois, et la scène animée n'en duplique rien.
+        let dressed = match wardrobe.iter().position(|worn| *worn == outfit.models) {
+            Some(known) => known,
+            None => {
+                wardrobe.push(outfit.models.clone());
+                wardrobe.len() - 1
+            }
+        };
+        let person = stats.crowd.len();
+        let mut who = Person::new(
+            actor_ref.position,
+            actor_ref.rotation[2],
+            actor_ref.scale,
+            dressed,
+            actor_ref.base_id,
+        );
+        who.female = outfit.female;
+        who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks);
+        stats.crowd.push(who);
+
+        for model in &outfit.models {
+            by_model
+                .entry(model.clone())
+                .or_default()
+                // Un personnage n'est jamais penché : le jeu ne retient de sa référence que le
+                // lacet, les deux autres angles étant réservés au ragdoll.
+                .push((actor_ref.position, [0.0, 0.0, actor_ref.rotation[2]], actor_ref.scale));
+            stats.wearers.entry(model.clone()).or_default().push(person);
+        }
+    }
+    stats.wardrobe = wardrobe;
+
+    stats.distinct = outfits
+        .values()
+        .filter(|outfit| outfit.clothed)
+        .map(|outfit| outfit.models.clone())
+        .collect::<HashSet<Vec<String>>>()
+        .len();
+
+    let mut ranked: Vec<(String, usize)> = census.into_iter().collect();
+    ranked.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), name.clone()));
+    if !ranked.is_empty() {
+        let listed: Vec<String> = ranked
+            .iter()
+            .take(6)
+            .map(|(name, count)| match count {
+                1 => name.clone(),
+                n => format!("{name} x{n}"),
+            })
+            .collect();
+        println!("[World] Recensement : {}.", listed.join(", "));
+    }
+
+    stats
+}
+
+/// Recense ce que le plugin apporte de scriptable.
+///
+/// Aucune de ces lignes n'est encore consommée par le moteur : elles servent à vérifier le
+/// lecteur contre le fichier réel, où le nombre exact de chaque chose est connu et vérifiable.
+fn report_scripts(contents: &esm::EsmContents, machine: &script::Machine, reachables: &Reachables) {
+    if contents.scripts.is_empty() {
+        return;
+    }
+
+    let mut object = 0;
+    let mut quest = 0;
+    let mut effect = 0;
+    let mut sourceless = 0;
+    for script in contents.scripts.values() {
+        match script.kind {
+            esm::ScriptKind::Object => object += 1,
+            esm::ScriptKind::Quest => quest += 1,
+            esm::ScriptKind::Effect => effect += 1,
+        }
+        if script.source.trim().is_empty() {
+            sourceless += 1;
+        }
+    }
+    let lines: usize = contents.scripts.values().map(|s| s.source.lines().count()).sum();
+    println!(
+        "[World] {} script(s) : {object} d'objet, {quest} de quête, {effect} d'effet ; \
+         {lines} lignes de source, {sourceless} sans source. {} objet(s) en portent un.",
+        contents.scripts.len(),
+        contents.object_scripts.len(),
+    );
+
+    // L'épreuve du feu : le fichier du jeu est le seul jeu d'essai qui compte, et un script qui
+    // ne s'analyse pas est un morceau de jeu qui ne tournera pas. Le compter, et nommer les
+    // premiers fautifs, est la seule façon de savoir ce qu'on exécute vraiment.
+    let started = Instant::now();
+    let mut failures: Vec<String> = Vec::new();
+    let mut blocks = 0;
+    let mut statements = 0;
+    let mut disagreements = 0;
+    for script in contents.scripts.values() {
+        match script::parse_script(&script.source) {
+            Ok(program) => {
+                blocks += program.blocks.len();
+                statements += program.blocks.iter().map(|b| b.body.len()).sum::<usize>();
+                // Contrôle indépendant : le compilateur d'origine a laissé dans le record la
+                // table des variables qu'il avait trouvées. Nos déclarations doivent tomber sur
+                // les mêmes noms — sinon c'est que le source ne correspond pas au bytecode livré,
+                // ou que l'analyseur lit mal les déclarations.
+                let read: HashSet<String> =
+                    program.variables.iter().map(|v| v.name.to_lowercase()).collect();
+                let compiled: HashSet<String> =
+                    script.variables.iter().map(|v| v.to_lowercase()).collect();
+                if read != compiled {
+                    disagreements += 1;
+                }
+            }
+            Err(e) => failures.push(format!("{} ({e})", script.editor_id)),
+        }
+    }
+    let mut fragments = 0;
+    let mut fragment_failures: Vec<String> = Vec::new();
+    for quest in contents.quests.values() {
+        for stage in &quest.stages {
+            for entry in stage.entries.iter().filter(|e| !e.result.trim().is_empty()) {
+                fragments += 1;
+                if let Err(e) = script::parse_fragment(&entry.result) {
+                    fragment_failures
+                        .push(format!("{} étape {} ({e})", quest.editor_id, stage.index));
+                }
+            }
+        }
+    }
+    println!(
+        "[World] Analyse : {}/{} script(s) et {}/{fragments} script(s) d'étape lus en {:.2?} — \
+         {blocks} blocs, {statements} instructions de premier niveau, {disagreements} table(s) de \
+         variables en désaccord avec le bytecode livré.",
+        contents.scripts.len() - failures.len(),
+        contents.scripts.len(),
+        fragments - fragment_failures.len(),
+        started.elapsed(),
+    );
+    for bad in failures.iter().chain(&fragment_failures).take(8) {
+        eprintln!("[World]   script illisible : {bad}");
+    }
+    if failures.len() + fragment_failures.len() > 8 {
+        eprintln!("[World]   ... et {} autre(s).", failures.len() + fragment_failures.len() - 8);
+    }
+
+    let stages: usize = contents.quests.values().map(|q| q.stages.len()).sum();
+    let entries = || contents.quests.values().flat_map(|q| &q.stages).flat_map(|s| &s.entries);
+    let with_result = entries().filter(|e| !e.result.is_empty()).count();
+    let journalled = entries().filter(|e| !e.text.is_empty()).count();
+    let objectives: usize = contents.quests.values().map(|q| q.objectives.len()).sum();
+    let running = contents.quests.values().filter(|q| q.start_enabled).count();
+    println!(
+        "[World] {} quête(s), dont {running} démarrent avec la partie : {stages} étapes portant \
+         {} entrée(s) de journal ({with_result} avec un script de résultat, {journalled} avec un \
+         texte), {objectives} objectifs. {} nom(s) d'éditeur indexés.",
+        contents.quests.len(),
+        entries().count(),
+        contents.forms_by_name.len(),
+    );
+
+    // --- Ce que la machine couvre réellement ---
+    //
+    // Mesuré sur les appels du jeu, pas sur le nombre de fonctions écrites : implémenter cent
+    // fonctions rares couvrirait moins de terrain que les dix-sept qui font la moitié des appels.
+    // C'est ce pourcentage-là, et lui seul, qui dit ce qui tourne.
+    let report = &machine.report;
+    let unknown_calls: u32 = report.unknown.values().sum();
+    println!(
+        "[World] Liage : {} script(s) liés, {} instance(s) posée(s), {} objet(s) visable(s). \
+         Appels résolus : {} tenus, {} reconnus sans effet, {unknown_calls} inconnus — \
+         {:.1} % des appels du jeu tombent sur une fonction tenue.",
+        machine.routine_count(),
+        machine.instance_count(),
+        reachables.len(),
+        report.kept,
+        report.pending,
+        report.coverage() * 100.0,
+    );
+
+    // Les noms inconnus les plus fréquents : c'est la liste de ce qu'il reste à écrire, classée
+    // par ce que ça rapporterait. Un manque appelé trois fois n'a pas le poids d'un manque appelé
+    // trois cents fois.
+    let mut missing: Vec<(&String, &u32)> = report.unknown.iter().collect();
+    missing.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    if !missing.is_empty() {
+        let head: Vec<String> = missing.iter().take(30).map(|(n, c)| format!("{n} ({c})")).collect();
+        println!(
+            "[World]   {} fonction(s) inconnue(s), les plus appelées : {}.",
+            missing.len(),
+            head.join(", ")
+        );
+    }
+    if !report.lost_writes.is_empty() {
+        // Une écriture sans destination ne fausse rien tant qu'elle reste rare, mais elle ne doit
+        // jamais passer inaperçue : c'est une variable que quelqu'un croit avoir posée. On les
+        // groupe par destination, parce que cent écritures vers le même nom sont un seul défaut.
+        let mut by_name: HashMap<&str, u32> = HashMap::new();
+        for write in &report.lost_writes {
+            *by_name.entry(write.as_str()).or_default() += 1;
+        }
+        let mut ranked: Vec<(&&str, &u32)> = by_name.iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        println!(
+            "[World]   {} affectation(s) sans destination résolue vers {} nom(s) distinct(s) : {}.",
+            report.lost_writes.len(),
+            by_name.len(),
+            ranked.iter().take(8).map(|(n, c)| format!("{n} (x{c})")).collect::<Vec<_>>().join(", ")
+        );
+    }
+
+    // Les portes. Trois nombres, et l'écart entre eux dit exactement ce qui manque encore.
+    //
+    // Où mènent les portes. Une porte n'est franchissable que si l'on sait ouvrir la cellule où
+    // se trouve sa jumelle : un extérieur déjà chargé, ou une cellule close que le moteur monte à
+    // la demande. Ce qui reste, ce sont les portes menant dehors *hors* de la zone chargée.
+    let placed: Vec<&esm::Reference> =
+        contents.references.iter().filter(|r| r.teleport.is_some()).collect();
+    let in_zone = placed.iter().filter(|r| reachables.get(r.form_id).is_some()).count();
+    let toward_inside = placed
+        .iter()
+        .filter(|r| {
+            r.teleport
+                .and_then(|t| contents.door_cells.get(&t.door))
+                .is_some_and(|cell| contents.interiors.contains_key(cell))
+        })
+        .count();
+    let toward_outside = placed
+        .iter()
+        .filter(|r| r.teleport.is_some_and(|t| reachables.get(t.door).is_some()))
+        .count();
+    println!(
+        "[World] Portes : {} extérieure(s) mènent ailleurs sur les 1 108 du plugin, {in_zone} \
+         posée(s) dans la zone chargée. {toward_inside} donnent sur une cellule close, montée à \
+         la demande ; {toward_outside} ressortent à un autre endroit du dehors déjà chargé.",
+        placed.len(),
+    );
+    println!(
+        "[World] {} cellule(s) close(s) lues, {} référence(s) et {} habitant(s) dedans, \
+         {} atteignable(s) par une porte. Aucune n'est montée tant qu'on n'y entre pas.",
+        contents.interiors.len(),
+        contents.interiors.values().map(|c| c.references.len()).sum::<usize>(),
+        contents.interiors.values().map(|c| c.actors.len()).sum::<usize>(),
+        contents
+            .door_cells
+            .values()
+            .filter(|cell| contents.interiors.contains_key(cell))
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+    );
+}
+
+/// Rayon en deçà duquel un bac à sable ne vaut pas la peine d'être parcouru, en unités.
+///
+/// Trois dixièmes des paquets « près de ta marque » du jeu portent un rayon nul : ce sont des
+/// gens qui doivent tenir exactement leur place, pas traîner autour.
+const IDLE_RADIUS: f32 = 64.0;
+
+/// Distance au-delà de laquelle un voyage n'est pas entrepris, en unités.
+///
+/// Les paquets de voyage du jeu visent une référence à 4 978 unités en médiane, et jusqu'à l'autre
+/// bout de la carte. Un A* sur cette étendue épuiserait son budget sans rien trouver — et surtout,
+/// le plan de marche du jeu n'est pas continu d'une cellule à l'autre : voir
+/// [`crate::game::navigation`]. Au-delà de cette distance, le personnage tient sa marque.
+const TRAVEL_REACH: f32 = 4096.0;
+
+/// Ce que le plugin donne à faire à un personnage, traduit en occupations.
+///
+/// Les conditions (`CTDA`) des paquets ne sont pas lues : ce sont des expressions du langage de
+/// script du jeu, qui interrogent l'état d'une partie — quêtes, factions, inventaire — dont ce
+/// moteur n'a rien. On ne garde donc que l'horaire, qui, lui, se lit tel quel.
+fn day_of(
+    contents: &esm::EsmContents,
+    actor_ref: &esm::Reference,
+    packages: &[u32],
+    landmarks: &HashMap<u32, ([f32; 3], u32)>,
+) -> Vec<people::Duty> {
+    use esm::package;
+    use people::{Duty, Errand};
+
+    let sandbox = |home: [f32; 3], radius: f32| match radius >= IDLE_RADIUS {
+        true => Errand::Sandbox { home, radius },
+        false => Errand::Still,
+    };
+    let at = |form_id: u32| landmarks.get(&form_id).map(|&(position, _)| position);
+
+    let mut duties = Vec::new();
+    for id in packages {
+        let Some(pack) = contents.packages.get(id) else { continue };
+
+        // Où le paquet envoie, quand il envoie quelque part.
+        let place = match pack.place {
+            esm::Place::Mark | esm::Place::Current => Some(actor_ref.position),
+            esm::Place::Reference(target) => at(target),
+            esm::Place::Linked => at(actor_ref.linked),
+            esm::Place::Cell(_) | esm::Place::Nearest(_) | esm::Place::Anywhere => None,
+        };
+
+        let errand = match pack.kind {
+            // La route n'est pas dans le paquet : le personnage est lié à un premier marqueur,
+            // qui est lié au suivant. Le paquet dit seulement « suis ton lien ».
+            package::PATROL => {
+                let (markers, loops) = patrol_route(actor_ref.linked, landmarks);
+                match markers.len() >= 2 {
+                    true => Errand::Patrol { markers, next: 0, forward: true, loops },
+                    // Un marqueur seul, c'est une marque où se tenir — le cas de 629 des 1 164
+                    // habitants liés du jeu.
+                    false => Errand::Still,
+                }
+            }
+            package::SANDBOX | package::WANDER | package::EAT | package::SLEEP => {
+                place.map_or(Errand::Still, |home| sandbox(home, pack.radius.max(IDLE_RADIUS * 8.0)))
+            }
+            package::TRAVEL | package::FIND | package::USE_ITEM_AT => match place {
+                Some(goal) if reach(actor_ref.position, goal) <= TRAVEL_REACH => {
+                    Errand::Patrol { markers: vec![goal], next: 0, forward: true, loops: false }
+                }
+                _ => Errand::Still,
+            },
+            // Garder, dialoguer, tirer, suivre quelqu'un : rien qui se joue sans le reste du jeu.
+            _ => Errand::Still,
+        };
+        duties.push(Duty { hour: pack.hour, duration: pack.duration, errand });
+    }
+    duties
+}
+
+fn reach(from: [f32; 3], to: [f32; 3]) -> f32 {
+    ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt()
+}
+
+/// Déroule une route de patrouille de marqueur en marqueur, et dit si elle se referme.
+///
+/// La chaîne est bornée deux fois : par le nombre de marqueurs, et par ceux déjà vus. 139 des
+/// routes du jeu bouclent sur elles-mêmes, et une boucle non détectée serait une boucle infinie.
+fn patrol_route(
+    start: u32,
+    landmarks: &HashMap<u32, ([f32; 3], u32)>,
+) -> (Vec<[f32; 3]>, bool) {
+    /// La plus longue route du jeu de base en compte une douzaine.
+    const LONGEST: usize = 24;
+
+    let mut markers = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut at = start;
+    while at != 0 && markers.len() < LONGEST {
+        if !seen.insert(at) {
+            // Revenu au premier marqueur : la route se parcourt en rond, et non en aller-retour.
+            return (markers, at == start);
+        }
+        let Some(&(position, next)) = landmarks.get(&at) else { break };
+        markers.push(position);
+        at = next;
+    }
+    (markers, false)
+}
+
+/// Résultat de la préparation parallèle d'un modèle.
+struct PreparedModel {
+    submeshes: Vec<NifSubMesh>,
+    particle_systems: Vec<nif::NifParticleSystem>,
+    /// Une entrée par référence.
+    placements: Vec<Placement>,
+    /// Chemin du .nif, conservé pour les diagnostics.
+    path: String,
+    /// Rayon englobant local, utile pour repérer les volumes techniques géants — et pour décider
+    /// à quelle distance l'objet cesse d'être dessiné (cf. `ObjectFade`).
+    radius: f32,
+    /// Le modèle a une silhouette dans les blocs de LOD : il ne doit pas s'effacer avant eux.
+    visible_when_distant: bool,
+    /// La coque Havok du fichier, vide pour la végétation et les décors qu'on traverse.
+    collision: nif::CollisionMesh,
+    /// Les formes animables du modèle, dans leur posture d'origine. Vide pour le décor.
+    rest: Vec<RestShape>,
+}
+
+impl PreparedModel {
+    /// Boîte englobante du maillage visible, ou `None` s'il n'a aucun sommet.
+    fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let mut bounds: Option<([f32; 3], [f32; 3])> = None;
+        for p in self.submeshes.iter().flat_map(|s| &s.positions) {
+            let (min, max) = bounds.get_or_insert((*p, *p));
+            for a in 0..3 {
+                min[a] = min[a].min(p[a]);
+                max[a] = max[a].max(p[a]);
+            }
+        }
+        bounds
+    }
+}
+
+/// Tout ce qu'un chargement de zone produit, au-delà des lots envoyés au renderer.
+pub struct LoadedWorld {
+    pub stats: WorldStats,
+    /// Le relief, conservé côté CPU pour que le personnage puisse marcher dessus.
+    pub heights: HeightField,
+    /// Le décor solide : ce contre quoi le personnage bute, murs et rochers compris.
+    pub collision: CollisionWorld,
+    /// Les objets libres de bouger, tous endormis à la pose que le plugin leur a donnée.
+    pub physics: PhysicsWorld,
+    /// Les constantes de déplacement lues dans les `GMST` du plugin.
+    pub movement: Movement,
+    /// Le ciel de la carte : son climat, sa météo, et l'horloge qui les anime.
+    pub sky: Sky,
+    /// Les sons posés sur la carte : ce qui bourdonne, crépite ou grince à un endroit précis.
+    ///
+    /// Seulement les positions : le catalogue qui dit à quoi chaque son ressemble est lu bien plus
+    /// tôt, au démarrage, parce que le menu principal en a déjà besoin.
+    pub emitters: Vec<Emitter>,
+    /// Les habitants et de quoi les animer. `None` si le squelette ou l'animation manquent : la
+    /// zone se charge quand même, mais tout le monde y reste figé.
+    pub cast: Option<Cast>,
+    /// Où l'on a le droit de marcher, tel que le plugin le dessine.
+    pub navigation: Arc<navigation::Navigation>,
+    /// Les scripts du jeu, liés et prêts à tourner.
+    pub machine: script::Machine,
+    /// Ce que le joueur peut viser et activer.
+    pub reachables: Reachables,
+    /// Les lumières locales du dehors, gardées pour pouvoir les remettre en ressortant d'une
+    /// cellule close — qui installe les siennes à leur place.
+    pub lights: Vec<super::camera::SceneLight>,
+    /// Le plugin lu, gardé entier.
+    ///
+    /// Il ne l'était pas jusqu'ici : la zone une fois construite, plus rien n'en avait besoin.
+    /// Les cellules closes changent cela — on n'en monte une qu'au moment où le joueur pousse la
+    /// porte, et il faut alors relire ses références, ses objets de base et ses scripts. Le
+    /// relire depuis le disque coûterait la seconde et demie de l'analyse entière.
+    pub contents: std::sync::Arc<esm::EsmContents>,
+}
+
+/// Ce que le chargement appelle entre deux étapes pour donner signe de vie : l'avancement entre
+/// 0 et 1, et l'étape en cours.
+///
+/// Le renderer lui est repassé pour qu'elle puisse afficher une image — l'écran de chargement ne
+/// peut pas être dessiné depuis la boucle d'événements, qui n'y reviendra qu'une fois la zone
+/// entièrement construite.
+pub type Progress<'a> = &'a mut dyn FnMut(&mut Renderer, f32, &str);
+
+pub fn load_world(
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    esm_path: &Path,
+    config: &WorldConfig,
+    progress: Progress,
+) -> Result<LoadedWorld, String> {
+    let mut stats = WorldStats::default();
+    let mut heights = HeightField::default();
+    // `fine_until` borne la géométrie détaillée, `lod_from` amorce la version lointaine ; les
+    // deux se chevauchent sur la bande de fondu.
+    let (fine_until, lod_from) = lod_ranges(config.lod_distance);
+
+    let settings = game_settings(vfs);
+    // Le vent se gradue comme dans le moteur d'origine : la météo choisit entre ces deux bornes,
+    // qui sont les déplacements d'une pointe d'herbe au calme et dans une bourrasque.
+    let wind_range = (
+        settings.float("Grass", "fGrassWindMagnitudeMin", 5.0).max(0.0),
+        settings.float("Grass", "fGrassWindMagnitudeMax", 125.0).max(0.0),
+    );
+    let tile_size = ground_tile_size(&settings);
+    let object_fade = ObjectFade::from_settings(&settings);
+
+    // --- 1. Plugin ---
+    progress(renderer, 0.02, "Lecture du plugin");
+    let t_esm = Instant::now();
+    let contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
+    println!(
+        "[World] '{}' lu en {:.2?} : {} objets de base, {} références extérieures, \
+         {} cellules de terrain dont {} en eau.",
+        esm_path.file_name().unwrap_or_default().to_string_lossy(),
+        t_esm.elapsed(),
+        contents.base_objects.len(),
+        contents.references.len(),
+        contents.lands.len(),
+        contents.waters.len(),
+    );
+    if contents.stats.decompression_failures > 0 {
+        eprintln!(
+            "[World] {} record(s) compressé(s) illisible(s), ignoré(s).",
+            contents.stats.decompression_failures
+        );
+    }
+
+    // --- 2. Sélection de la zone ---
+    progress(renderer, 0.30, "Sélection de la zone");
+    let worldspace_id = match contents.worldspace_by_editor_id(&config.worldspace) {
+        Some(w) => w.form_id,
+        None => {
+            let known: Vec<&str> = contents.worldspaces.iter().map(|w| w.editor_id.as_str()).take(12).collect();
+            return Err(format!(
+                "worldspace '{}' introuvable. Quelques-uns disponibles : {}",
+                config.worldspace,
+                known.join(", ")
+            ));
+        }
+    };
+
+    let (cx, cy) = config.center_cell;
+    let r = config.radius_cells.map(|r| r.max(0));
+    let (min_x, max_x) = match r {
+        Some(r) => ((cx - r) as f32 * CELL_SIZE, (cx + r + 1) as f32 * CELL_SIZE),
+        None => (f32::NEG_INFINITY, f32::INFINITY),
+    };
+    let (min_y, max_y) = match r {
+        Some(r) => ((cy - r) as f32 * CELL_SIZE, (cy + r + 1) as f32 * CELL_SIZE),
+        None => (f32::NEG_INFINITY, f32::INFINITY),
+    };
+
+    match r {
+        Some(r) => println!(
+            "[World] Zone : worldspace '{}' (0x{:08X}), cellules X[{}..{}] Y[{}..{}].",
+            config.worldspace, worldspace_id, cx - r, cx + r, cy - r, cy + r
+        ),
+        None => println!(
+            "[World] Zone : worldspace '{}' (0x{:08X}), carte entière.",
+            config.worldspace, worldspace_id
+        ),
+    }
+
+    // Regroupe les références par modèle : c'est la clé de l'instanciation. Sans ça, un même
+    // rocher répété 400 fois serait parsé et uploadé 400 fois.
+    let t_group = Instant::now();
+    let mut by_model: ModelPlacements = HashMap::new();
+    // Modèles dont au moins un objet de base porte le bit « visible de loin » : ceux-là gardent
+    // toute la portée du décor fin, les autres s'effacent selon leur taille.
+    let mut distant_models: HashSet<String> = HashSet::new();
+    // Répartition par type de record, pour voir d'un coup d'œil ce que la zone contient
+    // réellement (et repérer un type entier qui manquerait).
+    let mut by_kind: HashMap<&str, usize> = HashMap::new();
+
+    let in_region = |position: &[f32; 3]| {
+        position[0] >= min_x && position[0] <= max_x && position[1] >= min_y && position[1] <= max_y
+    };
+
+    let mut lights = Vec::new();
+    let mut emitters: Vec<Emitter> = Vec::new();
+    let mut machine = script::Machine::load(&contents);
+    let mut reachables = Reachables::new(&contents);
+
+    for r in &contents.references {
+        if r.worldspace != worldspace_id || !in_region(&r.position) {
+            continue;
+        }
+        if r.initially_disabled && !config.include_disabled {
+            continue;
+        }
+        stats.references_in_region += 1;
+
+        // Le script d'une référence vient toujours de son objet de base : sur les 314 133
+        // références du plugin, aucune n'en porte un en propre. Une seule table à consulter.
+        if let Some(&script_id) = contents.object_scripts.get(&r.base_id) {
+            machine.place(r, script_id);
+        }
+
+        if let Some(item) = activatable(&contents, r) {
+            reachables.add(item);
+        }
+
+        // Une lumière n'a pas de modèle : elle ne rejoint pas `by_model` mais la liste que le
+        // renderer consulte à chaque image.
+        if let Some(light) = contents.lights.get(&r.base_id) {
+            lights.push(scene_light(light, r));
+        }
+
+        // Un son se pose comme le reste : une référence, une position. Certaines pointent
+        // directement sur un `SOUN` — c'est ainsi que le vent d'un col ou le bourdonnement d'un
+        // générateur trouvent leur place — d'autres sur un objet qui en émet un en continu.
+        let emitted = contents
+            .sounds
+            .contains_key(&r.base_id)
+            .then_some(r.base_id)
+            .or_else(|| contents.object_sounds.get(&r.base_id).map(|s| s.looping).filter(|&s| s != 0));
+        if let Some(sound) = emitted {
+            emitters.push(Emitter { sound, position: r.position });
+        }
+
+        if contents.lights.contains_key(&r.base_id) {
+            continue;
+        }
+
+        match contents.base_objects.get(&r.base_id) {
+            Some(base) => match skip_reason(&base.model) {
+                Some(SkipReason::PaintedLight) => stats.references_painted_lights += 1,
+                Some(_) => stats.references_markers += 1,
+                None => {
+                    *by_kind.entry(base.kind_str()).or_default() += 1;
+                    if base.visible_when_distant {
+                        distant_models.insert(base.model.clone());
+                    }
+                    by_model
+                        .entry(base.model.clone())
+                        .or_default()
+                        .push((r.position, r.rotation, r.scale));
+                }
+            },
+            // Référence pointant sur un objet sans modèle (son, marqueur, activateur nu...).
+            None => stats.references_without_model += 1,
+        }
+    }
+    stats.lights = lights.len();
+
+    // Les habitants scriptés. Ils ne passent pas par la boucle ci-dessus — un `ACHR` se résout
+    // tout autrement qu'un `REFR`, cf. `esm::EsmContents::actor_refs` — mais leurs scripts sont
+    // les mêmes et 1 053 `NPC_` en portent un. Les oublier ferait taire le tiers de la machine.
+    for actor_ref in &contents.actor_refs {
+        if actor_ref.worldspace != worldspace_id || !in_region(&actor_ref.position) {
+            continue;
+        }
+        if let Some(&script_id) = contents.object_scripts.get(&actor_ref.base_id) {
+            machine.place(actor_ref, script_id);
+        }
+    }
+
+    // --- 2 bis. Les habitants ---
+    //
+    // Un personnage ne se place pas comme un rocher. Sa référence (`ACHR`) désigne un `NPC_` qui
+    // ne porte aucun modèle : son corps s'assemble à partir de sa **race** — qui donne la tête,
+    // le torse et les mains, par sexe — et de ce qu'il **porte**, un vêtement de son inventaire
+    // remplaçant les morceaux qu'il recouvre.
+    //
+    // Une fois les chemins résolus, les morceaux rejoignent `by_model` et suivent exactement le
+    // même chemin que le décor : lecture parallèle, déduplication des textures, instanciation.
+    // Cent gardes en tenue de la RNC ne coûtent donc qu'un maillage et un appel de dessin.
+    let mut on_head = HashSet::new();
+    let people =
+        place_actors(&contents, worldspace_id, config, &in_region, &mut by_model, &mut on_head);
+
+    // --- 2 ter. L'herbe ---
+    //
+    // Elle est le seul décor que le plugin ne place pas : c'est le moteur qui la sème, d'après
+    // les textures de sol. Le semis a lieu ici pour que les touffes rejoignent `by_model` avant
+    // la lecture des maillages, et suivent donc exactement le même chemin que le reste du décor.
+    let lands_in_region: Vec<&esm::Land> = if config.load_terrain {
+        contents
+            .lands
+            .iter()
+            .filter(|l| l.worldspace == worldspace_id)
+            .filter(|l| r.is_none_or(|r| (l.grid.0 - cx).abs() <= r && (l.grid.1 - cy).abs() <= r))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // L'herbe ne se voit que sur quelques milliers d'unités : en semer sur la Mojave entière
+    // reviendrait à garder en mémoire des millions de touffes qu'on ne verra jamais.
+    let sown_lands: Vec<&esm::Land> = match config.grass_cells > 0 {
+        false => Vec::new(),
+        true => lands_in_region
+            .iter()
+            .copied()
+            .filter(|l| {
+                (l.grid.0 - cx).abs() < config.grass_cells && (l.grid.1 - cy).abs() < config.grass_cells
+            })
+            .collect(),
+    };
+    let grass = sow_grass(&contents, &sown_lands, &settings, tile_size, &mut by_model);
+    let grass_fade = grass_fade_range(&settings);
+    stats.grass_clumps = grass.clumps;
+
+    let mut kind_summary: Vec<(&str, usize)> = by_kind.into_iter().collect();
+    kind_summary.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    let kind_line: Vec<String> = kind_summary
+        .iter()
+        .take(8)
+        .map(|(kind, count)| format!("{kind} {count}"))
+        .collect();
+
+    stats.unique_models = by_model.len();
+    stats.actors_placed = people.placed;
+    stats.actors_without_body = people.without_body;
+    println!(
+        "[World] {} références dans la zone en {:.2?} : {} modèles uniques, {} sans modèle, {} écartées (marqueurs, volumes), {} cône(s) de lumière peint(s) remplacé(s) par les vraies lumières.",
+        stats.references_in_region,
+        t_group.elapsed(),
+        stats.unique_models,
+        stats.references_without_model,
+        stats.references_markers,
+        stats.references_painted_lights
+    );
+    println!("[World] Types placés : {}.", kind_line.join(", "));
+    report_scripts(&contents, &machine, &reachables);
+    if grass.clumps > 0 {
+        // Nommer les espèces et leur compte : c'est ce qui dit d'un coup d'œil si une texture de
+        // sol sème ce qu'elle doit, et si une espèce entière manque à l'appel.
+        let mut sown: Vec<(&str, usize)> = grass
+            .models
+            .keys()
+            .map(|path| (path.as_str(), by_model.get(path).map_or(0, Vec::len)))
+            .collect();
+        sown.sort_by_key(|&(path, count)| (std::cmp::Reverse(count), path));
+        let listed: Vec<String> = sown
+            .iter()
+            .take(6)
+            .map(|(path, count)| format!("{} x{count}", path.rsplit('\\').next().unwrap_or(path)))
+            .collect();
+        println!(
+            "[World] Herbe : {} touffe(s) semées sur {} cellule(s) : {}.",
+            grass.clumps,
+            grass.cells,
+            listed.join(", ")
+        );
+    }
+    if stats.lights > 0 {
+        println!(
+            "[World] {} lumière(s) locale(s), dont {} au maximum éclairent un même point.",
+            stats.lights,
+            super::camera::MAX_LIGHTS.min(stats.lights)
+        );
+    }
+    if people.placed + people.without_body > 0 {
+        println!(
+            "[World] {} habitant(s) : {} vêtu(s) d'une armure du plugin ({} tenue(s) distincte(s)), \
+             {} sans corps résoluble{}.",
+            people.placed,
+            people.clothed,
+            people.distinct,
+            people.without_body,
+            match people.creatures {
+                0 => String::new(),
+                n => format!(", dont {n} créature(s)"),
+            }
+        );
+    }
+
+    // --- 3. Préparation parallèle des maillages ---
+    progress(renderer, 0.38, "Lecture des maillages");
+    let t_mesh = Instant::now();
+    // Le squelette et l'animation de repos se lisent une fois pour toute la carte, puis servent à
+    // chaque corps rencontré. Les mettre en pose ici, dans le travail parallèle, coûte quelques
+    // millisecondes ; le faire à chaque image en coûterait autant par personnage.
+    let rig = Rig::load(vfs);
+    let posed = std::sync::atomic::AtomicUsize::new(0);
+    let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
+        .into_par_iter()
+        .map(|(model_path, placements)| {
+            let read = vfs
+                .read_mesh(&model_path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
+                .and_then(|model| match model.is_empty() {
+                    true => Err("aucune géométrie affichable".to_string()),
+                    false => Ok(model),
+                });
+            let mut model = match read {
+                Ok(model) => model,
+                Err(reason) => return Err((model_path, reason)),
+            };
+            let mut rest = Vec::new();
+            if let Some(rig) = &rig {
+                let on_head = on_head.contains(&model_path);
+                // La posture d'origine est mise de côté **avant** la pose, qui l'écrase : c'est
+                // elle, et elle seule, que les matrices de la peau savent défaire.
+                rest = rest_shapes(rig, &model, on_head);
+                let count = match on_head {
+                    true => rig.attach(&mut model, HEAD_BONE, rig.idle.start),
+                    false => rig.pose(&mut model, rig.idle.start),
+                };
+                posed.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+            }
+            let (_, radius) = model.bounding_sphere();
+            Ok(PreparedModel {
+                submeshes: model.submeshes,
+                particle_systems: model.particle_systems,
+                collision: model.collision,
+                placements,
+                visible_when_distant: distant_models.contains(&model_path),
+                path: model_path,
+                radius,
+                rest,
+            })
+        })
+        .collect();
+
+    let mut prepared = Vec::with_capacity(outcomes.len());
+    let mut unreadable = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(model) => prepared.push(model),
+            Err(failure) => unreadable.push(failure),
+        }
+    }
+    // Un modèle absent laisse un trou silencieux dans le décor. Dire *lequel* et *pourquoi*
+    // évite de chercher à l'aveugle ce qui manque à l'écran.
+    unreadable.sort();
+    for (path, reason) in unreadable.iter().take(10) {
+        eprintln!("[World]   modèle ignoré ({reason}) : {path}");
+    }
+    if unreadable.len() > 10 {
+        eprintln!("[World]   ... et {} autre(s).", unreadable.len() - 10);
+    }
+    match (rig.as_ref(), posed.into_inner()) {
+        (Some(rig), posed) if posed > 0 => println!(
+            "[World] Squelette : {} os, {posed} forme(s) mise(s) dans la pose '{}'.",
+            rig.skeleton.bones.len(),
+            rig.idle.name,
+        ),
+        _ => eprintln!("[World] Aucun squelette : les personnages restent bras écartés."),
+    }
+
+    // --- 3 bis. Le décor solide ---
+    //
+    // La coque Havok de chaque modèle est enregistrée **une fois**, et chaque référence n'en
+    // retient que son numéro et sa pose. C'est la même économie que l'instanciation du rendu, et
+    // elle est ici vitale : recopier les triangles dans le repère du monde ferait vingt millions
+    // de triangles pour la Mojave.
+    let t_solid = Instant::now();
+    let mut collision = CollisionWorld::default();
+    // Écart entre le centre de la coque et celui du maillage, rapporté à la taille du modèle.
+    // C'est le contrôle qui compte : rien dans le format Havok ne dit son facteur d'échelle ni où
+    // lire la pose d'un `bhkRigidBodyT`, et les deux ont été trouvés à la mesure. Une erreur sur
+    // l'un ou l'autre décalerait les coques, et le joueur buterait à côté des murs.
+    let mut drift: Vec<f32> = Vec::new();
+    // Les corps libres et leurs références : un numéro par référence, que les sous-maillages du
+    // modèle reprendront tous. Voir `game::physics`.
+    let mut physics = PhysicsWorld::new(Movement::from_settings(&contents).gravity);
+    let mut mobile_bodies: HashMap<usize, Vec<u32>> = HashMap::new();
+    for (number, model) in prepared.iter().enumerate() {
+        // Ce qui bouge n'est pas du décor. Un objet libre laissé dans le monde solide y
+        // abandonnerait sa coque : le joueur buterait sur la boîte de conserve qu'il vient
+        // d'envoyer trois mètres plus loin.
+        if let (Some(motion), Some(bounds)) = (model.collision.motion, model.bounds()) {
+            if motion.dynamic {
+                mobile_bodies.insert(
+                    number,
+                    model
+                        .placements
+                        .iter()
+                        .map(|&(position, rotation, scale)| {
+                            let rotation = shaders::placement_rotation(rotation);
+                            physics.add(&motion, bounds, position, rotation, scale)
+                        })
+                        .collect(),
+                );
+                continue;
+            }
+        }
+        let Some(shape) = collision.add_shape(&model.collision.vertices, &model.collision.triangles)
+        else {
+            continue;
+        };
+        if let (Some((cmin, cmax)), Some((mmin, mmax))) = (model.collision.bounds(), model.bounds())
+        {
+            let size = (0..3).map(|a| mmax[a] - mmin[a]).fold(0.0f32, f32::max);
+            if size > 1.0 {
+                let centre = |lo: [f32; 3], hi: [f32; 3], a: usize| (lo[a] + hi[a]) / 2.0;
+                let gap = (0..3)
+                    .map(|a| (centre(cmin, cmax, a) - centre(mmin, mmax, a)).abs())
+                    .fold(0.0f32, f32::max);
+                drift.push(gap / size);
+            }
+        }
+        for &(position, rotation, scale) in &model.placements {
+            collision.place(shape, position, shaders::placement_rotation(rotation), scale);
+        }
+    }
+    stats.solid_bodies = collision.body_count();
+    drift.sort_by(f32::total_cmp);
+    println!(
+        "[World] Décor solide : {} objet(s) en {:.2?}, {} coque(s) pour {} triangles ; {} modèle(s) se traversent.",
+        collision.body_count(),
+        t_solid.elapsed(),
+        collision.shape_count(),
+        collision.triangle_count(),
+        prepared.iter().filter(|m| m.collision.is_empty()).count()
+    );
+    println!(
+        "[World] Objets libres de bouger : {} référence(s) sur {} modèle(s), toutes endormies.",
+        physics.body_count(),
+        mobile_bodies.len()
+    );
+    if let Some(&median) = drift.get(drift.len() / 2) {
+        println!(
+            "[World] Coques recalées sur les maillages : écart médian {:.1} % de la taille du modèle, \
+             {} coque(s) sur {} sous les 10 %.",
+            median * 100.0,
+            drift.iter().filter(|&&d| d < 0.10).count(),
+            drift.len()
+        );
+    }
+
+    // Un modèle plus large qu'une cellule entière est presque toujours un volume technique
+    // (déclencheur, plan d'occlusion) qui n'a rien à faire à l'écran. On le signale plutôt que
+    // de laisser l'utilisateur chercher d'où sort la forme fantôme au milieu du paysage.
+    let mut oversized: Vec<&PreparedModel> = prepared.iter().filter(|p| p.radius > CELL_SIZE).collect();
+    oversized.sort_by(|a, b| b.radius.partial_cmp(&a.radius).unwrap_or(std::cmp::Ordering::Equal));
+    for p in oversized.iter().take(5) {
+        println!("[World]   modèle inhabituellement grand : {} (rayon {:.0})", p.path, p.radius);
+    }
+
+    // Les maillages d'effets viennent d'entrer dans le rendu : les lister permet d'associer
+    // immédiatement un artefact visible au fichier qui le produit.
+    let mut effects: Vec<(&str, usize)> = prepared
+        .iter()
+        .filter(|p| p.path.to_lowercase().replace('/', "\\").contains("effects\\"))
+        .map(|p| (p.path.as_str(), p.placements.len()))
+        .collect();
+    if !effects.is_empty() {
+        effects.sort_by_key(|&(path, count)| (std::cmp::Reverse(count), path));
+        let listed: Vec<String> = effects
+            .iter()
+            .take(6)
+            .map(|(path, count)| format!("{} x{count}", path.rsplit('\\').next().unwrap_or(path)))
+            .collect();
+        println!("[World] {} maillage(s) d'effet placé(s) : {}.", effects.len(), listed.join(", "));
+    }
+
+    // Combien de modèles la règle de taille écarte avant la portée du décor fin, et à partir de
+    // quelle distance : c'est la mesure directe de ce que l'optimisation retire de la scène.
+    let mut faded: Vec<f32> = prepared
+        .iter()
+        .filter(|m| !m.visible_when_distant)
+        .map(|m| object_fade.range(m.radius, fine_until).0)
+        .filter(|&d| d < fine_until)
+        .collect();
+    faded.sort_by(|a, b| a.total_cmp(b));
+    if let Some(&median) = faded.get(faded.len() / 2) {
+        println!(
+            "[World] Fondu par taille : {} modèle(s) sur {} s'effacent avant {:.0} unités \
+             (médiane {:.0}, minimum {:.0}) ; les autres ont une silhouette de LOD.",
+            faded.len(),
+            prepared.len(),
+            fine_until,
+            median,
+            faded[0],
+        );
+    }
+
+    stats.models_loaded = prepared.len();
+    stats.models_missing = stats.unique_models - stats.models_loaded;
+    stats.submeshes = prepared.iter().map(|p| p.submeshes.len()).sum();
+    println!(
+        "[World] {} modèles parsés en {:.2?} ({} sous-maillages, {} introuvables ou illisibles).",
+        stats.models_loaded,
+        t_mesh.elapsed(),
+        stats.submeshes,
+        stats.models_missing
+    );
+
+    // --- 4. Préparation parallèle des textures, dédupliquées ---
+    progress(renderer, 0.58, "Décodage des textures");
+    let t_tex = Instant::now();
+    let mut wanted: HashSet<String> = prepared
+        .iter()
+        .flat_map(|p| p.submeshes.iter())
+        .filter_map(|s| s.material.diffuse.clone())
+        .chain(
+            prepared
+                .iter()
+                .flat_map(|p| p.particle_systems.iter())
+                .filter_map(|s| s.texture.clone()),
+        )
+        .collect();
+
+    // Repli quand une cellule ne déclare pas de texture pour un quadrant.
+    let fallback_terrain = fallback_terrain_texture(vfs, &settings);
+    if let Some(path) = &fallback_terrain {
+        wanted.insert(path.clone());
+    }
+
+    // Atlas de LOD retenu pour chaque cellule, avec son côté en cellules : il faut le même des
+    // deux côtés, à la collecte des textures et à la construction du maillage.
+    let mut lod_atlases: HashMap<(i32, i32), (String, i32)> = HashMap::new();
+
+    for land in &lands_in_region {
+        for path in land_quadrant_textures(land, &contents.land_textures).into_iter().flatten() {
+            wanted.insert(path);
+        }
+        // Les textures des couches peintes : c'est là que se trouvent les routes.
+        for layer in &land.layers {
+            if let Some(path) = contents.land_textures.get(&layer.texture) {
+                wanted.insert(path.clone());
+            }
+        }
+        // L'atlas de LOD : une image pour tout un carré de cellules, où le jeu a déjà cuit la
+        // texture de base et toutes les couches peintes.
+        if let Some((path, level)) = lod_texture(vfs, &config.worldspace, land.grid) {
+            wanted.insert(path.clone());
+            lod_atlases.insert(land.grid, (path, level));
+        }
+    }
+
+    // Quelles textures le sol utilise réellement : c'est la vérification la plus directe que
+    // les routes sont bien chargées, puisqu'elles n'existent que sous forme de couche peinte.
+    let mut layer_use: HashMap<&str, usize> = HashMap::new();
+    for land in &lands_in_region {
+        for layer in &land.layers {
+            if let Some(path) = contents.land_textures.get(&layer.texture) {
+                *layer_use.entry(path.as_str()).or_default() += 1;
+            }
+        }
+    }
+    if !layer_use.is_empty() {
+        let mut ranked: Vec<(&str, usize)> = layer_use.into_iter().collect();
+        ranked.sort_by_key(|&(path, count)| (std::cmp::Reverse(count), path));
+        let summary: Vec<String> = ranked
+            .iter()
+            .take(6)
+            .map(|(path, count)| format!("{} ({count})", path.rsplit('\\').next().unwrap_or(path)))
+            .collect();
+        println!(
+            "[World] {} texture(s) de sol peintes sur {} cellule(s) : {}.",
+            ranked.len(),
+            lands_in_region.len(),
+            summary.join(", ")
+        );
+    }
+
+    stats.textures_unique = wanted.len();
+    let supports_bc = renderer.textures.supports_bc();
+
+    // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
+    // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
+    let results: Vec<Result<(String, PreparedTexture), (String, &'static str)>> = wanted
+        .into_par_iter()
+        .map(|path| match vfs.read_texture(&path) {
+            Err(_) => Err((path, "absente des archives")),
+            Ok(bytes) => match texture::prepare(bytes, supports_bc) {
+                Some(prepared) => Ok((path, prepared)),
+                None => Err((path, "format non reconnu")),
+            },
+        })
+        .collect();
+
+    let mut decoded = Vec::with_capacity(results.len());
+    let mut failures = Vec::new();
+    for r in results {
+        match r {
+            Ok(ok) => decoded.push(ok),
+            Err(err) => failures.push(err),
+        }
+    }
+
+    stats.textures_missing = failures.len();
+    println!(
+        "[World] {} textures uniques décodées en {:.2?} ({} en échec).",
+        decoded.len(),
+        t_tex.elapsed(),
+        stats.textures_missing
+    );
+    for (path, reason) in failures.iter().take(10) {
+        eprintln!("[World]   texture ignorée ({reason}) : {path}");
+    }
+    if failures.len() > 10 {
+        eprintln!("[World]   ... et {} autre(s).", failures.len() - 10);
+    }
+
+    // --- 5. Upload GPU (séquentiel) ---
+    progress(renderer, 0.72, "Envoi de la géométrie");
+    let t_gpu = Instant::now();
+    renderer.clear_scene();
+    // Après le nettoyage, qui vide aussi les lumières de la scène précédente.
+    let outdoor_lights = lights.clone();
+    renderer.set_lights(lights);
+
+    let mut texture_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>> = HashMap::new();
+    // Quelles textures portent vraiment une transparence. Voir `DdsImage::has_alpha` : c'est ce
+    // qui décide si le mélange alpha d'un matériau a un sens ou non.
+    let mut textures_without_alpha: HashSet<String> = HashSet::new();
+    for (path, prepared) in decoded {
+        if !prepared.has_alpha() {
+            textures_without_alpha.insert(path.clone());
+        }
+        let bind_group = renderer.textures.insert(&renderer.device, &renderer.queue, &path, prepared);
+        texture_groups.insert(path, bind_group);
+    }
+    let default_texture = renderer.textures.default_bind_group();
+
+    let mut world_min = [f32::MAX; 3];
+    let mut world_max = [f32::MIN; 3];
+
+    // Les numéros de corps des habitants prolongent ceux de la physique : les deux index vivent
+    // dans la même table du renderer, et se recouvrir ferait bouger un tonneau en escamotant un
+    // garde. C'est ce numéro qui permet de retirer sa statue à quelqu'un pendant qu'il respire.
+    //
+    // Les deux plages sont retenues auprès du renderer, qui vient d'être vidé : la physique
+    // numérote ses corps depuis zéro, et les cellules closes montées ensuite prendront les
+    // numéros d'après, sans jamais pouvoir escamoter un habitant du dehors.
+    let physics_base = renderer.claim_bodies(physics.body_count() as u32);
+    debug_assert_eq!(physics_base, 0, "la physique numérote ses corps depuis zéro");
+    let handle_base = renderer.claim_bodies(people.crowd.len() as u32);
+    let mut actor_bodies: HashMap<usize, Vec<u32>> = HashMap::new();
+    for (number, model) in prepared.iter().enumerate() {
+        let Some(wearers) = people.wearers.get(&model.path) else { continue };
+        // Un modèle que le décor pose *aussi* ailleurs romprait l'alignement entre instances et
+        // porteurs. Aucun maillage de corps du jeu de base n'est dans ce cas, mais un mod le
+        // pourrait : on renonce alors à l'escamotage plutôt que de cacher le mauvais objet.
+        if wearers.len() != model.placements.len() {
+            continue;
+        }
+        actor_bodies
+            .insert(number, wearers.iter().map(|&who| handle_base + who as u32).collect());
+    }
+
+    for (number, model) in prepared.iter().enumerate() {
+        // Les numéros de corps du modèle, s'il est libre de bouger : les mêmes pour tous ses
+        // sous-maillages, faute de quoi une moto poussée laisserait son guidon sur place. Les
+        // habitants en reçoivent aussi, pour la même raison — un corps escamoté à moitié.
+        let bodies = mobile_bodies.get(&number).or_else(|| actor_bodies.get(&number));
+
+        // Hauteur du modèle entier, dont se déduit la prise au vent de chacun de ses sommets.
+        // Calculée ici et non par sous-maillage : voir `Sway::FromHeight`.
+        let plant_height = is_plant(&model.path)
+            .then(|| model.bounds())
+            .flatten()
+            .map(|(min, max)| (min[2], max[2]));
+
+        // Toutes les instances partagent les mêmes transformations ; on les recalcule par
+        // sous-maillage car chacun a sa propre sphère englobante et son propre seuil alpha.
+        for sub in &model.submeshes {
+            // Chair de démembrement : elle ne se montre qu'une fois le membre arraché, ce que le
+            // moteur ne simule pas encore. La dessiner met à chaque personnage un anneau sanglant
+            // au cou et aux poignets.
+            if sub.dismember_cap {
+                stats.submeshes_gore += 1;
+                continue;
+            }
+            // Un sous-maillage sans texture diffuse n'a aucune `BSShaderProperty` : le moteur
+            // d'origine ne sait pas le dessiner non plus. Le remplacer par du blanc opaque
+            // fabriquait des artefacts massifs — c'est ce qui donnait un caisson jaune vif au
+            // milieu du ciel à la place du voile de poussière de `FXDustMeshSky01`.
+            let Some(texture) = sub.material.diffuse.as_ref().and_then(|p| texture_groups.get(p).cloned()) else {
+                stats.submeshes_untextured += 1;
+                continue;
+            };
+
+            let (local_center, local_radius) = submesh_bounding_sphere(sub);
+            // La distance de disparition se calcule sur le **modèle entier**, pas sur ce
+            // sous-maillage : sinon la poignée d'une porte s'effacerait avant la porte, et un
+            // bâtiment se démonterait pièce par pièce en s'éloignant. L'échelle retenue est la
+            // plus grande des références, la seule qui ne fasse jamais disparaître trop tôt.
+            //
+            // L'herbe échappe à cette règle : le moteur lui réserve sa propre portée, que le
+            // `.ini` publie sous `[Grass] fGrassDefaultStartFadeDistance`. Une touffe est bien
+            // plus petite que le seuil du fondu par taille, qui l'effacerait à quelques centaines
+            // d'unités — le sol serait alors nu partout sauf sous les pieds du joueur.
+            let grass_tint = grass.models.get(&model.path).copied();
+            let (fade_to, fade_band) = if grass_tint.is_some() {
+                (grass_fade.0, grass_fade.1)
+            } else if model.visible_when_distant {
+                (fine_until, super::LOD_FADE_BAND)
+            } else {
+                let scale = model.placements.iter().map(|&(_, _, s)| s.abs()).fold(1.0f32, f32::max);
+                object_fade.range(model.radius * scale, fine_until)
+            };
+            // Un matériau qui demande un mélange alpha mais dont rien n'est transparent — ni la
+            // texture, ni l'opacité du matériau — donne exactement le même pixel que s'il était
+            // opaque. Autant le dire : la passe translucide ne trie pas parfaitement et n'écrit
+            // pas la profondeur, donc y laisser un objet plein lui coûte du z-fighting pour rien.
+            //
+            // Le mélange n'est retiré que quand les deux sources d'alpha sont muettes. Une
+            // texture pleine dont le matériau a une opacité de 0,4 reste translucide.
+            let solid = sub.material.alpha >= 1.0
+                && sub
+                    .material
+                    .diffuse
+                    .as_ref()
+                    .is_some_and(|path| textures_without_alpha.contains(path));
+            let blend = if solid { nif::BlendMode::Opaque } else { sub.material.blend };
+            let alpha_threshold = match solid {
+                true => 0.0,
+                false => sub.material.alpha_threshold.unwrap_or(0.0),
+            };
+            stats.submeshes_forced_opaque += usize::from(solid && sub.material.blend != nif::BlendMode::Opaque);
+
+            // Ce qui ploie : l'herbe toujours, le reste de la végétation si elle est découpée.
+            let sway = match (sub.material.grass, plant_height) {
+                (true, _) => Sway::FromFile,
+                (false, Some((base, top))) if alpha_threshold > 0.0 => Sway::FromHeight(base, top),
+                (false, _) => Sway::None,
+            };
+            let mut flags = material_flags(&sub.material);
+            if !matches!(sway, Sway::None) {
+                flags |= shaders::MATERIAL_SWAY;
+                stats.swaying_submeshes += 1;
+            }
+            let opacity = material_opacity(&sub.material);
+            let emissive = material_emissive(&sub.material);
+            stats.submeshes_animated += usize::from(!sub.animation.is_empty());
+
+            let mut instances = Vec::with_capacity(model.placements.len());
+            let mut spheres = Vec::with_capacity(model.placements.len());
+
+            for &(pos, rot, scale) in &model.placements {
+                let mut raw = shaders::create_instance_raw(pos, rot, scale, alpha_threshold, flags);
+                raw.tint[3] = opacity;
+                raw.emissive = emissive;
+                // Chaque touffe s'assombrit d'une fraction tirée de sa position : le plugin donne
+                // l'amplitude, et sans elle un champ entier a exactement la même couleur, ce qui
+                // se voit tout de suite comme un motif répété.
+                if let Some(range) = grass_tint {
+                    let shade = 1.0 - hash_position(pos) * range.clamp(0.0, 1.0);
+                    for channel in raw.tint[..3].iter_mut() {
+                        *channel = (f32::from(*channel) * shade) as u8;
+                    }
+                }
+                let center = transform_point(&raw.model_matrix, local_center);
+                // La sphère doit couvrir tout le parcours de l'animation, pas la seule pose de
+                // repos : un tourbillon de poussière s'éloigne de quinze cents unités de son
+                // point de départ, et une sphère ajustée au repos le ferait disparaître en
+                // chemin puis réapparaître d'un bloc.
+                let radius = (local_radius + sub.animation.motion_reach(local_radius))
+                    * scale.abs().max(1e-3)
+                    // Une plante ployée sort de la sphère de sa pose de repos, et disparaîtrait
+                    // en bord d'écran juste au moment où la rafale la couche. La rallonge est
+                    // celle de la plus forte bourrasque possible, donc toujours suffisante.
+                    + match matches!(sway, Sway::None) {
+                        true => 0.0,
+                        false => wind_range.1,
+                    };
+
+                for i in 0..3 {
+                    world_min[i] = world_min[i].min(center[i] - radius);
+                    world_max[i] = world_max[i].max(center[i] + radius);
+                }
+
+                instances.push(raw);
+                spheres.push((center, radius));
+            }
+
+            stats.triangles += sub.triangle_count() * instances.len();
+
+            renderer.add_group(GroupUpload {
+                vertices: build_vertices_swaying(sub, sway),
+                indices: sub.indices.clone(),
+                texture,
+                blend,
+                layer: surface_layer(blend, alpha_threshold),
+                two_sided: sub.material.two_sided,
+                instances,
+                instance_spheres: spheres,
+                mobile: bodies.cloned().unwrap_or_default(),
+                particles: None,
+                animation: sub.animation.clone(),
+                // Au-delà, ce sont les blocs de LOD du jeu qui prennent le relais — ou plus rien,
+                // pour tout ce qui est trop petit pour avoir une silhouette lointaine.
+                visible_from: 0.0,
+                visible_to: fade_to,
+                fade_band,
+                // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+                // qu'on n'est entré nulle part.
+                location: 0,
+            });
+        }
+
+        // Systèmes de particules : un lot par système et par référence. Contrairement à la
+        // géométrie, ils ne peuvent pas être instanciés ensemble — chacun a sa propre
+        // simulation, donc ses propres positions.
+        for system in &model.particle_systems {
+            let Some(texture) = system.texture.as_ref().and_then(|p| texture_groups.get(p).cloned()) else {
+                stats.particle_systems_untextured += model.placements.len();
+                continue;
+            };
+
+            for &(pos, rot, scale) in &model.placements {
+                let matrix = shaders::create_instance_raw(pos, rot, scale, 0.0, 0).model_matrix;
+                let simulation = particles::ParticleSystem::instantiate(system, &matrix);
+                let sphere = simulation.bounds(system);
+                let capacity = simulation.capacity();
+
+                for i in 0..3 {
+                    world_min[i] = world_min[i].min(sphere.0[i] - sphere.1);
+                    world_max[i] = world_max[i].max(sphere.0[i] + sphere.1);
+                }
+
+                let (vertices, indices) = particles::quad_mesh();
+                stats.particle_systems += 1;
+                stats.particles_max += capacity;
+
+                renderer.add_group(GroupUpload {
+                    vertices,
+                    indices,
+                    texture: texture.clone(),
+                    // Les particules sont presque toujours additives ; sinon un nuage de fumée
+                    // dense masquerait complètement ce qu'il y a derrière.
+                    blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
+                    layer: super::Layer::Translucent,
+                    // Un quad orienté face caméra n'a pas d'orientation propre fiable : on
+                    // désactive le culling plutôt que de dépendre du sens des sommets.
+                    two_sided: true,
+                    instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_UNLIT); capacity],
+                    instance_spheres: vec![sphere; capacity],
+                    mobile: Vec::new(),
+                    particles: Some(simulation),
+                    animation: SubMeshAnimation::default(),
+                    visible_from: 0.0,
+                    visible_to: fine_until,
+                    fade_band: super::LOD_FADE_BAND,
+                    // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+                    // qu'on n'est entré nulle part.
+                    location: 0,
+                });
+            }
+        }
+    }
+    stats.references_placed = prepared.iter().map(|p| p.placements.len()).sum();
+
+    progress(renderer, 0.84, "Construction du relief");
+    // --- 6. Terrain, par blocs de quatre cellules ---
+    //
+    // Le terrain était le premier poste d'appels de dessin : une cellule fine en demande un par
+    // texture de quadrant plus un par couche peinte, sa version de LOD un de plus, et la Mojave
+    // en compte seize mille. Mesuré sur la carte entière, 2 242 des 5 072 appels d'une image ne
+    // servaient qu'à dessiner du relief lointain, cellule par cellule.
+    //
+    // Les cellules sont donc traitées par blocs de 4x4, et tout ce qui partage une texture à
+    // l'intérieur d'un bloc devient un seul maillage. Le bloc est aussi l'unité du LOD paysager
+    // — un fichier d'atlas de niveau 4 couvre exactement ce carré — ce qui fait tomber juste.
+    //
+    // Point délicat : **tous** les lots d'un bloc reçoivent la même sphère englobante, celle du
+    // bloc entier. C'est ce qui garde la bascule synchrone. Avec une sphère par lot, la couche
+    // peinte d'un coin et le relief lointain du bloc ne basculeraient pas à la même distance, et
+    // le paysage se déchirerait le long des blocs.
+    let mut center_cell_top: Option<f32> = None;
+    let mut blocks: HashMap<(i32, i32), Vec<&esm::Land>> = HashMap::new();
+    for land in &lands_in_region {
+        blocks
+            .entry((land.grid.0.div_euclid(TERRAIN_BLOCK), land.grid.1.div_euclid(TERRAIN_BLOCK)))
+            .or_default()
+            .push(land);
+    }
+    // Ordre déterministe : deux exécutions doivent produire la même scène, donc le même ordre de
+    // dessin des couches peintes.
+    let mut blocks: Vec<((i32, i32), Vec<&esm::Land>)> = blocks.into_iter().collect();
+    blocks.sort_by_key(|&(block, _)| block);
+
+    for (_, mut lands) in blocks {
+        lands.sort_by_key(|land| land.grid);
+
+        // Un maillage par texture, pour chacun des trois étages du bloc.
+        let mut base: HashMap<Option<String>, TerrainMesh> = HashMap::new();
+        let mut painted: Vec<(u32, TerrainMesh)> = Vec::new();
+        let mut distant: HashMap<String, TerrainMesh> = HashMap::new();
+
+        for land in lands {
+            let paths = land_quadrant_textures(land, &contents.land_textures);
+            let grid = TerrainGrid::new(land, tile_size);
+            // Le relief part au GPU sous forme de triangles, d'où on ne peut plus l'interroger.
+            // On en garde donc ici la seule copie qui serve à la marche.
+            heights.insert(land.grid, &grid.heights);
+            // Et la matière de chaque quadrant, qui décide du bruit des pas : une texture de sol
+            // porte, à côté de son image, le type de surface Havok qu'elle représente.
+            heights.set_materials(
+                land.grid,
+                std::array::from_fn(|q| {
+                    land.base_textures[q]
+                        .and_then(|id| contents.land_materials.get(&id).copied())
+                        .unwrap_or(DEFAULT_MATERIAL)
+                }),
+            );
+            stats.terrain_cells += 1;
+            if land.grid == config.center_cell {
+                center_cell_top = Some(grid.highest_point());
+            }
+
+            // Une cellule se découpe en quadrants, chacun avec sa propre texture de base — sauf
+            // quand ils la partagent tous, auquel cas elle ne fait qu'un seul morceau.
+            for (quadrant, mesh) in build_terrain_base(&grid, &paths) {
+                let key = paths[quadrant].clone().or_else(|| fallback_terrain.clone());
+                append_mesh(base.entry(key).or_default(), mesh);
+            }
+
+            // Les couches peintes donnent au sol ses transitions, et surtout ses **routes** : le
+            // bitume n'est pas un maillage posé dessus mais une texture peinte, avec une opacité
+            // par sommet qui s'estompe sur les bas-côtés.
+            for layer in build_terrain_layers(land, &grid) {
+                let resolved = contents
+                    .land_textures
+                    .get(&layer.texture)
+                    .is_some_and(|path| texture_groups.contains_key(path));
+                if !resolved {
+                    stats.terrain_layers_missing += 1;
+                    continue;
+                }
+                stats.terrain_layers += 1;
+                match painted.iter_mut().find(|(texture, _)| *texture == layer.texture) {
+                    Some((_, mesh)) => append_mesh(mesh, layer.mesh),
+                    None => painted.push((layer.texture, layer.mesh)),
+                }
+            }
+
+            if let Some((path, level)) = lod_atlases.get(&land.grid) {
+                stats.terrain_lod_cells += 1;
+                let patch = grid.lod_patch(lod_uv_rect(land.grid, *level));
+                append_mesh(distant.entry(path.clone()).or_default(), patch);
+            }
+        }
+
+        // La sphère du bloc, commune à tous ses lots (cf. le commentaire ci-dessus).
+        let (mut block_min, mut block_max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for mesh in base.values().chain(painted.iter().map(|(_, m)| m)).chain(distant.values()) {
+            terrain_bounds(mesh, &mut block_min, &mut block_max);
+        }
+        let sphere = bounding_sphere_of(block_min, block_max);
+        for i in 0..3 {
+            world_min[i] = world_min[i].min(block_min[i]);
+            world_max[i] = world_max[i].max(block_max[i]);
+        }
+
+        // Le relief de proximité, texture par texture.
+        let mut base: Vec<(Option<String>, TerrainMesh)> = base.into_iter().collect();
+        base.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, mesh) in base {
+            let texture = path
+                .as_ref()
+                .and_then(|p| texture_groups.get(p).cloned())
+                .unwrap_or_else(|| default_texture.clone());
+            stats.triangles += mesh.indices.len() / 3;
+            renderer.add_group(GroupUpload {
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+                texture,
+                blend: nif::BlendMode::Opaque,
+                layer: super::Layer::Solid,
+                two_sided: false,
+                // Le terrain est déjà en coordonnées monde : une seule instance à l'identité.
+                instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_GROUND)],
+                instance_spheres: vec![sphere],
+                mobile: Vec::new(),
+                particles: None,
+                animation: SubMeshAnimation::default(),
+                visible_from: 0.0,
+                visible_to: fine_until,
+                fade_band: super::LOD_FADE_BAND,
+                // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+                // qu'on n'est entré nulle part.
+                location: 0,
+            });
+        }
+
+        // Puis les couches peintes par-dessus, dans l'ordre où le plugin les déclare.
+        for (formid, mesh) in painted {
+            let Some(texture) = contents
+                .land_textures
+                .get(&formid)
+                .and_then(|path| texture_groups.get(path).cloned())
+            else {
+                continue;
+            };
+            stats.triangles += mesh.indices.len() / 3;
+            renderer.add_group(GroupUpload {
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+                texture,
+                blend: nif::BlendMode::Alpha,
+                layer: super::Layer::GroundDecal,
+                two_sided: false,
+                instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_GROUND)],
+                instance_spheres: vec![sphere],
+                mobile: Vec::new(),
+                particles: None,
+                animation: SubMeshAnimation::default(),
+                visible_from: 0.0,
+                visible_to: fine_until,
+                fade_band: super::LOD_FADE_BAND,
+                // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+                // qu'on n'est entré nulle part.
+                location: 0,
+            });
+        }
+
+        // Et la version lointaine du bloc entier : un appel de dessin pour seize cellules.
+        let mut distant: Vec<(String, TerrainMesh)> = distant.into_iter().collect();
+        distant.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, mesh) in distant {
+            let Some(texture) = texture_groups.get(&path).cloned() else { continue };
+            stats.triangles += mesh.indices.len() / 3;
+            renderer.add_group(GroupUpload {
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+                texture,
+                blend: nif::BlendMode::Opaque,
+                layer: super::Layer::Solid,
+                two_sided: false,
+                instances: vec![shaders::identity_instance(0.0, 0)],
+                instance_spheres: vec![sphere],
+                mobile: Vec::new(),
+                particles: None,
+                animation: SubMeshAnimation::default(),
+                // Prend le relais exactement là où le relief fin du même bloc s'arrête : les deux
+                // partagent la sphère qui mesure la distance, donc la bascule est sans trou ni
+                // double dessin.
+                visible_from: lod_from,
+                visible_to: f32::INFINITY,
+                fade_band: super::LOD_FADE_BAND,
+                // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+                // qu'on n'est entré nulle part.
+                location: 0,
+            });
+        }
+    }
+
+    stats.water_cells = add_water(renderer, &contents, worldspace_id, (min_x, max_x), (min_y, max_y));
+
+    // Le plan de marche : les maillages de navigation de la zone, recousus en une seule surface.
+    let t_nav = Instant::now();
+    let walkable: Vec<&esm::NavMesh> = contents
+        .nav_meshes
+        .iter()
+        .filter(|mesh| mesh.worldspace == worldspace_id)
+        .filter(|mesh| match (r, mesh.grid) {
+            (Some(r), Some((x, y))) => (x - cx).abs() <= r && (y - cy).abs() <= r,
+            _ => true,
+        })
+        .collect();
+    let navigation = Arc::new(navigation::Navigation::build(&walkable));
+    println!(
+        "[World] Plan de marche : {} maillage(s), {} triangle(s), {} passage(s) et {} arête(s) \
+         recousus entre cellules, en {:.2?}.",
+        walkable.len(),
+        navigation.triangle_count(),
+        navigation.passages(),
+        navigation.welds(),
+        t_nav.elapsed(),
+    );
+
+    // Le petit théâtre des habitants proches. Ses emplacements se réservent avant le tri des lots,
+    // qui est aussi ce qui construit leur index — après, ils seraient introuvables.
+    let cast = rig.map(|rig| {
+        let mut cast = Cast::assemble(
+            Arc::new(rig),
+            prepared.iter().map(|m| (m.path.as_str(), &m.submeshes[..], &m.rest[..])),
+            &|path| texture_groups.get(path).cloned(),
+            &textures_without_alpha,
+            people,
+            handle_base,
+            &|radius| object_fade.range(radius, fine_until),
+            navigation.clone(),
+        );
+        cast.reserve(renderer, 0);
+        println!(
+            "[World] Scène animée : {} habitant(s), {} tenue(s), {} morceau(x) de corps, \
+             {} emplacement(s) pour {} en scène à la fois.",
+            cast.population(),
+            cast.outfits.len(),
+            cast.parts.len(),
+            cast.filled.len(),
+            people::STAGE_SIZE.min(cast.population()),
+        );
+        println!(
+            "[World] Occupations : {} habitant(s) ont de quoi se déplacer, à {:.0} unités/s — \
+             l'allure que leur cycle de marche impose.",
+            cast.crowd.busy(),
+            cast.rig.pace(),
+        );
+        cast
+    });
+
+    renderer.finalize_scene();
+    if stats.particle_systems > 0 {
+        println!(
+            "[World] {} système(s) de particules simulé(s), {} particules au maximum{}.",
+            stats.particle_systems,
+            stats.particles_max,
+            match stats.particle_systems_untextured {
+                0 => String::new(),
+                n => format!(" ({n} écarté(s) faute de texture)"),
+            }
+        );
+    }
+    println!(
+        "[World] Upload GPU terminé en {:.2?} : {} lots, {} grappes, {} textures en cache ({:.1} Mo de VRAM).",
+        t_gpu.elapsed(),
+        renderer.group_count(),
+        renderer.cluster_count(),
+        renderer.textures.cached_count(),
+        renderer.textures.uploaded_bytes() as f64 / (1024.0 * 1024.0)
+    );
+    if stats.submeshes_untextured > 0 {
+        println!(
+            "[World] {} sous-maillage(s) sans texture diffuse, non dessiné(s).",
+            stats.submeshes_untextured
+        );
+    }
+    if stats.submeshes_forced_opaque > 0 {
+        println!(
+            "[World] {} sous-maillage(s) ramené(s) à l'opaque : leur texture n'a pas de canal alpha.",
+            stats.submeshes_forced_opaque
+        );
+    }
+    if stats.submeshes_gore > 0 {
+        println!(
+            "[World] {} sous-maillage(s) de démembrement écarté(s).",
+            stats.submeshes_gore
+        );
+    }
+
+    progress(renderer, 0.94, "Niveaux de détail lointains");
+    // --- 6 bis. LOD des objets ---
+    // Fallout NV livre déjà les bâtiments lointains sous forme de blocs pré-fusionnés : un
+    // maillage par carré de quatre cellules, avec une unique texture d'atlas. Reconstruire ça
+    // à partir des références coûterait cher et donnerait un résultat moins bon — ces blocs
+    // sont des silhouettes simplifiées à la main.
+    for block in load_object_lod(vfs, &config.worldspace) {
+        // Ces atlas ne sont référencés par aucun modèle ordinaire : ils ne figurent pas dans
+        // la collecte globale et se chargent donc à la demande, une poignée de fichiers en tout.
+        let Some(texture) = block.texture.as_ref().and_then(|path| {
+            renderer.textures.get(path).or_else(|| {
+                let bytes = vfs.read_texture(path).ok()?;
+                let prepared = texture::prepare(bytes, supports_bc)?;
+                Some(renderer.textures.insert(&renderer.device, &renderer.queue, path, prepared))
+            })
+        }) else {
+            continue;
+        };
+
+        let (center, radius) = mesh_bounding_sphere(&block.vertices);
+        // Un bloc hors de la zone demandée flotterait au-dessus du vide : le terrain qui le
+        // porte n'a pas été chargé.
+        if center[0] < min_x || center[0] > max_x || center[1] < min_y || center[1] > max_y {
+            continue;
+        }
+        stats.object_lod_blocks += 1;
+        stats.triangles += block.indices.len() / 3;
+
+        renderer.add_group(GroupUpload {
+            vertices: block.vertices,
+            indices: block.indices,
+            texture,
+            blend: nif::BlendMode::Opaque,
+            layer: super::Layer::Solid,
+            two_sided: false,
+            instances: vec![shaders::identity_instance(0.0, 0)],
+            instance_spheres: vec![(center, radius)],
+            mobile: Vec::new(),
+            particles: None,
+            animation: SubMeshAnimation::default(),
+            visible_from: lod_from,
+            visible_to: f32::INFINITY,
+            fade_band: super::LOD_FADE_BAND,
+            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+            // qu'on n'est entré nulle part.
+            location: 0,
+        });
+    }
+
+    // --- 7. Caméra ---
+    if renderer.is_scene_empty() {
+        eprintln!("[World] Aucune géométrie chargée : le triangle de debug reste affiché.");
+    } else {
+        println!(
+            "[World] Étendue chargée : X {:.0}..{:.0}, Y {:.0}..{:.0}, Z {:.0}..{:.0}.",
+            world_min[0], world_max[0], world_min[1], world_max[1], world_min[2], world_max[2]
+        );
+
+        // On apparaît au-dessus de la cellule demandée, pas au barycentre de la zone chargée :
+        // sur la carte entière, ce barycentre tombe au milieu du désert, à des dizaines de
+        // milliers d'unités du moindre décor.
+        let center = [
+            (config.center_cell.0 as f32 + 0.5) * CELL_SIZE,
+            (config.center_cell.1 as f32 + 0.5) * CELL_SIZE,
+            0.0,
+        ];
+        let extent = (0..3)
+            .map(|i| (world_max[i] - world_min[i]) * 0.5)
+            .fold(1.0f32, f32::max);
+        // La portée de vue doit au moins couvrir la bascule de niveau de détail : sinon le plan
+        // lointain coupe la géométrie fine avant même que la version de LOD ait pris le relais,
+        // et il ne reste qu'un trou sur le ciel.
+        let view = extent.min(MAX_VIEW_DISTANCE).max(fine_until);
+        renderer.place_camera_above(center, center_cell_top.unwrap_or(world_max[2]), view);
+    }
+
+    // Après le placement de la caméra, et pas avant : l'amorçage n'anime que les systèmes à
+    // portée de vue, ce qui n'a de sens qu'une fois la caméra là où elle doit être.
+    progress(renderer, 0.98, "Amorçage des effets");
+    renderer.prime_particles();
+
+    let movement = Movement::from_settings(&contents);
+    println!(
+        "[World] Déplacement : marche {:.0}, course {:.0} unités/s, saut {:.0} unités/s ; \
+         relief praticable sur {} cellule(s).",
+        movement.walk,
+        movement.run,
+        movement.jump_speed,
+        heights.cell_count()
+    );
+
+    // Le ciel se construit en dernier : il n'a besoin que du plugin, mais le déclarer ici le
+    // range à côté du reste de ce que la zone lègue au jeu.
+    let sky = Sky::new(&contents, worldspace_id, wind_range);
+    renderer.load_sky(vfs, &sky);
+    renderer.set_atmosphere(sky.atmosphere());
+
+
+    Ok(LoadedWorld {
+        stats,
+        heights,
+        collision,
+        physics,
+        movement,
+        sky,
+        emitters,
+        cast,
+        navigation,
+        machine,
+        reachables,
+        lights: outdoor_lights,
+        contents: std::sync::Arc::new(contents),
+    })
+}
+
+/// Charge un unique maillage (mode démo) et cadre la caméra dessus.
+pub fn load_single_mesh(renderer: &mut Renderer, vfs: &VirtualFileSystem, mesh_path: &str) -> Result<WorldStats, String> {
+    let mut stats = WorldStats::default();
+
+    let bytes = vfs.read_mesh(mesh_path).map_err(|e| format!("extraction de '{mesh_path}' impossible : {e}"))?;
+    let mut model = nif::parse(&bytes).map_err(|e| format!("parsing NIF de '{mesh_path}' impossible : {e}"))?;
+
+    if let Some(rig) = Rig::load(vfs) {
+        match rig.pose(&mut model, rig.idle.start) {
+            0 => {}
+            posed => println!("[Demo] Squelette  : {posed} forme(s) mise(s) en pose de repos."),
+        }
+    }
+
+    if model.is_empty() {
+        return Err(format!("'{mesh_path}' ne contient aucune géométrie affichable"));
+    }
+
+    println!(
+        "[Demo] '{}' : {} sous-maillages, {} sommets, {} triangles, {} système(s) de particules.",
+        mesh_path,
+        model.submeshes.len(),
+        model.vertex_count(),
+        model.triangle_count(),
+        model.particle_systems.len()
+    );
+
+    if let Ok(blocks) = nif::block_type_summary(&bytes) {
+        let listed: Vec<String> = blocks.iter().take(12).map(|(t, n)| format!("{t} x{n}")).collect();
+        println!("[Demo] Blocs : {}.", listed.join(", "));
+    }
+
+    // L'étendue dit dans quel repère le fichier travaille : centré sur son origine pour un objet
+    // ordinaire, décalé de dizaines de milliers d'unités pour un bloc de LOD paysager.
+    let (center, radius) = model.bounding_sphere();
+    println!(
+        "[Demo] Étendue : centre {:.0} {:.0} {:.0}, rayon {:.0}.",
+        center[0], center[1], center[2], radius
+    );
+
+    // La collision se lit dans une partie du fichier qui n'a aucun sommet en commun avec la
+    // géométrie visible : afficher les deux étendues côte à côte est le seul moyen de voir d'un
+    // coup d'œil si la coque est bien posée sur le maillage, ou décalée de tout un bâtiment.
+    match model.collision.bounds() {
+        Some((min, max)) => println!(
+            "[Demo] Collision : {} triangles, {} sommets, de ({:.0} {:.0} {:.0}) à ({:.0} {:.0} {:.0}).",
+            model.collision.triangles.len(),
+            model.collision.vertices.len(),
+            min[0], min[1], min[2], max[0], max[1], max[2]
+        ),
+        None => println!("[Demo] Collision : aucune, ce modèle se traverse."),
+    }
+    match model.collision.motion {
+        Some(m) => println!(
+            "[Demo] Corps     : régime {}, masse {:.2}, frottement {:.2}, rebond {:.2}{}.",
+            m.system,
+            m.mass,
+            m.friction,
+            m.restitution,
+            if m.dynamic { ", libre de bouger" } else { "" }
+        ),
+        None => println!("[Demo] Corps     : illisible ou absent."),
+    }
+    let (bmin, bmax) = model.bounding_box();
+    println!(
+        "[Demo] Maillage  : de ({:.0} {:.0} {:.0}) à ({:.0} {:.0} {:.0}).",
+        bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2]
+    );
+
+    renderer.clear_scene();
+    let supports_bc = renderer.textures.supports_bc();
+    let default_texture = renderer.textures.default_bind_group();
+
+    for (i, sub) in model.submeshes.iter().enumerate() {
+        if !sub.animation.is_empty() {
+            let mut driven = Vec::new();
+            for (axis, track) in ["U", "V"].iter().zip(&sub.animation.uv_translate) {
+                if !track.is_empty() {
+                    driven.push(format!("défilement {axis} sur {:.1}s", track.duration()));
+                }
+            }
+            for (axis, track) in ["U", "V"].iter().zip(&sub.animation.uv_scale) {
+                if !track.is_empty() {
+                    driven.push(format!("échelle {axis} sur {:.1}s", track.duration()));
+                }
+            }
+            if !sub.animation.uv_rotate.is_empty() {
+                driven.push(format!("rotation sur {:.1}s", sub.animation.uv_rotate.duration()));
+            }
+            if !sub.animation.alpha.is_empty() {
+                driven.push(format!("opacité sur {:.1}s", sub.animation.alpha.duration()));
+            }
+            for stage in &sub.animation.motion {
+                if !stage.translate.is_empty() {
+                    driven.push(format!(
+                        "déplacement de {:.0} unités sur {:.1}s",
+                        stage.translate.reach(),
+                        stage.translate.duration()
+                    ));
+                }
+                if !stage.scale.is_empty() {
+                    driven.push(format!("grossissement sur {:.1}s", stage.scale.duration()));
+                }
+            }
+            println!("[Demo]   sous-maillage {i} animé : {}.", driven.join(", "));
+        }
+        // Tout ce qui peut rendre un sous-maillage translucide, au même endroit : c'est le premier
+        // réflexe quand quelque chose se dessine en fantôme.
+        let vertex_alpha = match sub.colors.len() == sub.positions.len() {
+            true => sub.colors.iter().map(|c| c[3]).min().map(|a| format!("{:.2}", f32::from(a) / 255.0)),
+            false => None,
+        };
+        println!(
+            "[Demo]   sous-maillage {i} : mélange {:?}, opacité {:.2}{}{}{}",
+            sub.material.blend,
+            sub.material.alpha,
+            match sub.material.alpha_threshold {
+                Some(t) => format!(", seuil alpha {t:.2}"),
+                None => String::new(),
+            },
+            match &vertex_alpha {
+                Some(a) => format!(", alpha par sommet min {a}"),
+                None => String::new(),
+            },
+            if sub.material.two_sided { ", double face" } else { "" },
+        );
+        let texture = match &sub.material.diffuse {
+            Some(path) => {
+                println!(
+                    "[Demo]   sous-maillage {i} : {} triangles, texture '{path}'{}",
+                    sub.triangle_count(),
+                    if sub.dismember_cap { " (capuchon de démembrement)" } else { "" }
+                );
+                renderer
+                    .textures
+                    .get(path)
+                    .or_else(|| {
+                        let bytes = vfs.read_texture(path).ok()?;
+                        let prepared = texture::prepare(bytes, supports_bc)?;
+                        Some(renderer.textures.insert(&renderer.device, &renderer.queue, path, prepared))
+                    })
+                    .unwrap_or_else(|| {
+                        eprintln!("[Demo]   texture '{path}' introuvable, repli sur le blanc.");
+                        default_texture.clone()
+                    })
+            }
+            None => {
+                println!("[Demo]   sous-maillage {i} : {} triangles, sans texture", sub.triangle_count());
+                default_texture.clone()
+            }
+        };
+
+        let (center, radius) = submesh_bounding_sphere(sub);
+        let mut instance = shaders::identity_instance(
+            sub.material.alpha_threshold.unwrap_or(0.0),
+            material_flags(&sub.material),
+        );
+        instance.tint[3] = material_opacity(&sub.material);
+        instance.emissive = material_emissive(&sub.material);
+
+        stats.submeshes += 1;
+        stats.triangles += sub.triangle_count();
+
+        renderer.add_group(GroupUpload {
+            vertices: build_vertices(sub),
+            indices: sub.indices.clone(),
+            texture,
+            blend: sub.material.blend,
+            layer: surface_layer(sub.material.blend, sub.material.alpha_threshold.unwrap_or(0.0)),
+            two_sided: sub.material.two_sided,
+            instances: vec![instance],
+            instance_spheres: vec![(center, radius)],
+            mobile: Vec::new(),
+            particles: None,
+            animation: sub.animation.clone(),
+            visible_from: 0.0,
+            visible_to: f32::INFINITY,
+            fade_band: super::LOD_FADE_BAND,
+            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+            // qu'on n'est entré nulle part.
+            location: 0,
+        });
+    }
+
+    for system in &model.particle_systems {
+        println!(
+            "[Demo]   système de particules : {} particules, débit {}, rayon {:.0}, vie {:.1}s, vitesse {:.0}, émetteur {}, {}, texture {}",
+            system.max_particles,
+            match system.birth_rate {
+                Some(rate) => format!("{rate:.1}/s"),
+                None => "(non déclaré)".to_string(),
+            },
+            system.radius,
+            system.life_span,
+            system.speed,
+            match system.emitter_mesh.len() {
+                0 => format!("{:?}", system.emitter),
+                n => format!("surface de {n} triangle(s)"),
+            },
+            // Tout ce qui décide de l'opacité d'un effet, au même endroit : c'est ce qu'on veut
+            // voir en premier quand une poussière se dessine comme un mur au lieu d'un voile.
+            match &system.color_curve {
+                Some(curve) => format!(
+                    "dégradé alpha {:.2}/{:.2}/{:.2} (fondus {:.2}..{:.2})",
+                    curve.colors[0][3],
+                    curve.colors[1][3],
+                    curve.colors[2][3],
+                    curve.fade_in,
+                    curve.fade_out,
+                ),
+                None => format!("sans dégradé, opacité {:.2}", system.color[3]),
+            },
+            system.texture.as_deref().unwrap_or("(aucune)")
+        );
+        for stage in &system.motion {
+            println!(
+                "[Demo]     émetteur promené sur {:.0} unités en {:.1}s",
+                stage.translate.reach(),
+                stage.translate.duration()
+            );
+        }
+        let Some(texture) = system.texture.as_ref().and_then(|path| {
+            renderer.textures.get(path).or_else(|| {
+                let bytes = vfs.read_texture(path).ok()?;
+                let prepared = texture::prepare(bytes, supports_bc)?;
+                Some(renderer.textures.insert(&renderer.device, &renderer.queue, path, prepared))
+            })
+        }) else {
+            continue;
+        };
+
+        let simulation = particles::ParticleSystem::instantiate(system, &shaders::identity_instance(0.0, 0).model_matrix);
+        let sphere = simulation.bounds(system);
+        let capacity = simulation.capacity();
+        let (vertices, indices) = particles::quad_mesh();
+
+        stats.particle_systems += 1;
+        stats.particles_max += capacity;
+
+        renderer.add_group(GroupUpload {
+            vertices,
+            indices,
+            texture,
+            blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
+            layer: super::Layer::Translucent,
+            two_sided: true,
+            instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_UNLIT); capacity],
+            instance_spheres: vec![sphere; capacity],
+            mobile: Vec::new(),
+            particles: Some(simulation),
+            animation: SubMeshAnimation::default(),
+            visible_from: 0.0,
+            visible_to: f32::INFINITY,
+            fade_band: super::LOD_FADE_BAND,
+            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
+            // qu'on n'est entré nulle part.
+            location: 0,
+        });
+    }
+
+    renderer.finalize_scene();
+    renderer.prime_particles();
+
+    let (center, radius) = model.bounding_sphere();
+    renderer.frame_camera(center, radius);
+
+    stats.models_loaded = 1;
+    stats.unique_models = 1;
+    Ok(stats)
+}
+
+// --- Utilitaires ---------------------------------------------------------------------------
+
+/// Assemble les sommets d'un sous-maillage au format attendu par le GPU, en recalculant les
+/// normales si le fichier n'en fournit pas.
+fn build_vertices(sub: &NifSubMesh) -> Vec<ModelVertex> {
+    build_vertices_swaying(sub, Sway::None)
+}
+
+/// D'où vient la prise au vent d'un sommet — ce que l'alpha des couleurs par sommet va porter.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Sway {
+    /// La surface ne ploie pas : l'alpha garde son sens d'opacité.
+    None,
+    /// L'herbe du jeu : l'alpha du fichier **est déjà** la prise au vent, nulle au pied du brin
+    /// et entière à sa pointe. C'est ce que dit `TallGrassShaderProperty`, et il n'y a qu'à le
+    /// lire — le prendre pour une opacité effaçait le pied de chaque touffe, puis la touffe
+    /// entière une fois le test alpha appliqué (voir `NifMaterial::grass`).
+    FromFile,
+    /// Le reste de la végétation, que le jeu d'origine laisse raide : la prise se déduit de la
+    /// hauteur entre ces deux cotes, celles du **modèle entier** et non du sous-maillage — sans
+    /// quoi le feuillage d'un arbre, qui commence au-dessus du tronc, resterait immobile à sa
+    /// propre base.
+    FromHeight(f32, f32),
+}
+
+/// Idem, en réservant l'alpha des sommets à la prise au vent quand la plante ploie.
+///
+/// La prise déduite d'une hauteur est mise au carré : un tronc est raide, une pointe de branche
+/// est souple, et la réponse d'une tige à la poussée du vent n'est pas proportionnelle à sa
+/// hauteur.
+pub(super) fn build_vertices_swaying(sub: &NifSubMesh, sway: Sway) -> Vec<ModelVertex> {
+    let normals = normals_or_computed(sub);
+    // Les couleurs par sommet ne sont utilisées que si le fichier en fournit exactement une par
+    // sommet : une liste partielle indiquerait un bloc mal décodé, et teinterait le maillage
+    // n'importe comment.
+    let colors = (sub.colors.len() == sub.positions.len()).then_some(&sub.colors);
+
+    (0..sub.positions.len())
+        .map(|i| {
+            let position = sub.positions[i];
+            let mut color = colors.map_or(shaders::OPAQUE_WHITE, |c| c[i]);
+            // Une coiffure range dans ses couleurs des données du shader de cheveux, pas une
+            // teinte : seul son alpha garde le sens d'une opacité.
+            if sub.material.hair {
+                color = [255, 255, 255, color[3]];
+            }
+            color[3] = match sway {
+                // Hors végétation, l'herbe reste le seul cas où l'alpha du fichier ne veut pas
+                // dire ce qu'il semble dire : opaque partout, faute de savoir la faire ployer.
+                Sway::None => match sub.material.grass {
+                    true => 255,
+                    false => color[3],
+                },
+                Sway::FromFile => color[3],
+                Sway::FromHeight(base, top) => {
+                    let reach = ((position[2] - base) / (top - base).max(1e-3)).clamp(0.0, 1.0);
+                    (reach * reach * 255.0).round() as u8
+                }
+            };
+            ModelVertex {
+                position,
+                normal: normals[i],
+                uv: sub.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                color,
+            }
+        })
+        .collect()
+}
+
+/// À quel étage de dessin appartient une surface de décor.
+///
+/// Un `NiAlphaProperty` peut armer le mélange **et** le test alpha à la fois — c'est le cas du
+/// panneau du Prospector Saloon (0x12ED, test « supérieur à 0,25 »). Ce couple ne décrit pas une
+/// vitre : il décrit une découpe, dont les bords sont adoucis par le filtrage de la texture. Le
+/// moteur d'origine la dessine avec la profondeur, et il faut faire pareil — sinon tout ce qui
+/// est dessiné après elle sans écrire la profondeur non plus, à commencer par les couches peintes
+/// du terrain, repasse par-dessus.
+pub(super) fn surface_layer(blend: nif::BlendMode, alpha_threshold: f32) -> super::Layer {
+    match blend {
+        nif::BlendMode::Opaque => super::Layer::Solid,
+        _ if alpha_threshold > 0.0 => super::Layer::Cutout,
+        _ => super::Layer::Translucent,
+    }
+}
+
+/// Opacité de base des instances d'un sous-maillage.
+///
+/// `NiMaterialProperty::Alpha` ne compte que sur un matériau mélangé : sans `NiAlphaProperty`,
+/// le moteur d'origine l'ignore aussi. L'appliquer partout effacerait la moitié du décor, car
+/// beaucoup de matériaux opaques traînent une opacité résiduelle qui ne sert jamais.
+pub(super) fn material_opacity(material: &nif::NifMaterial) -> u8 {
+    if material.blend == nif::BlendMode::Opaque {
+        return 255;
+    }
+    (material.alpha.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Dossiers dont le contenu ploie sous le vent.
+///
+/// **Le jeu ne dit nulle part qu'un modèle est une plante.** Il n'en a pas besoin : son moteur
+/// n'anime que l'herbe, par `TallGrassShaderProperty`, et laisse les arbres et les buissons aussi
+/// raides que des rochers. Faire ployer le reste est donc un ajout, et il faut bien le décider
+/// sur quelque chose.
+///
+/// Le chemin du maillage est le moins mauvais indice, et le recensement de la Mojave montre qu'il
+/// suffit : ces dossiers réunissent **44 004** des 146 212 références du monde extérieur — arbres
+/// de Joshua, buissons de créosote, cactus tonneau, figuiers de Barbarie, agaves — et n'en
+/// contiennent aucune qui ne soit une plante. Un maillage doit en outre porter une **découpe
+/// alpha**, ce qui écarte les souches et les troncs couchés qui traînent dans les mêmes dossiers :
+/// une bille de bois posée au sol n'a aucune raison de tanguer.
+const PLANT_DIRECTORIES: [&str; 5] = ["\\trees\\", "\\plants\\", "\\grass\\", "creosotebush", "cactus"];
+
+/// Ce modèle-là ploie-t-il ?
+fn is_plant(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('/', "\\");
+    // Le premier segment n'a pas de barre devant lui dans le chemin du plugin : `trees\...` est
+    // aussi courant que `landscape\trees\...`.
+    let path = format!("\\{path}");
+    PLANT_DIRECTORIES.iter().any(|dir| path.contains(dir))
+}
+
+/// Traduit le matériau d'un sous-maillage en drapeaux pour le shader.
+pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
+    let mut flags = 0;
+    if material.unlit {
+        flags |= shaders::MATERIAL_UNLIT;
+    }
+    if material.blend == nif::BlendMode::Additive {
+        flags |= shaders::MATERIAL_ADDITIVE;
+    }
+    if material.glow.is_some() {
+        flags |= shaders::MATERIAL_GLOW;
+    }
+    flags
+}
+
+/// Intensité d'auto-illumination d'un matériau, telle qu'elle part avec chaque instance.
+///
+/// Nulle sans carte de halo : le canal alpha de la diffuse n'a alors aucune raison d'éclairer
+/// quoi que ce soit, et l'ajouter allumerait au hasard tout ce qui a une texture transparente.
+pub(super) fn material_emissive(material: &nif::NifMaterial) -> f32 {
+    match material.glow.is_some() {
+        true => material.emissive,
+        false => 0.0,
+    }
+}
+
+/// Sphère englobante d'un morceau de terrain, en étendant au passage les bornes du monde.
+///
+/// Calculée sur la géométrie réelle plutôt que déduite de la taille d'un quadrant : les couches
+/// peintes sont recadrées sur la zone qu'elles couvrent, et une sphère trop petite les ferait
+/// disparaître en bord d'écran.
+fn terrain_bounds(mesh: &TerrainMesh, world_min: &mut [f32; 3], world_max: &mut [f32; 3]) {
+    for v in &mesh.vertices {
+        for i in 0..3 {
+            world_min[i] = world_min[i].min(v.position[i]);
+            world_max[i] = world_max[i].max(v.position[i]);
+        }
+    }
+}
+
+/// Sphère englobante d'une boîte alignée sur les axes.
+fn bounding_sphere_of(min: [f32; 3], max: [f32; 3]) -> ([f32; 3], f32) {
+    if (0..3).any(|i| min[i] > max[i]) {
+        return ([0.0; 3], 0.0);
+    }
+    let center = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
+    let radius = (0..3).map(|i| (max[i] - min[i]) * 0.5).map(|h| h * h).sum::<f32>().sqrt();
+    (center, radius)
+}
+
+/// Ajoute un morceau de terrain à la suite d'un autre, en décalant ses indices.
+///
+/// C'est toute la mécanique de la fusion par blocs : seize cellules voisines qui partagent une
+/// texture deviennent un seul maillage, donc un seul appel de dessin au lieu de seize.
+fn append_mesh(destination: &mut TerrainMesh, mut source: TerrainMesh) {
+    let offset = destination.vertices.len() as u32;
+    destination.vertices.append(&mut source.vertices);
+    destination.indices.extend(source.indices.iter().map(|i| i + offset));
+}
+
+/// Renvoie les normales du maillage, ou les recalcule en moyennant celles des faces adjacentes.
+/// La plupart des meshes statiques de Fallout NV en fournissent, mais un éclairage approximatif
+/// vaut mieux qu'un modèle noir.
+fn normals_or_computed(sub: &NifSubMesh) -> Vec<[f32; 3]> {
+    if sub.normals.len() == sub.positions.len() {
+        return sub.normals.clone();
+    }
+
+    let mut normals = vec![[0.0f32; 3]; sub.positions.len()];
+    for tri in sub.indices.chunks_exact(3) {
+        let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (a, b, c) = (sub.positions[ia], sub.positions[ib], sub.positions[ic]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let face = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        for &i in &[ia, ib, ic] {
+            for axis in 0..3 {
+                normals[i][axis] += face[axis];
+            }
+        }
+    }
+
+    for n in &mut normals {
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        *n = if len > 1e-6 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0, 0.0, 1.0] };
+    }
+    normals
+}
+
+/// Boîte englobante d'un sous-maillage, dans le repère du modèle.
+fn submesh_bounds(sub: &NifSubMesh) -> ([f32; 3], [f32; 3]) {
+    let Some(&first) = sub.positions.first() else { return ([0.0; 3], [0.0; 3]) };
+    let (mut min, mut max) = (first, first);
+    for p in &sub.positions {
+        for a in 0..3 {
+            min[a] = min[a].min(p[a]);
+            max[a] = max[a].max(p[a]);
+        }
+    }
+    (min, max)
+}
+
+pub(super) fn submesh_bounding_sphere(sub: &NifSubMesh) -> ([f32; 3], f32) {
+    if sub.positions.is_empty() {
+        return ([0.0; 3], 1.0);
+    }
+    let mut min = sub.positions[0];
+    let mut max = sub.positions[0];
+    for p in &sub.positions {
+        for i in 0..3 {
+            min[i] = min[i].min(p[i]);
+            max[i] = max[i].max(p[i]);
+        }
+    }
+    let center = [
+        (min[0] + max[0]) * 0.5,
+        (min[1] + max[1]) * 0.5,
+        (min[2] + max[2]) * 0.5,
+    ];
+    let radius = sub
+        .positions
+        .iter()
+        .map(|p| {
+            ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt()
+        })
+        .fold(0.0f32, f32::max);
+    (center, radius.max(0.001))
+}
+
+/// Applique une matrice colonne-major 4x4 à un point.
+pub(super) fn transform_point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+/// Un bloc de LOD d'objets, déjà exprimé en coordonnées monde.
+struct ObjectLodBlock {
+    vertices: Vec<ModelVertex>,
+    indices: Vec<u32>,
+    texture: Option<String>,
+}
+
+/// Charge les blocs de LOD d'objets d'un worldspace.
+///
+/// Les fichiers sont nommés `<worldspace>.level4.x<X>.y<Y>.nif` et leurs sommets sont déjà en
+/// coordonnées monde : rien à placer, il suffit de les dessiner. Les variantes `.high.`, qui
+/// doublent quelques blocs en version plus fine, sont écartées — sinon la géométrie est
+/// dessinée deux fois au même endroit.
+fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str) -> Vec<ObjectLodBlock> {
+    let prefix = format!(r"meshes\landscape\lod\{}\blocks\", worldspace.to_lowercase());
+    let paths: Vec<String> = vfs
+        .find(&prefix)
+        .into_iter()
+        .filter(|p| p.ends_with(".nif") && !p.contains(".high."))
+        .collect();
+
+    let t_lod = Instant::now();
+    let blocks: Vec<ObjectLodBlock> = paths
+        .par_iter()
+        .filter_map(|path| {
+            let bytes = vfs.read_mesh(path).ok()?;
+            let model = nif::parse(&bytes).ok()?;
+
+            // Un bloc est une seule forme segmentée : on recolle ses sous-maillages en un lot,
+            // en décalant les indices, plutôt que d'en faire autant d'appels de dessin.
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            let mut texture = None;
+            for sub in &model.submeshes {
+                let base = vertices.len() as u32;
+                vertices.extend(build_vertices(sub));
+                indices.extend(sub.indices.iter().map(|i| i + base));
+                if texture.is_none() {
+                    texture.clone_from(&sub.material.diffuse);
+                }
+            }
+            (!indices.is_empty()).then_some(ObjectLodBlock { vertices, indices, texture })
+        })
+        .collect();
+
+    if !blocks.is_empty() {
+        println!(
+            "[World] {} bloc(s) de LOD d'objets lus en {:.2?}.",
+            blocks.len(),
+            t_lod.elapsed()
+        );
+    }
+    blocks
+}
+
+/// Sphère englobante d'une liste de sommets déjà en coordonnées monde.
+fn mesh_bounding_sphere(vertices: &[ModelVertex]) -> ([f32; 3], f32) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in vertices {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(v.position[axis]);
+            max[axis] = max[axis].max(v.position[axis]);
+        }
+    }
+    let center = std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5);
+    let radius = (0..3)
+        .map(|axis| (max[axis] - min[axis]) * 0.5)
+        .fold(0.0f32, f32::hypot);
+    (center, radius)
+}
+
+/// Chemin de l'atlas de LOD paysager qui couvre une cellule donnée.
+fn lod_texture_path(worldspace: &str, grid: (i32, i32), level: i32) -> String {
+    let block = |v: i32| v.div_euclid(level) * level;
+    let name = worldspace.to_lowercase();
+    format!(
+        r"textures\landscape\lod\{name}\diffuse\{name}.n.level{level}.x{}.y{}.dds",
+        block(grid.0),
+        block(grid.1)
+    )
+}
+
+/// Atlas de LOD le plus fin réellement présent pour une cellule, avec son côté en cellules.
+///
+/// Les échelles fines ne couvrent pas forcément tout un worldspace — les bords de carte et les
+/// mondes secondaires n'en ont souvent que la plus grossière. On descend donc l'échelle jusqu'à
+/// trouver, plutôt que de fixer un niveau et de laisser des trous.
+fn lod_texture(vfs: &VirtualFileSystem, worldspace: &str, grid: (i32, i32)) -> Option<(String, i32)> {
+    LOD_TEXTURE_LEVELS.iter().find_map(|&level| {
+        let path = lod_texture_path(worldspace, grid, level);
+        vfs.exists(&path).then_some((path, level))
+    })
+}
+
+/// Portion de l'atlas qui revient à une cellule, sous la forme `(u, v, côté)`.
+///
+/// L'axe vertical de l'image descend quand Y monte, comme dans n'importe quelle carte vue du
+/// dessus. Cette inversion joue **deux fois** : à l'intérieur d'une cellule, où `lod_patch` s'en
+/// charge, et sur le rang de la cellule dans son bloc, ici. Ne la faire qu'une fois donne un
+/// résultat particulièrement trompeur : chaque cellule affiche le contenu de sa symétrique dans
+/// le bloc, donc le paysage reste globalement ressemblant mais se découpe en bandes qui ne se
+/// raccordent plus.
+fn lod_uv_rect(grid: (i32, i32), level: i32) -> (f32, f32, f32) {
+    let side = 1.0 / level as f32;
+    let row = level - 1 - grid.1.rem_euclid(level);
+    (grid.0.rem_euclid(level) as f32 * side, row as f32 * side, side)
+}
+
+/// Un morceau de terrain, prêt à être dessiné avec sa propre texture.
+#[derive(Default)]
+struct TerrainMesh {
+    vertices: Vec<ModelVertex>,
+    indices: Vec<u32>,
+}
+
+/// Côté, en cellules, d'un bloc de terrain fusionné.
+///
+/// Quatre : c'est exactement l'étendue d'un fichier d'atlas de LOD paysager de niveau 4, le plus
+/// fin que le jeu livre. Le relief lointain d'un bloc entier tient donc dans un seul appel de
+/// dessin avec une seule texture, et le relief de proximité du même bloc bascule au même moment
+/// puisqu'il partage sa sphère englobante.
+const TERRAIN_BLOCK: i32 = 4;
+
+/// Côté d'un quadrant, en nombre de points de la grille (17 points = 16 quads).
+const QUADRANT_SIDE: usize = esm::QUADRANT_GRID;
+
+/// Pas de la grille de relief : 4096 unités divisées en 32 carreaux, soit 128 unités.
+///
+/// C'est la seule longueur que le format définisse pour le sol. Les hauteurs (`VHGT`) comme les
+/// masques d'opacité des couches peintes (`VTXT`) sont échantillonnés dessus : c'est la maille
+/// naturelle du terrain, et donc l'unité à laquelle rapporter le pavage des textures.
+const HEIGHTMAP_STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
+
+/// Multiplicateur de pavage du sol, tel que le jeu le déclare quand son `.ini` est introuvable.
+const DEFAULT_LAND_TILING: f32 = 2.0;
+
+/// Côté, en unités du jeu, d'une répétition de la texture de sol.
+///
+/// Sans pavage, une texture de sable étirée sur 4096 unités n'est qu'un aplat uniforme. Le
+/// facteur ne se trouve dans aucun des formats binaires : c'est un réglage du moteur, et Fallout
+/// le publie dans `Fallout_default.ini` sous `[Landscape] fLandTextureTilingMult`. On le lit donc
+/// là où il est écrit, rapporté au pas de la grille de relief — ce qui remplace la constante
+/// calée à l'œil qui traînait ici, et suit une installation modée sans rien retoucher.
+fn ground_tile_size(settings: &ini::Ini) -> f32 {
+    let tiling = settings.float("Landscape", "fLandTextureTilingMult", DEFAULT_LAND_TILING);
+    HEIGHTMAP_STEP * tiling.max(0.1)
+}
+
+/// Réglages du moteur d'origine. `Fallout_default.ini` vit à la racine de l'installation, donc
+/// un cran au-dessus du `Data\` que le VFS monte.
+pub fn game_settings(vfs: &VirtualFileSystem) -> ini::Ini {
+    vfs.data_path()
+        .parent()
+        .map(|root| ini::Ini::load(root.join("Fallout_default.ini")))
+        .unwrap_or_default()
+}
+
+/// Le relief d'une cellule, reconstitué une fois et partagé par la couche de base et par
+/// chaque couche peinte : toutes doivent tomber exactement sur les mêmes sommets, sinon elles
+/// se battent en profondeur au lieu de se superposer proprement.
+struct TerrainGrid {
+    heights: [[f32; LAND_GRID]; LAND_GRID],
+    origin: [f32; 2],
+    spacing: f32,
+    /// Côté d'une répétition de la texture de sol, en unités du jeu (cf. `ground_tile_size`).
+    tile: f32,
+}
+
+impl TerrainGrid {
+    /// Reconstitue le relief d'une cellule.
+    ///
+    /// `VHGT` stocke un offset puis 33x33 deltas signés : le premier de chaque ligne est relatif
+    /// au début de la ligne précédente, les suivants au point à leur gauche.
+    ///
+    /// Le facteur 8 s'applique au **total accumulé, offset compris**, et non aux seuls deltas :
+    /// `hauteur = (offset + somme des deltas) * 8`. Le mettre au mauvais endroit place le sol à
+    /// environ un huitième de sa cote réelle, très loin sous les objets qui le référencent.
+    fn new(land: &esm::Land, tile: f32) -> Self {
+        const HEIGHT_SCALE: f32 = 8.0;
+
+        let mut heights = [[0.0f32; LAND_GRID]; LAND_GRID];
+        let mut row_start = land.base_height;
+        for row in 0..LAND_GRID {
+            let mut height = row_start;
+            for col in 0..LAND_GRID {
+                let delta = land.heights[row * LAND_GRID + col] as f32;
+                if col == 0 {
+                    row_start += delta;
+                    height = row_start;
+                } else {
+                    height += delta;
+                }
+                heights[row][col] = height * HEIGHT_SCALE;
+            }
+        }
+
+        Self {
+            heights,
+            origin: [land.grid.0 as f32 * CELL_SIZE, land.grid.1 as f32 * CELL_SIZE],
+            spacing: HEIGHTMAP_STEP,
+            tile,
+        }
+    }
+
+    /// Version décimée du relief de la cellule : un point sur quatre, et une seule texture au
+    /// lieu de la texture de base plus toutes les couches peintes.
+    ///
+    /// C'est le niveau de détail lointain du terrain. Le gain n'est pas tant sur les triangles
+    /// (16 fois moins) que sur les **appels de dessin** : une cellule fine en demande quatre
+    /// pour ses quadrants plus un par couche peinte, soit une dizaine ; sa version de LOD n'en
+    /// demande qu'un.
+    ///
+    /// `uv_rect` est la portion de l'atlas de LOD paysager qui couvre cette cellule, sous la
+    /// forme `(u, v, côté)`.
+    fn lod_patch(&self, uv_rect: (f32, f32, f32)) -> TerrainMesh {
+        const STRIDE: usize = 4;
+        let side = (LAND_GRID - 1) / STRIDE + 1;
+
+        let mut vertices = Vec::with_capacity(side * side);
+        for row in 0..side {
+            for col in 0..side {
+                let (r, c) = (row * STRIDE, col * STRIDE);
+                let (fx, fy) = (c as f32 / (LAND_GRID - 1) as f32, r as f32 / (LAND_GRID - 1) as f32);
+                vertices.push(ModelVertex {
+                    position: [
+                        self.origin[0] + c as f32 * self.spacing,
+                        self.origin[1] + r as f32 * self.spacing,
+                        self.heights[r][c],
+                    ],
+                    normal: self.normal_at(r, c),
+                    // L'atlas est stocké l'axe vertical vers le bas, comme toute image : le V
+                    // remonte donc quand Y descend.
+                    uv: [uv_rect.0 + fx * uv_rect.2, uv_rect.1 + (1.0 - fy) * uv_rect.2],
+                    color: shaders::OPAQUE_WHITE,
+                });
+            }
+        }
+
+        let mut indices = Vec::with_capacity((side - 1) * (side - 1) * 6);
+        for row in 0..side - 1 {
+            for col in 0..side - 1 {
+                let base = (row * side + col) as u32;
+                let next = base + side as u32;
+                indices.extend_from_slice(&[base, base + 1, next, base + 1, next + 1, next]);
+            }
+        }
+
+        TerrainMesh { vertices, indices }
+    }
+
+    /// Point le plus haut de la cellule. Sert à choisir une altitude d'apparition.
+    fn highest_point(&self) -> f32 {
+        self.heights
+            .iter()
+            .flatten()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    fn normal_at(&self, row: usize, col: usize) -> [f32; 3] {
+        let col_left = col.saturating_sub(1);
+        let col_right = (col + 1).min(LAND_GRID - 1);
+        let row_down = row.saturating_sub(1);
+        let row_up = (row + 1).min(LAND_GRID - 1);
+
+        let dz_dx = (self.heights[row][col_right] - self.heights[row][col_left])
+            / ((col_right - col_left) as f32 * self.spacing);
+        let dz_dy = (self.heights[row_up][col] - self.heights[row_down][col])
+            / ((row_up - row_down) as f32 * self.spacing);
+        let len = (dz_dx * dz_dx + dz_dy * dz_dy + 1.0).sqrt();
+        [-dz_dx / len, -dz_dy / len, 1.0 / len]
+    }
+
+    /// Position d'un point du monde dans la grille de la cellule, sous la forme
+    /// `(colonne, ligne, fractions)`, bornée aux limites de la cellule.
+    fn locate(&self, x: f32, y: f32) -> (usize, usize, f32, f32) {
+        let last = (LAND_GRID - 1) as f32;
+        let u = ((x - self.origin[0]) / self.spacing).clamp(0.0, last);
+        let v = ((y - self.origin[1]) / self.spacing).clamp(0.0, last);
+        let (col, row) = (u.floor(), v.floor());
+        (
+            (col as usize).min(LAND_GRID - 2),
+            (row as usize).min(LAND_GRID - 2),
+            u - col,
+            v - row,
+        )
+    }
+
+    /// Altitude interpolée en un point quelconque, et pente du terrain en degrés.
+    ///
+    /// Les deux vont ensemble parce que le semis de l'herbe les demande toujours ensemble : où
+    /// poser la touffe, et si la plante accepte cette inclinaison.
+    fn height_and_slope(&self, x: f32, y: f32) -> (f32, f32) {
+        let (col, row, fx, fy) = self.locate(x, y);
+        let h = |r: usize, c: usize| self.heights[r][c];
+        let bottom = h(row, col) + (h(row, col + 1) - h(row, col)) * fx;
+        let top = h(row + 1, col) + (h(row + 1, col + 1) - h(row + 1, col)) * fx;
+        let height = bottom + (top - bottom) * fy;
+
+        let normal = self.normal_at(row + usize::from(fy > 0.5), col + usize::from(fx > 0.5));
+        (height, normal[2].clamp(-1.0, 1.0).acos().to_degrees())
+    }
+
+    /// Opacité interpolée d'un masque défini sur la grille de la cellule.
+    fn sample_alpha(&self, alphas: &[[f32; LAND_GRID]; LAND_GRID], x: f32, y: f32) -> f32 {
+        let (col, row, fx, fy) = self.locate(x, y);
+        let bottom = alphas[row][col] + (alphas[row][col + 1] - alphas[row][col]) * fx;
+        let top = alphas[row + 1][col] + (alphas[row + 1][col + 1] - alphas[row + 1][col]) * fx;
+        bottom + (top - bottom) * fy
+    }
+
+    /// Maillage d'un rectangle de la grille. `alpha` donne l'opacité de chaque point, ce qui
+    /// permet à une couche peinte de s'estomper au lieu de s'arrêter net.
+    fn patch(
+        &self,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+        alpha: impl Fn(usize, usize) -> u8,
+    ) -> TerrainMesh {
+        let (width, height) = (cols.len(), rows.len());
+        let mut vertices = Vec::with_capacity(width * height);
+
+        for row in rows.clone() {
+            for col in cols.clone() {
+                vertices.push(ModelVertex {
+                    position: [
+                        self.origin[0] + col as f32 * self.spacing,
+                        self.origin[1] + row as f32 * self.spacing,
+                        self.heights[row][col],
+                    ],
+                    normal: self.normal_at(row, col),
+                    // UV dérivées de la position dans le monde, et non de l'indice dans la
+                    // cellule : le motif traverse ainsi les frontières de cellule au lieu de
+                    // repartir de zéro tous les 4096 unités, ce qui dessinait une grille
+                    // parfaitement visible sur les grandes étendues plates.
+                    uv: [
+                        (self.origin[0] + col as f32 * self.spacing) / self.tile,
+                        (self.origin[1] + row as f32 * self.spacing) / self.tile,
+                    ],
+                    color: [255, 255, 255, alpha(row, col)],
+                });
+            }
+        }
+
+        // Sens anti-horaire vu du dessus, cohérent avec le culling des modèles.
+        let mut indices = Vec::with_capacity(width.saturating_sub(1) * height.saturating_sub(1) * 6);
+        for r in 0..height.saturating_sub(1) {
+            for c in 0..width.saturating_sub(1) {
+                let tl = (r * width + c) as u32;
+                let (tr, bl, br) = (tl + 1, tl + width as u32, tl + width as u32 + 1);
+                indices.extend_from_slice(&[tl, tr, bl]);
+                indices.extend_from_slice(&[tr, br, bl]);
+            }
+        }
+
+        TerrainMesh { vertices, indices }
+    }
+}
+
+/// Coin (ligne, colonne) de la grille complète où commence un quadrant.
+fn quadrant_origin(quadrant: usize) -> (usize, usize) {
+    let col = if quadrant % 2 == 0 { 0 } else { LAND_GRID / 2 };
+    let row = if quadrant < 2 { 0 } else { LAND_GRID / 2 };
+    (row, col)
+}
+
+// --- Semis de l'herbe -------------------------------------------------------------------------
+
+/// Côté d'une case de semis quand le `.ini` du jeu est introuvable (`[Grass] iMinGrassSize`).
+const DEFAULT_GRASS_SIZE: f32 = 80.0;
+
+/// Nombre d'herbes qu'une texture de sol peut semer, faute de mieux (`iMaxGrassTypesPerTexure`).
+const DEFAULT_GRASS_TYPES: usize = 2;
+
+/// Distance à laquelle l'herbe commence à s'effacer (`fGrassDefaultStartFadeDistance`).
+const DEFAULT_GRASS_FADE_START: f32 = 3500.0;
+
+/// Largeur de la bande sur laquelle elle finit de disparaître (`fGrassFadeRange`).
+const DEFAULT_GRASS_FADE_RANGE: f32 = 1000.0;
+
+/// Ce que le semis a produit, pour le compte rendu et pour le rendu lui-même.
+#[derive(Default)]
+struct GrassSown {
+    clumps: usize,
+    cells: usize,
+    /// Maillage semé -> amplitude de variation de teinte de l'espèce (`GRAS.DATA`).
+    ///
+    /// C'est aussi ce qui identifie l'herbe plus loin dans le chargement : ses lots ne
+    /// s'effacent pas comme un rocher mais à la distance que le moteur lui réserve.
+    models: HashMap<String, f32>,
+}
+
+/// Sème l'herbe des textures de sol sur le relief, et verse les touffes dans `by_model`.
+///
+/// L'herbe de Fallout n'est placée par aucune référence : le plugin dit seulement quelles textures
+/// de sol en portent (`LTEX.GNAM`) et comment chaque plante se comporte (`GRAS`), et c'est le
+/// moteur qui la dissémine. Deux jeux de règles se rencontrent donc ici.
+///
+/// Du **plugin** viennent la densité, les pentes admissibles, la dispersion autour du point de
+/// grille et la variation de taille. De la **configuration du moteur** vient la maille du semis :
+/// `[Grass] iMinGrassSize` donne le côté d'une case, 80 unités dans New Vegas — c'est le réglage
+/// que les moddeurs abaissent à 20 pour épaissir la végétation, ce qui confirme qu'il s'agit bien
+/// du pas de la grille et non d'autre chose. La densité se lit alors comme la chance, sur 255,
+/// qu'une case porte une touffe : 25 pour l'herbe verte du Mojave, soit une case sur dix.
+///
+/// Les touffes rejoignent `by_model` comme n'importe quel rocher. Elles profitent ainsi sans un
+/// mot de plus de la lecture parallèle des maillages, de la déduplication des textures, de
+/// l'instanciation et du culling par grappes — un seul appel de dessin pour des milliers de brins.
+fn sow_grass(
+    contents: &esm::EsmContents,
+    lands: &[&esm::Land],
+    settings: &ini::Ini,
+    tile_size: f32,
+    by_model: &mut ModelPlacements,
+) -> GrassSown {
+    let size = settings.float("Grass", "iMinGrassSize", DEFAULT_GRASS_SIZE).clamp(8.0, 512.0);
+    let max_types = settings
+        .float("Grass", "iMaxGrassTypesPerTexure", DEFAULT_GRASS_TYPES as f32)
+        .clamp(1.0, 8.0) as usize;
+    // Opacité minimale qu'une texture doit atteindre en un point pour y semer. Le jeu la laisse
+    // à zéro : le moindre soupçon de la texture suffit.
+    let threshold = settings.float("Grass", "fTexturePctThreshold", 0.0).clamp(0.0, 1.0);
+
+    let steps = (CELL_SIZE / size).round().max(1.0) as usize;
+    let step = CELL_SIZE / steps as f32;
+
+    let mut sown = GrassSown::default();
+
+    for land in lands {
+        let coverage = grass_coverage(land, contents);
+        if coverage.is_empty() {
+            continue;
+        }
+        let grid = TerrainGrid::new(land, tile_size);
+        sown.cells += 1;
+
+        for row in 0..steps {
+            for col in 0..steps {
+                // Graine dérivée de la cellule et de la case : deux exécutions sèment le même
+                // champ, et deux cases voisines ne se ressemblent pas.
+                let mut rng = GrassRng::new(land.grid, row, col);
+                let x = grid.origin[0] + (col as f32 + 0.5) * step;
+                let y = grid.origin[1] + (row as f32 + 0.5) * step;
+
+                // La texture qui domine ce point l'emporte : c'est elle qu'on voit au sol, et
+                // c'est donc la sienne qui doit décider de ce qui y pousse.
+                let Some((&texture, alpha)) = coverage
+                    .iter()
+                    .map(|(texture, alphas)| (texture, grid.sample_alpha(alphas, x, y)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(b.0)))
+                else {
+                    continue;
+                };
+                if alpha <= threshold {
+                    continue;
+                }
+
+                let candidates = &contents.land_grass[&texture];
+                let candidates = &candidates[..candidates.len().min(max_types)];
+                let pick = (rng.unit() * candidates.len() as f32) as usize;
+                let Some(grass) = contents.grasses.get(&candidates[pick.min(candidates.len() - 1)])
+                else {
+                    continue;
+                };
+
+                if rng.unit() * 255.0 >= f32::from(grass.density) {
+                    continue;
+                }
+
+                // La dispersion écarte la touffe de son point de grille, sans quoi le semis
+                // dessinerait un damier régulier parfaitement visible au sol.
+                let spread = grass.position_range.clamp(0.0, size);
+                let (px, py) = (x + rng.signed() * spread, y + rng.signed() * spread);
+                let (z, slope) = grid.height_and_slope(px, py);
+                if slope < grass.slope.0 || slope > grass.slope.1 {
+                    continue;
+                }
+
+                let scale = (1.0 + rng.signed() * grass.height_range).clamp(0.25, 4.0);
+                by_model.entry(grass.model.clone()).or_default().push((
+                    [px, py, z],
+                    [0.0, 0.0, rng.unit() * std::f32::consts::TAU],
+                    scale,
+                ));
+                sown.models.insert(grass.model.clone(), grass.color_range);
+                sown.clumps += 1;
+            }
+        }
+    }
+
+    sown
+}
+
+/// Opacité de chaque texture **porteuse d'herbe** sur la grille d'une cellule.
+///
+/// Une texture de base couvre son quadrant en entier ; une couche peinte apporte son masque
+/// `VTXT`. Les textures sans herbe sont écartées tout de suite : elles sont soixante-neuf sur
+/// quatre-vingt-neuf, et les garder ferait comparer pour rien quatre-vingt-neuf tableaux par case.
+fn grass_coverage(
+    land: &esm::Land,
+    contents: &esm::EsmContents,
+) -> HashMap<u32, [[f32; LAND_GRID]; LAND_GRID]> {
+    let mut coverage: HashMap<u32, [[f32; LAND_GRID]; LAND_GRID]> = HashMap::new();
+    let sows = |texture: u32| {
+        contents
+            .land_grass
+            .get(&texture)
+            .is_some_and(|list| list.iter().any(|g| contents.grasses.contains_key(g)))
+    };
+
+    for (quadrant, base) in land.base_textures.iter().enumerate() {
+        let Some(texture) = base.filter(|&t| sows(t)) else { continue };
+        let (row0, col0) = quadrant_origin(quadrant);
+        let alphas = coverage.entry(texture).or_insert([[0.0; LAND_GRID]; LAND_GRID]);
+        for qr in 0..QUADRANT_SIDE {
+            for qc in 0..QUADRANT_SIDE {
+                alphas[row0 + qr][col0 + qc] = 1.0;
+            }
+        }
+    }
+
+    for layer in &land.layers {
+        if !sows(layer.texture) {
+            continue;
+        }
+        let (row0, col0) = quadrant_origin(layer.quadrant);
+        let alphas = coverage.entry(layer.texture).or_insert([[0.0; LAND_GRID]; LAND_GRID]);
+        for qr in 0..QUADRANT_SIDE {
+            for qc in 0..QUADRANT_SIDE {
+                let cell = &mut alphas[row0 + qr][col0 + qc];
+                *cell = cell.max(layer.alphas[qr * QUADRANT_SIDE + qc]);
+            }
+        }
+    }
+
+    coverage
+}
+
+/// Un nombre de `[0, 1)` tiré d'une position monde : de quoi varier une instance sans lui ajouter
+/// de champ, et de façon reproductible d'une exécution à l'autre.
+fn hash_position(p: [f32; 3]) -> f32 {
+    let mixed = p[0].to_bits() as u64 ^ (p[1].to_bits() as u64) << 21 ^ (p[2].to_bits() as u64) << 42;
+    let mut state = mixed | 1;
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    (state >> 40) as f32 / (1u32 << 24) as f32
+}
+
+/// Portée de l'herbe : distance à laquelle elle disparaît, et largeur de son fondu.
+///
+/// Rien de tout cela n'est dans le plugin : c'est un réglage du moteur, que Fallout publie dans
+/// `Fallout_default.ini` sous `[Grass]`. Le jeu commence à effacer l'herbe à 3 500 unités et a
+/// fini 1 000 unités plus loin.
+fn grass_fade_range(settings: &ini::Ini) -> (f32, f32) {
+    let start = settings
+        .float("Grass", "fGrassDefaultStartFadeDistance", DEFAULT_GRASS_FADE_START)
+        .clamp(256.0, 100_000.0);
+    let band = settings
+        .float("Grass", "fGrassFadeRange", DEFAULT_GRASS_FADE_RANGE)
+        .clamp(64.0, 100_000.0);
+    (start + band, band)
+}
+
+/// Générateur reproductible propre à une case de semis.
+///
+/// Le hasard du semis doit tenir dans la position : deux lancements du moteur doivent semer le
+/// même champ, et un champ ne peut pas dépendre de l'ordre dans lequel les cellules sont lues.
+struct GrassRng(u64);
+
+impl GrassRng {
+    fn new(cell: (i32, i32), row: usize, col: usize) -> Self {
+        let mixed = (cell.0 as i64 as u64)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (cell.1 as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (row as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
+            ^ (col as u64).wrapping_mul(0x9E37_79B1_85EB_CA87);
+        Self(mixed | 1)
+    }
+
+    fn unit(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u32 << 24) as f32
+    }
+
+    fn signed(&mut self) -> f32 {
+        self.unit() * 2.0 - 1.0
+    }
+}
+
+/// Une couche de sol peinte, prête à être dessinée par-dessus la texture de base.
+struct TerrainLayer {
+    /// FormID du `LTEX`.
+    texture: u32,
+    mesh: TerrainMesh,
+}
+
+/// Assemble les couches peintes d'une cellule (`ATXT`/`VTXT`) en maillages dessinables.
+///
+/// Deux choix pour limiter le nombre d'appels de dessin, qui exploserait sinon (jusqu'à huit
+/// couches par quadrant, soit trente-deux morceaux par cellule) :
+///
+/// 1. **Fusion par texture.** Les couches d'une même texture, quel que soit leur quadrant, sont
+///    réunies dans un seul maillage à l'échelle de la cellule, en gardant l'opacité maximale de
+///    chaque point. Une route qui traverse quatre quadrants devient un seul morceau continu —
+///    et le raccord entre quadrants disparaît par la même occasion.
+/// 2. **Recadrage.** Le maillage se limite au rectangle réellement peint, élargi d'un point pour
+///    conserver le dégradé de bord. Une route qui longe un côté de la cellule ne coûte donc pas
+///    la cellule entière en surface de remplissage.
+///
+/// L'ordre de dessin suit le rang le plus bas de chaque texture, comme dans l'éditeur.
+fn build_terrain_layers(land: &esm::Land, grid: &TerrainGrid) -> Vec<TerrainLayer> {
+    if land.layers.is_empty() {
+        return Vec::new();
+    }
+
+    // Opacité fusionnée sur la grille complète, plus le rang de la couche la plus basse.
+    let mut merged: HashMap<u32, ([[f32; LAND_GRID]; LAND_GRID], i16)> = HashMap::new();
+
+    for layer in &land.layers {
+        let (row0, col0) = quadrant_origin(layer.quadrant);
+        let entry = merged
+            .entry(layer.texture)
+            .or_insert_with(|| ([[0.0f32; LAND_GRID]; LAND_GRID], layer.layer));
+        entry.1 = entry.1.min(layer.layer);
+
+        for qr in 0..QUADRANT_SIDE {
+            for qc in 0..QUADRANT_SIDE {
+                let alpha = layer.alphas[qr * QUADRANT_SIDE + qc];
+                let cell = &mut entry.0[row0 + qr][col0 + qc];
+                *cell = cell.max(alpha);
+            }
+        }
+    }
+
+    let mut ordered: Vec<(u32, [[f32; LAND_GRID]; LAND_GRID], i16)> =
+        merged.into_iter().map(|(texture, (alphas, layer))| (texture, alphas, layer)).collect();
+    // Le rang décide de l'empilement ; le FormID ne sert qu'à rendre l'ordre reproductible
+    // entre deux exécutions (le parcours d'une HashMap ne l'est pas).
+    ordered.sort_by_key(|&(texture, _, layer)| (layer, texture));
+
+    ordered
+        .into_iter()
+        .filter_map(|(texture, alphas, _)| {
+            let (rows, cols) = painted_bounds(&alphas)?;
+            let mesh = grid.patch(rows, cols, |row, col| (alphas[row][col] * 255.0 + 0.5) as u8);
+            Some(TerrainLayer { texture, mesh })
+        })
+        .collect()
+}
+
+/// Rectangle de la grille réellement peint, élargi d'un point de chaque côté pour garder le
+/// dégradé jusqu'à zéro. `None` si la couche est entièrement transparente.
+fn painted_bounds(
+    alphas: &[[f32; LAND_GRID]; LAND_GRID],
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let (mut min_row, mut max_row) = (usize::MAX, 0usize);
+    let (mut min_col, mut max_col) = (usize::MAX, 0usize);
+
+    for (row, line) in alphas.iter().enumerate() {
+        for (col, &a) in line.iter().enumerate() {
+            if a > 0.0 {
+                min_row = min_row.min(row);
+                max_row = max_row.max(row);
+                min_col = min_col.min(col);
+                max_col = max_col.max(col);
+            }
+        }
+    }
+
+    if min_row == usize::MAX {
+        return None;
+    }
+    Some((
+        min_row.saturating_sub(1)..(max_row + 2).min(LAND_GRID),
+        min_col.saturating_sub(1)..(max_col + 2).min(LAND_GRID),
+    ))
+}
+
+/// Résout les textures de base des quatre quadrants d'une cellule, en suivant
+/// `LAND.BTXT -> LTEX.TNAM -> TXST.TX00`.
+///
+/// Un quadrant sans `BTXT` hérite de la texture d'un quadrant voisin de la même cellule : les
+/// quatre quarts d'une cellule ont presque toujours le même sol, et c'est bien plus discret
+/// qu'un carré au repli générique au milieu du terrain.
+fn land_quadrant_textures(land: &esm::Land, land_textures: &HashMap<u32, String>) -> [Option<String>; 4] {
+    let resolved: [Option<String>; 4] =
+        std::array::from_fn(|q| land.base_textures[q].and_then(|id| land_textures.get(&id)).cloned());
+
+    let neighbour = resolved.iter().flatten().next().cloned();
+    resolved.map(|t| t.or_else(|| neighbour.clone()))
+}
+
+/// Découpe le relief d'une cellule en morceaux dessinables, avec l'indice du quadrant dont
+/// chacun tire sa texture.
+///
+/// Le format donne une texture de base (`BTXT`) par quadrant, et les quadrants se recouvrent
+/// d'une rangée de points : leurs bords coïncident donc exactement, sans fissure.
+///
+/// Mais dans le Mojave les quatre textures sont presque toujours la même — le désert est vaste et
+/// uniforme. Ne découper que lorsqu'elles diffèrent réellement divise par quatre le nombre
+/// d'appels de dessin du terrain sur la majorité des cellules, et c'est précisément ce budget qui
+/// décide de la distance à laquelle on peut garder le relief fin.
+fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec<(usize, TerrainMesh)> {
+    if textures[1..].iter().all(|t| *t == textures[0]) {
+        return vec![(0, grid.patch(0..LAND_GRID, 0..LAND_GRID, |_, _| 255))];
+    }
+    (0..4)
+        .map(|quadrant| {
+            let (row0, col0) = quadrant_origin(quadrant);
+            let mesh = grid.patch(row0..row0 + QUADRANT_SIDE, col0..col0 + QUADRANT_SIDE, |_, _| 255);
+            (quadrant, mesh)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_land(base: f32) -> esm::Land {
+        esm::Land {
+            worldspace: 1,
+            grid: (0, 0),
+            base_height: base,
+            heights: vec![0; LAND_GRID * LAND_GRID],
+            base_textures: [None; 4],
+            layers: Vec::new(),
+        }
+    }
+
+    /// Quatre textures de base distinctes : le découpage en quadrants est alors obligatoire.
+    fn four_textures() -> [Option<String>; 4] {
+        std::array::from_fn(|q| Some(format!("texture{q}.dds")))
+    }
+
+    fn quadrants_of(land: &esm::Land) -> Vec<TerrainMesh> {
+        build_terrain_base(&TerrainGrid::new(land, 256.0), &four_textures())
+            .into_iter()
+            .map(|(_, mesh)| mesh)
+            .collect()
+    }
+
+    /// Couche peinte sur un quadrant : opacité `alpha` aux positions données.
+    fn layer(texture: u32, quadrant: usize, order: i16, painted: &[(usize, f32)]) -> esm::LandLayer {
+        let mut alphas = vec![0.0; QUADRANT_SIDE * QUADRANT_SIDE];
+        for &(position, alpha) in painted {
+            alphas[position] = alpha;
+        }
+        esm::LandLayer { texture, quadrant, layer: order, alphas }
+    }
+
+    /// Un plugin réduit à ce qu'il faut pour semer : une texture de sol, son herbe, sa cellule.
+    fn grass_plugin(density: u8, slope: (f32, f32)) -> (esm::EsmContents, esm::Land) {
+        let mut contents = esm::EsmContents::default();
+        contents.land_grass.insert(7, vec![42]);
+        contents.grasses.insert(
+            42,
+            esm::Grass {
+                model: "landscape\\grass\\test.nif".into(),
+                density,
+                slope,
+                position_range: 20.0,
+                height_range: 0.3,
+                color_range: 0.2,
+            },
+        );
+
+        let mut land = flat_land(1000.0);
+        land.base_textures = [Some(7); 4];
+        (contents, land)
+    }
+
+    /// Le semis suit la densité du plugin : c'est elle, et le pas de la grille du moteur, qui
+    /// donnent le nombre de touffes d'une cellule.
+    #[test]
+    fn grass_density_sets_how_much_is_sown() {
+        let (contents, land) = grass_plugin(255, (0.0, 90.0));
+        let mut placements: ModelPlacements = HashMap::new();
+        let sown = sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements);
+
+        // Densité maximale : chaque case de 80 unités porte sa touffe, soit 51 x 51 par cellule.
+        let steps = (CELL_SIZE / DEFAULT_GRASS_SIZE).round() as usize;
+        assert_eq!(sown.clumps, steps * steps);
+        assert_eq!(placements["landscape\\grass\\test.nif"].len(), sown.clumps);
+
+        // Et rien du tout à densité nulle, sans que la texture cesse pour autant d'être peinte.
+        let (contents, land) = grass_plugin(0, (0.0, 90.0));
+        let mut placements: ModelPlacements = HashMap::new();
+        assert_eq!(sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements).clumps, 0);
+    }
+
+    /// Une plante refuse les pentes que son record n'accepte pas — un terrain plat n'est donc
+    /// semé que si l'intervalle contient zéro.
+    #[test]
+    fn grass_refuses_slopes_outside_its_range() {
+        let (contents, land) = grass_plugin(255, (30.0, 90.0));
+        let mut placements: ModelPlacements = HashMap::new();
+        assert_eq!(
+            sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements).clumps,
+            0,
+            "une plante de versant ne pousse pas sur du plat"
+        );
+    }
+
+    /// Les touffes se posent bien **sur** le relief, et se dispersent autour de leur case.
+    #[test]
+    fn grass_lands_on_the_terrain_and_scatters() {
+        let (contents, land) = grass_plugin(255, (0.0, 90.0));
+        let mut placements: ModelPlacements = HashMap::new();
+        sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements);
+        let clumps = &placements["landscape\\grass\\test.nif"];
+
+        // `flat_land(1000)` place le sol à 1000 x 8 unités : toutes les touffes doivent y être.
+        assert!(clumps.iter().all(|&(pos, _, _)| (pos[2] - 8000.0).abs() < 1e-2));
+        // Et deux touffes voisines ne doivent pas tomber sur une grille régulière.
+        let offsets: Vec<f32> = clumps
+            .iter()
+            .take(64)
+            .map(|&(pos, _, _)| (pos[0] / DEFAULT_GRASS_SIZE).fract())
+            .collect();
+        let spread = offsets.iter().cloned().fold(0.0f32, f32::max)
+            - offsets.iter().cloned().fold(1.0f32, f32::min);
+        assert!(spread > 0.3, "les touffes restent alignées sur la grille : {spread}");
+    }
+
+    /// Les réglages livrés par le jeu : rayon x 10 x 5, plancher 500, fondu sur les derniers 40 %.
+    fn shipped_fade() -> ObjectFade {
+        ObjectFade { radius_mult: 50.0, minimum: 500.0, start: 0.6 }
+    }
+
+    /// Un caillou disparaît vite, un bâtiment tient toute la portée du décor fin.
+    #[test]
+    fn object_fade_scales_with_size() {
+        let fade = shipped_fade();
+        let fine_until = 67_584.0;
+
+        let (pebble, band) = fade.range(60.0, fine_until);
+        assert_eq!(pebble, 3000.0);
+        assert!((band - 1200.0).abs() < 1e-3, "bande {band}");
+
+        let (tower, band) = fade.range(2000.0, fine_until);
+        assert_eq!(tower, fine_until, "au-delà de la portée fine, c'est le LOD qui décide");
+        assert_eq!(band, super::super::LOD_FADE_BAND);
+    }
+
+    /// Le plancher empêche qu'un objet minuscule s'efface sous le nez du joueur.
+    #[test]
+    fn object_fade_has_a_floor() {
+        assert_eq!(shipped_fade().range(1.0, 67_584.0).0, 500.0);
+    }
+
+    /// La fusion de deux morceaux doit décaler les indices du second, sinon il redessine le
+    /// premier.
+    #[test]
+    fn merging_two_pieces_shifts_the_second_indices() {
+        let mut merged = TerrainMesh::default();
+        let piece = || quadrants_of(&flat_land(0.0)).remove(0);
+        let single = piece();
+        let (vertices, indices) = (single.vertices.len(), single.indices.len());
+
+        append_mesh(&mut merged, piece());
+        append_mesh(&mut merged, piece());
+
+        assert_eq!(merged.vertices.len(), vertices * 2);
+        assert_eq!(merged.indices.len(), indices * 2);
+        assert!(
+            merged.indices[indices..].iter().all(|&i| i as usize >= vertices),
+            "le second morceau doit pointer sur ses propres sommets"
+        );
+        assert!(merged.indices.iter().all(|&i| (i as usize) < merged.vertices.len()));
+    }
+
+    #[test]
+    fn terrain_quadrants_have_expected_topology() {
+        let quadrants = quadrants_of(&flat_land(0.0));
+        assert_eq!(quadrants.len(), 4);
+        for q in &quadrants {
+            assert_eq!(q.vertices.len(), QUADRANT_SIDE * QUADRANT_SIDE);
+            assert_eq!(q.indices.len(), (QUADRANT_SIDE - 1) * (QUADRANT_SIDE - 1) * 6);
+            assert!(q.indices.iter().all(|&i| (i as usize) < q.vertices.len()));
+        }
+    }
+
+    #[test]
+    fn flat_terrain_has_upward_normals() {
+        for q in quadrants_of(&flat_land(100.0)) {
+            for v in &q.vertices {
+                assert!((v.normal[2] - 1.0).abs() < 1e-5, "un sol plat pointe vers le haut");
+                // L'offset est lui aussi multiplié par 8 : 100 unités = 800 unités monde.
+                assert!((v.position[2] - 800.0).abs() < 1e-5);
+            }
+        }
+    }
+
+    /// L'échelle porte sur le total accumulé, offset compris — pas seulement sur les deltas.
+    #[test]
+    fn height_scale_applies_to_offset_too() {
+        let mut land = flat_land(10.0);
+        land.heights[1] = 2; // +2 unités de hauteur sur le deuxième point
+        let sw = &quadrants_of(&land)[0];
+        assert_eq!(sw.vertices[0].position[2], 80.0, "10 * 8");
+        assert_eq!(sw.vertices[1].position[2], 96.0, "(10 + 2) * 8");
+    }
+
+    /// Les quatre quadrants doivent couvrir exactement la cellule, sans trou ni débordement.
+    #[test]
+    fn quadrants_tile_exactly_one_cell() {
+        let mut land = flat_land(0.0);
+        land.grid = (-13, 2);
+        let quadrants = quadrants_of(&land);
+
+        let origin = quadrants[0].vertices.first().unwrap().position;
+        assert_eq!(origin[0], -13.0 * CELL_SIZE, "le quadrant sud-ouest part du coin de la cellule");
+        assert_eq!(origin[1], 2.0 * CELL_SIZE);
+
+        let far = quadrants[3].vertices.last().unwrap().position;
+        assert_eq!(far[0], -12.0 * CELL_SIZE, "le quadrant nord-est finit au coin opposé");
+        assert_eq!(far[1], 3.0 * CELL_SIZE);
+    }
+
+    /// Deux quadrants voisins partagent leur rangée de bord : les positions doivent coïncider
+    /// exactement, sinon une fissure apparaît entre eux.
+    #[test]
+    fn adjacent_quadrants_share_their_edge() {
+        let mut land = flat_land(0.0);
+        for (i, h) in land.heights.iter_mut().enumerate() {
+            *h = (i % 7) as i8 - 3; // relief quelconque mais non plat
+        }
+        let q = quadrants_of(&land);
+
+        // Dernière colonne du sud-ouest contre première colonne du sud-est.
+        for row in 0..QUADRANT_SIDE {
+            let left = q[0].vertices[row * QUADRANT_SIDE + (QUADRANT_SIDE - 1)].position;
+            let right = q[1].vertices[row * QUADRANT_SIDE].position;
+            assert_eq!(left, right, "bord commun ouest/est, rangée {row}");
+        }
+    }
+
+    /// Les deltas s'accumulent le long d'une ligne ; le premier de chaque ligne fait avancer
+    /// le début de la ligne suivante.
+    #[test]
+    fn height_deltas_accumulate() {
+        let mut land = flat_land(0.0);
+        // Deuxième point de la première ligne : +1 delta = +8 unités.
+        land.heights[1] = 1;
+        let sw = &quadrants_of(&land)[0];
+        assert_eq!(sw.vertices[0].position[2], 0.0);
+        assert_eq!(sw.vertices[1].position[2], 8.0);
+        assert_eq!(sw.vertices[2].position[2], 8.0, "le delta reste acquis pour la suite de la ligne");
+    }
+
+    #[test]
+    fn transform_point_applies_translation_and_scale() {
+        let m = shaders::create_instance_raw([10.0, 20.0, 30.0], [0.0; 3], 2.0, 0.0, 0).model_matrix;
+        let p = transform_point(&m, [1.0, 0.0, 0.0]);
+        assert!((p[0] - 12.0).abs() < 1e-4);
+        assert!((p[1] - 20.0).abs() < 1e-4);
+        assert!((p[2] - 30.0).abs() < 1e-4);
+    }
+
+    /// Le sens de rotation du regard, qui a coûté une capture d'écran de personnage la tête à
+    /// l'envers : un angle **positif** autour de +Z emmène le +Y du modèle — le devant d'un
+    /// personnage — vers les X négatifs, et c'est de là que vient le signe de `glance`.
+    #[test]
+    fn un_quart_de_tour_autour_de_z_emmene_le_devant_vers_les_x_negatifs() {
+        let quarter = turn_about([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2);
+        let front = quarter.apply_normal([0.0, 1.0, 0.0]);
+
+        assert!((front[0] + 1.0).abs() < 1e-4, "{front:?}");
+        assert!(front[1].abs() < 1e-4, "{front:?}");
+    }
+
+    /// Et le tangage : un angle positif autour de +X redresse le regard vers le ciel.
+    #[test]
+    fn un_tangage_positif_leve_le_regard() {
+        let up = turn_about([1.0, 0.0, 0.0], 0.5).apply_normal([0.0, 1.0, 0.0]);
+
+        assert!(up[2] > 0.0, "{up:?}");
+        assert!(up[1] > 0.0, "un demi-radian ne renverse pas la tête : {up:?}");
+    }
+
+    /// L'escamotage d'une statue ne la déplace pas — il l'écrase sur place. La sphère qui borne sa
+    /// grappe reste donc valable, ce qui n'était pas le cas quand on l'envoyait au loin.
+    #[test]
+    fn une_statue_escamotee_reste_a_sa_place() {
+        let matrix = crushed([100.0, -50.0, 7.0]);
+        for corner in [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1000.0]] {
+            let point = transform_point(&matrix, corner);
+            assert_eq!(point, [100.0, -50.0, 7.0], "le sommet {corner:?} doit s'écraser sur le pivot");
+        }
+    }
+
+    #[test]
+    fn skips_markers_and_trigger_volumes() {
+        assert_eq!(skip_reason("markers\\MarkerXMarker.nif"), Some(SkipReason::EditorMarker));
+        assert_eq!(skip_reason("Clutter\\Markers\\SoundMarker.nif"), Some(SkipReason::EditorMarker));
+        assert_eq!(skip_reason("marker_light.nif"), Some(SkipReason::EditorMarker));
+        assert_eq!(skip_reason("triggers\\TrigActorBox01.nif"), Some(SkipReason::TriggerVolume));
+    }
+
+    /// Le filtre ne doit pas emporter du vrai décor au passage — ni les effets, qui ont
+    /// maintenant leur propre rendu.
+    #[test]
+    fn keeps_ordinary_scenery_and_effects() {
+        assert_eq!(skip_reason("architecture\\signs\\RoadMarkerSign01.nif"), None);
+        assert_eq!(skip_reason("landscape\\rocks\\rock01.nif"), None);
+        assert_eq!(skip_reason("architecture\\goodsprings\\nv_generalstore.nif"), None);
+        assert_eq!(skip_reason("Effects\\Ambient\\FXDustMeshSky01.NIF"), None);
+    }
+
+    /// Les cinq familles de cônes et de halos peints, prises dans les chemins que le plugin
+    /// écrit réellement — casse et séparateurs compris, puisque le jeu mélange les deux.
+    #[test]
+    fn skips_painted_light_cones() {
+        for path in [
+            "Effects\\Ambient\\FXLightBeamBrtW02.NIF",
+            "effects\\ambient\\fxlightbeamw01dim.nif",
+            "Effects/Ambient/FXGlowSimpFillRndFltHalf.NIF",
+            "Effects\\Ambient\\Industrial\\IndFXLightRays01.NIF",
+            "Effects\\Ambient\\FXBrightSpotFlat.NIF",
+            "Effects\\Ambient\\FXBasicGlowBillboard.NIF",
+            "architecture\\Repcon\\RepLightBeams.nif",
+            "scol\\FreesideLightBeam.NIF",
+        ] {
+            assert_eq!(skip_reason(path), Some(SkipReason::PaintedLight), "{path}");
+        }
+    }
+
+    /// Le piège de la règle : de vraies lampes, et de vraies poutres, portent les mêmes mots.
+    /// Les écarter éteindrait le décor au lieu du halo, ou ouvrirait un trou dans un plafond.
+    #[test]
+    fn keeps_real_lamps_and_beams() {
+        for path in [
+            "Architecture\\Urban\\StreetDressing\\StreetLight01.NIF",
+            "Architecture\\HospitalLight\\HospitalLight.NIF",
+            "Clutter\\FloodLight\\FloodLight01.NIF",
+            "Dungeons\\Vault\\Lights\\LightCeilingVault01.NIF",
+            "architecture\\wasteland\\WoodBeam01.NIF",
+            "Dungeons\\Industrial\\Pods\\IndBeamRegMid01.nif",
+            "dungeons\\NVHooverDam\\NVHooverDamTurbineShaft.NIF",
+            // Les poussières qui dansent dans un rayon sont, elles, de vraies particules.
+            "Effects\\Ambient\\FXLightDustParticlesWide02.NIF",
+        ] {
+            assert_eq!(skip_reason(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn computed_normals_replace_missing_ones() {
+        let sub = NifSubMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![], // le fichier n'en fournit pas
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: vec![],
+            indices: vec![0, 1, 2],
+            material: Default::default(),
+            animation: Default::default(),
+            dismember_cap: false,
+            skin: None,
+        };
+        let normals = normals_or_computed(&sub);
+        assert_eq!(normals.len(), 3);
+        for n in normals {
+            assert!((n[2] - 1.0).abs() < 1e-5, "triangle dans le plan XY -> normale +Z");
+        }
+    }
+
+    /// La règle qui décide ce qui ploie ne doit pas déborder sur le reste du décor : un buisson
+    /// oui, une maison non — et surtout pas les cellules de terrain ni les rochers, qui pèsent
+    /// l'essentiel des références de la Mojave.
+    #[test]
+    fn only_plants_are_taken_for_plants() {
+        for plant in [
+            "landscape\\trees\\joshuatree01.nif",
+            "Trees\\Barrel_Cactus\\BarrelCactus01.NIF",
+            "landscape\\plants\\deadbush01.nif",
+            "clutter\\creosotebush\\creosotebush01.nif",
+            "landscape/grass/nvdesertgrass01.nif",
+        ] {
+            assert!(is_plant(plant), "'{plant}' est une plante");
+        }
+        for other in [
+            "landscape\\nv_rocks\\nvrockcluster01.nif",
+            "architecture\\wasteland\\wastelandhouse01.nif",
+            "clutter\\junk\\tincan01.nif",
+            // Le piège : le mot « tree » dans un nom de fichier, pas dans un dossier.
+            "architecture\\urban\\streetlight01.nif",
+        ] {
+            assert!(!is_plant(other), "'{other}' n'est pas une plante");
+        }
+    }
+
+    /// La prise au vent monte du pied à la pointe, et elle est nulle en bas : sans cela, une
+    /// touffe entière glisserait latéralement au lieu de ployer, en se décollant du sol.
+    #[test]
+    fn the_hold_on_the_wind_grows_from_root_to_tip() {
+        let sub = NifSubMesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 50.0], [0.0, 0.0, 100.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: Vec::new(),
+            indices: vec![0, 1, 2],
+            material: Default::default(),
+            animation: Default::default(),
+            dismember_cap: false,
+            skin: None,
+        };
+        let hold: Vec<u8> = build_vertices_swaying(&sub, Sway::FromHeight(0.0, 100.0))
+            .iter()
+            .map(|v| v.color[3])
+            .collect();
+        assert_eq!(hold[0], 0, "le pied ne bouge pas");
+        assert_eq!(hold[2], 255, "la pointe prend tout le vent");
+        assert!(hold[1] < 128, "à mi-hauteur, une tige est encore raide : {}", hold[1]);
+    }
+
+    /// Les couleurs par sommet ne doivent être reprises que si le fichier en fournit exactement
+    /// une par sommet ; sinon le maillage garde une teinte neutre.
+    #[test]
+    fn vertex_colors_are_used_only_when_complete() {
+        let mut sub = NifSubMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: vec![[10, 20, 30, 255]; 3],
+            indices: vec![0, 1, 2],
+            material: Default::default(),
+            animation: Default::default(),
+            dismember_cap: false,
+            skin: None,
+        };
+        assert_eq!(build_vertices(&sub)[0].color, [10, 20, 30, 255]);
+
+        sub.colors.pop();
+        assert_eq!(build_vertices(&sub)[0].color, shaders::OPAQUE_WHITE);
+    }
+
+    /// Sur une coiffure, les couleurs par sommet ne teintent pas : `hairbase.nif` y range un
+    /// rouge de 10 à 100 et un vert et un bleu pleins, qui la rendaient bleu-vert.
+    #[test]
+    fn hair_ignores_its_vertex_colors_but_keeps_their_alpha() {
+        let mut sub = NifSubMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: vec![[55, 252, 255, 200]; 3],
+            indices: vec![0, 1, 2],
+            material: Default::default(),
+            animation: Default::default(),
+            dismember_cap: false,
+            skin: None,
+        };
+        sub.material.hair = true;
+        assert_eq!(build_vertices(&sub)[0].color, [255, 255, 255, 200]);
+    }
+
+    /// Deux couches de la même texture, sur deux quadrants voisins, doivent fusionner en un
+    /// seul morceau : c'est ce qui évite un appel de dessin par quadrant et par couche.
+    #[test]
+    fn layers_sharing_a_texture_merge_into_one_patch() {
+        let mut land = flat_land(0.0);
+        land.layers = vec![
+            layer(0x10, 0, 0, &[(0, 1.0)]),
+            layer(0x10, 1, 0, &[(0, 1.0)]),
+            layer(0x20, 0, 1, &[(0, 1.0)]),
+        ];
+
+        let built = build_terrain_layers(&land, &TerrainGrid::new(&land, 256.0));
+        assert_eq!(built.len(), 2, "une couche par texture, pas par quadrant");
+        assert_eq!(built[0].texture, 0x10, "le rang le plus bas se dessine en premier");
+        assert_eq!(built[1].texture, 0x20);
+    }
+
+    /// Une couche entièrement transparente ne doit produire aucune géométrie.
+    #[test]
+    fn fully_transparent_layer_is_dropped() {
+        let mut land = flat_land(0.0);
+        land.layers = vec![layer(0x10, 0, 0, &[])];
+        assert!(build_terrain_layers(&land, &TerrainGrid::new(&land, 256.0)).is_empty());
+    }
+
+    /// Le maillage d'une couche se limite à la zone peinte, élargie d'un point pour garder le
+    /// dégradé : peindre un coin ne doit pas coûter la cellule entière en remplissage.
+    #[test]
+    fn layer_patch_is_cropped_to_the_painted_area() {
+        let mut land = flat_land(0.0);
+        // Un seul point peint, au coin sud-ouest de la cellule.
+        land.layers = vec![layer(0x10, 0, 0, &[(0, 1.0)])];
+
+        let built = build_terrain_layers(&land, &TerrainGrid::new(&land, 256.0));
+        let mesh = &built[0].mesh;
+        assert_eq!(mesh.vertices.len(), 4, "le point peint plus une bordure d'un point");
+        assert_eq!(mesh.vertices[0].color[3], 255, "le point peint est opaque");
+        assert_eq!(mesh.vertices[1].color[3], 0, "son voisin retombe à zéro");
+    }
+
+    /// Les sommets d'une couche doivent tomber exactement sur ceux du sol qu'elle recouvre :
+    /// au moindre écart, elle se battrait en profondeur avec la texture de base.
+    #[test]
+    fn layer_vertices_match_the_base_terrain_exactly() {
+        let mut land = flat_land(0.0);
+        for (i, h) in land.heights.iter_mut().enumerate() {
+            *h = (i % 5) as i8 - 2;
+        }
+        land.layers = vec![layer(0x10, 0, 0, &[(0, 1.0), (QUADRANT_SIDE + 1, 0.5)])];
+
+        let grid = TerrainGrid::new(&land, 256.0);
+        let base = &build_terrain_base(&grid, &four_textures())[0].1;
+        let mesh = &build_terrain_layers(&land, &grid)[0].mesh;
+
+        for v in &mesh.vertices {
+            assert!(
+                base.vertices.iter().any(|b| b.position == v.position),
+                "le sommet {:?} de la couche n'existe pas dans le sol de base",
+                v.position
+            );
+        }
+    }
+
+    /// Chaque cellule doit tomber sur sa propre case de l'atlas de LOD, y compris en
+    /// coordonnées négatives — c'est là que `%` et la division entière de Rust trahissent, en
+    /// arrondissant vers zéro au lieu de vers le bas.
+    #[test]
+    fn lod_atlas_tiles_cover_each_cell_once() {
+        const BLOCK: i32 = 16;
+        let side = 1.0 / BLOCK as f32;
+
+        let (u, v, s) = lod_uv_rect((0, 0), BLOCK);
+        assert_eq!((u, s), (0.0, side));
+        assert!((v - 15.0 * side).abs() < 1e-6, "la première ligne du bloc est en bas de l'image");
+
+        let (u, _, _) = lod_uv_rect((17, 0), BLOCK);
+        assert!((u - side).abs() < 1e-6, "la cellule 17 est la deuxième de son bloc");
+
+        let (u, _, _) = lod_uv_rect((-1, 0), BLOCK);
+        assert!((u - 15.0 * side).abs() < 1e-6, "la cellule -1 est la dernière du bloc -16");
+
+        let (_, v, _) = lod_uv_rect((0, -16), BLOCK);
+        assert!((v - 15.0 * side).abs() < 1e-6, "la cellule -16 ouvre son propre bloc");
+
+        // Deux cellules voisines en Y doivent occuper deux bandes voisines de l'atlas, et dans le
+        // bon sens : c'est exactement ce que ratait la version miroir.
+        let (_, low, _) = lod_uv_rect((0, 3), BLOCK);
+        let (_, high, _) = lod_uv_rect((0, 4), BLOCK);
+        assert!((low - high - side).abs() < 1e-6, "monter d'une cellule remonte d'une bande");
+
+        // L'échelle la plus fine découpe la même cellule en quatre fois moins de bandes.
+        let (u, _, s) = lod_uv_rect((6, 0), 4);
+        assert_eq!(s, 0.25);
+        assert!((u - 0.5).abs() < 1e-6, "la cellule 6 est la troisième de son bloc de quatre");
+    }
+
+    /// Le nom de l'atlas se déduit de la cellule ; le bloc est arrondi vers le bas.
+    #[test]
+    fn lod_texture_path_names_the_containing_block() {
+        assert!(lod_texture_path("WastelandNV", (5, 20), 16).ends_with(r"wastelandnv.n.level16.x0.y16.dds"));
+        assert!(lod_texture_path("WastelandNV", (-1, -20), 16).ends_with(r"wastelandnv.n.level16.x-16.y-32.dds"));
+        assert!(lod_texture_path("WastelandNV", (-1, -20), 4).ends_with(r"wastelandnv.n.level4.x-4.y-20.dds"));
+    }
+
+    /// L'opacité d'un `NiMaterialProperty` ne doit s'appliquer qu'aux matériaux mélangés :
+    /// beaucoup de matériaux opaques traînent une opacité résiduelle qui les effacerait.
+    #[test]
+    fn material_opacity_only_applies_to_blended_materials() {
+        let mut material = nif::NifMaterial { alpha: 0.25, ..Default::default() };
+        assert_eq!(material_opacity(&material), 255, "opaque : l'opacité est ignorée");
+
+        material.blend = nif::BlendMode::Alpha;
+        assert_eq!(material_opacity(&material), 64);
+    }
+
+    /// La version décimée d'une cellule doit couvrir exactement la même emprise que la version
+    /// fine, sinon un trou ou un recouvrement apparaît à la bascule.
+    #[test]
+    fn lod_patch_spans_the_whole_cell() {
+        let mut land = flat_land(100.0);
+        land.grid = (2, 3);
+        let grid = TerrainGrid::new(&land, 256.0);
+        let fine = grid.patch(0..LAND_GRID, 0..LAND_GRID, |_, _| 255);
+        let coarse = grid.lod_patch(lod_uv_rect((2, 3), 16));
+
+        assert!(coarse.vertices.len() < fine.vertices.len() / 8, "beaucoup moins de sommets");
+        for axis in 0..2 {
+            let extent = |mesh: &TerrainMesh| {
+                mesh.vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                    (lo.min(v.position[axis]), hi.max(v.position[axis]))
+                })
+            };
+            let (fine_lo, fine_hi) = extent(&fine);
+            let (coarse_lo, coarse_hi) = extent(&coarse);
+            assert!((fine_lo - coarse_lo).abs() < 1e-3 && (fine_hi - coarse_hi).abs() < 1e-3);
+        }
+    }
+}

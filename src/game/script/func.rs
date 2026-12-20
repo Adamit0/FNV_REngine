@@ -1,0 +1,407 @@
+//! Le vocabulaire du moteur : quelles fonctions existent, et lesquelles font vraiment quelque chose.
+//!
+//! Les 385 fonctions du jeu ne se valent pas. Mesurées sur les 27 172 appels du plugin, dix-sept
+//! d'entre elles en couvrent la moitié et cinquante-trois les trois quarts — et la tête de ce
+//! classement n'est pas ce qu'on croirait. Ce ne sont ni les combats ni les déplacements : ce sont
+//! `SetObjectiveDisplayed` (2 132 appels), `SetObjectiveCompleted` (1 813) et `SetStage` (1 653),
+//! trois fonctions de **comptabilité de quête** qui ne simulent rien. Elles cochent des cases dans
+//! un journal. C'est la raison pour laquelle les quêtes du jeu peuvent avancer bien avant que le
+//! combat n'existe.
+//!
+//! Chaque fonction déclare ici si elle est **tenue** ou seulement **reconnue**. La distinction
+//! n'est pas cosmétique : une fonction reconnue mais non tenue rend 0 et le signale une fois, ce
+//! qui permet de mesurer la couverture réelle au lieu de l'estimer. Sans elle, un script qui
+//! demande `GetDead` recevrait 0 et conclurait que tout le monde est vivant, sans que rien ne
+//! distingue cette réponse d'une vraie.
+
+use std::collections::HashMap;
+
+/// Une fonction du moteur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Func {
+    // --- Comptabilité de quête : la moitié du classement, et rien à simuler. ---
+    SetStage,
+    GetStage,
+    GetStageDone,
+    SetObjectiveDisplayed,
+    SetObjectiveCompleted,
+    GetObjectiveDisplayed,
+    GetObjectiveCompleted,
+    StartQuest,
+    StopQuest,
+    CompleteQuest,
+    CompleteAllObjectives,
+    GetQuestRunning,
+    GetQuestCompleted,
+    SetQuestDelay,
+
+    // --- Le monde : ce qu'on allume, éteint, efface ou active. ---
+    Activate,
+    GetSelf,
+    GetActionRef,
+    IsActionRef,
+    GetLinkedRef,
+    GetParentRef,
+    Enable,
+    Disable,
+    GetDisabled,
+    MarkForDelete,
+    GetIsID,
+    GetInCell,
+    GetDistance,
+    IsInInterior,
+    GetPos,
+    SetPos,
+    MoveTo,
+
+    // --- Le joueur : ce qu'il voit, gagne et perd. ---
+    ShowMessage,
+    GetButtonPressed,
+    MessageBox,
+    RewardXP,
+    RewardKarma,
+    AddReputation,
+    SetReputation,
+    GetReputation,
+    AddItem,
+    RemoveItem,
+    GetItemCount,
+    AddNote,
+    ShowMap,
+    AddAchievement,
+    DisablePlayerControls,
+    EnablePlayerControls,
+    GetPlayerControlsDisabled,
+    GetPlayerLevel,
+
+    // --- Le temps et le hasard. ---
+    GetSecondsPassed,
+    GameDaysPassed,
+    GetCurrentTime,
+    GetDayOfWeek,
+    GetRandomPercent,
+
+    // --- Arithmétique et réglages. ---
+    Abs,
+    GetGameSetting,
+    GetGlobalValue,
+    SetGlobalValue,
+
+    // --- Reconnues, pas tenues : ce qui attend un système qui n'existe pas encore. ---
+    SetEnemy,
+    SetAlly,
+    StartCombat,
+    StopCombat,
+    GetDead,
+    GetHealthPercentage,
+    Kill,
+    Resurrect,
+    SendAssaultAlarm,
+    SetRestrained,
+    GetInFaction,
+    SetAV,
+    GetAV,
+    ModAV,
+    RestoreAV,
+    PlayGroup,
+    PlayIdle,
+    PlaySound,
+    PlaySound3D,
+    SwapTexture,
+    SetDestroyed,
+    SetOpenState,
+    ApplyImageSpaceModifier,
+    RemoveMe,
+    EVP,
+    ShowBarterMenu,
+    GetReputationThreshold,
+    SetLevel,
+    Say,
+    SayTo,
+    AddScriptPackage,
+    RemoveScriptPackage,
+    ResetAI,
+    AddToFaction,
+    RemoveFromFaction,
+    PlaceAtMe,
+    Look,
+    StopLook,
+    Unlock,
+    Lock,
+    RemoveAllTypedItems,
+    RemoveAllItems,
+    EquipItem,
+    AddItemHealthPercent,
+    DropMe,
+    MoveToMarkerWithFade,
+    IgnoreCrime,
+    KillActor,
+    StopCombatAlarmOnActor,
+    SetUnconscious,
+    SetPlayerTeammate,
+    StartConversation,
+    AddPerk,
+    RemovePerk,
+    HasPerk,
+    RemoveSpell,
+    CastImmediateOnSelf,
+    DamageActorValue,
+    EnableFastTravel,
+    ShowWarning,
+    DoLoop,
+}
+
+/// Ce que le moteur sait faire de la fonction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// Tenue : elle fait ce que le jeu attend d'elle.
+    Kept,
+    /// Reconnue seulement. Rend 0 et se signale une fois, jamais à chaque image.
+    ///
+    /// Le texte dit ce qui manque, pas que « ce n'est pas implémenté » : c'est ce qui permet de
+    /// lire la liste des manques comme une liste de tâches.
+    Pending(&'static str),
+}
+
+/// Nom écrit dans les scripts -> fonction, et ce que le moteur en fait.
+///
+/// L'ordre est celui de la fréquence mesurée, pour que la liste se lise comme le classement
+/// qu'elle est. Les alias du jeu (`GetQR` pour `GetQuestRunning`, `IMod` pour
+/// `ApplyImageSpaceModifier`) figurent à côté de leur forme longue : le plugin emploie les deux.
+const TABLE: &[(&str, Func, Support)] = &[
+    // Quêtes.
+    ("setobjectivedisplayed", Func::SetObjectiveDisplayed, Support::Kept),
+    ("setobjectivecompleted", Func::SetObjectiveCompleted, Support::Kept),
+    ("setstage", Func::SetStage, Support::Kept),
+    ("getobjectivecompleted", Func::GetObjectiveCompleted, Support::Kept),
+    ("getobjectivedisplayed", Func::GetObjectiveDisplayed, Support::Kept),
+    ("getstage", Func::GetStage, Support::Kept),
+    ("getstagedone", Func::GetStageDone, Support::Kept),
+    ("startquest", Func::StartQuest, Support::Kept),
+    ("stopquest", Func::StopQuest, Support::Kept),
+    ("completequest", Func::CompleteQuest, Support::Kept),
+    ("getquestrunning", Func::GetQuestRunning, Support::Kept),
+    ("getqr", Func::GetQuestRunning, Support::Kept),
+    ("getquestcompleted", Func::GetQuestCompleted, Support::Kept),
+    ("setquestdelay", Func::SetQuestDelay, Support::Kept),
+    ("completeallobjectives", Func::CompleteAllObjectives, Support::Kept),
+    // Le monde.
+    ("activate", Func::Activate, Support::Kept),
+    ("getself", Func::GetSelf, Support::Kept),
+    ("this", Func::GetSelf, Support::Kept),
+    ("getactionref", Func::GetActionRef, Support::Kept),
+    ("getactivatorref", Func::GetActionRef, Support::Kept),
+    ("isactionref", Func::IsActionRef, Support::Kept),
+    ("getlinkedref", Func::GetLinkedRef, Support::Kept),
+    ("getparentref", Func::GetParentRef, Support::Pending("le lien de parenté XESP n'est pas lu")),
+    ("enable", Func::Enable, Support::Kept),
+    ("disable", Func::Disable, Support::Kept),
+    ("getdisabled", Func::GetDisabled, Support::Kept),
+    ("markfordelete", Func::MarkForDelete, Support::Kept),
+    ("getisid", Func::GetIsID, Support::Kept),
+    ("getincell", Func::GetInCell, Support::Kept),
+    ("getdistance", Func::GetDistance, Support::Kept),
+    ("isininterior", Func::IsInInterior, Support::Kept),
+    ("getpos", Func::GetPos, Support::Kept),
+    ("setpos", Func::SetPos, Support::Kept),
+    ("moveto", Func::MoveTo, Support::Kept),
+    // Le joueur.
+    ("showmessage", Func::ShowMessage, Support::Kept),
+    ("message", Func::ShowMessage, Support::Kept),
+    ("messagebox", Func::MessageBox, Support::Kept),
+    ("getbuttonpressed", Func::GetButtonPressed, Support::Kept),
+    ("rewardxp", Func::RewardXP, Support::Kept),
+    ("rewardkarma", Func::RewardKarma, Support::Kept),
+    ("addreputation", Func::AddReputation, Support::Kept),
+    ("setreputation", Func::SetReputation, Support::Kept),
+    ("getreputation", Func::GetReputation, Support::Kept),
+    ("additem", Func::AddItem, Support::Kept),
+    ("removeitem", Func::RemoveItem, Support::Kept),
+    ("getitemcount", Func::GetItemCount, Support::Kept),
+    ("addnote", Func::AddNote, Support::Kept),
+    ("showmap", Func::ShowMap, Support::Kept),
+    ("addachievement", Func::AddAchievement, Support::Pending("pas de succès")),
+    ("disableplayercontrols", Func::DisablePlayerControls, Support::Kept),
+    ("enableplayercontrols", Func::EnablePlayerControls, Support::Kept),
+    ("getplayercontrolsdisabled", Func::GetPlayerControlsDisabled, Support::Kept),
+    ("getplayerlevel", Func::GetPlayerLevel, Support::Kept),
+    ("getlevel", Func::GetPlayerLevel, Support::Kept),
+    // Temps et hasard.
+    ("getsecondspassed", Func::GetSecondsPassed, Support::Kept),
+    ("gamedayspassed", Func::GameDaysPassed, Support::Kept),
+    ("getcurrenttime", Func::GetCurrentTime, Support::Kept),
+    ("getdayofweek", Func::GetDayOfWeek, Support::Kept),
+    ("getrandompercent", Func::GetRandomPercent, Support::Kept),
+    // Arithmétique et réglages.
+    ("abs", Func::Abs, Support::Kept),
+    ("getgamesetting", Func::GetGameSetting, Support::Kept),
+    ("getgs", Func::GetGameSetting, Support::Kept),
+    ("getglobalvalue", Func::GetGlobalValue, Support::Kept),
+    ("setglobalvalue", Func::SetGlobalValue, Support::Kept),
+    // Reconnues seulement.
+    ("setenemy", Func::SetEnemy, Support::Pending("les factions ne s'affrontent pas encore")),
+    ("setally", Func::SetAlly, Support::Pending("les factions ne s'affrontent pas encore")),
+    ("startcombat", Func::StartCombat, Support::Pending("pas de combat")),
+    ("stopcombat", Func::StopCombat, Support::Pending("pas de combat")),
+    ("getdead", Func::GetDead, Support::Pending("personne ne peut mourir")),
+    ("gethealthpercentage", Func::GetHealthPercentage, Support::Pending("pas de points de vie")),
+    ("kill", Func::Kill, Support::Pending("personne ne peut mourir")),
+    ("resurrect", Func::Resurrect, Support::Pending("personne ne peut mourir")),
+    ("sendassaultalarm", Func::SendAssaultAlarm, Support::Pending("pas de crime")),
+    ("setrestrained", Func::SetRestrained, Support::Pending("l'IA n'obéit pas encore")),
+    ("getinfaction", Func::GetInFaction, Support::Pending("les factions ne sont pas lues")),
+    ("setav", Func::SetAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    ("getav", Func::GetAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    ("modav", Func::ModAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    ("restoreav", Func::RestoreAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    ("playgroup", Func::PlayGroup, Support::Pending("les animations ne se déclenchent pas au script")),
+    ("playidle", Func::PlayIdle, Support::Pending("les animations ne se déclenchent pas au script")),
+    ("playsound", Func::PlaySound, Support::Pending("le son au script n'est pas relié")),
+    ("playsound3d", Func::PlaySound3D, Support::Pending("le son au script n'est pas relié")),
+    ("swaptexture", Func::SwapTexture, Support::Pending("pas de remplacement de texture à chaud")),
+    ("setdestroyed", Func::SetDestroyed, Support::Pending("pas d'états de destruction")),
+    ("setopenstate", Func::SetOpenState, Support::Pending("les portes n'ont pas d'animation")),
+    ("applyimagespacemodifier", Func::ApplyImageSpaceModifier, Support::Pending("pas d'effet d'image")),
+    ("imod", Func::ApplyImageSpaceModifier, Support::Pending("pas d'effet d'image")),
+    ("removeme", Func::RemoveMe, Support::Pending("un objet dans un sac ne porte pas de script")),
+    ("evp", Func::EVP, Support::Pending("l'IA ne réévalue pas ses paquets")),
+    ("showbartermenu", Func::ShowBarterMenu, Support::Pending("pas d'échange")),
+    ("getreputationthreshold", Func::GetReputationThreshold, Support::Pending("seuils de réputation non lus")),
+    ("setlevel", Func::SetLevel, Support::Pending("pas de niveaux de PNJ")),
+    ("say", Func::Say, Support::Pending("pas de dialogue")),
+    ("sayto", Func::SayTo, Support::Pending("pas de dialogue")),
+    // Les plus appelées de celles que le moteur ignorait encore complètement. Les nommer ne les
+    // implémente pas — mais un appel *reconnu* et un appel *inconnu* ne veulent pas dire la même
+    // chose : le premier attend un sous-système qui n'existe pas, le second dit qu'on n'a pas
+    // compris le jeu. Sans cette distinction, la liste des vraies inconnues reste illisible.
+    ("addscriptpackage", Func::AddScriptPackage, Support::Pending("l'IA ne reçoit pas d'ordre au script")),
+    ("removescriptpackage", Func::RemoveScriptPackage, Support::Pending("l'IA ne reçoit pas d'ordre au script")),
+    ("resetai", Func::ResetAI, Support::Pending("l'IA ne se réinitialise pas")),
+    ("addtofaction", Func::AddToFaction, Support::Pending("les factions ne sont pas lues")),
+    ("removefromfaction", Func::RemoveFromFaction, Support::Pending("les factions ne sont pas lues")),
+    ("placeatme", Func::PlaceAtMe, Support::Pending("rien ne peut apparaître en cours de partie")),
+    ("look", Func::Look, Support::Pending("le regard ne se commande pas au script")),
+    ("stoplook", Func::StopLook, Support::Pending("le regard ne se commande pas au script")),
+    ("unlock", Func::Unlock, Support::Pending("les serrures ne sont pas lues")),
+    ("lock", Func::Lock, Support::Pending("les serrures ne sont pas lues")),
+    ("removealltypeditems", Func::RemoveAllTypedItems, Support::Pending("seul le joueur a un sac")),
+    ("removeallitems", Func::RemoveAllItems, Support::Pending("seul le joueur a un sac")),
+    ("equipitem", Func::EquipItem, Support::Pending("pas d'équipement")),
+    ("additemhealthpercent", Func::AddItemHealthPercent, Support::Pending("les objets n'ont pas d'usure")),
+    ("dropme", Func::DropMe, Support::Pending("un objet dans un sac ne porte pas de script")),
+    ("movetomarkerwithfade", Func::MoveToMarkerWithFade, Support::Pending("pas de fondu au noir")),
+    ("ignorecrime", Func::IgnoreCrime, Support::Pending("pas de crime")),
+    ("killactor", Func::KillActor, Support::Pending("personne ne peut mourir")),
+    ("stopcombatalarmonactor", Func::StopCombatAlarmOnActor, Support::Pending("pas de combat")),
+    ("setunconscious", Func::SetUnconscious, Support::Pending("pas d'état d'inconscience")),
+    ("setplayerteammate", Func::SetPlayerTeammate, Support::Pending("pas de compagnons")),
+    ("startconversation", Func::StartConversation, Support::Pending("pas de dialogue")),
+    ("addperk", Func::AddPerk, Support::Pending("pas d'aptitudes")),
+    ("removeperk", Func::RemovePerk, Support::Pending("pas d'aptitudes")),
+    ("hasperk", Func::HasPerk, Support::Pending("pas d'aptitudes")),
+    ("removespell", Func::RemoveSpell, Support::Pending("pas d'effets persistants")),
+    ("cios", Func::CastImmediateOnSelf, Support::Pending("pas d'effets persistants")),
+    ("castimmediateonself", Func::CastImmediateOnSelf, Support::Pending("pas d'effets persistants")),
+    ("damageactorvalue", Func::DamageActorValue, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    ("enablefasttravel", Func::EnableFastTravel, Support::Pending("pas de voyage rapide")),
+    ("showwarning", Func::ShowWarning, Support::Kept),
+    // `Do` ouvre une boucle `do … while` de NVSE, que l'analyseur ne reconnaît pas encore et
+    // traite comme un appel. La nommer ici évite qu'elle passe pour une fonction manquante — mais
+    // c'est bien l'analyseur qu'il faudra étendre, pas cette table.
+    ("do", Func::DoLoop, Support::Pending("les boucles `do … while` de NVSE ne sont pas analysées")),
+];
+
+/// Le dictionnaire des fonctions, construit une fois.
+///
+/// Construit plutôt que parcouru : le lieur interroge cette table une fois par nom rencontré dans
+/// les 100 812 lignes du jeu, et un balayage linéaire de la centaine d'entrées y coûterait des
+/// millions de comparaisons pour rien.
+pub struct Vocabulary {
+    by_name: HashMap<&'static str, (Func, Support)>,
+}
+
+impl Default for Vocabulary {
+    fn default() -> Self {
+        Self {
+            by_name: TABLE.iter().map(|&(name, func, support)| (name, (func, support))).collect(),
+        }
+    }
+}
+
+impl Vocabulary {
+    /// Cherche une fonction par son nom, quelle qu'en soit la casse.
+    ///
+    /// Le jeu écrit `SetStage`, `setstage` et `SETSTAGE` dans le même fichier.
+    pub fn look_up(&self, name: &str) -> Option<(Func, Support)> {
+        self.by_name.get(name.to_ascii_lowercase().as_str()).copied()
+    }
+}
+
+impl Func {
+    /// Le nom sous lequel signaler la fonction, dans sa graphie longue.
+    pub fn label(self) -> &'static str {
+        TABLE.iter().find(|&&(_, f, _)| f == self).map(|&(n, _, _)| n).unwrap_or("?")
+    }
+
+    /// Ce que le moteur sait faire de la fonction.
+    ///
+    /// Le balayage linéaire ne coûte rien : la machine n'interroge cette table qu'au moment de
+    /// signaler un manque, une seule fois par fonction et par partie.
+    pub fn support(self) -> Support {
+        TABLE
+            .iter()
+            .find(|&&(_, f, _)| f == self)
+            .map(|&(_, _, s)| s)
+            .unwrap_or(Support::Pending("fonction inconnue du moteur"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_function_whatever_its_case() {
+        let vocabulary = Vocabulary::default();
+        let (func, support) = vocabulary.look_up("SetStage").expect("SetStage");
+        assert_eq!(func, Func::SetStage);
+        assert_eq!(support, Support::Kept);
+        assert_eq!(vocabulary.look_up("SETSTAGE").map(|(f, _)| f), Some(Func::SetStage));
+        assert_eq!(vocabulary.look_up("setstage").map(|(f, _)| f), Some(Func::SetStage));
+    }
+
+    /// `GetQR` et `GetQuestRunning` sont la même fonction, et le plugin emploie les deux.
+    #[test]
+    fn an_alias_leads_to_the_same_function() {
+        let vocabulary = Vocabulary::default();
+        assert_eq!(vocabulary.look_up("GetQR").map(|(f, _)| f), Some(Func::GetQuestRunning));
+        assert_eq!(vocabulary.look_up("GetQuestRunning").map(|(f, _)| f), Some(Func::GetQuestRunning));
+        assert_eq!(vocabulary.look_up("IMod").map(|(f, _)| f), Some(Func::ApplyImageSpaceModifier));
+    }
+
+    #[test]
+    fn a_word_that_is_not_a_function_is_not_one() {
+        let vocabulary = Vocabulary::default();
+        // Trois arguments que le décompte brut confondait avec des appels.
+        assert!(vocabulary.look_up("Forward").is_none());
+        assert!(vocabulary.look_up("GS01").is_none());
+        assert!(vocabulary.look_up("Variable01").is_none());
+    }
+
+    /// Une fonction seulement reconnue doit dire *ce qui* manque, pas qu'elle manque.
+    #[test]
+    fn a_pending_function_says_what_is_missing() {
+        let vocabulary = Vocabulary::default();
+        let Some((_, Support::Pending(reason))) = vocabulary.look_up("StartCombat") else {
+            panic!("StartCombat ne devrait pas être tenue tant que le combat n'existe pas");
+        };
+        assert!(!reason.is_empty());
+    }
+
+    #[test]
+    fn every_function_can_name_itself() {
+        for &(_, func, _) in TABLE {
+            assert_ne!(func.label(), "?", "{func:?} doit savoir se nommer");
+        }
+    }
+}

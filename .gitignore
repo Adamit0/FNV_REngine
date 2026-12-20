@@ -1,0 +1,43 @@
+# Compilation Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Captures de vérification (--screenshot) : locales, régénérables
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+
+# Données du jeu : jamais dans le dépôt (elles appartiennent à Bethesda,
+# le moteur les lit depuis l'installation du joueur)
+*.esm
+*.esp
+*.bsa
+*.nif
+*.dds
+*.wav
+*.ogg
+*.mp3
+*.lip
+*.fnt
+
+# Fichiers d'assistants et d'éditeurs
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.vscode/
+.idea/
+*.swp
+*~
+
+# Système
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets et réglages locaux
+.env
+.env.*
+*.log

@@ -1,0 +1,500 @@
+//! Ombres portées de l'astre directionnel : découpage en cascades et cadrage de la carte.
+//!
+//! Une ombre portée n'est qu'une question de visibilité : un point est à l'ombre si quelque chose
+//! s'interpose entre lui et le soleil. La façon d'y répondre sans lancer de rayon est de dessiner
+//! la scène **depuis le soleil**, en ne gardant que la profondeur : chaque texel de cette carte
+//! retient la distance du premier obstacle rencontré dans cette direction. Il suffit ensuite, pour
+//! chaque pixel de l'image, de comparer sa propre distance au soleil à celle qui est inscrite dans
+//! la carte — plus loin, il est derrière quelque chose, donc à l'ombre.
+//!
+//! # Pourquoi des cascades
+//!
+//! Une cellule de Fallout New Vegas fait 4 096 unités et la portée de vue en dépasse 200 000. Une
+//! carte unique couvrant tout ce que l'on voit donnerait, même en 2048 x 2048, cent unités par
+//! texel — un mètre et demi. Les ombres y seraient des taches, et les objets sous le mètre n'en
+//! projetteraient aucune.
+//!
+//! On découpe donc la profondeur de vue en **tranches**, chacune avec sa propre carte : la
+//! première ne couvre que les premiers milliers d'unités et y consacre toute sa résolution, la
+//! dernière s'étend au loin où trois pixels d'écran valent un texel. Au-delà de la dernière, les
+//! ombres s'éteignent — à cette distance le brouillard les a de toute façon effacées.
+//!
+//! # Ce qui fait grouiller une carte d'ombre, et comment on l'évite
+//!
+//! Deux défauts guettent, et tous deux viennent du fait que la carte est refaite à chaque image.
+//!
+//! **Le halètement.** Si la boîte englobante est ajustée au plus près du tronc de vue, sa taille
+//! change dès que la caméra tourne, donc la résolution effective change, donc tous les bords
+//! d'ombre respirent. La parade est de cadrer sur la **sphère** englobante de la tranche et non sur
+//! sa boîte : le rayon d'une sphère ne dépend que des deux distances et du champ de vue, jamais de
+//! l'orientation. On y perd de la résolution — une sphère est plus grosse qu'un tronc de pyramide —
+//! et c'est le prix d'une image stable.
+//!
+//! **Le grouillement.** Même à taille constante, un déplacement d'une fraction de texel décale
+//! l'échantillonnage et fait bouillonner tous les contours. La parade est d'**ancrer le centre sur
+//! la grille des texels** : la carte ne glisse plus continûment mais saute de texel en texel, et
+//! chaque texel retombe exactement sur le même morceau de monde qu'à l'image d'avant.
+
+use super::camera::{
+    mat4_mul, orthographic_rh, vec3_cross, vec3_dot, vec3_normalize, Camera, Mat4,
+};
+
+/// Nombre de cascades.
+///
+/// Trois est le compromis mesuré : chacune coûte une passe de géométrie complète, et le poste
+/// dominant du moteur est déjà l'encodage des appels de dessin. Une quatrième affinerait le
+/// lointain, là où le brouillard mange déjà les ombres.
+pub const CASCADES: usize = 3;
+
+/// Portée des ombres, en unités du jeu : quatre cellules, soit environ deux cent trente mètres.
+///
+/// Au-delà, un objet mesure moins de trois pixels et son ombre n'est plus qu'un point sombre que
+/// le brouillard atténue. La faire porter plus loin ne coûterait pas seulement du temps : le
+/// rayon de la dernière cascade grandirait d'autant, et les ombres de près y perdraient.
+const DISTANCE: f32 = 4.0 * crate::formats::esm::CELL_SIZE;
+
+/// Distance en deçà de laquelle on ne cherche pas d'ombre.
+///
+/// Le plan proche de la caméra est à huit unités — un dixième de mètre. Faire commencer la
+/// première cascade si près la forcerait à couvrir quatre ordres de grandeur, alors que rien
+/// d'assez petit pour tenir dans les soixante-quatre premières unités ne projette d'ombre visible.
+const NEAR: f32 = 64.0;
+
+/// Dosage entre découpage logarithmique et découpage uniforme.
+///
+/// Le logarithmique pur est optimal en théorie — chaque cascade y couvre la même fraction
+/// d'angle solide — mais il concentre tout près de l'œil et laisse le lointain à une seule
+/// tranche démesurée. L'uniforme fait l'inverse. Sept dixièmes vers le logarithmique est la
+/// valeur d'usage, et elle donne ici des coupures à 1 900 et 5 100 unités.
+const LAMBDA: f32 = 0.7;
+
+/// Hauteur du plus haut projeteur qu'on accepte d'aller chercher hors du champ de vue, en unités.
+///
+/// Un objet situé hors du tronc de vue projette quand même son ombre dedans : la boîte de la
+/// cascade doit donc être prolongée **du côté de l'astre**. De combien : une tour de hauteur `h`
+/// pose son ombre à `h / sin(élévation)` d'elle-même, et c'est exactement la longueur dont il
+/// faut reculer. Une cellule de haut couvre tout ce que la Mojave porte de bâti ; les falaises
+/// sont du terrain, et le terrain est déjà dans la boîte.
+const CASTER_HEIGHT: f32 = crate::formats::esm::CELL_SIZE;
+
+/// Élévation en deçà de laquelle on cesse de rallonger la boîte.
+///
+/// C'est aussi celle où les ombres ont fini de s'éteindre (voir `strength`) : plus bas, elles
+/// s'étirent à l'infini et la carte n'a plus la résolution de les décrire.
+const MIN_ELEVATION: f32 = 0.15;
+
+/// Fraction de la portée sur laquelle les ombres s'éteignent.
+const FADE: f32 = 0.2;
+
+/// Taille minimale d'un projeteur, en texels de sa cascade.
+///
+/// Un objet plus petit qu'un texel ne peut rien inscrire de fiable dans la carte : selon
+/// l'ancrage, son ombre apparaît ou disparaît d'une image à l'autre. Le rejeter n'est donc pas
+/// seulement une économie, c'est ce qui empêche les cailloux et les touffes d'herbe de clignoter
+/// dans le lointain — et comme le rayon des cascades croît vite, c'est aussi ce qui garde le coût
+/// des dernières comparable à celui de la première.
+const MIN_CASTER_TEXELS: f32 = 1.5;
+
+/// Une tranche de la profondeur de vue, et la carte d'ombre qui la couvre.
+pub struct Cascade {
+    /// Monde -> `(u, v, profondeur)` : ce que lit le shader d'éclairage.
+    pub texture_matrix: Mat4,
+    /// Monde -> clip : ce dans quoi la passe d'ombre dessine.
+    pub view_proj: Mat4,
+    /// Distance de vue jusqu'à laquelle cette cascade règne.
+    pub split: f32,
+    /// Côté monde d'un texel.
+    pub texel: f32,
+    /// Rayon en deçà duquel un objet ne vaut plus la peine d'être dessiné ici.
+    pub min_caster: f32,
+    /// Boîte englobante dans le repère tourné de la lumière.
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+impl Cascade {
+    /// `true` si cette sphère peut inscrire quelque chose d'utile dans la cascade.
+    ///
+    /// Le centre est déjà exprimé dans le repère de la lumière — voir [`Cascades::to_light`],
+    /// qui l'y amène une seule fois pour toutes les cascades.
+    pub fn accepts(&self, light_space: [f32; 3], radius: f32) -> bool {
+        radius >= self.min_caster
+            && (0..3).all(|a| {
+                light_space[a] + radius >= self.min[a] && light_space[a] - radius <= self.max[a]
+            })
+    }
+}
+
+/// Les cascades d'une image, et le repère où se fait la sélection des projeteurs.
+pub struct Cascades {
+    /// Les trois axes du repère de la lumière, en lignes. Ils sont **partagés** par toutes les
+    /// cascades — seule la boîte change d'une tranche à l'autre — si bien qu'un unique
+    /// changement de repère par instance suffit à les tester toutes.
+    rotation: [[f32; 3]; 3],
+    pub slices: [Cascade; CASCADES],
+}
+
+impl Cascades {
+    /// Cadre les cascades sur le champ de vue, pour un astre situé dans la direction donnée.
+    pub fn fit(camera: &Camera, toward_light: [f32; 3], resolution: u32) -> Self {
+        let rotation = light_basis(toward_light);
+        let back = rotation[2];
+        let side = resolution.max(1) as f32;
+
+        // Rayon du cercle circonscrit à la section du tronc de vue, par unité de distance : la
+        // demi-hauteur vaut `tan(fov/2)`, la demi-largeur autant fois le rapport d'aspect, et la
+        // diagonale est leur hypoténuse.
+        let tan_half = (camera.fovy * 0.5).tan();
+        let aspect = camera.aspect.max(0.01);
+        let spread = tan_half * (1.0 + aspect * aspect).sqrt();
+
+        let far = DISTANCE.min(camera.zfar);
+        let forward = camera.forward();
+        let eye = camera.position;
+        // De combien reculer la boîte pour attraper les projeteurs hors champ.
+        let reach = CASTER_HEIGHT / back[2].abs().max(MIN_ELEVATION);
+
+        let slices = std::array::from_fn(|index| {
+            let near_i = split_at(index, far);
+            let far_i = split_at(index + 1, far);
+
+            // Sphère englobante de la tranche. Son centre est sur l'axe de vue, au point
+            // équidistant des deux couronnes de coins ; quand ce point tombe au-delà de la
+            // tranche — ce qui arrive dès que le champ est large — c'est la couronne lointaine
+            // qui commande, et le centre se rabat sur elle.
+            let center_distance =
+                (((1.0 + spread * spread) * (near_i + far_i) * 0.5).min(far_i)).max(near_i);
+            let radius = corner_distance(near_i, center_distance, spread)
+                .max(corner_distance(far_i, center_distance, spread));
+            let center: [f32; 3] =
+                std::array::from_fn(|a| eye[a] + forward[a] * center_distance);
+
+            // La carte est un peu plus large que la sphère, de deux texels. C'est ce que réclame
+            // l'ancrage juste en dessous : il déplace le centre de la boîte jusqu'à un texel, et
+            // sans cette marge les coins les plus excentrés de la tranche déborderaient. Le côté
+            // de la carte reste `2 x (rayon + 2 texels)`, donc le texel se déduit du rayon seul —
+            // il ne dépend toujours que de la géométrie du champ de vue, jamais de l'orientation.
+            let texel = 2.0 * radius / (side - 4.0).max(1.0);
+            let half = radius + 2.0 * texel;
+
+            // Ancrage sur la grille des texels. Seuls les deux axes de l'écran de la lumière
+            // comptent : le troisième est la profondeur, qui n'est pas échantillonnée.
+            let mut anchored = rotate(&rotation, center);
+            anchored[0] = (anchored[0] / texel).floor() * texel;
+            anchored[1] = (anchored[1] / texel).floor() * texel;
+
+            // L'œil de la lumière, reculé jusqu'au bord de la boîte : la profondeur part alors de
+            // zéro et occupe toute la plage utile.
+            let depth = 2.0 * half + reach;
+            let pulled_back = half + reach;
+            let light_eye: [f32; 3] = std::array::from_fn(|a| {
+                (0..3).map(|r| rotation[r][a] * anchored[r]).sum::<f32>() + back[a] * pulled_back
+            });
+
+            let view_proj = mat4_mul(
+                &orthographic_rh(half, half, 0.0, depth),
+                &light_view(&rotation, light_eye),
+            );
+
+            Cascade {
+                texture_matrix: mat4_mul(&CLIP_TO_TEXTURE, &view_proj),
+                view_proj,
+                split: far_i,
+                texel,
+                min_caster: texel * MIN_CASTER_TEXELS,
+                min: [anchored[0] - half, anchored[1] - half, anchored[2] - half],
+                max: [anchored[0] + half, anchored[1] + half, anchored[2] + half + reach],
+            }
+        });
+
+        Self { rotation, slices }
+    }
+
+    /// Amène un point monde dans le repère de la lumière, où toutes les cascades se testent.
+    pub fn to_light(&self, point: [f32; 3]) -> [f32; 3] {
+        rotate(&self.rotation, point)
+    }
+
+    /// Distance à laquelle l'extinction des ombres commence, et celle où elle est achevée.
+    pub fn fade(&self) -> (f32, f32) {
+        let end = self.slices[CASCADES - 1].split;
+        (end * (1.0 - FADE), end)
+    }
+
+    /// Recopie les cascades dans l'uniforme de l'image.
+    pub fn write(&self, uniform: &mut super::camera::FrameUniform, light: [f32; 3], strength: f32) {
+        let (fade_from, fade_to) = self.fade();
+        for (slot, cascade) in self.slices.iter().enumerate() {
+            uniform.shadow_matrix[slot] = cascade.texture_matrix;
+            uniform.shadow_splits[slot] = cascade.split;
+            uniform.shadow_texels[slot] = cascade.texel;
+        }
+        uniform.shadow_light = [light[0], light[1], light[2], strength];
+        uniform.shadow_splits[3] = fade_to;
+        uniform.shadow_texels[3] = fade_from;
+    }
+}
+
+/// Force des ombres portées par un astre à cette élévation.
+///
+/// Rasante, une lumière n'a plus d'ombre nette à donner : elles s'étirent sur des cellules
+/// entières, la carte les décrit à quelques texels près, et la moindre imprécision devient une
+/// bande sombre en travers du désert. On les éteint donc sous une dizaine de degrés — ce qui
+/// tombe bien, c'est aussi le moment où le soleil lui-même s'éteint.
+pub fn strength(elevation: f32) -> f32 {
+    let t = ((elevation - 0.03) / (MIN_ELEVATION - 0.03)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Bornes des tranches. `index` va de 0 (le plan proche) à [`CASCADES`] (la portée).
+fn split_at(index: usize, far: f32) -> f32 {
+    if index == 0 {
+        return NEAR;
+    }
+    if index >= CASCADES {
+        return far;
+    }
+    let t = index as f32 / CASCADES as f32;
+    let logarithmic = NEAR * (far / NEAR).powf(t);
+    let uniform = NEAR + (far - NEAR) * t;
+    uniform + (logarithmic - uniform) * LAMBDA
+}
+
+/// Distance d'un coin de la section située à `distance` au centre de la sphère.
+fn corner_distance(distance: f32, center: f32, spread: f32) -> f32 {
+    let axial = distance - center;
+    let radial = distance * spread;
+    (axial * axial + radial * radial).sqrt()
+}
+
+/// Les trois axes du repère de la lumière, en lignes : droite, haut, et **vers l'astre**.
+fn light_basis(toward_light: [f32; 3]) -> [[f32; 3]; 3] {
+    let back = vec3_normalize(toward_light);
+    // Une référence qui ne soit jamais colinéaire à la lumière : la verticale du monde, sauf
+    // quand l'astre est au zénith, où l'on bascule sur l'est.
+    let reference = match back[2].abs() > 0.999 {
+        true => [1.0, 0.0, 0.0],
+        false => [0.0, 0.0, 1.0],
+    };
+    let right = vec3_normalize(vec3_cross(reference, back));
+    // `back` et `right` étant unitaires et orthogonaux, leur produit vectoriel l'est déjà.
+    [right, vec3_cross(back, right), back]
+}
+
+fn rotate(basis: &[[f32; 3]; 3], point: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| vec3_dot(basis[axis], point))
+}
+
+/// Matrice de vue de la lumière : la rotation, puis le retour de l'œil à l'origine.
+fn light_view(basis: &[[f32; 3]; 3], eye: [f32; 3]) -> Mat4 {
+    let (r, u, b) = (basis[0], basis[1], basis[2]);
+    [
+        r[0], u[0], b[0], 0.0, //
+        r[1], u[1], b[1], 0.0, //
+        r[2], u[2], b[2], 0.0, //
+        -vec3_dot(r, eye), -vec3_dot(u, eye), -vec3_dot(b, eye), 1.0,
+    ]
+}
+
+/// Du volume de clip vers la texture : `x` et `y` passent de `[-1, 1]` à `[0, 1]`, et `y` se
+/// retourne au passage — la première ligne d'une texture est en haut de l'écran. La profondeur,
+/// elle, va déjà de 0 à 1 dans cette convention.
+const CLIP_TO_TEXTURE: Mat4 = [
+    0.5, 0.0, 0.0, 0.0, //
+    0.0, -0.5, 0.0, 0.0, //
+    0.0, 0.0, 1.0, 0.0, //
+    0.5, 0.5, 0.0, 1.0,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_camera() -> Camera {
+        let mut camera = Camera::spawn([1000.0, -2000.0, 500.0], 16.0 / 9.0, 100_000.0);
+        camera.yaw = 0.7;
+        camera.pitch = -0.2;
+        camera
+    }
+
+    /// Le soleil de dix heures : haut et vers le sud-est.
+    fn sun() -> [f32; 3] {
+        vec3_normalize([0.45, 0.35, 0.82])
+    }
+
+    /// Applique une matrice colonne-major à un point.
+    fn project(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|row| {
+            m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2] + m[12 + row]
+        })
+    }
+
+    #[test]
+    fn splits_grow_and_reach_the_stated_distance() {
+        let far = DISTANCE;
+        let mut previous = 0.0;
+        for index in 0..=CASCADES {
+            let split = split_at(index, far);
+            assert!(split > previous, "la coupure {index} doit dépasser la précédente");
+            previous = split;
+        }
+        assert!((split_at(CASCADES, far) - far).abs() < 1e-3);
+    }
+
+    /// Le cœur du cadrage : tout ce qui est dans la tranche doit retomber dans la carte. On
+    /// teste les huit coins de chaque tranche, qui en sont les points les plus excentrés.
+    #[test]
+    fn every_corner_of_a_slice_lands_inside_its_map() {
+        let camera = test_camera();
+        let cascades = Cascades::fit(&camera, sun(), 2048);
+        let (right, up) = camera.screen_axes();
+        let forward = camera.forward();
+        let tan_half = (camera.fovy * 0.5).tan();
+
+        for (index, cascade) in cascades.slices.iter().enumerate() {
+            let near = split_at(index, DISTANCE);
+            for &distance in &[near, cascade.split] {
+                for &sx in &[-1.0f32, 1.0] {
+                    for &sy in &[-1.0f32, 1.0] {
+                        let half_h = distance * tan_half;
+                        let half_w = half_h * camera.aspect;
+                        let corner: [f32; 3] = std::array::from_fn(|a| {
+                            camera.position[a]
+                                + forward[a] * distance
+                                + right[a] * sx * half_w
+                                + up[a] * sy * half_h
+                        });
+                        let t = project(&cascade.texture_matrix, corner);
+                        for axis in 0..2 {
+                            assert!(
+                                (0.0..=1.0).contains(&t[axis]),
+                                "cascade {index} : le coin sort de la carte sur l'axe {axis} ({})",
+                                t[axis]
+                            );
+                        }
+                        assert!(
+                            (0.0..=1.0).contains(&t[2]),
+                            "cascade {index} : le coin sort de la plage de profondeur ({})",
+                            t[2]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// La taille d'un texel ne doit dépendre que de la géométrie du champ de vue : si elle
+    /// changeait avec l'orientation, tous les bords d'ombre haleteraient quand on tourne.
+    #[test]
+    fn texel_size_survives_a_rotation_of_the_camera() {
+        let reference = Cascades::fit(&test_camera(), sun(), 1024);
+        for (yaw, pitch) in [(0.0, 0.0), (2.4, 0.9), (-1.1, -1.2)] {
+            let mut camera = test_camera();
+            camera.yaw = yaw;
+            camera.pitch = pitch;
+            let turned = Cascades::fit(&camera, sun(), 1024);
+            for index in 0..CASCADES {
+                assert!(
+                    (turned.slices[index].texel - reference.slices[index].texel).abs() < 1e-4,
+                    "cascade {index} : le texel change avec l'orientation"
+                );
+            }
+        }
+    }
+
+    /// L'ancrage : avancer d'une fraction de texel ne doit pas décaler la carte d'une fraction
+    /// de texel, sinon tous les contours grouillent. Le centre ne bouge que par sauts entiers.
+    #[test]
+    fn the_map_only_moves_by_whole_texels() {
+        let camera = test_camera();
+        let reference = Cascades::fit(&camera, sun(), 1024);
+        let texel = reference.slices[0].texel;
+
+        for step in [0.1, 0.37, 0.9, 3.4] {
+            let mut moved = test_camera();
+            moved.position[0] += texel * step;
+            let shifted = Cascades::fit(&moved, sun(), 1024);
+            let offset = shifted.slices[0].min[0] - reference.slices[0].min[0];
+            let remainder = (offset / texel).fract().abs();
+            assert!(
+                remainder < 1e-3 || (1.0 - remainder) < 1e-3,
+                "le décalage {offset} n'est pas un multiple du texel {texel}"
+            );
+        }
+    }
+
+    /// Un objet posé au-dessus de la tranche, du côté du soleil, doit être retenu : c'est lui qui
+    /// projettera l'ombre, alors même qu'il est hors du champ de vue.
+    #[test]
+    fn a_caster_outside_the_view_is_still_collected() {
+        let camera = test_camera();
+        let cascades = Cascades::fit(&camera, sun(), 1024);
+        let forward = camera.forward();
+        // Un point au milieu de la première tranche, puis la tour qui le surplombe.
+        let ground: [f32; 3] =
+            std::array::from_fn(|a| camera.position[a] + forward[a] * (split_at(1, DISTANCE) * 0.5));
+        let tower: [f32; 3] = std::array::from_fn(|a| ground[a] + sun()[a] * 3000.0);
+
+        let cascade = &cascades.slices[0];
+        assert!(cascade.accepts(cascades.to_light(ground), 400.0), "le sol visé doit être retenu");
+        assert!(
+            cascade.accepts(cascades.to_light(tower), 400.0),
+            "le projeteur hors champ doit être retenu"
+        );
+    }
+
+    /// Ce qui est du mauvais côté de la lumière, lui, ne projette rien dans cette tranche.
+    #[test]
+    fn what_lies_beyond_the_slice_is_dropped() {
+        let camera = test_camera();
+        let cascades = Cascades::fit(&camera, sun(), 1024);
+        let forward = camera.forward();
+        let ground: [f32; 3] =
+            std::array::from_fn(|a| camera.position[a] + forward[a] * (split_at(1, DISTANCE) * 0.5));
+        // Très loin sous la tranche, à l'opposé de l'astre.
+        let below: [f32; 3] = std::array::from_fn(|a| ground[a] - sun()[a] * 200_000.0);
+        assert!(!cascades.slices[0].accepts(cascades.to_light(below), 400.0));
+    }
+
+    /// Les cailloux sortent des cascades lointaines : leur ombre y tiendrait dans un texel, donc
+    /// elle apparaîtrait et disparaîtrait au gré de l'ancrage.
+    #[test]
+    fn pebbles_drop_out_of_the_distant_cascades() {
+        let cascades = Cascades::fit(&test_camera(), sun(), 2048);
+        let close = &cascades.slices[0];
+        let distant = &cascades.slices[CASCADES - 1];
+        assert!(close.min_caster < distant.min_caster);
+
+        // Une touffe d'herbe d'une vingtaine d'unités de rayon.
+        assert!(20.0 > close.min_caster, "elle doit compter dans la première cascade");
+        assert!(20.0 < distant.min_caster, "et sortir de la dernière");
+    }
+
+    /// L'astre au zénith est le cas dégénéré du repère : la verticale du monde ne peut plus
+    /// servir de référence. La base doit rester orthonormée quand même.
+    #[test]
+    fn the_light_frame_survives_a_zenith_sun() {
+        for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.4, 0.1, 0.9]] {
+            let basis = light_basis(direction);
+            for axis in 0..3 {
+                let length = vec3_dot(basis[axis], basis[axis]).sqrt();
+                assert!((length - 1.0).abs() < 1e-5, "l'axe {axis} doit être unitaire");
+            }
+            for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+                assert!(
+                    vec3_dot(basis[a], basis[b]).abs() < 1e-5,
+                    "les axes {a} et {b} doivent être orthogonaux"
+                );
+            }
+        }
+    }
+
+    /// Les ombres s'éteignent quand l'astre rase l'horizon, et sont pleines dès qu'il monte.
+    #[test]
+    fn shadows_fade_out_when_the_light_grazes_the_horizon() {
+        assert_eq!(strength(-0.2), 0.0);
+        assert_eq!(strength(0.0), 0.0);
+        assert!(strength(0.09) > 0.0 && strength(0.09) < 1.0);
+        assert_eq!(strength(0.5), 1.0);
+    }
+}

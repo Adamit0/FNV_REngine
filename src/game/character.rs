@@ -1,0 +1,218 @@
+//! La fiche du personnage : ce que le Pip-Boy affiche sous l'onglet « État ».
+//!
+//! Rien n'est écrit en dur ici de ce que le plugin publie. Les **noms** des caractéristiques
+//! viennent des records `AVIF` — donc déjà traduits dans la langue de l'installation —, et les
+//! **formules** des valeurs dérivées viennent des `GMST` : les points d'action valent
+//! `fAVDActionPointsBase + Agilité × fAVDActionPointsMult`, la charge maximale
+//! `fAVDCarryWeightsBase + Force × fAVDCarryWeightMult`, et ainsi de suite. Un mod qui rééquilibre
+//! le jeu est donc suivi sans rien changer au moteur.
+//!
+//! Deux constantes seulement ne viennent pas des données, faute d'y figurer : le coefficient qui
+//! relie une compétence à sa caractéristique, et le terme constant des points de vie. Toutes deux
+//! vivent dans l'exécutable du jeu, et sont signalées comme telles.
+
+use crate::formats::esm::EsmContents;
+
+/// Les sept caractéristiques du S.P.E.C.I.A.L., dans l'ordre où le Pip-Boy les affiche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Special {
+    Strength,
+    Perception,
+    Endurance,
+    Charisma,
+    Intelligence,
+    Agility,
+    Luck,
+}
+
+pub const SPECIAL: [Special; 7] = [
+    Special::Strength,
+    Special::Perception,
+    Special::Endurance,
+    Special::Charisma,
+    Special::Intelligence,
+    Special::Agility,
+    Special::Luck,
+];
+
+impl Special {
+    /// Identifiant du record `AVIF` correspondant, qui porte le nom traduit.
+    pub fn editor_id(self) -> &'static str {
+        match self {
+            Special::Strength => "AVStrength",
+            Special::Perception => "AVPerception",
+            Special::Endurance => "AVEndurance",
+            Special::Charisma => "AVCharisma",
+            Special::Intelligence => "AVIntelligence",
+            Special::Agility => "AVAgility",
+            Special::Luck => "AVLuck",
+        }
+    }
+
+    /// Libellé de repli, si le plugin ne déclare pas la caractéristique.
+    pub fn fallback_name(self) -> &'static str {
+        match self {
+            Special::Strength => "Force",
+            Special::Perception => "Perception",
+            Special::Endurance => "Endurance",
+            Special::Charisma => "Charisme",
+            Special::Intelligence => "Intelligence",
+            Special::Agility => "Agilité",
+            Special::Luck => "Chance",
+        }
+    }
+
+    fn index(self) -> usize {
+        SPECIAL.iter().position(|&s| s == self).unwrap_or(0)
+    }
+}
+
+/// Une compétence, et la caractéristique qui la gouverne.
+pub struct Skill {
+    /// Identifiant du record `AVIF`.
+    pub editor_id: &'static str,
+    /// Nom de repli, si le plugin ne le déclare pas.
+    pub fallback_name: &'static str,
+    /// Nom du `GMST` qui donne sa valeur de base (`fAVDSkill<Nom>Base`).
+    pub base_setting: &'static str,
+    pub governed_by: Special,
+}
+
+/// Les treize compétences de New Vegas.
+///
+/// L'identifiant d'éditeur garde le nom hérité de Fallout 3 là où New Vegas a renommé la
+/// compétence : `AVSmallGuns` est devenue « Armes à feu » et `AVThrowing` « Survie ». C'est le
+/// `FULL` du record qui porte le nom actuel, pas l'identifiant.
+pub const SKILLS: [Skill; 13] = [
+    Skill { editor_id: "AVBarter", fallback_name: "Troc", base_setting: "fAVDSkillBarterBase", governed_by: Special::Charisma },
+    Skill { editor_id: "AVEnergyWeapons", fallback_name: "Armes à énergie", base_setting: "fAVDSkillEnergyWeaponsBase", governed_by: Special::Perception },
+    Skill { editor_id: "AVExplosives", fallback_name: "Explosifs", base_setting: "fAVDSkillExplosivesBase", governed_by: Special::Perception },
+    Skill { editor_id: "AVSmallGuns", fallback_name: "Armes à feu", base_setting: "fAVDSkillSmallGunsBase", governed_by: Special::Agility },
+    Skill { editor_id: "AVLockpick", fallback_name: "Crochetage", base_setting: "fAVDSkillLockpickBase", governed_by: Special::Perception },
+    Skill { editor_id: "AVMedicine", fallback_name: "Médecine", base_setting: "fAVDSkillMedicineBase", governed_by: Special::Intelligence },
+    Skill { editor_id: "AVMeleeWeapons", fallback_name: "Armes de corps à corps", base_setting: "fAVDSkillMeleeWeaponsBase", governed_by: Special::Strength },
+    Skill { editor_id: "AVRepair", fallback_name: "Réparation", base_setting: "fAVDSkillRepairBase", governed_by: Special::Intelligence },
+    Skill { editor_id: "AVScience", fallback_name: "Sciences", base_setting: "fAVDSkillScienceBase", governed_by: Special::Intelligence },
+    Skill { editor_id: "AVSneak", fallback_name: "Discrétion", base_setting: "fAVDSkillSneakBase", governed_by: Special::Agility },
+    Skill { editor_id: "AVSpeech", fallback_name: "Discours", base_setting: "fAVDSkillSpeechBase", governed_by: Special::Charisma },
+    Skill { editor_id: "AVThrowing", fallback_name: "Survie", base_setting: "fAVDSkillSurvivalBase", governed_by: Special::Endurance },
+    Skill { editor_id: "AVUnarmed", fallback_name: "Mains nues", base_setting: "fAVDSkillUnarmedBase", governed_by: Special::Endurance },
+];
+
+/// Valeur de départ de chaque caractéristique. Le jeu fait apparaître le personnage avec cinq
+/// partout, puis laisse le joueur répartir cinq points de plus chez le docteur Mitchell.
+const STARTING_SPECIAL: u8 = 5;
+
+/// Combien une compétence gagne par point de sa caractéristique, et par point de Chance.
+///
+/// Ces deux coefficients sont les seuls de ce module que le plugin ne publie pas : ils sont câblés
+/// dans l'exécutable du jeu, à côté de la base `fAVDSkill<Nom>Base` qui, elle, est un réglage.
+const SKILL_PER_ATTRIBUTE: f32 = 2.0;
+const SKILL_PER_LUCK: f32 = 0.5;
+
+/// Terme constant des points de vie. Le plugin donne les deux autres termes de la somme
+/// (`fAVDHealthEnduranceMult` et `fAVDHealthLevelMult`) mais pas celui-ci.
+const BASE_HEALTH: f32 = 100.0;
+
+pub struct Character {
+    pub name: String,
+    pub level: u32,
+    /// Les sept caractéristiques, dans l'ordre de [`SPECIAL`].
+    pub special: [u8; 7],
+    /// Les treize compétences, dans l'ordre de [`SKILLS`].
+    pub skills: [u8; 13],
+    pub health: f32,
+    pub max_health: f32,
+    pub action_points: f32,
+    pub carry_weight: f32,
+    pub melee_damage: f32,
+}
+
+impl Character {
+    /// Le personnage tel qu'il commence une partie, calculé d'après les réglages du plugin.
+    pub fn new(esm: &EsmContents) -> Self {
+        let special = [STARTING_SPECIAL; 7];
+        let luck = special[Special::Luck.index()] as f32;
+
+        let skills = std::array::from_fn(|i| {
+            let skill = &SKILLS[i];
+            let attribute = special[skill.governed_by.index()] as f32;
+            let base = esm.setting(skill.base_setting, 2.0);
+            let value = base + SKILL_PER_ATTRIBUTE * attribute + (SKILL_PER_LUCK * luck).ceil();
+            value.clamp(0.0, 100.0) as u8
+        });
+
+        let level = 1;
+        let value = |name: &str, default: f32| esm.setting(name, default);
+        let attribute = |s: Special| special[s.index()] as f32;
+
+        let max_health = BASE_HEALTH
+            + value("fAVDHealthEnduranceOffset", 0.0)
+            + attribute(Special::Endurance) * value("fAVDHealthEnduranceMult", 20.0)
+            + level as f32 * value("fAVDHealthLevelMult", 5.0);
+
+        Self {
+            name: "Le Courrier".to_string(),
+            level,
+            special,
+            skills,
+            health: max_health,
+            max_health,
+            action_points: value("fAVDActionPointsBase", 65.0)
+                + attribute(Special::Agility) * value("fAVDActionPointsMult", 3.0),
+            carry_weight: value("fAVDCarryWeightsBase", 150.0)
+                + attribute(Special::Strength) * value("fAVDCarryWeightMult", 10.0),
+            melee_damage: value("fAVDMeleeDamageStrengthOffset", 0.0)
+                + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sans plugin, les valeurs de repli sont celles de New Vegas : 80 points d'action et 200 de
+    /// charge pour un personnage neuf.
+    #[test]
+    fn derives_the_starting_values_from_the_settings() {
+        let hero = Character::new(&EsmContents::default());
+        assert_eq!(hero.action_points, 80.0, "65 + 5 x 3");
+        assert_eq!(hero.carry_weight, 200.0, "150 + 5 x 10");
+        assert_eq!(hero.melee_damage, 2.5, "5 x 0,5");
+        assert_eq!(hero.max_health, 205.0, "100 + 5 x 20 + 1 x 5");
+        assert_eq!(hero.health, hero.max_health);
+    }
+
+    /// Une compétence vaut sa base, plus deux fois sa caractéristique, plus la moitié de la
+    /// Chance arrondie au-dessus : 2 + 10 + 3 = 15 pour un personnage à cinq partout.
+    #[test]
+    fn a_skill_follows_its_governing_attribute() {
+        let hero = Character::new(&EsmContents::default());
+        assert!(hero.skills.iter().all(|&s| s == 15), "compétences : {:?}", hero.skills);
+    }
+
+    /// Les réglages du plugin priment : un mod qui double la base d'une compétence se voit.
+    #[test]
+    fn plugin_settings_override_the_defaults() {
+        let mut esm = EsmContents::default();
+        esm.settings.insert("favdskillbarterbase".to_string(), 22.0);
+        esm.settings.insert("favdactionpointsbase".to_string(), 100.0);
+
+        let hero = Character::new(&esm);
+        assert_eq!(hero.skills[0], 35, "22 + 10 + 3");
+        assert_eq!(hero.action_points, 115.0);
+    }
+
+    /// Chaque compétence connaît le `GMST` qui la décrit, et chaque caractéristique son `AVIF`.
+    #[test]
+    fn every_entry_names_its_record() {
+        assert!(SKILLS.iter().all(|s| s.editor_id.starts_with("AV")));
+        assert!(SKILLS.iter().all(|s| s.base_setting.starts_with("fAVDSkill")));
+        assert!(SPECIAL.iter().all(|s| s.editor_id().starts_with("AV")));
+        // Les sept caractéristiques sont distinctes et retrouvent leur rang.
+        for (rank, &s) in SPECIAL.iter().enumerate() {
+            assert_eq!(s.index(), rank);
+        }
+    }
+}

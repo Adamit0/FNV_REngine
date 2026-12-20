@@ -1,0 +1,607 @@
+//! La console de commandes, ouverte par la touche `²`.
+//!
+//! C'est celle du jeu d'origine, à la même place et sur la même touche : un bandeau noir sur la
+//! moitié basse de l'écran, un journal qui défile, une invite. Elle sert à ce à quoi sert une
+//! console — se poser où l'on veut, changer l'heure, régler un effet, sans avoir à relancer le
+//! moteur avec d'autres options en ligne de commande.
+//!
+//! # Où s'arrête ce module
+//!
+//! Il ne fait que deux choses : tenir l'état de la saisie, et **traduire une ligne en
+//! [`Cmd`]**. Il n'exécute rien — ni la caméra, ni le ciel, ni le rendu ne lui sont accessibles.
+//! C'est ce qui permet de tester l'analyse de toutes les commandes sans ouvrir de fenêtre ni de
+//! GPU, et c'est `main` qui décide ensuite quoi en faire.
+
+use crate::render::ui::{Align, Color, DrawList, FontId, Rect};
+
+use super::menu::Palette;
+use super::player::Mode;
+
+/// Lignes de journal conservées. Au-delà, les plus anciennes s'effacent.
+const MAX_LINES: usize = 240;
+
+/// Hauteur d'une ligne dans le cadre virtuel de 960 de haut.
+const LINE_HEIGHT: f32 = 24.0;
+
+/// Part de la hauteur de l'écran qu'occupe le bandeau.
+const PANEL_SHARE: f32 = 0.45;
+
+/// Marge intérieure du bandeau.
+const PADDING: f32 = 18.0;
+
+/// Ce qu'une ligne saisie demande au jeu.
+///
+/// L'énumération est volontairement fermée : une commande inconnue n'arrive jamais jusqu'ici,
+/// elle est refusée à l'analyse avec un message qui dit quoi taper.
+// `Copy` a sauté quand une commande s'est mise à porter un nom : une quête se désigne par son
+// identifiant d'éditeur, qui est du texte.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    /// Lister les commandes.
+    Aide,
+    /// Marcher, ou voler.
+    GameMode(Mode),
+    /// Se poser à une position du monde.
+    Teleport([f32; 3]),
+    /// Dire où l'on est.
+    Ou,
+    /// Tourner le regard : lacet et tangage, en degrés.
+    Regard(f32, f32),
+    /// Activer ce qui est sous le réticule, comme la touche E.
+    ///
+    /// Avec `tp` et `regard`, c'est ce qui permet de rejouer un geste au chiffre près — et donc
+    /// de vérifier en capture ce qu'un ramassage ou une porte font vraiment.
+    Activer,
+    /// Régler l'heure de jeu.
+    Heure(f32),
+    /// Force de l'occlusion ambiante.
+    Occlusion(f32),
+    /// Montrer l'occlusion seule, en niveaux de gris.
+    OcclusionVue(bool),
+    /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
+    Ombres(u32),
+    /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
+    Expo(f32),
+    /// Force du bloom. `0` l'éteint.
+    Bloom(f32),
+    /// Force du vent, en multiple de celle que la météo commande. `0` fige la végétation.
+    Vent(f32),
+    /// Élimination hors champ : `None` bascule.
+    Culling(Option<bool>),
+    /// Enregistrer une capture d'écran.
+    Capture,
+    /// Interroger une quête, ou la faire avancer d'une étape.
+    ///
+    /// C'est la seule façon d'atteindre une quête sans la jouer, et donc de vérifier que la
+    /// machine à scripts fait ce qu'elle prétend.
+    Quete(String, Option<u16>),
+    /// Ce que la machine à scripts fait tourner, et ce qui lui manque.
+    Scripts,
+    /// Entrer dans une cellule close par son nom d'éditeur, ou en ressortir sans argument.
+    ///
+    /// Le pendant de `quete` pour les lieux : atteindre le sous-sol de la REPCONN en jouant
+    /// demanderait de traverser la moitié de la carte, et on n'aurait vérifié que le trajet.
+    Cellule(Option<String>),
+    /// Mettre des objets dans le sac du joueur, par nom d'éditeur ou par FormID en hexadécimal.
+    ///
+    /// Un nombre négatif en retire. C'est la commande du jeu d'origine, `player.additem`, et elle
+    /// sert à la même chose : remplir le Pip-Boy pour le regarder, sans traverser la carte.
+    AjouterObjet(String, i32),
+    /// Vider le journal.
+    Effacer,
+    Quitter,
+}
+
+/// Analyse une ligne saisie.
+///
+/// La barre oblique est facultative — on la tape par habitude, mais dans une console qui
+/// n'accueille que des commandes elle ne distingue rien. La casse ne compte pas, et chaque verbe
+/// répond à son nom français comme à son nom anglais : le jeu d'origine ne connaît que les
+/// seconds, et les garder évite d'avoir à réapprendre ce qu'on sait déjà.
+pub fn parse(line: &str) -> Result<Cmd, String> {
+    let line = line.trim().trim_start_matches('/');
+    let mut words = line.split_whitespace();
+    let Some(verb) = words.next() else {
+        return Err("Ligne vide.".into());
+    };
+    // `player.additem` : le jeu d'origine préfixe ses commandes de la référence qui les subit.
+    // Le joueur est ici le seul sujet possible, donc le préfixe ne dit rien de plus.
+    let verb = verb
+        .split_once('.')
+        .filter(|(subject, _)| subject.eq_ignore_ascii_case("player"))
+        .map_or(verb, |(_, verb)| verb);
+    let args: Vec<&str> = words.collect();
+
+    // Un nombre attendu à telle place, avec un message qui nomme la commande fautive.
+    let number = |index: usize, what: &str| -> Result<f32, String> {
+        let raw = args.get(index).ok_or_else(|| format!("Il manque {what}."))?;
+        raw.replace(',', ".")
+            .parse::<f32>()
+            .map_err(|_| format!("'{raw}' n'est pas un nombre ({what})."))
+    };
+
+    match verb.to_lowercase().as_str() {
+        "aide" | "help" | "?" => Ok(Cmd::Aide),
+
+        "gamemode" | "mode" => match args.first().map(|a| a.to_lowercase()) {
+            Some(a) if matches!(a.as_str(), "1" | "joueur" | "pied" | "marche") => {
+                Ok(Cmd::GameMode(Mode::FirstPerson))
+            }
+            Some(a) if matches!(a.as_str(), "2" | "vol" | "god" | "libre") => {
+                Ok(Cmd::GameMode(Mode::God))
+            }
+            Some(a) => Err(format!("Mode '{a}' inconnu. 1 = à pied, 2 = vol libre.")),
+            None => Err("gamemode 1 (à pied) ou gamemode 2 (vol libre).".into()),
+        },
+
+        "tp" | "teleport" => Ok(Cmd::Teleport([
+            number(0, "la coordonnée X")?,
+            number(1, "la coordonnée Y")?,
+            number(2, "l'altitude Z")?,
+        ])),
+
+        "ou" | "où" | "pos" | "where" => Ok(Cmd::Ou),
+
+        "regard" | "look" => Ok(Cmd::Regard(number(0, "le lacet")?, number(1, "le tangage")?)),
+
+        "activer" | "activate" => Ok(Cmd::Activer),
+
+        "quete" | "quête" | "quest" => {
+            let name = args
+                .first()
+                .ok_or("quete <nom> pour l'état, quete <nom> <étape> pour l'y amener.")?;
+            let stage = match args.get(1) {
+                None => None,
+                Some(raw) => Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("'{raw}' n'est pas un numéro d'étape."))?,
+                ),
+            };
+            Ok(Cmd::Quete(name.to_string(), stage))
+        }
+
+        "scripts" => Ok(Cmd::Scripts),
+
+        "cellule" | "cell" => Ok(Cmd::Cellule(args.first().map(|n| n.to_string()))),
+
+        "additem" | "objet" | "donner" => {
+            let name = args.first().ok_or("additem <objet> [nombre], par nom ou par FormID.")?;
+            let count = match args.get(1) {
+                None => 1,
+                Some(raw) => raw
+                    .parse::<i32>()
+                    .map_err(|_| format!("'{raw}' n'est pas un nombre entier d'objets."))?,
+            };
+            Ok(Cmd::AjouterObjet(name.to_string(), count))
+        }
+
+        "heure" | "time" => {
+            let hour = number(0, "l'heure")?;
+            match (0.0..=24.0).contains(&hour) {
+                true => Ok(Cmd::Heure(hour)),
+                false => Err(format!("L'heure va de 0 à 24, pas {hour}.")),
+            }
+        }
+
+        "ao" | "occlusion" => match args.first().map(|a| a.to_lowercase()) {
+            Some(a) if a == "vue" || a == "debug" => Ok(Cmd::OcclusionVue(true)),
+            Some(a) if a == "image" || a == "normal" => Ok(Cmd::OcclusionVue(false)),
+            Some(_) => {
+                let force = number(0, "la force")?;
+                match (0.0..=4.0).contains(&force) {
+                    true => Ok(Cmd::Occlusion(force)),
+                    false => Err(format!("La force va de 0 à 4, pas {force}.")),
+                }
+            }
+            None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
+        },
+
+        "ombres" | "shadows" => {
+            let side = number(0, "la finesse en texels")?;
+            match side == 0.0 || (128.0..=8192.0).contains(&side) {
+                true => Ok(Cmd::Ombres(side as u32)),
+                false => Err(format!("La finesse va de 128 à 8192 texels, ou 0 pour éteindre — pas {side}.")),
+            }
+        }
+
+        "expo" | "exposure" | "luminosite" | "luminosité" => {
+            let bias = number(0, "la correction")?;
+            match (0.05..=8.0).contains(&bias) {
+                true => Ok(Cmd::Expo(bias)),
+                false => Err(format!("La correction va de 0,05 à 8, pas {bias}.")),
+            }
+        }
+
+        "bloom" | "halo" => {
+            let force = number(0, "la force")?;
+            match (0.0..=4.0).contains(&force) {
+                true => Ok(Cmd::Bloom(force)),
+                false => Err(format!("La force va de 0 à 4, pas {force}.")),
+            }
+        }
+
+        "vent" | "wind" => {
+            let force = number(0, "la force")?;
+            match (0.0..=8.0).contains(&force) {
+                true => Ok(Cmd::Vent(force)),
+                false => Err(format!("La force va de 0 à 8, pas {force}.")),
+            }
+        }
+
+        "culling" => match args.first().map(|a| a.to_lowercase()) {
+            None => Ok(Cmd::Culling(None)),
+            Some(a) if matches!(a.as_str(), "on" | "oui" | "1") => Ok(Cmd::Culling(Some(true))),
+            Some(a) if matches!(a.as_str(), "off" | "non" | "0") => Ok(Cmd::Culling(Some(false))),
+            Some(a) => Err(format!("'{a}' : on ou off.")),
+        },
+
+        "capture" | "screenshot" => Ok(Cmd::Capture),
+        "erase" | "clear" | "cls" => Ok(Cmd::Effacer),
+        "quit" | "exit" => Ok(Cmd::Quitter),
+
+        other => Err(format!("Commande '{other}' inconnue. Tapez aide pour la liste.")),
+    }
+}
+
+/// Les lignes qu'affiche `aide`, chacune sous la forme (commande, ce qu'elle fait).
+pub const HELP: &[(&str, &str)] = &[
+    ("help", "cette liste"),
+    ("gamemode 1 | 2", "à pied, ou vol libre"),
+    ("tp <x> <y> <z>", "se poser à une position du monde"),
+    ("where", "position, cellule et heure courantes"),
+    ("look <lacet> <tangage>", "tourner le regard, en degrés"),
+    ("activate", "activer ce qui est sous le réticule (touche E)"),
+    ("time <0-24>", "régler l'heure de jeu"),
+    ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
+    ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
+    ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
+    ("bloom <0-4>", "force du débordement des sources vives (0 l'éteint)"),
+    ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
+    ("culling [on|off]", "élimination hors champ"),
+    ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
+    ("capture", "enregistrer screenshot.png"),
+    ("erase", "vider le journal"),
+    ("quit", "fermer le jeu"),
+];
+
+/// L'état de la console : ce qui est écrit, ce qui a été écrit, et où l'on regarde dedans.
+#[derive(Default)]
+pub struct Console {
+    pub open: bool,
+    input: String,
+    /// Le journal, du plus ancien au plus récent.
+    lines: Vec<String>,
+    /// Les commandes déjà lancées, rappelables aux flèches.
+    history: Vec<String>,
+    /// Position dans l'historique. `history.len()` désigne la ligne en cours de saisie.
+    recall: usize,
+    /// Lignes masquées sous le bas du journal, quand on remonte dedans.
+    scroll: usize,
+    /// Temps écoulé, pour le clignotement du curseur.
+    blink: f32,
+}
+
+impl Console {
+    /// Ouvre ou ferme la console. Renvoie son nouvel état.
+    pub fn toggle(&mut self) -> bool {
+        self.open = !self.open;
+        if self.open && self.lines.is_empty() {
+            self.print("Console REngine. Tapez aide pour la liste des commandes.");
+        }
+        self.scroll = 0;
+        self.blink = 0.0;
+        self.open
+    }
+
+    /// Ajoute une ligne au journal. Les retours à la ligne sont éclatés : une commande qui
+    /// répond sur plusieurs lignes n'a pas à s'en occuper.
+    pub fn print(&mut self, text: impl AsRef<str>) {
+        for line in text.as_ref().split('\n') {
+            self.lines.push(line.to_string());
+        }
+        let excess = self.lines.len().saturating_sub(MAX_LINES);
+        self.lines.drain(..excess);
+        // Une nouvelle ligne ramène en bas : sinon le texte s'écrit hors de vue.
+        self.scroll = 0;
+    }
+
+    /// Nombre de lignes du journal, pour repérer plus tard celles qui ont suivi.
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Les lignes écrites depuis que le journal en comptait `count`.
+    ///
+    /// Si les plus anciennes se sont effacées entre-temps, rend tout ce qui reste plutôt que rien.
+    pub fn lines_since(&self, count: usize) -> &[String] {
+        &self.lines[count.min(self.lines.len())..]
+    }
+
+    pub fn clear_log(&mut self) {
+        self.lines.clear();
+        self.scroll = 0;
+    }
+
+    /// Ajoute au texte saisi les caractères que le clavier a produits.
+    ///
+    /// On prend le **texte** de l'événement et non le code de la touche : c'est lui, et lui seul,
+    /// qui tient compte de la disposition du clavier et des touches mortes. Une console qui lit
+    /// les codes de touches ferait taper `qwerty` à un clavier azerty.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars().filter(|c| !c.is_control()) {
+            self.input.push(c);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        self.input.pop();
+    }
+
+    /// Valide la ligne et la rend, si elle n'est pas vide. Elle est écrite au journal telle
+    /// quelle, précédée de son invite : on doit pouvoir relire ce qu'on a tapé.
+    pub fn submit(&mut self) -> Option<String> {
+        let line = std::mem::take(&mut self.input);
+        self.recall = self.history.len();
+        if line.trim().is_empty() {
+            return None;
+        }
+        self.print(format!("> {line}"));
+        // Deux fois la même commande d'affilée n'encombre pas l'historique.
+        if self.history.last().map(String::as_str) != Some(line.as_str()) {
+            self.history.push(line.clone());
+        }
+        self.recall = self.history.len();
+        Some(line)
+    }
+
+    /// Remonte (`-1`) ou redescend (`+1`) dans les commandes déjà tapées.
+    pub fn recall(&mut self, delta: i32) {
+        if self.history.is_empty() {
+            return;
+        }
+        let target = (self.recall as i32 + delta).clamp(0, self.history.len() as i32) as usize;
+        self.recall = target;
+        // Redescendu tout en bas : on retrouve une ligne vierge, pas la dernière commande.
+        self.input = self.history.get(target).cloned().unwrap_or_default();
+    }
+
+    /// Fait défiler le journal. Positif = vers le passé.
+    pub fn scroll_by(&mut self, delta: i32) {
+        let limit = self.lines.len().saturating_sub(1) as i32;
+        self.scroll = (self.scroll as i32 + delta).clamp(0, limit) as usize;
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.blink = (self.blink + dt) % 1.0;
+    }
+
+    /// Dessine le bandeau par-dessus tout le reste.
+    pub fn draw(&self, list: &mut DrawList, screen: (u32, u32), palette: &Palette) {
+        if !self.open {
+            return;
+        }
+        let [width, height] = crate::render::ui::canvas_size(screen.0, screen.1);
+        let color = palette.pipboy;
+
+        // Le bandeau grandit avec ce qu'il contient, jusqu'à sa part maximale de l'écran : une
+        // console qu'on vient d'ouvrir ne doit pas voiler la moitié du désert pour deux lignes.
+        let ceiling = height * (1.0 - PANEL_SHARE);
+        let wanted = height - (PADDING * 2.0 + (self.visible_count() + 1) as f32 * LINE_HEIGHT);
+        let top = wanted.max(ceiling);
+
+        // Noir à 92 % : le mélange se fait en linéaire, où une opacité de 85 % laisse encore
+        // passer plus de 40 % de la clarté une fois réencodée pour l'écran. Le désert de midi
+        // est assez lumineux pour rendre le texte illisible par-dessus.
+        list.rect(Rect::new(0.0, top, width, height - top), Color::BLACK.alpha(0.92));
+        // Un filet en haut : c'est ce qui distingue un bandeau d'un simple assombrissement.
+        list.rect(Rect::new(0.0, top, width, 2.0), color.dim(0.8));
+
+        let text_width = width - 2.0 * PADDING;
+        let prompt_y = height - PADDING - LINE_HEIGHT;
+
+        // Le journal, du bas vers le haut : la ligne la plus récente est juste au-dessus de
+        // l'invite, et remplir dans ce sens évite d'avoir à savoir combien de lignes tiennent.
+        let mut y = prompt_y - LINE_HEIGHT;
+        let visible = self.lines.len().saturating_sub(self.scroll);
+        for line in self.lines[..visible].iter().rev() {
+            if y < top + PADDING {
+                break;
+            }
+            list.text(
+                Rect::new(PADDING, y, text_width, LINE_HEIGHT),
+                line.clone(),
+                FontId::SMALL,
+                // Ce que le joueur a tapé se distingue de ce que le moteur répond.
+                match line.starts_with('>') {
+                    true => color,
+                    false => color.dim(0.72),
+                },
+                Align::Left,
+            );
+            y -= LINE_HEIGHT;
+        }
+
+        // L'invite. Le curseur clignote à une demi-seconde, et fait partie de la chaîne : le
+        // calque 2D n'a pas de quoi mesurer un texte, donc pas de quoi placer un rectangle au
+        // bout d'une ligne de longueur inconnue.
+        let caret = if self.blink < 0.5 { "_" } else { " " };
+        list.text(
+            Rect::new(PADDING, prompt_y, text_width, LINE_HEIGHT),
+            format!("> {}{caret}", self.input),
+            FontId::SMALL,
+            color,
+            Align::Left,
+        );
+
+        if self.scroll > 0 {
+            list.text(
+                Rect::new(PADDING, top + 6.0, text_width, LINE_HEIGHT),
+                format!("^ {} ligne(s) plus bas", self.scroll),
+                FontId::SMALL,
+                color.dim(0.55),
+                Align::Right,
+            );
+        }
+    }
+
+    /// Nombre de lignes de journal que le bandeau doit loger, défilement compris.
+    fn visible_count(&self) -> usize {
+        self.lines.len().saturating_sub(self.scroll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slash_is_optional_and_the_case_free() {
+        assert_eq!(parse("/AIDE"), Ok(Cmd::Aide));
+        assert_eq!(parse("  aide  "), Ok(Cmd::Aide));
+        assert_eq!(parse("?"), Ok(Cmd::Aide));
+    }
+
+    /// Les deux formes que le joueur a en tête : le numéro, et le mot.
+    #[test]
+    fn game_mode_answers_to_its_number_and_to_its_name() {
+        assert_eq!(parse("/gamemode 1"), Ok(Cmd::GameMode(Mode::FirstPerson)));
+        assert_eq!(parse("gamemode 2"), Ok(Cmd::GameMode(Mode::God)));
+        assert_eq!(parse("mode vol"), Ok(Cmd::GameMode(Mode::God)));
+        assert_eq!(parse("mode pied"), Ok(Cmd::GameMode(Mode::FirstPerson)));
+    }
+
+    /// Un argument manquant doit dire lequel, pas « erreur de syntaxe ».
+    #[test]
+    fn a_missing_argument_says_which_one() {
+        let message = parse("tp 10 20").unwrap_err();
+        assert!(message.contains("altitude"), "message peu utile : {message}");
+        assert!(parse("gamemode").unwrap_err().contains("vol libre"));
+    }
+
+    /// La virgule décimale : c'est celle du clavier de l'utilisateur.
+    #[test]
+    fn a_comma_works_as_a_decimal_point() {
+        assert_eq!(parse("heure 7,5"), Ok(Cmd::Heure(7.5)));
+        assert_eq!(parse("tp -51200,5 -2048 8400"), Ok(Cmd::Teleport([-51200.5, -2048.0, 8400.0])));
+    }
+
+    #[test]
+    fn out_of_range_values_are_refused_with_their_bounds() {
+        assert!(parse("heure 25").unwrap_err().contains("0 à 24"));
+        assert!(parse("ao 9").unwrap_err().contains("0 à 4"));
+        assert_eq!(parse("ao 0"), Ok(Cmd::Occlusion(0.0)));
+        assert_eq!(parse("ao vue"), Ok(Cmd::OcclusionVue(true)));
+    }
+
+    /// Zéro éteint les ombres, et n'est donc pas hors bornes ; entre zéro et la plus petite
+    /// carte utile, en revanche, il n'y a rien à demander.
+    #[test]
+    fn brightness_and_bloom_stay_within_reach() {
+        assert_eq!(parse("expo 1.4"), Ok(Cmd::Expo(1.4)));
+        assert_eq!(parse("luminosite 0.5"), Ok(Cmd::Expo(0.5)));
+        assert_eq!(parse("bloom 0"), Ok(Cmd::Bloom(0.0)));
+        assert!(parse("expo 0").unwrap_err().contains("0,05 à 8"));
+        assert!(parse("bloom 9").unwrap_err().contains("0 à 4"));
+    }
+
+    /// Le vent se coupe (pour comparer deux captures) et s'exagère (pour le voir d'un coup d'œil).
+    #[test]
+    fn the_wind_can_be_stilled_or_exaggerated() {
+        assert_eq!(parse("vent 0"), Ok(Cmd::Vent(0.0)));
+        assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
+        assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
+        assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn shadow_resolution_accepts_zero_but_not_a_useless_map() {
+        assert_eq!(parse("ombres 0"), Ok(Cmd::Ombres(0)));
+        assert_eq!(parse("shadows 4096"), Ok(Cmd::Ombres(4096)));
+        assert!(parse("ombres 16").unwrap_err().contains("128 à 8192"));
+        assert!(parse("ombres").unwrap_err().contains("finesse"));
+    }
+
+    #[test]
+    fn culling_toggles_without_argument_and_obeys_with_one() {
+        assert_eq!(parse("culling"), Ok(Cmd::Culling(None)));
+        assert_eq!(parse("culling off"), Ok(Cmd::Culling(Some(false))));
+        assert_eq!(parse("culling oui"), Ok(Cmd::Culling(Some(true))));
+    }
+
+    /// La forme du jeu d'origine, préfixe compris, et la forme courte.
+    #[test]
+    fn additem_accepts_the_player_prefix_and_a_count() {
+        assert_eq!(parse("player.additem f 100"), Ok(Cmd::AjouterObjet("f".into(), 100)));
+        assert_eq!(parse("additem Stimpak"), Ok(Cmd::AjouterObjet("Stimpak".into(), 1)));
+        assert_eq!(parse("additem Stimpak -2"), Ok(Cmd::AjouterObjet("Stimpak".into(), -2)));
+        assert!(parse("additem").is_err());
+        assert!(parse("additem Stimpak deux").is_err());
+    }
+
+    #[test]
+    fn an_unknown_command_points_to_the_help() {
+        assert!(parse("bidule").unwrap_err().contains("aide"));
+    }
+
+    /// La saisie doit venir du texte du clavier, et n'accepter que de l'imprimable : sinon un
+    /// retour chariot ou une touche de fonction laisserait un carré dans la ligne.
+    #[test]
+    fn typing_keeps_letters_and_drops_control_characters() {
+        let mut console = Console::default();
+        console.type_text("héure\r\n");
+        console.type_text(" 7");
+        assert_eq!(console.input, "héure 7");
+        console.backspace();
+        assert_eq!(console.input, "héure ");
+    }
+
+    /// Valider vide la ligne, l'écrit au journal et la met dans l'historique.
+    #[test]
+    fn submitting_logs_the_line_and_remembers_it() {
+        let mut console = Console::default();
+        console.type_text("aide");
+        assert_eq!(console.submit().as_deref(), Some("aide"));
+        assert!(console.input.is_empty());
+        assert_eq!(console.lines.last().unwrap(), "> aide");
+        assert!(console.submit().is_none(), "une ligne vide ne lance rien");
+    }
+
+    /// La flèche haut remonte dans les commandes, la flèche bas revient à une ligne vierge.
+    #[test]
+    fn the_arrows_walk_through_past_commands() {
+        let mut console = Console::default();
+        for line in ["aide", "ou"] {
+            console.type_text(line);
+            console.submit();
+        }
+        console.recall(-1);
+        assert_eq!(console.input, "ou");
+        console.recall(-1);
+        assert_eq!(console.input, "aide");
+        console.recall(-1);
+        assert_eq!(console.input, "aide", "on ne remonte pas plus haut que la première");
+        console.recall(1);
+        console.recall(1);
+        assert_eq!(console.input, "", "tout en bas, la ligne est vierge");
+    }
+
+    /// Le journal ne grandit pas indéfiniment.
+    #[test]
+    fn the_log_forgets_its_oldest_lines() {
+        let mut console = Console::default();
+        for i in 0..MAX_LINES + 50 {
+            console.print(format!("ligne {i}"));
+        }
+        assert_eq!(console.lines.len(), MAX_LINES);
+        assert_eq!(console.lines[0], format!("ligne {}", 50));
+    }
+
+    /// Une réponse sur plusieurs lignes en fait plusieurs, sinon elle déborderait de l'écran.
+    #[test]
+    fn a_multi_line_answer_is_split() {
+        let mut console = Console::default();
+        console.print("un\ndeux\ntrois");
+        assert_eq!(console.lines.len(), 3);
+    }
+}

@@ -1,0 +1,414 @@
+//! Ce qu'on peut toucher : viser un objet, lire son nom, appuyer sur E.
+//!
+//! C'est la tâche qui rend visibles les 526 blocs `OnActivate` du jeu. Jusqu'ici le moteur
+//! affichait la Mojave ; à partir d'ici on peut s'en servir. Trois choses la composent :
+//!
+//! 1. **Viser.** Parmi les objets à portée, lequel est sous le réticule.
+//! 2. **Nommer.** Le `FULL` de l'objet, traduit, et non son nom de code : « Porte » et non
+//!    `GSSaloonDoor01`. Une référence peut porter le sien, qui l'emporte — 761 placements du jeu
+//!    sont ainsi renommés à la main.
+//! 3. **Ouvrir.** Une porte porte un `XTEL` : la porte d'en face, et le seuil devant elle. 1 108
+//!    références du jeu en ont un.
+//!
+//! **La visée est une sphère, pas un rayon sur la géométrie.** On teste le rayon du regard contre
+//! la sphère englobante de chaque objet proche, ce qui laisse théoriquement viser une poignée à
+//! travers une cloison. À la portée où la question se pose — `fMaxActivateDist`, moins de deux
+//! mètres — il faudrait une cloison plus fine que le bras du personnage pour que ça se remarque.
+
+use std::collections::HashMap;
+
+use crate::formats::esm::{self, CELL_SIZE};
+
+/// Côté des cases de la grille de recherche, en unités du jeu.
+///
+/// Le même quart de cellule que la grille des collisions, et pour la même raison : assez fin pour
+/// qu'une case de désert vide ne contienne rien, assez large pour qu'on n'en visite jamais plus
+/// de quatre à la portée d'un bras.
+const GRID_STEP: f32 = CELL_SIZE / 4.0;
+
+/// Rayon de la sphère qu'on vise autour d'un objet, en unités.
+///
+/// Un peu plus d'un mètre : assez pour couvrir une porte, un terminal ou un coffre sans déborder
+/// sur le voisin.
+const PICK_RADIUS: f32 = 72.0;
+
+/// De combien remonter le centre de cette sphère au-dessus de l'origine de la référence.
+///
+/// Les références du jeu ont leur origine **au pied** de l'objet. Une sphère centrée là s'étend du
+/// sol à un mètre de haut — sous les yeux du personnage, qui sont à 1,70 m : pour ouvrir une porte
+/// il fallait littéralement regarder par terre devant elle. En la remontant de son propre rayon,
+/// elle couvre du sol à deux mètres, soit exactement la hauteur utile d'une porte, et le regard
+/// horizontal la rencontre.
+const PICK_LIFT: f32 = PICK_RADIUS;
+
+/// Rayon de la sphère qu'on vise autour d'un objet **portable**, en unités : une vingtaine de
+/// centimètres.
+///
+/// La sphère d'une porte couvre une étagère entière. Pour ouvrir quelque chose, ça ne gêne pas ;
+/// pour choisir une bouteille parmi cinq, si : c'était toujours la plus proche de l'œil qu'on
+/// prenait, quelle que soit celle qu'on visait. Un objet qui se tient dans la main se vise donc
+/// à sa taille, et sur lui-même — sans être remonté à hauteur d'homme, puisqu'il est posé là où
+/// on le voit.
+const SMALL_PICK_RADIUS: f32 = 14.0;
+
+/// Portée de repli si le plugin ne dit rien, en unités.
+const DEFAULT_REACH: f32 = 152.0;
+
+/// Un objet du monde qu'on peut activer.
+#[derive(Debug, Clone)]
+pub struct Activatable {
+    pub form: u32,
+    pub position: [f32; 3],
+    /// Le nom que le joueur doit lire, déjà traduit. Vide si l'objet n'en porte pas.
+    pub name: String,
+    /// La signature de l'objet de base : `DOOR`, `ACTI`, `CONT`, `TERM`.
+    pub kind: [u8; 4],
+    /// Où mène cet objet, s'il mène quelque part.
+    pub teleport: Option<esm::Teleport>,
+    /// Le son que fait l'objet quand on l'ouvre (`ANAM` du record de base), ou 0.
+    pub open_sound: u32,
+    /// L'objet de base, s'il se ramasse : ce qui entre dans le sac. 0 pour le reste du décor.
+    pub item: u32,
+    /// Combien d'exemplaires on ramasse d'un coup (`XCNT` de la référence).
+    pub count: i32,
+}
+
+impl Activatable {
+    pub fn is_door(&self) -> bool {
+        &self.kind == b"DOOR"
+    }
+
+    pub fn is_portable(&self) -> bool {
+        self.item != 0
+    }
+
+    /// La sphère qu'on vise : son centre et son rayon.
+    fn sphere(&self) -> ([f32; 3], f32) {
+        match self.is_portable() {
+            true => (self.position, SMALL_PICK_RADIUS),
+            false => (aim_point(self.position), PICK_RADIUS),
+        }
+    }
+}
+
+/// Ce que le joueur a sous son réticule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub form: u32,
+    /// L'invite complète, pour la console et le journal : « Ouvrir Porte ».
+    pub prompt: String,
+    /// Ses morceaux, que le HUD place chacun à sa ligne : le verbe sur le bouton, le nom
+    /// au-dessus, le nombre à côté du nom.
+    pub verb: String,
+    pub name: String,
+    pub count: i32,
+    /// L'objet de base qui entrerait dans le sac, ou 0 : le HUD en affiche le poids et la valeur.
+    pub item: u32,
+    pub distance: f32,
+}
+
+/// Les objets activables de la zone chargée, rangés pour être retrouvés vite.
+#[derive(Default)]
+pub struct Reachables {
+    items: Vec<Activatable>,
+    /// Case de la grille -> rangs des objets qui s'y trouvent.
+    grid: HashMap<(i32, i32), Vec<u32>>,
+    by_form: HashMap<u32, u32>,
+    /// Portée du bras, lue dans les `GMST` du plugin.
+    reach: f32,
+    /// Libellés du plugin, pour composer l'invite dans la langue de l'installation.
+    verb_open: String,
+    verb_use: String,
+    verb_take: String,
+}
+
+impl Reachables {
+    /// Prépare la table à partir des réglages du plugin.
+    pub fn new(esm: &esm::EsmContents) -> Reachables {
+        Reachables {
+            reach: esm.setting("fMaxActivateDist", DEFAULT_REACH),
+            // Le jeu porte ses propres verbes, déjà traduits : les lire plutôt que les réécrire,
+            // c'est obtenir gratuitement la bonne langue.
+            verb_open: esm.text("sOpen", "Ouvrir").to_string(),
+            verb_use: esm.text("sActivate", "Activer").to_string(),
+            verb_take: esm.text("sTargetTypeTake", "Prendre").to_string(),
+            ..Default::default()
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn get(&self, form: u32) -> Option<&Activatable> {
+        self.by_form.get(&form).map(|&i| &self.items[i as usize])
+    }
+
+    /// Ajoute un objet activable.
+    pub fn add(&mut self, item: Activatable) {
+        let index = self.items.len() as u32;
+        self.by_form.insert(item.form, index);
+        // Un objet ne couvre jamais plus de quatre cases : son rayon de visée est cent fois plus
+        // petit qu'une case.
+        let (centre, radius) = item.sphere();
+        let (lo, hi) = span(centre, radius);
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                self.grid.entry((gx, gy)).or_default().push(index);
+            }
+        }
+        self.items.push(item);
+    }
+
+    /// Ce que le regard rencontre en premier, s'il rencontre quelque chose.
+    ///
+    /// `forward` doit être unitaire. Rend l'objet **le plus proche le long du rayon**, et non le
+    /// mieux aligné : viser une porte derrière un caillou doit désigner le caillou.
+    pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
+        let (lo, hi) = span(eye, self.reach + PICK_RADIUS);
+        let mut best: Option<(f32, &Activatable)> = None;
+
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
+                for &index in cell {
+                    let item = &self.items[index as usize];
+                    if hidden(item.form) {
+                        continue;
+                    }
+                    let (target, radius) = item.sphere();
+                    let Some(along) = ray_hits_sphere(eye, forward, target, radius) else {
+                        continue;
+                    };
+                    if along > self.reach {
+                        continue;
+                    }
+                    if best.is_none_or(|(closest, _)| along < closest) {
+                        best = Some((along, item));
+                    }
+                }
+            }
+        }
+
+        let (distance, item) = best?;
+        Some(Target {
+            form: item.form,
+            prompt: self.prompt_for(item),
+            verb: self.verb_for(item).to_string(),
+            name: item.name.clone(),
+            count: item.count,
+            item: item.item,
+            distance,
+        })
+    }
+
+    fn verb_for(&self, item: &Activatable) -> &str {
+        match (item.is_door(), item.is_portable()) {
+            (true, _) => &self.verb_open,
+            (false, true) => &self.verb_take,
+            (false, false) => &self.verb_use,
+        }
+    }
+
+    fn prompt_for(&self, item: &Activatable) -> String {
+        let verb = self.verb_for(item);
+        let prompt = match item.name.is_empty() {
+            true => verb.to_string(),
+            false => format!("{verb} {}", item.name),
+        };
+        match item.count > 1 {
+            true => format!("{prompt} ({})", item.count),
+            false => prompt,
+        }
+    }
+}
+
+/// Le centre de la sphère qu'on vise pour une référence posée : son origine, remontée à
+/// hauteur d'homme. Voir [`PICK_LIFT`].
+fn aim_point(position: [f32; 3]) -> [f32; 3] {
+    [position[0], position[1], position[2] + PICK_LIFT]
+}
+
+/// Les cases de la grille que touche une sphère.
+fn span(position: [f32; 3], radius: f32) -> ((i32, i32), (i32, i32)) {
+    let cell = |v: f32| (v / GRID_STEP).floor() as i32;
+    (
+        (cell(position[0] - radius), cell(position[1] - radius)),
+        (cell(position[0] + radius), cell(position[1] + radius)),
+    )
+}
+
+/// Distance à laquelle le rayon entre dans la sphère, ou `None` s'il la manque.
+///
+/// Un objet dans lequel on se tient déjà compte comme touché à distance nulle : sans quoi on ne
+/// pourrait pas activer ce qui nous entoure, comme un fauteuil dans lequel on est assis.
+fn ray_hits_sphere(origin: [f32; 3], direction: [f32; 3], centre: [f32; 3], radius: f32) -> Option<f32> {
+    let to_centre: [f32; 3] = std::array::from_fn(|i| centre[i] - origin[i]);
+    let along = to_centre[0] * direction[0] + to_centre[1] * direction[1] + to_centre[2] * direction[2];
+    let square = to_centre[0] * to_centre[0] + to_centre[1] * to_centre[1] + to_centre[2] * to_centre[2];
+
+    if square <= radius * radius {
+        return Some(0.0);
+    }
+    if along < 0.0 {
+        return None;
+    }
+    // Distance du centre au rayon, au carré, par Pythagore.
+    let gap = square - along * along;
+    if gap > radius * radius {
+        return None;
+    }
+    Some(along - (radius * radius - gap).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn esm() -> esm::EsmContents {
+        let mut esm = esm::EsmContents::default();
+        esm.settings.insert("fmaxactivatedist".into(), 150.0);
+        esm.texts.insert("sopen".into(), "Ouvrir".into());
+        esm.texts.insert("sactivate".into(), "Activer".into());
+        esm
+    }
+
+    fn item(form: u32, position: [f32; 3], kind: &[u8; 4], name: &str) -> Activatable {
+        Activatable {
+            form,
+            position,
+            name: name.into(),
+            kind: *kind,
+            teleport: None,
+            open_sound: 0,
+            item: 0,
+            count: 1,
+        }
+    }
+
+    /// Un objet qu'on ramasse, posé à `position`.
+    fn portable(form: u32, position: [f32; 3], name: &str, count: i32) -> Activatable {
+        Activatable { item: form + 0x1000, count, ..item(form, position, b"MISC", name) }
+    }
+
+    /// D'où l'on regarde : les yeux d'un personnage debout, à la hauteur du centre des sphères
+    /// de visée. C'est la seule position dont les essais aient à parler.
+    const EYE: [f32; 3] = [0.0, 0.0, PICK_LIFT];
+
+    fn nothing_hidden(_: u32) -> bool {
+        false
+    }
+
+    #[test]
+    fn aims_at_what_is_straight_ahead_and_names_it() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [100.0, 0.0, 0.0], b"DOOR", "Porte du saloon"));
+
+        let target = reachables
+            .aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden)
+            .expect("la porte est droit devant");
+        assert_eq!(target.form, 0x100);
+        assert_eq!(target.prompt, "Ouvrir Porte du saloon");
+    }
+
+    #[test]
+    fn ignores_what_is_behind_or_out_of_reach() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [-100.0, 0.0, 0.0], b"DOOR", "Derrière"));
+        reachables.add(item(0x101, [900.0, 0.0, 0.0], b"DOOR", "Trop loin"));
+
+        assert!(reachables.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).is_none());
+    }
+
+    /// Viser une porte derrière un caillou doit désigner le caillou : c'est le plus proche le long
+    /// du rayon qui gagne, pas le mieux centré.
+    #[test]
+    fn the_nearest_along_the_ray_wins() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [140.0, 0.0, 0.0], b"DOOR", "Porte"));
+        reachables.add(item(0x101, [60.0, 20.0, 0.0], b"ACTI", "Caillou"));
+
+        let target = reachables.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).expect("une cible");
+        assert_eq!(target.form, 0x101);
+        assert_eq!(target.prompt, "Activer Caillou");
+    }
+
+    /// Un objet éteint par un script ne se vise plus : `Disable` doit le rendre intouchable, pas
+    /// seulement invisible.
+    #[test]
+    fn a_disabled_object_cannot_be_aimed_at() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [100.0, 0.0, 0.0], b"DOOR", "Porte"));
+
+        assert!(reachables.aim(EYE, [1.0, 0.0, 0.0], &|form| form == 0x100).is_none());
+    }
+
+    #[test]
+    fn an_object_without_a_name_still_offers_its_verb() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [100.0, 0.0, 0.0], b"ACTI", ""));
+
+        let target = reachables.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).unwrap();
+        assert_eq!(target.prompt, "Activer");
+    }
+
+    /// Le regard oblique manque ce qui est de côté, sinon on activerait ce qu'on ne regarde pas.
+    #[test]
+    fn looking_away_hits_nothing() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(item(0x100, [100.0, 0.0, 0.0], b"DOOR", "Porte"));
+
+        assert!(reachables.aim(EYE, [0.0, 1.0, 0.0], &nothing_hidden).is_none());
+    }
+
+    /// Deux bouteilles côte à côte sur une étagère : c'est celle qu'on vise qu'on prend, et non la
+    /// plus proche de l'œil. Avec la sphère d'une porte, la première couvrait la seconde.
+    #[test]
+    fn neighbouring_small_objects_are_told_apart() {
+        let mut reachables = Reachables::new(&esm());
+        reachables.add(portable(0x100, [100.0, -15.0, PICK_LIFT], "Bière", 1));
+        reachables.add(portable(0x101, [110.0, 15.0, PICK_LIFT], "Nuka-Cola", 1));
+
+        let toward = |x: f32, y: f32| {
+            let n = (x * x + y * y).sqrt();
+            [x / n, y / n, 0.0]
+        };
+        let left = reachables.aim(EYE, toward(100.0, -15.0), &nothing_hidden).unwrap();
+        let right = reachables.aim(EYE, toward(110.0, 15.0), &nothing_hidden).unwrap();
+        assert_eq!(left.form, 0x100);
+        assert_eq!(right.form, 0x101);
+        assert!(reachables.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).is_none(), "entre les deux, rien");
+    }
+
+    /// Ce qui se ramasse se « prend », et une pile dit combien elle en contient.
+    #[test]
+    fn a_portable_object_is_taken_and_counted() {
+        let mut esm = esm();
+        esm.texts.insert("stargettypetake".into(), "Prendre".into());
+        let mut reachables = Reachables::new(&esm);
+        reachables.add(portable(0x100, [80.0, 0.0, PICK_LIFT], "Cartouche 9 mm", 24));
+
+        let target = reachables.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).unwrap();
+        assert_eq!(target.prompt, "Prendre Cartouche 9 mm (24)");
+    }
+
+    /// Le défaut que la sphère centrée sur l'origine causait : une porte est posée au sol, ses
+    /// pieds sont donc un mètre sous le regard. Un personnage debout doit l'ouvrir en la regardant,
+    /// pas en regardant le plancher devant elle.
+    #[test]
+    fn a_standing_look_reaches_a_door_resting_on_the_floor() {
+        let mut reachables = Reachables::new(&esm());
+        // Origine au sol, comme les 314 133 références du jeu.
+        reachables.add(item(0x100, [120.0, 0.0, 0.0], b"DOOR", "Porte"));
+
+        // Les yeux d'un homme debout sur ce même sol, regard horizontal.
+        let eye = [0.0, 0.0, 1.70 * crate::game::player::UNITS_PER_METRE];
+        let target = reachables.aim(eye, [1.0, 0.0, 0.0], &nothing_hidden);
+        assert!(target.is_some(), "une porte droit devant doit être visée sans baisser les yeux");
+    }
+
+    #[test]
+    fn what_surrounds_us_counts_as_touched() {
+        assert_eq!(ray_hits_sphere([0.0; 3], [1.0, 0.0, 0.0], [10.0, 0.0, 0.0], 72.0), Some(0.0));
+    }
+}
