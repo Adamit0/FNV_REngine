@@ -31,9 +31,12 @@ la molette. Validez avec Entrée ou un clic. Échap ferme la liste.
 - **F5** remplace la sauvegarde rapide REngine. **F9** la recharge immédiatement.
 - Le passage d'une porte avec changement de zone actualise la sauvegarde automatique.
 
-Par défaut, le moteur cherche les `.fos` dans `%USERPROFILE%\Documents\My Games\FalloutNV\Saves`.
-Les parties natives `.reng` se trouvent dans le sous-dossier `REngine`, y compris
-`Rapide.reng` et `Auto.reng`. Utilisez `--save-dir` si vos documents sont redirigés.
+Par défaut, le moteur cherche les `.fos` dans `Documents/My Games/FalloutNV/Saves`
+du dossier personnel. Sous Linux, si le dossier `Data` appartient à une installation
+Steam, **Charger** et **Continuer** lisent aussi les `.fos` de son profil Proton.
+Les parties natives `.reng` restent dans le sous-dossier `REngine` du dossier habituel,
+y compris `Rapide.reng` et `Auto.reng`. Utilisez `--save-dir` pour choisir un autre
+dossier ou limiter la recherche à ce dossier.
 Les parties natives gardent la fiche du personnage, la position, la caméra, l'horloge,
 l'inventaire, les objets ramassés, les quêtes et l'état de la machine de scripts.
 L'aperçu reste lisible sans décompresser la partie.
