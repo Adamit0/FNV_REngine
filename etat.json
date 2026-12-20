@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T19:29:52Z",
+  "updated": "2026-12-20T19:47:11Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Linux · Console et réglages",
-      "detail": "Je contrôle les touches mortes du clavier et la casse du nom du fichier INI sur une copie séparée. Les deux branches vidéo attendent un essai sur l’installation réelle.",
-      "stamp": "2026-12-20T19:29:52Z",
+      "task": "Linux · Steam et sauvegardes Proton",
+      "detail": "Je teste le lancement sans arguments et le menu Charger sur des installations de test, y compris les répertoires déplacés et les liens symboliques.",
+      "stamp": "2026-12-20T19:47:11Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T19:47:11Z",
+      "tests",
+      "Le test Linux de détection des sauvegardes Proton passe dans les deux sens des liens symboliques.",
+      "atelier/suivi",
+      "Suivi Linux"
+    ],
     [
       "2026-12-20T19:29:52Z",
       "tests",
