@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T10:42:17Z",
+  "updated": "2026-12-20T10:50:54Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "active",
-      "task": "Préversion Windows n° 4 publiée",
-      "detail": "Le diagnostic de plugins et le contrôle des sauvegardes FOS sont disponibles. Les fichiers téléchargés ont été revérifiés. Mise à jour de l’atelier en cours.",
-      "stamp": "2026-12-20T10:42:17Z",
+      "status": "done",
+      "task": "Préversion n° 4 vérifiée et disponible",
+      "detail": "L’inspecteur affiche les conséquences du retrait d’un mod et compare la liste des plugins aux sauvegardes FOS v48. La page Versions donne accès au kit Windows, aux tests et à la démo dans les notes.",
+      "stamp": "2026-12-20T10:50:54Z",
       "ref": "v0.2.0-inspecteur.4"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T10:50:54Z",
+      "tests",
+      "452 tests Linux réussis après reconstruction depuis une copie Git indépendante. Les quatre lanceurs préservent les anciens rapports.",
+      "c5f91f77148e328d49160556936d7d94733d3b03",
+      "Relecture de la préversion"
+    ],
     [
       "2026-12-20T10:41:29Z",
       "release",
