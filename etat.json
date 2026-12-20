@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T19:05:00Z",
+  "updated": "2026-12-20T19:17:05Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Linux · Chargement des vidéos",
-      "detail": "Je vérifie ce qui arrive à l’intro, aux captures et à la commande bink quand le nom du dossier ou de la vidéo change de casse. Le moteur de référence passe 414 tests sous Linux.",
-      "stamp": "2026-12-20T19:05:00Z",
-      "ref": "atelier/suivi"
+      "task": "Vidéo · Durée de la dernière image",
+      "detail": "Le chemin corrigé est sur le fork. Je contrôle à présent la fin de la cinématique et je teste les quatre correctifs avec le dernier travail de Pain sur les compétences.",
+      "stamp": "2026-12-20T19:17:05Z",
+      "ref": "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Textures de sol · Encodages Windows et Unicode",
-      "detail": "Les deux suites de la branche INI donnent chacune 412 réussites et deux tests sur installation ignorés. Sur un terrain de synthèse, les commentaires accentués et les marques Unicode ne font plus disparaître la texture.",
-      "stamp": "2026-12-20T18:11:26Z",
-      "ref": "d4e34b1f5aa873e91b53504da9fbaf364a876345"
+      "task": "Vidéo · 65 536 noms testés sous Linux",
+      "detail": "Avec la vidéo synthétique, l’affichage sous Linux et Windows via Wine donne la même image. Chaque suite passe 416 tests, cinq sont ignorés.",
+      "stamp": "2026-12-20T19:17:05Z",
+      "ref": "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T19:17:05Z",
+      "tests",
+      "Les 65 536 variantes ASCII de Video/FNVIntro.bik ont fonctionné sous Linux. La capture de la mire 720p est identique à la référence.",
+      "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039",
+      "Ouvrir la correction vidéo"
+    ],
     [
       "2026-12-20T19:05:00Z",
       "tests",
