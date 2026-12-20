@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T19:47:11Z",
+  "updated": "2026-12-20T20:00:46Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Linux · Steam et sauvegardes Proton",
-      "detail": "Je teste le lancement sans arguments et le menu Charger sur des installations de test, y compris les répertoires déplacés et les liens symboliques.",
-      "stamp": "2026-12-20T19:47:11Z",
+      "task": "Démarrage et lecture des parties",
+      "detail": "Je mesure le coût de la lecture des en-têtes avec de nombreux fichiers de test. Les parcours Charger et Continuer, puis F5 et F9, passent sur le paquet Linux.",
+      "stamp": "2026-12-20T20:00:46Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T20:00:46Z",
+      "tests",
+      "Six parcours réussis sur le binaire extrait de l’archive. Les parties du profil Proton simulé sont restées intactes.",
+      "atelier/suivi",
+      "Steam et Proton"
+    ],
     [
       "2026-12-20T19:47:11Z",
       "tests",
