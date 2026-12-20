@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T20:14:23Z",
+  "updated": "2026-12-20T20:28:26Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérification du paquet Linux",
-      "detail": "Je recompile avec la correction des chemins relatifs de Data. Six profils donnent le même rendu du menu sous Linux et via les exécutables Windows sous Wine.",
-      "stamp": "2026-12-20T20:14:23Z",
-      "ref": "atelier/suivi"
+      "task": "Essais Linux sous Wayland",
+      "detail": "Je vérifie la préversion Linux avec un écran virtuel et un profil Steam fictif. Les deux archives téléchargées correspondent aux fichiers testés.",
+      "stamp": "2026-12-20T20:28:26Z",
+      "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "427 tests sur les quatre correctifs réunis",
-      "detail": "ESM, INI, chemin vidéo et dernière image fonctionnent ensemble sur b1bf6e1. Sous Linux et Windows via Wine, 427 tests passent et cinq nécessitent une installation. Les cinq commandes de saut ont chargé le terrain de test.",
-      "stamp": "2026-12-20T19:29:52Z",
-      "ref": "24591c548f3a7fea7bb87f3cb9ee9f1676e49e15"
+      "task": "Préversion Windows et Linux x64 publiée",
+      "detail": "Les six correctifs réunis passent 429 tests sous Linux et 427 avec le binaire Windows sous Wine. Cinq tests par système attendent une installation du jeu.",
+      "stamp": "2026-12-20T20:28:26Z",
+      "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T20:28:26Z",
+      "tests",
+      "Préversion v0.2.0-compat.1 publiée sur le fork. Les téléchargements des deux plateformes ont été vérifiés.",
+      "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
+      "Préversion du moteur"
+    ],
     [
       "2026-12-20T20:14:23Z",
       "tests",
