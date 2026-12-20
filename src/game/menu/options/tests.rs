@@ -74,6 +74,7 @@ fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
             <hotrect name="row">
                 <locus>&true;</locus><target>&true;</target><width>300</width>
                 <y><copy src="me()" trait="_y"/></y>
+                <text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>
                 <hotrect name="lb_meter_hotrect">
                     <target>&true;</target><depth>1</depth><x>50</x><width>200</width><height>25</height>
                 </hotrect>

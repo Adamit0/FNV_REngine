@@ -380,9 +380,14 @@ impl List {
         // capitales tombe aux deux cinquièmes de la hauteur d'une ligne de texte.
         let mut rows = Vec::with_capacity(self.items.len());
         let mut y = 0.0;
-        for &item in &self.items {
+        for (&item, row) in self.items.iter().zip(&self.shown) {
             let text = tiles.find(item, "listitemtext");
-            let (text_y, text_height) = text.map_or((20.0, 31.0), |t| (tiles.num(t, "y"), tiles.num(t, "height")));
+            // Sans la police, un libellé existe mais mesure zéro. Garder la
+            // hauteur de repli, sinon les cibles de deux jauges se recouvrent.
+            let (text_y, text_height) = text
+                .map(|t| (tiles.num(t, "y"), tiles.num(t, "height")))
+                .filter(|&(_, h)| h > 0.0 || row.label.is_empty())
+                .unwrap_or((20.0, 31.0));
             let height = text_height + tiles.num(item, "_verticalspacing");
             tiles.set(item, "_y", y);
             tiles.set(item, "height", height);
