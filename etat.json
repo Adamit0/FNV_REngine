@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T09:56:13Z",
+  "updated": "2026-12-20T10:06:41Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Conflits entre plugins ESM et ESP",
-      "detail": "Étude des références de chaque plugin. Le diagnostic comparera les enregistrements à partir du fichier maître et du numéro d’objet afin de distinguer les conflits des simples homonymes.",
-      "stamp": "2026-12-20T09:56:13Z",
+      "task": "Simulation des priorités de plugins",
+      "detail": "Les fichiers maîtres, les suppressions et les remplacements ont été vérifiés sur des données fictives. Réalisation du rapport interactif avec import de sélection et comparaison de scénarios.",
+      "stamp": "2026-12-20T10:06:41Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T10:06:41Z",
+      "tests",
+      "2 208 remplacements vérifiés sur les 24 ordres possibles de quatre maîtres",
+      "atelier/suivi",
+      "Plugins · données fictives"
+    ],
     [
       "2026-12-20T09:02:41Z",
       "release",
