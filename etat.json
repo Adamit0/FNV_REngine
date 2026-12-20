@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:57:59Z",
+  "updated": "2026-12-20T22:15:29Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Commandes et affichage",
-      "detail": "Le clic des menus et le nouveau code de Pain coexistent. 437 tests Linux et deux essais du XML réussis. Essais Windows en cours.",
-      "stamp": "2026-12-20T21:57:59Z",
-      "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
+      "task": "Affichage et coût des textures",
+      "detail": "Essais de cadence à 30, 40 et 60 images par seconde. Les commandes de la souris sont sur le fork. Le son et six correctifs ont rejoint la version 0.3.0 de Pain.",
+      "stamp": "2026-12-20T22:15:29Z",
+      "ref": "16cf62e90bf2fa3c4abd04852987e459b1936fb8"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T22:15:29Z",
+      "code",
+      "Commandes en ligne pour la 0.3.0. 454 tests Linux et 452 sous Wine, plus deux tests de menus sur chaque plateforme.",
+      "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T21:57:59Z",
       "tests",
