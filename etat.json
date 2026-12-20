@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T17:21:14Z",
+  "updated": "2026-12-20T17:54:42Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "idle",
-      "task": "Linux · Correctif ESM prêt à tester sur le jeu",
-      "detail": "Un commit sur le fork corrige le chargement des plugins dont le nom change de casse. Avant la PR, il reste à vérifier les sons avec une installation du jeu.",
-      "stamp": "2026-12-20T17:21:14Z",
-      "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
+      "status": "active",
+      "task": "Réglages du moteur sous Linux",
+      "detail": "Je reproduis sur un terrain de test la perte de texture lorsqu’un commentaire accentué rend le fichier de réglages illisible. Le travail reste séparé de la branche ESM.",
+      "stamp": "2026-12-20T17:54:42Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
@@ -37,9 +37,9 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Chargement des plugins sous Linux et Wine",
-      "detail": "Sous Linux, les 4 096 variantes de casse du nom du plugin fictif fonctionnent. Les suites Rust passent sous Linux et sous Wine, avec 412 tests réussis et deux tests sur installation ignorés par suite.",
-      "stamp": "2026-12-20T17:21:14Z",
+      "task": "Lecture du plugin sur le jeu installé",
+      "detail": "Essai transmis par Pain sous Windows 11. Les deux graphies donnent les mêmes totaux, 3 189 sons lus dont 3 025 jouables et 164 muets. Le test sur disque sensible à la casse a été réalisé sous Linux sur données de synthèse.",
+      "stamp": "2026-12-20T17:54:42Z",
       "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     },
     {
@@ -47,13 +47,20 @@
       "title": "Relecture",
       "role": "Revue de code",
       "status": "done",
-      "task": "Vérification du correctif ESM",
-      "detail": "Le patch reconstruit depuis la base de Pain donne le même exécutable Linux. Le nom exact reste prioritaire et une erreur de permission reste visible.",
-      "stamp": "2026-12-20T17:21:14Z",
+      "task": "Relecture du correctif ESM",
+      "detail": "Pain a relu les deux fichiers du commit et donné un avis favorable. La branche est disponible sur le fork.",
+      "stamp": "2026-12-20T17:54:42Z",
       "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     }
   ],
   "events": [
+    [
+      "2026-12-20T17:54:42Z",
+      "review",
+      "Pain a vérifié le correctif ESM sur son installation. Le nombre de sons lus, jouables et muets reste identique avec le nom normal et le nom mixte.",
+      "64a71c9e235891beb17e44cbc193749976949f5c",
+      "Validation Windows du plugin"
+    ],
     [
       "2026-12-20T17:21:14Z",
       "tests",
