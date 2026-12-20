@@ -852,6 +852,7 @@ struct Post {
     tonemap: wgpu::RenderPipeline,
     linear: wgpu::RenderPipeline,
     perceptual: wgpu::RenderPipeline,
+    fsr_layout: wgpu::BindGroupLayout,
     easu: wgpu::RenderPipeline,
     rcas: wgpu::RenderPipeline,
     /// Le bloom et l'agrandissement de la scène filtrent entre les pixels.
@@ -900,6 +901,17 @@ impl Post {
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
             layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
+        let dimensions = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let fsr_layout = layout("FSR 1 Layout", &[read(0, color), dimensions]);
 
         let module = |label, source: String| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -973,8 +985,8 @@ impl Post {
             tonemap: build("Développement", &tonemap_layout, &tonemap_module, "fs_main", output, replace),
             linear: build("Agrandissement", &tonemap_layout, &tonemap_module, "fs_linear", output, replace),
             perceptual: build("Image FSR", &tonemap_layout, &tonemap_module, "fs_perceptual", FSR_FORMAT, replace),
-            easu: build("FSR 1 EASU", &bloom_layout, &fsr_module, "fs_easu", FSR_FORMAT, replace),
-            rcas: build("FSR 1 RCAS", &bloom_layout, &fsr_module, "fs_rcas", output, replace),
+            easu: build("FSR 1 EASU", &fsr_layout, &fsr_module, "fs_easu", FSR_FORMAT, replace),
+            rcas: build("FSR 1 RCAS", &fsr_layout, &fsr_module, "fs_rcas", output, replace),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Bloom"),
                 // Les bords se prolongent : un flou qui reboucle ferait déborder le soleil
@@ -991,6 +1003,7 @@ impl Post {
             composite_layout,
             bloom_layout,
             tonemap_layout,
+            fsr_layout,
         }
     }
 }
@@ -1112,13 +1125,29 @@ impl Targets {
             })
             .collect();
 
-        // La disposition du bloom fournit déjà une image et un sampler linéaire.
         let fsr = (reduced && scale.fsr()).then(|| {
             let small = make("FSR source", FSR_FORMAT);
             let large = sized("FSR agrandie", FSR_FORMAT, screen_w, screen_h);
+            // Seul un redimensionnement peut changer cette grille. La caméra reste
+            // indépendante de la taille d'une capture ou d'une vignette de sauvegarde.
+            let size = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Dimensions de sortie FSR"),
+                contents: bytemuck::cast_slice(&[screen_w, screen_h, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let input = |label, view: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &post.fsr_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: size.as_entire_binding() },
+                    ],
+                })
+            };
             FsrTargets {
-                easu: group("FSR source", &post.bloom_layout, &[&small], true),
-                rcas: group("FSR agrandie", &post.bloom_layout, &[&large], true),
+                easu: input("FSR source", &small),
+                rcas: input("FSR agrandie", &large),
                 small,
                 large,
             }

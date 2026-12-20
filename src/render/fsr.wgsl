@@ -22,6 +22,7 @@
 // THE SOFTWARE.
 
 @group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var<uniform> output_size: vec2<u32>;
 
 // Les douze voisins doivent prolonger le bord de l'image. Une lecture hors
 // texture dépendrait du pilote et risquerait de créer un liseré noir.
@@ -65,11 +66,15 @@ fn tap(k: Kernel, delta: vec2<f32>, color: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_easu(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Revenir du centre du pixel de sortie à la grille de l'image réduite.
-    // Les UV du triangle tiennent déjà compte du rapport entre les deux tailles.
-    let p = in.uv * vec2<f32>(textureDimensions(source)) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(p));
-    let q = fract(p);
+    // À 33 → 65 lignes, la ligne 32 tombe exactement sur la 16. Un UV
+    // interpolé juste en dessous choisirait la ligne 15 et son voisinage.
+    // Décaler d'un texel avant la division pour rester positif aux bords.
+    let center = vec2<u32>(in.clip_position.xy) * 2u + vec2<u32>(1u);
+    let numerator = center * textureDimensions(source) + output_size;
+    let denominator = output_size * 2u;
+    let cell = numerator / denominator;
+    let base = vec2<i32>(cell) - vec2<i32>(1);
+    let q = vec2<f32>(numerator - cell * denominator) / vec2<f32>(denominator);
     //       b c
     //     e f g h
     //     i j k l
