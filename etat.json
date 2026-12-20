@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T23:00:02Z",
+  "updated": "2026-12-20T23:12:03Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Trois qualités de textures",
-      "detail": "Commandes et Affichage ont rejoint le dépôt de Pain. Étape suivante, régler la qualité du décor en gardant le menu et les textes à leur définition d’origine.",
-      "stamp": "2026-12-20T23:00:02Z",
+      "task": "Contrôle des sélecteurs et du cache",
+      "detail": "Qualité basse, normale et élevée dans le menu du jeu. Vérification de la sauvegarde du choix, de la lisibilité des textes et du rendu en changeant de scène.",
+      "stamp": "2026-12-20T23:12:03Z",
       "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
     },
     {
@@ -37,9 +37,9 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Commandes et Affichage validées",
-      "detail": "Pain a confirmé 466 tests sous Windows, dont neuf sur les données du jeu. Le rendu natif à 100 % reste inchangé.",
-      "stamp": "2026-12-20T23:00:02Z",
+      "task": "Niveaux de détail vérifiés",
+      "detail": "504 envois de motifs synthétiques sur Vulkan logiciel. Les 1 502 niveaux relus ont livré la couleur et la taille attendues.",
+      "stamp": "2026-12-20T23:12:03Z",
       "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T23:12:03Z",
+      "tests",
+      "Trois qualités vérifiées avec six formats de texture sur des motifs synthétiques. Les menus et les polices gardent leur résolution.",
+      "5db398bcd28835c91fe99090dbc3719c2bd0333b",
+      "Base de travail"
+    ],
     [
       "2026-12-20T23:00:02Z",
       "tests",
