@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:11:33Z",
+  "updated": "2026-12-20T21:22:30Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Volumes du jeu et contrôle du profil",
-      "detail": "2 520 positions vérifiées sur six tailles. Pause et relance validées sous Linux. Contrôle Windows sous Wine en cours.",
-      "stamp": "2026-12-20T21:11:33Z",
-      "ref": "031027feb40650b1758cb4dec21830c3027e27a5"
+      "task": "Exécutables Windows et Linux",
+      "detail": "Lot audio transmis pour relecture. Contrôle de la version qui réunit les cinq volumes et les six correctifs de compatibilité.",
+      "stamp": "2026-12-20T21:22:30Z",
+      "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:22:30Z",
+      "code",
+      "Options audio et mixeur publiés sur le fork pour relecture",
+      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T21:11:33Z",
       "tests",
