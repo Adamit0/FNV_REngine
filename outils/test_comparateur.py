@@ -270,6 +270,35 @@ def check(browser, args):
         load('right', (args.transfert / 'arrivee.json').read_bytes())
         assert counts() == [4, 1, 1, 2]
         assert '3 fichiers identiques' in p.inner_text('#coverage')
+        if (args.transfert / 'arbre-avant.json').is_file():
+            p.click('#clear')
+            load('left', (args.transfert / 'arbre-avant.json').read_bytes())
+            load('right', (args.transfert / 'arrivee.json').read_bytes())
+            assert p.is_visible('#error') and '--complet' in p.inner_text('#error')
+            assert p.is_hidden('#report')
+            load('right', (args.transfert / 'arbre-apres.json').read_bytes())
+            assert counts() == [1, 0, 0, 1] and '11 fichiers identiques' in p.inner_text('#coverage')
+            assert 'Sous-dossiers inclus' in p.inner_text('#coverage')
+            assert 'Musique/Forêt/' in p.inner_text('#changes') and 'Même taille' in p.inner_text('#changes')
+            for query in [r'Data\Musique\Forêt', 'musique/forêt/vent.mp3']:
+                p.fill('#search', query)
+                assert counts()[0] == 1
+            data = download(p)
+            assert data['scope'] == 'tree'
+            assert data['differences'][0]['path'] == 'Musique/Forêt/vent.mp3'
+            p.fill('#search', 'Musique/Aube')
+            assert p.is_disabled('#export')
+            p.click('#reset')
+            measure('complet')
+            print('Contrôle complet et recherche par dossier, sans mélange des périmètres.', flush=True)
+    p.click('#clear')
+    tree = dict(raw, scope='tree')
+    load('left', tree)
+    load('right', other)
+    assert p.is_visible('#error') and p.is_hidden('#report')
+    load('right', dict(other, scope='tree'))
+    assert p.is_hidden('#error') and counts() == [4, 1, 1, 2]
+    assert download(p)['scope'] == 'tree'
     p.click('#clear')
     print('Tailles 64 bits, écarts à taille égale, inversion et séparation des deux formats validés.', flush=True)
 

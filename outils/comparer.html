@@ -225,6 +225,7 @@ footer { padding:15px 0 24px; color:var(--muted); font-size:13px }
         <code>.\fnv_rengine.exe --data "D:\Jeux\Fallout New Vegas\Data" empreintes depart.json</code>
       </li>
       <li>Déposez ici les deux JSON pour contrôler les fichiers BSA, ESM, ESP et NAM à la racine du dossier. Aucune extraction nécessaire.</li>
+      <li>Pour inclure tous les fichiers et sous-dossiers de Data, ajoutez <b>--complet</b> sur les deux ordinateurs. Les noms des fichiers apparaissent dans les rapports. Enregistrez-les hors de Data.</li>
     </ol>
   </section>
   <section id="report" hidden>
@@ -326,14 +327,14 @@ function readManifest(data, name) {
     checks.set(row[0], [[row[1],row[2]]]);
   }
   return {name, entries, checks, total, sources:["Disque"], simulated:false, unavailable:[],
-    scanErrors:0, incomplete:false, partial:false, transfer:true};
+    scanErrors:0, incomplete:false, partial:false, transfer:true, scope:data.scope};
 }
 
 // Les numéros de sources sont locaux à chaque rapport. On les résout une seule fois.
 // Une ligne de simulation conserve uniquement le nom retenu, éventuellement absent.
 function readSnapshot(data, name) {
   const invalid = message => { throw new Error(message); };
-  if (data?.scope === "files") return readManifest(data, name);
+  if (data?.scope === "files" || data?.scope === "tree") return readManifest(data, name);
   if (data?.scope !== undefined) invalid("Périmètre de comparaison inconnu.");
   const simulated = Array.isArray(data?.active) && data.version === undefined;
   if (!simulated && (data?.version !== 1 || typeof data.filtered !== "boolean")) {
@@ -478,7 +479,8 @@ function compare() {
   $("coverage").replaceChildren();
   if (transfer) {
     $("coverage").append(el("b","Contrôle de copie · " + fmt(checked - changed) + (checked - changed === 1 ? " fichier identique" : " fichiers identiques")),
-      " · Les tailles et les SHA-256 des fichiers entiers sont comparés. Les sous-dossiers sont exclus.");
+      " · Les tailles et les SHA-256 des fichiers entiers sont comparés. " +
+      (a.scope === "tree" ? "Sous-dossiers inclus, liens exclus." : "Les sous-dossiers sont exclus."));
   } else if (detailed) {
     $("coverage").append(el("b",fmt(checked) + (checked === 1 ? " fichier chargé comparé" : " fichiers chargés comparés") + " par SHA-256"),
       " · " + fmt(changed) + (changed === 1 ? " contenu modifié" : " contenus modifiés") + ", dont " + fmt(allCounts[5]) + " à source identique.");
@@ -498,7 +500,8 @@ function refresh(keepResults = false) {
     box.classList.toggle("ready", !!entry);
     box.querySelector(".filename").textContent = entry ? entry.name : "Choisir un rapport";
     box.querySelector(".sub").textContent = entry?.transfer
-      ? fmt(entry.entries.size) + (entry.entries.size === 1 ? " fichier" : " fichiers") + " · " + compactSize(entry.total) + " · Contrôle de copie"
+      ? fmt(entry.entries.size) + (entry.entries.size === 1 ? " fichier" : " fichiers") + " · " + compactSize(entry.total)
+        + (entry.scope === "tree" ? " · Data complet" : " · Archives et plugins")
       : entry
       ? pathsCount(entry.entries.size) + " · " + (entry.simulated ? "simulation" : entry.incomplete ? "montage incomplet" :
         entry.partial ? "inventaire filtré" : "inventaire complet") + (entry.checks ? " · SHA-256" : "")
@@ -535,6 +538,9 @@ async function load(file, index) {
     if (files[1-index] && next.transfer !== files[1-index].transfer) {
       throw new Error("Un contrôle de copie et un audit des ressources ne sont pas comparables. Choisissez deux rapports de même type ou réinitialisez.");
     }
+    if (files[1-index] && next.scope !== files[1-index].scope) {
+      throw new Error("Périmètres différents. Utilisez --complet des deux côtés ou sur aucun des deux.");
+    }
     files[index] = next;
   } catch (error) {
     if (ticket !== tickets[index]) return;
@@ -564,7 +570,7 @@ function filter() {
   for (const d of changes) {
     if (effect && (effect === "broken" ? !d.unreadable : d.effect !== effect)) continue;
     if (origin && !d.before.includes(origin) && !d.after.includes(origin)) continue;
-    if (needle && !d.path.toLowerCase().includes(needle)
+    if (needle && !d.path.toLowerCase().replaceAll("/", "\\").includes(needle)
         && (transfer || (!d.before.some(s => s.toLowerCase().includes(needle))
         && !d.after.some(s => s.toLowerCase().includes(needle))))) continue;
     counts[0]++;
@@ -613,9 +619,9 @@ function stack(title, list, file, path) {
 function line(d) {
   const details = el("details");
   const row = el("summary",undefined,"columns");
-  const cut = d.path.lastIndexOf("\\")+1;
+  const cut = Math.max(d.path.lastIndexOf("\\"),d.path.lastIndexOf("/"))+1;
   const title = el("span",d.path.slice(cut),"base");
-  if (!transfer) title.append(el("span",d.path.slice(0,cut) || "Racine","dir"));
+  if (!transfer || cut) title.append(el("span",d.path.slice(0,cut) || "Racine","dir"));
   if (transfer) {
     const [before,after] = files.map(f => f.checks.get(d.path)?.[0]?.[0]);
     const size = n => n === undefined ? "Absent" : compactSize(n);
@@ -740,7 +746,7 @@ $("export").onclick = () => {
       return item;
     })
   };
-  if (transfer) data.scope = "files";
+  if (transfer) data.scope = a.scope;
   if (a.checks || b.checks) data.content = {checked,changed,unreadablePaths:affected};
   if (a.incomplete || b.incomplete) data.mountIssues = files.map(({unavailable,scanErrors}) => ({unavailable,scanErrors}));
   const link = el("a");
