@@ -179,24 +179,30 @@ fn bc1_punches_a_hole(level: &[u8]) -> bool {
 
 /// Parse un fichier .dds. Renvoie `None` si ce n'est pas un DDS ou si le format de pixel n'est
 /// pas géré — l'appelant retombe alors sur la texture par défaut plutôt que d'échouer.
-pub fn parse(bytes: Vec<u8>) -> Option<DdsImage> {
+pub fn parse(mut bytes: Vec<u8>) -> Option<DdsImage> {
+    parse_or_keep(&mut bytes)
+}
+
+/// Réutilise le tampon du fichier pour les blocs BC. En cas d'échec, les octets
+/// restent intacts pour que l'appelant puisse essayer un autre décodeur.
+pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
     if bytes.len() < 4 + HEADER_SIZE || &bytes[0..4] != MAGIC {
         return None;
     }
 
-    let height = u32_at(&bytes, 12)?;
-    let width = u32_at(&bytes, 16)?;
-    let mip_count_field = u32_at(&bytes, 28)?;
+    let height = u32_at(bytes, 12)?;
+    let width = u32_at(bytes, 16)?;
+    let mip_count_field = u32_at(bytes, 28)?;
 
-    let pf_flags = u32_at(&bytes, PIXELFORMAT_OFFSET + 4)?;
+    let pf_flags = u32_at(bytes, PIXELFORMAT_OFFSET + 4)?;
     let four_cc = bytes.get(PIXELFORMAT_OFFSET + 8..PIXELFORMAT_OFFSET + 12)?;
     // Disposition de `DDS_PIXELFORMAT` : dwSize, dwFlags, dwFourCC, dwRGBBitCount, puis les
     // quatre masques. Le fourCC occupe quatre octets, pas huit.
-    let rgb_bit_count = u32_at(&bytes, PIXELFORMAT_OFFSET + 12)?;
-    let r_mask = u32_at(&bytes, PIXELFORMAT_OFFSET + 16)?;
-    let g_mask = u32_at(&bytes, PIXELFORMAT_OFFSET + 20)?;
-    let b_mask = u32_at(&bytes, PIXELFORMAT_OFFSET + 24)?;
-    let a_mask = u32_at(&bytes, PIXELFORMAT_OFFSET + 28)?;
+    let rgb_bit_count = u32_at(bytes, PIXELFORMAT_OFFSET + 12)?;
+    let r_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 16)?;
+    let g_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 20)?;
+    let b_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 24)?;
+    let a_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 28)?;
 
     if width == 0 || height == 0 {
         return None;
@@ -228,7 +234,8 @@ pub fn parse(bytes: Vec<u8>) -> Option<DdsImage> {
                 .is_some_and(|m| bc1_punches_a_hole(&bytes[m.offset..m.offset + m.len])),
             _ => false,
         };
-        return Some(DdsImage { width, height, format, has_alpha, data: bytes, mips });
+        let data = std::mem::take(bytes);
+        return Some(DdsImage { width, height, format, has_alpha, data, mips });
     }
 
     // --- Formats non compressés : conversion en RGBA8 ---
@@ -464,7 +471,9 @@ mod tests {
     fn rejects_unknown_fourcc() {
         // DX10 et consorts : non gérés, l'appelant doit pouvoir se rabattre ailleurs.
         let bytes = build_dds(b"DX10", 4, 4, 1, 64);
-        assert!(parse(bytes).is_none());
+        let mut input = bytes.clone();
+        assert!(parse_or_keep(&mut input).is_none());
+        assert_eq!(input, bytes);
     }
 
     /// Les atlas de polices du jeu sont en A4R4G4B4 : deux octets par pixel, quatre bits par

@@ -51,16 +51,14 @@ impl PreparedTexture {
 ///
 /// `supports_bc` indique si le GPU sait échantillonner les formats par blocs. Dans le cas
 /// contraire (très rare sur desktop), on repasse par `image` pour obtenir du RGBA8.
-pub fn prepare(bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
-    if supports_bc {
-        if let Some(img) = dds::parse(bytes.clone()) {
-            return Some(PreparedTexture::Dds(img));
-        }
+pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
+    if supports_bc && let Some(img) = dds::parse_or_keep(&mut bytes) {
+        return Some(PreparedTexture::Dds(img));
     }
 
     // Repli : `image` sait décoder les DDS DXT1/3/5 vers du RGBA8, ainsi que PNG/TGA/BMP pour
     // les textures de remplacement posées en fichiers libres par les mods.
-    let decoded = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
     let (width, height) = decoded.dimensions();
     Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
 }
@@ -364,4 +362,47 @@ fn create_solid_bind_group(
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_texture_keeps_the_source_allocation_and_alpha() {
+        // Un bloc DXT1 dont le premier texel est transparent.
+        let mut file = vec![0u8; 128 + 8];
+        file[..4].copy_from_slice(b"DDS ");
+        file[4] = 124;
+        file[12] = 4;
+        file[16] = 4;
+        file[28] = 1;
+        file[76] = 32;
+        file[80] = 4;
+        file[84..88].copy_from_slice(b"DXT1");
+        file[132] = 3;
+        let first = file[128..].as_ptr();
+        let prepared = prepare(file, true).unwrap();
+        assert!(prepared.has_alpha());
+        let PreparedTexture::Dds(image) = prepared else { panic!("blocs attendus") };
+        let (w, h, pixels) = image.mip(0).unwrap();
+        assert_eq!((w, h, pixels.len()), (4, 4, 8));
+        assert_eq!(pixels.as_ptr(), first);
+    }
+
+    #[test]
+    fn fallback_decodes_the_original_png_with_and_without_bc() {
+        let pixels = [18, 51, 96, 152];
+        let image = image::RgbaImage::from_pixel(1, 1, image::Rgba(pixels));
+        let mut output = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut output, image::ImageFormat::Png).unwrap();
+        for bc in [true, false] {
+            let result = prepare(output.get_ref().clone(), bc);
+            let Some(PreparedTexture::Rgba8 { width, height, pixels: rgba }) = result else {
+                panic!("PNG non décodé");
+            };
+            assert_eq!((width, height), (1, 1));
+            assert_eq!(rgba, pixels);
+        }
+    }
 }
