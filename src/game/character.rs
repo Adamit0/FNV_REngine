@@ -136,6 +136,9 @@ pub struct Character {
     /// `HasPerk`.
     #[serde(default)]
     pub traits: Vec<u32>,
+    /// Le visage choisi au Reflectron, ou `None` : celui du record du joueur.
+    #[serde(default)]
+    pub appearance: Option<super::reflectron::Appearance>,
 }
 
 impl Character {
@@ -178,6 +181,7 @@ impl Character {
                 + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5),
             tags: Vec::new(),
             traits: Vec::new(),
+            appearance: None,
         }
     }
 
@@ -194,6 +198,7 @@ impl Character {
         }
         out.tags = tags.to_vec();
         out.traits = self.traits.clone();
+        out.appearance = self.appearance.clone();
         out
     }
 }

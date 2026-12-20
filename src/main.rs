@@ -1441,6 +1441,8 @@ struct App {
     vigor: Option<play::VigorScreen>,
     /// Les compétences marquées ou les traits en cours de choix, quand la quête ouvre leur écran.
     choice: Option<game::chargen::Choice>,
+    /// Le Reflectron ouvert, avec la tête qu'il montre.
+    mirror: Option<play::Mirror>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1480,6 +1482,7 @@ impl App {
             name_entry: None,
             vigor: None,
             choice: None,
+            mirror: None,
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
@@ -1597,8 +1600,9 @@ impl App {
             dialog,
             message_box,
             name_entry,
-            machine: self.vigor.is_some(),
+            machine: self.vigor.is_some() || self.mirror.is_some(),
             choice: self.choice_view(),
+            reflectron: self.reflectron_view(),
         }
     }
 
@@ -2128,6 +2132,13 @@ impl App {
 
             Cmd::Competences => self.open_choice(game::chargen::Chooser::TagSkills, false),
             Cmd::Traits => self.open_choice(game::chargen::Chooser::Traits, false),
+            Cmd::Reflectron(rows) => {
+                if self.open_reflectron(false) {
+                    for row in rows {
+                        self.reflectron_press(row);
+                    }
+                }
+            }
 
             Cmd::Vigueur(page) => match self.open_vigor(false, page) {
                 true => self.console.print("Testeur de VIGUEUR ouvert. Échap le referme."),
@@ -2632,6 +2643,9 @@ impl App {
             }
             return;
         }
+        if self.menu.screen == Screen::Playing && self.reflectron_key(code) {
+            return;
+        }
         if self.menu.screen == Screen::Playing && self.choice_key(code) {
             return;
         }
@@ -2734,6 +2748,7 @@ impl App {
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
                 self.aim_now();
                 self.tick_vigor(0.0);
+                self.tick_reflectron();
                 self.refresh_interface();
                 if let Some(renderer) = self.renderer.as_mut() {
                     save_screenshot(renderer, &path, self.opts.size);
@@ -2954,6 +2969,7 @@ impl App {
         if world {
             self.tick_dialogue(dt);
             self.tick_vigor(dt);
+            self.tick_reflectron();
         }
 
         // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,
@@ -3076,6 +3092,9 @@ impl ApplicationHandler for App {
                     // ces deux appels elle rend le monde nu : ni réticule, ni nom de ce qu'on
                     // vise, et rien de ce qui s'affiche par-dessus ne peut donc être vérifié.
                     self.aim_now();
+                    // Le Reflectron refait la tête à l'image suivante ; ses commandes de
+                    // console ont pu la changer depuis qu'il l'a montrée.
+                    self.tick_reflectron();
                     self.refresh_interface();
                 }
             }

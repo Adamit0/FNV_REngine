@@ -16,8 +16,42 @@ use crate::game::chargen::{self, Choice, ChoiceView, Chooser};
 use crate::game::talk::{DialogView, MessageView};
 use crate::game::vigor::{self, Vigor};
 use crate::formats::nif::NifTransform;
+use crate::game::reflectron::{self, Appearance, Reflectron, ReflectronView};
+use crate::render::bust::Bust;
 use crate::render::machine::Machine;
+use crate::render::world::Rig;
 use crate::App;
+
+/// Le Reflectron ouvert : l'écran, la tête qu'il montre, et le regard d'avant.
+pub(crate) struct Mirror {
+    state: Reflectron,
+    bust: Bust,
+    rig: Rig,
+    /// L'apparence que la tête montre : quand elle diffère de celle de l'écran, la tête est à
+    /// refaire.
+    built: Option<Appearance>,
+    origin: [f32; 3],
+    camera: ([f32; 3], f32, f32, f32),
+}
+
+/// Champ de vision vertical du Reflectron, en degrés.
+///
+/// Le `RaceSexMenu` réserve à la tête la zone que le joueur peut saisir pour la tourner
+/// (`RSM_Face_Grab`) : de 50 à 670 sur 960 de haut, les deux tiers de l'écran. Du sommet des
+/// cheveux au menton, la tête du joueur mesure environ 16,5 unités ; pour qu'elle en occupe
+/// 57 %, il faut 29 unités de haut à [`MIRROR_DISTANCE`], soit 2·atan(14,5 / 110) ≈ 15°.
+const MIRROR_FIELD: f32 = 15.0;
+/// Distance de la caméra au visage.
+const MIRROR_DISTANCE: f32 = 110.0;
+/// Le visage est à gauche de l'écran : le milieu de `RSM_Face_Grab` tombe à 490 des 1 280
+/// unités de large, soit 150 à gauche du milieu, 18 % de la demi-largeur. Sous 15° et en 16:9,
+/// la demi-largeur vaut 25,7 unités à 110 unités : 4,5 unités de côté.
+const MIRROR_SHIFT: f32 = 4.5;
+/// Et un peu haut : le milieu de la même zone est à 360 des 960 de haut, 12,5 % au-dessus du
+/// milieu, soit un quart des 14,5 unités de la demi-hauteur.
+const MIRROR_LIFT: f32 = 3.6;
+/// Le visage est un peu au-dessus et en avant de l'os de la tête, qui est à la nuque.
+const MIRROR_FACE: [f32; 3] = [0.0, 3.0, 6.0];
 
 /// Le modèle du testeur de VIGUEUR que montre `ShowLoveTesterMenu`.
 const VIGOR_TESTER: &str = "meshes\\architecture\\goodsprings\\nv_vitomaticvigortester_activate.nif";
@@ -87,6 +121,7 @@ impl App {
             || self.name_entry.is_some()
             || self.vigor.is_some()
             || self.choice.is_some()
+            || self.mirror.is_some()
             || self.dialogue.as_ref().is_some_and(Dialogue::menu_open)
     }
 
@@ -142,10 +177,10 @@ impl App {
         true
     }
 
-    /// Un écran de création du personnage. Le nom, le S.P.E.C.I.A.L., les compétences marquées et
-    /// les traits passent par les écrans du jeu ; le Reflectron n'existe pas encore et se
-    /// referme aussitôt, ce qui laisse la quête reprendre exactement comme si le joueur l'avait
-    /// validé sans rien changer.
+    /// Un écran de création du personnage : le nom, le visage, le S.P.E.C.I.A.L., les compétences
+    /// marquées et les traits passent par les écrans du jeu. En capture, personne ne choisit :
+    /// l'écran se referme aussitôt, ce qui laisse la quête reprendre exactement comme si le
+    /// joueur l'avait validé sans rien changer.
     fn open_menu(&mut self, menu: ScriptMenu) {
         match menu {
             ScriptMenu::Name if self.opts.screenshot.is_none() => {
@@ -153,6 +188,7 @@ impl App {
                 self.set_mouse_capture(false);
                 return;
             }
+            ScriptMenu::Race if self.opts.screenshot.is_none() && self.open_reflectron(true) => return,
             ScriptMenu::Special if self.opts.screenshot.is_none() && self.open_vigor(true, 0) => return,
             ScriptMenu::TagSkills if self.opts.screenshot.is_none() => return self.open_choice(Chooser::TagSkills, true),
             ScriptMenu::Traits if self.opts.screenshot.is_none() => return self.open_choice(Chooser::Traits, true),
@@ -301,6 +337,152 @@ impl App {
         self.sync_player_values();
         if screen.quest {
             self.scene.machine.menu_closed(ScriptMenu::Special);
+        }
+        self.after_talk(true);
+    }
+
+    // --- Le Reflectron ----------------------------------------------------------------------
+
+    /// Ouvre le Reflectron. Rend `false` si le squelette ou le record du joueur manque : la
+    /// quête reprend alors comme avant.
+    pub(crate) fn open_reflectron(&mut self, quest: bool) -> bool {
+        if self.mirror.is_some() {
+            return true;
+        }
+        let Some(vfs) = self.vfs.clone() else { return false };
+        let contents = self.scene.contents.clone();
+        let appearance = self.character.appearance.clone().or_else(|| {
+            let mut appearance = Appearance::of_player(&contents)?;
+            // `SexChange` a pu passer avant : le réveil le décide.
+            appearance.female |= self.scene.machine.player().female;
+            Some(appearance)
+        });
+        let Some(appearance) = appearance else {
+            eprintln!("[Reflectron] Le plugin ne déclare pas le joueur.");
+            return false;
+        };
+        let Some(rig) = Rig::load(&vfs) else {
+            eprintln!("[Reflectron] Squelette illisible.");
+            return false;
+        };
+        let Some(renderer) = self.renderer.as_mut() else { return false };
+        let camera = renderer.camera();
+        let saved = (camera.position, camera.yaw.to_degrees(), camera.pitch.to_degrees(), camera.fovy.to_degrees());
+        renderer.set_field_of_view(MIRROR_FIELD);
+        let mut origin = self.player.feet;
+        // Sous le sol, comme le testeur de VIGUEUR, et à côté de lui : les deux ne s'ouvrent
+        // jamais ensemble, mais rien ne doit dépasser de l'un dans l'autre.
+        origin[2] -= VIGOR_DEPTH;
+        origin[0] += 1_000.0;
+        println!("[Reflectron] Ouvert.");
+        self.mirror = Some(Mirror {
+            state: Reflectron::new(appearance, quest),
+            bust: Bust::new(),
+            rig,
+            built: None,
+            origin,
+            camera: saved,
+        });
+        self.audio.play_interface("uimenuok");
+        self.set_mouse_capture(false);
+        self.tick_reflectron();
+        true
+    }
+
+    /// Une image du Reflectron : la tête refaite si l'apparence a changé, et la caméra.
+    pub(crate) fn tick_reflectron(&mut self) {
+        let Some(mirror) = self.mirror.as_mut() else { return };
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let Some(vfs) = self.vfs.clone() else { return };
+        let contents = self.scene.contents.clone();
+        if mirror.built.as_ref() != Some(&mirror.state.appearance) {
+            if let Some(actor) = mirror.state.appearance.actor(&contents) {
+                let owner = crate::render::face::register_player(actor.clone());
+                mirror.bust.rebuild(&vfs, &contents, &mirror.rig, &actor, owner);
+            }
+            mirror.built = Some(mirror.state.appearance.clone());
+        }
+        // Le buste regarde vers +Y ; la caméra se tient devant lui et regarde vers −Y, sa droite
+        // est donc −X.
+        mirror.bust.show(renderer, &vfs, &contents, mirror.origin, 0.0);
+        let face: [f32; 3] = std::array::from_fn(|a| mirror.origin[a] + mirror.bust.head[a] + MIRROR_FACE[a]);
+        let eye = [face[0] - MIRROR_SHIFT, face[1] + MIRROR_DISTANCE, face[2] - MIRROR_LIFT];
+        renderer.set_camera_pose(eye, -90.0, 0.0);
+    }
+
+    pub(crate) fn reflectron_view(&self) -> Option<ReflectronView> {
+        Some(self.mirror.as_ref()?.state.view(&self.scene.contents))
+    }
+
+    /// Une touche, tant que le Reflectron est ouvert. Rend `true` s'il l'est.
+    ///
+    /// Comme sur les autres écrans : les flèches, Entrée pour choisir, Retour arrière ou Échap
+    /// pour revenir aux catégories, et `A` (le Q d'un clavier AZERTY) ou Tab pour valider.
+    pub(crate) fn reflectron_key(&mut self, code: KeyCode) -> bool {
+        let Some(mirror) = self.mirror.as_mut() else { return false };
+        let contents = self.scene.contents.clone();
+        let outcome = match code {
+            KeyCode::ArrowUp | KeyCode::KeyW => mirror.state.move_cursor(&contents, -1),
+            KeyCode::ArrowDown | KeyCode::KeyS => mirror.state.move_cursor(&contents, 1),
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE => {
+                let cursor = mirror.state.cursor;
+                return self.reflectron_press(cursor);
+            }
+            KeyCode::Backspace | KeyCode::Escape => return self.reflectron_press(reflectron::BACK),
+            KeyCode::KeyA | KeyCode::Tab => return self.reflectron_press(reflectron::DONE),
+            KeyCode::F2 => {
+                self.screenshot();
+                return true;
+            }
+            _ => reflectron::Outcome::Nothing,
+        };
+        self.reflectron_sound(outcome);
+        true
+    }
+
+    /// Un geste sur le Reflectron : une ligne par son rang, ou l'un des deux boutons.
+    pub(crate) fn reflectron_press(&mut self, what: usize) -> bool {
+        let Some(mirror) = self.mirror.as_mut() else { return false };
+        let contents = self.scene.contents.clone();
+        let outcome = match what {
+            reflectron::BACK => mirror.state.back(),
+            reflectron::DONE => {
+                self.close_reflectron();
+                return true;
+            }
+            row => mirror.state.press(&contents, row),
+        };
+        self.reflectron_sound(outcome);
+        true
+    }
+
+    fn reflectron_sound(&mut self, outcome: reflectron::Outcome) {
+        let sound = match outcome {
+            reflectron::Outcome::Nothing => return,
+            reflectron::Outcome::Moved => "uimenufocus",
+            reflectron::Outcome::Opened | reflectron::Outcome::Changed => "uimenuok",
+            reflectron::Outcome::Closed => "uimenuprevnext",
+        };
+        self.audio.play_interface(sound);
+    }
+
+    /// Valide le Reflectron : le visage passe sur la fiche et dans la machine à scripts, le
+    /// regard revient où il était, et la quête reprend.
+    fn close_reflectron(&mut self) {
+        let Some(mut mirror) = self.mirror.take() else { return };
+        let appearance = mirror.state.appearance.clone();
+        println!("[Reflectron] Visage retenu : ethnie 0x{:08X}, {}.", appearance.race, if appearance.female { "femme" } else { "homme" });
+        self.scene.machine.set_appearance(appearance.female, appearance.race);
+        self.character.appearance = Some(appearance);
+        if let Some(renderer) = self.renderer.as_mut() {
+            mirror.bust.hide(renderer);
+            let (position, yaw, pitch, field) = mirror.camera;
+            renderer.set_field_of_view(field);
+            renderer.set_camera_pose(position, yaw, pitch);
+        }
+        self.audio.play_interface("uimenuok");
+        if mirror.state.quest {
+            self.scene.machine.menu_closed(ScriptMenu::Race);
         }
         self.after_talk(true);
     }
@@ -636,6 +818,12 @@ impl App {
 
     /// Un clic, tant qu'un menu de la parole est ouvert. Rend `true` s'il l'est.
     pub(crate) fn talk_click(&mut self) -> bool {
+        if self.mirror.is_some() {
+            if let Some(hit) = self.menu.talk_at(self.cursor) {
+                self.reflectron_press(hit);
+            }
+            return true;
+        }
         if self.choice.is_some() {
             if let Some(hit) = self.menu.talk_at(self.cursor) {
                 self.choice_press(hit);
@@ -672,6 +860,12 @@ impl App {
 
     pub(crate) fn talk_hover(&mut self) {
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
+        if let Some(mirror) = self.mirror.as_mut() {
+            if index < reflectron::BACK {
+                mirror.state.cursor = index;
+            }
+            return;
+        }
         if let Some(choice) = self.choice.as_mut() {
             if index < choice.options.len() {
                 choice.cursor = index;

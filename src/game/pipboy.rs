@@ -291,8 +291,8 @@ impl PipboyScreens {
 /// Une ligne de liste : son texte, et les traits propres au gabarit qui la montre.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
-    label: String,
-    traits: Vec<(&'static str, Value)>,
+    pub(super) label: String,
+    pub(super) traits: Vec<(&'static str, Value)>,
 }
 
 impl Row {

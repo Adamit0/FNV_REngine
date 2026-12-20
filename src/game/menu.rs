@@ -147,6 +147,7 @@ pub struct Interface {
     name: Option<NameScreen>,
     tag_skills: Option<super::chargen::ChoiceScreen>,
     traits: Option<super::chargen::ChoiceScreen>,
+    reflectron: Option<super::reflectron::ReflectronScreen>,
 }
 
 impl Interface {
@@ -161,8 +162,9 @@ impl Interface {
         let name = NameScreen::build(&mut tiles);
         let tag_skills = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::TagSkills);
         let traits = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::Traits);
+        let reflectron = super::reflectron::ReflectronScreen::build(&mut tiles);
         println!(
-            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}.",
+            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}, Reflectron {}.",
             yes(start.is_some()),
             yes(loading.is_some()),
             yes(hud.is_some()),
@@ -171,9 +173,10 @@ impl Interface {
             yes(message.is_some()),
             yes(name.is_some()),
             yes(tag_skills.is_some()),
-            yes(traits.is_some())
+            yes(traits.is_some()),
+            yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron }
     }
 }
 
@@ -450,6 +453,16 @@ impl Menu {
                 if let Some((view, screen)) = choice {
                     screen.update(tiles, view);
                     let hot = tiles.draw(screen.root, list, &colors, Placement::default());
+                    self.talk_hot = screen.hot(&hot);
+                }
+                if let (Some(view), Some(screen)) = (&hud_state.reflectron, interface.reflectron.as_mut()) {
+                    screen.update(tiles, view);
+                    // Mis en page pour un écran de 1 280 × 960, comme les autres menus de la
+                    // création du personnage, et centré : sur un écran large, la tête et le
+                    // panneau restent à leur place l'un par rapport à l'autre.
+                    let scale = height / 960.0;
+                    let placement = Placement { origin: [(width - 1280.0 * scale) / 2.0, 0.0], scale, alpha: 1.0 };
+                    let hot = tiles.draw(screen.root, list, &colors, placement);
                     self.talk_hot = screen.hot(&hot);
                 }
                 if let (Some(entry), Some(screen)) = (&hud_state.name_entry, interface.name.as_mut()) {

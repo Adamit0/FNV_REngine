@@ -20,6 +20,7 @@ pub mod people;
 pub mod physics;
 pub mod pipboy;
 pub mod player;
+pub mod reflectron;
 pub mod script;
 pub mod sky;
 pub mod talk;

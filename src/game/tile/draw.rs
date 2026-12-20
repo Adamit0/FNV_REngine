@@ -205,9 +205,18 @@ impl Tiles {
                     items.push(Item { depth, order, clip, command });
                 }
             }
-            Kind::HotRect if self.value(id, k.target).truthy() => {
-                let rect = placement.rect(Rect::new(position[0], position[1], width, height));
-                hot.push(HotSpot { tile: id, rect, depth });
+            Kind::HotRect => {
+                // Une zone cliquable peut porter sa propre image : le fond qui s'allume sous une
+                // ligne du Reflectron (`RSM_list_item`, `solid.dds`), le curseur du piratage.
+                if !self.value(id, k.filename).text().trim().is_empty()
+                    && let Some(command) = self.image_command(id, position, [width, height], color, colors, placement)
+                {
+                    items.push(Item { depth, order, clip, command });
+                }
+                if self.value(id, k.target).truthy() {
+                    let rect = placement.rect(Rect::new(position[0], position[1], width, height));
+                    hot.push(HotSpot { tile: id, rect, depth });
+                }
             }
             _ => {}
         }

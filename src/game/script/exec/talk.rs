@@ -332,6 +332,20 @@ impl Machine {
         self.player.perks = traits.into_iter().map(|t| (t, 1)).collect();
     }
 
+    /// Le sexe et l'ethnie que le joueur s'est choisis au Reflectron.
+    pub fn set_appearance(&mut self, female: bool, race: u32) {
+        self.player.female = female;
+        self.player.race = race;
+    }
+
+    /// L'ethnie d'un personnage ; celle du joueur s'il en a choisi une.
+    fn race_of(&self, form: u32) -> u32 {
+        match form == self.player_form && self.player.race != 0 {
+            true => self.player.race,
+            false => self.facts_of(form).map_or(0, |f| f.race),
+        }
+    }
+
     /// Recopie une caractéristique du joueur, par son numéro : la fiche du personnage est
     /// tenue ailleurs, les scripts lisent celle-ci.
     pub fn set_actor_value(&mut self, code: u32, value: f32) {
@@ -515,6 +529,9 @@ impl Machine {
             },
             // GetIsSex, GetPCIsSex : 0 homme, 1 femme.
             70 => of(self.female(who) == (a == 1)),
+            // GetIsRace, GetPCIsRace.
+            69 => of(self.race_of(who) == a),
+            130 => of(self.race_of(self.player_form) == a),
             131 => of(self.player.female == (a == 1)),
             // GetInCell.
             67 => match who == self.player_form {

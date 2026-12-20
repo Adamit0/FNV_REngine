@@ -40,7 +40,7 @@ use crate::formats::nif::{self, NifModel, NifSubMesh};
 use crate::render::texture::{self, PreparedTexture};
 use crate::render::world::{HEAD_BONE, SKELETON_MESH};
 use crate::vfs::VirtualFileSystem;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 const MODEL_PREFIX: &str = "pnj:";
 pub const TEXTURE_PREFIX: &str = "visage:";
@@ -81,6 +81,39 @@ fn texture_key(owner: u32, base: &str) -> String {
     format!("{TEXTURE_PREFIX}{owner:08x}:{base}")
 }
 
+/// Les visages du joueur au Reflectron, chacun sous un numéro à lui.
+///
+/// Le joueur n'est pas un record du plugin qu'on relit : son visage change à chaque geste du
+/// Reflectron. Chaque version reçoit un numéro dans l'octet `FF`, celui que le jeu réserve aux
+/// formulaires créés en cours de partie et qu'aucun plugin n'emploie : les caches de maillages
+/// et de textures, qui rangent tout par clé, voient donc un personnage neuf à chaque version et
+/// n'ont rien à oublier.
+pub const PLAYER_FACES: u32 = 0xFF00_0000;
+/// Combien de versions rester capable de relire : celle qu'on montre, et celles dont un
+/// chargement en cours pourrait encore demander une pièce.
+const PLAYER_VERSIONS: usize = 4;
+static PLAYER: Mutex<Vec<(u32, Actor)>> = Mutex::new(Vec::new());
+
+/// Range une version du visage du joueur, et rend le numéro sous lequel la charger.
+pub fn register_player(actor: Actor) -> u32 {
+    let mut versions = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = versions.last().map_or(PLAYER_FACES, |&(owner, _)| PLAYER_FACES | ((owner + 1) & 0x00FF_FFFF));
+    versions.push((owner, actor));
+    if versions.len() > PLAYER_VERSIONS {
+        versions.remove(0);
+    }
+    owner
+}
+
+/// Le personnage dont `owner` désigne le visage : une version du joueur, ou un record.
+fn actor_of(contents: &EsmContents, owner: u32) -> Option<Actor> {
+    if owner & 0xFF00_0000 == PLAYER_FACES {
+        let versions = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+        return versions.iter().find(|(o, _)| *o == owner).map(|(_, actor)| actor.clone());
+    }
+    contents.resolved_actor(owner)
+}
+
 /// Le personnage dont un habitant porte le visage : lui-même, ou le patron dont il reprend les
 /// traits.
 pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
@@ -99,7 +132,7 @@ pub fn read_model(vfs: &VirtualFileSystem, contents: &EsmContents, key: &str) ->
     };
     let Some(key) = parse_key(key) else { return parse(key) };
     let mut model = parse(key.path)?;
-    if let Some(actor) = contents.resolved_actor(key.owner) {
+    if let Some(actor) = actor_of(contents, key.owner) {
         wear(vfs, contents, &actor, key, &mut model);
     }
     Ok(model)
@@ -398,7 +431,7 @@ fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> O
             return Some(Detail { texels, width, height });
         }
     }
-    let actor = contents.resolved_actor(owner)?;
+    let actor = actor_of(contents, owner)?;
     let face = features(contents, &actor)?;
     let head = contents.races.get(&actor.race)?.body(actor.female).head.as_deref()?;
     let bytes = vfs.read_mesh(&sibling(head, "", "egt")).ok()?;

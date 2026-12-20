@@ -97,6 +97,10 @@ pub enum Cmd {
     Competences,
     /// Ouvrir l'écran des traits, ce que fait `ShowTraitMenu` chez Doc.
     Traits,
+    /// Ouvrir le Reflectron, ce que fait `ShowRaceMenu` chez Doc, puis y choisir des lignes dans
+    /// l'ordre : `reflectron 0 2` ouvre l'ethnie et prend la troisième. `retour` revient aux
+    /// catégories.
+    Reflectron(Vec<usize>),
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -174,6 +178,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 
         "competences" | "compétences" | "tagskills" | "showtagskillsmenu" => Ok(Cmd::Competences),
         "traits" | "showtraitmenu" => Ok(Cmd::Traits),
+        "reflectron" | "showracemenu" => args
+            .iter()
+            .map(|raw| match raw.to_lowercase().as_str() {
+                "retour" | "back" => Ok(crate::game::reflectron::BACK),
+                other => other.parse::<usize>().map_err(|_| format!("reflectron : ligne invalide '{raw}'")),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Cmd::Reflectron),
 
         "vigueur" | "special" | "showlovetestermenu" => match args.first() {
             None => Ok(Cmd::Vigueur(0)),
@@ -291,6 +303,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
     ("competences", "choisir les trois compétences marquées"),
     ("traits", "choisir jusqu'à deux traits"),
+    ("reflectron [ligne…]", "se refaire un visage, et y choisir des lignes"),
     ("erase", "vider le journal"),
     ("quit", "fermer le jeu"),
 ];

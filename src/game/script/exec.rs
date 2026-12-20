@@ -173,9 +173,12 @@ pub struct PlayerState {
     /// Les notes ramassées, dans l'ordre.
     pub notes: Vec<u32>,
     pub controls_disabled: bool,
-    /// Le personnage est une femme : `SexChange`, au réveil, le décide.
+    /// Le personnage est une femme : `SexChange`, au réveil, le décide, puis le Reflectron.
     #[serde(default)]
     pub female: bool,
+    /// Son ethnie (`RACE`), choisie au Reflectron, ou 0 : celle du record du joueur.
+    #[serde(default)]
+    pub race: u32,
     /// Les compétences marquées, par FormID d'`AVIF`.
     #[serde(default)]
     pub tags: Vec<u32>,

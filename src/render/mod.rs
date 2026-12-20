@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod face;
 pub mod interior;
+pub mod bust;
 pub mod machine;
 pub mod particles;
 pub mod shaders;

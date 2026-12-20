@@ -59,6 +59,8 @@ pub struct HudState {
     pub machine: bool,
     /// L'écran des compétences marquées ou celui des traits, quand la quête l'ouvre.
     pub choice: Option<(super::chargen::Chooser, super::chargen::ChoiceView)>,
+    /// Le Reflectron, quand la quête l'ouvre.
+    pub reflectron: Option<super::reflectron::ReflectronView>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.

@@ -670,6 +670,15 @@ pub struct Race {
     /// mesuré sur Cliff Briscoe, sa teinte précalculée n'est retrouvée qu'en sommant ses `FGTS`
     /// et ceux de sa race (écart moyen de 1,9 niveau sur 255, contre 40 avec les siens seuls).
     pub face: [FaceGen; 2],
+    /// Son nom (`FULL`), celui que le Reflectron affiche : « Blanc », « Hispanique »…
+    pub name: String,
+    /// Bit 0 des drapeaux de `DATA` : le joueur peut la choisir. Quatre races du plugin le sont,
+    /// les quatre jeunes ; leurs versions âgées et les goules ne le sont pas.
+    pub playable: bool,
+    /// Les coiffures que le Reflectron propose pour elle (`HNAM`), dans l'ordre du plugin.
+    pub hairs: Vec<u32>,
+    /// Les yeux qu'il propose (`ENAM`).
+    pub eyes: Vec<u32>,
 }
 
 impl Race {
@@ -725,6 +734,38 @@ pub struct Hair {
     /// Sa texture (`ICON`). Plusieurs coiffures partagent un maillage — `HairBase.nif` sert à la
     /// moitié des hommes de la Mojave — et ne se distinguent que par elle.
     pub texture: Option<String>,
+    /// Son nom au Reflectron (`FULL`).
+    pub name: String,
+    /// `DATA` : 1 jouable, 2 pas pour les hommes, 4 pas pour les femmes.
+    pub flags: u8,
+}
+
+/// Ce que le Reflectron sait d'un choix du plugin — des yeux (`EYES`) ou un élément du visage
+/// (`HDPT`) : son nom, ses drapeaux, et ce qu'il assemble.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Feature {
+    pub name: String,
+    /// `DATA`, comme pour les coiffures : 1 jouable, 2 pas pour les hommes, 4 pas pour les
+    /// femmes.
+    pub flags: u8,
+    /// Les éléments qu'un `HDPT` assemble (`HNAM`) : les barbes « mixtes » du plugin n'ont pas
+    /// de maillage à elles, mais une moustache et un bouc.
+    pub parts: Vec<u32>,
+    /// Son maillage, s'il en a un.
+    pub model: String,
+}
+
+/// Les drapeaux communs aux coiffures, aux yeux et aux éléments du visage.
+pub mod choice {
+    pub const PLAYABLE: u8 = 1;
+    pub const NOT_MALE: u8 = 2;
+    pub const NOT_FEMALE: u8 = 4;
+
+    /// Le joueur peut-il porter ce choix, de ce sexe ?
+    pub fn offered(flags: u8, female: bool) -> bool {
+        let refused = if female { NOT_FEMALE } else { NOT_MALE };
+        flags & PLAYABLE != 0 && flags & refused == 0
+    }
 }
 
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
@@ -1265,6 +1306,10 @@ pub struct EsmContents {
     pub hairs: HashMap<u32, Hair>,
     /// Yeux (`EYES`) : FormID -> texture de l'iris.
     pub eyes: HashMap<u32, String>,
+    /// Le nom et les drapeaux des mêmes yeux, pour le Reflectron.
+    pub eye_features: HashMap<u32, Feature>,
+    /// Les éléments du visage (`HDPT`) : sourcils, barbes, moustaches.
+    pub head_parts: HashMap<u32, Feature>,
     /// Sons (`SOUN`), indexés par FormID.
     pub sounds: HashMap<u32, Sound>,
     /// Sons indexés par identifiant d'éditeur en minuscules.
@@ -1853,7 +1898,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"HAIR" => {
                 if let Some(model) = string_subrecord(body, b"MODL").filter(|m| !m.is_empty()) {
                     let texture = string_subrecord(body, b"ICON").filter(|t| !t.is_empty());
-                    out.hairs.insert(form_id, Hair { model, texture });
+                    let name = string_subrecord(body, b"FULL").unwrap_or_default();
+                    let flags = subrecord(body, b"DATA").and_then(|d| d.first().copied()).unwrap_or(0);
+                    out.hairs.insert(form_id, Hair { model, texture, name, flags });
                 }
             }
 
@@ -1861,6 +1908,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 if let Some(texture) = string_subrecord(body, b"ICON").filter(|t| !t.is_empty()) {
                     out.eyes.insert(form_id, texture);
                 }
+                out.eye_features.insert(form_id, parse_feature(body));
             }
 
             // Les personnages et les créatures. `MODL` est absent des `NPC_` : leur corps
@@ -2070,6 +2118,11 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
+                }
+                // Un élément du visage garde aussi sa place parmi les objets de base, où le
+                // corps des personnages va chercher son maillage.
+                if sig == b"HDPT" {
+                    out.head_parts.insert(form_id, parse_feature(body));
                 }
 
                 if let Some(model) = string_subrecord(body, b"MODL") {
@@ -2530,6 +2583,16 @@ fn parse_climate(body: &[u8]) -> Climate {
 /// Les deux sections ne rangent même pas leurs sous-records pareil — la tête donne `MODL` avant
 /// `ICON`, le corps l'inverse — ce qui est sans importance tant qu'on retient le dernier `INDX`
 /// vu et qu'on réagit au `MODL` où qu'il tombe.
+/// Le nom, les drapeaux et les éléments d'un `EYES` ou d'un `HDPT`.
+fn parse_feature(body: &[u8]) -> Feature {
+    Feature {
+        name: string_subrecord(body, b"FULL").unwrap_or_default(),
+        flags: subrecord(body, b"DATA").and_then(|d| d.first().copied()).unwrap_or(0),
+        parts: subrecords(body).filter(|&(sig, data)| sig == b"HNAM" && data.len() >= 4).map(|(_, d)| u32_at(d, 0)).collect(),
+        model: string_subrecord(body, b"MODL").unwrap_or_default(),
+    }
+}
+
 fn parse_race(body: &[u8]) -> Race {
     /// Numéro du morceau de tête qui porte le visage.
     const HEAD: u32 = 0;
@@ -2570,6 +2633,11 @@ fn parse_race(body: &[u8]) -> Race {
                 race.default_hair = [u32_at(data, 0), u32_at(data, 4)];
             }
             b"INDX" if data.len() >= 4 => index = u32_at(data, 0),
+            b"FULL" if race.name.is_empty() => race.name = decode_string(data),
+            // Les bonus de compétences, les tailles et les poids, puis les drapeaux.
+            b"DATA" if data.len() >= 36 => race.playable = u32_at(data, 32) & 1 != 0,
+            b"HNAM" => race.hairs = (0..data.len() / 4).map(|i| u32_at(data, i * 4)).collect(),
+            b"ENAM" => race.eyes = (0..data.len() / 4).map(|i| u32_at(data, i * 4)).collect(),
             b"MODL" => {
                 let path = decode_string(data);
                 if path.is_empty() {

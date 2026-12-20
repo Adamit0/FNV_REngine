@@ -1364,11 +1364,21 @@ pub(super) fn dress(
     base_id: u32,
     on_head: &mut HashSet<String>,
 ) -> Dressed {
-    use esm::biped;
+    match contents.resolved_actor(base_id) {
+        Some(actor) => dress_actor(contents, &actor, base_id, on_head),
+        None => Dressed::default(),
+    }
+}
 
-    let Some(actor) = contents.resolved_actor(base_id) else {
-        return Dressed::default();
-    };
+/// [`dress`], pour un personnage déjà résolu : celui du plugin, ou le joueur tel que le
+/// Reflectron le refait. `base_id` est celui dont il porte le visage.
+pub(super) fn dress_actor(
+    contents: &esm::EsmContents,
+    actor: &esm::Actor,
+    base_id: u32,
+    on_head: &mut HashSet<String>,
+) -> Dressed {
+    use esm::biped;
 
     // Une créature porte son maillage entier : ni race ni vêtements à composer.
     let Some(race) = contents.races.get(&actor.race) else {
@@ -1386,7 +1396,7 @@ pub(super) fn dress(
     let mut covered = 0u32;
     // Ce qui porte le visage — le crâne, les yeux, la coiffure, la peau — se charge sous une clé
     // propre au personnage : chacun a sa forme et sa teinte. Voir `face`.
-    let owner = face::face_owner(&actor, base_id);
+    let owner = face::face_owner(actor, base_id);
 
     // L'inventaire ne cite qu'exceptionnellement un vêtement : il cite des listes de
     // niveau, qu'il faut dérouler jusqu'aux `ARMO` qu'elles finissent par contenir.
