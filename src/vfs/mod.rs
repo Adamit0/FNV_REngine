@@ -106,10 +106,6 @@ impl VirtualFileSystem {
 
         // Ordre de chargement : base -> DLC -> archives inconnues (mods), puis inversion pour
         // que la recherche parte du plus prioritaire.
-        let mut load_order: Vec<String> = Vec::new();
-        load_order.extend(BASE_ARCHIVES.iter().map(|s| s.to_string()));
-        load_order.extend(DLC_ARCHIVES.iter().map(|s| s.to_string()));
-
         let mut extra: Vec<String> = std::fs::read_dir(&data_path)
             .into_iter()
             .flatten()
@@ -119,11 +115,21 @@ impl VirtualFileSystem {
                 let is_bsa = Path::new(&name)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("bsa"));
-                let already_known = load_order.iter().any(|k| k.eq_ignore_ascii_case(&name));
-                (is_bsa && !already_known).then_some(name)
+                (is_bsa && e.path().is_file()).then_some(name)
             })
             .collect();
         extra.sort();
+
+        // Retirer les variantes officielles de la liste des mods. Le nom exact gagne,
+        // sinon le premier dans l'ordre trié. Si la lecture du dossier échoue, tenter
+        // le nom usuel.
+        let mut load_order = Vec::new();
+        for &official in BASE_ARCHIVES.iter().chain(DLC_ARCHIVES) {
+            let actual = extra
+                .extract_if(.., |name| name.eq_ignore_ascii_case(official))
+                .min_by_key(|name| name != official);
+            load_order.push(actual.unwrap_or_else(|| official.to_owned()));
+        }
         if !extra.is_empty() {
             println!("[VFS] {} archive(s) hors liste officielle détectée(s) (mods) : {}", extra.len(), extra.join(", "));
         }
@@ -329,4 +335,65 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VirtualFileSystem;
+    use std::fs;
+
+    fn read_marker(archives: &[(&str, u8)]) -> Vec<u8> {
+        // BSA 104 minimale : un dossier Test, un fichier Marque.bin non compressé.
+        let mut bsa = b"BSA\0".to_vec();
+        for word in [
+            104_u32, 36, 3, 1, 1, 5, 11, 0, // en-tête
+            0, 0, 1, 63,                    // dossier
+        ] {
+            bsa.extend(word.to_le_bytes());
+        }
+        bsa.extend(b"\x05Test\0");
+        // Un fichier d'un octet à l'offset 85.
+        for word in [0_u32, 0, 1, 85] {
+            bsa.extend(word.to_le_bytes());
+        }
+        bsa.extend(b"Marque.bin\0");
+
+        let id = std::thread::current().id();
+        let dir = std::env::temp_dir().join(format!("fnv-vfs-{}-{id:?}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for &(name, marker) in archives {
+            bsa.push(marker);
+            fs::write(dir.join(name), &bsa).unwrap();
+            bsa.pop();
+        }
+        let bytes = VirtualFileSystem::mount(&dir).and_then(|vfs| vfs.read("Test/Marque.bin"));
+        fs::remove_dir_all(dir).unwrap();
+        bytes.unwrap()
+    }
+
+    #[test]
+    fn mounts_mixed_case_update() {
+        assert_eq!(read_marker(&[("uPDATE.BSA", 1)]), [1]);
+    }
+
+    #[test]
+    fn preserves_archive_priority_with_mixed_case_names() {
+        let files = [
+            ("Fallout - Misc.bsa", 1),
+            ("uPDATE.BSA", 2),
+            ("deadmoney - MAIN.BSA", 3),
+            ("a.bsa", 4),
+            ("Z.bsa", 5),
+        ];
+        assert_eq!(read_marker(&files[..2]), [2]);
+        assert_eq!(read_marker(&files[..3]), [3]);
+        assert_eq!(read_marker(&files), [4]);
+    }
+
+    #[test]
+    fn prefers_exact_official_name_then_first_variant_in_lexical_order() {
+        // Le gagnant est écrit en dernier pour les disques insensibles à la casse.
+        assert_eq!(read_marker(&[("update.bsa", 1), ("UPDATE.BSA", 2)]), [2]);
+        assert_eq!(read_marker(&[("UPDATE.BSA", 2), ("Update.bsa", 3)]), [3]);
+    }
 }
