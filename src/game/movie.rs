@@ -28,6 +28,15 @@ pub const IMAGE_KEY: &str = "<cinematique>";
 /// La cinématique d'ouverture, celle que `VCG00` lance par `PlayBink "FNVIntro.bik"`.
 pub const INTRO: &str = "FNVIntro.bik";
 
+/// Lecture et captures partagent la même ouverture. Même pour une seule image,
+/// inutile de copier toute la vidéo en mémoire.
+pub(crate) fn map_video(data: &Path, name: &str) -> Result<memmap2::Mmap, String> {
+    let file = crate::vfs::open_video(data, name)
+        .map_err(|e| format!("{} : {e}", data.join("Video").join(name).display()))?;
+    // SAFETY : les vidéos du jeu ne sont pas réécrites pendant qu'on les lit.
+    unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())
+}
+
 /// Images décodées d'avance. Trois suffisent à absorber un à-coup du fil de décodage ; davantage
 /// ne ferait que tenir 3,7 Mo de mémoire de plus par image.
 const AHEAD: usize = 3;
@@ -60,10 +69,7 @@ impl Drop for Movie {
 impl Movie {
     /// Ouvre une vidéo de `Data\Video` et lance son décodage.
     pub fn open(data: &Path, name: &str) -> Result<Self, String> {
-        let path = data.join("Video").join(name);
-        let file = std::fs::File::open(&path).map_err(|e| format!("{} : {e}", path.display()))?;
-        // SAFETY : les vidéos du jeu ne sont pas réécrites pendant qu'on les lit.
-        let map = Arc::new(unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?);
+        let map = Arc::new(map_video(data, name)?);
         let header = Arc::new(bink::parse_header(&map)?);
         println!(
             "[Vidéo] {name} : {}x{}, {} images ({:.0} s), {} piste(s) son.",
@@ -181,16 +187,20 @@ impl Movie {
     /// La vidéo est arrivée au bout : sa dernière image a fait son temps, ou le décodage s'est
     /// arrêté et il ne reste rien à montrer.
     pub fn finished(&self) -> bool {
-        let Some(clock) = self.clock else { return false };
-        let elapsed = clock.elapsed().as_secs_f64();
-        elapsed >= self.frame_count as f64 * self.frame_duration || (self.exhausted && self.next.is_none())
+        self.clock.is_some_and(|clock| self.finished_at(clock.elapsed().as_secs_f64()))
+    }
+
+    fn finished_at(&self, elapsed: f64) -> bool {
+        // Le canal se ferme dès l'envoi de la dernière image. La retirer à cet instant
+        // la ferait disparaître avant le dessin et couperait aussi la fin du son.
+        let interrupted = self.exhausted && self.shown.is_none_or(|i| i + 1 < self.frame_count);
+        interrupted || elapsed >= self.frame_count as f64 * self.frame_duration
     }
 
     /// Décode d'un trait l'image affichée à `seconds` : pour une capture, qui n'a pas le temps
     /// d'attendre.
     pub fn frame_at(data: &Path, name: &str, seconds: f64) -> Result<(Vec<u8>, u32, u32), String> {
-        let path = data.join("Video").join(name);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{} : {e}", path.display()))?;
+        let bytes = map_video(data, name)?;
         let header = bink::parse_header(&bytes)?;
         let target = ((seconds / header.frame_duration()) as usize).min(header.frames.len() - 1);
         let mut decoder = VideoDecoder::new(&header);
@@ -237,4 +247,50 @@ fn decode_audio(data: &[u8], header: &Header, cancelled: &AtomicBool) -> Option<
         samples.len() as f64 / decoder.channels() as f64 / decoder.rate() as f64
     );
     Some(Arc::new(Clip { samples, channels: decoder.channels() as u16, rate: decoder.rate() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le décodeur a déjà envoyé ses images et fermé le canal.
+    fn movie(announced: usize, decoded: usize) -> Movie {
+        let (tx, frames) = sync_channel(decoded);
+        for i in 0..decoded {
+            tx.send((i, vec![i as u8])).unwrap();
+        }
+        Movie {
+            width: 1,
+            height: 1,
+            frame_duration: 0.04,
+            frame_count: announced,
+            frames,
+            audio: None,
+            cancel_audio: Arc::new(AtomicBool::new(false)),
+            next: None,
+            exhausted: false,
+            shown: None,
+            clock: None,
+        }
+    }
+
+    #[test]
+    fn last_frame_stays_until_its_deadline() {
+        let mut film = movie(1, 1);
+        assert!(!film.finished());
+        film.start();
+        assert_eq!(film.frame_due(), Some(vec![0]));
+        assert!(!film.finished_at(0.039));
+        assert!(film.finished_at(0.040));
+    }
+
+    #[test]
+    fn interrupted_movie_ends_without_waiting_for_missing_frames() {
+        for decoded in 0..=1 {
+            let mut film = movie(50, decoded);
+            film.start();
+            film.frame_due();
+            assert!(film.finished_at(0.001));
+        }
+    }
 }

@@ -20,7 +20,6 @@
 //!   l'appelant (`render::world`), pas au parseur.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -1580,7 +1579,7 @@ pub fn load(path: &Path) -> io::Result<EsmContents> {
 /// menu principal doit s'afficher tout de suite, et il n'a besoin que de trois groupes minuscules
 /// au milieu des 246 Mo du plugin — le monde, lui, attendra que le joueur demande à y entrer.
 pub fn load_groups(path: &Path, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmContents> {
-    let file = File::open(path)?;
+    let file = crate::vfs::open_disk_file(path)?;
     // SÛRETÉ : comme pour les .bsa, on mappe en lecture seule un fichier d'installation que
     // rien ne modifie pendant l'exécution.
     let mmap = unsafe { Mmap::map(&file)? };
@@ -3749,6 +3748,44 @@ mod tests {
         push_subrecord(&mut b, b"EDID", &with_nul);
         push_subrecord(&mut b, b"DATA", data);
         b
+    }
+
+    // Un réglage distinct par plugin indique lequel le moteur a réellement lu.
+    fn plugin_marker(plugins: &[(&str, f32)]) -> io::Result<f32> {
+        use std::fs;
+
+        let id = std::thread::current().id();
+        let dir = std::env::temp_dir().join(format!("fnv-esm-{}-{id:?}", std::process::id()));
+        fs::create_dir(&dir)?;
+        for &(name, value) in plugins {
+            let mut record = Vec::new();
+            push_record(&mut record, b"GMST", 1, 0, &gmst_body("fMarker", value.to_le_bytes()));
+            let mut plugin = Vec::new();
+            push_group(&mut plugin, 0, u32::from_le_bytes(*b"GMST"), &record);
+            fs::write(dir.join(name), plugin)?;
+        }
+        let result = load_groups(&dir.join("FalloutNV.esm"), Some(INTERFACE_GROUPS));
+        fs::remove_dir_all(dir)?;
+        result.map(|esm| esm.setting("fMarker", 0.0))
+    }
+
+    #[test]
+    fn loads_plugin_with_different_case() {
+        assert_eq!(plugin_marker(&[("falloutnv.ESM", 1.0)]).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn prefers_exact_plugin_name_then_first_variant() {
+        // Écrire le gagnant en dernier pour les disques insensibles à la casse.
+        let names = [("falloutnv.esm", 1.0), ("FALLOUTNV.ESM", 2.0), ("FalloutNV.esm", 3.0)];
+        assert_eq!(plugin_marker(&names[..2]).unwrap(), 2.0);
+        assert_eq!(plugin_marker(&names).unwrap(), 3.0);
+    }
+
+    #[test]
+    fn missing_plugin_stays_missing() {
+        let err = plugin_marker(&[("FalloutNV.esp", 1.0)]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
     /// Le préfixe du nom décide de la lecture des quatre octets : les mêmes bits valent 3.0 sous
