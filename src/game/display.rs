@@ -67,11 +67,12 @@ pub struct Display {
     pub vsync: bool,
     pub limit: u32,
     pub scale: Scale,
+    mip_skip: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default() }
+        Self { vsync: true, limit: 0, scale: Scale::default(), mip_skip: 0 }
     }
 }
 
@@ -87,6 +88,19 @@ impl Display {
 
     pub fn at_max(self) -> bool {
         self.limit == RATES[RATES.len() - 1]
+    }
+
+    pub fn mip_skip(self) -> u32 {
+        self.mip_skip
+    }
+
+    /// Vers la droite, la qualité augmente donc on saute moins de niveaux.
+    pub fn adjust_textures(&mut self, direction: Option<i32>) {
+        self.mip_skip = match direction {
+            Some(n) if n < 0 => (self.mip_skip + 1).min(2),
+            None if self.mip_skip == 0 => 2,
+            _ => self.mip_skip.saturating_sub(1),
+        };
     }
 }
 
@@ -105,6 +119,9 @@ impl Settings for Display {
         if let Some(n @ 50..=100) = ini.get(Self::SECTION, "iRenderScale").and_then(|s| s.parse().ok()) {
             value.scale.percent = n;
         }
+        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iTexMipMapSkip").and_then(|s| s.parse().ok()) {
+            value.mip_skip = n;
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -122,6 +139,7 @@ impl Settings for Display {
             ("iFPSLimit", self.limit.to_string()),
             ("iRenderScale", self.scale.percent.to_string()),
             ("bFSR1", u8::from(self.scale.fsr).to_string()),
+            ("iTexMipMapSkip", self.mip_skip.to_string()),
         ]
     }
 }
@@ -130,6 +148,23 @@ impl Settings for Display {
 mod tests {
     use super::*;
     use crate::preferences::{personal, updated};
+
+    #[test]
+    fn texture_quality_uses_only_the_three_original_settings() {
+        let mut d = Display::default();
+        assert_eq!(d.mip_skip(), 0);
+        for skip in [2, 1, 0] {
+            d.adjust_textures(None);
+            assert_eq!(d.mip_skip(), skip);
+            assert_eq!(personal(&updated("", d), Display::default()), d);
+        }
+        let ini = "[display]\nitexmipmapskip=1\niRenderScale=67\nbFSR1=1";
+        let normal = personal(ini, d);
+        assert_eq!(normal.mip_skip(), 1);
+        for bad in ["3", "-1", "1.5", ""] {
+            assert_eq!(personal(&format!("[Display]\niTexMipMapSkip={bad}"), normal), normal);
+        }
+    }
 
     #[test]
     fn each_limit_has_its_own_period_and_survives_reloading() {

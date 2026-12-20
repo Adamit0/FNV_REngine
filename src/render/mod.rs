@@ -1834,6 +1834,7 @@ impl Renderer {
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
+        self.textures.next_mip_skip = display.mip_skip();
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;

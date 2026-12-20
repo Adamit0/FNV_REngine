@@ -12,6 +12,7 @@ mod tests;
 
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
+const TEXTURE_QUALITY: [&str; 3] = ["Élevée", "Normale", "Basse"];
 
 use Page::{Categories, Closed, Edit};
 use Section::{Audio, Controls, Display};
@@ -45,7 +46,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit, Scale, Fsr],
+            Display => &[Vsync, Limit, Scale, Fsr, Textures],
         }
     }
 }
@@ -60,6 +61,7 @@ enum Field {
     Limit,
     Scale,
     Fsr,
+    Textures,
 }
 
 impl Field {
@@ -80,6 +82,7 @@ impl Field {
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
             Self::Fsr => ("sFSR1", "FSR 1"),
+            Self::Textures => ("sTextureSize", "Textures"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -179,6 +182,7 @@ impl Options {
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
+            Some(Field::Textures) => self.display.current.adjust_textures(step),
             Some(Field::Fsr) => {
                 let scale = &mut self.display.current.scale;
                 scale.set_fsr(toggle(scale.fsr()));
@@ -389,17 +393,28 @@ impl Panel {
             let toggle = (!field.gauge()).then(|| tiles.find(row, "lb_toggle_value")).flatten();
             if let Some(value) = toggle {
                 // Garder les flèches au même endroit quand la valeur change.
-                let samples = match field {
-                    Field::Limit => [UNLIMITED, "360"],
-                    Field::Scale => ["100 %", "85 %"],
-                    _ => [self.values[0].as_str(), self.values[1].as_str()],
+                let samples: &[&str] = match field {
+                    Field::Limit => &[UNLIMITED, "360"],
+                    Field::Scale => &["100 %", "85 %"],
+                    Field::Textures => &TEXTURE_QUALITY,
+                    _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
-                for sample in samples {
+                for &sample in samples {
                     tiles.set(row, "user0", sample);
                     space = space.max(tiles.num(value, "width") / 2.0);
                 }
                 tiles.set(row, "user4", space.ceil());
+                // Avec une police large, l'espacement requis par « Normale »
+                // peut repousser la flèche droite hors du cadre de sélection.
+                if let Some(right) = tiles.find(row, "lb_toggle_right") {
+                    let width = tiles.num(row, "width");
+                    let arrow = tiles.num(right, "width");
+                    let over = tiles.num(right, "x") + 2.0 * arrow - width;
+                    if width > 0.0 && over > 0.0 {
+                        tiles.set(value, "_x", tiles.num(value, "_x") - over);
+                    }
+                }
             }
             let (area, left, right) = if !field.gauge() {
                 (("lb_toggle_value", Hit::Row(i)), "lb_toggle_left", "lb_toggle_right")
@@ -463,6 +478,11 @@ impl Panel {
             self.show(tiles, section, state.selected);
             for (i, &row) in self.list.items.iter().enumerate() {
                 let arrows = match section.rows()[i] {
+                    Field::Textures => {
+                        let skip = state.display.current.mip_skip();
+                        tiles.set(row, "user0", TEXTURE_QUALITY[skip as usize]);
+                        skip as i32
+                    }
                     Field::Scale => {
                         let percent = state.display.current.scale.percent();
                         tiles.set(row, "user0", format!("{percent} %"));

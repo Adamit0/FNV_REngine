@@ -65,6 +65,14 @@ Le [portage WGSL](src/render/fsr.wgsl) reprend
 [FidelityFX Super Resolution 1.0.2 d’AMD](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)
 sous licence MIT. La notice figure en tête du fichier.
 
+La qualité des **textures** prend effet au prochain chargement de scène.
+**Élevée** conserve la définition d’origine. **Normale** et **Basse** sautent
+respectivement un et deux niveaux du DDS, dans la limite des niveaux utilisables.
+Pour une texture de 1024 × 1024 avec une chaîne complète, cela donne 512 × 512
+et 256 × 256. Les images à un seul niveau, les menus et les polices gardent
+leur taille. Dans `[Display]`, `iTexMipMapSkip` vaut 0 pour **Élevée**, 1 pour
+**Normale** et 2 pour **Basse**.
+
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
 enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous
 `Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ

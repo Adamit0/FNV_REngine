@@ -295,12 +295,14 @@ fn load_texture(
     queue: &wgpu::Queue,
     textures: &mut TextureManager,
 ) -> Option<Arc<wgpu::BindGroup>> {
-    if let Some(cached) = textures.get(path) {
+    // Les XML peuvent désigner une image hors des dossiers habituels du menu.
+    let key = format!("{}{path}", texture::UI_PREFIX);
+    if let Some(cached) = textures.get(&key) {
         return Some(cached);
     }
     let bytes = vfs.read_texture(path).ok()?;
     let prepared = texture::prepare(bytes, textures.supports_bc())?;
-    Some(textures.insert(device, queue, path, prepared))
+    Some(textures.insert(device, queue, &key, prepared))
 }
 
 /// Une suite de quads partageant la même texture, donc dessinables d'un seul appel.

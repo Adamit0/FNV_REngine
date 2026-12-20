@@ -6,7 +6,7 @@
 //! 1. **Les blocs compressés partent tels quels vers le GPU.** Une diffuse 1024x1024 en DXT1
 //!    occupe 512 Ko de VRAM au lieu de 4 Mo, et on économise la décompression CPU de chaque
 //!    texture au chargement.
-//! 2. **La chaîne de mips du fichier est uploadée en entier.** Sans elle, le sol et les objets
+//! 2. **On conserve les mips à partir de la qualité choisie.** Sans eux, le sol et les objets
 //!    lointains scintillaient à chaque mouvement de caméra, et chaque pixel affiché tapait dans
 //!    une texture pleine résolution — le pire cas pour le cache de texture du GPU.
 //! 3. **Les textures sont dédupliquées par chemin.** Des centaines de modèles partagent les
@@ -17,6 +17,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::formats::dds::{self, DdsFormat};
+
+// Une image de menu peut aussi servir au décor, avec une autre résolution.
+pub(super) const UI_PREFIX: &str = "ui:";
 
 /// Une texture décodée côté CPU, prête à être uploadée. Volontairement `Send` : la préparation
 /// (lecture VFS + décodage) tourne sur les threads rayon, l'upload sur le thread GPU.
@@ -36,13 +39,6 @@ impl PreparedTexture {
         match self {
             PreparedTexture::Dds(img) => img.has_alpha,
             PreparedTexture::Rgba8 { .. } => true,
-        }
-    }
-
-    fn dimensions(&self) -> (u32, u32) {
-        match self {
-            PreparedTexture::Dds(img) => (img.width, img.height),
-            PreparedTexture::Rgba8 { width, height, .. } => (*width, *height),
         }
     }
 }
@@ -90,6 +86,10 @@ pub struct TextureManager {
     default: Arc<wgpu::BindGroup>,
     supports_bc: bool,
     uploaded_bytes: u64,
+    // Appliquer le choix à la prochaine scène, une fois le cache vidé. Sinon
+    // deux objets chargés dans la même pièce pourraient avoir des qualités différentes.
+    mip_skip: u32,
+    pub(super) next_mip_skip: u32,
 }
 
 impl TextureManager {
@@ -139,6 +139,8 @@ impl TextureManager {
             default,
             supports_bc,
             uploaded_bytes: 0,
+            mip_skip: 0,
+            next_mip_skip: 0,
         }
     }
 
@@ -154,7 +156,7 @@ impl TextureManager {
         self.cache.len()
     }
 
-    /// Mémoire GPU consommée par les textures uploadées, en octets.
+    /// Somme des octets transmis au GPU depuis le dernier changement de scène.
     pub fn uploaded_bytes(&self) -> u64 {
         self.uploaded_bytes
     }
@@ -231,20 +233,26 @@ impl TextureManager {
         key: &str,
         prepared: PreparedTexture,
     ) -> Option<wgpu::TextureView> {
-        let (width, height) = prepared.dimensions();
+        // Le tri des transparences a déjà vu l'alpha du niveau d'origine.
+        // La réduction ne change que la texture créée, sans recopier ses pixels.
+        let (format, width, height, levels) = match &prepared {
+            PreparedTexture::Dds(img) => {
+                let levels = mip_levels(img, key, self.mip_skip)?;
+                let (w, h, _) = img.mip(levels.start as usize)?;
+                (wgpu_format(img.format, true), w, h, levels)
+            }
+            PreparedTexture::Rgba8 { width, height, .. } => {
+                (wgpu::TextureFormat::Rgba8UnormSrgb, *width, *height, 0..1)
+            }
+        };
         if width == 0 || height == 0 {
             return None;
         }
 
-        let (format, mip_count) = match &prepared {
-            PreparedTexture::Dds(img) => (wgpu_format(img.format, true), usable_mip_count(img)),
-            PreparedTexture::Rgba8 { .. } => (wgpu::TextureFormat::Rgba8UnormSrgb, 1),
-        };
-
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(key),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: mip_count,
+            mip_level_count: levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -254,9 +262,9 @@ impl TextureManager {
 
         match &prepared {
             PreparedTexture::Dds(img) => {
-                for level in 0..mip_count as usize {
-                    let Some((w, h, data)) = img.mip(level) else { continue };
-                    write_level(queue, &texture, level as u32, w, h, data, img.format);
+                for (target, source) in levels.enumerate() {
+                    let (w, h, data) = img.mip(source as usize)?;
+                    write_level(queue, &texture, target as u32, w, h, data, img.format);
                     self.uploaded_bytes += data.len() as u64;
                 }
             }
@@ -274,26 +282,33 @@ impl TextureManager {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.uploaded_bytes = 0;
+        self.mip_skip = self.next_mip_skip;
     }
 }
 
-/// Nombre de niveaux de mips réellement uploadables.
+/// Niveaux à envoyer, en gardant au moins le plus petit niveau utilisable.
 ///
 /// Pour un format par blocs, wgpu exige que la largeur et la hauteur d'une copie soient des
 /// multiples de la taille de bloc (4). Les derniers niveaux d'une chaîne complète (2x2, 1x1)
 /// ne le sont pas et font échouer la validation, alors qu'ils ne représentent qu'une poignée
 /// d'octets : on s'arrête au dernier niveau qui reste aligné.
-fn usable_mip_count(img: &dds::DdsImage) -> u32 {
-    if !img.format.is_block_compressed() {
-        return img.mip_count();
+fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Range<u32>> {
+    let mut end = img.mip_count();
+    if img.format.is_block_compressed() {
+        end = (0..end)
+            .take_while(|&i| img.mip(i as usize).is_some_and(|(w, h, _)| w % 4 == 0 && h % 4 == 0))
+            .count() as u32;
     }
-    let usable = (0..img.mip_count())
-        .take_while(|&level| {
-            img.mip(level as usize)
-                .is_some_and(|(w, h, _)| w % 4 == 0 && h % 4 == 0)
-        })
-        .count() as u32;
-    usable.max(1)
+    let last = end.checked_sub(1)?;
+    if skip == 0 || last == 0 {
+        return Some(0..end);
+    }
+    let interface = key.starts_with(UI_PREFIX)
+        || key
+            .split(['/', '\\'])
+            .any(|part| ["menus", "fonts", "interface"].iter().any(|name| part.eq_ignore_ascii_case(name)));
+    let first = if interface { 0 } else { skip.min(last) };
+    Some(first..end)
 }
 
 fn write_level(
@@ -367,6 +382,30 @@ fn create_solid_bind_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_quality_stops_at_the_last_aligned_level() {
+        let levels = [32u32, 16, 8, 4, 2, 1].map(|n| (n, n, vec![0; (n.div_ceil(4).pow(2) * 8) as usize]));
+        let image = dds::DdsImage::from_levels(DdsFormat::Bc1, levels.to_vec(), true);
+        for skip in 0..=2 {
+            assert_eq!(mip_levels(&image, "sol.dds", skip), Some(skip..4));
+        }
+        let short = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[2..].to_vec(), false);
+        assert_eq!(mip_levels(&short, "sol.dds", 2), Some(1..2));
+        let tiny = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[4..].to_vec(), false);
+        assert_eq!(mip_levels(&tiny, "sol.dds", 2), None);
+    }
+
+    #[test]
+    fn ui_and_fonts_keep_all_levels_even_outside_their_usual_folders() {
+        let levels = [4u32, 2, 1].map(|n| (n, n, vec![0; (n * n * 4) as usize]));
+        let image = dds::DdsImage::from_levels(DdsFormat::Rgba8, levels.to_vec(), true);
+        for key in [r"Data\Textures\MeNuS\a", "textures/Fonts/b", "INTERFACE/c", "ui:mod/icon.dds"] {
+            assert_eq!(mip_levels(&image, key, 2), Some(0..3));
+        }
+        assert_eq!(mip_levels(&image, "mod/icon.dds", 2), Some(2..3));
+        assert_eq!(mip_levels(&image, "menus2/icon.dds", 1), Some(1..3));
+    }
 
     #[test]
     fn block_texture_keeps_the_source_allocation_and_alpha() {
