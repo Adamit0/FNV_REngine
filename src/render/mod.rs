@@ -62,6 +62,10 @@ const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// il déborderait alors autant qu'une feuille de papier.
 const BLOOM_FORMAT: wgpu::TextureFormat = SCENE_FORMAT;
 
+/// L'image de FSR 1 est déjà passée par la courbe filmique et le gamma.
+/// Une cible sRGB appliquerait une seconde conversion.
+const FSR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// Nombre maximal d'étages du bloom, le premier étant à la moitié de l'écran.
 ///
 /// Six étages portent la traîne jusqu'au soixante-quatrième de l'écran : de quoi qu'un soleil
@@ -847,6 +851,9 @@ struct Post {
     tonemap_layout: wgpu::BindGroupLayout,
     tonemap: wgpu::RenderPipeline,
     linear: wgpu::RenderPipeline,
+    perceptual: wgpu::RenderPipeline,
+    easu: wgpu::RenderPipeline,
+    rcas: wgpu::RenderPipeline,
     /// Le bloom et l'agrandissement de la scène filtrent entre les pixels.
     sampler: wgpu::Sampler,
 }
@@ -905,6 +912,7 @@ impl Post {
         let composite_module = module("Shader composition", shaders::composite_shader());
         let bloom_module = module("Shader bloom", shaders::bloom_shader());
         let tonemap_module = module("Shader développement", shaders::tonemap_shader());
+        let fsr_module = module("Shader FSR 1", shaders::fsr_shader());
 
         let build = |label: &str,
                      group: &wgpu::BindGroupLayout,
@@ -964,6 +972,9 @@ impl Post {
             ],
             tonemap: build("Développement", &tonemap_layout, &tonemap_module, "fs_main", output, replace),
             linear: build("Agrandissement", &tonemap_layout, &tonemap_module, "fs_linear", output, replace),
+            perceptual: build("Image FSR", &tonemap_layout, &tonemap_module, "fs_perceptual", FSR_FORMAT, replace),
+            easu: build("FSR 1 EASU", &bloom_layout, &fsr_module, "fs_easu", FSR_FORMAT, replace),
+            rcas: build("FSR 1 RCAS", &bloom_layout, &fsr_module, "fs_rcas", output, replace),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Bloom"),
                 // Les bords se prolongent : un flou qui reboucle ferait déborder le soleil
@@ -991,6 +1002,7 @@ impl Post {
 /// lisant une texture à l'ancienne taille.
 struct Targets {
     reduced: bool,
+    fsr: Option<FsrTargets>,
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     surface: wgpu::TextureView,
@@ -1010,12 +1022,21 @@ struct Targets {
     tonemap_bind: wgpu::BindGroup,
 }
 
+/// Les deux allocations supplémentaires ne concernent que le mode FSR.
+struct FsrTargets {
+    small: wgpu::TextureView,
+    large: wgpu::TextureView,
+    easu: wgpu::BindGroup,
+    rcas: wgpu::BindGroup,
+}
+
 impl Targets {
     fn new(device: &wgpu::Device, post: &Post, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
-            println!("[Affichage] Scène {width} × {height}, sortie et interface {screen_w} × {screen_h}.");
+            let filter = if scale.fsr() { "FSR 1" } else { "bilinéaire" };
+            println!("[Affichage] Scène {width} × {height}, sortie et interface {screen_w} × {screen_h} ({filter}).");
         }
         let sized = |label: &str, format: wgpu::TextureFormat, width: u32, height: u32| {
             device
@@ -1091,8 +1112,20 @@ impl Targets {
             })
             .collect();
 
+        // La disposition du bloom fournit déjà une image et un sampler linéaire.
+        let fsr = (reduced && scale.fsr()).then(|| {
+            let small = make("FSR source", FSR_FORMAT);
+            let large = sized("FSR agrandie", FSR_FORMAT, screen_w, screen_h);
+            FsrTargets {
+                easu: group("FSR source", &post.bloom_layout, &[&small], true),
+                rcas: group("FSR agrandie", &post.bloom_layout, &[&large], true),
+                small,
+                large,
+            }
+        });
         Self {
             reduced,
+            fsr,
             occlusion_bind: bind("Occlusion", &post.occlusion_layout, &[&depth, &surface]),
             blur_bind: [
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
@@ -2777,7 +2810,7 @@ impl Renderer {
         // (étiquette, pipeline, source, destination, ce qu'on fait de l'existant)
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let mut steps: Vec<(&str, &wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)> =
-            Vec::with_capacity(4 + 2 * targets.bloom.len());
+            Vec::with_capacity(6 + 2 * targets.bloom.len());
 
         if self.ao_strength > 0.0 {
             steps.push(("Occlusion", &self.post.occlusion, &targets.occlusion_bind, &targets.occlusion[0], clear));
@@ -2807,8 +2840,14 @@ impl Renderer {
             }
         }
 
-        let develop = if targets.reduced { &self.post.linear } else { &self.post.tonemap };
-        steps.push(("Développement", develop, &targets.tonemap_bind, output, clear));
+        if let Some(fsr) = &targets.fsr {
+            steps.push(("Image FSR", &self.post.perceptual, &targets.tonemap_bind, &fsr.small, clear));
+            steps.push(("FSR 1 EASU", &self.post.easu, &fsr.easu, &fsr.large, clear));
+            steps.push(("FSR 1 RCAS", &self.post.rcas, &fsr.rcas, output, clear));
+        } else {
+            let develop = if targets.reduced { &self.post.linear } else { &self.post.tonemap };
+            steps.push(("Développement", develop, &targets.tonemap_bind, output, clear));
+        }
 
         for (label, pipeline, bind, view, load) in &steps {
             self.fullscreen(encoder, label, pipeline, bind, view, *load);

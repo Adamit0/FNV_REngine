@@ -22,11 +22,12 @@ fn step(values: &[u32], current: u32, direction: Option<i32>) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
     percent: u32,
+    fsr: bool,
 }
 
 impl Default for Scale {
     fn default() -> Self {
-        Self { percent: 100 }
+        Self { percent: 100, fsr: false }
     }
 }
 
@@ -44,6 +45,20 @@ impl Scale {
 
     pub fn adjust(&mut self, direction: Option<i32>) {
         self.percent = step(SCALES, self.percent, direction);
+        self.fsr &= self.percent < 100;
+    }
+
+    pub fn fsr(self) -> bool {
+        self.fsr
+    }
+
+    /// En activant FSR depuis la définition native, proposer le rapport de
+    /// qualité usuel (1,5×). Garder l'échelle choisie si elle est déjà réduite.
+    pub fn set_fsr(&mut self, enabled: bool) {
+        if enabled && self.percent == 100 {
+            self.percent = 67;
+        }
+        self.fsr = enabled;
     }
 }
 
@@ -90,6 +105,14 @@ impl Settings for Display {
         if let Some(n @ 50..=100) = ini.get(Self::SECTION, "iRenderScale").and_then(|s| s.parse().ok()) {
             value.scale.percent = n;
         }
+        match ini.get(Self::SECTION, "bFSR1") {
+            Some("1") => value.scale.fsr = true,
+            Some("0") => value.scale.fsr = false,
+            _ => {}
+        }
+        // Un profil édité à la main peut demander les deux. 100 % garde
+        // toujours le chemin natif, sans intermédiaire ni filtre de netteté.
+        value.scale.fsr &= value.scale.percent < 100;
         value
     }
 
@@ -98,6 +121,7 @@ impl Settings for Display {
             ("iPresentInterval", u8::from(self.vsync).to_string()),
             ("iFPSLimit", self.limit.to_string()),
             ("iRenderScale", self.scale.percent.to_string()),
+            ("bFSR1", u8::from(self.scale.fsr).to_string()),
         ]
     }
 }
@@ -140,6 +164,25 @@ mod tests {
         other.adjust_limit(Some(1));
         assert_eq!((display.limit, other.limit), (50, 60));
     }
+
+    #[test]
+    fn fsr_never_runs_at_native_size_or_overrides_a_reduced_resolution() {
+        let mut d = Display::default();
+        d.scale.set_fsr(true);
+        assert_eq!(d.scale.size(1920, 1080), (1286, 724));
+        d.scale.adjust(Some(-1));
+        d.scale.set_fsr(false);
+        assert_eq!(d.scale.percent(), 59);
+        d.scale.set_fsr(true);
+        assert_eq!(d.scale.percent(), 59);
+        assert_eq!(personal(&updated("", d), Display::default()), d);
+        assert_eq!(personal("[Display]\niRenderScale=100\nbFSR1=1", d), Display::default());
+        for _ in SCALES {
+            d.scale.adjust(Some(1));
+        }
+        assert_eq!(d.scale, Scale::default());
+    }
+
     #[test]
     fn native_and_odd_scenes_keep_their_size_after_a_round_trip() {
         let mut d = Display::default();

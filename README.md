@@ -56,6 +56,15 @@ ou le viseur. À 50 % sur un écran 1920 × 1080, la scène est calculée en
 accepte tout pourcentage entier de 50 à 100. Les captures et `--bench` utilisent
 la même échelle que la fenêtre.
 
+Activez **FSR 1** pour agrandir la scène avec le filtre de contours EASU puis
+le renforcement de netteté RCAS. Depuis 100 %, l’activation propose 67 %.
+Si vous avez déjà réduit l’échelle, elle reste en place. Désactiver FSR revient
+au filtrage bilinéaire. Repasser à 100 % coupe l’agrandissement, y compris si
+`bFSR1=1` figure dans le profil. Le coût des deux passes dépend du GPU.
+Le [portage WGSL](src/render/fsr.wgsl) reprend
+[FidelityFX Super Resolution 1.0.2 d’AMD](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)
+sous licence MIT. La notice figure en tête du fichier.
+
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
 enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous
 `Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ

@@ -1958,6 +1958,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_linear(in: VertexOutput) -> @location(0) vec4<f32> {
     return develop(in, textureSampleLevel(t_image, s_linear, in.uv, 0.0).rgb);
 }
+
+// EASU et RCAS traitent des couleurs perceptuelles, déjà développées.
+// Un gamma 2 permet de revenir au linéaire par un carré dans la dernière passe.
+@fragment
+fn fs_perceptual(in: VertexOutput) -> @location(0) vec4<f32> {
+    let pixel = textureLoad(t_image, vec2<i32>(in.clip_position.xy), 0);
+    return vec4<f32>(sqrt(develop(in, pixel.rgb).rgb), 1.0);
+}
 "#;
 
 /// Sources complètes des passes d'après-rendu. Toutes lisent le même bloc d'uniformes que la
@@ -1981,6 +1989,10 @@ pub fn bloom_shader() -> String {
 
 pub fn tonemap_shader() -> String {
     format!("{}{POST_PRELUDE}{TONEMAP_SHADER}", frame_uniform())
+}
+
+pub fn fsr_shader() -> String {
+    format!("{}{POST_PRELUDE}{}", frame_uniform(), include_str!("fsr.wgsl"))
 }
 
 #[cfg(test)]

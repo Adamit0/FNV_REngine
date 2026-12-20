@@ -45,7 +45,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit, Scale],
+            Display => &[Vsync, Limit, Scale, Fsr],
         }
     }
 }
@@ -59,6 +59,7 @@ enum Field {
     Vsync,
     Limit,
     Scale,
+    Fsr,
 }
 
 impl Field {
@@ -78,6 +79,7 @@ impl Field {
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
+            Self::Fsr => ("sFSR1", "FSR 1"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -177,6 +179,10 @@ impl Options {
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
+            Some(Field::Fsr) => {
+                let scale = &mut self.display.current.scale;
+                scale.set_fsr(toggle(scale.fsr()));
+            }
             Some(_) => {
                 if let Some(n) = step {
                     let tick = (self.ticks(self.selected) as i32).saturating_add(n).clamp(0, TICKS as i32);
@@ -482,11 +488,11 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync) => {
-                        let on = if matches!(item, Field::InvertY) {
-                            state.controls.current.invert_y
-                        } else {
-                            state.display.current.vsync
+                    item @ (Field::InvertY | Field::Vsync | Field::Fsr) => {
+                        let on = match item {
+                            Field::InvertY => state.controls.current.invert_y,
+                            Field::Fsr => state.display.current.scale.fsr(),
+                            _ => state.display.current.vsync,
                         };
                         tiles.set(row, "user0", self.values[usize::from(on)].as_str());
                         if on { 0 } else { 2 }
