@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T10:23:38Z",
+  "updated": "2026-12-20T10:30:40Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérification du diagnostic des sauvegardes",
-      "detail": "376 configurations ont été comparées à un calcul indépendant. Correction en cours de vérification pour conserver la priorité des mods lorsqu’un maître désactivé est rétabli.",
-      "stamp": "2026-12-20T10:23:38Z",
-      "ref": "atelier/suivi"
+      "task": "Compilation de la préversion Windows n° 4",
+      "detail": "L’inspecteur compare les plugins aux sauvegardes FOS v48. Il prévoit aussi les objets affectés et les dépendances bloquées avant un retrait. Tests de la branche terminés, assemblage en cours.",
+      "stamp": "2026-12-20T10:30:40Z",
+      "ref": "21858456e60b09b6737995e2500dffb6015b563a"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T10:30:27Z",
+      "tests",
+      "425 tests réussis sur la branche Linux, 2 nécessitent des données locales. 3 008 effets de retrait ou d’activation vérifiés sur données fictives.",
+      "21858456e60b09b6737995e2500dffb6015b563a",
+      "Plugins · essais"
+    ],
+    [
+      "2026-12-20T10:30:27Z",
+      "code",
+      "Ajout de la commande plugins, du rapport hors ligne et du diagnostic FOS v48.",
+      "21858456e60b09b6737995e2500dffb6015b563a",
+      "feat/plugin-inspector"
+    ],
     [
       "2026-12-20T10:23:38Z",
       "tests",
