@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T23:34:36Z",
+  "updated": "2026-12-20T23:41:32Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Comparaison de deux filtres d’agrandissement",
-      "detail": "Essais séparés de la préversion. Je mesure la fidélité des couleurs, le coût de la compression et la conservation des niveaux d’origine.",
-      "stamp": "2026-12-20T23:34:36Z",
+      "task": "Agrandissement facultatif des textures opaques",
+      "detail": "Les trois qualités sont dans le moteur. Le prochain essai prépare une texture plus grande en arrière-plan et garde l’original pendant le calcul.",
+      "stamp": "2026-12-20T23:41:32Z",
       "ref": "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T23:41:32Z",
+      "tests",
+      "Pain a intégré les trois niveaux après 471 tests. Pour les 73 textures de la cellule mesurée, le moteur indique 23,5 Mo, 5,9 Mo puis 1,5 Mo.",
+      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+      "Qualité intégrée"
+    ],
     [
       "2026-12-20T23:34:36Z",
       "tests",
