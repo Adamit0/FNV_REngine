@@ -4,7 +4,11 @@ if "%~1"=="" goto aide
 if not "%~2"=="" goto aide
 if not exist "%~f1\." goto aide
 if not exist "%~dp0fnv_rengine.exe" goto absent
-set "rapport=%~dp0plugins-%RANDOM%-%RANDOM%.html"
+set "numero=0"
+:prochain
+set /a "numero+=1" >nul
+set "rapport=%~dp0plugins-%numero%.html"
+if exist "%rapport%" goto prochain
 echo Lecture des en-tetes ESM et ESP. Gardez le dossier inchange.
 "%~dp0fnv_rengine.exe" --data "%~f1" plugins "%rapport%"
 if errorlevel 1 goto erreur
