@@ -2,7 +2,10 @@
 //! viennent les archives dans l'ordre où le VFS les consulte.
 
 use super::{VirtualFileSystem, normalize_path};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 use std::io::{self, BufWriter, Write};
+use std::time::Instant;
 
 type Entry<'a> = (&'a str, usize);
 
@@ -56,7 +59,76 @@ impl VirtualFileSystem {
         hits
     }
 
-    /// Écrit une ligne [chemin, priorité, ...] par ressource, sans copier les
+    /// Lire exactement la version indiquée, même si une autre la masque.
+    /// La taille et le condensat portent sur les octets décompressés.
+    fn fingerprint(&self, (path, rank): Entry<'_>) -> io::Result<(u64, String)> {
+        let mut digest = Sha256::new();
+        let size = if rank == 0 {
+            let mut file = std::fs::File::open(&self.loose_files[path])?;
+            io::copy(&mut file, &mut digest)?
+        } else {
+            let mut size = 0;
+            self.archives[rank - 1].read_chunks(path, |bytes| {
+                digest.update(bytes);
+                size += bytes.len() as u64;
+            })?;
+            size
+        };
+        Ok((size, format!("{:x}", digest.finalize())))
+    }
+
+    /// Une case par version de chaque ligne. Le traitement par lots conserve
+    /// l'ordre de l'index et borne le nombre d'empreintes gardées en mémoire.
+    fn write_fingerprints(&self, out: &mut impl Write, hits: &[Entry<'_>]) -> io::Result<()> {
+        let mut previous = None;
+        let mut failed = 0;
+        let mut progress = Instant::now();
+        let mut done = 0;
+        out.write_all(b",\"sha256\":[")?;
+        for batch in hits.chunks(1024) {
+            let results: Vec<_> = batch
+                .par_iter()
+                .map(|&item| self.fingerprint(item))
+                .collect();
+            for (&(path, rank), result) in batch.iter().zip(results) {
+                match previous {
+                    None => out.write_all(b"[")?,
+                    Some(p) if p == path => out.write_all(b",")?,
+                    Some(_) => out.write_all(b"],\n[")?,
+                }
+                previous = Some(path);
+                match result {
+                    Ok(pair) => serde_json::to_writer(&mut *out, &pair)?,
+                    Err(err) => {
+                        if failed < 10 {
+                            eprintln!(
+                                "[Audit] {path} ({}) illisible : {err}",
+                                self.source_name(rank)
+                            );
+                        }
+                        failed += 1;
+                        out.write_all(b"null")?;
+                    }
+                }
+            }
+            done += batch.len();
+            if progress.elapsed().as_secs() >= 2 {
+                eprintln!("[Audit] {done}/{} versions traitées.", hits.len());
+                progress = Instant::now();
+            }
+        }
+        if previous.is_some() {
+            out.write_all(b"]")?;
+        }
+        out.write_all(b"]")?;
+        eprintln!(
+            "[Audit] {} empreinte(s) SHA-256, {failed} version(s) illisible(s).",
+            done - failed
+        );
+        Ok(())
+    }
+
+    /// Écrit une ligne [chemin, priorité, ...] par ressource, sans inclure les
     /// contenus ni exposer le chemin d'installation. La page embarque le même
     /// inventaire que l'export JSON, même quand le motif ne donne aucun résultat.
     pub fn write_audit(
@@ -64,6 +136,7 @@ impl VirtualFileSystem {
         file: impl Write,
         needle: &str,
         html: bool,
+        with_content: bool,
     ) -> io::Result<(usize, usize)> {
         let (before, after) = if html {
             include_str!("inspect.html")
@@ -102,7 +175,28 @@ impl VirtualFileSystem {
             paths += 1;
             overlaps += usize::from(group.len() > 1);
         }
-        write!(out, "]}}{after}")?;
+        out.write_all(b"]")?;
+        if !self.unavailable.is_empty() {
+            out.write_all(b",\"unavailable\":[")?;
+            for (i, name) in self.unavailable.iter().enumerate() {
+                if i != 0 {
+                    out.write_all(b",")?;
+                }
+                json_string(&mut out, name)?;
+            }
+            out.write_all(b"]")?;
+        }
+        if self.scan_errors != 0 {
+            eprintln!(
+                "[Audit] Inventaire incomplet, {} erreur(s) de parcours.",
+                self.scan_errors
+            );
+            write!(out, ",\"scanErrors\":{}", self.scan_errors)?;
+        }
+        if with_content {
+            self.write_fingerprints(&mut out, &hits)?;
+        }
+        write!(out, "}}{after}")?;
         out.flush()?;
         Ok((paths, overlaps))
     }
@@ -229,13 +323,58 @@ mod tests {
             format!("{key}\n  Retenu : Fichiers libres\n  Masqué : B.bsa\n  Masqué : A.bsa")
         );
         let mut report = Vec::new();
-        assert_eq!(vfs.write_audit(&mut report, "", false).unwrap(), (1, 1));
+        assert_eq!(
+            vfs.write_audit(&mut report, "", false, false).unwrap(),
+            (1, 1)
+        );
         let json: serde_json::Value = serde_json::from_slice(&report).unwrap();
         assert_eq!(
             json["sources"],
             serde_json::json!(["Fichiers libres", "B.bsa", "A.bsa"])
         );
         assert_eq!(json["rows"], serde_json::json!([[key, 0, 1, 2]]));
+        drop(vfs);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn checks_every_version_and_keeps_unreadable_entries_distinct() {
+        let dir = std::env::temp_dir().join(format!("fnv-digests-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("Art")).unwrap();
+        let loose = dir.join("Art/A.dds");
+        fs::write(&loose, b"abc").unwrap();
+        fs::write(dir.join("A.bsa"), compressed(b"abc", 3, 0)).unwrap();
+        fs::write(dir.join("B.bsa"), compressed(b"abc", 3, 2)).unwrap();
+        fs::write(dir.join("Ignorée.bsa"), b"invalide").unwrap();
+        let vfs = VirtualFileSystem::mount(&dir).unwrap();
+        let audit = |needle, content| {
+            let mut report = Vec::new();
+            vfs.write_audit(&mut report, needle, false, content)
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&report).unwrap()
+        };
+        let fast = audit("", false);
+        let full = audit("", true);
+        assert!(fast.get("sha256").is_none());
+        assert_eq!(fast["rows"], full["rows"]);
+        assert_eq!(full["unavailable"], serde_json::json!(["Ignorée.bsa"]));
+        assert_eq!(full["rows"], serde_json::json!([[r"art\a.dds", 0, 1, 2]]));
+        let abc = serde_json::json!([
+            3,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ]);
+        assert_eq!(full["sha256"], serde_json::json!([[abc, null, abc]]));
+        fs::write(&loose, b"abd").unwrap();
+        let changed = audit("Art/", true);
+        assert_ne!(changed["sha256"][0][0], abc);
+        assert_eq!(changed["sha256"][0][2], abc);
+        fs::remove_file(&loose).unwrap();
+        assert_eq!(
+            audit("", true)["sha256"],
+            serde_json::json!([[null, null, abc]])
+        );
+        assert_eq!(audit("autre", true)["sha256"], serde_json::json!([]));
         drop(vfs);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -247,6 +386,8 @@ mod tests {
                 .map(|i| (format!("textures\\porte {i:02}.dds"), "inutilisé".into()))
                 .collect(),
             data_path: "Data".into(),
+            unavailable: Vec::new(),
+            scan_errors: 0,
         }
     }
 
@@ -257,12 +398,21 @@ mod tests {
         json_string(&mut encoded, name).unwrap();
         assert!(!encoded.contains(&b'<'));
         assert_eq!(serde_json::from_slice::<String>(&encoded).unwrap(), name);
+        let mut vfs = loose_only();
+        vfs.unavailable.push(name.into());
+        vfs.scan_errors = 1;
+        encoded.clear();
+        vfs.write_audit(&mut encoded, "absent", true, true).unwrap();
+        let html = String::from_utf8(encoded).unwrap();
+        assert!(!html.contains(name));
+        assert!(html.contains(r#""scanErrors":1"#));
+        assert!(html.contains(r#"\u003c/script>"#));
     }
 
     #[test]
     fn reports_an_incomplete_write() {
         let mut too_small = [0u8; 4];
-        let result = loose_only().write_audit(&mut too_small[..], "", false);
+        let result = loose_only().write_audit(&mut too_small[..], "", false, false);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
     }
 
@@ -271,18 +421,19 @@ mod tests {
         let vfs = loose_only();
         let mut buffer = Vec::new();
         assert_eq!(
-            vfs.write_audit(&mut buffer, "inconnu", false).unwrap(),
+            vfs.write_audit(&mut buffer, "inconnu", false, false)
+                .unwrap(),
             (0, 0)
         );
         assert!(buffer.ends_with(b"\"rows\":[]}\n"));
         buffer.clear();
         assert_eq!(
-            vfs.write_audit(&mut buffer, "DATA/Textures/porte 1", false)
+            vfs.write_audit(&mut buffer, "DATA/Textures/porte 1", false, false)
                 .unwrap(),
             (5, 0)
         );
         let mut html = Vec::new();
-        vfs.write_audit(&mut html, "textures/porte 1", true)
+        vfs.write_audit(&mut html, "textures/porte 1", true, false)
             .unwrap();
         let data = std::str::from_utf8(&buffer).unwrap().trim();
         assert!(std::str::from_utf8(&html).unwrap().contains(data));

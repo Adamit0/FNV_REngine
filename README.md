@@ -99,13 +99,42 @@ une ou plusieurs sources dans le panneau **Sources**. **Remplacées** affiche le
 ressources qui changeraient de source et **Absentes** celles qui disparaîtraient.
 Le bouton d’export enregistre la simulation pour tous les résultats filtrés.
 
-Le moteur ne modifie aucun fichier de l’installation. Les fichiers libres forment
-un groupe unique. Deux versions peuvent avoir le même contenu. L’inventaire décrit
-les chemins indexés et la priorité des archives, sans comparer leurs octets ni les
-enregistrements ESM et ESP. Un rapport peut révéler les noms des mods installés.
+Les fichiers libres forment un groupe unique. L’inventaire rapide consulte
+l’index. Il suffit pour comprendre la priorité des sources. Pour savoir si
+deux versions ont les mêmes octets, ajoutez `--contenu` à la commande.
+
+### Comparer deux états de l’installation
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" audit avant.html --contenu
+# Après la mise à jour du mod, une fois les copies terminées
+cargo run --release -- --data "chemin/vers/Data" audit apres.html --contenu
+```
+
+Avec `--contenu`, chaque version est lue, même masquée. Cette opération peut
+prendre plusieurs minutes. Pour cibler un seul dossier, précisez le même motif
+dans les deux commandes. Ne modifiez pas les archives pendant la lecture.
+Conservez les rapports en dehors de `Data` afin de ne pas les indexer à leur tour.
+Ils contiennent les noms des fichiers et des mods, sans les données du jeu.
+Les enregistrements ESM et ESP sont hors du périmètre de cet inventaire.
+
+Dans le rapport, **Copies identiques** sélectionne les chemins dont toutes les
+versions lisibles coïncident et pour lesquels la lecture a réussi partout.
+**Remplacement identique** permet de vérifier une désactivation sans incidence
+sur les octets chargés. **Version illisible** retrouve les erreurs, y compris
+dans une archive masquée. Aucune source n’est déplacée par la simulation.
 
 Pour les scripts, `audit` avec une sortie `.json` écrit un inventaire de version 1.
 Chaque ligne de `rows` contient le chemin relatif suivi des indices dans `sources`,
 par priorité décroissante. Le premier indice désigne la version retenue.
 `filtered` indique si un motif a limité le rapport. Choisissez un nouveau nom
 à chaque exécution, les deux formats refusent d’écraser un fichier existant.
+
+Le tableau facultatif `sha256` suit exactement les lignes de `rows`. La case
+`sha256[i][j]` correspond à `rows[i][j+1]` et donne la paire
+`[taille en octets, SHA-256 hexadécimal]` après décompression ou `null` si la
+lecture a échoué. Une simulation exportée contient seulement la case de la
+source sélectionnée et une liste vide si le chemin disparaît. Les archives
+ignorées au montage figurent dans `unavailable`, le nombre d’erreurs de parcours
+de l’installation dans `scanErrors`. Ces deux champs sont omis en l’absence
+d’erreur.
