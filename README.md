@@ -105,11 +105,16 @@ deux versions ont les mêmes octets, ajoutez `--contenu` à la commande.
 
 ### Comparer deux états de l’installation
 
-Sous Windows, placez [Inventaire.cmd](outils/Inventaire.cmd) et
-[Controle-copie.cmd](outils/Controle-copie.cmd) à côté de `fnv_rengine.exe`,
-dans un dossier séparé du jeu. Glissez le dossier `Data` sur le premier
-pour créer un rapport HTML détaillé ou sur le second pour contrôler la
-copie des archives. Chaque rapport reçoit un nouveau nom dans ce dossier.
+Sous Windows, placez les trois raccourcis à côté de `fnv_rengine.exe`,
+dans un dossier séparé du jeu. Glissez le dossier `Data` sur le raccourci voulu.
+
+| Raccourci | Fichiers traités | Résultat |
+|---|---|---|
+| [Inventaire.cmd](outils/Inventaire.cmd) | Ressources du moteur, versions masquées incluses | `ressources-*.html` |
+| [Controle-copie.cmd](outils/Controle-copie.cmd) | BSA, ESM, ESP et NAM à la racine | `copie-*.json` |
+| [Controle-complet.cmd](outils/Controle-complet.cmd) | Tous les fichiers ordinaires de Data et de ses sous-dossiers | `dossier-*.json` |
+
+Chaque rapport reçoit un nouveau nom dans le dossier de l’exécutable.
 Les commandes équivalentes sont disponibles sur toutes les plateformes.
 
 ```sh
@@ -179,8 +184,27 @@ est séquentielle, sans extraction. Même un fichier tronqué peut être mesuré
 Un résultat identique confirme que les deux copies correspondent, sans
 garantir que le fichier d’origine fonctionne dans le jeu.
 
+Pour inclure les musiques, les vidéos, les shaders et les fichiers libres,
+utilisez le mode complet **sur les deux ordinateurs**.
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" empreintes complet-avant.json --complet
+cargo run --release -- --data "chemin/vers/Copie/Data" empreintes complet-apres.json --complet
+```
+
+Le mode complet demande au moins un fichier BSA, ESM, ESP ou NAM à la racine
+et une sortie hors de Data. Il ignore les liens symboliques et les jonctions
+de dossiers Windows. Il relève aussi les fichiers sans rapport avec le jeu si
+vous les avez placés dans Data. Vérifiez les chemins avant de partager le JSON.
+
+Une seconde lecture des noms, des tailles et des dates de modification
+disponibles signale les changements détectés pendant le calcul. Laissez la copie
+se terminer avant de lancer la commande. Le contrôle ne verrouille pas le dossier.
+
 Le format `scope: "files"` contient une liste `files` de triplets
-`[nom, taille, empreinte]`. Les rapports d’archives et de ressources sont
+`[nom, taille, empreinte]`. Le format `scope: "tree"` utilise le chemin relatif
+avec le séparateur `/`. Le comparateur refuse de mélanger ces deux périmètres.
+Les rapports d’archives et de ressources sont
 distincts. Une recompression peut modifier la BSA tout en laissant son contenu
 décompressé inchangé. Les rapports restent locaux et révèlent les noms des
 fichiers. Gardez les données du jeu hors du dépôt.

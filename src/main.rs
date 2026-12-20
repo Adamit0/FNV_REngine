@@ -19,7 +19,7 @@
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
 //!   source <motif>       explique quelle version de chaque ressource est retenue
 //!   audit <sortie> [motif] [--contenu]  inventaire HTML ou JSON, empreintes facultatives
-//!   empreintes <sortie.json>  vérifie les fichiers BSA, ESM, ESP et NAM tels quels
+//!   empreintes <sortie.json> [--complet]  contrôle une copie, avec ses sous-dossiers sur demande
 //!   blocks <motif>       recense les types de blocs des NIF correspondants
 //!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
 //!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
@@ -114,7 +114,7 @@ enum Command {
     Find(String),
     Source(String),
     Audit { destination: PathBuf, needle: String, html: bool, with_content: bool },
-    Fingerprints(PathBuf),
+    Fingerprints { destination: PathBuf, complete: bool },
     Blocks(String),
     /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
     Extract(String, PathBuf),
@@ -254,6 +254,7 @@ fn parse_args() -> Result<Options, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut tour: Option<PathBuf> = None;
     let mut with_content = false;
+    let mut complete = false;
 
     // Petit parseur maison : la ligne de commande reste simple, et ça évite d'ajouter `clap`
     // (et ses ~15 dépendances transitives) pour une poignée d'options.
@@ -271,6 +272,7 @@ fn parse_args() -> Result<Options, String> {
         match arg.as_str() {
             "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
             "--contenu" | "--content" => with_content = true,
+            "--complet" => complete = true,
             "--data" => data = Some(PathBuf::from(next("--data")?)),
             "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
             "--load" => opts.saves.load = Some(next("--load")?.into()),
@@ -388,6 +390,9 @@ fn parse_args() -> Result<Options, String> {
     if with_content && positional.first().map(String::as_str) != Some("audit") {
         return Err("--contenu s'utilise avec la commande audit".into());
     }
+    if complete && positional.first().map(String::as_str) != Some("empreintes") {
+        return Err("--complet s'utilise avec la commande empreintes".into());
+    }
     opts.command = match positional.first().map(String::as_str) {
         None => Command::Map,
         Some("map") => Command::Map,
@@ -413,9 +418,9 @@ fn parse_args() -> Result<Options, String> {
         }
         Some("empreintes") => match &positional[1..] {
             [out] if std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) => {
-                Command::Fingerprints(out.into())
+                Command::Fingerprints { destination: out.into(), complete }
             }
-            _ => return Err("usage : empreintes <sortie.json>".into()),
+            _ => return Err("usage : empreintes <sortie.json> [--complet]".into()),
         },
         Some("blocks") => Command::Blocks(
             positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
@@ -466,6 +471,8 @@ COMMANDES
                        version décompressée, même masquée (plus lent)
   empreintes <sortie.json>  calcule la taille et le SHA-256 des fichiers BSA,
                        ESM, ESP et NAM à la racine de Data, sans les extraire
+                       --complet inclut tous les fichiers de Data et de ses
+                       sous-dossiers, sans suivre les liens. Sortie hors de Data.
   blocks <motif>       recense les types de blocs des NIF correspondants, et
                        mesure combien de leurs systèmes de particules sont
                        reconstitués par le moteur
@@ -706,7 +713,7 @@ fn load_scene(
         Command::Find(_)
         | Command::Source(_)
         | Command::Audit { .. }
-        | Command::Fingerprints(_)
+        | Command::Fingerprints { .. }
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
@@ -3298,8 +3305,8 @@ fn main() {
             println!("{}", vfs.explain(needle));
             return;
         }
-        Command::Fingerprints(destination) => {
-            match vfs::write_manifest(&opts.data_path, destination) {
+        Command::Fingerprints { destination, complete } => {
+            match vfs::write_manifest(&opts.data_path, destination, *complete) {
                 Ok(n) => println!("[Empreintes] {n} fichier(s) contrôlé(s). Rapport : {}", destination.display()),
                 Err(e) => {
                     eprintln!("[Empreintes] Échec du contrôle : {e}");
