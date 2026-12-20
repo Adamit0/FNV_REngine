@@ -625,6 +625,8 @@ pub mod biped {
     pub const UPPER_BODY: u32 = 0x0000_0004;
     pub const LEFT_HAND: u32 = 0x0000_0008;
     pub const RIGHT_HAND: u32 = 0x0000_0010;
+    /// Un chapeau : la chevelure reste, mais rabattue (sa forme `Hat`).
+    pub const HAT: u32 = 0x0000_0400;
 }
 
 /// Les maillages qui composent un corps, pour un sexe donné.
@@ -637,6 +639,15 @@ pub struct BodyParts {
     pub upper_body: Option<String>,
     pub left_hand: Option<String>,
     pub right_hand: Option<String>,
+    /// Peau du visage (`ICON` du morceau de tête 0). Le maillage de tête est le même pour toutes
+    /// les races humaines ; c'est elle qui fait d'un visage un jeune, un vieux ou une goule — le
+    /// fichier, lui, cite toujours `male\headhuman.dds`, y compris pour une tête de femme.
+    pub head_texture: Option<String>,
+    /// Les deux yeux, gauche puis droit (morceaux de tête 6 et 7).
+    pub eyes: [Option<String>; 2],
+    /// La teinte du corps (`MODL` du morceau de corps 3) : un `.egt`, pas un maillage. Les mêmes
+    /// coefficients que ceux du visage y donnent la couleur de peau du torse et des mains.
+    pub body_tint: Option<String>,
 }
 
 /// Une race (`RACE`) : ce qui décide de l'apparence d'un personnage avant ses vêtements.
@@ -647,6 +658,10 @@ pub struct Race {
     /// Coiffure par défaut (`DNAM`), homme puis femme. Sert aux personnages qui n'en déclarent
     /// aucune — c'est le cas de tous les figurants, qui sont légion.
     pub default_hair: [u32; 2],
+    /// Le visage moyen de la race, homme puis femme. Ceux des personnages s'y **ajoutent** :
+    /// mesuré sur Cliff Briscoe, sa teinte précalculée n'est retrouvée qu'en sommant ses `FGTS`
+    /// et ceux de sa race (écart moyen de 1,9 niveau sur 255, contre 40 avec les siens seuls).
+    pub face: [FaceGen; 2],
 }
 
 impl Race {
@@ -657,6 +672,51 @@ impl Race {
     pub fn hair(&self, female: bool) -> u32 {
         self.default_hair[usize::from(female)]
     }
+
+    pub fn face(&self, female: bool) -> &FaceGen {
+        &self.face[usize::from(female)]
+    }
+}
+
+impl FaceGen {
+    /// Ce visage posé sur celui de sa race : coefficient par coefficient, la somme des deux.
+    pub fn over(&self, race: &FaceGen) -> FaceGen {
+        let add = |own: &[f32], base: &[f32]| -> Vec<f32> {
+            (0..own.len().max(base.len()))
+                .map(|i| own.get(i).copied().unwrap_or(0.0) + base.get(i).copied().unwrap_or(0.0))
+                .collect()
+        };
+        FaceGen {
+            shape: add(&self.shape, &race.shape),
+            asymmetry: add(&self.asymmetry, &race.asymmetry),
+            tint: add(&self.tint, &race.tint),
+        }
+    }
+}
+
+/// Ce qui distingue un visage d'un autre : les coefficients FaceGen d'un personnage.
+///
+/// Le jeu n'enregistre aucune tête toute faite. Il range, à côté du maillage commun, cinquante
+/// déformations symétriques et trente asymétriques (`.egm`) et cinquante variations de teinte
+/// (`.egt`) ; chaque personnage n'en garde que le dosage. Ces valeurs sont absolues : celles de la
+/// race ne servent que de point de départ dans l'éditeur.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FaceGen {
+    /// `FGGS` : forme symétrique, 50 coefficients.
+    pub shape: Vec<f32>,
+    /// `FGGA` : forme asymétrique, 30 coefficients.
+    pub asymmetry: Vec<f32>,
+    /// `FGTS` : teinte, 50 coefficients.
+    pub tint: Vec<f32>,
+}
+
+/// Une coiffure (`HAIR`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Hair {
+    pub model: String,
+    /// Sa texture (`ICON`). Plusieurs coiffures partagent un maillage — `HairBase.nif` sert à la
+    /// moitié des hommes de la Mojave — et ne se distinguent que par elle.
+    pub texture: Option<String>,
 }
 
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
@@ -670,6 +730,16 @@ pub struct Actor {
     pub hair: u32,
     /// Éléments du visage (PNAM vers HDPT), dont les sourcils et la moustache.
     pub head_parts: Vec<u32>,
+    /// Le visage, si le personnage en déclare un.
+    pub face: Option<FaceGen>,
+    /// Couleur des cheveux (`HCLR`). Les textures de coiffure sont en niveaux de gris : c'est
+    /// cette couleur qui fait d'une même calvitie celle de Doc Mitchell, grise, ou une brune.
+    pub hair_color: Option<[u8; 3]>,
+    /// FormID des yeux (`ENAM`, vers `EYES`), ou 0.
+    pub eyes: u32,
+    /// Le personnage dont viennent réellement le visage et la coiffure : celui-ci (0), ou le
+    /// patron dont il reprend les traits. Rempli par [`EsmContents::resolved_actor`].
+    pub face_owner: u32,
     /// Bit 0 de `ACBS` : le personnage est une femme.
     pub female: bool,
     /// FormID du `NPC_` dont celui-ci hérite (`TPLT`), ou 0.
@@ -693,6 +763,11 @@ pub struct Actor {
 
 /// Bit d'`ACBS.template_flags` : reprendre les paquets d'IA du patron.
 const TEMPLATE_PACKAGES: u16 = 0x0200;
+
+/// Bit d'`ACBS.template_flags` : reprendre les traits du patron — race, sexe, visage, coiffure,
+/// yeux. 744 personnages du jeu le cochent tout en gardant leurs propres valeurs, que le moteur
+/// d'origine ignore alors : `DocAATEMPLATE` et ses semblables.
+const TEMPLATE_TRAITS: u16 = 0x0001;
 
 /// Un vêtement ou une armure (`ARMO`), réduit à ce qui se voit.
 #[derive(Debug, Default, Clone)]
@@ -1133,8 +1208,10 @@ pub struct EsmContents {
     pub packages: HashMap<u32, Package>,
     /// Maillages de navigation (`NAVM`) des cellules extérieures, dans l'ordre du fichier.
     pub nav_meshes: Vec<NavMesh>,
-    /// Coiffures (`HAIR`) : FormID -> chemin du modèle.
-    pub hairs: HashMap<u32, String>,
+    /// Coiffures (`HAIR`), indexées par FormID.
+    pub hairs: HashMap<u32, Hair>,
+    /// Yeux (`EYES`) : FormID -> texture de l'iris.
+    pub eyes: HashMap<u32, String>,
     /// Sons (`SOUN`), indexés par FormID.
     pub sounds: HashMap<u32, Sound>,
     /// Sons indexés par identifiant d'éditeur en minuscules.
@@ -1277,11 +1354,23 @@ impl EsmContents {
 
         let mut resolved = self.actors.get(&base_id)?.clone();
         let mut next = resolved.template;
+        let mut traits = resolved.template_flags & TEMPLATE_TRAITS != 0;
         for _ in 0..MAX_DEPTH {
             if next == 0 {
                 break;
             }
             let Some(parent) = self.actors.get(&next) else { break };
+            if traits && parent.race != 0 {
+                resolved.race = parent.race;
+                resolved.female = parent.female;
+                resolved.hair = parent.hair;
+                resolved.head_parts.clone_from(&parent.head_parts);
+                resolved.face.clone_from(&parent.face);
+                resolved.hair_color = parent.hair_color;
+                resolved.eyes = parent.eyes;
+                resolved.face_owner = next;
+                traits = parent.template_flags & TEMPLATE_TRAITS != 0;
+            }
             if resolved.race == 0 {
                 resolved.race = parent.race;
                 resolved.female = parent.female;
@@ -1680,7 +1769,14 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // qui suit donc l'os de la tête comme le reste du corps.
             b"HAIR" => {
                 if let Some(model) = string_subrecord(body, b"MODL").filter(|m| !m.is_empty()) {
-                    out.hairs.insert(form_id, model);
+                    let texture = string_subrecord(body, b"ICON").filter(|t| !t.is_empty());
+                    out.hairs.insert(form_id, Hair { model, texture });
+                }
+            }
+
+            b"EYES" => {
+                if let Some(texture) = string_subrecord(body, b"ICON").filter(|t| !t.is_empty()) {
+                    out.eyes.insert(form_id, texture);
                 }
             }
 
@@ -2271,10 +2367,15 @@ fn parse_climate(body: &[u8]) -> Climate {
 fn parse_race(body: &[u8]) -> Race {
     /// Numéro du morceau de tête qui porte le visage.
     const HEAD: u32 = 0;
+    /// Numéros des yeux parmi les morceaux de tête.
+    const LEFT_EYE: u32 = 6;
+    const RIGHT_EYE: u32 = 7;
     /// Numéros des morceaux de corps.
     const UPPER_BODY: u32 = 0;
     const LEFT_HAND: u32 = 1;
     const RIGHT_HAND: u32 = 2;
+    /// Le « morceau » 3 n'en est pas un : son `MODL` désigne la teinte du corps, un `.egt`.
+    const BODY_TINT: u32 = 3;
 
     let mut race = Race::default();
 
@@ -2294,6 +2395,11 @@ fn parse_race(body: &[u8]) -> Race {
             }
             b"MNAM" => female = false,
             b"FNAM" => female = true,
+            // Le visage moyen, rangé après les deux sections de morceaux, sous ses propres
+            // `MNAM` puis `FNAM`.
+            b"FGGS" => race.face[usize::from(female)].shape = floats(data),
+            b"FGGA" => race.face[usize::from(female)].asymmetry = floats(data),
+            b"FGTS" => race.face[usize::from(female)].tint = floats(data),
             b"DNAM" if data.len() >= 8 => {
                 race.default_hair = [u32_at(data, 0), u32_at(data, 4)];
             }
@@ -2306,14 +2412,25 @@ fn parse_race(body: &[u8]) -> Race {
                 let parts = if female { &mut race.female } else { &mut race.male };
                 let slot = match (in_body, index) {
                     (false, HEAD) => &mut parts.head,
+                    (false, LEFT_EYE) => &mut parts.eyes[0],
+                    (false, RIGHT_EYE) => &mut parts.eyes[1],
                     (true, UPPER_BODY) => &mut parts.upper_body,
                     (true, LEFT_HAND) => &mut parts.left_hand,
                     (true, RIGHT_HAND) => &mut parts.right_hand,
-                    // Bouche, dents, langue, yeux : invisibles à distance de jeu, et leur
-                    // absence ne creuse aucun trou dans la silhouette.
+                    (true, BODY_TINT) => &mut parts.body_tint,
+                    // Bouche, dents, langue : cachées derrière des lèvres closes.
                     _ => continue,
                 };
                 *slot = Some(path);
+            }
+            // La peau du visage. Celle du corps vient des vêtements et de leurs morceaux de chair,
+            // qui citent eux-mêmes la bonne texture.
+            b"ICON" if !in_body && index == HEAD => {
+                let path = decode_string(data);
+                if !path.is_empty() {
+                    let parts = if female { &mut race.female } else { &mut race.male };
+                    parts.head_texture = Some(path);
+                }
             }
             _ => {}
         }
@@ -2335,6 +2452,14 @@ fn parse_actor(body: &[u8]) -> Actor {
             .filter(|&(sig, data)| sig == b"PNAM" && data.len() == 4)
             .map(|(_, data)| u32_at(data, 0))
             .collect(),
+        face: subrecord(body, b"FGGS").map(|shape| FaceGen {
+            shape: floats(shape),
+            asymmetry: subrecord(body, b"FGGA").map(floats).unwrap_or_default(),
+            tint: subrecord(body, b"FGTS").map(floats).unwrap_or_default(),
+        }),
+        hair_color: subrecord(body, b"HCLR").filter(|d| d.len() >= 3).map(|d| [d[0], d[1], d[2]]),
+        eyes: u32_subrecord(body, b"ENAM").unwrap_or(0),
+        face_owner: 0,
         female: subrecord(body, b"ACBS")
             .filter(|d| d.len() >= 4)
             .is_some_and(|d| u32_at(d, 0) & ACBS_FEMALE != 0),
@@ -2830,6 +2955,11 @@ fn u16_at(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
 }
 
+/// Un sous-record fait de flottants à la suite, comme les coefficients FaceGen.
+fn floats(data: &[u8]) -> Vec<f32> {
+    data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
 fn f32_at(data: &[u8], offset: usize) -> f32 {
     f32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
 }
@@ -3255,7 +3385,7 @@ mod tests {
         push_record(&mut f, b"NPC_", 0x51, 0, &figurant);
         let contents = parse_groups(&f, None);
 
-        assert_eq!(contents.hairs[&0x70], "cheveux/court.nif");
+        assert_eq!(contents.hairs[&0x70].model, "cheveux/court.nif");
         assert_eq!(contents.actors[&0x50].hair, 0x72, "le modèle déclare la sienne");
         assert_eq!(contents.actors[&0x51].hair, 0, "le figurant n'en déclare aucune");
 

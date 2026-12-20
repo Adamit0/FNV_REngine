@@ -99,13 +99,92 @@ une ou plusieurs sources dans le panneau **Sources**. **Remplacées** affiche le
 ressources qui changeraient de source et **Absentes** celles qui disparaîtraient.
 Le bouton d’export enregistre la simulation pour tous les résultats filtrés.
 
-Le moteur ne modifie aucun fichier de l’installation. Les fichiers libres forment
-un groupe unique. Deux versions peuvent avoir le même contenu. L’inventaire décrit
-les chemins indexés et la priorité des archives, sans comparer leurs octets ni les
-enregistrements ESM et ESP. Un rapport peut révéler les noms des mods installés.
+Les fichiers libres forment un groupe unique. L’inventaire rapide consulte
+l’index. Il suffit pour comprendre la priorité des sources. Pour savoir si
+deux versions ont les mêmes octets, ajoutez `--contenu` à la commande.
+
+### Comparer deux états de l’installation
+
+Sous Windows, placez [Inventaire.cmd](outils/Inventaire.cmd) et
+[Controle-copie.cmd](outils/Controle-copie.cmd) à côté de `fnv_rengine.exe`,
+dans un dossier séparé du jeu. Glissez le dossier `Data` sur le premier
+pour créer un rapport HTML détaillé ou sur le second pour contrôler la
+copie des archives. Chaque rapport reçoit un nouveau nom dans ce dossier.
+Les commandes équivalentes sont disponibles sur toutes les plateformes.
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" audit avant.html --contenu
+# Après la mise à jour du mod, une fois les copies terminées
+cargo run --release -- --data "chemin/vers/Data" audit apres.html --contenu
+```
+
+Avec `--contenu`, chaque version est lue, même masquée. Cette opération peut
+prendre plusieurs minutes. Pour cibler un seul dossier, précisez le même motif
+dans les deux commandes. Ne modifiez pas les archives pendant la lecture.
+Conservez les rapports en dehors de `Data` afin de ne pas les indexer à leur tour.
+Ils contiennent les noms des fichiers et des mods, sans les données du jeu.
+Les enregistrements ESM et ESP sont hors du périmètre de cet inventaire.
+
+Ouvrez [outils/comparer.html](outils/comparer.html) dans un navigateur depuis
+votre copie locale. Pour un premier essai sans installation, cliquez sur
+**Voir l’exemple**. Déposez ensuite vos deux inventaires dans les cases
+**Avant** et **Après**. Le comparateur traite les fichiers localement.
+Il accepte les rapports HTML et JSON, ainsi que la simulation exportée
+depuis un rapport. Si l’un des rapports est partiel, seuls les chemins
+communs sont comparés. Un chemin omis ne prouve pas qu’il a disparu.
+
+Dans **Modifiés sur place**, le chemin et la source retenue restent identiques.
+**Source modifiée** peut inclure des copies identiques. Le filtre **Contenu
+différent** retrouve les changements d’octets dans les deux catégories.
+Chaque chemin ne compte qu’une fois. Les résultats et les empreintes sont
+exportables en JSON. Si un des inventaires a été créé sans `--contenu`,
+la comparaison se limite aux chemins et aux sources.
+
+Dans le rapport, **Copies identiques** sélectionne les chemins dont toutes les
+versions ont été lues et ont la même empreinte.
+**Remplacement identique** permet de vérifier une désactivation sans incidence
+sur les octets chargés. **Version illisible** retrouve les erreurs, y compris
+dans une archive masquée. Aucune source n’est déplacée par la simulation.
 
 Pour les scripts, `audit` avec une sortie `.json` écrit un inventaire de version 1.
 Chaque ligne de `rows` contient le chemin relatif suivi des indices dans `sources`,
 par priorité décroissante. Le premier indice désigne la version retenue.
 `filtered` indique si un motif a limité le rapport. Choisissez un nouveau nom
 à chaque exécution, les deux formats refusent d’écraser un fichier existant.
+
+Le tableau facultatif `sha256` suit exactement les lignes de `rows`. La case
+`sha256[i][j]` correspond à `rows[i][j+1]` et donne la paire
+`[taille en octets, SHA-256 hexadécimal]` après décompression ou `null` si la
+lecture a échoué. Une simulation exportée contient seulement la case de la
+source sélectionnée et une liste vide si le chemin disparaît. Les archives
+ignorées au montage figurent dans `unavailable`, le nombre d’erreurs de parcours
+de l’installation dans `scanErrors`. Ces deux champs sont omis en l’absence
+d’erreur.
+
+### Contrôler la copie d’un dossier Data
+
+Pour savoir si les archives ont été transférées en entier, produisez une
+empreinte des fichiers physiques sur chaque ordinateur, une fois la copie
+terminée. Choisissez des noms distincts pour les deux relevés.
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" empreintes depart.json
+cargo run --release -- --data "chemin/vers/Copie/Data" empreintes arrivee.json
+```
+
+Déposez les deux JSON dans [le comparateur](outils/comparer.html). Chaque
+fichier BSA, ESM, ESP ou NAM à la racine est comparé par **nom exact**, taille
+et SHA-256. Les sous-dossiers et les liens symboliques sont exclus. La lecture
+est séquentielle, sans extraction. Même un fichier tronqué peut être mesuré.
+Un résultat identique confirme que les deux copies correspondent, sans
+garantir que le fichier d’origine fonctionne dans le jeu.
+
+Le format `scope: "files"` contient une liste `files` de triplets
+`[nom, taille, empreinte]`. Les rapports d’archives et de ressources sont
+distincts. Une recompression peut modifier la BSA tout en laissant son contenu
+décompressé inchangé. Les rapports restent locaux et révèlent les noms des
+fichiers. Gardez les données du jeu hors du dépôt.
+
+Le test facultatif du comparateur nécessite Python, Playwright et Chromium.
+Lancez `python outils/test_comparateur.py` pour tester l’exemple, les exports,
+les formats incomplets et les dispositions mobile et bureau.

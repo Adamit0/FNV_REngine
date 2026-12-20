@@ -1,0 +1,670 @@
+//! Les visages : ce qui fait de chaque habitant quelqu'un.
+//!
+//! Le jeu ne livre **aucune tête toute faite**. Tous les humains partagent le même crâne
+//! (`headhuman.nif`, 1 449 sommets), les mêmes yeux et une poignée de coiffures ; ce qui distingue
+//! Doc Mitchell de Sunny Smiles tient dans 130 nombres de son record `NPC_` :
+//!
+//! - **la forme** (`FGGS`, 50 coefficients, et `FGGA`, 30) dose autant de déformations rangées
+//!   dans un `.egm` à côté de chaque maillage — le crâne, les yeux, chaque coiffure, chaque
+//!   sourcil, pour qu'ils suivent tous le même visage ;
+//! - **la teinte** (`FGTS`, 50 coefficients) dose autant de variations de couleur rangées dans
+//!   `headhuman.egt`. C'est elle, et non la race, qui donne la couleur de peau : la texture de
+//!   race ne dit que l'âge (`male`, `old`, `raider`, `ghoul`) ;
+//! - **la couleur des cheveux** (`HCLR`), qui teinte des textures de coiffure en niveaux de gris,
+//!   et **les yeux** (`ENAM`), qui choisissent la texture de l'iris.
+//!
+//! Sans tout cela, les 2 573 personnages du plugin avaient le même visage, la même peau claire,
+//! les mêmes cheveux brun-gris et pas d'yeux.
+//!
+//! # La teinte, mesurée
+//!
+//! Le jeu range une teinte précalculée par personnage nommé (3 098 fichiers
+//! `textures\characters\facemods\falloutnv.esm\<FormID>_0.dds`, 256×256). Recalculée depuis
+//! `headhuman.egt` avec les `FGTS` de Doc Mitchell, elle vaut **127,5 + ½ Σ coefficient ×
+//! échelle × écart**, image retournée verticalement : corrélation de 0,92 à 0,96 selon le canal,
+//! résidu de 1 à 2 niveaux sur 255. Moyenne autour du gris, elle module la peau de race au
+//! double : `peau × teinte × 2`. C'est ce qui permet de teinter aussi ceux qui n'ont pas de
+//! fichier précalculé — et le corps, dont le jeu ne précalcule rien.
+//!
+//! # Comment ça s'insère
+//!
+//! Les maillages d'un personnage reçoivent une **clé à eux** (`pnj:<FormID>:<chapeau>:<chemin>`)
+//! au lieu du chemin du fichier : le chargement les lit alors par [`read_model`], qui déforme et
+//! teinte la copie, et leur texture de visage par [`read_texture`]. Le reste du moteur — pose,
+//! scène animée, instanciation — ne voit qu'un modèle de plus. Deux figurants qui partagent leur
+//! visage (même patron) partagent aussi la clé, et donc la géométrie.
+
+use crate::formats::dds::{DdsFormat, DdsImage};
+use crate::formats::esm::{Actor, EsmContents, FaceGen};
+use crate::formats::nif::{self, NifModel, NifSubMesh};
+use crate::render::texture::{self, PreparedTexture};
+use crate::render::world::{HEAD_BONE, SKELETON_MESH};
+use crate::vfs::VirtualFileSystem;
+use std::sync::OnceLock;
+
+const MODEL_PREFIX: &str = "pnj:";
+pub const TEXTURE_PREFIX: &str = "visage:";
+
+/// Côté de la peau de visage composée, en texels.
+///
+/// La teinte précalculée n'en a que 256 ; la peau de race en a 1 024, et c'est elle qui porte les
+/// pores et les rides. 512 garde l'essentiel des deux pour 175 Ko par visage une fois compressé,
+/// contre 5,6 Mo en RGBA à pleine taille : la Mojave compte quelques centaines de visages
+/// chargés à la fois.
+const FACE_SIZE: u32 = 512;
+
+/// Ce que désigne une clé de modèle de personnage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Key<'a> {
+    /// Le personnage dont c'est le visage. Pas forcément celui qui est posé : un figurant qui
+    /// reprend les traits de son patron porte le visage du patron.
+    pub owner: u32,
+    /// Un chapeau est porté : la coiffure montre sa forme `Hat`, rabattue, au lieu de `NoHat`.
+    pub hat: bool,
+    pub path: &'a str,
+}
+
+/// La clé sous laquelle le maillage `path` d'un personnage est chargé.
+pub fn model_key(owner: u32, hat: bool, path: &str) -> String {
+    format!("{MODEL_PREFIX}{owner:08x}:{}:{path}", u8::from(hat))
+}
+
+pub fn parse_key(key: &str) -> Option<Key<'_>> {
+    let rest = key.strip_prefix(MODEL_PREFIX)?;
+    let (owner, rest) = rest.split_once(':')?;
+    let (hat, path) = rest.split_once(':')?;
+    Some(Key { owner: u32::from_str_radix(owner, 16).ok()?, hat: hat == "1", path })
+}
+
+/// La clé de la peau de visage d'un personnage, composée sur la texture de race `base`.
+fn texture_key(owner: u32, base: &str) -> String {
+    format!("{TEXTURE_PREFIX}{owner:08x}:{base}")
+}
+
+/// Le personnage dont un habitant porte le visage : lui-même, ou le patron dont il reprend les
+/// traits.
+pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
+    match actor.face_owner {
+        0 => base_id,
+        owner => owner,
+    }
+}
+
+/// Lit un modèle, qu'il soit désigné par son chemin ou par une clé de personnage.
+pub fn read_model(vfs: &VirtualFileSystem, contents: &EsmContents, key: &str) -> Result<NifModel, String> {
+    let parse = |path: &str| {
+        vfs.read_mesh(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
+    };
+    let Some(key) = parse_key(key) else { return parse(key) };
+    let mut model = parse(key.path)?;
+    if let Some(actor) = contents.resolved_actor(key.owner) {
+        wear(vfs, contents, &actor, key, &mut model);
+    }
+    Ok(model)
+}
+
+/// Ce qu'un maillage est, pour le personnage qui le porte.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Piece {
+    Head,
+    Eye,
+    /// La chevelure, et tout ce qui en prend la couleur : sourcils, barbe, moustache.
+    Hair,
+    Beard,
+    /// Une main ou le torse nu.
+    Skin,
+}
+
+fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
+    let same = |candidate: &str| candidate.eq_ignore_ascii_case(path);
+    let race = contents.races.get(&actor.race)?;
+    let body = race.body(actor.female);
+    if body.head.as_deref().is_some_and(same) {
+        return Some(Piece::Head);
+    }
+    if body.eyes.iter().flatten().any(|eye| same(eye)) {
+        return Some(Piece::Eye);
+    }
+    let hair = match actor.hair {
+        0 => race.hair(actor.female),
+        own => own,
+    };
+    if contents.hairs.get(&hair).is_some_and(|h| same(&h.model)) {
+        return Some(Piece::Hair);
+    }
+    let is_part = |id: &u32| {
+        contents.base_objects.get(id).is_some_and(|part| &part.kind == b"HDPT" && same(&part.model))
+    };
+    if actor.head_parts.iter().any(is_part) {
+        return Some(Piece::Beard);
+    }
+    [&body.upper_body, &body.left_hand, &body.right_hand]
+        .into_iter()
+        .any(|part| part.as_deref().is_some_and(same))
+        .then_some(Piece::Skin)
+}
+
+/// Habille une copie de maillage aux traits du personnage : forme, textures, teintes.
+fn wear(vfs: &VirtualFileSystem, contents: &EsmContents, actor: &Actor, key: Key, model: &mut NifModel) {
+    let Some(piece) = piece(contents, actor, key.path) else { return };
+    let face = features(contents, actor);
+    let face = face.as_ref();
+
+    if piece == Piece::Hair {
+        // Une coiffure porte ses deux formes dans le même fichier ; le jeu n'en montre qu'une.
+        let shown = if key.hat { "hat" } else { "nohat" };
+        let named = model.submeshes.iter().any(|s| matches!(s.name.to_ascii_lowercase().as_str(), "hat" | "nohat"));
+        if named {
+            model.submeshes.retain(|s| s.name.eq_ignore_ascii_case(shown));
+        }
+    }
+
+    for sub in model.submeshes.iter_mut() {
+        if let Some(face) = face {
+            // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
+            let suffix = match piece {
+                Piece::Hair => sub.name.to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            if !matches!(piece, Piece::Skin)
+                && let Ok(bytes) = vfs.read_mesh(&sibling(key.path, &suffix, "egm"))
+            {
+                apply_egm(&bytes, face, &mut sub.positions);
+            }
+        }
+        dye(contents, actor, key, piece, sub, vfs);
+    }
+
+    if piece == Piece::Eye {
+        upright(vfs, model);
+    }
+}
+
+/// Redresse des yeux dans le repère des coiffures.
+///
+/// Une coiffure est rangée debout, l'axe Z vers le ciel, et le moteur l'accroche en ne lui
+/// appliquant que le **déplacement** de l'os de la tête (voir `Rig::attach`). Les yeux, eux, sont
+/// rangés dans le repère de l'os même — Biped, l'axe X vers le ciel : mesuré sur
+/// `eyelefthuman.nif`, X va de 6,3 à 7,8, Z de 1,1 à 3,3 de côté. Accrochés tels quels, ils
+/// finissaient couchés au fond du crâne et l'on voyait des orbites vides. Leur appliquer la
+/// rotation de repos de l'os les remet dans le repère des coiffures, où la suite les place.
+fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
+    static FRAME: OnceLock<Option<nif::NifTransform>> = OnceLock::new();
+    let frame = FRAME.get_or_init(|| {
+        let skeleton = nif::parse_skeleton(&vfs.read(SKELETON_MESH).ok()?).ok()?;
+        let head = skeleton.find(HEAD_BONE)?;
+        let rest = *skeleton.rest_pose().get(head)?;
+        Some(nif::NifTransform { translation: [0.0; 3], ..rest })
+    });
+    let Some(frame) = frame else { return };
+    for sub in model.submeshes.iter_mut() {
+        for position in sub.positions.iter_mut() {
+            *position = frame.apply_point(*position);
+        }
+        for normal in sub.normals.iter_mut() {
+            *normal = frame.apply_normal(*normal);
+        }
+    }
+}
+
+/// Le visage complet d'un personnage : le sien, posé sur celui de sa race.
+fn features(contents: &EsmContents, actor: &Actor) -> Option<FaceGen> {
+    let own = actor.face.as_ref()?;
+    Some(match contents.races.get(&actor.race) {
+        Some(race) => own.over(race.face(actor.female)),
+        None => own.clone(),
+    })
+}
+
+/// Le fichier voisin d'un maillage : même nom, suffixe et extension changés.
+fn sibling(path: &str, suffix: &str, extension: &str) -> String {
+    let stem = match path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".nif") {
+        true => &path[..path.len() - 4],
+        false => path,
+    };
+    format!("{stem}{suffix}.{extension}")
+}
+
+/// Les textures et teintes d'un morceau.
+fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut NifSubMesh, vfs: &VirtualFileSystem) {
+    let in_textures = |icon: &str| format!("textures\\{icon}");
+    let race = contents.races.get(&actor.race);
+    match piece {
+        Piece::Head => {
+            let base = race
+                .and_then(|r| r.body(actor.female).head_texture.as_deref())
+                .map(in_textures)
+                .or_else(|| sub.material.diffuse.clone());
+            if let Some(base) = base {
+                sub.material.diffuse = Some(texture_key(key.owner, &base));
+            }
+        }
+        Piece::Eye => {
+            if let Some(iris) = contents.eyes.get(&actor.eyes) {
+                sub.material.diffuse = Some(in_textures(iris));
+            }
+        }
+        Piece::Hair | Piece::Beard => {
+            if piece == Piece::Hair {
+                let hair = match actor.hair {
+                    0 => race.map_or(0, |r| r.hair(actor.female)),
+                    own => own,
+                };
+                if let Some(texture) = contents.hairs.get(&hair).and_then(|h| h.texture.as_deref()) {
+                    sub.material.diffuse = Some(in_textures(texture));
+                }
+            }
+            // Seules les surfaces du shader de cheveux prennent la couleur : une barbe peut
+            // porter un morceau de peau, qui reste peau.
+            if sub.material.hair
+                && let Some(color) = actor.hair_color
+            {
+                sub.material.tint = Some(color.map(|c| c / 2));
+            }
+        }
+        Piece::Skin => {
+            let tint = race
+                .and_then(|r| r.body(actor.female).body_tint.as_deref())
+                .zip(features(contents, actor))
+                .and_then(|(egt, face)| skin_tint(vfs, egt, &face.tint));
+            if let Some(tint) = tint {
+                sub.material.tint = Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8));
+            }
+        }
+    }
+}
+
+// --- Forme ------------------------------------------------------------------------------------
+
+/// En-tête commun aux `.egm` et `.egt` : signature, puis tailles, puis réservé jusqu'à 64 octets.
+const FACEGEN_HEADER: usize = 64;
+
+/// Déforme `positions` selon un `.egm` et les coefficients d'un visage. Rend `false` sans rien
+/// toucher si le fichier ne correspond pas au maillage.
+///
+/// Un `.egm` peut compter **plus** de sommets que le maillage : ceux des expressions du `.tri`
+/// voisin, rangés à la suite. `headhuman.nif` en a 1 211 et son `.tri` en ajoute 238, soit les
+/// 1 449 de `headhuman.egm` ; les yeux, 49 plus 196. Les premiers sont ceux du maillage, dans
+/// son ordre.
+///
+/// Chaque déformation est un facteur, puis un écart entier sur 16 bits par sommet et par axe : le
+/// déplacement d'un sommet vaut Σ coefficient × facteur × écart. Les 50 symétriques sont dosées
+/// par `FGGS`, les 30 asymétriques par `FGGA`.
+pub fn apply_egm(bytes: &[u8], face: &FaceGen, positions: &mut [[f32; 3]]) -> bool {
+    if bytes.len() < FACEGEN_HEADER || &bytes[..8] != b"FREGM002" {
+        return false;
+    }
+    let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+    let (count, symmetric, asymmetric) = (word(8), word(12), word(16));
+    let stride = 4 + count * 6;
+    if count < positions.len() || bytes.len() < FACEGEN_HEADER + (symmetric + asymmetric) * stride {
+        return false;
+    }
+    let coefficients = (0..symmetric)
+        .map(|k| face.shape.get(k).copied().unwrap_or(0.0))
+        .chain((0..asymmetric).map(|k| face.asymmetry.get(k).copied().unwrap_or(0.0)));
+    for (morph, coefficient) in coefficients.enumerate() {
+        let at = FACEGEN_HEADER + morph * stride;
+        let scale = f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let weight = coefficient * scale;
+        if weight == 0.0 {
+            continue;
+        }
+        let deltas = &bytes[at + 4..at + 4 + positions.len() * 6];
+        for (position, delta) in positions.iter_mut().zip(deltas.chunks_exact(6)) {
+            for axis in 0..3 {
+                let d = i16::from_le_bytes([delta[axis * 2], delta[axis * 2 + 1]]);
+                position[axis] += weight * f32::from(d);
+            }
+        }
+    }
+    true
+}
+
+// --- Teinte -----------------------------------------------------------------------------------
+
+/// Une teinte FaceGen : son image (valeurs autour de 127,5), sa largeur et sa hauteur.
+struct Detail {
+    texels: Vec<[f32; 3]>,
+    width: u32,
+    height: u32,
+}
+
+/// Lit un `.egt` et en dose les variations : 127,5 + ½ Σ coefficient × facteur × écart, image
+/// retournée (le fichier range ses lignes de bas en haut).
+fn egt_detail(bytes: &[u8], coefficients: &[f32]) -> Option<Detail> {
+    if bytes.len() < FACEGEN_HEADER || &bytes[..8] != b"FREGT003" {
+        return None;
+    }
+    let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let (rows, cols, morphs) = (word(8), word(12), word(16) as usize);
+    let plane = (rows * cols) as usize;
+    let stride = 4 + plane * 3;
+    if bytes.len() < FACEGEN_HEADER + morphs * stride {
+        return None;
+    }
+    let mut sum = vec![[0.0f32; 3]; plane];
+    for (morph, &coefficient) in coefficients.iter().enumerate().take(morphs) {
+        let at = FACEGEN_HEADER + morph * stride;
+        let weight = coefficient * f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        if weight == 0.0 {
+            continue;
+        }
+        for channel in 0..3 {
+            let data = &bytes[at + 4 + channel * plane..at + 4 + (channel + 1) * plane];
+            for (texel, &d) in sum.iter_mut().zip(data) {
+                texel[channel] += weight * f32::from(d as i8);
+            }
+        }
+    }
+    let mut texels = Vec::with_capacity(plane);
+    for row in (0..rows as usize).rev() {
+        for texel in &sum[row * cols as usize..(row + 1) * cols as usize] {
+            texels.push(texel.map(|v| 127.5 + 0.5 * v));
+        }
+    }
+    Some(Detail { texels, width: cols, height: rows })
+}
+
+/// La couleur de peau du corps, en multiplicateur de sa texture (1 = inchangée).
+///
+/// Le jeu ne précalcule rien pour le corps : il applique à `upperbodyhumanmale.egt` les mêmes
+/// coefficients qu'au visage. On n'en garde que la moyenne, une seule couleur par personnage —
+/// les mains et le torse n'ont ni rides ni taches de rousseur qui vaillent une texture par tête.
+fn skin_tint(vfs: &VirtualFileSystem, egt: &str, coefficients: &[f32]) -> Option<[f32; 3]> {
+    let bytes = vfs.read_mesh(egt).ok()?;
+    let detail = egt_detail(&bytes, coefficients)?;
+    let mut mean = [0.0f32; 3];
+    for texel in &detail.texels {
+        for channel in 0..3 {
+            mean[channel] += texel[channel];
+        }
+    }
+    let count = detail.texels.len().max(1) as f32;
+    Some(mean.map(|m| m / count / 127.5))
+}
+
+/// La teinte de visage d'un personnage : le fichier précalculé du jeu s'il existe, sinon le calcul.
+fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> Option<Detail> {
+    // Seuls les personnages du plugin principal ont leur teinte rangée sous ce nom.
+    if owner >> 24 == 0 {
+        let path = format!("textures\\characters\\facemods\\falloutnv.esm\\{owner:08x}_0.dds");
+        if let Some(image) = vfs.read_texture(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+            let image = image.to_rgb8();
+            let (width, height) = image.dimensions();
+            let texels = image.pixels().map(|p| p.0.map(f32::from)).collect();
+            return Some(Detail { texels, width, height });
+        }
+    }
+    let actor = contents.resolved_actor(owner)?;
+    let face = features(contents, &actor)?;
+    let head = contents.races.get(&actor.race)?.body(actor.female).head.as_deref()?;
+    let bytes = vfs.read_mesh(&sibling(head, "", "egt")).ok()?;
+    egt_detail(&bytes, &face.tint)
+}
+
+/// Lit une texture, qu'elle soit un fichier ou une peau de visage à composer.
+pub fn read_texture(
+    vfs: &VirtualFileSystem,
+    contents: &EsmContents,
+    key: &str,
+    supports_bc: bool,
+) -> Option<PreparedTexture> {
+    let Some(rest) = key.strip_prefix(TEXTURE_PREFIX) else {
+        return texture::prepare(vfs.read_texture(key).ok()?, supports_bc);
+    };
+    let (owner, base) = rest.split_once(':')?;
+    let owner = u32::from_str_radix(owner, 16).ok()?;
+    let bytes = vfs.read_texture(base).ok()?;
+    // Faute de teinte, ou de pouvoir décoder la peau de race, le visage garde la peau de race
+    // telle quelle : la scène animée écarte toute pièce sans texture, et c'est la tête entière
+    // qui disparaîtrait.
+    let Some(detail) = face_detail(vfs, contents, owner) else {
+        return texture::prepare(bytes, supports_bc);
+    };
+    let skin = match image::load_from_memory(&bytes) {
+        Ok(skin) => skin.to_rgba8(),
+        Err(e) => {
+            eprintln!("[Visage] Peau de race illisible ({e}) : {base}, laissée sans teinte.");
+            return texture::prepare(bytes, supports_bc);
+        }
+    };
+    let level = compose(&skin, &detail, FACE_SIZE);
+    Some(pack(level, FACE_SIZE, supports_bc))
+}
+
+/// `peau × teinte × 2`, à la taille `size`, en RGBA.
+fn compose(skin: &image::RgbaImage, detail: &Detail, size: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32;
+            let v = (y as f32 + 0.5) / size as f32;
+            let base = sample_rgba(skin, u, v);
+            let tint = sample_detail(detail, u, v);
+            for channel in 0..3 {
+                out.push((base[channel] * tint[channel] * 2.0 / 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+            out.push(255);
+        }
+    }
+    out
+}
+
+fn sample_rgba(image: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
+    let (w, h) = image.dimensions();
+    bilinear(w, h, u, v, |x, y| image.get_pixel(x, y).0.map(f32::from))
+}
+
+fn sample_detail(detail: &Detail, u: f32, v: f32) -> [f32; 3] {
+    bilinear(detail.width, detail.height, u, v, |x, y| detail.texels[(y * detail.width + x) as usize])
+}
+
+/// Échantillonnage bilinéaire, bords répliqués. Réduire de moitié en visant le centre des texels
+/// revient exactement à moyenner chaque carré de quatre.
+fn bilinear<const N: usize>(w: u32, h: u32, u: f32, v: f32, at: impl Fn(u32, u32) -> [f32; N]) -> [f32; N] {
+    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+    std::array::from_fn(|i| {
+        let top = a[i] + (b[i] - a[i]) * tx;
+        let bottom = c[i] + (d[i] - c[i]) * tx;
+        top + (bottom - top) * ty
+    })
+}
+
+// --- Mise en texture --------------------------------------------------------------------------
+
+/// Monte la chaîne de mips d'une image RGBA carrée et la compresse en BC1 si le GPU le permet.
+fn pack(level0: Vec<u8>, size: u32, supports_bc: bool) -> PreparedTexture {
+    if !supports_bc {
+        return PreparedTexture::Rgba8 { width: size, height: size, pixels: level0 };
+    }
+    let mut levels = Vec::new();
+    let (mut pixels, mut side) = (level0, size);
+    loop {
+        levels.push((side, side, encode_bc1(&pixels, side)));
+        if side <= 4 {
+            break;
+        }
+        pixels = halve(&pixels, side);
+        side /= 2;
+    }
+    PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Bc1, levels, false))
+}
+
+/// Moyenne chaque carré de quatre texels.
+fn halve(pixels: &[u8], side: u32) -> Vec<u8> {
+    let half = side / 2;
+    let mut out = Vec::with_capacity((half * half * 4) as usize);
+    for y in 0..half {
+        for x in 0..half {
+            for channel in 0..4 {
+                let at = |dx: u32, dy: u32| pixels[(((y * 2 + dy) * side + x * 2 + dx) * 4 + channel) as usize] as u32;
+                out.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Compresse une image RGBA en BC1 (DXT1) opaque.
+///
+/// Par bloc de 4×4 : l'axe principal des couleurs, estimé par quelques itérations de la
+/// puissance sur leur covariance, donne les deux extrêmes ; les quatre teintes de la palette
+/// s'interpolent entre eux et chaque texel prend la plus proche. Sur une peau, faite de dégradés
+/// d'une même couleur, l'écart à l'original reste de l'ordre de deux ou trois niveaux.
+pub fn encode_bc1(pixels: &[u8], side: u32) -> Vec<u8> {
+    let blocks = side.div_ceil(4);
+    let mut out = Vec::with_capacity((blocks * blocks * 8) as usize);
+    for by in 0..blocks {
+        for bx in 0..blocks {
+            let mut block = [[0.0f32; 3]; 16];
+            for (i, texel) in block.iter_mut().enumerate() {
+                let x = (bx * 4 + i as u32 % 4).min(side - 1);
+                let y = (by * 4 + i as u32 / 4).min(side - 1);
+                let at = ((y * side + x) * 4) as usize;
+                *texel = [pixels[at] as f32, pixels[at + 1] as f32, pixels[at + 2] as f32];
+            }
+            out.extend_from_slice(&encode_block(&block));
+        }
+    }
+    out
+}
+
+fn encode_block(block: &[[f32; 3]; 16]) -> [u8; 8] {
+    let mean = block.iter().fold([0.0f32; 3], |acc, t| std::array::from_fn(|i| acc[i] + t[i] / 16.0));
+    let mut cov = [[0.0f32; 3]; 3];
+    for texel in block {
+        let d: [f32; 3] = std::array::from_fn(|i| texel[i] - mean[i]);
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    let mut axis = [0.577f32, 0.577, 0.577];
+    for _ in 0..4 {
+        let next: [f32; 3] = std::array::from_fn(|i| (0..3).map(|j| cov[i][j] * axis[j]).sum());
+        let norm = next.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if norm < 1e-6 {
+            break;
+        }
+        axis = next.map(|v| v / norm);
+    }
+    let project = |t: &[f32; 3]| (0..3).map(|i| (t[i] - mean[i]) * axis[i]).sum::<f32>();
+    let (low, high) = block.iter().map(project).fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let end = |p: f32| -> [f32; 3] { std::array::from_fn(|i| mean[i] + axis[i] * p) };
+    let (mut c0, mut c1) = (to_565(end(high)), to_565(end(low)));
+    // Le mode quatre couleurs exige c0 > c1 ; à égalité, le bloc est uni.
+    if c0 < c1 {
+        std::mem::swap(&mut c0, &mut c1);
+    }
+    let mut bytes = [0u8; 8];
+    bytes[..2].copy_from_slice(&c0.to_le_bytes());
+    bytes[2..4].copy_from_slice(&c1.to_le_bytes());
+    if c0 == c1 {
+        return bytes;
+    }
+    let (p0, p1) = (from_565(c0), from_565(c1));
+    let palette: [[f32; 3]; 4] = [
+        p0,
+        p1,
+        std::array::from_fn(|i| (2.0 * p0[i] + p1[i]) / 3.0),
+        std::array::from_fn(|i| (p0[i] + 2.0 * p1[i]) / 3.0),
+    ];
+    let mut indices = 0u32;
+    for (n, texel) in block.iter().enumerate() {
+        let distance = |c: &[f32; 3]| (0..3).map(|i| (c[i] - texel[i]).powi(2)).sum::<f32>();
+        let best = (0..4).min_by(|&a, &b| distance(&palette[a]).total_cmp(&distance(&palette[b]))).unwrap_or(0);
+        indices |= (best as u32) << (n * 2);
+    }
+    bytes[4..].copy_from_slice(&indices.to_le_bytes());
+    bytes
+}
+
+fn to_565(c: [f32; 3]) -> u16 {
+    let q = |v: f32, max: f32| ((v.clamp(0.0, 255.0) / 255.0) * max).round() as u16;
+    (q(c[0], 31.0) << 11) | (q(c[1], 63.0) << 5) | q(c[2], 31.0)
+}
+
+fn from_565(c: u16) -> [f32; 3] {
+    let r = ((c >> 11) & 31) as f32 * 255.0 / 31.0;
+    let g = ((c >> 5) & 63) as f32 * 255.0 / 63.0;
+    let b = (c & 31) as f32 * 255.0 / 31.0;
+    [r, g, b]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_says_whose_piece_it_is() {
+        let key = model_key(0x104c0c, true, "Characters\\Hair\\HairBase.NIF");
+        assert_eq!(
+            parse_key(&key),
+            Some(Key { owner: 0x104c0c, hat: true, path: "Characters\\Hair\\HairBase.NIF" })
+        );
+        assert_eq!(parse_key("characters\\head\\headhuman.nif"), None);
+        assert_eq!(sibling("Characters\\Hair\\HairBase.NIF", "nohat", "egm"), "Characters\\Hair\\HairBasenohat.egm");
+    }
+
+    #[test]
+    fn a_morph_moves_vertices_by_its_dose() {
+        // Deux sommets, une déformation symétrique et une asymétrique.
+        let mut egm = b"FREGM002".to_vec();
+        for word in [2u32, 1, 1, 0] {
+            egm.extend_from_slice(&word.to_le_bytes());
+        }
+        egm.resize(FACEGEN_HEADER, 0);
+        for (scale, deltas) in [(0.5f32, [2i16, 0, 0, 0, 0, 4]), (1.0, [0, 1, 0, 0, 0, 0])] {
+            egm.extend_from_slice(&scale.to_le_bytes());
+            for d in deltas {
+                egm.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+        let face = FaceGen { shape: vec![2.0], asymmetry: vec![-1.0], tint: vec![] };
+        let mut positions = [[0.0f32; 3]; 2];
+        assert!(apply_egm(&egm, &face, &mut positions));
+        assert_eq!(positions, [[2.0, -1.0, 0.0], [0.0, 0.0, 4.0]]);
+        // Un maillage plus court n'en prend que le début ; plus long, il n'est pas touché.
+        let mut first = [[0.0f32; 3]; 1];
+        assert!(apply_egm(&egm, &face, &mut first));
+        assert_eq!(first, [[2.0, -1.0, 0.0]]);
+        let mut other = [[0.0f32; 3]; 3];
+        assert!(!apply_egm(&egm, &face, &mut other));
+    }
+
+    #[test]
+    fn bc1_keeps_a_gradient_close() {
+        let side = 8;
+        let pixels: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let v = (i % side * 30) as u8;
+                [v, v / 2, 40, 255]
+            })
+            .collect();
+        let encoded = encode_bc1(&pixels, side as u32);
+        assert_eq!(encoded.len(), 4 * 8);
+        // Décode le premier bloc et compare.
+        let c0 = u16::from_le_bytes([encoded[0], encoded[1]]);
+        let c1 = u16::from_le_bytes([encoded[2], encoded[3]]);
+        let (p0, p1) = (from_565(c0), from_565(c1));
+        let palette = [p0, p1, std::array::from_fn(|i| (2.0 * p0[i] + p1[i]) / 3.0), std::array::from_fn(|i| (p0[i] + 2.0 * p1[i]) / 3.0)];
+        let indices = u32::from_le_bytes([encoded[4], encoded[5], encoded[6], encoded[7]]);
+        for n in 0..16usize {
+            let (x, y) = (n % 4, n / 4);
+            let original = &pixels[(y * side + x) * 4..][..3];
+            let decoded: [f32; 3] = palette[((indices >> (n * 2)) & 3) as usize];
+            for c in 0..3 {
+                assert!((decoded[c] - original[c] as f32).abs() <= 12.0, "texel {n} canal {c}");
+            }
+        }
+    }
+}

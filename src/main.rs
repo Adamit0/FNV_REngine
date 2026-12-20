@@ -18,7 +18,8 @@
 //!   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
 //!   source <motif>       explique quelle version de chaque ressource est retenue
-//!   audit <sortie> [motif]  inventaire interactif (.html) ou pour un script (.json)
+//!   audit <sortie> [motif] [--contenu]  inventaire HTML ou JSON, empreintes facultatives
+//!   empreintes <sortie.json>  vérifie les fichiers BSA, ESM, ESP et NAM tels quels
 //!   blocks <motif>       recense les types de blocs des NIF correspondants
 //!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
 //!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
@@ -112,7 +113,8 @@ enum Command {
     Demo(Option<String>),
     Find(String),
     Source(String),
-    Audit { destination: PathBuf, needle: String, html: bool },
+    Audit { destination: PathBuf, needle: String, html: bool, with_content: bool },
+    Fingerprints(PathBuf),
     Blocks(String),
     /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
     Extract(String, PathBuf),
@@ -251,6 +253,7 @@ fn parse_args() -> Result<Options, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut positional: Vec<String> = Vec::new();
     let mut tour: Option<PathBuf> = None;
+    let mut with_content = false;
 
     // Petit parseur maison : la ligne de commande reste simple, et ça évite d'ajouter `clap`
     // (et ses ~15 dépendances transitives) pour une poignée d'options.
@@ -267,6 +270,7 @@ fn parse_args() -> Result<Options, String> {
 
         match arg.as_str() {
             "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
+            "--contenu" | "--content" => with_content = true,
             "--data" => data = Some(PathBuf::from(next("--data")?)),
             "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
             "--load" => opts.saves.load = Some(next("--load")?.into()),
@@ -381,6 +385,9 @@ fn parse_args() -> Result<Options, String> {
     }
     opts.data_path = locate_data(data, std::env::current_exe().ok().as_deref());
 
+    if with_content && positional.first().map(String::as_str) != Some("audit") {
+        return Err("--contenu s'utilise avec la commande audit".into());
+    }
     opts.command = match positional.first().map(String::as_str) {
         None => Command::Map,
         Some("map") => Command::Map,
@@ -394,7 +401,7 @@ fn parse_args() -> Result<Options, String> {
         },
         Some("audit") => {
             if !(2..=3).contains(&positional.len()) {
-                return Err("usage : audit <rapport.html ou inventaire.json> [motif]".into());
+                return Err("usage : audit <rapport.html ou inventaire.json> [motif] [--contenu]".into());
             }
             let destination = PathBuf::from(&positional[1]);
             let html = match destination.extension().and_then(|s| s.to_str()) {
@@ -402,8 +409,14 @@ fn parse_args() -> Result<Options, String> {
                 Some(ext) if ext.eq_ignore_ascii_case("json") => false,
                 _ => return Err("audit attend un nouveau fichier .html ou .json".into()),
             };
-            Command::Audit { destination, needle: positional.get(2).cloned().unwrap_or_default(), html }
+            Command::Audit { destination, needle: positional.get(2).cloned().unwrap_or_default(), html, with_content }
         }
+        Some("empreintes") => match &positional[1..] {
+            [out] if std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) => {
+                Command::Fingerprints(out.into())
+            }
+            _ => return Err("usage : empreintes <sortie.json>".into()),
+        },
         Some("blocks") => Command::Blocks(
             positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
         ),
@@ -449,6 +462,10 @@ COMMANDES
                        (chemin exact en priorité, sinon 12 résultats au plus)
   audit <sortie> [motif]  crée un inventaire interactif (.html) ou lisible par
                        un script (.json) sans écraser un fichier existant
+                       --contenu calcule aussi la taille et le SHA-256 de chaque
+                       version décompressée, même masquée (plus lent)
+  empreintes <sortie.json>  calcule la taille et le SHA-256 des fichiers BSA,
+                       ESM, ESP et NAM à la racine de Data, sans les extraire
   blocks <motif>       recense les types de blocs des NIF correspondants, et
                        mesure combien de leurs systèmes de particules sont
                        reconstitués par le moteur
@@ -689,6 +706,7 @@ fn load_scene(
         Command::Find(_)
         | Command::Source(_)
         | Command::Audit { .. }
+        | Command::Fingerprints(_)
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
@@ -3280,10 +3298,20 @@ fn main() {
             println!("{}", vfs.explain(needle));
             return;
         }
-        Command::Audit { destination, needle, html } => {
+        Command::Fingerprints(destination) => {
+            match vfs::write_manifest(&opts.data_path, destination) {
+                Ok(n) => println!("[Empreintes] {n} fichier(s) contrôlé(s). Rapport : {}", destination.display()),
+                Err(e) => {
+                    eprintln!("[Empreintes] Échec du contrôle : {e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Command::Audit { destination, needle, html, with_content } => {
             let Some(vfs) = mount_or_exit(&opts) else { return };
             let result = std::fs::File::create_new(destination)
-                .and_then(|file| vfs.write_audit(file, needle, *html));
+                .and_then(|file| vfs.write_audit(file, needle, *html, *with_content));
             match result {
                 Ok((paths, overlaps)) => println!(
                     "[Audit] {paths} chemin(s), dont {overlaps} en plusieurs versions. Rapport : {}",

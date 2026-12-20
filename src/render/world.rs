@@ -40,6 +40,7 @@ use crate::render::particles;
 use crate::render::texture::{self, PreparedTexture};
 use crate::vfs::VirtualFileSystem;
 
+use super::face;
 use super::shaders::{self, ModelVertex};
 use super::{GroupUpload, Renderer};
 
@@ -628,7 +629,7 @@ impl Rig {
 }
 
 /// L'os auquel s'accroche tout ce qui se porte sur la tête.
-pub(super) const HEAD_BONE: &str = "Bip01 Head";
+pub(crate) const HEAD_BONE: &str = "Bip01 Head";
 
 /// Comment un os tire un morceau de corps.
 #[derive(Clone)]
@@ -1105,12 +1106,16 @@ impl Cast {
         let mut parts: Vec<Part> = Vec::new();
         let mut bounds: Vec<([f32; 3], [f32; 3])> = Vec::new();
         let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+        // Une pièce sans texture est écartée de la scène animée : l'habitant y perdrait sa tête
+        // ou ses mains sans un mot. On le dit.
+        let mut bare: Vec<String> = Vec::new();
 
         for (path, submeshes, rest) in models {
             let mut mine = Vec::new();
             for shape in rest {
                 let sub = &submeshes[shape.sub];
                 let Some(texture) = sub.material.diffuse.as_deref().and_then(texture_of) else {
+                    bare.push(format!("{path} ({:?})", sub.material.diffuse));
                     continue;
                 };
                 // Même règle que pour la géométrie statique : un mélange alpha que rien ne rend
@@ -1149,6 +1154,16 @@ impl Cast {
             if !mine.is_empty() {
                 by_path.insert(path, mine);
             }
+        }
+
+        if !bare.is_empty() {
+            bare.sort();
+            bare.dedup();
+            eprintln!(
+                "[World] {} pièce(s) de corps sans texture, absentes de la scène animée : {}",
+                bare.len(),
+                bare.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+            );
         }
 
         let outfits: Vec<Outfit> = people
@@ -1359,6 +1374,9 @@ pub(super) fn dress(
 
     let mut models = Vec::new();
     let mut covered = 0u32;
+    // Ce qui porte le visage — le crâne, les yeux, la coiffure, la peau — se charge sous une clé
+    // propre au personnage : chacun a sa forme et sa teinte. Voir `face`.
+    let owner = face::face_owner(&actor, base_id);
 
     // L'inventaire ne cite qu'exceptionnellement un vêtement : il cite des listes de
     // niveau, qu'il faut dérouler jusqu'aux `ARMO` qu'elles finissent par contenir.
@@ -1380,26 +1398,39 @@ pub(super) fn dress(
     let clothed = !models.is_empty();
 
     // Puis la peau, partout où le tissu ne va pas.
+    let hat = covered & biped::HAT != 0;
+    let own = |path: &str| face::model_key(owner, hat, path);
     let body = race.body(actor.female);
+    // Le crâne ne disparaît que sous ce qui couvre la tête entière — casques intégraux et
+    // masques, 18 armures du plugin. Un chapeau ou une capuche ne couvre que les cheveux : en
+    // masquant le crâne avec eux, comme le faisait la première version, chaque chapeau de la
+    // Mojave coiffait un personnage sans tête, dont on voyait les yeux flotter dans le vide.
     for (slot, part) in [
-        (biped::HEAD | biped::HAIR, &body.head),
+        (biped::HEAD, &body.head),
         (biped::UPPER_BODY, &body.upper_body),
         (biped::LEFT_HAND, &body.left_hand),
         (biped::RIGHT_HAND, &body.right_hand),
     ] {
         if covered & slot == 0 {
-            models.extend(part.clone());
+            models.extend(part.as_deref().map(own));
         }
     }
 
-    // Les pièces du visage sont centrées sur la tête, comme les coiffures.
+    // Les pièces du visage sont centrées sur la tête, comme les coiffures : les yeux, puis les
+    // sourcils, barbes et moustaches.
     if covered & biped::HEAD == 0 {
+        for eye in body.eyes.iter().flatten() {
+            let key = own(eye);
+            on_head.insert(key.clone());
+            models.push(key);
+        }
         for id in &actor.head_parts {
-            if let Some(part) = contents.base_objects.get(id).filter(|p| &p.kind == b"HDPT")
-                && !models.contains(&part.model)
-            {
-                models.push(part.model.clone());
-                on_head.insert(part.model.clone());
+            if let Some(part) = contents.base_objects.get(id).filter(|p| &p.kind == b"HDPT") {
+                let key = own(&part.model);
+                if !models.contains(&key) {
+                    on_head.insert(key.clone());
+                    models.push(key);
+                }
             }
         }
     }
@@ -1411,9 +1442,10 @@ pub(super) fn dress(
             0 => race.hair(actor.female),
             own => own,
         };
-        if let Some(model) = contents.hairs.get(&hair) {
-            models.push(model.clone());
-            on_head.insert(model.clone());
+        if let Some(hair) = contents.hairs.get(&hair) {
+            let key = own(&hair.model);
+            on_head.insert(key.clone());
+            models.push(key);
         }
     }
     Dressed {
@@ -2267,10 +2299,7 @@ pub fn load_world(
     let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
         .into_par_iter()
         .map(|(model_path, placements)| {
-            let read = vfs
-                .read_mesh(&model_path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
+            let read = face::read_model(vfs, &contents, &model_path)
                 .and_then(|model| match model.is_empty() {
                     true => Err("aucune géométrie affichable".to_string()),
                     false => Ok(model),
@@ -2546,12 +2575,21 @@ pub fn load_world(
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
     let results: Vec<Result<(String, PreparedTexture), (String, &'static str)>> = wanted
         .into_par_iter()
-        .map(|path| match vfs.read_texture(&path) {
-            Err(_) => Err((path, "absente des archives")),
-            Ok(bytes) => match texture::prepare(bytes, supports_bc) {
-                Some(prepared) => Ok((path, prepared)),
-                None => Err((path, "format non reconnu")),
-            },
+        .map(|path| {
+            // Une peau de visage se compose : elle n'existe dans aucune archive.
+            if path.starts_with(face::TEXTURE_PREFIX) {
+                return match face::read_texture(vfs, &contents, &path, supports_bc) {
+                    Some(prepared) => Ok((path, prepared)),
+                    None => Err((path, "visage impossible à composer")),
+                };
+            }
+            match vfs.read_texture(&path) {
+                Err(_) => Err((path, "absente des archives")),
+                Ok(bytes) => match texture::prepare(bytes, supports_bc) {
+                    Some(prepared) => Ok((path, prepared)),
+                    None => Err((path, "format non reconnu")),
+                },
+            }
         })
         .collect();
 
@@ -2566,10 +2604,11 @@ pub fn load_world(
 
     stats.textures_missing = failures.len();
     println!(
-        "[World] {} textures uniques décodées en {:.2?} ({} en échec).",
+        "[World] {} textures uniques décodées en {:.2?} ({} en échec), dont {} visage(s) composé(s).",
         decoded.len(),
         t_tex.elapsed(),
-        stats.textures_missing
+        stats.textures_missing,
+        decoded.iter().filter(|(path, _)| path.starts_with(face::TEXTURE_PREFIX)).count()
     );
     for (path, reason) in failures.iter().take(10) {
         eprintln!("[World]   texture ignorée ({reason}) : {path}");
@@ -3550,6 +3589,12 @@ pub(super) fn build_vertices_swaying(sub: &NifSubMesh, sway: Sway) -> Vec<ModelV
             if sub.material.hair {
                 color = [255, 255, 255, color[3]];
             }
+            // La teinte du personnage passe par-dessus ce que le fichier avait cuit dedans.
+            if let Some(tint) = sub.material.tint {
+                for (channel, &t) in color.iter_mut().zip(&tint) {
+                    *channel = ((*channel as u32 * t as u32 + 127) / 255) as u8;
+                }
+            }
             color[3] = match sway {
                 // Hors végétation, l'herbe reste le seul cas où l'alpha du fichier ne veut pas
                 // dire ce qu'il semble dire : opaque partout, faute de savoir la faire ployer.
@@ -3636,6 +3681,9 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     }
     if material.glow.is_some() {
         flags |= shaders::MATERIAL_GLOW;
+    }
+    if material.tint.is_some() {
+        flags |= shaders::MATERIAL_TINTED;
     }
     flags
 }
@@ -4830,6 +4878,7 @@ mod tests {
             animation: Default::default(),
             dismember_cap: false,
             skin: None,
+            name: String::new(),
         };
         let normals = normals_or_computed(&sub);
         assert_eq!(normals.len(), 3);
@@ -4877,6 +4926,7 @@ mod tests {
             animation: Default::default(),
             dismember_cap: false,
             skin: None,
+            name: String::new(),
         };
         let hold: Vec<u8> = build_vertices_swaying(&sub, Sway::FromHeight(0.0, 100.0))
             .iter()
@@ -4901,6 +4951,7 @@ mod tests {
             animation: Default::default(),
             dismember_cap: false,
             skin: None,
+            name: String::new(),
         };
         assert_eq!(build_vertices(&sub)[0].color, [10, 20, 30, 255]);
 
@@ -4922,6 +4973,7 @@ mod tests {
             animation: Default::default(),
             dismember_cap: false,
             skin: None,
+            name: String::new(),
         };
         sub.material.hair = true;
         assert_eq!(build_vertices(&sub)[0].color, [255, 255, 255, 200]);

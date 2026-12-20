@@ -112,6 +112,19 @@ pub struct DdsImage {
 }
 
 impl DdsImage {
+    /// Une image fabriquée par le moteur plutôt que lue : ses niveaux de mip, du plus grand au
+    /// plus petit, déjà dans le `format` voulu.
+    pub fn from_levels(format: DdsFormat, levels: Vec<(u32, u32, Vec<u8>)>, has_alpha: bool) -> Self {
+        let (width, height) = levels.first().map_or((0, 0), |l| (l.0, l.1));
+        let mut data = Vec::new();
+        let mut mips = Vec::with_capacity(levels.len());
+        for (w, h, bytes) in levels {
+            mips.push(MipRange { width: w, height: h, offset: data.len(), len: bytes.len() });
+            data.extend_from_slice(&bytes);
+        }
+        Self { width, height, format, has_alpha, data, mips }
+    }
+
     pub fn mip_count(&self) -> u32 {
         self.mips.len() as u32
     }

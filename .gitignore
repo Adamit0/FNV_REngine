@@ -14,6 +14,7 @@
 # le moteur les lit depuis l'installation du joueur)
 *.esm
 *.esp
+*.nam
 *.bsa
 *.nif
 *.dds

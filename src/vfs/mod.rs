@@ -13,6 +13,9 @@
 
 pub mod bsa;
 mod inspect;
+mod manifest;
+
+pub(crate) use manifest::write_manifest;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,6 +87,10 @@ pub struct VirtualFileSystem {
     /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
     /// être indexés comme des ressources : les `.ini` de réglages, à la racine de l'installation.
     data_path: PathBuf,
+    /// Une archive ignorée ou un dossier illisible rend l'inventaire partiel.
+    /// Le rapport ne reçoit aucun chemin absolu ni détail d'erreur système.
+    unavailable: Vec<String>,
+    scan_errors: usize,
 }
 
 impl VirtualFileSystem {
@@ -100,7 +107,7 @@ impl VirtualFileSystem {
 
         println!("[VFS] Montage de {}", data_path.display());
 
-        let loose_files = index_loose_files(&data_path);
+        let (loose_files, scan_errors) = index_loose_files(&data_path);
         if !loose_files.is_empty() {
             println!("[VFS] {} fichier(s) libre(s) indexé(s) (prioritaires sur les archives).", loose_files.len());
         }
@@ -137,6 +144,7 @@ impl VirtualFileSystem {
         load_order.extend(extra);
 
         let mut archives = Vec::new();
+        let mut unavailable = Vec::new();
         for file_name in &load_order {
             let path = data_path.join(file_name);
             if !path.is_file() {
@@ -150,7 +158,10 @@ impl VirtualFileSystem {
                     );
                     archives.push(archive);
                 }
-                Err(e) => eprintln!("[VFS]   ! {file_name} ignorée : {e}"),
+                Err(e) => {
+                    eprintln!("[VFS]   ! {file_name} ignorée : {e}");
+                    unavailable.push(file_name.clone());
+                }
             }
         }
 
@@ -164,7 +175,7 @@ impl VirtualFileSystem {
         // Le dernier chargé doit gagner -> on cherche dans l'ordre inverse du chargement.
         archives.reverse();
 
-        let total_files: u32 = archives.iter().map(|a| a.file_count).sum();
+        let total_files: u64 = archives.iter().map(|a| u64::from(a.file_count)).sum();
         println!(
             "[VFS] {} archive(s) montée(s), {} fichiers indexés en {:.2?}.",
             archives.len(),
@@ -172,7 +183,7 @@ impl VirtualFileSystem {
             t0.elapsed()
         );
 
-        Ok(Self { archives, loose_files, data_path })
+        Ok(Self { archives, loose_files, data_path, unavailable, scan_errors })
     }
 
     /// Lit un fichier du VFS. `path` est un chemin relatif à `Data\`, avec ou sans préfixe de
@@ -299,7 +310,7 @@ impl VirtualFileSystem {
 
 /// Parcourt récursivement `Data\` pour indexer les fichiers libres, en ignorant les archives
 /// elles-mêmes et les gros dossiers qui ne contiennent aucun asset qu'on sait charger.
-fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
+fn index_loose_files(data_path: &Path) -> (HashMap<String, PathBuf>, usize) {
     /// Dossiers dont le moteur ne sait rien tirer, et qui pèsent lourd sur le disque.
     ///
     /// `Music\` et `Sound\` en faisaient partie tant qu'il n'y avait pas de son : ils y sont
@@ -309,15 +320,26 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
     const SKIPPED_DIRS: &[&str] = &["video", "shaders"];
 
     let mut out = HashMap::new();
+    let mut errors = 0;
     let mut stack = vec![(data_path.to_path_buf(), String::new())];
 
     while let Some((dir, rel)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            errors += 1;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                errors += 1;
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}\\{name}") };
 
-            let Ok(file_type) = entry.file_type() else { continue };
+            let Ok(file_type) = entry.file_type() else {
+                errors += 1;
+                continue;
+            };
             if file_type.is_dir() {
                 if rel.is_empty() && SKIPPED_DIRS.contains(&name.to_lowercase().as_str()) {
                     continue;
@@ -335,7 +357,7 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
         }
     }
 
-    out
+    (out, errors)
 }
 
 #[cfg(test)]

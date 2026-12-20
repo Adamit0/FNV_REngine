@@ -17,10 +17,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
-use flate2::read::ZlibDecoder;
+use flate2::{Decompress, FlushDecompress, Status};
 use memmap2::Mmap;
 
 /// Les noms de dossiers sont stockés dans l'archive (toujours vrai pour FO3/FNV).
@@ -117,6 +117,30 @@ fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+/// Un flux tronqué peut livrer des octets avant sa fin. Seul StreamEnd
+/// confirme la fin zlib, et la taille BSA doit correspondre au résultat.
+/// Ne jamais réserver la taille déclarée par l'archive sans la vérifier.
+fn inflate(data: &[u8], expected: u32, mut accept: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut decoder = Decompress::new(true);
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let start = decoder.total_in();
+        let before = decoder.total_out();
+        let status = decoder.decompress(&data[start as usize..], &mut buffer, FlushDecompress::None)?;
+        let total = decoder.total_out();
+        if total > u64::from(expected) || (status == Status::StreamEnd && total != u64::from(expected)) {
+            return Err(invalid(format!("taille BSA incohérente ({expected} octets annoncés, {total} lus)")));
+        }
+        accept(&buffer[..(total - before) as usize]);
+        if status == Status::StreamEnd {
+            return Ok(());
+        }
+        if decoder.total_in() == start && total == before {
+            return Err(eof("flux zlib incomplet"));
+        }
+    }
+}
+
 /// Normalise un chemin pour la table de lookup : minuscules et antislashs, comme dans l'archive.
 pub fn normalize_path(path: &str) -> String {
     path.trim_start_matches(['\\', '/']).replace('/', "\\").to_lowercase()
@@ -194,20 +218,19 @@ impl BsaArchive {
 
         // 1. Enregistrements de dossiers : seul le nombre de fichiers par dossier nous sert,
         //    l'ordre séquentiel des blocs qui suivent fait foi pour le reste.
-        let mut folder_file_counts = Vec::with_capacity(folder_count as usize);
-        for _ in 0..folder_count {
-            let _hash = r.read_u64()?;
-            let count = r.read_u32()?;
-            let _offset = r.read_u32()?;
-            folder_file_counts.push(count);
-        }
+        const FOLDER_RECORD_SIZE: usize = 16; // hash (8), nombre (4), offset (4)
+        let table_size = (folder_count as usize)
+            .checked_mul(FOLDER_RECORD_SIZE)
+            .ok_or_else(|| eof("table de dossiers trop longue"))?;
+        let (table, _) = r.take(table_size)?.as_chunks::<FOLDER_RECORD_SIZE>();
 
         // 2. Garder une seule vue par dossier sur les enregistrements mappés,
         // en attendant le bloc des noms. Chaque plage est vérifiée par take().
         const FILE_RECORD_SIZE: usize = 16; // hash (8), taille (4), offset (4)
-        let mut folders = Vec::with_capacity(folder_file_counts.len());
+        let mut folders = Vec::with_capacity(table.len());
         let mut record_count = 0;
-        for count in folder_file_counts {
+        for entry in table {
+            let count = Reader::new(&entry[8..]).read_u32()?;
             let folder_name = r.read_bzstring()?;
             let len = (count as usize)
                 .checked_mul(FILE_RECORD_SIZE)
@@ -262,6 +285,14 @@ impl BsaArchive {
     /// Extrait un fichier (chemin type `meshes\architecture\porte.nif`), décompressé si besoin.
     /// `normalized_path` doit avoir été passé par `normalize_path`.
     pub fn extract(&self, normalized_path: &str) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.read_chunks(normalized_path, |bytes| out.extend_from_slice(bytes))?;
+        Ok(out)
+    }
+
+    /// La lecture par blocs permet à l'audit de traiter de grandes ressources
+    /// sans les conserver en mémoire. En cas d'erreur, ignorer le résultat partiel.
+    pub(super) fn read_chunks(&self, normalized_path: &str, mut accept: impl FnMut(&[u8])) -> io::Result<()> {
         let record = *self
             .files
             .get(normalized_path)
@@ -271,7 +302,11 @@ impl BsaArchive {
         if start > self.mmap.len() {
             return Err(invalid(format!("{} : offset {} hors archive", self.name, start)));
         }
-        let mut r = Reader::new(&self.mmap[start..]);
+        // Le préfixe et la taille décompressée font partie du bloc. Les lire
+        // uniquement à l'intérieur de celui-ci, jamais dans le fichier suivant.
+        let stored_size = (record.size & !SIZE_COMPRESSION_TOGGLE) as usize;
+        let block = Reader::new(&self.mmap[start..]).take(stored_size)?;
+        let mut r = Reader::new(block);
 
         // Certaines archives préfixent chaque bloc de données par le nom complet du fichier.
         if self.archive_flags & FLAG_EMBED_FILE_NAMES != 0 {
@@ -282,21 +317,14 @@ impl BsaArchive {
         let default_compressed = self.archive_flags & FLAG_COMPRESSED != 0;
         let toggled = record.size & SIZE_COMPRESSION_TOGGLE != 0;
         let is_compressed = default_compressed ^ toggled;
-        let stored_size = (record.size & !SIZE_COMPRESSION_TOGGLE) as usize;
-        // `size` couvre le bloc tel qu'écrit sur disque, préfixe de nom embarqué inclus.
-        let payload_size = stored_size.saturating_sub(r.pos);
-
         if !is_compressed {
-            return Ok(r.take(payload_size)?.to_vec());
+            accept(&block[r.pos..]);
+            return Ok(());
         }
 
         // Bloc compressé : 4 octets de taille décompressée, puis un flux zlib.
-        let original_size = r.read_u32()? as usize;
-        let compressed = r.take(payload_size.saturating_sub(4))?;
-
-        let mut out = Vec::with_capacity(original_size);
-        ZlibDecoder::new(compressed).read_to_end(&mut out)?;
-        Ok(out)
+        let original_size = r.read_u32()?;
+        inflate(&block[r.pos..], original_size, accept)
     }
 
     /// Itère sur tous les chemins indexés (exploration / débogage).
