@@ -11,6 +11,8 @@
 //! sans écrans XML — dans les tests, ou si les archives sont introuvables — rien ne s'affiche,
 //! mais tout le reste fonctionne.
 
+pub mod options;
+
 use crate::formats::esm::EsmContents;
 use crate::formats::ini::Ini;
 use crate::render::ui::{self, Align, Color, DrawList, FontId, Rect};
@@ -185,6 +187,7 @@ fn yes(b: bool) -> &'static str {
 }
 
 pub struct Menu {
+    pub options: options::Options,
     pub has_saves: bool,
     pub screen: Screen,
     pub palette: Palette,
@@ -219,6 +222,7 @@ pub struct Menu {
 impl Menu {
     pub fn new(palette: Palette) -> Self {
         let mut menu = Self {
+            options: Default::default(),
             has_saves: false,
             screen: Screen::Main,
             movie_size: [1280.0, 720.0],

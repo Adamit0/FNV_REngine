@@ -125,20 +125,24 @@ pub enum Bus {
     Effect,
     Music,
     Interface,
+    Speech,
+    Footstep,
 }
 
 /// Les volumes généraux, tels que les règle le fichier de configuration du jeu.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
     pub master: f32,
     pub effects: f32,
     pub music: f32,
     pub interface: f32,
+    pub speech: f32,
+    pub footsteps: f32,
 }
 
 impl Default for Levels {
     fn default() -> Self {
-        Self { master: 1.0, effects: 1.0, music: 0.6, interface: 1.0 }
+        Self { master: 1.0, effects: 1.0, music: 0.6, interface: 1.0, speech: 1.0, footsteps: 0.65 }
     }
 }
 
@@ -149,6 +153,8 @@ impl Levels {
                 Bus::Effect => self.effects,
                 Bus::Music => self.music,
                 Bus::Interface => self.interface,
+                Bus::Speech => self.speech,
+                Bus::Footstep => self.effects * self.footsteps,
             }
     }
 }
@@ -686,6 +692,17 @@ mod tests {
         assert_eq!(mixer.voices[1].target[0].gain, 1.0);
         mixer.apply(Command::Move { id: 1, position: [325.0, 0.0, 0.0] });
         assert_eq!(mixer.voices[0].target[0].gain, before * 0.25);
+    }
+
+    #[test]
+    fn speech_and_footsteps_follow_their_own_sliders() {
+        let levels = Levels { master: 0.5, effects: 0.25, speech: 0.75, footsteps: 0.5, ..Levels::default() };
+        assert_eq!(levels.of(Bus::Speech), 0.375);
+        assert_eq!(levels.of(Bus::Effect), 0.125);
+        assert_eq!(levels.of(Bus::Footstep), 0.0625);
+        let muted = Levels { effects: 0.0, ..levels };
+        assert_eq!(muted.of(Bus::Speech), 0.375);
+        assert_eq!(muted.of(Bus::Footstep), 0.0);
     }
 
     /// Un son ponctuel se termine ; une boucle non.

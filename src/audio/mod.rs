@@ -19,6 +19,7 @@ pub mod bank;
 pub mod decode;
 pub mod mixer;
 pub mod music;
+pub mod settings;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,7 +28,6 @@ use std::sync::mpsc::{Sender, channel};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::formats::esm::{EsmContents, MusicTrack, Sound, havok_material};
-use crate::formats::ini::Ini;
 use crate::vfs::VirtualFileSystem;
 use bank::SoundBank;
 use mixer::{Bus, Command, Falloff, Levels, Listener, Mixer, Start};
@@ -128,8 +128,6 @@ pub struct Audio {
     stride: f32,
     /// Le pied gauche est le prochain à toucher terre.
     left_foot: bool,
-    /// Volume des pas du personnage (`fPlayerFootVolume`), à part des autres effets.
-    foot_volume: f32,
     started: bool,
 }
 
@@ -139,17 +137,20 @@ impl Audio {
     /// Sert de valeur de départ le temps que les réglages du jeu soient lus, et de repli pour les
     /// modes qui n'ont rien à faire entendre — une capture d'écran, un banc d'essai.
     pub fn silent() -> Self {
-        Self::build(&Ini::default(), false)
+        Self::build(Levels::default(), false)
     }
 
     /// Ouvre la carte son. Le moteur reste utilisable si elle échoue : il sera simplement muet.
-    pub fn new(settings: &Ini) -> Self {
-        Self::build(settings, true)
+    pub fn new(levels: Levels) -> Self {
+        Self::build(levels, true)
     }
 
-    fn build(settings: &Ini, open: bool) -> Self {
+    pub fn set_levels(&self, levels: Levels) {
+        let _ = self.commands.send(Command::Levels(levels));
+    }
+
+    fn build(levels: Levels, open: bool) -> Self {
         let (commands, orders) = channel::<Command>();
-        let levels = read_levels(settings);
 
         let mut audio = Self {
             _stream: None,
@@ -165,7 +166,6 @@ impl Audio {
             since_review: EMITTER_REVIEW,
             stride: 0.0,
             left_foot: true,
-            foot_volume: settings.float("Audio", "fPlayerFootVolume", 0.65).clamp(0.0, 1.0),
             started: false,
         };
 
@@ -174,7 +174,7 @@ impl Audio {
                 audio.rate = rate;
                 audio._stream = Some(stream);
                 audio.started = true;
-                let _ = audio.commands.send(Command::Levels(levels));
+                audio.set_levels(levels);
                 println!(
                     "[Audio] Sortie ouverte à {rate} Hz — volumes : général {:.0} %, effets {:.0} %, musique {:.0} %.",
                     levels.master * 100.0,
@@ -259,9 +259,8 @@ impl Audio {
         self.jukebox.set_hour(hour);
     }
 
-    /// Joue un son déjà décodé, à plat et à plein volume : la piste d'une vidéo. Rend de quoi
-    /// l'arrêter avant sa fin.
-    pub fn play_clip(&mut self, clip: Arc<Clip>) -> Option<u64> {
+    /// Une réplique et une vidéo partagent le lecteur, mais pas le curseur des voix.
+    pub fn play_clip(&mut self, clip: Arc<Clip>, bus: Bus) -> Option<u64> {
         let id = self.next_voice;
         self.next_voice += 1;
         let start = Start {
@@ -273,7 +272,7 @@ impl Audio {
             pitch: 1.0,
             looping: false,
             fade_in: 0.0,
-            bus: Bus::Interface,
+            bus,
         };
         self.commands.send(Command::Start(Box::new(start))).ok()?;
         Some(id)
@@ -472,7 +471,7 @@ impl Audio {
             // Les pas du personnage ont leur propre réglage dans le `.ini` : ce sont les seuls
             // sons qu'on entend à trente centimètres de l'oreille toute la partie durant, et le
             // jeu les baisse pour cette raison.
-            self.launch(id, position, false, Bus::Effect, 0.0, self.foot_volume);
+            self.launch(id, position, false, Bus::Footstep, 0.0, 1.0);
         }
     }
 }
@@ -480,17 +479,6 @@ impl Audio {
 /// Distance au carré entre deux points.
 fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
-}
-
-/// Lit les volumes du fichier de configuration du jeu, section `[Audio]`.
-fn read_levels(settings: &Ini) -> Levels {
-    let read = |key: &str, default: f32| settings.float("Audio", key, default).clamp(0.0, 1.0);
-    Levels {
-        master: read("fDefaultMasterVolume", 1.0),
-        effects: read("fDefaultEffectsVolume", 1.0),
-        music: read("fDefaultMusicVolume", 0.6),
-        interface: read("fDefaultEffectsVolume", 1.0),
-    }
 }
 
 /// Ouvre la sortie par défaut du système et y branche le mélangeur.

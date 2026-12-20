@@ -57,6 +57,7 @@ mod formats;
 mod game;
 mod render;
 mod play;
+mod options;
 mod saves;
 mod vfs;
 
@@ -1542,7 +1543,8 @@ impl App {
 
         // La carte son s'ouvre ici : les volumes viennent du `.ini` du jeu, et la banque a besoin
         // des archives montées pour indexer ses dossiers de variantes.
-        self.audio = Audio::new(&self.settings);
+        self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
+        self.audio = Audio::new(self.menu.options.volumes.levels);
         self.audio.mount(vfs.clone());
 
         let t = Instant::now();
@@ -1682,7 +1684,7 @@ impl App {
                 None => return,
                 Some(clip) => {
                     self.movie_voice = match clip {
-                        Some(clip) => self.audio.play_clip(clip),
+                        Some(clip) => self.audio.play_clip(clip, audio::mixer::Bus::Interface),
                         None => None,
                     };
                     movie.start();
@@ -3019,6 +3021,10 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.save_options();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
