@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T10:50:54Z",
+  "updated": "2026-12-20T16:26:08Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "done",
-      "task": "Préversion n° 4 vérifiée et disponible",
-      "detail": "L’inspecteur affiche les conséquences du retrait d’un mod et compare la liste des plugins aux sauvegardes FOS v48. La page Versions donne accès au kit Windows, aux tests et à la démo dans les notes.",
-      "stamp": "2026-12-20T10:50:54Z",
-      "ref": "v0.2.0-inspecteur.4"
+      "status": "active",
+      "task": "Comparer les changements de champs entre mods",
+      "detail": "La version 4 trouve le plugin prioritaire. Prochaine étape sur des données fictives, repérer les changements conservés et les retours aux valeurs d’origine, tout en gardant un mode rapide.",
+      "stamp": "2026-12-20T16:26:08Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T16:26:08Z",
+      "review",
+      "Début du contrôle détaillé des changements dans les enregistrements des plugins.",
+      "atelier/suivi",
+      "Comparaison de champs"
+    ],
     [
       "2026-12-20T10:50:54Z",
       "tests",
