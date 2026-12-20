@@ -22,10 +22,13 @@ impl Ini {
     /// tous les appelants ont une valeur de repli, et l'absence du fichier n'empêche pas de
     /// jouer.
     pub fn load(path: impl AsRef<Path>) -> Self {
-        std::fs::read_to_string(path).map(|text| Self::parse(&text)).unwrap_or_default()
+        std::fs::read(path)
+            .map(|bytes| Self::parse(&super::decode_text(&bytes)))
+            .unwrap_or_default()
     }
 
     pub fn parse(text: &str) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut values = HashMap::new();
         let mut section = String::new();
 
@@ -79,6 +82,26 @@ fGrassFadeRange=1000.0
         assert_eq!(ini.float("Landscape", "fLandTextureTilingMult", 1.0), 2.0);
         assert_eq!(ini.get("Landscape", "SDefaultLandDiffuseTexture"), Some("DirtWasteland01.dds"));
         assert_eq!(ini.float("Grass", "fGrassFadeRange", 0.0), 1000.0);
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_hide_the_first_section() {
+        let ini = Ini::parse("\u{feff}[Paysage]\r\nNom=Forêt\r\n");
+        assert_eq!(ini.get("Paysage", "Nom"), Some("Forêt"));
+    }
+
+    #[test]
+    fn windows_comments_do_not_discard_the_whole_file() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("fnv-encodage-{}.ini", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(b"[Landscape]\r\nfLandTextureTilingMult=2.0 ; r\xe9glage\r\nNom=\x8cuvre")
+            .unwrap();
+        drop(file);
+        let ini = Ini::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(ini.float("Landscape", "fLandTextureTilingMult", 4.0), 2.0);
+        assert_eq!(ini.get("Landscape", "Nom"), Some("Œuvre"));
     }
 
     /// Les clés du jeu ne sont pas écrites de façon homogène d'un fichier à l'autre.

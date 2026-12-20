@@ -65,10 +65,9 @@ impl Element {
     }
 }
 
-/// Décode un fichier : les octets sont lus en UTF-8, et les rares octets qui n'en sont pas
-/// (des fichiers enregistrés en Windows-1252) remplacés plutôt que refusés.
+/// Accepte aussi les accents des menus enregistrés sous Windows.
 pub fn parse_bytes(bytes: &[u8]) -> Vec<Node> {
-    parse(&String::from_utf8_lossy(bytes))
+    parse(&super::decode_text(bytes))
 }
 
 /// Analyse un fragment et rend ses nœuds de premier niveau.
@@ -273,6 +272,27 @@ mod tests {
         assert_eq!(ops[0].attribute("trait"), Some("Width"), "les valeurs gardent leur casse");
         assert_eq!(ops[1].name, "sub");
         assert_eq!(ops[1].text(), "5");
+    }
+
+    #[test]
+    fn windows_punctuation_and_utf8_can_share_a_fragment() {
+        let nodes = parse_bytes(b"<text name=\"\x8cuvre\">Entr\xe9e \x96 d\xc3\xa9j\xc3\xa0 5 \x80</text>");
+        let node = only_element(&nodes);
+        assert_eq!(node.attribute("NAME"), Some("Œuvre"));
+        assert_eq!(node.text(), "Entrée – déjà 5 €");
+    }
+
+    #[test]
+    fn unicode_files_with_an_explicit_bom() {
+        let text = "<text>Déjà là</text>";
+        for le in [true, false] {
+            let bytes: Vec<u8> = format!("\u{feff}{text}")
+                .encode_utf16()
+                .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+                .collect();
+            assert_eq!(parse_bytes(&bytes), parse(text));
+        }
+        assert_eq!(parse_bytes(format!("\u{feff}{text}").as_bytes()), parse(text));
     }
 
     /// Les défauts réels des fichiers du jeu, relevés dans `hud_main_menu.xml` et ailleurs.

@@ -19,3 +19,28 @@ pub mod fnt;
 pub mod ini;
 pub mod nif;
 pub mod xml;
+
+/// Les réglages et les menus peuvent venir de plusieurs éditeurs. Une marque
+/// UTF-16 est explicite. Sinon on garde l'UTF-8 valide, même si une traduction
+/// ou un commentaire a introduit quelques caractères Windows-1252.
+fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+    use std::borrow::Cow;
+
+    if let Some((encoding, skip)) = Encoding::for_bom(bytes)
+        && encoding != UTF_8
+    {
+        return encoding.decode_without_bom_handling(&bytes[skip..]).0;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push_str(&WINDOWS_1252.decode_without_bom_handling(chunk.invalid()).0);
+        }
+    }
+    Cow::Owned(text)
+}
