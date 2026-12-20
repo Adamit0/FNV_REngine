@@ -93,8 +93,6 @@ use render::world::WorldConfig;
 use render::Renderer;
 use vfs::VirtualFileSystem;
 
-/// Emplacement par défaut du dossier `Data\`, pour une installation Steam standard.
-const DEFAULT_DATA_PATH: &str = "C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data";
 const DEFAULT_ESM: &str = "FalloutNV.esm";
 
 /// La touche qui ouvre la console : le carré d'un clavier AZERTY, à gauche du 1, celle-là même
@@ -194,7 +192,7 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            data_path: PathBuf::from(DEFAULT_DATA_PATH),
+            data_path: PathBuf::new(),
             saves: saves::Options::default(),
             show_saves: false,
             esm: DEFAULT_ESM.to_string(),
@@ -229,6 +227,7 @@ impl Default for Options {
 
 fn parse_args() -> Result<Options, String> {
     let mut opts = Options::default();
+    let mut data_path = None;
     let mut args = std::env::args().skip(1).peekable();
     let mut positional: Vec<String> = Vec::new();
     let mut tour: Option<PathBuf> = None;
@@ -248,7 +247,7 @@ fn parse_args() -> Result<Options, String> {
 
         match arg.as_str() {
             "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
-            "--data" => opts.data_path = PathBuf::from(next("--data")?),
+            "--data" => data_path = Some(PathBuf::from(next("--data")?)),
             "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
             "--load" => opts.saves.load = Some(next("--load")?.into()),
             "--save-as" => opts.saves.save = Some(next("--save-as")?.into()),
@@ -363,8 +362,9 @@ fn parse_args() -> Result<Options, String> {
 
     // Compatibilité avec l'ancienne ligne de commande : `fnv_rengine <Data> map|<mesh.nif>`.
     if positional.first().is_some_and(|p| PathBuf::from(p).is_dir()) {
-        opts.data_path = PathBuf::from(positional.remove(0));
+        data_path = Some(PathBuf::from(positional.remove(0)));
     }
+    opts.data_path = data_path.unwrap_or_else(vfs::default_data_path);
 
     opts.command = match positional.first().map(String::as_str) {
         None => Command::Map,
@@ -3457,7 +3457,7 @@ mod opening_tests {
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_intro_and_wake() {
-        let mut app = App::new(Options::default());
+        let mut app = App::new(Options { data_path: vfs::default_data_path(), ..Options::default() });
         app.movie = Some(Movie::open(&app.opts.data_path, movie::INTRO).unwrap());
         app.end_movie();
         assert!(app.movie.is_none() && app.load_pending);

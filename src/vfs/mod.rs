@@ -85,6 +85,58 @@ pub struct VirtualFileSystem {
     data_path: PathBuf,
 }
 
+/// Emplacement Steam lorsque le joueur n'a pas indiqué de chemin.
+pub(crate) fn default_data_path() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::home_dir().filter(|p| p.is_absolute()) {
+        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        return steam_data(&home, xdg.as_deref());
+    }
+    PathBuf::from("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data")
+}
+
+#[cfg(target_os = "linux")]
+fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
+    const GAME: &str = "steamapps/common/Fallout New Vegas";
+    fn has_plugin(dir: &Path) -> bool {
+        let Ok(files) = dir.read_dir() else { return false };
+        files.flatten().any(|e| {
+            e.file_name().eq_ignore_ascii_case(crate::DEFAULT_ESM) && e.path().is_file()
+        })
+    }
+
+    let local = home.join(".local/share/Steam");
+    let roots = [
+        xdg.filter(|p| p.is_absolute()).map(|p| p.join("Steam")),
+        Some(home.join(".steam/steam")),
+        Some(local.clone()),
+        Some(home.join(".steam/root")),
+        Some(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")),
+        Some(home.join(".var/app/com.valvesoftware.Steam/data/Steam")),
+    ];
+    // Un téléchargement inachevé peut avoir laissé un dossier Data vide dans
+    // une autre bibliothèque. Ne retenir que celles où figure le plugin du jeu.
+    for root in roots.into_iter().flatten() {
+        let game = root.join(GAME);
+        let data = game.join("Data");
+        if data.join(crate::DEFAULT_ESM).is_file() {
+            return data;
+        }
+        // Une copie peut avoir changé aussi bien le nom de Data que celui du plugin.
+        let Ok(dirs) = game.read_dir() else { continue };
+        let found = dirs
+            .flatten()
+            .filter(|e| e.file_name().eq_ignore_ascii_case("Data"))
+            .map(|e| (e.file_name() != "Data", e.path()))
+            .filter(|(_, dir)| has_plugin(dir))
+            .min();
+        if let Some((_, data)) = found {
+            return data;
+        }
+    }
+    local.join(GAME).join("Data")
+}
+
 impl VirtualFileSystem {
     /// Monte le dossier `Data\` : indexe les fichiers libres puis ouvre toutes les archives
     /// trouvées. Échoue seulement si aucune archive n'a pu être montée — un dossier valide
@@ -341,6 +393,40 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
 mod tests {
     use super::VirtualFileSystem;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_steam_data_without_using_an_empty_install() -> std::io::Result<()> {
+        let id = std::thread::current().id();
+        let home = std::env::temp_dir().join(format!("fnv-steam-{}-{id:?}", std::process::id()));
+        fs::create_dir(&home)?;
+        let game = "steamapps/common/Fallout New Vegas/Data";
+        let xdg = home.join("Mes données");
+        let classic = home.join(".local/share/Steam").join(game);
+        let flatpak = home
+            .join(".var/app/com.valvesoftware.Steam/.local/share/Steam")
+            .join(game)
+            .with_file_name("data");
+        let custom = xdg.join("Steam").join(game);
+        for dir in [&classic, &flatpak, &custom] {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(flatpak.join("falloutnv.ESM"), [1])?;
+        let selected = super::steam_data(&home, Some(&xdg));
+        assert_eq!(fs::read(selected.join("falloutnv.ESM"))?, [1]);
+        fs::write(classic.join("FalloutNV.esm"), [])?;
+        assert_eq!(super::steam_data(&home, Some(&xdg)), classic);
+        let other = custom.with_file_name("DATA");
+        if !other.exists() {
+            fs::create_dir(&other)?;
+            fs::write(other.join("FalloutNV.esm"), [])?;
+            assert_eq!(super::steam_data(&home, Some(&xdg)), other);
+        }
+        fs::write(custom.join("FalloutNV.esm"), [])?;
+        assert_eq!(super::steam_data(&home, Some(&xdg)), custom);
+        assert_eq!(super::steam_data(&home, Some(std::path::Path::new("relatif"))), classic);
+        fs::remove_dir_all(home)
+    }
 
     fn read_marker(archives: &[(&str, u8)]) -> Vec<u8> {
         // BSA 104 minimale : un dossier Test, un fichier Marque.bin non compressé.
