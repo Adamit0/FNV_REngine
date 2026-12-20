@@ -2,8 +2,10 @@
 
 ## Nouvelle partie
 
-Le moteur lit les données de Fallout New Vegas depuis l’installation Steam locale.
-Pour une autre installation, indiquez le dossier `Data` avec `--data`.
+Le moteur cherche d’abord le dossier `Data` à côté de l’exécutable, puis dans
+l’installation Steam habituelle. Pour choisir une autre installation, passez
+le dossier du jeu ou son dossier `Data` à `--data`. Sous Windows, vous pouvez aussi
+glisser ce dossier sur `fnv_rengine.exe`.
 
 - `cargo run --release` ouvre le menu principal. Choisissez **Nouvelle partie**.
 - `cargo run --release -- --skip-intro --radius 2` commence directement chez Doc Mitchell

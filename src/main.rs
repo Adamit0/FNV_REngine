@@ -25,7 +25,7 @@
 //!   os [chemin|motif]    vérifie qu'un maillage habillé se recolle bien à son squelette
 //!
 //! OPTIONS
-//!   --data <chemin>          dossier Data\ de l'installation
+//!   --data <chemin>          dossier Data\ ou racine de l'installation
 //!   --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
 //!   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
 //!   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
@@ -226,8 +226,28 @@ impl Default for Options {
     }
 }
 
+/// Avec un exécutable déposé dans le dossier du jeu, un double clic suffit.
+/// Le fichier maître distingue une installation d'un dossier Data sans rapport.
+fn locate_data(explicit: Option<PathBuf>, exe: Option<&std::path::Path>) -> PathBuf {
+    let installed = |root: &std::path::Path| {
+        let data = root.join("Data");
+        data.join(DEFAULT_ESM).is_file().then_some(data)
+    };
+    if let Some(dir) = explicit {
+        if dir.join(DEFAULT_ESM).is_file() {
+            return dir;
+        }
+        // Un Data explicite peut aussi ne contenir que des archives de test.
+        return installed(&dir).unwrap_or(dir);
+    }
+    exe.and_then(|path| path.parent())
+        .and_then(installed)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_PATH))
+}
+
 fn parse_args() -> Result<Options, String> {
     let mut opts = Options::default();
+    let mut data = None;
     let mut args = std::env::args().skip(1).peekable();
     let mut positional: Vec<String> = Vec::new();
     let mut tour: Option<PathBuf> = None;
@@ -247,7 +267,7 @@ fn parse_args() -> Result<Options, String> {
 
         match arg.as_str() {
             "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
-            "--data" => opts.data_path = PathBuf::from(next("--data")?),
+            "--data" => data = Some(PathBuf::from(next("--data")?)),
             "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
             "--load" => opts.saves.load = Some(next("--load")?.into()),
             "--save-as" => opts.saves.save = Some(next("--save-as")?.into()),
@@ -356,9 +376,10 @@ fn parse_args() -> Result<Options, String> {
     }
 
     // Compatibilité avec l'ancienne ligne de commande : `fnv_rengine <Data> map|<mesh.nif>`.
-    if positional.first().is_some_and(|p| PathBuf::from(p).is_dir()) {
-        opts.data_path = PathBuf::from(positional.remove(0));
+    if data.is_none() && positional.first().is_some_and(|p| PathBuf::from(p).is_dir()) {
+        data = Some(PathBuf::from(positional.remove(0)));
     }
+    opts.data_path = locate_data(data, std::env::current_exe().ok().as_deref());
 
     opts.command = match positional.first().map(String::as_str) {
         None => Command::Map,
@@ -444,7 +465,8 @@ COMMANDES
                        plutôt qu'un fichier, recense la couverture
 
 OPTIONS
-  --data <chemin>          dossier Data\ de l'installation
+  --data <chemin>          dossier Data\ ou racine de l'installation
+                           (par défaut, près de l'exécutable puis chez Steam)
   --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
@@ -3307,6 +3329,24 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn explicit_data_wins_over_a_portable_installation() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("fnv-install-{}", std::process::id()));
+        let exe = root.join("fnv_rengine.exe");
+        let data = root.join("Data");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&data).unwrap();
+        assert_eq!(locate_data(None, Some(&exe)), PathBuf::from(DEFAULT_DATA_PATH));
+        fs::write(data.join(DEFAULT_ESM), []).unwrap();
+        assert_eq!(locate_data(None, Some(&exe)), data);
+        assert_eq!(locate_data(Some(root.clone()), None), data);
+        assert_eq!(locate_data(Some(data.clone()), None), data);
+        let other = root.join("Autre Data");
+        assert_eq!(locate_data(Some(other.clone()), Some(&exe)), other);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn movie_exit_requests_a_new_game_and_consumes_the_skip_key() {
