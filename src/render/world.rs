@@ -1132,6 +1132,13 @@ impl Cast {
                     two_sided: sub.material.two_sided,
                     alpha_threshold: match solid {
                         true => 0.0,
+                        // Le casting animé passe en Cutout. Sans seuil, les sourcils
+                        // prévus pour un mélange alpha dessinent un bandeau opaque.
+                        false if matches!(shape.hold, Hold::Bone(_))
+                            && sub.material.blend == nif::BlendMode::Alpha =>
+                        {
+                            sub.material.alpha_threshold.unwrap_or(0.35)
+                        }
                         false => sub.material.alpha_threshold.unwrap_or(0.0),
                     },
                     flags: material_flags(&sub.material),
@@ -1382,6 +1389,18 @@ pub(super) fn dress(
     ] {
         if covered & slot == 0 {
             models.extend(part.clone());
+        }
+    }
+
+    // Les pièces du visage sont centrées sur la tête, comme les coiffures.
+    if covered & biped::HEAD == 0 {
+        for id in &actor.head_parts {
+            if let Some(part) = contents.base_objects.get(id).filter(|p| &p.kind == b"HDPT")
+                && !models.contains(&part.model)
+            {
+                models.push(part.model.clone());
+                on_head.insert(part.model.clone());
+            }
         }
     }
 

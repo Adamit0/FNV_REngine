@@ -22,3 +22,4 @@ pub mod script;
 pub mod sky;
 pub mod terrain;
 pub mod tile;
+pub mod wake;

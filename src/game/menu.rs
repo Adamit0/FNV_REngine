@@ -13,7 +13,7 @@
 
 use crate::formats::esm::EsmContents;
 use crate::formats::ini::Ini;
-use crate::render::ui::{self, Color, DrawList, Rect};
+use crate::render::ui::{self, Align, Color, DrawList, FontId, Rect};
 
 use super::character::Character;
 use super::hud::{Hud, HudState};
@@ -421,6 +421,13 @@ impl Menu {
                 let (w, h) = (mw * scale, mh * scale);
                 let frame = Rect::new((width - w) / 2.0, (height - h) / 2.0, w, h);
                 list.image(frame, super::movie::IMAGE_KEY, Color::WHITE);
+                let hint = Rect::new(width - crop[0] - 394.0, height - crop[1] - 59.0, 386.0, 48.0);
+                list.rect(hint, Color::BLACK.alpha(0.65));
+                list.text(
+                    Rect::new(hint.x, hint.y + 5.0, hint.width, hint.height),
+                    "[Espace / clic]  Passer l'intro",
+                    FontId(2), Color::WHITE, Align::Center,
+                );
             }
             Screen::Loading => {
                 list.rect(canvas, Color::BLACK);

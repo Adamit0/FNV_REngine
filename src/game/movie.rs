@@ -15,6 +15,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::Instant;
 
@@ -39,12 +40,21 @@ pub struct Movie {
     frames: Receiver<(usize, Vec<u8>)>,
     /// La piste son, tant qu'elle se décode. `None` une fois reçue.
     audio: Option<Receiver<Option<Arc<Clip>>>>,
+    cancel_audio: Arc<AtomicBool>,
     /// La prochaine image décodée, en attente de son heure.
     next: Option<(usize, Vec<u8>)>,
     /// Le fil de décodage a fini, ou s'est arrêté sur une erreur.
     exhausted: bool,
     shown: Option<usize>,
     clock: Option<Instant>,
+}
+
+impl Drop for Movie {
+    fn drop(&mut self) {
+        // Le canal vidéo se ferme avec le lecteur. Le son, envoyé en un seul bloc,
+        // doit aussi pouvoir s'arrêter si on passe l'intro avant la première image.
+        self.cancel_audio.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Movie {
@@ -93,12 +103,14 @@ impl Movie {
         }
 
         let (audio_tx, audio) = sync_channel(1);
+        let cancel_audio = Arc::new(AtomicBool::new(false));
         {
+            let cancelled = cancel_audio.clone();
             let (map, header) = (map.clone(), header.clone());
             std::thread::Builder::new()
                 .name("video-son".into())
                 .spawn(move || {
-                    let _ = audio_tx.send(decode_audio(&map, &header));
+                    let _ = audio_tx.send(decode_audio(&map, &header, &cancelled));
                 })
                 .map_err(|e| e.to_string())?;
         }
@@ -110,6 +122,7 @@ impl Movie {
             frame_count: header.frames.len(),
             frames,
             audio: Some(audio),
+            cancel_audio,
             next: None,
             exhausted: false,
             shown: None,
@@ -195,7 +208,7 @@ impl Movie {
 }
 
 /// Toute la première piste son, en un clip. `None` si la vidéo est muette ou illisible.
-fn decode_audio(data: &[u8], header: &Header) -> Option<Arc<Clip>> {
+fn decode_audio(data: &[u8], header: &Header, cancelled: &AtomicBool) -> Option<Arc<Clip>> {
     let track = header.audio.first()?;
     let mut decoder = match AudioDecoder::new(track) {
         Ok(d) => d,
@@ -207,6 +220,9 @@ fn decode_audio(data: &[u8], header: &Header) -> Option<Arc<Clip>> {
     let started = Instant::now();
     let mut samples = Vec::with_capacity((header.duration() * track.rate as f64) as usize * decoder.channels());
     for index in 0..header.frames.len() {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let packet = bink::packet(data, header, index)?;
         if let Some(audio) = packet.audio.first()
             && let Err(e) = decoder.decode(audio, &mut samples)

@@ -85,6 +85,7 @@ use game::player::{self, Mode, Movement, Player};
 use game::script;
 use game::sky::Sky;
 use game::terrain::HeightField;
+use game::wake::{Phase, Staging, Wake};
 use render::ui::{self, DrawList};
 use render::world::WorldConfig;
 use render::Renderer;
@@ -166,6 +167,8 @@ struct Options {
     day: Option<u32>,
     /// Entrer directement dans le monde, sans passer par le menu principal.
     skip_menu: bool,
+    /// Commencer une nouvelle partie directement au réveil.
+    skip_intro: bool,
     /// Ouvrir directement un écran donné, sans charger de zone. Sert à examiner — et à
     /// capturer — un menu sans avoir à traverser le jeu pour l'atteindre.
     screen: Option<Screen>,
@@ -205,6 +208,7 @@ impl Default for Options {
             hour: None,
             day: None,
             skip_menu: false,
+            skip_intro: false,
             screen: None,
             pipboy_tab: 0,
             pipboy_sub: 0,
@@ -266,6 +270,7 @@ fn parse_args() -> Result<Options, String> {
                 opts.day = Some(parse_f32(next("--day")?, "--day")?.clamp(0.0, 1e6) as u32);
             }
             "--play" | "--jouer" => opts.skip_menu = true,
+            "--skip-intro" | "--sans-intro" => opts.skip_intro = true,
             "--menu" => {
                 let name = next("--menu")?;
                 opts.screen = Some(match name.to_lowercase().as_str() {
@@ -412,6 +417,7 @@ OPTIONS
   --grass <cellules>       rayon en cellules sur lequel semer l'herbe du sol
                            (défaut : 8 ; 0 pour n'en semer aucune)
   --play                   entrer directement dans le monde, sans menu principal
+  --skip-intro             nouvelle partie directement chez Doc Mitchell
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -441,6 +447,9 @@ OPTIONS
 CONTRÔLES
   dans les menus     flèches ou ZS pour se déplacer, Entrée pour valider,
                      souris et clic gauche également
+  pendant l'intro    Échap, Espace, Entrée ou clic gauche pour passer
+  au réveil          Espace, Entrée ou clic gauche pour avancer, Échap pour passer
+                     saisir le nom au clavier, puis valider par Entrée
   Échap              ouvrir le menu pause, ou revenir au jeu
   Tab                ouvrir le Pip-Boy, ou revenir au jeu
   ²                  basculer entre première personne et god mode (vol libre)
@@ -1379,6 +1388,10 @@ struct App {
     /// Le chargement est demandé et démarrera à la prochaine image, une fois l'écran d'attente
     /// affiché au moins une fois.
     load_pending: bool,
+    /// Seule une nouvelle partie demande le réveil, jamais une visite par console.
+    new_game: bool,
+    wake: Option<Wake>,
+    wake_voice: Option<u64>,
     /// La cinématique en cours, et la voix qui porte son son.
     movie: Option<Movie>,
     movie_voice: Option<u64>,
@@ -1403,6 +1416,9 @@ struct App {
 impl App {
     fn new(opts: Options) -> Self {
         Self {
+            new_game: opts.skip_intro && matches!(opts.command, Command::Map),
+            wake: None,
+            wake_voice: None,
             opts,
             window: None,
             renderer: None,
@@ -1528,7 +1544,11 @@ impl App {
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
         });
-        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+        if let Some(wake) = &self.wake {
+            wake.draw(&mut self.interface, size, self.menu.palette.pipboy, &self.character.name);
+        } else {
+            self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+        }
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
         self.console.draw(&mut self.interface, size, &self.menu.palette);
@@ -1540,6 +1560,7 @@ impl App {
         match action {
             Action::None => {}
             // Comme le jeu : `VCG00` ouvre la partie sur `PlayBink "FNVIntro.bik"`.
+            Action::NewGame if self.opts.skip_intro => self.start_loading(),
             Action::NewGame => match Movie::open(&self.opts.data_path, movie::INTRO) {
                 Ok(m) => {
                     self.audio.silence();
@@ -1566,6 +1587,9 @@ impl App {
 
     /// Lance le chargement de la zone, écran d'attente à l'appui.
     fn start_loading(&mut self) {
+        self.new_game = true;
+        self.pressed.clear();
+        self.audio.silence();
         self.menu.pick_load_screen(&self.game_data);
         self.menu.go_to(Screen::Loading);
         self.load_pending = true;
@@ -1653,10 +1677,94 @@ impl App {
 
         self.enter_game();
 
-        // Entrer d'emblée quelque part, quand la ligne de commande le demande.
+        let new_game = std::mem::take(&mut self.new_game);
+        if new_game {
+            self.character = Character::new(&self.game_data);
+            self.controls_allowed = true;
+            self.hidden.clear();
+            self.aimed = None;
+            self.notice = None;
+            self.pressed.clear();
+            self.console.open = false;
+        }
+        // Les cadrages explicites et les visites par console restent libres.
         if let Some(name) = self.opts.cellule.clone() {
             self.enter_command(Some(&name));
+        } else if new_game && self.opts.camera_pos.is_none() && self.opts.camera_look.is_none() {
+            self.begin_wake();
         }
+    }
+
+    fn begin_wake(&mut self) {
+        let Some(staging) = Staging::find(&self.scene.contents) else {
+            eprintln!("[VCG01] Maison, marqueurs ou acteur absents, départ en extérieur.");
+            return;
+        };
+        let Some(vfs) = self.vfs.clone() else { return };
+        self.outdoor_feet = self.player.feet;
+        if !self.go_to(staging.cell) {
+            return;
+        }
+        self.place_player_at(staging.bedside);
+        let mut wake = Wake::load(staging, &self.scene.contents, &vfs);
+        if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
+            wake.advance(self.opts.advance);
+        }
+        self.wake = Some(wake);
+        self.update_wake_camera();
+        self.last_frame = Instant::now();
+    }
+
+    fn update_wake_camera(&mut self) {
+        if let (Some(wake), Some(renderer)) = (&self.wake, &mut self.renderer) {
+            let (eye, yaw, pitch) = wake.camera(self.scene.movement.eye_height);
+            renderer.set_camera_pose(eye, yaw, pitch);
+        }
+    }
+
+    fn end_wake(&mut self) {
+        if let Some(id) = self.wake_voice.take() {
+            self.audio.stop_voice(id);
+        }
+        self.wake = None;
+        self.pressed.clear();
+        if let Some(renderer) = self.renderer.as_mut() {
+            let yaw = renderer.camera().yaw.to_degrees();
+            renderer.set_camera_pose(self.player.eye(&self.scene.movement), yaw, 0.0);
+        }
+    }
+
+    /// Une transition coupe la réplique précédente, y compris si le joueur l'a passée.
+    fn sync_wake(&mut self, before: Phase) {
+        let Some(wake) = &self.wake else { return };
+        if wake.phase() != before {
+            if wake.phase() == Phase::Done {
+                self.end_wake();
+                return;
+            }
+            if let Some(id) = self.wake_voice.take() {
+                self.audio.stop_voice(id);
+            }
+            self.wake_voice = wake.clip().and_then(|clip| self.audio.play_clip(clip));
+        }
+        self.update_wake_camera();
+    }
+
+    fn wake_key(&mut self, code: KeyCode, text: Option<&str>, repeat: bool) {
+        let Some(wake) = self.wake.as_mut() else { return };
+        let before = wake.phase();
+        match code {
+            KeyCode::Escape if !repeat => return self.end_wake(),
+            KeyCode::F2 if !repeat => return self.screenshot(),
+            KeyCode::Enter | KeyCode::NumpadEnter if !repeat && before == Phase::Name => {
+                wake.confirm(&mut self.character.name);
+            }
+            KeyCode::Backspace if before == Phase::Name => wake.erase(),
+            _ if before == Phase::Name => wake.type_name(text.unwrap_or("")),
+            KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter if !repeat => wake.next(),
+            _ => return,
+        }
+        self.sync_wake(before);
     }
 
     /// Ce que la ligne de commande demande une fois le monde en place : ses lignes de console,
@@ -1672,7 +1780,12 @@ impl App {
                 println!("[Console] {line} : {answer}");
             }
         }
-        if let (true, Some(screen)) = (self.opts.skip_menu, self.opts.screen) {
+        if let (true, Some(screen)) = (self.opts.skip_menu, self.opts.screen)
+            && screen != Screen::Cinematic
+        {
+            if self.wake.is_some() {
+                self.end_wake();
+            }
             self.set_mouse_capture(false);
             self.menu.go_to(screen);
             self.menu.next_pipboy_tab(self.opts.pipboy_tab);
@@ -2132,6 +2245,9 @@ impl App {
         if cell == self.scene.here {
             return true;
         }
+        if self.wake.is_some() {
+            self.end_wake();
+        }
         // Monter la cellule si c'est la première fois qu'on y entre. Les suivantes sont gratuites :
         // sa géométrie n'a jamais quitté la mémoire vidéo.
         if cell != 0 && !self.scene.interiors.contains_key(&cell) {
@@ -2524,7 +2640,7 @@ impl ApplicationHandler for App {
         if headless {
             match self.opts.screen {
                 // Un écran seul : rien à charger, on le pose et on le capture tel quel.
-                Some(screen) if !self.opts.skip_menu => {
+                Some(screen) if !self.opts.skip_menu || screen == Screen::Cinematic => {
                     self.menu.pick_load_screen(&self.game_data);
                     self.menu.go_to(screen);
                     // La cinématique à l'instant demandé par `--avance`.
@@ -2583,6 +2699,7 @@ impl ApplicationHandler for App {
         // Le menu principal n'a de sens que pour une partie. Le mode démo montre un modèle, et
         // `--play` sert à retomber sur l'ancien comportement pour travailler sur le rendu.
         match self.opts.screen {
+            Some(Screen::Cinematic) => self.apply(Action::NewGame, event_loop),
             Some(screen) if !self.opts.skip_menu => {
                 self.menu.pick_load_screen(&self.game_data);
                 self.menu.go_to(screen);
@@ -2590,7 +2707,7 @@ impl ApplicationHandler for App {
                     self.menu.set_progress(0.42, "Lecture des maillages");
                 }
             }
-            _ if self.opts.skip_menu || !matches!(self.opts.command, Command::Map) => {
+            _ if self.opts.skip_menu || self.new_game || !matches!(self.opts.command, Command::Map) => {
                 self.menu.pick_load_screen(&self.game_data);
                 self.menu.go_to(Screen::Loading);
                 self.load_pending = true;
@@ -2633,10 +2750,16 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                if state != ElementState::Pressed {
+                if state != ElementState::Pressed || self.console.open {
                     return;
                 }
-                if self.menu.screen.wants_cursor() {
+                if self.menu.screen == Screen::Cinematic {
+                    self.end_movie();
+                } else if let Some(wake) = self.wake.as_mut() {
+                    let before = wake.phase();
+                    wake.next();
+                    self.sync_wake(before);
+                } else if self.menu.screen.wants_cursor() {
                     let action = self.menu.click(self.cursor, &self.game_data);
                     self.audio.play_interface(sound_of(action));
                     self.apply(action, event_loop);
@@ -2647,7 +2770,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::MouseWheel { delta, .. } => {
                 // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
-                if self.menu.screen.wants_cursor() {
+                if self.menu.screen.wants_cursor() || self.wake.is_some() {
                     return;
                 }
                 let Some(renderer) = self.renderer.as_mut() else { return };
@@ -2662,9 +2785,11 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 match event.state {
                     ElementState::Pressed => {
-                        // La console passe avant tout le reste, et sa touche l'ouvre depuis
-                        // n'importe quel écran : c'est le seul moyen d'y accéder sous un menu.
-                        if self.console.open {
+                        // Le réveil possède le clavier, y compris les caractères du nom.
+                        // Ailleurs, la console a priorité sur les menus et le déplacement.
+                        if self.wake.is_some() {
+                            self.wake_key(code, event.text.as_deref(), event.repeat);
+                        } else if self.console.open {
                             self.console_key(code, event.text.as_deref(), event_loop);
                         } else if code == CONSOLE_KEY {
                             self.toggle_console();
@@ -2687,7 +2812,7 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured {
+        if !self.mouse_captured || self.wake.is_some() {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
@@ -2720,8 +2845,20 @@ impl ApplicationHandler for App {
 
         // Un menu ouvert met le monde en pause : ni déplacement, ni particules qui avancent.
         // La console fait de même — on ne tape pas une téléportation en tombant d'une falaise.
-        let running =
-            self.menu.screen.world_runs() && !self.console.open && self.controls_allowed;
+        let running = self.menu.screen.world_runs() && !self.console.open
+            && self.controls_allowed && self.wake.is_none();
+        if let Some(wake) = self.wake.as_mut() {
+            let before = wake.phase();
+            wake.advance(dt);
+            self.sync_wake(before);
+            if let Some(renderer) = self.renderer.as_mut() {
+                let hour = self.scene.sky.hour();
+                if let Some(cast) = self.scene.cast_here() {
+                    cast.animate(renderer, renderer.camera().position, hour, dt);
+                }
+                renderer.advance(dt);
+            }
+        }
         self.console.tick(dt);
         // Remplis pendant que le renderer est emprunté, consommés après : la machine à scripts a
         // besoin de `&mut self`, que l'emprunt interdit.
@@ -3025,4 +3162,55 @@ fn main() {
 
     let mut app = App::new(opts);
     event_loop.run_app(&mut app).expect("erreur dans la boucle d'événements");
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    #[test]
+    fn movie_exit_requests_a_new_game_and_consumes_the_skip_key() {
+        let mut app = App::new(Options::default());
+        app.menu.go_to(Screen::Cinematic);
+        app.pressed.insert(KeyCode::Space);
+        app.end_movie();
+        assert_eq!(app.menu.screen, Screen::Loading);
+        assert!(app.new_game && app.load_pending && app.pressed.is_empty());
+    }
+
+    #[test]
+    fn direct_play_does_not_start_the_story() {
+        let play = App::new(Options { skip_menu: true, ..Options::default() });
+        assert!(!play.new_game);
+        let skip = App::new(Options { skip_intro: true, ..Options::default() });
+        assert!(skip.new_game);
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_intro_and_wake() {
+        let mut app = App::new(Options::default());
+        app.movie = Some(Movie::open(&app.opts.data_path, movie::INTRO).unwrap());
+        app.end_movie();
+        assert!(app.movie.is_none() && app.load_pending);
+        let vfs = VirtualFileSystem::mount(&app.opts.data_path).unwrap();
+        let contents = esm::load(&app.opts.data_path.join(&app.opts.esm)).unwrap();
+        let staging = Staging::find(&contents).unwrap();
+        app.wake = Some(Wake::load(staging, &contents, &vfs));
+        for i in 0..6 {
+            if i == 4 {
+                app.wake_key(KeyCode::Space, None, false);
+                app.wake_key(KeyCode::KeyZ, Some("Zoé"), false);
+                app.wake_key(KeyCode::Enter, Some("\r"), false);
+                assert_eq!(app.character.name, "Zoé");
+            } else {
+                app.wake_key(KeyCode::Space, None, false);
+            }
+            let wake = app.wake.as_ref().unwrap();
+            assert_eq!(wake.phase(), Phase::Talking(i));
+            assert!(wake.clip().unwrap().seconds() > 0.0);
+        }
+        app.wake_key(KeyCode::Space, None, false);
+        assert!(app.wake.is_none() && app.wake_voice.is_none());
+    }
 }

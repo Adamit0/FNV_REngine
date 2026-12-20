@@ -57,6 +57,7 @@ const GRUP_TOP: i32 = 0;
 const GRUP_WORLD_CHILDREN: i32 = 1;
 const GRUP_INTERIOR_CELL_BLOCK: i32 = 2;
 const GRUP_INTERIOR_CELL_SUB_BLOCK: i32 = 3;
+const GRUP_TOPIC_CHILDREN: i32 = 7;
 
 /// Un objet de base plaçable : tout record qui porte un sous-record `MODL`.
 #[derive(Debug, Clone)]
@@ -667,6 +668,8 @@ pub struct Actor {
     pub race: u32,
     /// FormID de la coiffure (`HNAM`), ou 0 : on prend alors celle de la race.
     pub hair: u32,
+    /// Éléments du visage (PNAM vers HDPT), dont les sourcils et la moustache.
+    pub head_parts: Vec<u32>,
     /// Bit 0 de `ACBS` : le personnage est une femme.
     pub female: bool,
     /// FormID du `NPC_` dont celui-ci hérite (`TPLT`), ou 0.
@@ -1101,6 +1104,8 @@ pub struct EsmContents {
     /// « Chargement en cours. » — déjà traduits dans la langue de l'installation. Les lire plutôt
     /// que de les réécrire, c'est obtenir gratuitement la bonne langue et la bonne formulation.
     pub texts: HashMap<String, String>,
+    /// Première réponse (NAM1) de chaque INFO du dialogue de réveil, par FormID.
+    pub intro_lines: HashMap<u32, String>,
     /// Écrans de chargement du plugin, dans l'ordre du fichier.
     pub load_screens: Vec<LoadScreen>,
     /// Caractéristiques du personnage (`AVIF`), indexées par identifiant d'éditeur en minuscules.
@@ -1389,6 +1394,7 @@ pub fn load_groups(path: &Path, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmCo
 struct OpenGroup {
     end: usize,
     kind: i32,
+    label: u32,
 }
 
 /// `groups` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
@@ -1451,7 +1457,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             if kind == GRUP_WORLD_CHILDREN {
                 worldspace = label;
             }
-            groups.push(OpenGroup { end, kind });
+            groups.push(OpenGroup { end, kind, label });
             pos += HEADER_SIZE;
             continue;
         }
@@ -1786,6 +1792,17 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                             layers: parse_land_layers(body),
                         });
                     }
+                }
+            }
+
+            // Le GRUP enfant porte le FormID du DIAL. Ne pas conserver en mémoire
+            // les dizaines de milliers de répliques des autres conversations.
+            b"INFO" if groups.last().is_some_and(|group| {
+                group.kind == GRUP_TOPIC_CHILDREN
+                    && out.forms_by_name.get("vcg01intro") == Some(&group.label)
+            }) => {
+                if let Some(line) = string_subrecord(body, b"NAM1").filter(|s| !s.is_empty()) {
+                    out.intro_lines.insert(form_id, line);
                 }
             }
 
@@ -2314,6 +2331,10 @@ fn parse_actor(body: &[u8]) -> Actor {
         name: string_subrecord(body, b"FULL").unwrap_or_default(),
         race: u32_subrecord(body, b"RNAM").unwrap_or(0),
         hair: u32_subrecord(body, b"HNAM").unwrap_or(0),
+        head_parts: subrecords(body)
+            .filter(|&(sig, data)| sig == b"PNAM" && data.len() == 4)
+            .map(|(_, data)| u32_at(data, 0))
+            .collect(),
         female: subrecord(body, b"ACBS")
             .filter(|d| d.len() >= 4)
             .is_some_and(|d| u32_at(d, 0) & ACBS_FEMALE != 0),
@@ -2834,6 +2855,24 @@ mod tests {
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&[0u8; 8]);
         out.extend_from_slice(contents);
+    }
+
+    #[test]
+    fn intro_subtitles_belong_to_their_topic_only() {
+        let mut file = Vec::new();
+        let mut topic = Vec::new();
+        push_subrecord(&mut topic, b"EDID", b"VCG01Intro\0");
+        push_record(&mut file, b"DIAL", 42, 0, &topic);
+        let mut response = Vec::new();
+        push_subrecord(&mut response, b"NAM1", b"R\xe9veil\0");
+        for id in [42, 43] {
+            let mut info = Vec::new();
+            push_record(&mut info, b"INFO", id + 100, 0, &response);
+            push_group(&mut file, GRUP_TOPIC_CHILDREN, id, &info);
+        }
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.intro_lines.len(), 1);
+        assert_eq!(esm.intro_lines[&142], "Réveil");
     }
 
     fn push_subrecord(out: &mut Vec<u8>, sig: &[u8; 4], data: &[u8]) {
