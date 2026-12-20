@@ -1,6 +1,7 @@
 //! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
 
 pub mod camera;
+pub mod face;
 pub mod interior;
 pub mod particles;
 pub mod shaders;
