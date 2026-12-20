@@ -1,5 +1,18 @@
 # REngine pour Windows et Linux x64
 
+## Qualité des textures
+
+[Préversion v0.3.0-textures.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/9b6c04dc6d7587fa3698d4c4de7466d5fee6e635)
+
+Dans **Options → Affichage**, choisissez **Élevée**, **Normale** ou **Basse**. Le réglage prend effet au prochain chargement de scène. Les caractères et les images des menus gardent leur résolution. Le lecteur réutilise le tampon des DDS compressés.
+
+- [Windows x64, ZIP](v0.3.0-textures.1/REngine-Textures-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-textures.1/REngine-Textures-Linux-x64.tar.gz)
+- [Mesures et protocole de comparaison, PDF](v0.3.0-textures.1/Textures-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-textures.1/SHA256SUMS.txt)
+
+Ces exécutables non signés demandent votre installation du jeu. Les archives comprennent un guide, les correctifs pour la [base 5db398b](https://github.com/PainDe0Mie/FNV_REngine/commit/5db398bcd28835c91fe99090dbc3719c2bd0333b) et un essai Rust indépendant du jeu. Windows a été vérifié sous Wine. Les comparaisons utilisent un pilote Vulkan logiciel et des motifs synthétiques.
+
 ## Affichage et commandes
 
 [Préversion v0.3.0-affichage.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-affichage.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/5db398bcd28835c91fe99090dbc3719c2bd0333b)
