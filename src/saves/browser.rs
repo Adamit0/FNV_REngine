@@ -10,9 +10,58 @@ struct Slot {
     modified: SystemTime,
     fos: bool,
 }
-fn slots(opts: &Options) -> Vec<Slot> {
+
+/// Steam range le profil Windows de New Vegas (22380) dans la bibliothèque
+/// du jeu. Seul le navigateur lit ces .fos, les .reng restent chez le joueur.
+#[cfg(target_os = "linux")]
+fn proton_saves(data: &Path, native: &Path) -> Option<PathBuf> {
+    fn library(data: &Path) -> Option<PathBuf> {
+        let game = data.parent()?;
+        if !data.file_name()?.eq_ignore_ascii_case("Data")
+            || !game.ends_with("steamapps/common/Fallout New Vegas")
+        {
+            return None;
+        }
+        Some(game.parent()?.parent()?.to_owned())
+    }
+    // Un lien Data peut pointer vers un autre disque. Conserver d'abord le
+    // chemin choisi dans Steam, puis essayer la cible pour les liens entrants.
+    if !data.is_dir() {
+        return None;
+    }
+    let absolute = std::path::absolute(data).ok()?;
+    let apps = library(&absolute)
+        .or_else(|| {
+            // Pour ../Data, résoudre le dossier du jeu sans suivre le lien Data.
+            let game = absolute.parent()?.canonicalize().ok()?;
+            library(&game.join(absolute.file_name()?))
+        })
+        .or_else(|| library(&absolute.canonicalize().ok()?))?;
+    let user = apps.join("compatdata/22380/pfx/drive_c/users/steamuser");
+    let dir = ["Documents", "My Documents"]
+        .into_iter()
+        .map(|name| user.join(name).join("My Games/FalloutNV/Saves"))
+        .find(|dir| dir.is_dir())?
+        .canonicalize()
+        .ok()?;
+    // Proton relie parfois Documents au vrai dossier de l'utilisateur.
+    (native.canonicalize().ok().as_ref() != Some(&dir)).then_some(dir)
+}
+
+fn slots(config: &crate::Options) -> Vec<Slot> {
     let mut list = vec![];
-    for (dir, ext) in [(opts.dir(), "fos"), (opts.local(), "reng")] {
+    let opts = &config.saves;
+    let native = opts.dir();
+    #[cfg(target_os = "linux")]
+    let proton = if opts.dir.is_none() {
+        proton_saves(&config.data_path, &native)
+    } else {
+        None
+    };
+    let sources = [(native, "fos"), (opts.local(), "reng")];
+    #[cfg(target_os = "linux")]
+    let sources = sources.into_iter().chain(proton.map(|dir| (dir, "fos")));
+    for (dir, ext) in sources {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -243,10 +292,10 @@ impl Session {
 }
 impl App {
     pub(crate) fn check_saves(&mut self) {
-        self.menu.has_saves = !slots(&self.opts.saves).is_empty();
+        self.menu.has_saves = !slots(&self.opts).is_empty();
     }
     pub(crate) fn browse(&mut self) {
-        let slots = slots(&self.opts.saves);
+        let slots = slots(&self.opts);
         if slots.is_empty() {
             self.save_notice("Aucune sauvegarde compatible.".into());
             return;
@@ -259,7 +308,7 @@ impl App {
         });
     }
     pub(crate) fn continue_game(&mut self) {
-        if let Some(slot) = slots(&self.opts.saves).first() {
+        if let Some(slot) = slots(&self.opts).first() {
             self.request_load(&slot.path)
         } else {
             self.save_notice("Aucune sauvegarde.".into())
@@ -280,5 +329,38 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proton_saves_follow_the_selected_library_without_duplicates() -> std::io::Result<()> {
+        let id = std::thread::current().id();
+        let root = std::env::temp_dir().join(format!("fnv-proton-{}-{id:?}", std::process::id()));
+        fs::create_dir(&root)?;
+        let native = root.join("Saves");
+        let apps = root.join("steamapps");
+        let data = apps.join("common/Fallout New Vegas/Data");
+        let saves = apps.join("compatdata/22380/pfx/drive_c/users/steamuser")
+            .join("Documents/My Games/FalloutNV/Saves");
+        fs::create_dir_all(&data)?;
+        assert!(proton_saves(&data, &native).is_none());
+        fs::create_dir_all(&saves)?;
+        assert_eq!(proton_saves(&data, &native), Some(saves.canonicalize()?));
+        assert!(proton_saves(&apps, &native).is_none());
+        let outside = root.join("copie");
+        fs::rename(&data, &outside)?;
+        let data = data.with_file_name("data");
+        std::os::unix::fs::symlink(&outside, &data)?;
+        assert_eq!(proton_saves(&data, &native), Some(saves.canonicalize()?));
+        let subdir = data.with_file_name("Saves");
+        fs::create_dir(&subdir)?;
+        assert_eq!(proton_saves(&subdir.join("../data"), &native), Some(saves.canonicalize()?));
+        std::os::unix::fs::symlink(&saves, &native)?;
+        assert!(proton_saves(&data, &native).is_none());
+        fs::remove_dir_all(root)
     }
 }
