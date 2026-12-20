@@ -3302,10 +3302,7 @@ fn decode_intro(data: &std::path::Path, what: &str, out: &std::path::Path) -> Re
     use fnv_bink::{AudioDecoder, VideoDecoder};
     use formats::bink as fnv_bink;
 
-    let path = data.join("Video").join("FNVIntro.bik");
-    let file = std::fs::File::open(&path).map_err(|e| format!("{} : {e}", path.display()))?;
-    // SAFETY : le fichier du jeu n'est pas modifié pendant la lecture.
-    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+    let map = movie::map_video(data, movie::INTRO)?;
     let header = fnv_bink::parse_header(&map)?;
     println!(
         "[Bink] {}x{}, {} images à {:.2} im/s ({:.0} s), {} piste(s) audio {:?}",
