@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T16:47:20Z",
+  "updated": "2026-12-20T17:00:26Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Linux · Retrouver le plugin principal",
-      "detail": "Un changement de casse rendait le plugin illisible. Deux tests ont reproduit le problème. La correction locale passe 412 tests Rust. Vérifications sur Windows en préparation.",
-      "stamp": "2026-12-20T16:47:20Z",
-      "ref": "atelier/suivi"
+      "task": "Compatibilité Linux · Contrôles du clavier et des chemins",
+      "detail": "Le correctif ESM est sur le fork pour essai. Les contrôles se poursuivent sur les chemins des vidéos, les réglages et l’ouverture de la console, dans une copie séparée.",
+      "stamp": "2026-12-20T17:00:26Z",
+      "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Contrôle de la préversion n° 4",
-      "detail": "452 tests sous Linux et 450 sous Wine, deux essais locaux ignorés par cible. Sur neuf cellules fictives, les images et les sauvegardes sont identiques entre les deux plateformes.",
-      "stamp": "2026-12-20T10:42:17Z",
-      "ref": "v0.2.0-inspecteur.4"
+      "task": "Chargement du plugin et de la sauvegarde",
+      "detail": "Le terrain fictif de neuf cellules et la sauvegarde ont produit les mêmes images de référence dans les deux versions du moteur.",
+      "stamp": "2026-12-20T16:53:34Z",
+      "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T16:53:34Z",
+      "tests",
+      "Plugin fictif lu avec les 4 096 variantes de casse du nom sous Linux. 412 tests Rust réussis sous Linux et sous Wine.",
+      "64a71c9e235891beb17e44cbc193749976949f5c",
+      "Vérifier la correction ESM"
+    ],
     [
       "2026-12-20T16:47:20Z",
       "review",
