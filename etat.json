@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T22:51:21Z",
+  "updated": "2026-12-20T23:00:02Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle des téléchargements et des textures",
-      "detail": "Windows et Linux x64 publiés sur le fork. Contrôle des liens puis vérification du coût des textures. La version officielle de Pain est séparée.",
-      "stamp": "2026-12-20T22:51:21Z",
+      "task": "Trois qualités de textures",
+      "detail": "Commandes et Affichage ont rejoint le dépôt de Pain. Étape suivante, régler la qualité du décor en gardant le menu et les textes à leur définition d’origine.",
+      "stamp": "2026-12-20T23:00:02Z",
       "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
     },
     {
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Son et profil vérifiés",
-      "detail": "Préversion audio, 443 tests sous Linux, 441 pour Windows sous Wine et un test XML supplémentaire sur chaque cible.",
-      "stamp": "2026-12-20T21:38:24Z",
-      "ref": "v0.2.0-audio.1"
+      "task": "Commandes et Affichage validées",
+      "detail": "Pain a confirmé 466 tests sous Windows, dont neuf sur les données du jeu. Le rendu natif à 100 % reste inchangé.",
+      "stamp": "2026-12-20T23:00:02Z",
+      "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T23:00:02Z",
+      "tests",
+      "Pain a intégré les deux pages d’options. Les mesures sur son installation motivent trois niveaux de qualité avant tout cache agrandi.",
+      "5db398bcd28835c91fe99090dbc3719c2bd0333b",
+      "Commandes et Affichage"
+    ],
     [
       "2026-12-20T22:51:02Z",
       "release",
