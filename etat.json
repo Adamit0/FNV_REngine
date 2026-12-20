@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T20:28:26Z",
+  "updated": "2026-12-20T20:41:05Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Essais Linux sous Wayland",
-      "detail": "Je vérifie la préversion Linux avec un écran virtuel et un profil Steam fictif. Les deux archives téléchargées correspondent aux fichiers testés.",
-      "stamp": "2026-12-20T20:28:26Z",
+      "task": "Validation des sauvegardes",
+      "detail": "Je vérifie les temps de lecture du menu et le maintien du tri entre Charger et Continuer, sur des dossiers synthétiques de 0 à 2 000 parties.",
+      "stamp": "2026-12-20T20:41:05Z",
       "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
     },
     {
@@ -37,9 +37,9 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Préversion Windows et Linux x64 publiée",
-      "detail": "Les six correctifs réunis passent 429 tests sous Linux et 427 avec le binaire Windows sous Wine. Cinq tests par système attendent une installation du jeu.",
-      "stamp": "2026-12-20T20:28:26Z",
+      "task": "Partie relue sous Linux et Windows via Wine",
+      "detail": "Sur la préversion publiée, une partie fictive a fait un aller-retour entre les deux exécutables. Les 128 références et les quantités de chaque objet ont été vérifiées ainsi que les images après réexport.",
+      "stamp": "2026-12-20T20:41:05Z",
       "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T20:41:05Z",
+      "tests",
+      "Une partie fictive réexportée donne la même capture sous Linux et avec la version Windows sous Wine. Les 128 quantités correspondent.",
+      "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
+      "Essai des sauvegardes"
+    ],
     [
       "2026-12-20T20:28:26Z",
       "tests",
