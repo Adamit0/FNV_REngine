@@ -101,7 +101,7 @@ pub enum Cmd {
 /// répond à son nom français comme à son nom anglais : le jeu d'origine ne connaît que les
 /// seconds, et les garder évite d'avoir à réapprendre ce qu'on sait déjà.
 pub fn parse(line: &str) -> Result<Cmd, String> {
-    let line = line.trim().trim_start_matches('/');
+    let line = line.trim().trim_start_matches('/').trim_start();
     let mut words = line.split_whitespace();
     let Some(verb) = words.next() else {
         return Err("Ligne vide.".into());
@@ -475,6 +475,16 @@ mod tests {
         assert_eq!(parse(&format!("/SOURCE  {path} ")), Ok(Cmd::Source(path.into())));
         assert_eq!(parse("origine Étage"), Ok(Cmd::Source("Étage".into())));
         assert!(parse("source ").is_err());
+    }
+
+    #[test]
+    fn slash_prefix_allows_whitespace_before_the_verb() {
+        let path = r"Textures\Porte  en bois.DDS";
+        for prefix in ["/ ", "/\t", "//  ", "/\u{2003}"] {
+            assert_eq!(parse(&format!("{prefix}source  {path}")), Ok(Cmd::Source(path.into())));
+        }
+        // Un espace ne doit pas décaler la découpe au milieu du dernier caractère.
+        assert_eq!(parse("/ santé"), parse("santé"));
     }
 
     /// Les deux formes que le joueur a en tête : le numéro, et le mot.
