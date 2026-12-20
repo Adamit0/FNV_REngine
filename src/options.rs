@@ -4,34 +4,38 @@ use crate::game::menu::options::Input;
 use crate::{App, KeyCode, Screen};
 
 impl App {
-    /// Même accès par `--menu audio`, en fenêtre et en capture.
+    /// Même accès par `--menu audio` et `--menu commandes`, en fenêtre et en capture.
     pub(crate) fn open_requested_screen(&mut self, screen: Screen) {
         self.menu.go_to(screen);
-        if self.opts.show_audio {
-            if self.menu.has_options() {
-                self.menu.options.input(Input::Open);
-                self.menu.options.input(Input::Select);
-            } else {
-                eprintln!("[Options] Écran audio indisponible dans le XML de StartMenu.");
-            }
+        if let Some(section) = self.opts.section
+            && (!self.menu.has_options() || !self.menu.options.open(section))
+        {
+            eprintln!("[Options] Rubrique indisponible dans le XML de StartMenu.");
         }
     }
 
     pub(crate) fn save_options(&mut self) {
-        if let Err(e) = self.menu.options.volumes.save() {
-            let message = format!("Enregistrement des volumes impossible ({e}).");
-            eprintln!("[Options] {message}");
-            self.console.print(message);
+        let options = &mut self.menu.options;
+        for (name, result) in [("volumes", options.volumes.save()), ("commandes", options.controls.save())] {
+            if let Err(e) = result {
+                let message = format!("Enregistrement des {name} impossible ({e}).");
+                eprintln!("[Options] {message}");
+                self.console.print(message);
+            }
         }
     }
 
     pub(crate) fn option_input(&mut self, input: Input) {
         let options = &mut self.menu.options;
         let previous = options.volumes.current;
+        let mouse = options.controls.current;
         let editing = options.editing();
         options.input(input);
-        if options.volumes.current != previous {
+        let changed = options.volumes.current != previous;
+        if changed {
             self.audio.set_levels(options.volumes.current);
+        }
+        if changed || options.controls.current != mouse {
             self.audio.play_interface("uimenuprevnext");
         }
         if editing && !options.editing() {
@@ -40,7 +44,7 @@ impl App {
         match input {
             Input::Back => self.audio.play_interface("uimenucancel"),
             Input::Select if !editing => self.audio.play_interface("uimenuok"),
-            Input::Move(_) if editing => self.audio.play_interface("uimenufocus"),
+            Input::Move(_) => self.audio.play_interface("uimenufocus"),
             _ => {}
         }
     }

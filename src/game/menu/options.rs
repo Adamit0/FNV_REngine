@@ -3,20 +3,33 @@
 
 use super::{EsmContents, HotSpot, Rect, TileId, Tiles};
 use crate::audio::settings::{Volume, Volumes};
+use crate::game::controls::Mouse;
 use crate::game::pipboy::{List, Row};
+use crate::preferences::Profile;
 
 #[cfg(test)]
 mod tests;
 
 const TICKS: usize = 20;
+const INVERT_Y: usize = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Audio,
+    Controls,
+}
+
+use Section::{Audio, Controls};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
     #[default]
     Closed,
     Categories,
-    Audio,
+    Edit(Section),
 }
+
+use Page::{Categories, Closed, Edit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
@@ -29,9 +42,9 @@ pub enum Input {
     Defaults,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
-    Category,
+    Category(usize),
     Row(usize),
     Arrow(usize, i32),
     Gauge(usize),
@@ -42,6 +55,8 @@ enum Hit {
 #[derive(Default)]
 pub struct Options {
     pub volumes: Volumes,
+    pub controls: Profile<Mouse>,
+    pub(super) has_controls: bool,
     page: Page,
     selected: usize,
     hot: Vec<(Rect, Hit)>,
@@ -51,15 +66,23 @@ pub struct Options {
 
 impl Options {
     pub fn active(&self) -> bool {
-        self.page != Page::Closed
+        self.page != Closed
     }
 
     pub fn editing(&self) -> bool {
-        self.page == Page::Audio
+        matches!(self.page, Edit(_))
     }
 
     pub fn close(&mut self) {
-        self.go(Page::Closed);
+        self.go(Closed);
+    }
+
+    pub fn open(&mut self, section: Section) -> bool {
+        if section == Controls && !self.has_controls {
+            return false;
+        }
+        self.go(Edit(section));
+        true
     }
 
     fn go(&mut self, page: Page) {
@@ -70,27 +93,54 @@ impl Options {
     }
 
     fn ticks(&self, i: usize) -> usize {
-        (Volume::ALL[i].value(self.volumes.current) * TICKS as f32).round() as usize
+        let value = match self.page {
+            Edit(Audio) => Volume::ALL[i].value(self.volumes.current),
+            Edit(Controls) => self.controls.current.position(),
+            _ => return 0,
+        };
+        (value * TICKS as f32).round() as usize
     }
 
     pub fn input(&mut self, input: Input) {
         match (self.page, input) {
-            (Page::Closed, Input::Open) => self.go(Page::Categories),
-            (Page::Categories, Input::Select) => self.go(Page::Audio),
-            (Page::Categories, Input::Back) => self.close(),
-            (Page::Audio, Input::Back) => self.go(Page::Categories),
-            (Page::Audio, Input::Move(n)) => {
-                self.selected = (self.selected as i32 + n).rem_euclid(Volume::ALL.len() as i32) as usize;
+            (Closed, Input::Open) => self.go(Categories),
+            (Categories, Input::Select) => {
+                self.open(if self.selected == 0 { Audio } else { Controls });
             }
-            (Page::Audio, Input::Adjust(n)) => {
-                let tick = (self.ticks(self.selected) as i32 + n).clamp(0, TICKS as i32);
+            (Categories, Input::Back) => self.close(),
+            (Edit(section), Input::Back) => {
+                self.go(Categories);
+                self.selected = section as usize;
+            }
+            (page, Input::Move(n)) => {
+                let count = match page {
+                    Closed => return,
+                    Categories => 1 + usize::from(self.has_controls),
+                    Edit(Audio) => Volume::ALL.len(),
+                    Edit(Controls) => 2,
+                };
+                self.selected = (self.selected + n.rem_euclid(count as i32) as usize) % count;
+            }
+            (Edit(Controls), Input::Select) if self.selected == INVERT_Y => {
+                self.controls.current.invert_y ^= true;
+            }
+            (Edit(Controls), Input::Adjust(n)) if self.selected == INVERT_Y && n != 0 => {
+                self.controls.current.invert_y = n > 0;
+            }
+            (Edit(_), Input::Adjust(n)) => {
+                let tick = (self.ticks(self.selected) as i32).saturating_add(n).clamp(0, TICKS as i32);
                 self.input(Input::Set(self.selected, tick as usize));
             }
-            (Page::Audio, Input::Set(i, tick)) if i < Volume::ALL.len() => {
+            (Edit(Audio), Input::Set(i, tick)) if i < Volume::ALL.len() => {
                 self.selected = i;
                 Volume::ALL[i].set(&mut self.volumes.current, tick.min(TICKS) as f32 / TICKS as f32);
             }
-            (Page::Audio, Input::Defaults) => self.volumes.current = self.volumes.defaults,
+            (Edit(Controls), Input::Set(0, tick)) => {
+                self.selected = 0;
+                self.controls.current.set_position(tick.min(TICKS) as f32 / TICKS as f32);
+            }
+            (Edit(Audio), Input::Defaults) => self.volumes.current = self.volumes.defaults,
+            (Edit(Controls), Input::Defaults) => self.controls.current = self.controls.defaults,
             _ => {}
         }
     }
@@ -109,7 +159,7 @@ impl Options {
             return Some(Self::at(i, rect, pos[0]));
         }
         self.hovered = self.hit(pos).map(|(_, hit)| hit);
-        if let Some(Hit::Row(i) | Hit::Gauge(i) | Hit::Arrow(i, _)) = self.hovered {
+        if let Some(Hit::Category(i) | Hit::Row(i) | Hit::Gauge(i) | Hit::Arrow(i, _)) = self.hovered {
             self.selected = i;
         }
         None
@@ -118,12 +168,15 @@ impl Options {
     pub fn click(&mut self, pos: [f32; 2]) -> Option<Input> {
         let (rect, hit) = self.hit(pos)?;
         match hit {
-            Hit::Category => Some(Input::Select),
+            Hit::Category(i) => {
+                self.selected = i;
+                Some(Input::Select)
+            }
             Hit::Back => Some(Input::Back),
             Hit::Defaults => Some(Input::Defaults),
             Hit::Row(i) => {
                 self.selected = i;
-                None
+                (self.page == Edit(Controls) && i == INVERT_Y).then_some(Input::Select)
             }
             Hit::Arrow(i, delta) => {
                 self.selected = i;
@@ -144,10 +197,13 @@ impl Options {
 
 pub(super) struct Panel {
     categories: TileId,
-    audio: TileId,
-    category: TileId,
+    container: TileId,
+    labels: Vec<TileId>,
     list: List,
-    rows: Vec<Row>,
+    audio: Vec<Row>,
+    controls: Vec<Row>,
+    shown: Option<Section>,
+    values: [String; 2],
     back: TileId,
     defaults: TileId,
     targets: std::collections::HashMap<TileId, Hit>,
@@ -156,7 +212,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn build(tiles: &mut Tiles, root: TileId, esm: &EsmContents) -> Option<Self> {
         let categories = tiles.find(root, "settings_container")?;
-        let audio = tiles.find(root, "options_container")?;
+        let container = tiles.find(root, "options_container")?;
         let back = tiles.find(root, "main_back_button")?;
         let defaults = tiles.find(root, "main_defaults_button")?;
         let category = tiles.instantiate(categories, "lb_item_template")?;
@@ -181,7 +237,7 @@ impl Panel {
             let margin = (tiles.num(defaults, "_verbuf") - overlap).max(0.0);
             tiles.set(defaults, "_verbuf", margin);
         }
-        let mut list = List::new(tiles, audio, "lb_meter_template");
+        let mut list = List::new(tiles, container, "lb_meter_template");
         let rows: Vec<_> = Volume::ALL
             .into_iter()
             .map(|volume| {
@@ -200,29 +256,93 @@ impl Panel {
             tiles.remove(category);
             return None;
         }
-        let mut targets = std::collections::HashMap::from([
-            (back, Hit::Back),
-            (defaults, Hit::Defaults),
-            (category, Hit::Category),
-        ]);
-        for (i, &row) in list.items.iter().enumerate() {
-            targets.insert(row, Hit::Row(i));
-            for (name, hit) in [
-                ("lb_meter_hotrect", Hit::Gauge(i)),
-                ("lb_meter_left", Hit::Arrow(i, -1)),
-                ("lb_meter_right", Hit::Arrow(i, 1)),
-            ] {
+        // Un menu simplifié sans sélecteur garde le son accessible.
+        let mut labels = vec![category];
+        if let Some(test) = tiles.instantiate(container, "lb_toggle_template") {
+            tiles.remove(test);
+            if let Some(id) = tiles.instantiate(categories, "lb_item_template") {
+                tiles.set(id, "string", esm.text("sControls", "Commandes").to_uppercase());
+                tiles.set(id, "listindex", 1);
+                tiles.set(id, "_enabled", true);
+                labels.push(id);
+            }
+        }
+        // La liste est alignée à droite. Garder ses marges même si la traduction
+        // de « Commandes » dépasse la largeur prévue par le XML.
+        let mut width = tiles.num(categories, "width");
+        for &id in &labels {
+            if let Some(text) = tiles.find(id, "listitemtext") {
+                let x = tiles.num(text, "x");
+                let margin = x.min(tiles.num(id, "width") - x).max(0.0);
+                width = width.max(tiles.num(text, "width") + 2.0 * margin);
+            }
+        }
+        tiles.set(categories, "width", width.ceil());
+        let controls = vec![
+            Row::new(esm.text("sMouseSensitivity", "Sensibilité")).with("user3", TICKS),
+            Row::new(esm.text("sInvertY", "Inverser Y")).with_template("lb_toggle_template"),
+        ];
+        let values = [esm.text("sNo", "Non").to_owned(), esm.text("sYes", "Oui").to_owned()];
+        Some(Self {
+            categories,
+            container,
+            labels,
+            list,
+            audio: rows,
+            controls,
+            values,
+            back,
+            defaults,
+            shown: None,
+            targets: Default::default(),
+        })
+    }
+
+    pub(super) fn has_controls(&self) -> bool {
+        self.labels.len() > 1
+    }
+
+    fn show(&mut self, tiles: &mut Tiles, section: Section, selected: usize) {
+        let rows = if section == Audio { &self.audio } else { &self.controls };
+        self.list.fill(tiles, rows, selected);
+        if self.shown == Some(section) {
+            return;
+        }
+        // Changer de rubrique libère puis réutilise les identifiants de tuiles.
+        self.shown = Some(section);
+        self.targets.clear();
+        let mut wrapped = false;
+        for (i, &row) in self.list.items.iter().enumerate() {
+            self.targets.insert(row, Hit::Row(i));
+            let (area, left, right) = if section == Controls && i == INVERT_Y {
+                (("lb_toggle_value", Hit::Row(i)), "lb_toggle_left", "lb_toggle_right")
+            } else {
+                (("lb_meter_hotrect", Hit::Gauge(i)), "lb_meter_left", "lb_meter_right")
+            };
+            // Faire passer un long libellé sur deux lignes avant la première flèche.
+            if let Some(text) = tiles.find(row, "listitemtext")
+                && let Some(left) = tiles.find(row, left)
+            {
+                let room = tiles.num(left, "x") - 2.0 * tiles.num(text, "x");
+                if room > 0.0 && tiles.num(text, "width") > room {
+                    tiles.set(text, "wrapwidth", room);
+                    wrapped = true;
+                }
+            }
+            for (name, hit) in [area, (left, Hit::Arrow(i, -1)), (right, Hit::Arrow(i, 1))] {
                 if let Some(id) = tiles.find(row, name) {
-                    targets.insert(id, hit);
+                    self.targets.insert(id, hit);
                 }
             }
         }
-        Some(Self { categories, audio, category, list, rows, back, defaults, targets })
+        if wrapped {
+            self.list.fill(tiles, rows, selected);
+        }
     }
 
     pub(super) fn update(&mut self, tiles: &mut Tiles, root: TileId, state: &Options) {
-        let categories = state.page == Page::Categories;
-        for (id, active) in [(self.categories, categories), (self.audio, state.editing())] {
+        let categories = state.page == Categories;
+        for (id, active) in [(self.categories, categories), (self.container, state.editing())] {
             tiles.set(id, "_alpha", if active { 255.0 } else { 0.0 });
             tiles.set(id, "_enabled", active);
         }
@@ -231,25 +351,40 @@ impl Panel {
         tiles.set(self.back, "mouseover", state.hovered == Some(Hit::Back));
         tiles.set(self.defaults, "mouseover", state.hovered == Some(Hit::Defaults));
         if categories {
-            let height = tiles.num(root, "_item_height");
-            tiles.set(self.categories, "height", height);
+            let height = tiles.num(root, "_item_height").max(1.0);
+            tiles.set(self.categories, "height", height * self.labels.len() as f32);
             tiles.set(self.categories, "_selected_height", height);
-            tiles.set(self.categories, "_highlight_y", 0.0);
-            tiles.set(self.category, "mouseover", true);
+            tiles.set(self.categories, "_highlight_y", state.selected as f32 * height);
+            for (i, &id) in self.labels.iter().enumerate() {
+                tiles.set(id, "_y", i as f32 * height);
+                tiles.set(id, "_selected", i == state.selected);
+                tiles.set(id, "mouseover", i == state.selected);
+            }
         }
-        if state.editing() {
-            // Le menu déclare un axe différent par catégorie. user3 est celui du son.
-            tiles.set(root, "_center_x", tiles.num(root, "user3"));
-            self.list.fill(tiles, &self.rows, state.selected);
+        if let Edit(section) = state.page {
+            let axis = match section {
+                Audio => "user3",
+                Controls => "user4",
+            };
+            tiles.set(root, "_center_x", tiles.num(root, axis));
+            self.show(tiles, section, state.selected);
             for (i, &row) in self.list.items.iter().enumerate() {
-                let n = state.ticks(i);
-                tiles.set(row, "user0", n);
+                let (n, last) = if section == Controls && i == INVERT_Y {
+                    let value = usize::from(state.controls.current.invert_y);
+                    tiles.set(row, "user0", self.values[value].as_str());
+                    (value, 1)
+                } else {
+                    let n = state.ticks(i);
+                    tiles.set(row, "user0", n);
+                    (n, TICKS)
+                };
+                // Le XML masque la flèche qui irait au-delà d'une borne.
                 tiles.set(
                     row,
                     "user2",
                     if n == 0 {
                         2
-                    } else if n == TICKS {
+                    } else if n == last {
                         0
                     } else {
                         1
@@ -263,6 +398,18 @@ impl Panel {
 
     pub(super) fn targets(&self, hot: &[HotSpot], state: &mut Options) {
         state.hot.clear();
-        state.hot.extend(hot.iter().filter_map(|s| Some((s.rect, *self.targets.get(&s.tile)?))));
+        let editing = state.editing();
+        state.hot.extend(hot.iter().filter_map(|s| {
+            let hit = if s.tile == self.back {
+                Hit::Back
+            } else if !editing {
+                Hit::Category(self.labels.iter().position(|&id| s.tile == id)?)
+            } else if s.tile == self.defaults {
+                Hit::Defaults
+            } else {
+                *self.targets.get(&s.tile)?
+            };
+            Some((s.rect, hit))
+        }));
     }
 }

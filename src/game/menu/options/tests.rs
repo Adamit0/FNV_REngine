@@ -1,6 +1,7 @@
 //! Vérifier la navigation en mémoire, puis les cibles du XML installé à la demande.
 
 use super::*;
+use crate::game::menu::{Character, Menu, Screen};
 use crate::game::tile::Library;
 use crate::render::ui::DrawList;
 
@@ -25,6 +26,37 @@ fn audio_screen_is_modal_and_keeps_the_installations_defaults() {
     assert!(state.active() && !state.editing());
     state.input(Input::Back);
     assert!(!state.active());
+}
+
+#[test]
+fn controls_keep_their_selection_and_reset_only_the_current_page() {
+    let mut state = Options { has_controls: true, ..Default::default() };
+    state.controls.defaults.invert_y = true;
+    state.volumes.current.music = 0.4;
+    state.input(Input::Open);
+    state.input(Input::Move(-1));
+    state.input(Input::Select);
+    assert!(state.page == Edit(Controls));
+    state.input(Input::Adjust(5));
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    assert_eq!(state.controls.current.motion(2.0, 3.0), (4.0, -6.0));
+    state.input(Input::Adjust(-1));
+    state.input(Input::Adjust(-1));
+    assert_eq!(state.controls.current.motion(2.0, 3.0), (4.0, 6.0));
+    state.input(Input::Back);
+    assert_eq!(state.selected, 1);
+    state.input(Input::Select);
+    assert_eq!(state.ticks(0), 15);
+    state.input(Input::Defaults);
+    assert_eq!(state.controls.current, state.controls.defaults);
+    assert_eq!(state.volumes.current.music, 0.4);
+    state.input(Input::Back);
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    state.input(Input::Defaults);
+    assert_eq!(state.volumes.current, state.volumes.defaults);
+    assert!(state.controls.current.invert_y);
 }
 
 #[test]
@@ -56,7 +88,11 @@ fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
     let root = tiles.load_menu("test.xml").unwrap();
     let mut panel = Panel::build(&mut tiles, root, &EsmContents::default()).unwrap();
     let mut state = Options::default();
+    assert!(!panel.has_controls());
+    assert!(!state.open(Controls));
+    assert!(!state.active());
     state.input(Input::Open);
+    state.input(Input::Move(1));
     state.input(Input::Select);
     panel.update(&mut tiles, root, &state);
     let hot = tiles.draw(root, &mut DrawList::default(), &Default::default(), Default::default());
@@ -76,13 +112,10 @@ fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
     assert_eq!(state.click([270.0, 42.0]), None);
 }
 
-/// Les polices et les traductions peuvent changer l'emprise des boutons.
-/// Le menu reste en mémoire pendant tout le test, sans écrire dans le profil.
-#[test]
-#[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
-fn installed_audio_menu() {
+/// Les deux essais lisent les ressources installées sans écrire dans le profil.
+fn installed() -> (Menu, EsmContents, Character) {
     use crate::formats::esm;
-    use crate::game::menu::{Character, Interface, Menu, Palette, Screen, SystemColors};
+    use crate::game::menu::{Interface, Palette, SystemColors};
     use crate::vfs::VirtualFileSystem;
 
     let data = std::env::var_os("FNV_DATA")
@@ -96,6 +129,55 @@ fn installed_audio_menu() {
     menu.attach(Interface::new(Tiles::new(library), SystemColors::from_settings(&settings), &esm));
     assert!(menu.has_options());
     let character = Character::new(&esm);
+    (menu, esm, character)
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
+fn installed_controls_menu() {
+    let (mut menu, esm, character) = installed();
+    assert!(menu.options.has_controls);
+    for screen in [Screen::Main, Screen::Pause] {
+        for size in [(1024, 768), (1920, 1080), (3440, 1440)] {
+            let draw = |m: &mut Menu| {
+                m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default())
+            };
+            let click = |m: &mut Menu, hit| {
+                let rect = m.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
+                let center = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+                let input = m.options.click(center).unwrap();
+                m.options.input(input);
+                m.options.release();
+            };
+            menu.go_to(screen);
+            menu.options.input(Input::Open);
+            draw(&mut menu);
+            click(&mut menu, Hit::Category(1));
+            draw(&mut menu);
+            click(&mut menu, Hit::Gauge(0));
+            assert_eq!(menu.options.ticks(0), 10);
+            menu.options.input(Input::Move(1));
+            for expected in [true, false] {
+                draw(&mut menu);
+                click(&mut menu, Hit::Arrow(1, if expected { 1 } else { -1 }));
+                assert_eq!(menu.options.controls.current.invert_y, expected);
+            }
+            click(&mut menu, Hit::Back);
+            draw(&mut menu);
+            click(&mut menu, Hit::Category(0));
+            draw(&mut menu);
+            assert_eq!(
+                menu.options.hot.iter().filter(|(_, h)| matches!(h, Hit::Gauge(_))).count(),
+                Volume::ALL.len()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
+fn installed_audio_menu() {
+    let (mut menu, esm, character) = installed();
     for screen in [Screen::Main, Screen::Pause] {
         menu.go_to(screen);
         menu.options.input(Input::Open);

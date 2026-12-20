@@ -35,7 +35,7 @@
 //!   --day <n>                jour de jeu au démarrage (phase de la lune)
 //!   --grass <cellules>       rayon du semis d'herbe (0 = aucune)
 //!   --play                   entrer directement dans le monde, sans menu principal
-//!   --menu <écran>           ouvrir un écran seul (principal, audio, chargement, pause, pipboy) ;
+//!   --menu <écran>           ouvrir un écran seul (principal, audio, commandes, chargement, pause, pipboy)
 //!                            avec --play, l'ouvrir une fois le monde chargé
 //!   --commande <ligne>       jouer une ligne de console après le chargement (répétable)
 //!   --no-terrain             ne pas générer le relief
@@ -85,7 +85,7 @@ use game::physics::{PhysicsWorld, Walker};
 use game::console::{Cmd, Console};
 use game::hud::{HudState, Message, Prompt};
 use game::menu::{Action, Interface, Menu, Palette, Screen};
-use game::menu::options::Input as OptionInput;
+use game::menu::options::{Input as OptionInput, Section};
 use game::tile::{Library, SystemColors, Tiles};
 use game::player::{self, Mode, Movement, Player};
 use game::script;
@@ -133,7 +133,7 @@ enum Command {
 struct Options {
     saves: saves::Options,
     show_saves: bool,
-    show_audio: bool,
+    section: Option<Section>,
     data_path: PathBuf,
     esm: String,
     command: Command,
@@ -202,7 +202,7 @@ impl Default for Options {
             data_path: PathBuf::from(DEFAULT_DATA_PATH),
             saves: saves::Options::default(),
             show_saves: false,
-            show_audio: false,
+            section: None,
             esm: DEFAULT_ESM.to_string(),
             command: Command::Map,
             world: WorldConfig::default(),
@@ -294,10 +294,12 @@ fn parse_args() -> Result<Options, String> {
             "--skip-intro" | "--sans-intro" => opts.skip_intro = true,
             "--menu" => {
                 let name = next("--menu")?;
-                opts.show_audio = name.eq_ignore_ascii_case("audio");
+                opts.section = None;
                 opts.show_saves = false;
                 opts.screen = Some(match name.to_lowercase().as_str() {
-                    "principal" | "main" | "audio" => Screen::Main,
+                    "principal" | "main" => Screen::Main,
+                    "audio" => { opts.section = Some(Section::Audio); Screen::Main }
+                    "commandes" | "controls" => { opts.section = Some(Section::Controls); Screen::Main }
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
@@ -463,6 +465,7 @@ OPTIONS
   --fos-template <fichier> utiliser ce .fos comme modèle (quêtes et scripts conservés)
   --menu charger           afficher la liste des parties et leurs aperçus
   --menu audio             ouvrir les volumes du menu Options
+  --menu commandes         régler la sensibilité et l'inversion verticale de la souris
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1555,6 +1558,7 @@ impl App {
         // La carte son s'ouvre ici : les volumes viennent du `.ini` du jeu, et la banque a besoin
         // des archives montées pour indexer ses dossiers de variantes.
         self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
+        self.menu.options.controls = preferences::Profile::load(&self.settings);
         self.audio = Audio::new(self.menu.options.volumes.current);
         self.audio.mount(vfs.clone());
 
@@ -3280,7 +3284,12 @@ impl ApplicationHandler for App {
                     };
                     if self.menu.options.active() {
                         if !self.console.open && y != 0.0 {
-                            self.option_input(OptionInput::Adjust(y.signum() as i32));
+                            let step = y.signum() as i32;
+                            self.option_input(if self.menu.options.editing() {
+                                OptionInput::Adjust(step)
+                            } else {
+                                OptionInput::Move(-step)
+                            });
                         }
                     } else {
                         self.saves.navigate(-y.signum() as i32);
@@ -3337,7 +3346,8 @@ impl ApplicationHandler for App {
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if let Some(renderer) = self.renderer.as_mut() {
-                renderer.rotate_camera(dx as f32, dy as f32);
+                let (dx, dy) = self.menu.options.controls.current.motion(dx as f32, dy as f32);
+                renderer.rotate_camera(dx, dy);
             }
         }
     }

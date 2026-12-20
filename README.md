@@ -18,7 +18,7 @@ Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom
 **Échap** rend immédiatement la main. Après les présentations, vous pouvez explorer la maison.
 La suite de la création du personnage et les tests du docteur restent à implémenter.
 
-## Volumes
+## Options
 
 Ouvrez **Options → Audio** depuis le menu principal ou la pause. Avec les fichiers XML
 du jeu, `cargo run --release -- --menu audio` y mène directement.
@@ -27,13 +27,21 @@ Sélectionnez une ligne avec **↑ ↓** et réglez le volume avec **← →**, 
 ou en faisant glisser la jauge. Le son change immédiatement. **R** ou **Par défaut**
 rétablit les cinq volumes de l’installation. **Échap** remonte d’un écran.
 
-En quittant la page, REngine enregistre les changements dans
-`Documents/My Games/FalloutNV/REngine/Audio.ini` du profil courant.
-Les fichiers de configuration de Fallout restent intacts.
+**Options → Commandes** ou `cargo run --release -- --menu commandes` ouvre
+les réglages de visée. Au centre de la jauge, la caméra garde sa sensibilité
+habituelle. Cinq crans à gauche la divisent par deux, cinq à droite la doublent.
+La plage va de ×0,25 à ×4. Sur **Inverser Y**, appuyez sur **Entrée** ou cliquez
+sur la valeur pour changer le sens vertical. Le curseur des menus reste inchangé.
 
-Pour vérifier les jauges avec vos propres XML et polices, lancez
-`cargo test --release installed_audio_menu -- --ignored`. Si nécessaire, indiquez
-le dossier `Data` dans la variable d’environnement `FNV_DATA` avant le test.
+**R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
+enregistre les changements dans `Audio.ini` ou `Controls.ini`, sous
+`Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ
+proviennent de l’installation quand ils existent. Les fichiers du jeu restent intacts.
+
+Pour vérifier les cibles avec vos propres XML et polices, lancez
+`cargo test --release -- --ignored installed_audio_menu installed_controls_menu`.
+Si nécessaire, indiquez le dossier `Data` dans la variable d’environnement
+`FNV_DATA` avant le test.
 
 ## Sauvegarder et charger
 

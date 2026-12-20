@@ -293,11 +293,18 @@ impl PipboyScreens {
 pub(super) struct Row {
     pub(super) label: String,
     pub(super) traits: Vec<(&'static str, Value)>,
+    template: Option<&'static str>,
 }
 
 impl Row {
     pub(super) fn new(label: impl Into<String>) -> Self {
-        Self { label: label.into(), traits: Vec::new() }
+        Self { label: label.into(), traits: Vec::new(), template: None }
+    }
+
+    /// Certaines listes, comme les commandes, mêlent jauges et choix à deux états.
+    pub(super) fn with_template(mut self, name: &'static str) -> Self {
+        self.template = Some(name);
+        self
     }
 
     pub(super) fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
@@ -351,7 +358,8 @@ impl List {
                 tiles.remove(item);
             }
             for (index, row) in rows.iter().enumerate() {
-                let Some(item) = tiles.instantiate(self.container, self.template) else { break };
+                let template = row.template.unwrap_or(self.template);
+                let Some(item) = tiles.instantiate(self.container, template) else { break };
                 tiles.set(item, "string", row.label.as_str());
                 tiles.set(item, "listindex", index);
                 for (name, value) in &row.traits {

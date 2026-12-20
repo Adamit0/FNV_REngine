@@ -1,0 +1,114 @@
+//! La souris agit sur la visée seulement. Le curseur des menus et les
+//! déplacements de caméra que demandent les scripts gardent leur échelle.
+
+use crate::formats::ini::Ini;
+use crate::preferences::Settings;
+use crate::render::camera::MOUSE_SENSITIVITY;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouse {
+    sensitivity: f32,
+    pub invert_y: bool,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self { sensitivity: MOUSE_SENSITIVITY, invert_y: false }
+    }
+}
+
+impl Mouse {
+    pub fn motion(self, dx: f32, dy: f32) -> (f32, f32) {
+        let gain = self.sensitivity / MOUSE_SENSITIVITY;
+        let dy = if self.invert_y { -dy } else { dy };
+        (dx * gain, dy * gain)
+    }
+
+    // Une demi-jauge de chaque côté de la vitesse habituelle.
+    // Un quart de jauge double la vitesse ou la divise par deux.
+    pub fn position(self) -> f32 {
+        0.5 + 0.25 * (self.sensitivity / MOUSE_SENSITIVITY).log2()
+    }
+
+    pub fn set_position(&mut self, position: f32) {
+        self.sensitivity = MOUSE_SENSITIVITY * (4.0 * position.clamp(0.0, 1.0) - 2.0).exp2();
+    }
+}
+
+impl Settings for Mouse {
+    const SECTION: &'static str = "Controls";
+
+    fn read(ini: &Ini, mut mouse: Self) -> Self {
+        let sensitivity = ini.float(Self::SECTION, "fMouseSensitivity", mouse.sensitivity);
+        if sensitivity.is_finite() && sensitivity > 0.0 {
+            mouse.sensitivity = sensitivity.clamp(MOUSE_SENSITIVITY / 4.0, MOUSE_SENSITIVITY * 4.0);
+        }
+        match ini.get(Self::SECTION, "bInvertYValues") {
+            Some("0") => mouse.invert_y = false,
+            Some("1") => mouse.invert_y = true,
+            _ => {}
+        }
+        mouse
+    }
+
+    fn fields(self) -> Vec<(&'static str, String)> {
+        vec![
+            ("fMouseSensitivity", self.sensitivity.to_string()),
+            ("bInvertYValues", u8::from(self.invert_y).to_string()),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::{personal, updated};
+    use crate::render::camera::Camera;
+
+    #[test]
+    fn default_motion_is_unchanged_and_inverting_only_reverses_pitch() {
+        let mut mouse = Mouse::default();
+        assert_eq!(mouse.motion(43.5, -18.25), (43.5, -18.25));
+        for (i, gain) in [0.25, 0.5, 1.0, 2.0, 4.0].into_iter().enumerate() {
+            mouse.set_position(i as f32 / 4.0);
+            for invert in [false, true] {
+                mouse.invert_y = invert;
+                let mut camera = Camera::spawn([0.0; 3], 1.0, 1000.0);
+                camera.yaw = 0.0;
+                camera.pitch = 0.0;
+                let (dx, dy) = mouse.motion(80.0, 40.0);
+                camera.look_from_mouse(dx, dy);
+                assert!((camera.yaw + 0.2 * gain).abs() < 1e-6);
+                let pitch = if invert { 0.1 } else { -0.1 };
+                assert!((camera.pitch - pitch * gain).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_settings_do_not_freeze_or_reverse_the_mouse() {
+        let base = personal("[controls]\nfMouseSensitivity=.005\nbInvertyValues=1", Mouse::default());
+        assert_eq!(base.motion(2.0, 1.0), (4.0, -2.0));
+        for bad in ["0", "-1", "NaN", "inf", "absent"] {
+            assert_eq!(personal(&format!("[Controls]\nfMouseSensitivity={bad}\nbInvertYValues=2"), base), base);
+        }
+        for (value, ratio) in [("1e-7", 0.25), ("1e20", 4.0)] {
+            let mouse = personal(&format!("[Controls]\nfMouseSensitivity={value}\nbInvertYValues=0"), base);
+            assert_eq!(mouse.motion(1.0, 1.0), (ratio, ratio));
+        }
+    }
+
+    #[test]
+    fn every_stop_survives_a_round_trip_through_the_ini() {
+        let mut mouse = Mouse::default();
+        for tick in 0..=20 {
+            mouse.set_position(tick as f32 / 20.0);
+            mouse.invert_y = tick % 2 != 0;
+            let ini = updated("[Audio]\nfMouseSensitivity=0.1\n", mouse);
+            assert!(ini.starts_with("[Audio]\nfMouseSensitivity=0.1\n[Controls]\n"));
+            let loaded = personal(&ini, Mouse::default());
+            assert_eq!(loaded, mouse);
+            assert_eq!((loaded.position() * 20.0).round() as usize, tick);
+        }
+    }
+}

@@ -11,6 +11,7 @@ pub mod character;
 pub mod chargen;
 pub mod collision;
 pub mod console;
+pub mod controls;
 pub mod dialogue;
 pub mod hud;
 pub mod menu;

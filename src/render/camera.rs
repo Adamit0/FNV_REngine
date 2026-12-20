@@ -6,6 +6,9 @@
 
 use crate::formats::esm;
 
+/// Angle par unité de déplacement brut quand aucun réglage ne vient de l'INI.
+pub const MOUSE_SENSITIVITY: f32 = 0.0025;
+
 /// Matrice 4x4 stockée en colonnes (compatible WGSL).
 pub type Mat4 = [f32; 16];
 
@@ -573,8 +576,7 @@ impl Camera {
     /// `dx` positif (souris vers la droite) doit donc *diminuer* le lacet, et un `dy` positif
     /// (souris vers le bas) diminuer le tangage.
     pub fn look_from_mouse(&mut self, dx: f32, dy: f32) {
-        const SENSITIVITY: f32 = 0.0025;
-        self.look(-dx * SENSITIVITY, -dy * SENSITIVITY);
+        self.look(-dx * MOUSE_SENSITIVITY, -dy * MOUSE_SENSITIVITY);
     }
 }
 
