@@ -267,6 +267,11 @@ fn wear(
 /// `eyelefthuman.nif`, X va de 6,3 à 7,8, Z de 1,1 à 3,3 de côté. Accrochés tels quels, ils
 /// finissaient couchés au fond du crâne et l'on voyait des orbites vides. Leur appliquer la
 /// rotation de repos de l'os les remet dans le repère des coiffures, où la suite les place.
+///
+/// Le nœud racine du fichier les oriente d'abord dans le repère de l'os (un quart de tour
+/// autour de Y sur `eyelefthuman.nif`) : le parseur ne l'applique plus aux sommets, puisqu'une
+/// référence posée la remplace, alors c'est ici qu'on la rend aux yeux, comme le jeu qui la
+/// garde à la pièce accrochée. Sans elle, ils flottaient à côté de la tête.
 fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
     static FRAME: OnceLock<Option<nif::NifTransform>> = OnceLock::new();
     let frame = FRAME.get_or_init(|| {
@@ -276,6 +281,10 @@ fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
         Some(nif::NifTransform { translation: [0.0; 3], ..rest })
     });
     let Some(frame) = frame else { return };
+    let frame = match model.root.take() {
+        Some(root) => nif::NifTransform::combine(frame, &root),
+        None => *frame,
+    };
     for sub in model.submeshes.iter_mut() {
         for position in sub.positions.iter_mut() {
             *position = frame.apply_point(*position);
