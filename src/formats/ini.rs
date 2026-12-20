@@ -22,10 +22,37 @@ impl Ini {
     /// tous les appelants ont une valeur de repli, et l'absence du fichier n'empêche pas de
     /// jouer.
     pub fn load(path: impl AsRef<Path>) -> Self {
-        std::fs::read_to_string(path).map(|text| Self::parse(&text)).unwrap_or_default()
+        std::fs::read(path).map(|bytes| Self::from_bytes(&bytes)).unwrap_or_default()
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+
+        // Certains éditeurs Windows enregistrent en UTF-16. Seule la marque
+        // initiale permet d'en connaître l'ordre des octets.
+        if let Some((encoding, skip)) = Encoding::for_bom(bytes)
+            && encoding != UTF_8
+        {
+            return Self::parse(&encoding.decode_without_bom_handling(&bytes[skip..]).0);
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Self::parse(text);
+        }
+
+        // Un seul « é » Windows-1252 dans un commentaire faisait perdre tous
+        // les réglages. Conserver les parties UTF-8, notamment les noms de textures.
+        let mut text = String::with_capacity(bytes.len());
+        for chunk in bytes.utf8_chunks() {
+            text.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                text.push_str(&WINDOWS_1252.decode_without_bom_handling(chunk.invalid()).0);
+            }
+        }
+        Self::parse(&text)
     }
 
     pub fn parse(text: &str) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut values = HashMap::new();
         let mut section = String::new();
 
@@ -79,6 +106,28 @@ fGrassFadeRange=1000.0
         assert_eq!(ini.float("Landscape", "fLandTextureTilingMult", 1.0), 2.0);
         assert_eq!(ini.get("Landscape", "SDefaultLandDiffuseTexture"), Some("DirtWasteland01.dds"));
         assert_eq!(ini.float("Grass", "fGrassFadeRange", 0.0), 1000.0);
+    }
+
+    #[test]
+    fn windows_comments_keep_utf8_texture_names() {
+        let ini = Ini::from_bytes(b"[Landscape]\r\nTex=For\xc3\xaat.dds ; r\xe9glage\r\nNom=\x8cuvre");
+        assert_eq!(ini.get("Landscape", "Tex"), Some("Forêt.dds"));
+        assert_eq!(ini.get("Landscape", "Nom"), Some("Œuvre"));
+    }
+
+    #[test]
+    fn utf8_bom_does_not_hide_the_first_section() {
+        let ini = Ini::from_bytes("\u{feff}[Landscape]\r\nTex=Forêt.dds".as_bytes());
+        assert_eq!(ini.get("Landscape", "Tex"), Some("Forêt.dds"));
+    }
+
+    #[test]
+    fn utf16_bom_selects_byte_order() {
+        let data = "\u{feff}[Landscape]\r\nTex=Forêt.dds";
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes: Vec<_> = data.encode_utf16().flat_map(encode).collect();
+            assert_eq!(Ini::from_bytes(&bytes).get("Landscape", "Tex"), Some("Forêt.dds"));
+        }
     }
 
     /// Les clés du jeu ne sont pas écrites de façon homogène d'un fichier à l'autre.
