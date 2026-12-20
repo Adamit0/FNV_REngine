@@ -16,6 +16,7 @@
 //! COMMANDES
 //!   map                  charge une zone du monde extérieur (par défaut)
 //!   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
+//!   plugins <rapport>    examine les maîtres et les remplacements ESM et ESP
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
 //!   source <motif>       explique quelle version de chaque ressource est retenue
 //!   audit <sortie> [motif] [--contenu]  inventaire HTML ou JSON, empreintes facultatives
@@ -58,6 +59,7 @@
 mod audio;
 mod formats;
 mod game;
+mod plugins;
 mod render;
 mod saves;
 mod vfs;
@@ -111,6 +113,7 @@ const CONSOLE_KEY: KeyCode = KeyCode::Backquote;
 enum Command {
     Map,
     Demo(Option<String>),
+    Plugins(PathBuf),
     Find(String),
     Source(String),
     Audit { destination: PathBuf, needle: String, html: bool, with_content: bool },
@@ -397,6 +400,10 @@ fn parse_args() -> Result<Options, String> {
         None => Command::Map,
         Some("map") => Command::Map,
         Some("demo") => Command::Demo(positional.get(1).cloned()),
+        Some("plugins") => match &positional[1..] {
+            [path] if !path.trim().is_empty() => Command::Plugins(PathBuf::from(path)),
+            _ => return Err("usage : plugins <rapport.html ou rapport.json>".into()),
+        },
         Some("find") => Command::Find(
             positional.get(1).cloned().ok_or_else(|| "la commande 'find' attend un motif".to_string())?,
         ),
@@ -462,6 +469,8 @@ USAGE
 COMMANDES
   map                  charge une zone du monde extérieur (par défaut)
   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
+  plugins <rapport>    inventorie les maîtres et les conflits ESM et ESP dans
+                       un nouveau fichier .html interactif ou .json hors de Data
   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
   source <motif>       affiche la source retenue et les versions masquées
                        (chemin exact en priorité, sinon 12 résultats au plus)
@@ -710,7 +719,8 @@ fn load_scene(
     let mut world = Scene::default();
 
     match &opts.command {
-        Command::Find(_)
+        Command::Plugins(_)
+        | Command::Find(_)
         | Command::Source(_)
         | Command::Audit { .. }
         | Command::Fingerprints { .. }
@@ -3281,6 +3291,13 @@ fn main() {
 
     // `find` et `blocks` n'ont besoin ni de fenêtre ni de GPU : on les traite avant tout le reste.
     match &opts.command {
+        Command::Plugins(destination) => {
+            if let Err(err) = plugins::audit(&opts.data_path, destination) {
+                eprintln!("[Plugins] {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Command::Bink(what, out) => {
             if let Err(e) = decode_intro(&opts.data_path, what, out) {
                 eprintln!("[Bink] {e}");
