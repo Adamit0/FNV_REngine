@@ -258,6 +258,11 @@ impl UiAssets {
         Self { vfs, fonts, images: HashMap::new() }
     }
 
+    /// Fait désigner par `key` une image que le moteur produit lui-même, comme celles d'une vidéo.
+    pub fn set_image(&mut self, key: &str, bind_group: Arc<wgpu::BindGroup>) {
+        self.images.insert(key.to_string(), Some(bind_group));
+    }
+
     /// La police demandée, ou n'importe laquelle d'autre : mieux vaut un menu à la mauvaise taille
     /// qu'un menu muet.
     fn font(&self, id: FontId) -> Option<&LoadedFont> {

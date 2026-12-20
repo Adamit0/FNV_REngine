@@ -10,6 +10,7 @@ pub mod texture;
 pub mod ui;
 pub mod world;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
@@ -1197,6 +1198,8 @@ pub struct Renderer {
     /// Polices et images de l'interface. `None` tant que le VFS n'est pas monté — le renderer
     /// s'initialise avant lui, et doit pouvoir dessiner une image sans interface.
     interface_assets: Option<UiAssets>,
+    /// Les images que le moteur réécrit lui-même, par nom : la vidéo en cours.
+    streamed: HashMap<String, (wgpu::Texture, [u32; 2])>,
 
     pub stats: FrameStats,
     /// Désactive le culling (touche C) : pratique pour vérifier que rien ne disparaît à tort.
@@ -1421,6 +1424,7 @@ impl Renderer {
             textures,
             interface,
             interface_assets: None,
+            streamed: HashMap::new(),
             debug_pipeline,
             debug_vertex_buffer,
             debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
@@ -1474,6 +1478,40 @@ impl Renderer {
     pub fn load_interface(&mut self, vfs: Arc<VirtualFileSystem>, settings: &Ini) {
         self.interface_assets =
             Some(UiAssets::load(vfs, settings, &self.device, &self.queue, &mut self.textures));
+    }
+
+    /// Écrit une image RGBA que l'interface désignera sous `key`, la créant à sa première venue
+    /// ou quand sa taille change. C'est ainsi qu'une vidéo s'affiche : une image d'interface
+    /// comme une autre, dont le contenu change à chaque trame.
+    pub fn set_streamed_image(&mut self, key: &str, rgba: &[u8], width: u32, height: u32) {
+        if rgba.len() < (width * height * 4) as usize || width == 0 || height == 0 {
+            return;
+        }
+        let fresh = self.streamed.get(key).is_none_or(|(_, size)| *size != [width, height]);
+        if fresh {
+            let (texture, bind_group) = self.textures.streamed(&self.device, key, width, height);
+            if let Some(assets) = self.interface_assets.as_mut() {
+                assets.set_image(key, bind_group);
+            }
+            self.streamed.insert(key.to_string(), (texture, [width, height]));
+        }
+        let (texture, _) = &self.streamed[key];
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba[..(width * height * 4) as usize],
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// Oublie une image produite par le moteur : la vidéo est finie, sa mémoire repart.
+    pub fn drop_streamed_image(&mut self, key: &str) {
+        self.streamed.remove(key);
     }
 
     /// Remplace le contenu du calque 2D pour les images à venir.

@@ -32,6 +32,7 @@ use crate::vfs::VirtualFileSystem;
 use bank::SoundBank;
 use mixer::{Bus, Command, Falloff, Levels, Listener, Mixer, Start};
 use music::Jukebox;
+use decode::Clip;
 
 /// Nombre maximal d'émetteurs du décor entendus en même temps.
 ///
@@ -256,6 +257,31 @@ impl Audio {
     /// L'heure de jeu, qui choisit entre musique de jour et musique de nuit.
     pub fn set_hour(&mut self, hour: f32) {
         self.jukebox.set_hour(hour);
+    }
+
+    /// Joue un son déjà décodé, à plat et à plein volume : la piste d'une vidéo. Rend de quoi
+    /// l'arrêter avant sa fin.
+    pub fn play_clip(&mut self, clip: Arc<Clip>) -> Option<u64> {
+        let id = self.next_voice;
+        self.next_voice += 1;
+        let start = Start {
+            id,
+            clip,
+            position: [0.0; 3],
+            falloff: None,
+            gain: 1.0,
+            pitch: 1.0,
+            looping: false,
+            fade_in: 0.0,
+            bus: Bus::Interface,
+        };
+        self.commands.send(Command::Start(Box::new(start))).ok()?;
+        Some(id)
+    }
+
+    /// Arrête une voix lancée par [`Audio::play_clip`], avec un court fondu pour ne pas claquer.
+    pub fn stop_voice(&mut self, id: u64) {
+        let _ = self.commands.send(Command::Stop { id, fade: 0.25 });
     }
 
     /// Lance le thème du menu principal, en boucle.

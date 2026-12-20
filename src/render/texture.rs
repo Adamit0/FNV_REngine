@@ -161,6 +161,31 @@ impl TextureManager {
         self.uploaded_bytes
     }
 
+    /// Une texture RGBA réécrite à chaque image — celle d'une vidéo. Hors cache : son contenu
+    /// change soixante fois plus souvent qu'on ne la crée.
+    pub fn streamed(&self, device: &wgpu::Device, key: &str, width: u32, height: u32) -> (wgpu::Texture, Arc<wgpu::BindGroup>) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(key),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(key),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        }));
+        (texture, bind_group)
+    }
+
     /// Récupère un bind group déjà en cache.
     pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
         self.cache.get(key).cloned()

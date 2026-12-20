@@ -12,6 +12,7 @@ pub mod collision;
 pub mod console;
 pub mod hud;
 pub mod menu;
+pub mod movie;
 pub mod navigation;
 pub mod people;
 pub mod physics;

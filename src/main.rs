@@ -72,6 +72,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use audio::{Audio, Emitter, SoundData};
 use formats::esm::{self, CELL_SIZE, EsmContents};
 use formats::ini::Ini;
+use game::movie::{self, Movie};
 use game::activate::{Reachables, Target};
 use game::character::Character;
 use game::collision::CollisionWorld;
@@ -116,6 +117,9 @@ enum Command {
     Sounds(String, Option<PathBuf>),
     /// Vérifie l'attache d'un maillage habillé au squelette du jeu.
     Bones(String),
+    /// Décode la cinématique sans l'afficher : une image en PNG, ou toute la piste son en
+    /// flottants bruts. Sert à comparer le décodeur à une référence.
+    Bink(String, PathBuf),
 }
 
 #[derive(Debug)]
@@ -268,6 +272,7 @@ fn parse_args() -> Result<Options, String> {
                     "principal" | "main" => Screen::Main,
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
+                    "cinematique" | "cinématique" | "intro" => Screen::Cinematic,
                     "pipboy" | "pip-boy" | "etat" | "état" => Screen::Pipboy,
                     "special" | "competences" | "compétences" | "general" | "général" => {
                         opts.pipboy_sub = match name.to_lowercase().as_str() {
@@ -350,6 +355,10 @@ fn parse_args() -> Result<Options, String> {
             positional.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("extrait")),
         ),
         Some("sons") => Command::Sounds(positional.get(1).cloned().unwrap_or_default(), tour),
+        Some("bink") => Command::Bink(
+            positional.get(1).cloned().unwrap_or_else(|| "0".to_string()),
+            positional.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("bink.png")),
+        ),
         Some("os") => Command::Bones(
             positional.get(1).cloned().unwrap_or_else(|| SKINNED_SAMPLE.to_string()),
         ),
@@ -378,6 +387,9 @@ COMMANDES
   sons [motif]         recense les 3 190 sons du plugin, les résout dans les
                        archives et les décode ; <motif> détaille ceux dont
                        l'identifiant d'éditeur le contient
+  bink [n|son] [sortie] décode la cinématique d'ouverture sans l'afficher : son
+                       image n en PNG, ou toute sa piste son en flottants 32 bits
+                       entrelacés ; mesure au passage la vitesse du décodage
   os [chemin|motif]    remet un maillage habillé dans la pose de repos du
                        squelette et mesure ce qui reste d'écart ; avec un motif
                        plutôt qu'un fichier, recense la couverture
@@ -596,7 +608,8 @@ fn load_scene(
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
-        | Command::Bones(_) => {
+        | Command::Bones(_)
+        | Command::Bink(..) => {
             unreachable!("traités avant l'ouverture de la fenêtre")
         }
 
@@ -1366,6 +1379,9 @@ struct App {
     /// Le chargement est demandé et démarrera à la prochaine image, une fois l'écran d'attente
     /// affiché au moins une fois.
     load_pending: bool,
+    /// La cinématique en cours, et la voix qui porte son son.
+    movie: Option<Movie>,
+    movie_voice: Option<u64>,
     /// Ce que le réticule désigne, recalculé à chaque image.
     aimed: Option<Target>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
@@ -1411,6 +1427,8 @@ impl App {
             cursor: [0.0, 0.0],
             world_loaded: false,
             load_pending: false,
+            movie: None,
+            movie_voice: None,
             aimed: None,
             notice: None,
             hidden: HashSet::new(),
@@ -1521,11 +1539,19 @@ impl App {
     fn apply(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
             Action::None => {}
-            Action::NewGame => {
-                self.menu.pick_load_screen(&self.game_data);
-                self.menu.go_to(Screen::Loading);
-                self.load_pending = true;
-            }
+            // Comme le jeu : `VCG00` ouvre la partie sur `PlayBink "FNVIntro.bik"`.
+            Action::NewGame => match Movie::open(&self.opts.data_path, movie::INTRO) {
+                Ok(m) => {
+                    self.audio.silence();
+                    self.menu.movie_size = [m.width as f32, m.height as f32];
+                    self.movie = Some(m);
+                    self.menu.go_to(Screen::Cinematic);
+                }
+                Err(e) => {
+                    eprintln!("[Vidéo] Cinématique ignorée : {e}");
+                    self.start_loading();
+                }
+            },
             Action::Resume => self.enter_game(),
             Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
             Action::MainMenu => {
@@ -1536,6 +1562,51 @@ impl App {
             }
             Action::Quit => event_loop.exit(),
         }
+    }
+
+    /// Lance le chargement de la zone, écran d'attente à l'appui.
+    fn start_loading(&mut self) {
+        self.menu.pick_load_screen(&self.game_data);
+        self.menu.go_to(Screen::Loading);
+        self.load_pending = true;
+    }
+
+    /// Fait avancer la cinématique : le son part dès qu'il est décodé, et l'horloge avec lui.
+    fn tick_movie(&mut self) {
+        let Some(movie) = self.movie.as_mut() else { return };
+        if !movie.started() {
+            match movie.audio_ready() {
+                None => return,
+                Some(clip) => {
+                    self.movie_voice = match clip {
+                        Some(clip) => self.audio.play_clip(clip),
+                        None => None,
+                    };
+                    movie.start();
+                }
+            }
+        }
+        if let Some(rgba) = movie.frame_due() {
+            let (w, h) = (movie.width, movie.height);
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.set_streamed_image(movie::IMAGE_KEY, &rgba, w, h);
+            }
+        }
+        if movie.finished() {
+            self.end_movie();
+        }
+    }
+
+    /// Fin de la cinématique, regardée ou passée : on enchaîne sur le chargement.
+    fn end_movie(&mut self) {
+        if let Some(id) = self.movie_voice.take() {
+            self.audio.stop_voice(id);
+        }
+        self.movie = None;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.drop_streamed_image(movie::IMAGE_KEY);
+        }
+        self.start_loading();
     }
 
     /// Revient au jeu : plus de menu, et la souris repart à la visée.
@@ -2271,6 +2342,13 @@ impl App {
 
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+        // Pendant la cinématique, les touches de validation la passent, comme dans le jeu.
+        if self.menu.screen == Screen::Cinematic {
+            if matches!(code, KeyCode::Escape | KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
+                self.end_movie();
+            }
+            return;
+        }
         if self.menu.screen.wants_cursor() {
             match code {
                 KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS => {
@@ -2364,6 +2442,7 @@ impl App {
             }
         }
 
+        self.tick_movie();
         self.refresh_interface();
 
         let Some(renderer) = self.renderer.as_mut() else { return };
@@ -2448,6 +2527,18 @@ impl ApplicationHandler for App {
                 Some(screen) if !self.opts.skip_menu => {
                     self.menu.pick_load_screen(&self.game_data);
                     self.menu.go_to(screen);
+                    // La cinématique à l'instant demandé par `--avance`.
+                    if screen == Screen::Cinematic {
+                        match Movie::frame_at(&self.opts.data_path, movie::INTRO, self.opts.advance as f64) {
+                            Ok((rgba, w, h)) => {
+                                self.menu.movie_size = [w as f32, h as f32];
+                                if let Some(renderer) = self.renderer.as_mut() {
+                                    renderer.set_streamed_image(movie::IMAGE_KEY, &rgba, w, h);
+                                }
+                            }
+                            Err(e) => eprintln!("[Vidéo] {e}"),
+                        }
+                    }
                     self.menu.next_pipboy_tab(self.opts.pipboy_tab);
                     self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
                     if screen == Screen::Loading {
@@ -2780,6 +2871,7 @@ impl ApplicationHandler for App {
                     Screen::Loading => "chargement",
                     Screen::Pause => "pause",
                     Screen::Pipboy => "Pip-Boy",
+                    Screen::Cinematic => "cinématique",
                 };
                 // Le nombre de corps réveillés dit d'un coup d'œil si la physique tient sa
                 // promesse : il doit retomber à zéro dès qu'on s'éloigne de ce qu'on a bousculé.
@@ -2809,6 +2901,72 @@ impl ApplicationHandler for App {
     }
 }
 
+/// La commande `bink` : décode la cinématique et écrit une image ou tout le son.
+fn decode_intro(data: &std::path::Path, what: &str, out: &std::path::Path) -> Result<(), String> {
+    use fnv_bink::{AudioDecoder, VideoDecoder};
+    use formats::bink as fnv_bink;
+
+    let path = data.join("Video").join("FNVIntro.bik");
+    let file = std::fs::File::open(&path).map_err(|e| format!("{} : {e}", path.display()))?;
+    // SAFETY : le fichier du jeu n'est pas modifié pendant la lecture.
+    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+    let header = fnv_bink::parse_header(&map)?;
+    println!(
+        "[Bink] {}x{}, {} images à {:.2} im/s ({:.0} s), {} piste(s) audio {:?}",
+        header.width,
+        header.height,
+        header.frames.len(),
+        1.0 / header.frame_duration(),
+        header.duration(),
+        header.audio.len(),
+        header.audio
+    );
+    let started = std::time::Instant::now();
+
+    if what == "son" {
+        let track = header.audio.first().ok_or("pas de piste audio")?;
+        let mut decoder = AudioDecoder::new(track)?;
+        let mut samples = Vec::new();
+        for i in 0..header.frames.len() {
+            let packet = fnv_bink::packet(&map, &header, i).ok_or("image illisible")?;
+            decoder.decode(packet.audio[0], &mut samples).map_err(|e| format!("image {i} : {e}"))?;
+        }
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        std::fs::write(out, bytes).map_err(|e| e.to_string())?;
+        println!(
+            "[Bink] {} échantillons ({:.1} s) décodés en {:.2?} -> {}",
+            samples.len(),
+            samples.len() as f64 / decoder.channels() as f64 / decoder.rate() as f64,
+            started.elapsed(),
+            out.display()
+        );
+        return Ok(());
+    }
+
+    let target: usize = what.parse().map_err(|_| format!("« {what} » n'est ni un numéro d'image ni « son »"))?;
+    let mut decoder = VideoDecoder::new(&header);
+    let full_range = decoder.full_range();
+    let mut rgba = Vec::new();
+    for i in 0..=target.min(header.frames.len() - 1) {
+        let packet = fnv_bink::packet(&map, &header, i).ok_or("image illisible")?;
+        let frame = decoder.decode(packet.video).map_err(|e| format!("image {i} : {e}"))?;
+        if i == target {
+            frame.to_rgba(full_range, &mut rgba);
+        }
+    }
+    let elapsed = started.elapsed();
+    image::save_buffer(out, &rgba, header.width, header.height, image::ColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    println!(
+        "[Bink] {} image(s) décodée(s) en {:.2?} ({:.0} im/s) -> {}",
+        target + 1,
+        elapsed,
+        (target + 1) as f64 / elapsed.as_secs_f64(),
+        out.display()
+    );
+    Ok(())
+}
+
 fn main() {
     let opts = match parse_args() {
         Ok(o) => o,
@@ -2820,6 +2978,13 @@ fn main() {
 
     // `find` et `blocks` n'ont besoin ni de fenêtre ni de GPU : on les traite avant tout le reste.
     match &opts.command {
+        Command::Bink(what, out) => {
+            if let Err(e) = decode_intro(&opts.data_path, what, out) {
+                eprintln!("[Bink] {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Command::Find(needle) => {
             let Some(vfs) = mount_or_exit(&opts) else { return };
             let hits = vfs.find(needle);

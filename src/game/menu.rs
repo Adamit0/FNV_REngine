@@ -77,6 +77,8 @@ pub enum Screen {
     Playing,
     Pause,
     Pipboy,
+    /// Une vidéo du jeu, plein écran : la cinématique d'ouverture.
+    Cinematic,
 }
 
 impl Screen {
@@ -185,12 +187,15 @@ pub struct Menu {
     load_screen: Option<(String, String)>,
 
     interface: Option<Interface>,
+    /// Taille de la vidéo en cours, pour la cadrer sans la déformer.
+    pub movie_size: [f32; 2],
 }
 
 impl Menu {
     pub fn new(palette: Palette) -> Self {
         let mut menu = Self {
             screen: Screen::Main,
+            movie_size: [1280.0, 720.0],
             palette,
             selected: 0,
             hot: Vec::new(),
@@ -269,7 +274,7 @@ impl Menu {
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
             // Les écrans sans entrée : le jeu, le chargement, et le Pip-Boy qui a ses onglets.
-            Screen::Loading | Screen::Playing | Screen::Pipboy => Vec::new(),
+            Screen::Loading | Screen::Playing | Screen::Pipboy | Screen::Cinematic => Vec::new(),
         }
     }
 
@@ -369,6 +374,7 @@ impl Menu {
         let opacity = self.palette.background_opacity;
         let crop = self.palette.safe_zone;
         let screen = self.screen;
+        let movie_size = self.movie_size;
         let selected = self.selected;
         let load_screen = self.load_screen.clone();
         let (progress, progress_label) = (self.progress, self.progress_label.clone());
@@ -406,6 +412,15 @@ impl Menu {
                     let hot = tiles.draw(start.root, list, &colors, Placement::default());
                     self.hot = start.entry_boxes(&hot);
                 }
+            }
+            Screen::Cinematic => {
+                // Bandes noires plutôt que déformation, quel que soit le format de l'écran.
+                list.rect(canvas, Color::BLACK);
+                let [mw, mh] = movie_size;
+                let scale = (width / mw.max(1.0)).min(height / mh.max(1.0));
+                let (w, h) = (mw * scale, mh * scale);
+                let frame = Rect::new((width - w) / 2.0, (height - h) / 2.0, w, h);
+                list.image(frame, super::movie::IMAGE_KEY, Color::WHITE);
             }
             Screen::Loading => {
                 list.rect(canvas, Color::BLACK);
