@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T16:26:08Z",
+  "updated": "2026-12-20T16:30:20Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Comparer les changements de champs entre mods",
-      "detail": "La version 4 trouve le plugin prioritaire. Prochaine étape sur des données fictives, repérer les changements conservés et les retours aux valeurs d’origine, tout en gardant un mode rapide.",
-      "stamp": "2026-12-20T16:26:08Z",
+      "task": "Contrôle des champs et compatibilité avec le dépôt de Pain",
+      "detail": "La correction des archives est intégrée à la branche principale. La comparaison détaillée est développée à part pour préserver la relecture de l’inspecteur.",
+      "stamp": "2026-12-20T16:30:20Z",
       "ref": "atelier/suivi"
     },
     {
@@ -17,9 +17,9 @@
       "title": "Inspection",
       "role": "Analyse",
       "status": "done",
-      "task": "Priorité des archives",
-      "detail": "La priorité entre les archives du jeu, les extensions et les mods est documentée dans le correctif de la PR n° 1.",
-      "stamp": "2026-12-20T04:45:16Z",
+      "task": "Correction des archives intégrée",
+      "detail": "Le dépôt de Pain contient maintenant le correctif des archives officielles testé sur des systèmes sensibles à la casse.",
+      "stamp": "2026-12-20T16:28:47Z",
       "ref": "pr1"
     },
     {
@@ -55,11 +55,25 @@
   ],
   "events": [
     [
+      "2026-12-20T16:28:47Z",
+      "review",
+      "La PR n° 1 est fusionnée. Les archives officielles sont retrouvées quelle que soit la casse du nom.",
+      "pr1",
+      "PR n° 1"
+    ],
+    [
       "2026-12-20T16:26:08Z",
       "review",
       "Début du contrôle détaillé des changements dans les enregistrements des plugins.",
       "atelier/suivi",
       "Comparaison de champs"
+    ],
+    [
+      "2026-12-20T16:24:19Z",
+      "review",
+      "Proposition de l’inspecteur de plugins et des sauvegardes dans la PR n° 2.",
+      "c7f7290d9973d158a2b2890f71341675a06b2e30",
+      "PR n° 2"
     ],
     [
       "2026-12-20T10:50:54Z",
@@ -312,5 +326,5 @@
       "0ef83d4acdbddebddfdc7390fab57f162562bf26"
     ]
   ],
-  "pr": "open"
+  "pr": "merged"
 }
