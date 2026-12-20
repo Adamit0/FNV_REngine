@@ -8,6 +8,7 @@
 pub mod activate;
 pub mod animation;
 pub mod character;
+pub mod chargen;
 pub mod collision;
 pub mod console;
 pub mod dialogue;

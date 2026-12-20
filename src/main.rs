@@ -1439,6 +1439,8 @@ struct App {
     name_entry: Option<String>,
     /// Le testeur de VIGUEUR, quand `ShowLoveTesterMenu` l'ouvre.
     vigor: Option<play::VigorScreen>,
+    /// Les compétences marquées en cours de choix, quand la quête ouvre leur écran.
+    tag_entry: Option<game::chargen::TagChoice>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1477,6 +1479,7 @@ impl App {
             message_box: None,
             name_entry: None,
             vigor: None,
+            tag_entry: None,
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
@@ -1595,6 +1598,7 @@ impl App {
             message_box,
             name_entry,
             machine: self.vigor.is_some(),
+            tag_skills: self.tag_view(),
         }
     }
 
@@ -2122,6 +2126,8 @@ impl App {
                 }
             }
 
+            Cmd::Competences => self.open_tag_skills(false),
+
             Cmd::Vigueur(page) => match self.open_vigor(false, page) {
                 true => self.console.print("Testeur de VIGUEUR ouvert. Échap le referme."),
                 false => self.console.print("Le testeur de VIGUEUR est introuvable dans les archives."),
@@ -2623,6 +2629,9 @@ impl App {
             if matches!(code, KeyCode::Escape | KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
                 self.end_movie();
             }
+            return;
+        }
+        if self.menu.screen == Screen::Playing && self.tag_key(code) {
             return;
         }
         if self.menu.screen == Screen::Playing && self.vigor_key(code) {

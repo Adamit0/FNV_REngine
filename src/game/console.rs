@@ -93,6 +93,8 @@ pub enum Cmd {
     /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
     /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
     Vigueur(usize),
+    /// Ouvrir l'écran des compétences marquées, ce que fait `ShowTagSkillsMenu` chez Doc.
+    Competences,
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -167,6 +169,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
 
         "scripts" => Ok(Cmd::Scripts),
+
+        "competences" | "compétences" | "tagskills" | "showtagskillsmenu" => Ok(Cmd::Competences),
 
         "vigueur" | "special" | "showlovetestermenu" => match args.first() {
             None => Ok(Cmd::Vigueur(0)),
@@ -282,6 +286,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("capture", "enregistrer screenshot.png"),
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
     ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
+    ("competences", "choisir les trois compétences marquées"),
     ("erase", "vider le journal"),
     ("quit", "fermer le jeu"),
 ];

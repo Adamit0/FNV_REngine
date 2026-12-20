@@ -333,6 +333,9 @@ pub struct Library {
     /// Les `GMST` de type chaîne, clés en minuscules : `&-sStatsXP;` vaut le texte de `sStatsXP`.
     strings: HashMap<String, String>,
     fonts: HashMap<usize, BitmapFont>,
+    /// Opacité du fond noir des menus, `fMenuBackgroundOpacity` de `[Interface]` (0,76 dans
+    /// `Fallout_default.ini`). Voir [`Tiles::new`].
+    menu_background: Option<f32>,
     /// Les images d'interface par nom de fichier : `<filename> solid.dds </filename>` ne dit pas
     /// dans quel dossier chercher.
     images: HashMap<String, String>,
@@ -343,7 +346,12 @@ pub struct Library {
 impl Library {
     /// Indexe les écrans, les polices et les images d'interface du jeu.
     pub fn load(vfs: Arc<VirtualFileSystem>, settings: &Ini, strings: HashMap<String, String>) -> Self {
-        let mut library = Library { strings, vfs: Some(vfs.clone()), ..Library::default() };
+        let mut library = Library {
+            strings,
+            vfs: Some(vfs.clone()),
+            menu_background: settings.get("Interface", "fMenuBackgroundOpacity").and_then(|v| v.parse().ok()),
+            ..Library::default()
+        };
 
         for path in vfs.find("menus\\") {
             if !path.ends_with(".xml") {
@@ -531,6 +539,14 @@ impl Tiles {
             warned: RefCell::new(HashSet::new()),
         };
         tiles.load_globals();
+        // Le fond noir que les menus posent sur le monde (`CGM_Background` du `CharGenMenu`,
+        // les boîtes de boutons) prend son opacité dans `globals()._background_fill_alpha`, que
+        // `globals.xml` ne déclare pas : l'exécutable l'y écrit d'après `fMenuBackgroundOpacity`,
+        // en 0 à 255. Sans lui, le fond est transparent et le menu flotte sur le décor.
+        let opacity = tiles.library.menu_background.unwrap_or(0.76).clamp(0.0, 1.0);
+        if let Some(globals) = tiles.globals {
+            tiles.set(globals, "_background_fill_alpha", opacity * 255.0);
+        }
         tiles
     }
 

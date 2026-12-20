@@ -127,6 +127,10 @@ pub struct Character {
     pub action_points: f32,
     pub carry_weight: f32,
     pub melee_damage: f32,
+    /// Les compétences marquées chez Doc Mitchell, par rang dans [`SKILLS`]. Absent des
+    /// sauvegardes d'avant les compétences marquées, d'où la valeur par défaut.
+    #[serde(default)]
+    pub tags: Vec<usize>,
 }
 
 impl Character {
@@ -167,13 +171,45 @@ impl Character {
                 + attribute(Special::Strength) * value("fAVDCarryWeightMult", 10.0),
             melee_damage: value("fAVDMeleeDamageStrengthOffset", 0.0)
                 + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5),
+            tags: Vec::new(),
         }
+    }
+
+    /// Le même personnage refait sur d'autres caractéristiques et d'autres compétences
+    /// marquées : ce que la création du personnage change, et tout ce qui en découle —
+    /// compétences, points de vie, points d'action, charge.
+    ///
+    /// Une compétence marquée gagne `fAVDTagSkillBonus` (15 dans `FalloutNV.esm`).
+    pub fn rebuilt(&self, esm: &EsmContents, special: [u8; 7], tags: &[usize]) -> Self {
+        let mut out = Self::from_stats(esm, self.name.clone(), self.level, special);
+        let bonus = esm.setting("fAVDTagSkillBonus", 15.0);
+        for &tag in tags.iter().filter(|&&t| t < SKILLS.len()) {
+            out.skills[tag] = (f32::from(out.skills[tag]) + bonus).min(100.0) as u8;
+        }
+        out.tags = tags.to_vec();
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Marquer une compétence ajoute 15, et refaire le personnage suit ses nouvelles
+    /// caractéristiques.
+    #[test]
+    fn rebuilding_applies_tags_and_new_special() {
+        let hero = Character::new(&EsmContents::default());
+        let sneak = SKILLS.iter().position(|s| s.editor_id == "AVSneak").unwrap();
+        let tagged = hero.rebuilt(&EsmContents::default(), [5; 7], &[sneak]);
+        assert_eq!(tagged.skills[sneak], hero.skills[sneak] + 15);
+        let mut special = [5; 7];
+        special[Special::Agility.index()] = 9;
+        let agile = tagged.rebuilt(&EsmContents::default(), special, &tagged.tags);
+        assert_eq!(agile.skills[sneak], tagged.skills[sneak] + 8, "deux points de compétence par point d'Agilité");
+        assert!(agile.action_points > tagged.action_points);
+        assert_eq!(agile.name, hero.name);
+    }
 
     /// Sans plugin, les valeurs de repli sont celles de New Vegas : 80 points d'action et 200 de
     /// charge pour un personnage neuf.
