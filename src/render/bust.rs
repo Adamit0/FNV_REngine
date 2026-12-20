@@ -62,8 +62,10 @@ impl Bust {
         let dressed = world::dress_actor(contents, &bare, owner, &mut on_head);
         let time = rig.idle.start;
         let mut pieces = Vec::new();
+        // Le corps et les mains du miroir partagent la teinte du visage, comme ceux des PNJ.
+        let tints = face::SkinTints::new(dressed.models.iter().map(String::as_str));
         for key in &dressed.models {
-            let mut model = match face::read_model(vfs, contents, key) {
+            let mut model = match face::read_model(vfs, contents, key, &tints) {
                 Ok(model) => model,
                 Err(e) => {
                     eprintln!("[Reflectron] Pièce illisible ({e}) : {key}");
