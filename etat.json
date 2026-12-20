@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:22:30Z",
+  "updated": "2026-12-20T21:32:44Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Exécutables Windows et Linux",
-      "detail": "Lot audio transmis pour relecture. Contrôle de la version qui réunit les cinq volumes et les six correctifs de compatibilité.",
-      "stamp": "2026-12-20T21:22:30Z",
-      "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
+      "task": "Téléchargements dans l’atelier",
+      "detail": "Vérification des liens Windows et Linux, des mesures audio et de l’accès au tableau public.",
+      "stamp": "2026-12-20T21:32:44Z",
+      "ref": "v0.2.0-audio.1"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:29:12Z",
+      "release",
+      "Options audio en direct · Windows et Linux x64",
+      "v0.2.0-audio.1",
+      "GitHub"
+    ],
     [
       "2026-12-20T21:22:30Z",
       "code",
@@ -428,10 +435,29 @@
   ],
   "releases": [
     [
+      "v0.2.0-audio.1",
+      "2026-12-20T21:29:12Z",
+      "Options audio en direct · Windows et Linux x64",
+      "af624e0de06bdcc92d5562078044e84f20e29070",
+      [
+        "REngine-Audio-Windows-x64.zip",
+        "REngine-Audio-Linux-x64.tar.gz",
+        "Audio-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
+    [
       "v0.2.0-compat.1",
       "2026-12-20T20:22:54Z",
       "Vidéo, Steam et sauvegardes Proton · Windows et Linux x64",
-      "c71d34c596abe6a846645812ee5cc2c2a7e5df74"
+      "c71d34c596abe6a846645812ee5cc2c2a7e5df74",
+      [
+        "REngine-Compat-Windows-x64.zip",
+        "REngine-Compat-Linux-x64.tar.gz",
+        "Steam-Proton-REngine.pdf",
+        "Video-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
     ],
     [
       "v0.2.0-inspecteur.4",
