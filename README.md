@@ -19,3 +19,11 @@ Les résultats couvrent les chemins et l’ordre des sources. Une modification d
 ![Exemple de deux inventaires fictifs montrant la nouvelle source du fichier cadre.xml](outils/comparaison.png)
 
 Pour reproduire les contrôles avec Python, Playwright et Chromium, téléchargez le [script de test](outils/test_comparateur.py) dans le dossier décompressé. Lancez `python test_comparateur.py --inspecteur exemples/avant.html`. L’option `--grand` accepte un inventaire JSON de plus de 60 chemins pour tester la pagination.
+
+## Vérifier les sauvegardes sans toucher à une partie personnelle
+
+**[Télécharger le test FOS v48](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/outils/sauvegardes/REngine-Tests-FOS.zip)** · [Code du test](outils/sauvegardes/controle_echanges.py) · [Empreinte SHA-256](outils/sauvegardes/SHA256SUMS.txt)
+
+Décompressez les trois scripts dans un même dossier. Lancez `python .\controle_echanges.py .\fnv_rengine.exe` en adaptant le chemin du programme. Le test utilise Python 3.10 ou plus récent, un affichage et un pilote Vulkan ou DX12. Il crée une sauvegarde fictive, neuf cellules et 65 types d’objets dans un dossier temporaire.
+
+Les 14 contrôles couvrent deux allers-retours entre FOS et REngine, les refus d’écrasement, le passage de 65 à 63 piles et la conservation des objets propres à un modèle FOS. Les trois essais ont réussi sur Linux, avec le programme Windows sous Wine et en alternant les deux compilations. La compatibilité avec une sauvegarde personnelle ou le jeu d’origine reste à vérifier.
