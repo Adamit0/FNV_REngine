@@ -2758,6 +2758,11 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // Une demande de dessin peut rester en file après la dernière capture
+        // hors écran. Ne pas recréer les cibles 3D de la fenêtre en quittant.
+        if event_loop.exiting() {
+            return;
+        }
         // Le chargement n'est lancé qu'à l'image suivant sa demande : l'écran d'attente est
         // ainsi déjà affiché quand la boucle d'événements cesse de répondre.
         if self.load_pending {
@@ -3357,6 +3362,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if event_loop.exiting() {
+            return;
+        }
         let now = Instant::now();
         if let Some(period) = self.menu.options.display.current.interval() {
             // Une entrée peut interrompre l'attente. La traiter sans produire une
