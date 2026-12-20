@@ -61,6 +61,8 @@ pub struct HudState {
     pub choice: Option<(super::chargen::Chooser, super::chargen::ChoiceView)>,
     /// Le Reflectron, quand la quête l'ouvre.
     pub reflectron: Option<super::reflectron::ReflectronView>,
+    /// Les munitions de l'arme en main, « chargeur/réserve ».
+    pub ammo: Option<String>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.
@@ -75,6 +77,8 @@ pub struct Hud {
     pub root: TileId,
     health: Option<Gauge>,
     action_points: Option<Gauge>,
+    /// Le compteur de munitions, sous la ligne du crochet des points d'action.
+    ammo: Option<TileId>,
     compass: Option<TileId>,
     reticle_rect: Option<TileId>,
     reticle: Option<TileId>,
@@ -104,6 +108,9 @@ struct Messages {
 /// Largeur des cadres de jauge, déclarée par `hud_main_menu.xml`.
 const HIT_POINTS_WIDTH: f32 = 369.0;
 const ACTION_POINTS_WIDTH: f32 = 386.0;
+/// Hauteur du compteur de munitions dans le cadre des points d'action : sous la ligne du
+/// crochet, qu'il trace à 68 pixels de son bord haut, là où la boussole se pose de l'autre côté.
+const AMMO_Y: f32 = 70.0;
 /// Hauteur commune des deux cadres du bas.
 const GAUGE_HEIGHT: f32 = 127.0;
 /// La place du réticule dans le cadre `ReticleCenter` (`template_reticle_center`).
@@ -164,6 +171,15 @@ impl Hud {
         let action_points = tiles.find(root, "ActionPoints").map(|rect| {
             Self::gauge(tiles, rect, "template_right_bracket", esm.text("sStatsAP", "PA"), true)
         });
+
+        // Les munitions sous la ligne du crochet des points d'action, en miroir de la boussole
+        // sous celle des points de vie : un texte du jeu, aligné à droite sur le libellé « PA ».
+        let ammo = action_points.as_ref().and_then(|g| tiles.instantiate(g.rect, "template_justify_right_text"));
+        if let Some(ammo) = ammo {
+            tiles.set(ammo, "x", ACTION_POINTS_WIDTH - 26.0);
+            tiles.set(ammo, "y", AMMO_Y);
+            tiles.set(ammo, "alpha", 255.0);
+        }
 
         // La boussole se loge sous la ligne du crochet des points de vie. La bande fait le tour
         // complet de l'horizon : elle doit boucler, d'où la répétition.
@@ -226,7 +242,7 @@ impl Hud {
             (rect, text)
         });
 
-        Some(Hud { root, health, action_points, compass, reticle_rect, reticle, info, messages, subtitles })
+        Some(Hud { root, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, subtitles })
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
@@ -270,6 +286,11 @@ impl Hud {
             tiles.set(gauge.rect, "x", screen.width - margin[0] - ACTION_POINTS_WIDTH);
             tiles.set(gauge.rect, "y", bottom);
             Self::fill(tiles, gauge, state.action_points, ACTION_POINTS_WIDTH - 56.0, true);
+        }
+
+        if let Some(ammo) = self.ammo {
+            tiles.set(ammo, "visible", state.ammo.is_some());
+            tiles.set(ammo, "string", state.ammo.clone().unwrap_or_default());
         }
 
         if let Some(compass) = self.compass {

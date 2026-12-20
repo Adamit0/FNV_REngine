@@ -87,6 +87,10 @@ pub enum Cmd {
     /// Un nombre négatif en retire. C'est la commande du jeu d'origine, `player.additem`, et elle
     /// sert à la même chose : remplir le Pip-Boy pour le regarder, sans traverser la carte.
     AjouterObjet(String, i32),
+    /// `equipitem <arme>` : la mettre en main ; sans argument, ranger celle qu'on tient.
+    Equiper(Option<String>),
+    /// Un coup de détente, comme un clic gauche.
+    Tirer,
     /// Engager la conversation avec quelqu'un, par le nom d'éditeur de sa référence : ce que
     /// fait `StartConversation`, sans attendre que la quête le demande.
     Parler(String, Option<String>),
@@ -213,6 +217,9 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             Ok(Cmd::AjouterObjet(name.to_string(), count))
         }
 
+        "equipitem" | "equiper" | "equip" => Ok(Cmd::Equiper(args.first().map(|n| n.to_string()))),
+        "tirer" | "fire" => Ok(Cmd::Tirer),
+
         "heure" | "time" => {
             let hour = number(0, "l'heure")?;
             match (0.0..=24.0).contains(&hour) {
@@ -298,6 +305,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
     ("culling [on|off]", "élimination hors champ"),
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
+    ("equipitem [arme]", "prendre une arme du sac en main ; seul, la ranger"),
+    ("tirer", "un coup de détente, comme un clic gauche"),
     ("capture", "enregistrer screenshot.png"),
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
     ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
@@ -580,6 +589,9 @@ mod tests {
         assert_eq!(parse("additem Stimpak -2"), Ok(Cmd::AjouterObjet("Stimpak".into(), -2)));
         assert!(parse("additem").is_err());
         assert!(parse("additem Stimpak deux").is_err());
+        assert_eq!(parse("player.equipitem WeapNVVarmintRifle"), Ok(Cmd::Equiper(Some("WeapNVVarmintRifle".into()))));
+        assert_eq!(parse("equiper"), Ok(Cmd::Equiper(None)));
+        assert_eq!(parse("tirer"), Ok(Cmd::Tirer));
     }
 
     #[test]

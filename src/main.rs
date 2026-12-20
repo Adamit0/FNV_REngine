@@ -52,6 +52,7 @@
 //!   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
 //! ```
 
+mod arms;
 mod audio;
 mod formats;
 mod game;
@@ -1443,6 +1444,8 @@ struct App {
     choice: Option<game::chargen::Choice>,
     /// Le Reflectron ouvert, avec la tête qu'il montre.
     mirror: Option<play::Mirror>,
+    /// La détente : cadence, rechargement, feu continu.
+    trigger: arms::Trigger,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1483,6 +1486,7 @@ impl App {
             vigor: None,
             choice: None,
             mirror: None,
+            trigger: arms::Trigger::default(),
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
@@ -1603,6 +1607,7 @@ impl App {
             machine: self.vigor.is_some() || self.mirror.is_some(),
             choice: self.choice_view(),
             reflectron: self.reflectron_view(),
+            ammo: self.ammo_readout(),
         }
     }
 
@@ -2103,6 +2108,14 @@ impl App {
             Cmd::Cellule(name) => self.enter_command(name.as_deref()),
 
             Cmd::AjouterObjet(name, count) => self.add_item_command(&name, count),
+            Cmd::Equiper(name) => {
+                let message = self.equip_command(name.as_deref());
+                self.console.print(message);
+            }
+            Cmd::Tirer => {
+                self.trigger(true);
+                self.trigger(false);
+            }
 
             Cmd::Scripts => {
                 let machine = &self.scene.machine;
@@ -2668,6 +2681,8 @@ impl App {
                         });
                     }
                 }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                    if self.menu.screen == Screen::Pipboy && self.pipboy_use() => {}
                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                     let action = self.menu.activate(&self.game_data);
                     self.audio.play_interface(sound_of(action));
@@ -2717,6 +2732,8 @@ impl App {
             }
             // La touche du jeu d'origine, et celle qu'on cherche instinctivement.
             KeyCode::KeyE => self.use_what_is_aimed_at(),
+            // R comme dans le jeu : sortir l'arme, ou recharger.
+            KeyCode::KeyR if self.controls_allowed && self.wake.is_none() => self.ready_or_reload(),
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -2971,6 +2988,9 @@ impl App {
             self.tick_vigor(dt);
             self.tick_reflectron();
         }
+        if moves {
+            self.tick_weapon(dt);
+        }
 
         // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,
         // pas la musique. Seuls les pas et les émetteurs du décor se taisent, ce qui découle de
@@ -3197,7 +3217,11 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                if state != ElementState::Pressed || self.console.open {
+                if state != ElementState::Pressed {
+                    self.trigger(false);
+                    return;
+                }
+                if self.console.open {
                     return;
                 }
                 if self.saves.browsing() {
@@ -3213,6 +3237,12 @@ impl ApplicationHandler for App {
                     self.apply(action, event_loop);
                 } else if !self.mouse_captured && !self.console.open {
                     self.set_mouse_capture(true);
+                } else if self.menu.screen == Screen::Playing
+                    && self.controls_allowed
+                    && self.wake.is_none()
+                    && !self.talk_menu_open()
+                {
+                    self.trigger(true);
                 }
             }
 

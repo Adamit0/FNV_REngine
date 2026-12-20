@@ -1,0 +1,138 @@
+//! Les armes du joueur, telles que les scripts les voient.
+//!
+//! Le premier script du jeu qui s'en soucie est celui des bouteilles de Sunny Smiles, à la sortie
+//! de chez Doc Mitchell (`VCG02TargetSCRIPT`). Il ne compte une bouteille touchée que si le
+//! joueur a son arme sortie, que c'est une arme à feu tenue à deux mains ou un pistolet à
+//! énergie (`GetWeaponAnimType` entre 4 et 8), et que ce n'est pas l'appareil photo d'une quête
+//! de Dead Money. Trois questions, toutes posées ici.
+
+use super::super::func::Func;
+use super::Value;
+use super::super::parse::Event;
+use super::Machine;
+
+impl Machine {
+    /// Équipe une arme du sac, ou range celle qu'on tient avec 0.
+    ///
+    /// Changer d'arme vide le chargeur dans le sac : les balles d'une arme ne vont pas dans une
+    /// autre, et c'est ce que fait le jeu.
+    pub fn equip_weapon(&mut self, weapon: u32) {
+        self.unload();
+        self.player.weapon = weapon;
+        self.player.weapon_out = weapon != 0;
+    }
+
+    /// Sort l'arme équipée, ou la rengaine.
+    pub fn set_weapon_out(&mut self, out: bool) {
+        self.player.weapon_out = out && self.player.weapon != 0;
+    }
+
+    /// Remet les balles du chargeur dans le sac.
+    fn unload(&mut self) {
+        let clip = std::mem::take(&mut self.player.clip);
+        let ammo = self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.1);
+        if clip > 0 && ammo != 0 {
+            self.give(ammo, clip as i32);
+        }
+    }
+
+    /// Recharge l'arme équipée : le chargeur se remplit de ce que le sac contient.
+    ///
+    /// Rend le nombre de balles ajoutées.
+    pub fn reload(&mut self) -> u32 {
+        let Some(&(_, ammo, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
+        if ammo == 0 {
+            return 0;
+        }
+        let held = self.player.inventory.get(&ammo).copied().unwrap_or(0).max(0) as u32;
+        let wanted = clip.saturating_sub(self.player.clip).min(held);
+        if wanted > 0 {
+            self.give(ammo, -(wanted as i32));
+            self.player.clip += wanted;
+        }
+        wanted
+    }
+
+    /// Consomme `count` balles du chargeur. Rend `false` s'il n'y en a pas assez.
+    pub fn spend(&mut self, count: u32) -> bool {
+        match self.player.clip >= count {
+            true => {
+                self.player.clip -= count;
+                true
+            }
+            false => false,
+        }
+    }
+
+    /// Un projectile touche une référence : `OnHit` filtré par le tireur, puis `OnHitWith`
+    /// filtré par l'arme. Le tireur est la référence d'action des deux blocs.
+    pub fn hit(&mut self, target: u32, attacker: u32, weapon: u32) {
+        self.budget = self.budget.max(1);
+        self.fire_matching(target, Event::OnHit, attacker, attacker);
+        self.fire_matching(target, Event::OnHitWith, weapon, attacker);
+    }
+
+    /// Les fonctions de script des armes. Seul le joueur en tient une pour l'instant.
+    pub(super) fn call_arms(&mut self, func: Func, on: u32, values: &[Value]) -> Value {
+        let player = on == self.player_form;
+        let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
+        match func {
+            Func::IsWeaponOut => Value::of(player && self.player.weapon_out),
+            Func::GetWeaponAnimType => {
+                let anim = match player {
+                    true => self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.0),
+                    false => 0,
+                };
+                Value::Number(f32::from(anim))
+            }
+            // Les vêtements ne se portent pas encore : seule l'arme peut répondre oui.
+            Func::GetEquipped => Value::of(player && form(0) != 0 && form(0) == self.player.weapon),
+            _ => Value::ZERO,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Machine;
+
+    /// Le tutoriel de Sunny Smiles sur les vraies données : trois bouteilles touchées au fusil à
+    /// vermines remplissent l'objectif 10 de `VCG02`. Au pistolet 9 mm, rien ne compte — le
+    /// script n'accepte que les types d'animation 4 à 8 —, et pas davantage arme rangée.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_sunny_counts_three_bottles() {
+        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let id = |name: &str| contents.forms_by_name[name];
+        let mut machine = Machine::load(&contents);
+        let bottle = id("vcg02bottle");
+        let bottles: Vec<_> = contents.references.iter().filter(|r| r.base_id == bottle).collect();
+        assert_eq!(bottles.len(), 7, "les sept bouteilles de la barrière");
+        let script = contents.object_scripts[&bottle];
+        for reference in &bottles {
+            machine.place(reference, script);
+        }
+        let (quest, player) = (id("vcg02"), machine.player_form());
+        machine.set_stage(quest, 10);
+        let done = |m: &Machine| m.quests()[&quest].objectives_completed.contains(&10);
+
+        let (rifle, pistol) = (id("weapnvvarmintrifle"), id("weapnv9mmpistol"));
+        machine.give(pistol, 1);
+        machine.equip_weapon(pistol);
+        machine.hit(bottles[0].form_id, player, pistol);
+        machine.give(rifle, 1);
+        machine.equip_weapon(rifle);
+        machine.set_weapon_out(false);
+        machine.hit(bottles[1].form_id, player, rifle);
+        assert!(!done(&machine), "ni au pistolet, ni arme rangée");
+
+        machine.set_weapon_out(true);
+        for reference in &bottles[2..5] {
+            machine.hit(reference.form_id, player, rifle);
+        }
+        // Une même bouteille ne compte qu'une fois (`bDoneOnce`).
+        machine.hit(bottles[2].form_id, player, rifle);
+        assert!(done(&machine), "trois bouteilles touchées valident l'objectif");
+    }
+}

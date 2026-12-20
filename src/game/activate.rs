@@ -165,32 +165,7 @@ impl Reachables {
     /// `forward` doit être unitaire. Rend l'objet **le plus proche le long du rayon**, et non le
     /// mieux aligné : viser une porte derrière un caillou doit désigner le caillou.
     pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
-        let (lo, hi) = span(eye, self.reach + PICK_RADIUS);
-        let mut best: Option<(f32, &Activatable)> = None;
-
-        for gx in lo.0..=hi.0 {
-            for gy in lo.1..=hi.1 {
-                let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
-                for &index in cell {
-                    let item = &self.items[index as usize];
-                    if hidden(item.form) {
-                        continue;
-                    }
-                    let (target, radius) = item.sphere();
-                    let Some(along) = ray_hits_sphere(eye, forward, target, radius) else {
-                        continue;
-                    };
-                    if along > self.reach {
-                        continue;
-                    }
-                    if best.is_none_or(|(closest, _)| along < closest) {
-                        best = Some((along, item));
-                    }
-                }
-            }
-        }
-
-        let (distance, item) = best?;
+        let (distance, item) = self.first_along(eye, forward, self.reach, hidden)?;
         Some(Target {
             form: item.form,
             prompt: self.prompt_for(item),
@@ -200,6 +175,61 @@ impl Reachables {
             item: item.item,
             distance,
         })
+    }
+
+    /// Ce qu'une balle rencontre en premier le long du rayon, jusqu'à `range` : sa référence et
+    /// sa distance.
+    ///
+    /// Les mêmes sphères que pour viser à la main. Elles sont grossières — un personnage entier
+    /// tient dans la sienne —, mais ce sont celles qui désignent déjà ce qu'on active : une
+    /// bouteille qu'on peut prendre est aussi une bouteille qu'on peut toucher.
+    pub fn shoot(&self, eye: [f32; 3], forward: [f32; 3], range: f32, hidden: &dyn Fn(u32) -> bool) -> Option<(u32, f32)> {
+        self.first_along(eye, forward, range, hidden).map(|(distance, item)| (item.form, distance))
+    }
+
+    /// L'objet le plus proche le long du rayon, à moins de `reach`.
+    fn first_along(
+        &self,
+        eye: [f32; 3],
+        forward: [f32; 3],
+        reach: f32,
+        hidden: &dyn Fn(u32) -> bool,
+    ) -> Option<(f32, &Activatable)> {
+        // La grille se parcourt sur la boîte du segment, et non sur un disque autour de l'œil :
+        // un tir porte à des milliers d'unités, et le disque couvrirait cent fois plus de cases.
+        let end: [f32; 3] = std::array::from_fn(|k| eye[k] + forward[k] * reach);
+        let centre: [f32; 3] = std::array::from_fn(|k| (eye[k] + end[k]) * 0.5);
+        let half = [(end[0] - eye[0]).abs() * 0.5 + PICK_RADIUS, (end[1] - eye[1]).abs() * 0.5 + PICK_RADIUS];
+        let lo = span([centre[0] - half[0], centre[1] - half[1], 0.0], 0.0).0;
+        let hi = span([centre[0] + half[0], centre[1] + half[1], 0.0], 0.0).0;
+        let mut best: Option<(f32, &Activatable)> = None;
+        let mut seen = std::collections::HashSet::new();
+
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
+                for &index in cell {
+                    if !seen.insert(index) {
+                        continue;
+                    }
+                    let item = &self.items[index as usize];
+                    if hidden(item.form) {
+                        continue;
+                    }
+                    let (target, radius) = item.sphere();
+                    let Some(along) = ray_hits_sphere(eye, forward, target, radius) else {
+                        continue;
+                    };
+                    if along > reach {
+                        continue;
+                    }
+                    if best.is_none_or(|(closest, _)| along < closest) {
+                        best = Some((along, item));
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn verb_for(&self, item: &Activatable) -> &str {

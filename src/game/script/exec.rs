@@ -25,6 +25,7 @@ use super::func::Func;
 use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
+mod arms;
 mod talk;
 
 pub use talk::{Menu, actor_value_code};
@@ -195,6 +196,15 @@ pub struct PlayerState {
     /// l'instant, les traits choisis chez Doc.
     #[serde(default)]
     pub perks: HashMap<u32, u8>,
+    /// L'arme équipée, par FormID de `WEAP`, ou 0 : les mains nues.
+    #[serde(default)]
+    pub weapon: u32,
+    /// L'arme est sortie, prête à tirer : ce que lit `IsWeaponOut`.
+    #[serde(default)]
+    pub weapon_out: bool,
+    /// Les balles dans le chargeur de l'arme équipée. Elles ont quitté le sac en y entrant.
+    #[serde(default)]
+    pub clip: u32,
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
@@ -283,6 +293,9 @@ pub struct Machine {
     names: HashMap<u32, String>,
     /// Le FormID du joueur, tel que le plugin le nomme.
     player_form: u32,
+    /// De chaque arme : son type d'animation (pour `GetWeaponAnimType`), sa munition et la
+    /// contenance de son chargeur.
+    weapon_specs: HashMap<u32, (u8, u32, u32)>,
 
     effects: Vec<Effect>,
     /// Ce que le dialogue et l'IA demandent de savoir des personnages.
@@ -377,6 +390,7 @@ impl Machine {
             settings: esm.settings.clone(),
             names: esm.names.clone(),
             player_form: esm.forms_by_name.get("playerref").copied().unwrap_or(super::link::PLAYER),
+            weapon_specs: esm.weapons.iter().map(|(&form, w)| (form, (w.anim_type, w.ammo, w.clip))).collect(),
             effects: Vec::new(),
             talk: talk::Talk::default(),
             announced: HashSet::new(),
@@ -475,6 +489,11 @@ impl Machine {
 
     pub fn quests(&self) -> &HashMap<u32, QuestState> {
         &self.quests
+    }
+
+    /// L'horloge de jeu cumulée, en secondes.
+    pub fn clock(&self) -> f32 {
+        self.clock
     }
 
     pub fn player(&self) -> &PlayerState {
@@ -1144,6 +1163,9 @@ impl Machine {
             | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::HasPerk => {
                 self.call_talk(func, on, values, raw, context)
             }
+
+            // --- Les armes : voir `arms`. ---
+            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped => self.call_arms(func, on, values),
 
             // Reconnue, pas tenue : rend 0, et le dit une fois.
             other => self.unmet(other),

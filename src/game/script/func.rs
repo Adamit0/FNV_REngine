@@ -162,6 +162,11 @@ pub enum Func {
     SetTagSkills,
     ShowTraitMenu,
     SetHardcore,
+
+    // --- Les armes du joueur. ---
+    IsWeaponOut,
+    GetWeaponAnimType,
+    GetEquipped,
 }
 
 /// Ce que le moteur sait faire de la fonction.
@@ -342,6 +347,9 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("settagskills", Func::SetTagSkills, Support::Kept),
     ("showtraitmenu", Func::ShowTraitMenu, Support::Kept),
     ("sethardcore", Func::SetHardcore, Support::Kept),
+    ("isweaponout", Func::IsWeaponOut, Support::Kept),
+    ("getweaponanimtype", Func::GetWeaponAnimType, Support::Kept),
+    ("getequipped", Func::GetEquipped, Support::Kept),
 ];
 
 /// Le dictionnaire des fonctions, construit une fois.

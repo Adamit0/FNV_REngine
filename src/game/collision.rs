@@ -198,6 +198,44 @@ impl CollisionWorld {
         best
     }
 
+    /// La distance à laquelle un rayon rencontre le décor, s'il le rencontre avant `range`.
+    ///
+    /// C'est ce qui arrête une balle : sans lui, on toucherait la bouteille derrière le mur. Le
+    /// rayon est ramené dans le repère de chaque coque proche, comme la capsule du personnage,
+    /// puis confronté à ses triangles par le test de Möller et Trumbore ; les deux faces
+    /// comptent, une coque Havok n'ayant pas de dos.
+    pub fn ray(&self, origin: [f32; 3], direction: [f32; 3], range: f32) -> Option<f32> {
+        let centre: [f32; 3] = std::array::from_fn(|k| origin[k] + direction[k] * range * 0.5);
+        let mut best: Option<f32> = None;
+        self.for_each_nearby(centre, range * 0.5, |shape, body| {
+            // La sphère englobante d'abord : la plupart des objets proches du segment ne sont
+            // pas sur sa route.
+            let to: [f32; 3] = std::array::from_fn(|k| body.position[k] - origin[k]);
+            let along = (to[0] * direction[0] + to[1] * direction[1] + to[2] * direction[2]).clamp(0.0, range);
+            let gap: f32 = (0..3).map(|k| (to[k] - direction[k] * along).powi(2)).sum();
+            if gap > body.radius * body.radius {
+                return;
+            }
+            let scale = body.scale.abs().max(1e-4);
+            let d = [origin[0] - body.position[0], origin[1] - body.position[1], origin[2] - body.position[2]];
+            let local = |v: [f32; 3]| -> [f32; 3] {
+                std::array::from_fn(|r| body.rotation[0][r] * v[0] + body.rotation[1][r] * v[1] + body.rotation[2][r] * v[2])
+            };
+            let o = local(d).map(|v| v / scale);
+            let dir = local(direction);
+            for tri in &shape.triangles {
+                let [a, b, c] = tri.map(|i| shape.vertices[i as usize]);
+                if let Some(t) = ray_triangle(o, dir, a, b, c) {
+                    let t = t * scale;
+                    if t <= range && best.is_none_or(|b| t < b) {
+                        best = Some(t);
+                    }
+                }
+            }
+        });
+        best
+    }
+
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);
@@ -232,6 +270,32 @@ pub struct Contact {
     pub position: [f32; 3],
     /// `true` si le personnage repose sur une surface assez plate pour s'y tenir.
     pub grounded: bool,
+}
+
+/// Möller et Trumbore : la distance le long du rayon à laquelle il traverse le triangle.
+fn ray_triangle(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<f32> {
+    let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let cross = |p: [f32; 3], q: [f32; 3]| [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let p = cross(direction, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(origin, a);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(direction, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = dot(e2, q) * inv;
+    (t >= 0.0).then_some(t)
 }
 
 /// Les deux extrémités du segment intérieur de la capsule.
@@ -478,6 +542,21 @@ mod tests {
         let id = world.add_shape(&shape.0, &shape.1).expect("coque non vide");
         world.place(id, at, IDENTITY, 1.0);
         world
+    }
+
+    /// Un mur posé à x = 500, tourné et grossi : le rayon le rencontre là où il est dans le monde,
+    /// et pas derrière lui.
+    #[test]
+    fn a_ray_stops_at_a_placed_wall() {
+        let mut world = CollisionWorld::default();
+        let id = world.add_shape(&wall(200.0).0, &wall(200.0).1).unwrap();
+        // Un quart de tour autour de Z : le mur du plan x = 0 passe dans le plan y = 0.
+        let quarter = crate::render::shaders::placement_rotation([0.0, 0.0, std::f32::consts::FRAC_PI_2]);
+        world.place(id, [0.0, 500.0, 0.0], quarter, 2.0);
+        let hit = world.ray([0.0, 0.0, 50.0], [0.0, 1.0, 0.0], 2000.0).expect("le mur arrête le rayon");
+        assert!((hit - 500.0).abs() < 0.01, "touché à {hit}");
+        assert_eq!(world.ray([0.0, 0.0, 50.0], [0.0, -1.0, 0.0], 2000.0), None, "rien dans l'autre sens");
+        assert_eq!(world.ray([0.0, 0.0, 50.0], [0.0, 1.0, 0.0], 400.0), None, "hors de portée");
     }
 
     /// Sur une pente praticable, un personnage que la pesanteur renfonce sans cesse ne doit pas

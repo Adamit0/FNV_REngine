@@ -423,14 +423,21 @@ impl Machine {
     // --- Rouages ---------------------------------------------------------------------------
 
     fn fire_filtered(&mut self, form: u32, event: Event, who: u32) -> bool {
+        self.fire_matching(form, event, who, who)
+    }
+
+    /// Tire le premier bloc de l'événement dont le filtre désigne `filter`, avec `action` pour
+    /// référence d'action. Les deux ne se confondent pas toujours : le filtre d'un `OnHitWith`
+    /// est l'arme, mais c'est le tireur que le bloc voit comme `GetActionRef`.
+    pub(super) fn fire_matching(&mut self, form: u32, event: Event, filter: u32, action: u32) -> bool {
         let Some(routine) = self.script_of(form).and_then(|s| self.routines.get(&s).cloned()) else {
             return false;
         };
-        let Some(handler) = routine.blocks.iter().find(|b| b.event == event && self.talk.passes(&b.filter, who)) else {
+        let Some(handler) = routine.blocks.iter().find(|b| b.event == event && self.talk.passes(&b.filter, filter)) else {
             return false;
         };
         let body = handler.body.clone();
-        self.run_body(form, routine, &body, who);
+        self.run_body(form, routine, &body, action);
         true
     }
 
