@@ -2296,10 +2296,11 @@ pub fn load_world(
     // millisecondes ; le faire à chaque image en coûterait autant par personnage.
     let rig = Rig::load(vfs);
     let posed = std::sync::atomic::AtomicUsize::new(0);
+    let tints = face::SkinTints::new(by_model.keys().map(String::as_str));
     let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
         .into_par_iter()
         .map(|(model_path, placements)| {
-            let read = face::read_model(vfs, &contents, &model_path)
+            let read = face::read_model(vfs, &contents, &model_path, &tints)
                 .and_then(|model| match model.is_empty() {
                     true => Err("aucune géométrie affichable".to_string()),
                     false => Ok(model),

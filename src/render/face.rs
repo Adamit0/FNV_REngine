@@ -40,6 +40,7 @@ use crate::formats::nif::{self, NifModel, NifSubMesh};
 use crate::render::texture::{self, PreparedTexture};
 use crate::render::world::{HEAD_BONE, SKELETON_MESH};
 use crate::vfs::VirtualFileSystem;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const MODEL_PREFIX: &str = "pnj:";
@@ -90,8 +91,32 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
     }
 }
 
+/// Les mains et le torse portent la même teinte, même si le chargement
+/// en parallèle les attribue à des threads différents. Une case par visage,
+/// limitée au lot de modèles courant, sans conserver les images ni les EGT.
+pub struct SkinTints(HashMap<u32, OnceLock<Option<[u8; 3]>>>);
+
+impl SkinTints {
+    pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
+        let slots = keys.filter_map(parse_key).map(|key| (key.owner, OnceLock::new())).collect();
+        Self(slots)
+    }
+
+    fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
+        match self.0.get(&owner) {
+            Some(slot) => *slot.get_or_init(compute),
+            None => compute(),
+        }
+    }
+}
+
 /// Lit un modèle, qu'il soit désigné par son chemin ou par une clé de personnage.
-pub fn read_model(vfs: &VirtualFileSystem, contents: &EsmContents, key: &str) -> Result<NifModel, String> {
+pub fn read_model(
+    vfs: &VirtualFileSystem,
+    contents: &EsmContents,
+    key: &str,
+    tints: &SkinTints,
+) -> Result<NifModel, String> {
     let parse = |path: &str| {
         vfs.read_mesh(path)
             .map_err(|e| e.to_string())
@@ -100,7 +125,7 @@ pub fn read_model(vfs: &VirtualFileSystem, contents: &EsmContents, key: &str) ->
     let Some(key) = parse_key(key) else { return parse(key) };
     let mut model = parse(key.path)?;
     if let Some(actor) = contents.resolved_actor(key.owner) {
-        wear(vfs, contents, &actor, key, &mut model);
+        wear(vfs, contents, &actor, key, &mut model, tints);
     }
     Ok(model)
 }
@@ -147,8 +172,29 @@ fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
 }
 
 /// Habille une copie de maillage aux traits du personnage : forme, textures, teintes.
-fn wear(vfs: &VirtualFileSystem, contents: &EsmContents, actor: &Actor, key: Key, model: &mut NifModel) {
+fn wear(
+    vfs: &VirtualFileSystem,
+    contents: &EsmContents,
+    actor: &Actor,
+    key: Key,
+    model: &mut NifModel,
+    tints: &SkinTints,
+) {
     let Some(piece) = piece(contents, actor, key.path) else { return };
+    if piece == Piece::Skin {
+        let color = tints.get(key.owner, || {
+            let egt = contents.races.get(&actor.race)?.body(actor.female).body_tint.as_deref()?;
+            let face = features(contents, actor)?;
+            let tint = skin_tint(vfs, egt, &face.tint)?;
+            Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8))
+        });
+        if let Some(color) = color {
+            for sub in &mut model.submeshes {
+                sub.material.tint = Some(color);
+            }
+        }
+        return;
+    }
     let face = features(contents, actor);
     let face = face.as_ref();
 
@@ -168,13 +214,11 @@ fn wear(vfs: &VirtualFileSystem, contents: &EsmContents, actor: &Actor, key: Key
                 Piece::Hair => sub.name.to_ascii_lowercase(),
                 _ => String::new(),
             };
-            if !matches!(piece, Piece::Skin)
-                && let Ok(bytes) = vfs.read_mesh(&sibling(key.path, &suffix, "egm"))
-            {
+            if let Ok(bytes) = vfs.read_mesh(&sibling(key.path, &suffix, "egm")) {
                 apply_egm(&bytes, face, &mut sub.positions);
             }
         }
-        dye(contents, actor, key, piece, sub, vfs);
+        dye(contents, actor, key, piece, sub);
     }
 
     if piece == Piece::Eye {
@@ -227,7 +271,7 @@ fn sibling(path: &str, suffix: &str, extension: &str) -> String {
 }
 
 /// Les textures et teintes d'un morceau.
-fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut NifSubMesh, vfs: &VirtualFileSystem) {
+fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut NifSubMesh) {
     let in_textures = |icon: &str| format!("textures\\{icon}");
     let race = contents.races.get(&actor.race);
     match piece {
@@ -263,15 +307,7 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
                 sub.material.tint = Some(color.map(|c| c / 2));
             }
         }
-        Piece::Skin => {
-            let tint = race
-                .and_then(|r| r.body(actor.female).body_tint.as_deref())
-                .zip(features(contents, actor))
-                .and_then(|(egt, face)| skin_tint(vfs, egt, &face.tint));
-            if let Some(tint) = tint {
-                sub.material.tint = Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8));
-            }
-        }
+        Piece::Skin => unreachable!("la teinte de peau est commune aux surfaces du modèle"),
     }
 }
 
@@ -349,24 +385,23 @@ fn egt_detail(bytes: &[u8], coefficients: &[f32]) -> Option<Detail> {
     if plane == 0 || morphs == 0 || morphs > (bytes.len() - FACEGEN_HEADER) / stride {
         return None;
     }
-    let mut sum = vec![[0.0f32; 3]; plane];
+    // Le fichier porte trois plans contigus. Garder leur ordre pendant
+    // les additions et ne réunir les canaux qu'une fois, à la sortie.
+    let mut sum = vec![0.0f32; plane * 3];
     for (morph, &coefficient) in coefficients.iter().enumerate().take(morphs) {
         let at = FACEGEN_HEADER + morph * stride;
         let weight = coefficient * f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
         if weight == 0.0 {
             continue;
         }
-        for channel in 0..3 {
-            let data = &bytes[at + 4 + channel * plane..at + 4 + (channel + 1) * plane];
-            for (texel, &d) in sum.iter_mut().zip(data) {
-                texel[channel] += weight * f32::from(d as i8);
-            }
+        for (value, &d) in sum.iter_mut().zip(&bytes[at + 4..at + stride]) {
+            *value += weight * f32::from(d as i8);
         }
     }
     let mut texels = Vec::with_capacity(plane);
     for row in (0..rows as usize).rev() {
-        for texel in &sum[row * cols as usize..(row + 1) * cols as usize] {
-            texels.push(texel.map(|v| 127.5 + 0.5 * v));
+        for i in row * cols as usize..(row + 1) * cols as usize {
+            texels.push(std::array::from_fn(|channel| 127.5 + 0.5 * sum[channel * plane + i]));
         }
     }
     Some(Detail { texels, width: cols, height: rows })
@@ -650,6 +685,86 @@ mod tests {
     }
 
     #[test]
+    fn body_tint_is_shared_by_owner_only_within_one_load() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = [
+            model_key(7, false, "main.nif"),
+            model_key(7, true, "torse.nif"),
+            model_key(9, false, "main.nif"),
+            "autre.nif".to_owned(),
+        ];
+        let start = || SkinTints::new(keys.iter().map(String::as_str));
+        let tints = start();
+        assert_eq!(tints.0.len(), 2);
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| {
+                    let tint = tints.get(7, || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Some([1, 2, 3])
+                    });
+                    assert_eq!(tint, Some([1, 2, 3]));
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(tints.get(9, || None), None);
+        assert_eq!(tints.get(9, || panic!("teinte absente déjà cherchée")), None);
+        assert_eq!(start().get(7, || Some([4, 5, 6])), Some([4, 5, 6]));
+    }
+
+    #[test]
+    fn hands_and_torso_keep_the_combined_actor_and_race_tint() {
+        use crate::formats::esm::Race;
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("fnv-tint-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        // BSA vide pour le montage et une teinte libre à un seul texel.
+        let mut bsa = b"BSA\0".to_vec();
+        for word in [104u32, 36, 3, 0, 0, 0, 0, 0] {
+            bsa.extend(word.to_le_bytes());
+        }
+        fs::write(dir.join("Vide.bsa"), bsa).unwrap();
+        let mut data = b"FREGT003".to_vec();
+        for word in [1u32, 1, 1] {
+            data.extend(word.to_le_bytes());
+        }
+        data.resize(FACEGEN_HEADER, 0);
+        data.extend(2.0f32.to_le_bytes());
+        data.extend([8, 0, 248]);
+        fs::write(dir.join("test.egt"), data).unwrap();
+        let vfs = VirtualFileSystem::mount(&dir).unwrap();
+        let mut race = Race::default();
+        race.face[0].tint = vec![0.25];
+        race.male.body_tint = Some("test.egt".into());
+        race.male.upper_body = Some("torse".into());
+        race.male.left_hand = Some("gauche".into());
+        race.male.right_hand = Some("droite".into());
+        let mut contents = EsmContents::default();
+        contents.races.insert(1, race);
+        let actor = Actor {
+            race: 1,
+            face: Some(FaceGen { tint: vec![0.75], ..Default::default() }),
+            ..Default::default()
+        };
+        let keys = ["torse", "gauche", "droite"].map(|path| model_key(7, false, path));
+        let tints = SkinTints::new(keys.iter().map(String::as_str));
+        for path in &keys {
+            let mut model = NifModel {
+                submeshes: vec![NifSubMesh::default(); 3],
+                ..Default::default()
+            };
+            wear(&vfs, &contents, &actor, parse_key(path).unwrap(), &mut model, &tints);
+            for sub in model.submeshes {
+                assert_eq!(sub.material.tint, Some([136, 128, 120]));
+            }
+        }
+        drop(vfs);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_tint_must_have_pixels_before_sampling() {
         for dims in [[0u32, 16, 1], [8, 0, 1], [8, 8, 0], [32, 32, 1]] {
             let mut data = b"FREGT003".to_vec();
@@ -675,6 +790,38 @@ mod tests {
         assert_eq!(detail.texels[0], [130.5, 134.5, 123.5]);
         assert_eq!(detail.texels[3], [129.5, 133.5, 124.5]);
         assert!(egt_detail(&data[..data.len() - 1], &[1.0]).is_none());
+    }
+
+    #[test]
+    fn planar_tints_match_a_scalar_reference_on_a_rectangular_image() {
+        const WIDTH: usize = 7;
+        const HEIGHT: usize = 5;
+        const PLANE: usize = WIDTH * HEIGHT;
+        let coefficients = [-1.125f32, 0.0, 0.75, 2.25];
+        let mut data = b"FREGT003".to_vec();
+        for word in [HEIGHT as u32, WIDTH as u32, 5] {
+            data.extend(word.to_le_bytes());
+        }
+        data.resize(FACEGEN_HEADER, 0);
+        let scales = [0.375f32, 1.5, -0.25, 0.03, 123.0];
+        let delta = |m: usize, i: usize| (m * 53 + i * 17 + 127) as u8;
+        for (m, scale) in scales.into_iter().enumerate() {
+            data.extend(scale.to_le_bytes());
+            data.extend((0..PLANE * 3).map(|i| delta(m, i)));
+        }
+        let result = egt_detail(&data, &coefficients).unwrap();
+        assert_eq!((result.width, result.height), (WIDTH as u32, HEIGHT as u32));
+        assert_eq!(result.texels.len(), PLANE);
+        for (i, rgb) in result.texels.iter().enumerate() {
+            let pixel = (HEIGHT - 1 - i / WIDTH) * WIDTH + i % WIDTH;
+            for (channel, value) in rgb.iter().enumerate() {
+                let mut sum = 0.0;
+                for (m, coefficient) in coefficients.iter().enumerate() {
+                    sum += coefficient * scales[m] * f32::from(delta(m, channel * PLANE + pixel) as i8);
+                }
+                assert_eq!(*value, 127.5 + 0.5 * sum);
+            }
+        }
     }
 
     #[test]
