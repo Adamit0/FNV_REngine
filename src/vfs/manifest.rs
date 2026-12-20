@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 /// Lecture séquentielle bornée, même pour une archive de plusieurs gigaoctets.
 /// Ne pas valider un fichier dont la copie progresse pendant la lecture.
@@ -26,8 +27,17 @@ pub(super) fn file_digest(path: &Path) -> io::Result<(u64, String)> {
     Ok((size, format!("{:x}", hash.finalize())))
 }
 
-fn filenames(dir: &Path) -> io::Result<Vec<String>> {
-    let mut names = Vec::new();
+/// Le premier fichier peut encore être remplacé pendant la lecture du dernier.
+/// Comparer aussi sa taille et sa date en fin de lot. Ces métadonnées restent locales.
+#[derive(Debug, PartialEq)]
+struct FileState {
+    name: String,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+fn snapshot(dir: &Path) -> io::Result<Vec<FileState>> {
+    let mut files = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
@@ -41,17 +51,22 @@ fn filenames(dir: &Path) -> io::Result<Vec<String>> {
             let name = entry.file_name().into_string().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "nom de fichier non Unicode")
             })?;
-            names.push(name);
+            let meta = entry.metadata()?;
+            files.push(FileState {
+                name,
+                size: meta.len(),
+                modified: meta.modified().ok(),
+            });
         }
     }
-    if names.is_empty() {
+    if files.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "aucun fichier BSA, ESM, ESP ou NAM à la racine du dossier",
         ));
     }
-    names.sort_unstable();
-    Ok(names)
+    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
 }
 
 /// Type distinct des inventaires VFS. Une BSA recompressée peut avoir une
@@ -63,28 +78,49 @@ pub(crate) fn write_manifest(dir: &Path, destination: &Path) -> io::Result<usize
             "choisissez un nouveau fichier JSON",
         ));
     }
-    let names = filenames(dir)?;
-    let mut files = Vec::with_capacity(names.len());
-    for (index, name) in names.iter().enumerate() {
-        eprintln!("[Empreintes] {}/{}  {name}", index + 1, names.len());
-        let (size, sha) = file_digest(&dir.join(name))?;
-        files.push((name, size, sha));
+    let initial = snapshot(dir)?;
+    let mut files = Vec::with_capacity(initial.len());
+    for (index, source) in initial.iter().enumerate() {
+        eprintln!(
+            "[Empreintes] {}/{}  {}",
+            index + 1,
+            initial.len(),
+            source.name
+        );
+        let (size, sha) = file_digest(&dir.join(&source.name))?;
+        files.push((&source.name, size, sha));
     }
-    if filenames(dir)? != names {
+    if snapshot(dir)? != initial {
         return Err(io::Error::other(
-            "liste des fichiers modifiée, relancez après la copie",
+            "fichiers modifiés pendant le contrôle, relancez après la copie",
         ));
     }
     let data = serde_json::json!({"version": 1, "scope": "files", "files": files});
     let mut bytes = serde_json::to_vec(&data)?;
     bytes.push(b'\n');
     File::create_new(destination)?.write_all(&bytes)?;
-    Ok(names.len())
+    Ok(initial.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_detects_a_rewrite_with_the_same_name_and_size() {
+        let root = std::env::temp_dir().join(format!("fnv-snapshot-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("mod.bsa");
+        fs::write(&path, b"abc").unwrap();
+        let initial = snapshot(&root).unwrap();
+        fs::write(&path, b"def").unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        let earlier = initial[0].modified.unwrap() - std::time::Duration::from_secs(60);
+        file.set_modified(earlier).unwrap();
+        drop(file);
+        assert_ne!(snapshot(&root).unwrap(), initial);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn transfer_check_reads_whole_files_without_mounting_or_overwriting() {
