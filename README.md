@@ -1,14 +1,25 @@
 # REngine pour Windows x64
 
-**[Télécharger le kit Windows](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.3/FNV_REngine-Windows-x64.zip)** · [Tests et mesures](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.3/FNV_REngine-Tests.zip) · [Empreintes SHA-256](v0.2.0-inspecteur.3/SHA256SUMS.txt) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/2c602940e958755d0205774e6240f8861dd832e2)
+**[Télécharger le kit Windows x64](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.4/FNV_REngine-Windows-x64.zip)** · [Démo sans installation](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.4/REngine-Plugins-Demo.zip) · [Tests et mesures](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.4/FNV_REngine-Tests.zip) · [Empreintes SHA-256](v0.2.0-inspecteur.4/SHA256SUMS.txt) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/c5f91f77148e328d49160556936d7d94733d3b03)
 
-La troisième préversion du fork Adamit0 intègre les changements FaceGen de PainDe0Mie. Elle accélère le calcul des teintes et l’indexation des archives. Cette branche distribue les outils séparément des sources du moteur. Les [préversions précédentes](https://github.com/Adamit0/FNV_REngine/releases) restent disponibles.
+La quatrième préversion du fork Adamit0 ajoute l’analyse des plugins ESM et ESP et la comparaison avec les sauvegardes FOS v48. Elle reprend les changements FaceGen de PainDe0Mie, l’inspecteur de ressources et le comparateur de fichiers. Les [préversions précédentes](https://github.com/Adamit0/FNV_REngine/releases) restent disponibles.
 
 Décompressez le kit dans un dossier à part. Faites glisser votre propre dossier Data sur `fnv_rengine.exe` pour lancer le moteur. Le programme est non signé et testé sous Wine. Le rendu nécessite Vulkan ou DirectX 12. Le kit inclut une notice et les licences des dépendances. Aucune ressource du jeu n’est fournie.
 
 Vérifiez le téléchargement dans PowerShell avec `Get-FileHash -Algorithm SHA256 .\FNV_REngine-Windows-x64.zip`, puis comparez le résultat à la ligne correspondante du fichier d’empreintes.
 
-## Mesurer l’effet d’un mod
+## Prévoir les effets du retrait d’un plugin
+
+1. Décompressez la [démo autonome](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.4/REngine-Plugins-Demo.zip) et ouvrez `plugins-demo.html` dans un navigateur récent. Choisissez **Lumières.esp** dans **Tous les plugins**. Sa fiche prévoit neuf changements et le blocage de son correctif dépendant.
+2. Cliquez sur **Simuler le retrait**, revenez à **Tous les plugins**, puis filtrez par **Écarts**. Ouvrez un objet pour voir quelle version l’emporte. Les exemples sont fictifs et fonctionnent hors ligne.
+3. Pour votre profil, glissez votre dossier Data sur `Plugins.cmd` dans le kit Windows. Ouvrez le rapport généré. Vous pouvez importer une sélection, définir une référence et essayer un autre ordre sans toucher aux fichiers.
+4. Dans le rapport de votre installation, **Vérifier une sauvegarde** compare les noms et l’ordre des plugins d’un fichier New Vegas PC v48. En cas de fichier manquant, le diagnostic l’indique sans appliquer une liste incomplète.
+
+Le [guide de l’inspecteur](https://github.com/Adamit0/FNV_REngine/blob/c5f91f77148e328d49160556936d7d94733d3b03/outils/PLUGINS.md) décrit le calcul, les exports et les limites. Les en-têtes indiquent une priorité estimée. Un remplacement peut être intentionnel. Un accord des noms et de l’ordre ne garantit pas la compatibilité d’une partie.
+
+![Aperçu du retrait de Lumières.esp avec neuf écarts et un autre plugin bloqué](v0.2.0-inspecteur.4/retrait.png)
+
+## Mesurer l’effet d’un mod sur les ressources
 
 **[Télécharger le comparateur et ses exemples](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/outils/Comparateur-REngine.zip)** · [Empreinte SHA-256](outils/SHA256SUMS.txt) · [Code HTML](outils/comparer.html) · [Tests](outils/test_comparateur.py)
 
