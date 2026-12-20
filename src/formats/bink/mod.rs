@@ -23,7 +23,7 @@ mod tables;
 mod video;
 
 pub use audio::AudioDecoder;
-pub use video::{Frame, VideoDecoder};
+pub use video::VideoDecoder;
 
 /// La vidéo porte un plan alpha en plus des trois plans de couleur.
 const FLAG_ALPHA: u32 = 0x0010_0000;

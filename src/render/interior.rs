@@ -155,10 +155,11 @@ pub fn mount(
     stats.actors_without_body = people.without_body();
 
     // --- Maillages, en parallèle ---
+    let tints = super::face::SkinTints::new(by_model.keys().map(String::as_str));
     let read: Vec<Result<Prepared, (String, String)>> = by_model
         .into_par_iter()
         .map(|(path, placements)| {
-            let parsed = super::face::read_model(vfs, contents, &path)
+            let parsed = super::face::read_model(vfs, contents, &path, &tints)
                 .and_then(|model| match model.is_empty() {
                     true => Err("aucune géométrie affichable".to_string()),
                     false => Ok(model),

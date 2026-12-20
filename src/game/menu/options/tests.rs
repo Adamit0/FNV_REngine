@@ -120,7 +120,7 @@ fn installed() -> (Menu, EsmContents, Character) {
 
     let data = std::env::var_os("FNV_DATA")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::Options::default().data_path);
+        .unwrap_or_else(crate::vfs::default_data_path);
     let vfs = std::sync::Arc::new(VirtualFileSystem::mount(data).unwrap());
     let settings = crate::render::world::game_settings(&vfs);
     let esm = esm::load_groups(&vfs.data_path().join(crate::DEFAULT_ESM), Some(esm::INTERFACE_GROUPS)).unwrap();

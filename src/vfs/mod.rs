@@ -14,6 +14,8 @@
 pub mod bsa;
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -71,6 +73,28 @@ impl std::fmt::Display for VfsError {
 
 impl std::error::Error for VfsError {}
 
+/// Les plugins sont mappés directement, sans passer par l'index des fichiers libres.
+/// Sous Linux, une copie de l'installation peut avoir changé la casse de leur nom.
+pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
+    // Ne parcourir le dossier que si le nom exact manque. Une erreur de permission
+    // sur le fichier demandé ne doit pas faire charger un autre plugin.
+    let missing = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => e,
+        result => return result,
+    };
+    let Some(name) = path.file_name() else { return Err(missing) };
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+
+    // Comme pour les BSA, départager les variantes par ordre lexical.
+    let actual = std::fs::read_dir(dir)?
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case(name))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .min();
+    File::open(actual.ok_or(missing)?)
+}
+
 pub struct VirtualFileSystem {
     /// Archives montées, **de la plus prioritaire à la moins prioritaire** : la recherche
     /// s'arrête au premier hit, ce qui donne gratuitement la sémantique « le dernier chargé
@@ -83,6 +107,58 @@ pub struct VirtualFileSystem {
     /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
     /// être indexés comme des ressources : les `.ini` de réglages, à la racine de l'installation.
     data_path: PathBuf,
+}
+
+/// Emplacement Steam lorsque le joueur n'a pas indiqué de chemin.
+pub(crate) fn default_data_path() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::home_dir().filter(|p| p.is_absolute()) {
+        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        return steam_data(&home, xdg.as_deref());
+    }
+    PathBuf::from("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data")
+}
+
+#[cfg(target_os = "linux")]
+fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
+    const GAME: &str = "steamapps/common/Fallout New Vegas";
+    fn has_plugin(dir: &Path) -> bool {
+        let Ok(files) = dir.read_dir() else { return false };
+        files.flatten().any(|e| {
+            e.file_name().eq_ignore_ascii_case(crate::DEFAULT_ESM) && e.path().is_file()
+        })
+    }
+
+    let local = home.join(".local/share/Steam");
+    let roots = [
+        xdg.filter(|p| p.is_absolute()).map(|p| p.join("Steam")),
+        Some(home.join(".steam/steam")),
+        Some(local.clone()),
+        Some(home.join(".steam/root")),
+        Some(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")),
+        Some(home.join(".var/app/com.valvesoftware.Steam/data/Steam")),
+    ];
+    // Un téléchargement inachevé peut avoir laissé un dossier Data vide dans
+    // une autre bibliothèque. Ne retenir que celles où figure le plugin du jeu.
+    for root in roots.into_iter().flatten() {
+        let game = root.join(GAME);
+        let data = game.join("Data");
+        if data.join(crate::DEFAULT_ESM).is_file() {
+            return data;
+        }
+        // Une copie peut avoir changé aussi bien le nom de Data que celui du plugin.
+        let Ok(dirs) = game.read_dir() else { continue };
+        let found = dirs
+            .flatten()
+            .filter(|e| e.file_name().eq_ignore_ascii_case("Data"))
+            .map(|e| (e.file_name() != "Data", e.path()))
+            .filter(|(_, dir)| has_plugin(dir))
+            .min();
+        if let Some((_, data)) = found {
+            return data;
+        }
+    }
+    local.join(GAME).join("Data")
 }
 
 impl VirtualFileSystem {
@@ -296,10 +372,43 @@ impl VirtualFileSystem {
     }
 }
 
+/// Les vidéos sont lues directement sur disque, même sans monter les archives (commande `bink`).
+pub(crate) fn open_video(data: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    use std::fs::File;
+
+    // Ne pas parcourir Data pour le chemin habituel, ni masquer un refus d'accès.
+    let missing = match File::open(data.join("Video").join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+        result => return result,
+    };
+
+    // Sur un disque sensible à la casse, Video et video peuvent coexister.
+    // À chaque niveau, le nom exact gagne, puis la première variante par ordre lexical.
+    let mut dirs: Vec<_> = data
+        .read_dir()?
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case("Video") && e.path().is_dir())
+        .map(|e| (e.file_name() != "Video", e.path()))
+        .collect();
+    dirs.sort_unstable();
+    for (_, dir) in dirs {
+        let found = dir
+            .read_dir()?
+            .flatten()
+            .filter(|e| e.file_name().eq_ignore_ascii_case(name) && e.path().is_file())
+            .map(|e| (e.file_name() != name, e.path()))
+            .min();
+        if let Some((_, path)) = found {
+            return File::open(path);
+        }
+    }
+    Err(missing)
+}
+
 /// Parcourt récursivement `Data\` pour indexer les fichiers libres, en ignorant les archives
-/// elles-mêmes et les gros dossiers qui ne contiennent aucun asset qu'on sait charger.
+/// elles-mêmes et les dossiers lus séparément ou inutilisés.
 fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
-    /// Dossiers dont le moteur ne sait rien tirer, et qui pèsent lourd sur le disque.
+    /// Dossiers hors de l'index. Les vidéos sont ouvertes à la demande par `open_video`.
     ///
     /// `Music\` et `Sound\` en faisaient partie tant qu'il n'y avait pas de son : ils y sont
     /// rentrés le jour où il a fallu jouer les 199 musiques et les 48 chansons de radio que le
@@ -341,6 +450,40 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
 mod tests {
     use super::VirtualFileSystem;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_steam_data_without_using_an_empty_install() -> std::io::Result<()> {
+        let id = std::thread::current().id();
+        let home = std::env::temp_dir().join(format!("fnv-steam-{}-{id:?}", std::process::id()));
+        fs::create_dir(&home)?;
+        let game = "steamapps/common/Fallout New Vegas/Data";
+        let xdg = home.join("Mes données");
+        let classic = home.join(".local/share/Steam").join(game);
+        let flatpak = home
+            .join(".var/app/com.valvesoftware.Steam/.local/share/Steam")
+            .join(game)
+            .with_file_name("data");
+        let custom = xdg.join("Steam").join(game);
+        for dir in [&classic, &flatpak, &custom] {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(flatpak.join("falloutnv.ESM"), [1])?;
+        let selected = super::steam_data(&home, Some(&xdg));
+        assert_eq!(fs::read(selected.join("falloutnv.ESM"))?, [1]);
+        fs::write(classic.join("FalloutNV.esm"), [])?;
+        assert_eq!(super::steam_data(&home, Some(&xdg)), classic);
+        let other = custom.with_file_name("DATA");
+        if !other.exists() {
+            fs::create_dir(&other)?;
+            fs::write(other.join("FalloutNV.esm"), [])?;
+            assert_eq!(super::steam_data(&home, Some(&xdg)), other);
+        }
+        fs::write(custom.join("FalloutNV.esm"), [])?;
+        assert_eq!(super::steam_data(&home, Some(&xdg)), custom);
+        assert_eq!(super::steam_data(&home, Some(std::path::Path::new("relatif"))), classic);
+        fs::remove_dir_all(home)
+    }
 
     fn read_marker(archives: &[(&str, u8)]) -> Vec<u8> {
         // BSA 104 minimale : un dossier Test, un fichier Marque.bin non compressé.
@@ -395,5 +538,38 @@ mod tests {
         // Le gagnant est écrit en dernier pour les disques insensibles à la casse.
         assert_eq!(read_marker(&[("update.bsa", 1), ("UPDATE.BSA", 2)]), [2]);
         assert_eq!(read_marker(&[("UPDATE.BSA", 2), ("Update.bsa", 3)]), [3]);
+    }
+
+    fn read_video(files: &[(&str, &str)]) -> std::io::Result<String> {
+        let id = std::thread::current().id();
+        let data = std::env::temp_dir().join(format!("fnv-video-{}-{id:?}", std::process::id()));
+        fs::create_dir(&data).unwrap();
+        for &(path, marker) in files {
+            let path = data.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, marker).unwrap();
+        }
+        let result = super::open_video(&data, "Intro.bik").and_then(std::io::read_to_string);
+        fs::remove_dir_all(data).unwrap();
+        result
+    }
+
+    #[test]
+    fn finds_video_with_mixed_case_directory_and_file() {
+        assert_eq!(read_video(&[("vIdeo/iNTRO.Bik", "film")]).unwrap(), "film");
+        let missing = read_video(&[("Video/Intro.bik.bak", "copie")]).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn prefers_exact_video_then_a_stable_variant() {
+        let files = [
+            ("video/Intro.bik", "autre dossier"),
+            ("Video/intro.bik", "minuscule"),
+            ("Video/INTRO.BIK", "majuscule"),
+            ("Video/Intro.bik", "exact"),
+        ];
+        assert_eq!(read_video(&files[..3]).unwrap(), "majuscule");
+        assert_eq!(read_video(&files).unwrap(), "exact");
     }
 }
