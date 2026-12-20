@@ -106,6 +106,7 @@ pub enum Action {
     Continue,
     Load,
     Save,
+    Options,
     /// Revenir au jeu.
     Resume,
     OpenPipboy,
@@ -155,7 +156,7 @@ pub struct Interface {
 impl Interface {
     /// Charge les écrans. Ceux qu'on ne trouve pas sont signalés et simplement absents.
     pub fn new(mut tiles: Tiles, colors: SystemColors, esm: &EsmContents) -> Self {
-        let start = StartMenu::build(&mut tiles);
+        let start = StartMenu::build(&mut tiles, esm);
         let loading = LoadingMenu::build(&mut tiles);
         let hud = Hud::build(&mut tiles, esm);
         let pipboy = PipboyScreens::build(&mut tiles);
@@ -251,6 +252,7 @@ impl Menu {
     // --- État -------------------------------------------------------------------------------
 
     pub fn go_to(&mut self, screen: Screen) {
+        self.options.close();
         self.screen = screen;
         self.hot.clear();
         // La sélection part de la première entrée active.
@@ -284,9 +286,21 @@ impl Menu {
 
     // --- Entrées ----------------------------------------------------------------------------
 
+    pub fn has_options(&self) -> bool {
+        self.interface.as_ref().and_then(|i| i.start.as_ref()).is_some_and(|s| s.panel.is_some())
+    }
+
     /// Les entrées de l'écran courant, dans l'ordre du jeu.
     fn entries(&self, esm: &EsmContents) -> Vec<Entry> {
         let text = |name: &str, fallback: &str| esm.text(name, fallback).to_string();
+        let settings = || {
+            let label = text("sSettings", "Options");
+            if self.has_options() {
+                Entry::on(label, Action::Options)
+            } else {
+                Entry::off(label)
+            }
+        };
 
         let available = |label: String, action| {
             if self.has_saves { Entry::on(label, action) } else { Entry::off(label) }
@@ -296,7 +310,7 @@ impl Menu {
                 available(text("sContinue", "Continuer"), Action::Continue),
                 Entry::on(text("sNewGame", "Nouvelle partie"), Action::NewGame),
                 available(text("sLoad", "Charger"), Action::Load),
-                Entry::off(text("sSettings", "Options")),
+                settings(),
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
             Screen::Pause => vec![
@@ -304,6 +318,7 @@ impl Menu {
                 Entry::on("Pip-Boy", Action::OpenPipboy),
                 Entry::on(text("sSaveGame", "Sauvegarder la partie"), Action::Save),
                 available(text("sLoad", "Charger"), Action::Load),
+                settings(),
                 Entry::on(text("sMainMenu", "Menu"), Action::MainMenu),
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
@@ -487,8 +502,21 @@ impl Menu {
                 }
                 if let Some(start) = interface.start.as_mut() {
                     start.update(tiles, &entries, selected, screen == Screen::Main, width / height);
+                    if let Some(panel) = &mut start.panel {
+                        panel.update(tiles, start.root, &self.options);
+                        if self.options.active() && let Some(container) = start.container {
+                            tiles.set(container, "_enabled", false);
+                            tiles.set(container, "_alpha", 0.0);
+                        }
+                    }
                     let hot = tiles.draw(start.root, list, &colors, Placement::default());
-                    self.hot = start.entry_boxes(&hot);
+                    if self.options.active() {
+                        if let Some(panel) = &start.panel {
+                            panel.targets(&hot, &mut self.options);
+                        }
+                    } else {
+                        self.hot = start.entry_boxes(&hot);
+                    }
                 }
             }
             Screen::Cinematic => {
@@ -538,6 +566,7 @@ impl Menu {
 /// Le menu de démarrage (`start_menu.xml`), qui sert aussi d'écran de pause.
 struct StartMenu {
     root: TileId,
+    panel: Option<options::Panel>,
     container: Option<TileId>,
     scrollbar: Option<TileId>,
     title: Option<TileId>,
@@ -548,12 +577,13 @@ struct StartMenu {
 }
 
 impl StartMenu {
-    fn build(tiles: &mut Tiles) -> Option<Self> {
+    fn build(tiles: &mut Tiles, esm: &EsmContents) -> Option<Self> {
         let root = tiles.load_menu("start_menu.xml")?;
         let container = tiles.find(root, "main_container");
         let scrollbar = container.and_then(|c| tiles.find(c, "lb_scrollbar"));
         Some(Self {
             root,
+            panel: options::Panel::build(tiles, root, esm),
             container,
             scrollbar,
             title: tiles.find(root, "main_title"),

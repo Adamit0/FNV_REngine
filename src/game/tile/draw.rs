@@ -213,16 +213,16 @@ impl Tiles {
                 {
                     items.push(Item { depth, order, clip, command });
                 }
-                if self.value(id, k.target).truthy() {
-                    let rect = placement.rect(Rect::new(position[0], position[1], width, height));
-                    hot.push(HotSpot { tile: id, rect, depth });
-                }
             }
             _ => {}
         }
 
         let locus = tile.kind == Kind::Menu || self.value(id, k.locus).truthy();
         let frame = Rect::new(position[0], position[1], width, height);
+        // Les flèches des jauges de StartMenu sont des images ciblables.
+        if matches!(tile.kind, Kind::HotRect | Kind::Image) && self.value(id, k.target).truthy() {
+            hot.push(HotSpot { tile: id, rect: placement.rect(frame), depth });
+        }
         let child = Context {
             origin: if locus { position } else { context.origin },
             depth,

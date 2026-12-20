@@ -35,7 +35,7 @@
 //!   --day <n>                jour de jeu au démarrage (phase de la lune)
 //!   --grass <cellules>       rayon du semis d'herbe (0 = aucune)
 //!   --play                   entrer directement dans le monde, sans menu principal
-//!   --menu <écran>           ouvrir un écran seul (principal, chargement, pause, pipboy) ;
+//!   --menu <écran>           ouvrir un écran seul (principal, audio, chargement, pause, pipboy) ;
 //!                            avec --play, l'ouvrir une fois le monde chargé
 //!   --commande <ligne>       jouer une ligne de console après le chargement (répétable)
 //!   --no-terrain             ne pas générer le relief
@@ -83,6 +83,7 @@ use game::physics::{PhysicsWorld, Walker};
 use game::console::{Cmd, Console};
 use game::hud::{HudState, Message, Prompt};
 use game::menu::{Action, Interface, Menu, Palette, Screen};
+use game::menu::options::Input as OptionInput;
 use game::tile::{Library, SystemColors, Tiles};
 use game::player::{self, Mode, Movement, Player};
 use game::script;
@@ -130,6 +131,7 @@ enum Command {
 struct Options {
     saves: saves::Options,
     show_saves: bool,
+    show_audio: bool,
     data_path: PathBuf,
     esm: String,
     command: Command,
@@ -198,6 +200,7 @@ impl Default for Options {
             data_path: PathBuf::from(DEFAULT_DATA_PATH),
             saves: saves::Options::default(),
             show_saves: false,
+            show_audio: false,
             esm: DEFAULT_ESM.to_string(),
             command: Command::Map,
             world: WorldConfig::default(),
@@ -289,8 +292,10 @@ fn parse_args() -> Result<Options, String> {
             "--skip-intro" | "--sans-intro" => opts.skip_intro = true,
             "--menu" => {
                 let name = next("--menu")?;
+                opts.show_audio = name.eq_ignore_ascii_case("audio");
+                opts.show_saves = false;
                 opts.screen = Some(match name.to_lowercase().as_str() {
-                    "principal" | "main" => Screen::Main,
+                    "principal" | "main" | "audio" => Screen::Main,
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
@@ -455,6 +460,7 @@ OPTIONS
   --export-fos <fichier>   écrire une copie FOS à partir d'une partie importée et quitter
   --fos-template <fichier> utiliser ce .fos comme modèle (quêtes et scripts conservés)
   --menu charger           afficher la liste des parties et leurs aperçus
+  --menu audio             ouvrir les volumes du menu Options
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1636,6 +1642,7 @@ impl App {
     fn apply(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
             Action::None => {}
+            Action::Options => self.option_input(OptionInput::Open),
             // Comme le jeu : `VCG00` ouvre la partie sur `PlayBink "FNVIntro.bik"`.
             Action::NewGame if self.opts.skip_intro => self.start_loading(),
             Action::NewGame => match Movie::open(&self.opts.data_path, movie::INTRO) {
@@ -1875,7 +1882,7 @@ impl App {
                 self.end_wake();
             }
             self.set_mouse_capture(false);
-            self.menu.go_to(screen);
+            self.open_requested_screen(screen);
             self.menu.next_pipboy_tab(self.opts.pipboy_tab);
             self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
         }
@@ -3071,7 +3078,7 @@ impl ApplicationHandler for App {
                 // Un écran seul : rien à charger, on le pose et on le capture tel quel.
                 Some(screen) if !self.opts.skip_menu || screen == Screen::Cinematic => {
                     self.menu.pick_load_screen(&self.game_data);
-                    self.menu.go_to(screen);
+                    self.open_requested_screen(screen);
                     // La cinématique à l'instant demandé par `--avance`.
                     if screen == Screen::Cinematic {
                         match Movie::frame_at(&self.opts.data_path, movie::INTRO, self.opts.advance as f64) {
@@ -3147,7 +3154,7 @@ impl ApplicationHandler for App {
             Some(Screen::Cinematic) => self.apply(Action::NewGame, event_loop),
             Some(screen) if !self.opts.skip_menu => {
                 self.menu.pick_load_screen(&self.game_data);
-                self.menu.go_to(screen);
+                self.open_requested_screen(screen);
                 if screen == Screen::Loading {
                     self.menu.set_progress(0.42, "Lecture des maillages");
                 }
@@ -3171,6 +3178,7 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => self.menu.options.release(),
 
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -3183,6 +3191,12 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.menu.options.active() {
+                    if !self.console.open && let Some(input) = self.menu.options.hover(self.cursor) {
+                        self.option_input(input);
+                    }
+                    return;
+                }
                 if self.saves.browsing() {
                     self.saves.hover(self.cursor);
                     return;
@@ -3203,10 +3217,17 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state == ElementState::Released {
+                    self.menu.options.release();
+                }
                 if state != ElementState::Pressed || self.console.open {
                     return;
                 }
-                if self.saves.browsing() {
+                if self.menu.options.active() {
+                    if let Some(input) = self.menu.options.click(self.cursor) {
+                        self.option_input(input);
+                    }
+                } else if self.saves.browsing() {
                     if self.saves.hover(self.cursor) {
                         self.browser_key(KeyCode::Enter);
                     }
@@ -3223,12 +3244,18 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.saves.browsing() {
+                if self.saves.browsing() || self.menu.options.active() {
                     let y = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(p) => p.y as f32,
                     };
-                    self.saves.navigate(-y.signum() as i32);
+                    if self.menu.options.active() {
+                        if !self.console.open && y != 0.0 {
+                            self.option_input(OptionInput::Adjust(y.signum() as i32));
+                        }
+                    } else {
+                        self.saves.navigate(-y.signum() as i32);
+                    }
                     return;
                 }
                 // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
@@ -3255,6 +3282,8 @@ impl ApplicationHandler for App {
                             self.console_key(code, event.text.as_deref(), event_loop);
                         } else if code == CONSOLE_KEY {
                             self.toggle_console();
+                        } else if self.menu.options.active() {
+                            self.option_key(code, event.repeat);
                         } else if !event.repeat {
                             self.pressed.insert(code);
                             self.key_pressed(code, event_loop);
