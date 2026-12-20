@@ -2,11 +2,11 @@
 
 Cette branche conserve les fichiers de test du fork Adamit0 à l’écart du code du moteur.
 
-**[Télécharger le ZIP de la préversion](https://raw.githubusercontent.com/Adamit0/FNV_REngine/bd16060b08f27701266b5ed58f5f21fdae1f173d/v0.2.0-inspecteur.1/FNV_REngine-Windows-x64.zip)** · [Guide et résultats](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.2.0-inspecteur.1) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/9e09d3eb7ceb5bea408574010e7771b05e3ee7ef)
+**[Télécharger la préversion Windows x64](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.2/FNV_REngine-Windows-x64.zip)** · [Tests et mesures](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.2/FNV_REngine-Tests.zip) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/063a1fea8c59b08a1b7491c489332fb369d8b8eb)
 
-Le ZIP contient l’exécutable non signé, la notice, un exemple de rapport et les mentions des dépendances. Décompressez-le, puis glissez le dossier de votre installation sur `fnv_rengine.exe`. Les ressources du jeu restent à fournir par l’utilisateur.
+La deuxième préversion corrige la lecture des espaces après la barre oblique dans la console. Le ZIP contient l’exécutable non signé, la notice, un exemple de rapport, le comparateur et les mentions des dépendances. Décompressez-le, puis glissez le dossier de votre installation sur `fnv_rengine.exe`. Les ressources du jeu restent à fournir par l’utilisateur.
 
-Vous pouvez vérifier le fichier avec `Get-FileHash -Algorithm SHA256 .\fnv_rengine.exe` dans PowerShell. Les [empreintes](v0.2.0-inspecteur.1/SHA256SUMS.txt) couvrent le programme et les deux archives de téléchargement.
+Vous pouvez vérifier le fichier avec `Get-FileHash -Algorithm SHA256 .\fnv_rengine.exe` dans PowerShell. Les [empreintes](v0.2.0-inspecteur.2/SHA256SUMS.txt) couvrent le programme et les deux archives de téléchargement. La [première préversion](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.2.0-inspecteur.1) reste disponible.
 
 ## Mesurer l’effet d’un mod
 
