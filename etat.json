@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:00:57Z",
+  "updated": "2026-12-20T21:11:33Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Options audio dans StartMenu",
-      "detail": "Cinq volumes affichés via le XML. Clavier et sauvegarde du profil validés sous Linux. Essais de glissement à la souris.",
-      "stamp": "2026-12-20T21:00:57Z",
-      "ref": "b1bf6e1651bdca9cc296d50688a1622f7bd69b31"
+      "task": "Volumes du jeu et contrôle du profil",
+      "detail": "2 520 positions vérifiées sur six tailles. Pause et relance validées sous Linux. Contrôle Windows sous Wine en cours.",
+      "stamp": "2026-12-20T21:11:33Z",
+      "ref": "031027feb40650b1758cb4dec21830c3027e27a5"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:11:33Z",
+      "tests",
+      "Options audio · 431 tests Linux réussis et 2 520 réglages vérifiés",
+      "031027feb40650b1758cb4dec21830c3027e27a5",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T21:00:57Z",
       "tests",
