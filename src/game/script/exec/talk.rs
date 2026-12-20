@@ -326,6 +326,12 @@ impl Machine {
         self.player.tags = skills;
     }
 
+    /// Les traits du joueur, par FormID de `PERK`, chacun au rang 1. Remplace les traits
+    /// précédents : le joueur n'a pas encore d'autres aptitudes.
+    pub fn set_traits(&mut self, traits: Vec<u32>) {
+        self.player.perks = traits.into_iter().map(|t| (t, 1)).collect();
+    }
+
     /// Recopie une caractéristique du joueur, par son numéro : la fiche du personnage est
     /// tenue ailleurs, les scripts lisent celle-ci.
     pub fn set_actor_value(&mut self, code: u32, value: f32) {
@@ -529,7 +535,12 @@ impl Machine {
             77 => self.rng.percent(),
             // Ce que le moteur ne simule pas encore, et dont la réponse d'une partie qui
             // commence est connue : personne n'est mort, ni en combat, ni blessé.
-            46 | 84 | 289 | 365 | 449 | 182 | 430 => 0.0,
+            // HasPerk : le rang de l'aptitude, que seul le joueur a pour l'instant.
+            449 => match who == self.player_form {
+                true => self.player.perks.get(&a).copied().map_or(0.0, f32::from),
+                false => 0.0,
+            },
+            46 | 84 | 289 | 365 | 182 | 430 => 0.0,
             431 => 1.0,
             other => {
                 if self.talk.announced.insert(other) {
@@ -577,6 +588,15 @@ impl Machine {
                 return Value::of(actor_value_code(&word(0)).is_some_and(|code| self.player.tags.contains(&code)));
             }
             Func::GetIsSex => return Value::of(self.female(on) == (word(0) == "female")),
+            // `player.HasPerk X` rend le rang : 0 si le joueur ne l'a pas. Les autres
+            // personnages n'ont pas encore d'aptitudes.
+            Func::HasPerk => {
+                let rank = match on == self.player_form {
+                    true => self.player.perks.get(&form(0)).copied().unwrap_or(0),
+                    false => 0,
+                };
+                return Value::Number(f32::from(rank));
+            }
             Func::SexChange => {
                 if on == self.player_form {
                     self.player.female = word(0) == "female";

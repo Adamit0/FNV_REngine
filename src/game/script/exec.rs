@@ -188,6 +188,10 @@ pub struct PlayerState {
     /// Les caractéristiques du joueur, par FormID d'`AVIF` : ce que lit `GetActorValue`.
     #[serde(default)]
     pub values: HashMap<u32, f32>,
+    /// Les aptitudes du joueur et leur rang, par FormID de `PERK` : ce que lit `HasPerk`. Pour
+    /// l'instant, les traits choisis chez Doc.
+    #[serde(default)]
+    pub perks: HashMap<u32, u8>,
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
@@ -1134,7 +1138,7 @@ impl Machine {
             | Func::AddScriptPackage | Func::RemoveScriptPackage | Func::IsCurrentFurnitureRef
             | Func::IsTalking | Func::IsPlayerTagSkill | Func::GetIsSex | Func::SexChange
             | Func::GetPlayerName | Func::ShowRaceMenu | Func::ShowLoveTesterMenu
-            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore => {
+            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::HasPerk => {
                 self.call_talk(func, on, values, raw, context)
             }
 

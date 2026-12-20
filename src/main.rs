@@ -1439,8 +1439,8 @@ struct App {
     name_entry: Option<String>,
     /// Le testeur de VIGUEUR, quand `ShowLoveTesterMenu` l'ouvre.
     vigor: Option<play::VigorScreen>,
-    /// Les compétences marquées en cours de choix, quand la quête ouvre leur écran.
-    tag_entry: Option<game::chargen::TagChoice>,
+    /// Les compétences marquées ou les traits en cours de choix, quand la quête ouvre leur écran.
+    choice: Option<game::chargen::Choice>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1479,7 +1479,7 @@ impl App {
             message_box: None,
             name_entry: None,
             vigor: None,
-            tag_entry: None,
+            choice: None,
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
@@ -1598,7 +1598,7 @@ impl App {
             message_box,
             name_entry,
             machine: self.vigor.is_some(),
-            tag_skills: self.tag_view(),
+            choice: self.choice_view(),
         }
     }
 
@@ -2126,7 +2126,8 @@ impl App {
                 }
             }
 
-            Cmd::Competences => self.open_tag_skills(false),
+            Cmd::Competences => self.open_choice(game::chargen::Chooser::TagSkills, false),
+            Cmd::Traits => self.open_choice(game::chargen::Chooser::Traits, false),
 
             Cmd::Vigueur(page) => match self.open_vigor(false, page) {
                 true => self.console.print("Testeur de VIGUEUR ouvert. Échap le referme."),
@@ -2631,7 +2632,7 @@ impl App {
             }
             return;
         }
-        if self.menu.screen == Screen::Playing && self.tag_key(code) {
+        if self.menu.screen == Screen::Playing && self.choice_key(code) {
             return;
         }
         if self.menu.screen == Screen::Playing && self.vigor_key(code) {

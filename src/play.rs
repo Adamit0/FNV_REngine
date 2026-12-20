@@ -12,7 +12,7 @@ use crate::formats::esm::{self, package};
 use crate::game::dialogue::{Cue, Dialogue};
 use crate::game::character::{SKILLS, SPECIAL};
 use crate::game::script::{Effect, Menu as ScriptMenu, actor_value_code};
-use crate::game::chargen::{self, TagChoice, TagView};
+use crate::game::chargen::{self, Choice, ChoiceView, Chooser};
 use crate::game::talk::{DialogView, MessageView};
 use crate::game::vigor::{self, Vigor};
 use crate::formats::nif::NifTransform;
@@ -86,7 +86,7 @@ impl App {
         self.message_box.is_some()
             || self.name_entry.is_some()
             || self.vigor.is_some()
-            || self.tag_entry.is_some()
+            || self.choice.is_some()
             || self.dialogue.as_ref().is_some_and(Dialogue::menu_open)
     }
 
@@ -142,10 +142,10 @@ impl App {
         true
     }
 
-    /// Un écran de création du personnage. Le nom passe par l'écran du jeu, le S.P.E.C.I.A.L.
-    /// par le testeur de VIGUEUR ; les autres — Reflectron, compétences et traits — n'existent
-    /// pas encore et se referment aussitôt, ce qui laisse la quête reprendre exactement comme si
-    /// le joueur les avait validés sans rien changer.
+    /// Un écran de création du personnage. Le nom, le S.P.E.C.I.A.L., les compétences marquées et
+    /// les traits passent par les écrans du jeu ; le Reflectron n'existe pas encore et se
+    /// referme aussitôt, ce qui laisse la quête reprendre exactement comme si le joueur l'avait
+    /// validé sans rien changer.
     fn open_menu(&mut self, menu: ScriptMenu) {
         match menu {
             ScriptMenu::Name if self.opts.screenshot.is_none() => {
@@ -154,10 +154,14 @@ impl App {
                 return;
             }
             ScriptMenu::Special if self.opts.screenshot.is_none() && self.open_vigor(true, 0) => return,
-            ScriptMenu::TagSkills if self.opts.screenshot.is_none() => return self.open_tag_skills(true),
+            ScriptMenu::TagSkills if self.opts.screenshot.is_none() => return self.open_choice(Chooser::TagSkills, true),
+            ScriptMenu::Traits if self.opts.screenshot.is_none() => return self.open_choice(Chooser::Traits, true),
+            // Une capture n'a personne pour choisir : les suggestions du test, et aucun trait.
             ScriptMenu::TagSkills => {
-                let suggested = self.suggested_tags();
-                return self.apply_tags(suggested, true);
+                let suggested = self.suggested_tags().into_iter().map(|t| t as u32).collect();
+                let options = (0..SKILLS.len() as u32).collect();
+                let choice = Choice::new(Chooser::TagSkills, options, suggested, Vec::new(), true);
+                return self.apply_choice(choice);
             }
             _ => {}
         }
@@ -301,7 +305,7 @@ impl App {
         self.after_talk(true);
     }
 
-    // --- Les compétences marquées --------------------------------------------------------
+    // --- Les compétences marquées et les traits -------------------------------------------
 
     /// Les trois compétences les mieux notées au test de Doc, par rang dans `SKILLS`.
     ///
@@ -331,85 +335,160 @@ impl App {
         scores.iter().take(chargen::TAGS).map(|&(_, rank)| rank).collect()
     }
 
-    /// Ouvre l'écran des compétences marquées, les suggestions du test déjà cochées.
-    pub(crate) fn open_tag_skills(&mut self, quest: bool) {
-        if self.tag_entry.is_some() {
+    /// Les traits du plugin, jouables et visibles, dans l'ordre alphabétique de leur nom.
+    fn trait_options(&self) -> Vec<u32> {
+        let mut traits: Vec<(&str, u32)> = self
+            .game_data
+            .perks
+            .iter()
+            .filter(|(_, p)| p.is_trait && p.playable && !p.hidden && !p.name.is_empty())
+            .map(|(&form, p)| (p.name.as_str(), form))
+            .collect();
+        traits.sort();
+        traits.into_iter().map(|(_, form)| form).collect()
+    }
+
+    /// Ouvre l'écran des compétences marquées ou celui des traits.
+    pub(crate) fn open_choice(&mut self, chooser: Chooser, quest: bool) {
+        if self.choice.is_some() {
             return;
         }
-        let mut suggested = self.suggested_tags();
-        // Ouvert à la console, hors de la scène de Doc : ce qui est déjà marqué.
-        if suggested.is_empty() {
-            suggested = self.character.tags.clone();
-        }
-        self.tag_entry = Some(TagChoice::new(suggested, quest));
+        let choice = match chooser {
+            Chooser::TagSkills => {
+                let options = (0..SKILLS.len() as u32).collect();
+                let mut suggested: Vec<u32> = self.suggested_tags().into_iter().map(|t| t as u32).collect();
+                // Ouvert à la console, hors de la scène de Doc : ce qui est déjà marqué.
+                if suggested.is_empty() {
+                    suggested = self.character.tags.iter().map(|&t| t as u32).collect();
+                }
+                Choice::new(chooser, options, suggested.clone(), suggested, quest)
+            }
+            Chooser::Traits => {
+                let options = self.trait_options();
+                if options.is_empty() {
+                    eprintln!("[Traits] Le plugin ne déclare aucun trait jouable.");
+                }
+                Choice::new(chooser, options, self.character.traits.clone(), Vec::new(), quest)
+            }
+        };
+        self.choice = Some(choice);
         self.set_mouse_capture(false);
     }
 
-    /// Marque les compétences : sur la fiche, avec leur bonus, et dans la machine à scripts.
-    fn apply_tags(&mut self, tags: Vec<usize>, quest: bool) {
-        let special = self.character.special;
-        self.character = self.character.rebuilt(&self.game_data, special, &tags);
-        let codes: Vec<u32> = tags.iter().filter_map(|&t| actor_value_code(SKILLS[t].editor_id)).collect();
-        println!("[VCG01] Compétences marquées : {}.", tags.len());
-        self.scene.machine.tag_skills(codes);
+    /// Ce que le joueur a choisi passe sur la fiche, avec ce qui en découle, et dans la machine
+    /// à scripts.
+    fn apply_choice(&mut self, choice: Choice) {
+        match choice.chooser {
+            Chooser::TagSkills => {
+                let tags: Vec<usize> = choice.chosen.iter().map(|&t| t as usize).collect();
+                let special = self.character.special;
+                self.character = self.character.rebuilt(&self.game_data, special, &tags);
+                let codes: Vec<u32> = tags.iter().filter_map(|&t| actor_value_code(SKILLS[t].editor_id)).collect();
+                println!("[VCG01] Compétences marquées : {}.", tags.len());
+                self.scene.machine.tag_skills(codes);
+            }
+            Chooser::Traits => {
+                println!("[VCG01] Traits retenus : {}.", choice.chosen.len());
+                self.character.traits = choice.chosen.clone();
+            }
+        }
         self.sync_player_values();
-        if quest {
-            self.scene.machine.menu_closed(ScriptMenu::TagSkills);
+        if choice.quest {
+            self.scene.machine.menu_closed(match choice.chooser {
+                Chooser::TagSkills => ScriptMenu::TagSkills,
+                Chooser::Traits => ScriptMenu::Traits,
+            });
         }
     }
 
     /// Ce que l'écran montre, recalculé à chaque image.
-    pub(crate) fn tag_view(&self) -> Option<TagView> {
-        let choice = self.tag_entry.as_ref()?;
+    pub(crate) fn choice_view(&self) -> Option<(Chooser, ChoiceView)> {
+        let choice = self.choice.as_ref()?;
         let esm = &self.game_data;
-        let preview = self.character.rebuilt(esm, self.character.special, &choice.chosen);
-        let rows = SKILLS
-            .iter()
-            .enumerate()
-            .map(|(i, skill)| {
-                let name = esm.actor_value(skill.editor_id, skill.fallback_name).to_string();
-                (name, preview.skills[i], choice.chosen.contains(&i))
-            })
-            .collect();
-        let described = esm.actor_values.get(&SKILLS[choice.cursor].editor_id.to_lowercase());
-        let left = chargen::TAGS - choice.chosen.len();
-        Some(TagView {
-            title: chargen::printf(esm.text("sSkillsTitle", "COMPÉTENCES MARQUÉES : %d/%d"), &[choice.chosen.len(), chargen::TAGS]),
-            rows,
-            cursor: choice.cursor,
-            icon: described.map(|v| v.icon.clone()).unwrap_or_default(),
-            description: described.map(|v| v.description.clone()).unwrap_or_default(),
-            counter: match left {
-                0 => String::new(),
-                n => chargen::printf(esm.text("sSkillsCount", "Spécialiser %d compétence"), &[n]),
-            },
-            chosen: choice.chosen.len(),
-            max: chargen::TAGS,
-        })
+        let count = choice.chosen.len();
+        let max = choice.chooser.max();
+        let left = max - count.min(max);
+        let view = match choice.chooser {
+            Chooser::TagSkills => {
+                let tags: Vec<usize> = choice.chosen.iter().map(|&t| t as usize).collect();
+                let preview = self.character.rebuilt(esm, self.character.special, &tags);
+                let rows = SKILLS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, skill)| {
+                        let name = esm.actor_value(skill.editor_id, skill.fallback_name).to_string();
+                        (name, Some(preview.skills[i]), tags.contains(&i))
+                    })
+                    .collect();
+                let described = SKILLS.get(choice.cursor).and_then(|s| esm.actor_values.get(&s.editor_id.to_lowercase()));
+                ChoiceView {
+                    title: chargen::printf(esm.text("sSkillsTitle", "COMPÉTENCES MARQUÉES : %d/%d"), &[count, max]),
+                    rows,
+                    cursor: choice.cursor,
+                    icon: described.map(|v| v.icon.clone()).unwrap_or_default(),
+                    description: described.map(|v| v.description.clone()).unwrap_or_default(),
+                    counter: match left {
+                        0 => String::new(),
+                        n => chargen::printf(esm.text("sSkillsCount", "Spécialiser %d compétence"), &[n]),
+                    },
+                    chosen: count,
+                    max,
+                }
+            }
+            Chooser::Traits => {
+                let perk = |form: &u32| esm.perks.get(form);
+                let rows = choice
+                    .options
+                    .iter()
+                    .map(|form| (perk(form).map(|p| p.name.clone()).unwrap_or_default(), None, choice.chosen.contains(form)))
+                    .collect();
+                let described = choice.options.get(choice.cursor).and_then(perk);
+                let title = match max {
+                    1 => esm.text("sTraitMenuTitleTextSingular", "CHOISIR %d TRAIT"),
+                    _ => esm.text("sTraitMenuTitleText", "CHOISIR JUSQU'À %d TRAIT(S)"),
+                };
+                let counter = match left {
+                    1 => esm.text("sTraitMenuCounterSingular", "%d TRAIT RESTANT"),
+                    _ => esm.text("sTraitMenuCounter", "%d TRAITS RESTANTS"),
+                };
+                ChoiceView {
+                    title: chargen::printf(title, &[max]),
+                    rows,
+                    cursor: choice.cursor,
+                    icon: described.map(|p| p.icon.clone()).unwrap_or_default(),
+                    description: described.map(|p| p.description.clone()).unwrap_or_default(),
+                    counter: chargen::printf(counter, &[left]),
+                    chosen: count,
+                    max,
+                }
+            }
+        };
+        Some((choice.chooser, view))
     }
 
-    /// Une touche, tant que l'écran est ouvert. Rend `true` s'il l'est.
+    /// Une touche, tant qu'un écran de choix est ouvert. Rend `true` s'il l'est.
     ///
-    /// Les touches du jeu sur PC : les flèches pour la liste, Entrée pour (dé)marquer, et les
-    /// lettres que le fichier affiche à côté des boutons — `R` pour « Rétablir »
-    /// (`_PCButton_R`), `A` pour « OK » (`_PCButton_A`).
-    pub(crate) fn tag_key(&mut self, code: KeyCode) -> bool {
-        let Some(choice) = self.tag_entry.as_mut() else { return false };
+    /// Les touches du jeu sur PC : les flèches pour la liste, Entrée pour cocher, et les lettres
+    /// que les fichiers affichent à côté des boutons — `R` pour « Rétablir » (`_PCButton_R`),
+    /// `A` pour « OK » (`_PCButton_A`). Ce sont des touches physiques : `A` est le Q d'un
+    /// clavier AZERTY, et c'est bien « Q) » que le jeu français affiche.
+    pub(crate) fn choice_key(&mut self, code: KeyCode) -> bool {
+        let Some(choice) = self.choice.as_mut() else { return false };
         match code {
             KeyCode::ArrowUp | KeyCode::KeyW => {
-                choice.cursor = choice.cursor.checked_sub(1).unwrap_or(SKILLS.len() - 1);
+                choice.move_cursor(-1);
                 self.audio.play_interface("uimenufocus");
             }
             KeyCode::ArrowDown | KeyCode::KeyS => {
-                choice.cursor = (choice.cursor + 1) % SKILLS.len();
+                choice.move_cursor(1);
                 self.audio.play_interface("uimenufocus");
             }
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE => {
                 let cursor = choice.cursor;
-                self.tag_press(cursor);
+                self.choice_press(cursor);
             }
-            KeyCode::KeyR => self.tag_press(chargen::RESET),
-            KeyCode::KeyA | KeyCode::Tab => self.tag_press(chargen::DONE),
+            KeyCode::KeyR => self.choice_press(chargen::RESET),
+            KeyCode::KeyA | KeyCode::Tab => self.choice_press(chargen::DONE),
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -417,36 +496,32 @@ impl App {
     }
 
     /// Un geste sur l'écran : une ligne par son rang, ou l'un des deux boutons.
-    fn tag_press(&mut self, what: usize) {
-        let Some(choice) = self.tag_entry.as_mut() else { return };
+    fn choice_press(&mut self, what: usize) {
+        let Some(choice) = self.choice.as_mut() else { return };
         let sound = match what {
             chargen::RESET => {
                 choice.reset();
                 "uimenuprevnext"
             }
             chargen::DONE if choice.complete() => {
-                let Some(choice) = self.tag_entry.take() else { return };
+                let Some(choice) = self.choice.take() else { return };
                 self.audio.play_interface("uimenuok");
-                self.apply_tags(choice.chosen, choice.quest);
+                self.apply_choice(choice);
                 self.after_talk(true);
                 return;
             }
             chargen::DONE => "uimenucancel",
-            row if row < SKILLS.len() => {
-                choice.cursor = row;
-                match choice.toggle(row) {
-                    true => "uimenuprevnext",
-                    false => "uimenucancel",
-                }
-            }
-            _ => return,
+            row => match choice.toggle(row) {
+                true => "uimenuprevnext",
+                false => "uimenucancel",
+            },
         };
         self.audio.play_interface(sound);
     }
 
     /// Recopie la fiche du joueur dans la machine : `VCG01` lit ses S.P.E.C.I.A.L. pour choisir
-    /// ce que Doc dira du testeur de VIGUEUR, et le test psychologique pour pondérer les
-    /// compétences.
+    /// ce que Doc dira du testeur de VIGUEUR, le test psychologique pour pondérer les
+    /// compétences, et les dialogues testent les traits par `HasPerk`.
     pub(crate) fn sync_player_values(&mut self) {
         for (index, special) in SPECIAL.iter().enumerate() {
             if let Some(code) = actor_value_code(special.editor_id()) {
@@ -458,6 +533,7 @@ impl App {
                 self.scene.machine.set_actor_value(code, f32::from(self.character.skills[index]));
             }
         }
+        self.scene.machine.set_traits(self.character.traits.clone());
     }
 
     fn converse(&mut self, speaker: u32, target: u32, topic: u32) {
@@ -560,9 +636,9 @@ impl App {
 
     /// Un clic, tant qu'un menu de la parole est ouvert. Rend `true` s'il l'est.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.tag_entry.is_some() {
+        if self.choice.is_some() {
             if let Some(hit) = self.menu.talk_at(self.cursor) {
-                self.tag_press(hit);
+                self.choice_press(hit);
             }
             return true;
         }
@@ -596,8 +672,8 @@ impl App {
 
     pub(crate) fn talk_hover(&mut self) {
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
-        if let Some(choice) = self.tag_entry.as_mut() {
-            if index < SKILLS.len() {
+        if let Some(choice) = self.choice.as_mut() {
+            if index < choice.options.len() {
                 choice.cursor = index;
             }
             return;

@@ -95,6 +95,8 @@ pub enum Cmd {
     Vigueur(usize),
     /// Ouvrir l'écran des compétences marquées, ce que fait `ShowTagSkillsMenu` chez Doc.
     Competences,
+    /// Ouvrir l'écran des traits, ce que fait `ShowTraitMenu` chez Doc.
+    Traits,
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -171,6 +173,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "scripts" => Ok(Cmd::Scripts),
 
         "competences" | "compétences" | "tagskills" | "showtagskillsmenu" => Ok(Cmd::Competences),
+        "traits" | "showtraitmenu" => Ok(Cmd::Traits),
 
         "vigueur" | "special" | "showlovetestermenu" => match args.first() {
             None => Ok(Cmd::Vigueur(0)),
@@ -287,6 +290,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
     ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
     ("competences", "choisir les trois compétences marquées"),
+    ("traits", "choisir jusqu'à deux traits"),
     ("erase", "vider le journal"),
     ("quit", "fermer le jeu"),
 ];

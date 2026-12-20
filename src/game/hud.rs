@@ -57,8 +57,8 @@ pub struct HudState {
     /// Une machine occupe l'écran — le testeur de VIGUEUR. Le jeu retire alors tout le HUD :
     /// c'est elle, le menu.
     pub machine: bool,
-    /// L'écran des compétences marquées, quand la quête l'ouvre.
-    pub tag_skills: Option<super::chargen::TagView>,
+    /// L'écran des compétences marquées ou celui des traits, quand la quête l'ouvre.
+    pub choice: Option<(super::chargen::Chooser, super::chargen::ChoiceView)>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.

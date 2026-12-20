@@ -1047,6 +1047,25 @@ pub struct ActorValue {
     pub icon: String,
 }
 
+/// Une aptitude ou un trait (`PERK`).
+///
+/// Le même record sert aux deux : c'est le premier octet de `DATA` qui fait d'une aptitude un
+/// trait, ceux qu'on choisit chez Doc Mitchell. `FalloutNV.esm` en compte dix, tous au niveau 1,
+/// à un rang, jouables et visibles (`DATA` = `01 01 01 01 00`).
+#[derive(Debug, Clone, Default)]
+pub struct Perk {
+    pub editor_id: String,
+    pub name: String,
+    pub description: String,
+    /// L'illustration du Vault Boy, relative à `textures\`.
+    pub icon: String,
+    pub is_trait: bool,
+    pub min_level: u8,
+    pub ranks: u8,
+    pub playable: bool,
+    pub hidden: bool,
+}
+
 /// Ce qu'un script pilote, et donc à quelle cadence il tourne (`SCPT.SCHR`, champ de type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptKind {
@@ -1217,6 +1236,8 @@ pub struct EsmContents {
     pub load_screens: Vec<LoadScreen>,
     /// Caractéristiques du personnage (`AVIF`), indexées par identifiant d'éditeur en minuscules.
     pub actor_values: HashMap<String, ActorValue>,
+    /// Aptitudes et traits (`PERK`), par FormID.
+    pub perks: HashMap<u32, Perk>,
     /// Météos (`WTHR`) indexées par FormID.
     pub weathers: HashMap<u32, Weather>,
     /// Climats (`CLMT`) indexés par FormID.
@@ -1494,12 +1515,13 @@ fn shuffle(seed: u32) -> u32 {
 }
 
 /// Types de records lus avant même qu'une zone existe : les libellés, les écrans de chargement,
-/// les noms des caractéristiques, le catalogue sonore et les globales à relier lors d'un import FOS.
+/// les noms des caractéristiques, le catalogue sonore, les globales à relier lors d'un import FOS,
+/// et les aptitudes, dont les traits que la création du personnage propose.
 ///
 /// Les sons y figurent parce que le menu principal en fait déjà usage — un clic doit s'entendre
 /// avant que la moindre cellule ne soit chargée. Les 3 190 `SOUN` et 20 `MUSC` ne coûtent que
 /// deux millisecondes de plus, à comparer aux trois secondes du plugin entier.
-pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC", b"GLOB"];
+pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC", b"GLOB", b"PERK"];
 
 /// Lit et décode un plugin complet.
 pub fn load(path: &Path) -> io::Result<EsmContents> {
@@ -2019,6 +2041,27 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                         out.actor_values.insert(editor_id.to_lowercase(), ActorValue { name, description, icon });
                     }
                 }
+            }
+
+            // Les aptitudes et les traits. Les effets (`PRKE` et les `DATA` qui les suivent)
+            // ne sont pas encore lus : seul le premier `DATA`, celui du record, l'est ici.
+            b"PERK" => {
+                let data = subrecord(body, b"DATA").unwrap_or_default();
+                let byte = |i: usize| data.get(i).copied().unwrap_or(0);
+                out.perks.insert(
+                    form_id,
+                    Perk {
+                        editor_id: string_subrecord(body, b"EDID").unwrap_or_default(),
+                        name: string_subrecord(body, b"FULL").unwrap_or_default(),
+                        description: string_subrecord(body, b"DESC").unwrap_or_default(),
+                        icon: string_subrecord(body, b"ICON").unwrap_or_default(),
+                        is_trait: byte(0) != 0,
+                        min_level: byte(1),
+                        ranks: byte(2),
+                        playable: byte(3) != 0,
+                        hidden: byte(4) != 0,
+                    },
+                );
             }
 
             // Tout record qui porte un `MODL` est un objet de base plaçable. Indexer par ce

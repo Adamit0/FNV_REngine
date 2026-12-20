@@ -145,7 +145,8 @@ pub struct Interface {
     dialog: Option<DialogScreen>,
     message: Option<MessageScreen>,
     name: Option<NameScreen>,
-    tag_skills: Option<super::chargen::TagSkillsScreen>,
+    tag_skills: Option<super::chargen::ChoiceScreen>,
+    traits: Option<super::chargen::ChoiceScreen>,
 }
 
 impl Interface {
@@ -158,9 +159,10 @@ impl Interface {
         let dialog = DialogScreen::build(&mut tiles);
         let message = MessageScreen::build(&mut tiles);
         let name = NameScreen::build(&mut tiles);
-        let tag_skills = super::chargen::TagSkillsScreen::build(&mut tiles);
+        let tag_skills = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::TagSkills);
+        let traits = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::Traits);
         println!(
-            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}.",
+            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}.",
             yes(start.is_some()),
             yes(loading.is_some()),
             yes(hud.is_some()),
@@ -168,9 +170,10 @@ impl Interface {
             yes(dialog.is_some()),
             yes(message.is_some()),
             yes(name.is_some()),
-            yes(tag_skills.is_some())
+            yes(tag_skills.is_some()),
+            yes(traits.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits }
     }
 }
 
@@ -423,7 +426,7 @@ impl Menu {
                 self.talk_hot.clear();
                 // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de
                 // l'écran, là où sont les jauges.
-                if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine && hud_state.tag_skills.is_none()) {
+                if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine && hud_state.choice.is_none()) {
                     hud.update(tiles, hud_state);
                     tiles.draw(hud.root, list, &colors, Placement::default());
                 }
@@ -437,7 +440,14 @@ impl Menu {
                     let hot = tiles.draw(message.root, list, &colors, Placement::default());
                     self.talk_hot = message.hot(&hot);
                 }
-                if let (Some(view), Some(screen)) = (&hud_state.tag_skills, interface.tag_skills.as_mut()) {
+                let choice = hud_state.choice.as_ref().and_then(|(chooser, view)| {
+                    let screen = match chooser {
+                        super::chargen::Chooser::TagSkills => interface.tag_skills.as_mut(),
+                        super::chargen::Chooser::Traits => interface.traits.as_mut(),
+                    };
+                    Some((view, screen?))
+                });
+                if let Some((view, screen)) = choice {
                     screen.update(tiles, view);
                     let hot = tiles.draw(screen.root, list, &colors, Placement::default());
                     self.talk_hot = screen.hot(&hot);

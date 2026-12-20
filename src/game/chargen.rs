@@ -1,19 +1,23 @@
-//! Les écrans de la création du personnage qui passent par `menus\chargen\char_gen_menu.xml` :
-//! pour l'instant, les compétences marquées.
+//! Les écrans de choix de la création du personnage : les compétences marquées et les traits.
 //!
-//! Le fichier est le `CharGenMenu` hérité de Fallout 3, un même écran pour les attributs, les
-//! compétences et les traits : une liste à gauche (`CGM_ItemList`), l'icône et la description de
-//! la ligne choisie à droite, un compteur, et deux boutons, « Rétablir » et « OK ». Il dessine
-//! tout et attend du code le titre (`CGM_Headline_Title`), les lignes — gabarit
-//! `CGM_SelectItemTemplate`, dont le carré `CGM_Template_ItemMarker` suit le trait `_selected` —,
-//! et deux traits sur le menu : `_CurrPoints` et `_MaxPoints`. Le bouton « OK » ne s'allume que
-//! quand ils sont égaux : c'est le fichier, et non le code, qui interdit de valider à deux
-//! compétences.
+//! Deux fichiers du jeu, une même forme. Les compétences passent par
+//! `menus\chargen\char_gen_menu.xml`, le `CharGenMenu` hérité de Fallout 3 ; les traits par
+//! `menus\trait_menu.xml`, le `TraitMenu`. Chacun dessine tout : une liste à gauche, dont le
+//! gabarit coche la ligne par le trait `_selected`, l'icône et la description de la ligne choisie
+//! à droite, un compteur, et deux boutons, « Rétablir » et « OK ». Le code fournit le titre, les
+//! lignes, l'icône, le texte, le compteur, et deux traits sur le menu : `_CurrPoints` et
+//! `_MaxPoints`. Dans `char_gen_menu.xml`, le bouton « OK » ne s'allume que quand ils sont
+//! égaux : c'est le fichier, et non le code, qui interdit de valider à deux compétences. Le
+//! `TraitMenu`, lui, laisse toujours sortir — les traits sont facultatifs.
 //!
-//! Les textes viennent du plugin : le titre de `sSkillsTitle`, le compteur de `sSkillsCount`.
-//! La version française de `FalloutNV.esm` a recopié dans `sSkillsTitle` le texte de
-//! `sTraitsTitle` (« TRAITS OPTIONNELS : %d/%d sélectionné(s) ») ; c'est ce que le jeu français
-//! affiche, et ce que ce moteur affiche donc aussi.
+//! Les deux fichiers ne donnent pas les mêmes noms à leurs tuiles ; [`Layout`] les range.
+//!
+//! Les textes viennent du plugin. Pour les compétences, le titre est `sSkillsTitle` et le
+//! compteur `sSkillsCount` ; la version française de `FalloutNV.esm` a recopié dans
+//! `sSkillsTitle` le texte de `sTraitsTitle` (« TRAITS OPTIONNELS : %d/%d sélectionné(s) »),
+//! c'est ce que le jeu français affiche, et ce que ce moteur affiche donc aussi. Pour les traits,
+//! `sTraitMenuTitleText` (« CHOISIR JUSQU'À %d TRAIT(S) ») et `sTraitMenuCounter`
+//! (« %d TRAITS RESTANTS »), chacun avec sa variante au singulier.
 
 use super::pipboy::{List, Row};
 use super::tile::draw::HotSpot;
@@ -25,13 +29,40 @@ pub const RESET: usize = 1_000;
 /// Numéro de zone cliquable du bouton « OK ».
 pub const DONE: usize = 1_001;
 
-/// Ce que l'écran des compétences marquées montre.
+/// Le nombre de compétences à marquer.
+pub const TAGS: usize = 3;
+/// Le nombre maximal de traits. Il n'est pas dans le plugin : le jeu l'écrit dans son titre,
+/// « CHOISIR JUSQU'À 2 TRAIT(S) ».
+pub const TRAITS: usize = 2;
+
+/// Lequel des deux écrans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chooser {
+    TagSkills,
+    Traits,
+}
+
+impl Chooser {
+    /// Combien choisir.
+    pub fn max(self) -> usize {
+        match self {
+            Chooser::TagSkills => TAGS,
+            Chooser::Traits => TRAITS,
+        }
+    }
+
+    /// Faut-il en choisir exactement [`Chooser::max`] pour valider ?
+    pub fn exact(self) -> bool {
+        self == Chooser::TagSkills
+    }
+}
+
+/// Ce qu'un écran de choix montre.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct TagView {
+pub struct ChoiceView {
     pub title: String,
-    /// Chaque compétence : son nom, sa valeur avec le bonus si elle est marquée, et si elle
-    /// l'est.
-    pub rows: Vec<(String, u8, bool)>,
+    /// Chaque ligne : son libellé, sa valeur s'il en a une, et si elle est cochée.
+    pub rows: Vec<(String, Option<u8>, bool)>,
     pub cursor: usize,
     pub icon: String,
     pub description: String,
@@ -40,7 +71,45 @@ pub struct TagView {
     pub max: usize,
 }
 
-pub struct TagSkillsScreen {
+/// Les noms des tuiles d'un fichier.
+struct Layout {
+    file: &'static str,
+    title: &'static str,
+    list: &'static str,
+    template: &'static str,
+    icon: &'static str,
+    text: &'static str,
+    counter: &'static str,
+    reset: &'static str,
+    done: &'static str,
+}
+
+const TAG_SKILLS: Layout = Layout {
+    file: "char_gen_menu.xml",
+    title: "CGM_Headline_Title",
+    list: "CGM_ItemList",
+    template: "CGM_SelectItemTemplate",
+    icon: "CGM_SelectionIcon",
+    text: "CGM_SelectionText",
+    counter: "CGM_PointCounter",
+    reset: "CGM_ResetButton",
+    done: "CGM_DoneButton",
+};
+
+const TRAIT_MENU: Layout = Layout {
+    file: "trait_menu.xml",
+    title: "LUM_Headline_Title",
+    list: "LUM_PerkList",
+    template: "LUM_PerkTemplate",
+    icon: "LUM_SelectionIcon",
+    text: "TM_DescriptionText",
+    counter: "LUM_PointCounter",
+    reset: "LUM_ResetButton",
+    done: "LUM_ContinueButton",
+};
+
+/// Un écran de choix chargé.
+pub struct ChoiceScreen {
     pub root: TileId,
     title: Option<TileId>,
     list: Option<List>,
@@ -51,23 +120,27 @@ pub struct TagSkillsScreen {
     done: Option<TileId>,
 }
 
-impl TagSkillsScreen {
-    pub fn build(tiles: &mut Tiles) -> Option<TagSkillsScreen> {
-        let root = tiles.load_menu("char_gen_menu.xml")?;
-        let list = tiles.find(root, "CGM_ItemList").map(|list| List::new(tiles, list, "CGM_SelectItemTemplate"));
-        Some(TagSkillsScreen {
+impl ChoiceScreen {
+    pub fn build(tiles: &mut Tiles, chooser: Chooser) -> Option<ChoiceScreen> {
+        let layout = match chooser {
+            Chooser::TagSkills => &TAG_SKILLS,
+            Chooser::Traits => &TRAIT_MENU,
+        };
+        let root = tiles.load_menu(layout.file)?;
+        let list = tiles.find(root, layout.list).map(|list| List::new(tiles, list, layout.template));
+        Some(ChoiceScreen {
             root,
-            title: tiles.find(root, "CGM_Headline_Title"),
+            title: tiles.find(root, layout.title),
             list,
-            icon: tiles.find(root, "CGM_SelectionIcon"),
-            text: tiles.find(root, "CGM_SelectionText"),
-            counter: tiles.find(root, "CGM_PointCounter"),
-            reset: tiles.find(root, "CGM_ResetButton"),
-            done: tiles.find(root, "CGM_DoneButton"),
+            icon: tiles.find(root, layout.icon),
+            text: tiles.find(root, layout.text),
+            counter: tiles.find(root, layout.counter),
+            reset: tiles.find(root, layout.reset),
+            done: tiles.find(root, layout.done),
         })
     }
 
-    pub fn update(&mut self, tiles: &mut Tiles, view: &TagView) {
+    pub fn update(&mut self, tiles: &mut Tiles, view: &ChoiceView) {
         tiles.set(self.root, "visible", true);
         tiles.set(self.root, "_CurrPoints", view.chosen as f32);
         tiles.set(self.root, "_MaxPoints", view.max as f32);
@@ -80,11 +153,12 @@ impl TagSkillsScreen {
             let rows: Vec<Row> = view
                 .rows
                 .iter()
-                .map(|(name, value, selected)| {
-                    Row::new(name.as_str())
-                        .with("_ValueString", value.to_string())
-                        .with("_selected", *selected)
-                        .with("_line_alpha", 255.0)
+                .map(|(label, value, selected)| {
+                    let row = Row::new(label.as_str()).with("_selected", *selected).with("_line_alpha", 255.0);
+                    match value {
+                        Some(value) => row.with("_ValueString", value.to_string()),
+                        None => row,
+                    }
                 })
                 .collect();
             list.fill(tiles, &rows, view.cursor);
@@ -135,35 +209,40 @@ pub fn printf(text: &str, numbers: &[usize]) -> String {
     out
 }
 
-/// Ce que le joueur a choisi jusqu'ici.
+/// Ce que le joueur a choisi jusqu'ici sur l'un des deux écrans.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TagChoice {
-    /// Les compétences marquées, par rang dans `SKILLS`.
-    pub chosen: Vec<usize>,
-    /// Ce que le test de Doc proposait, rendu par « Rétablir ».
-    pub suggested: Vec<usize>,
+pub struct Choice {
+    pub chooser: Chooser,
+    /// Ce qu'on peut choisir, dans l'ordre de la liste : des rangs dans `SKILLS` pour les
+    /// compétences, des FormID de `PERK` pour les traits.
+    pub options: Vec<u32>,
+    pub chosen: Vec<u32>,
+    /// Ce que « Rétablir » rend : les suggestions du test de Doc pour les compétences, aucun
+    /// trait pour les traits.
+    pub suggested: Vec<u32>,
+    /// Rang de la ligne choisie dans `options`.
     pub cursor: usize,
     /// Ouvert par une quête, qui attend la fermeture pour reprendre.
     pub quest: bool,
 }
 
-/// Le nombre de compétences à marquer.
-pub const TAGS: usize = 3;
-
-impl TagChoice {
-    pub fn new(suggested: Vec<usize>, quest: bool) -> Self {
-        Self { cursor: suggested.first().copied().unwrap_or(0), chosen: suggested.clone(), suggested, quest }
+impl Choice {
+    pub fn new(chooser: Chooser, options: Vec<u32>, chosen: Vec<u32>, suggested: Vec<u32>, quest: bool) -> Self {
+        let cursor = chosen.first().and_then(|c| options.iter().position(|o| o == c)).unwrap_or(0);
+        Self { chooser, options, chosen, suggested, cursor, quest }
     }
 
-    /// Marque ou démarque une compétence. Rend `false` si le geste est refusé : une quatrième.
-    pub fn toggle(&mut self, skill: usize) -> bool {
-        match self.chosen.iter().position(|&s| s == skill) {
+    /// Coche ou décoche une ligne. Rend `false` si le geste est refusé : une de trop.
+    pub fn toggle(&mut self, row: usize) -> bool {
+        let Some(&option) = self.options.get(row) else { return false };
+        self.cursor = row;
+        match self.chosen.iter().position(|&c| c == option) {
             Some(at) => {
                 self.chosen.remove(at);
                 true
             }
-            None if self.chosen.len() < TAGS => {
-                self.chosen.push(skill);
+            None if self.chosen.len() < self.chooser.max() => {
+                self.chosen.push(option);
                 true
             }
             None => false,
@@ -174,8 +253,14 @@ impl TagChoice {
         self.chosen = self.suggested.clone();
     }
 
+    /// Le joueur peut valider.
     pub fn complete(&self) -> bool {
-        self.chosen.len() == TAGS
+        !self.chooser.exact() || self.chosen.len() == self.chooser.max()
+    }
+
+    pub fn move_cursor(&mut self, delta: i32) {
+        let count = self.options.len().max(1) as i32;
+        self.cursor = (self.cursor as i32 + delta).rem_euclid(count) as usize;
     }
 }
 
@@ -191,15 +276,34 @@ mod tests {
     }
 
     #[test]
-    fn three_tags_at_most_and_reset_restores_the_test() {
-        let mut choice = TagChoice::new(vec![9, 5, 1], true);
+    fn three_tags_exactly_and_reset_restores_the_test() {
+        let options: Vec<u32> = (0..13).collect();
+        let mut choice = Choice::new(Chooser::TagSkills, options, vec![9, 5, 1], vec![9, 5, 1], true);
+        assert_eq!(choice.cursor, 9, "le curseur part de la première suggestion");
         assert!(choice.complete());
         assert!(!choice.toggle(3), "une quatrième compétence est refusée");
         assert!(choice.toggle(5));
-        assert!(!choice.complete());
+        assert!(!choice.complete(), "il en faut exactement trois");
         assert!(choice.toggle(3));
         assert_eq!(choice.chosen, vec![9, 1, 3]);
         choice.reset();
         assert_eq!(choice.chosen, vec![9, 5, 1]);
+    }
+
+    #[test]
+    fn traits_are_optional_and_capped_at_two() {
+        let mut choice = Choice::new(Chooser::Traits, vec![0x10, 0x20, 0x30], Vec::new(), Vec::new(), true);
+        assert!(choice.complete(), "aucun trait, c'est permis");
+        assert!(choice.toggle(0) && choice.toggle(2));
+        assert!(!choice.toggle(1), "pas de troisième trait");
+        assert_eq!(choice.chosen, vec![0x10, 0x30]);
+        assert_eq!(choice.cursor, 1, "le curseur suit la ligne touchée, même refusée");
+        choice.cursor = 0;
+        choice.move_cursor(-1);
+        assert_eq!(choice.cursor, 2, "la liste boucle par le haut");
+        choice.move_cursor(2);
+        assert_eq!(choice.cursor, 1);
+        choice.reset();
+        assert!(choice.chosen.is_empty());
     }
 }

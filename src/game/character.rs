@@ -131,6 +131,11 @@ pub struct Character {
     /// sauvegardes d'avant les compétences marquées, d'où la valeur par défaut.
     #[serde(default)]
     pub tags: Vec<usize>,
+    /// Les traits choisis chez Doc Mitchell, par FormID de `PERK`. Leurs effets ne sont pas
+    /// encore appliqués : seuls les scripts et les conditions de dialogue les voient, par
+    /// `HasPerk`.
+    #[serde(default)]
+    pub traits: Vec<u32>,
 }
 
 impl Character {
@@ -172,6 +177,7 @@ impl Character {
             melee_damage: value("fAVDMeleeDamageStrengthOffset", 0.0)
                 + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5),
             tags: Vec::new(),
+            traits: Vec::new(),
         }
     }
 
@@ -187,6 +193,7 @@ impl Character {
             out.skills[tag] = (f32::from(out.skills[tag]) + bonus).min(100.0) as u8;
         }
         out.tags = tags.to_vec();
+        out.traits = self.traits.clone();
         out
     }
 }

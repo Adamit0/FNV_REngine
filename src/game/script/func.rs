@@ -317,7 +317,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("startconversation", Func::StartConversation, Support::Kept),
     ("addperk", Func::AddPerk, Support::Pending("pas d'aptitudes")),
     ("removeperk", Func::RemovePerk, Support::Pending("pas d'aptitudes")),
-    ("hasperk", Func::HasPerk, Support::Pending("pas d'aptitudes")),
+    ("hasperk", Func::HasPerk, Support::Kept),
     ("removespell", Func::RemoveSpell, Support::Pending("pas d'effets persistants")),
     ("cios", Func::CastImmediateOnSelf, Support::Pending("pas d'effets persistants")),
     ("castimmediateonself", Func::CastImmediateOnSelf, Support::Pending("pas d'effets persistants")),
