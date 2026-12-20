@@ -235,6 +235,8 @@ struct Voice {
     looping: bool,
     position: [f32; 3],
     falloff: Option<Falloff>,
+    bus: Bus,
+    /// Garder le gain d'origine même à volume nul, pour pouvoir rouvrir le canal.
     gain: f32,
 
     /// Cibles et valeurs courantes, une par oreille. L'écart entre les deux est comblé
@@ -255,7 +257,7 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(start: Start, rate: f32, listener: &Listener) -> Self {
+    fn new(start: Start, rate: f32, listener: &Listener, levels: Levels) -> Self {
         let step = start.clip.rate as f64 / rate as f64 * start.pitch.max(0.01) as f64;
         let mut voice = Self {
             id: start.id,
@@ -265,6 +267,7 @@ impl Voice {
             looping: start.looping,
             position: start.position,
             falloff: start.falloff,
+            bus: start.bus,
             gain: start.gain,
             target: [Ear::default(); 2],
             current: [Ear::default(); 2],
@@ -277,14 +280,14 @@ impl Voice {
         };
         // La voix démarre déjà bien placée : lisser depuis le silence ferait entrer chaque son
         // par un fondu qu'on n'a pas demandé.
-        voice.aim(listener, rate);
+        voice.aim(listener, rate, levels);
         voice.current = voice.target;
         voice
     }
 
     /// Recalcule ce que chaque oreille doit recevoir.
-    fn aim(&mut self, listener: &Listener, rate: f32) {
-        let levels_gain = self.gain;
+    fn aim(&mut self, listener: &Listener, rate: f32, levels: Levels) {
+        let levels_gain = self.gain * levels.of(self.bus);
 
         let Some(falloff) = self.falloff else {
             // Son plat : les deux oreilles reçoivent la même chose, sans retard ni filtre.
@@ -447,13 +450,13 @@ impl Mixer {
             Command::Listener(listener) => {
                 self.listener = listener;
                 for voice in &mut self.voices {
-                    voice.aim(&self.listener, self.rate);
+                    voice.aim(&self.listener, self.rate, self.levels);
                 }
             }
             Command::Levels(levels) => {
                 self.levels = levels;
                 for voice in &mut self.voices {
-                    voice.aim(&self.listener, self.rate);
+                    voice.aim(&self.listener, self.rate, self.levels);
                 }
             }
             Command::Start(start) => {
@@ -461,9 +464,7 @@ impl Mixer {
                     self.dropped += 1;
                     return;
                 }
-                let mut start = *start;
-                start.gain *= self.levels.of(start.bus);
-                let voice = Voice::new(start, self.rate, &self.listener);
+                let voice = Voice::new(*start, self.rate, &self.listener, self.levels);
                 self.voices.push(voice);
             }
             Command::Stop { id, fade } => {
@@ -475,7 +476,7 @@ impl Mixer {
             Command::Move { id, position } => {
                 for voice in self.voices.iter_mut().filter(|v| v.id == id) {
                     voice.position = position;
-                    voice.aim(&self.listener, self.rate);
+                    voice.aim(&self.listener, self.rate, self.levels);
                 }
             }
             Command::Silence => self.voices.clear(),
@@ -641,6 +642,50 @@ mod tests {
         };
         let (near, far) = (energy(200.0), energy(20_000.0));
         assert!(far < near * 0.5, "proche {near}, loin {far}");
+    }
+
+    #[test]
+    fn a_playing_track_can_leave_silence_without_restarting() {
+        let mut mixer = Mixer::new(RATE);
+        let mut track = start(clip(vec![0.5; 81], 1), [0.0; 3]);
+        track.bus = Bus::Music;
+        track.falloff = None;
+        track.looping = true;
+        track.gain = 0.5;
+        mixer.apply(Command::Levels(Levels { music: 0.0, ..Levels::default() }));
+        mixer.apply(Command::Start(track));
+        let mut out = vec![0.0; 8192 * 2];
+        mixer.render(&mut out);
+        assert_eq!(peak(&out, 0).1, 0.0);
+
+        // Le curseur avance même en sourdine. Le gain propre du morceau est conservé.
+        assert!(mixer.voices[0].cursor > 0.0);
+        for music in [1.0, 0.5, 0.0, 1.0] {
+            let previous = mixer.voices[0].cursor;
+            mixer.apply(Command::Levels(Levels { master: 0.8, music, ..Levels::default() }));
+            assert_eq!(mixer.voices.len(), 1);
+            assert_eq!(mixer.voices[0].cursor, previous);
+            mixer.render(&mut out);
+            assert!((out.last().unwrap() - 0.2 * music).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn changing_levels_keeps_the_distance_and_bus_of_each_source() {
+        let mut mixer = Mixer::new(RATE);
+        let sample = impulse(64);
+        mixer.apply(Command::Start(start(sample.clone(), [325.0, 0.0, 0.0])));
+        let mut click = start(sample, [0.0; 3]);
+        click.bus = Bus::Interface;
+        click.falloff = None;
+        mixer.apply(Command::Start(click));
+        let before = mixer.voices[0].target[0].gain;
+        assert!(before > 0.0);
+        mixer.apply(Command::Levels(Levels { effects: 0.25, ..Levels::default() }));
+        assert_eq!(mixer.voices[0].target[0].gain, before * 0.25);
+        assert_eq!(mixer.voices[1].target[0].gain, 1.0);
+        mixer.apply(Command::Move { id: 1, position: [325.0, 0.0, 0.0] });
+        assert_eq!(mixer.voices[0].target[0].gain, before * 0.25);
     }
 
     /// Un son ponctuel se termine ; une boucle non.
