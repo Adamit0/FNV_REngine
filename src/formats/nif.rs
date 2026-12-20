@@ -2314,6 +2314,19 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         }
     }
 
+    // La transformation propre d'une racine ne compte pas : le moteur l'écrase par celle de la
+    // référence posée dans le monde. Vingt-quatre pièces d'intérieur du jeu l'ont pourtant
+    // laissée tournée d'un quart de tour — toutes les cloisons « Craftsman » qui font la maison
+    // de Doc Mitchell, par exemple —, et l'appliquer en plus de la rotation de la référence
+    // retourne leurs murs vers l'extérieur : l'intérieur s'ouvre alors sur le ciel par pans
+    // entiers. Les murs voisins, eux, sans rotation dans le fichier, tombaient juste, si bien
+    // que les trous suivaient exactement ces pièces-là.
+    let roots: Vec<usize> =
+        idx.transforms.keys().copied().filter(|i| !idx.parents.contains_key(i)).collect();
+    for root in roots {
+        idx.transforms.insert(root, NifTransform::identity());
+    }
+
     resolve_node_motion(&mut idx, header);
     idx
 }
@@ -5143,9 +5156,8 @@ mod tests {
         assert_eq!(model.submeshes.len(), 1, "seule la forme hors collision est conservée");
     }
 
-    #[test]
-    fn applies_parent_node_transform() {
-        // Un NiNode translaté de (10, 0, 0) portant la forme : les sommets doivent suivre.
+    /// Un `NiNode` translaté de (10, 0, 0) dont l'unique enfant est le bloc `child`.
+    fn shifted_node(child: i32) -> Vec<u8> {
         let mut node = Vec::new();
         node.extend_from_slice(&(-1i32).to_le_bytes());
         node.extend_from_slice(&0u32.to_le_bytes());
@@ -5159,13 +5171,19 @@ mod tests {
         node.extend_from_slice(&0u32.to_le_bytes()); // Num Properties
         node.extend_from_slice(&(-1i32).to_le_bytes()); // Collision Object
         node.extend_from_slice(&1u32.to_le_bytes()); // Num Children
-        node.extend_from_slice(&1i32.to_le_bytes()); // Children[0] = bloc 1
+        node.extend_from_slice(&child.to_le_bytes()); // Children[0]
         node.extend_from_slice(&0u32.to_le_bytes()); // Num Effects
+        node
+    }
 
+    #[test]
+    fn applies_parent_node_transform() {
+        // Sous la racine, un nœud translaté de (10, 0, 0) porte la forme : les sommets suivent.
         let nif = build_nif(
             &[
-                ("NiNode", node),
-                ("NiTriShape", build_trishape(2, &[])),
+                ("NiNode", build_node(&[1])),
+                ("NiNode", shifted_node(2)),
+                ("NiTriShape", build_trishape(3, &[])),
                 ("NiTriShapeData", build_trishape_data()),
             ],
             &[],
@@ -5173,6 +5191,23 @@ mod tests {
         let model = parse(&nif).expect("doit parser");
         assert_eq!(model.submeshes[0].positions[0], [10.0, 0.0, 0.0]);
         assert_eq!(model.submeshes[0].positions[1], [11.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn ignores_root_transform() {
+        // La même translation portée par la racine elle-même : le jeu la remplace par la
+        // position de la référence, les sommets restent donc où le fichier les met.
+        let nif = build_nif(
+            &[
+                ("NiNode", shifted_node(1)),
+                ("NiTriShape", build_trishape(2, &[])),
+                ("NiTriShapeData", build_trishape_data()),
+            ],
+            &[],
+        );
+        let model = parse(&nif).expect("doit parser");
+        assert_eq!(model.submeshes[0].positions[0], [0.0, 0.0, 0.0]);
+        assert_eq!(model.submeshes[0].positions[1], [1.0, 0.0, 0.0]);
     }
 
     #[test]
