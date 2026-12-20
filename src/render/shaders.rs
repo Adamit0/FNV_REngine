@@ -191,6 +191,10 @@ pub const MATERIAL_WATER: u32 = 0x10;
 /// vent, nulle au pied de la plante et entière à sa pointe. Voir `world::Sway`.
 pub const MATERIAL_SWAY: u32 = 0x20;
 
+/// La couleur par sommet porte une teinte de personnage, à la moitié de sa valeur : le shader la
+/// double. Voir `NifMaterial::tint`.
+pub const MATERIAL_TINTED: u32 = 0x40;
+
 /// Une instance à dessiner : sa transformation monde, plus les réglages de son matériau.
 ///
 /// Faire voyager ces réglages avec l'instance plutôt que dans un uniform par matériau évite un
@@ -710,6 +714,7 @@ const FLAG_GROUND: u32 = 4u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_WATER: u32 = 16u;
 const FLAG_SWAY: u32 = 32u;
+const FLAG_TINTED: u32 = 64u;
 
 // --- Cassage de la répétition du sol ------------------------------------------------------
 //
@@ -1122,6 +1127,9 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     var vertex_color = in.color;
     if ((in.flags & FLAG_SWAY) != 0u) {
         vertex_color.a = 1.0;
+    }
+    if ((in.flags & FLAG_TINTED) != 0u) {
+        vertex_color = vec4<f32>(vertex_color.rgb * 2.0, vertex_color.a);
     }
     let base = tex_color * vertex_color;
 

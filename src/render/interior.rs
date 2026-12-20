@@ -30,7 +30,7 @@ use crate::game::collision::CollisionWorld;
 use crate::game::navigation::Navigation;
 use crate::game::script;
 use crate::game::sky::Atmosphere;
-use crate::render::texture::{self, PreparedTexture};
+use crate::render::texture::PreparedTexture;
 use crate::vfs::VirtualFileSystem;
 
 use super::camera::SceneLight;
@@ -158,10 +158,7 @@ pub fn mount(
     let read: Vec<Result<Prepared, (String, String)>> = by_model
         .into_par_iter()
         .map(|(path, placements)| {
-            let parsed = vfs
-                .read_mesh(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
+            let parsed = super::face::read_model(vfs, contents, &path)
                 .and_then(|model| match model.is_empty() {
                     true => Err("aucune géométrie affichable".to_string()),
                     false => Ok(model),
@@ -235,8 +232,7 @@ pub fn mount(
     let decoded: Vec<(String, PreparedTexture)> = wanted
         .into_par_iter()
         .filter_map(|path| {
-            let bytes = vfs.read_texture(&path).ok()?;
-            texture::prepare(bytes, supports_bc).map(|prepared| (path, prepared))
+            super::face::read_texture(vfs, contents, &path, supports_bc).map(|prepared| (path, prepared))
         })
         .collect();
 

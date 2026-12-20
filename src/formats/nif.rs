@@ -152,6 +152,14 @@ pub struct NifMaterial {
     /// Les multiplier à la diffuse, comme sur le reste du décor, effaçait le rouge de la texture —
     /// et tous les habitants de la Mojave avaient les cheveux bleu-vert.
     pub hair: bool,
+    /// Teinte imposée par le personnage qui porte le maillage, à la moitié de sa valeur : la
+    /// couleur `HCLR` d'une chevelure, ou la couleur de peau d'une main.
+    ///
+    /// Le moteur d'origine module ses textures de personnage au double (`base × teinte × 2`) :
+    /// une teinte de 127 laisse la texture telle quelle, et une peau plus claire que la texture
+    /// reste ainsi possible. Les couleurs par sommet, elles, ne dépassent pas 255 — d'où la moitié
+    /// ici, et le doublement dans le shader.
+    pub tint: Option<[u8; 3]>,
     /// Opacité de base (`NiMaterialProperty.Alpha`), entre 0 et 1. N'a d'effet que si le
     /// matériau est mélangé : sans `NiAlphaProperty`, le moteur d'origine l'ignore aussi.
     pub alpha: f32,
@@ -179,6 +187,7 @@ impl Default for NifMaterial {
             unlit: false,
             grass: false,
             hair: false,
+            tint: None,
             alpha: 1.0,
             glow: None,
             emissive: 1.0,
@@ -517,6 +526,9 @@ pub struct NifSubMesh {
     pub dismember_cap: bool,
     /// Attache au squelette, pour les corps et les vêtements. `None` pour tout le décor.
     pub skin: Option<SkinBinding>,
+    /// Nom de la forme dans le fichier. Une coiffure en porte deux, `NoHat` et `Hat` : la
+    /// chevelure entière, et celle qui reste sous un chapeau.
+    pub name: String,
 }
 
 impl NifSubMesh {
@@ -1897,6 +1909,8 @@ struct ShapeRef {
     skin_ref: i32,
     properties: Vec<i32>,
     flags: u32,
+    /// Nom de la forme dans la table des chaînes, ou -1.
+    name: i32,
 }
 
 /// Un `NiParticleSystem` repéré dans le fichier, avant résolution de ses modificateurs.
@@ -2051,6 +2065,7 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
                         skin_ref: c.read_i32().unwrap_or(-1),
                         properties: av.properties,
                         flags: av.flags,
+                        name: av.name,
                     });
                 }
             }
@@ -3517,6 +3532,7 @@ fn parse_tri_shape_data(c: &mut Cursor, bs_version: u32) -> Result<NifSubMesh, N
         animation: SubMeshAnimation::default(),
         dismember_cap: false,
         skin: None,
+        name: String::new(),
     })
 }
 
@@ -3564,6 +3580,7 @@ fn parse_tri_strips_data(c: &mut Cursor, bs_version: u32) -> Result<NifSubMesh, 
         animation: SubMeshAnimation::default(),
         dismember_cap: false,
         skin: None,
+        name: String::new(),
     })
 }
 
@@ -4069,6 +4086,11 @@ pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
         sub.material = resolve_material(&idx, &properties);
         sub.animation = resolve_animation(&idx, &properties);
         sub.animation.motion = node_motion_chain(&idx, shape.index);
+        sub.name = usize::try_from(shape.name)
+            .ok()
+            .and_then(|n| header.strings.get(n))
+            .cloned()
+            .unwrap_or_default();
         sub.dismember_cap = usize::try_from(shape.skin_ref)
             .is_ok_and(|skin| idx.dismember_caps.contains(&skin));
         sub.skin =
@@ -4199,6 +4221,7 @@ fn build_particle_system(
             skin_ref: -1,
             properties: system.properties.clone(),
             flags: 0,
+            name: -1,
         },
     );
     let material = resolve_material(idx, &properties);
