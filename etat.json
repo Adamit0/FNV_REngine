@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T08:54:53Z",
+  "updated": "2026-12-20T09:03:14Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "active",
-      "task": "Préversion Windows x64",
-      "detail": "Test du comparateur et des trois raccourcis. Préparation du ZIP Windows avec le contrôle complet de Data.",
-      "stamp": "2026-12-20T08:54:53Z",
-      "ref": "2c602940e958755d0205774e6240f8861dd832e2"
+      "status": "done",
+      "task": "Préversion Windows publiée",
+      "detail": "Le kit Windows, le comparateur et les tests sont disponibles. 433 tests réussis par cible. Sur données fictives, les 5 733 versions vérifiées après 28 changements de configuration correspondent à la simulation.",
+      "stamp": "2026-12-20T09:03:14Z",
+      "ref": "v0.2.0-inspecteur.3"
     },
     {
       "id": "inspection",
@@ -54,6 +54,27 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T09:02:41Z",
+      "release",
+      "Troisième préversion Windows x64 avec FaceGen et contrôle complet de Data",
+      "v0.2.0-inspecteur.3",
+      "Windows x64"
+    ],
+    [
+      "2026-12-20T09:02:28Z",
+      "tests",
+      "5 733 versions vérifiées sur 28 configurations avec le programme téléchargé",
+      "2c602940e958755d0205774e6240f8861dd832e2",
+      "Windows sous Wine"
+    ],
+    [
+      "2026-12-20T09:00:27Z",
+      "code",
+      "Distribution du kit Windows, du comparateur et des tests",
+      "427e752426e104b1cff95378d0e36fc8824b49d5",
+      "downloads/windows-x64"
+    ],
     [
       "2026-12-20T08:54:08Z",
       "tests",
@@ -189,6 +210,12 @@
     ]
   ],
   "releases": [
+    [
+      "v0.2.0-inspecteur.3",
+      "2026-12-20T09:02:41Z",
+      "Contrôle complet de Data et FaceGen",
+      "427e752426e104b1cff95378d0e36fc8824b49d5"
+    ],
     [
       "v0.2.0-inspecteur.2",
       "2026-12-20T07:01:17Z",
