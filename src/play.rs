@@ -751,7 +751,7 @@ impl App {
             self.audio.stop_voice(id);
         }
         if let Cue::Play(Some(clip)) = cue {
-            self.voice = self.audio.play_clip(clip);
+            self.voice = self.audio.play_clip(clip, crate::audio::mixer::Bus::Speech);
         }
     }
 

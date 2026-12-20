@@ -212,7 +212,7 @@ fn stamp() -> u128 {
         .unwrap_or_default()
         .as_nanos()
 }
-fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
+pub(crate) fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

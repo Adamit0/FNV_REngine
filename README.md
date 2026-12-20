@@ -20,6 +20,23 @@ Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom
 **Échap** rend immédiatement la main. Après les présentations, vous pouvez explorer la maison.
 La suite de la création du personnage et les tests du docteur restent à implémenter.
 
+## Volumes
+
+Ouvrez **Options → Audio** depuis le menu principal ou la pause. Avec les fichiers XML
+du jeu, `cargo run --release -- --menu audio` y mène directement.
+
+Sélectionnez une ligne avec **↑ ↓** et réglez le volume avec **← →**, la molette
+ou en faisant glisser la jauge. Le son change immédiatement. **R** ou **Par défaut**
+rétablit les cinq volumes de l’installation. **Échap** remonte d’un écran.
+
+En quittant la page, REngine enregistre les changements dans
+`Documents/My Games/FalloutNV/REngine/Audio.ini` du profil courant.
+Les fichiers de configuration de Fallout restent intacts.
+
+Pour vérifier les jauges avec vos propres XML et polices, lancez
+`cargo test --release installed_audio_menu -- --ignored`. Si nécessaire, indiquez
+le dossier `Data` dans la variable d’environnement `FNV_DATA` avant le test.
+
 ## Sauvegarder et charger
 
 **Continuer** reprend la partie la plus récente. **Charger** affiche les parties REngine
