@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T20:00:46Z",
+  "updated": "2026-12-20T20:14:23Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Démarrage et lecture des parties",
-      "detail": "Je mesure le coût de la lecture des en-têtes avec de nombreux fichiers de test. Les parcours Charger et Continuer, puis F5 et F9, passent sur le paquet Linux.",
-      "stamp": "2026-12-20T20:00:46Z",
+      "task": "Vérification du paquet Linux",
+      "detail": "Je recompile avec la correction des chemins relatifs de Data. Six profils donnent le même rendu du menu sous Linux et via les exécutables Windows sous Wine.",
+      "stamp": "2026-12-20T20:14:23Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T20:14:23Z",
+      "tests",
+      "Les 22 profils du test du menu donnent des captures identiques avant et après l’optimisation locale, dont le profil de 2 000 parties.",
+      "atelier/suivi",
+      "Menu Charger"
+    ],
     [
       "2026-12-20T20:00:46Z",
       "tests",
