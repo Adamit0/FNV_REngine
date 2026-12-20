@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "updated": "2026-12-20T08:29:10Z",
+  "agents": [
+    {
+      "id": "codex",
+      "title": "Codex",
+      "role": "Développement",
+      "status": "active",
+      "task": "Atelier 3D à distance",
+      "detail": "Construction du bureau interactif et du fil des contributions de REngine.",
+      "stamp": "2026-12-20T08:29:10Z",
+      "ref": "atelier/suivi"
+    },
+    {
+      "id": "inspection",
+      "title": "Inspection",
+      "role": "Analyse",
+      "status": "done",
+      "task": "Priorité des archives",
+      "detail": "La priorité entre les archives du jeu, les extensions et les mods est documentée dans le correctif de la PR n° 1.",
+      "stamp": "2026-12-20T04:45:16Z",
+      "ref": "pr1"
+    },
+    {
+      "id": "index",
+      "title": "Optimisation",
+      "role": "Performances",
+      "status": "done",
+      "task": "Indexation des BSA",
+      "detail": "Le moteur normalise le nom du dossier une seule fois pour tous les fichiers qui y sont rangés.",
+      "stamp": "2026-12-20T06:03:18Z",
+      "ref": "aae00b595bda80f1985713a7370b1dbb201d8492"
+    },
+    {
+      "id": "tests",
+      "title": "Validation",
+      "role": "Tests",
+      "status": "done",
+      "task": "Vérification des archives",
+      "detail": "Le banc de test vérifie les chemins et le contenu avec des archives fictives. Les scripts sont disponibles avec la préversion Windows.",
+      "stamp": "2026-12-20T07:01:17Z",
+      "ref": "v0.2.0-inspecteur.2"
+    },
+    {
+      "id": "review",
+      "title": "Relecture",
+      "role": "Revue de code",
+      "status": "done",
+      "task": "Noms de fichiers en double",
+      "detail": "Quand plusieurs graphies coexistent, le moteur privilégie le nom officiel. La proposition reste consultable sur GitHub.",
+      "stamp": "2026-12-20T04:45:16Z",
+      "ref": "145bf063f226f466d7e93697e08216e1cf961f65"
+    }
+  ],
+  "events": [
+    [
+      "2026-12-20T08:16:40Z",
+      "code",
+      "Intégration de FaceGen à la préversion Windows",
+      "585c1bad995581dbaeb56dc24e5c122a84343cf4",
+      "preview/windows-x64"
+    ],
+    [
+      "2026-12-20T08:16:35Z",
+      "code",
+      "Partage de la teinte du torse et des mains",
+      "4e9f0752a4db64f62674d431fe8b38d32c04d7ab",
+      "perf/facegen"
+    ],
+    [
+      "2026-12-20T08:00:54Z",
+      "code",
+      "Création des rapports par glisser-déposer",
+      "0bb9e813b1e61433a79637467ffdf27a66c595e8",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T07:59:56Z",
+      "code",
+      "Vérification des copies de plugins et d’archives",
+      "9eb4051670ef6ad35ccf2479bf79b74dc3b4a7a1",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T07:52:49Z",
+      "code",
+      "Comparaison de deux inventaires hors ligne",
+      "66b6522da5ddeb558336a623df8cb8b4a46e356e",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T07:46:11Z",
+      "upstream",
+      "PainDe0Mie ajoute les visages, les cheveux et les yeux",
+      "631b084764be2e6740a2e7bfdd1a189e4fa44d66",
+      "main"
+    ],
+    [
+      "2026-12-20T07:30:21Z",
+      "code",
+      "Détection des flux compressés incomplets",
+      "7e98d4503863d96adebd005033aaf7c3c160e05e",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T07:01:17Z",
+      "release",
+      "Deuxième préversion Windows x64",
+      "v0.2.0-inspecteur.2",
+      "Windows x64"
+    ],
+    [
+      "2026-12-20T06:53:23Z",
+      "code",
+      "Prise en charge des espaces dans les commandes",
+      "52e861b210c87a61056f7488341081a19b40eddb",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T06:17:03Z",
+      "release",
+      "Première préversion de l’inspecteur",
+      "v0.2.0-inspecteur.1",
+      "Windows x64"
+    ],
+    [
+      "2026-12-20T06:03:18Z",
+      "code",
+      "Accélération de l’indexation des archives",
+      "aae00b595bda80f1985713a7370b1dbb201d8492",
+      "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T04:45:16Z",
+      "review",
+      "Correction de la casse des noms officiels",
+      "pr1",
+      "PR #1"
+    ]
+  ],
+  "releases": [
+    [
+      "v0.2.0-inspecteur.2",
+      "2026-12-20T07:01:17Z",
+      "Comparateur de mods et console",
+      "0ef83d4acdbddebddfdc7390fab57f162562bf26"
+    ],
+    [
+      "v0.2.0-inspecteur.1",
+      "2026-12-20T06:17:03Z",
+      "Inspecteur de ressources",
+      "0ef83d4acdbddebddfdc7390fab57f162562bf26"
+    ]
+  ],
+  "pr": "open"
+}
