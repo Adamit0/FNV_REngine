@@ -28,6 +28,15 @@ pub const IMAGE_KEY: &str = "<cinematique>";
 /// La cinématique d'ouverture, celle que `VCG00` lance par `PlayBink "FNVIntro.bik"`.
 pub const INTRO: &str = "FNVIntro.bik";
 
+/// Lecture et captures partagent la même ouverture. Même pour une seule image,
+/// inutile de copier toute la vidéo en mémoire.
+pub(crate) fn map_video(data: &Path, name: &str) -> Result<memmap2::Mmap, String> {
+    let file = crate::vfs::open_video(data, name)
+        .map_err(|e| format!("{} : {e}", data.join("Video").join(name).display()))?;
+    // SAFETY : les vidéos du jeu ne sont pas réécrites pendant qu'on les lit.
+    unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())
+}
+
 /// Images décodées d'avance. Trois suffisent à absorber un à-coup du fil de décodage ; davantage
 /// ne ferait que tenir 3,7 Mo de mémoire de plus par image.
 const AHEAD: usize = 3;
@@ -60,10 +69,7 @@ impl Drop for Movie {
 impl Movie {
     /// Ouvre une vidéo de `Data\Video` et lance son décodage.
     pub fn open(data: &Path, name: &str) -> Result<Self, String> {
-        let path = data.join("Video").join(name);
-        let file = std::fs::File::open(&path).map_err(|e| format!("{} : {e}", path.display()))?;
-        // SAFETY : les vidéos du jeu ne sont pas réécrites pendant qu'on les lit.
-        let map = Arc::new(unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?);
+        let map = Arc::new(map_video(data, name)?);
         let header = Arc::new(bink::parse_header(&map)?);
         println!(
             "[Vidéo] {name} : {}x{}, {} images ({:.0} s), {} piste(s) son.",
@@ -189,8 +195,7 @@ impl Movie {
     /// Décode d'un trait l'image affichée à `seconds` : pour une capture, qui n'a pas le temps
     /// d'attendre.
     pub fn frame_at(data: &Path, name: &str, seconds: f64) -> Result<(Vec<u8>, u32, u32), String> {
-        let path = data.join("Video").join(name);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{} : {e}", path.display()))?;
+        let bytes = map_video(data, name)?;
         let header = bink::parse_header(&bytes)?;
         let target = ((seconds / header.frame_duration()) as usize).min(header.frames.len() - 1);
         let mut decoder = VideoDecoder::new(&header);

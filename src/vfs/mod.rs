@@ -320,10 +320,43 @@ impl VirtualFileSystem {
     }
 }
 
+/// Les vidéos sont lues directement sur disque, même sans monter les archives (commande `bink`).
+pub(crate) fn open_video(data: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    use std::fs::File;
+
+    // Ne pas parcourir Data pour le chemin habituel, ni masquer un refus d'accès.
+    let missing = match File::open(data.join("Video").join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+        result => return result,
+    };
+
+    // Sur un disque sensible à la casse, Video et video peuvent coexister.
+    // À chaque niveau, le nom exact gagne, puis la première variante par ordre lexical.
+    let mut dirs: Vec<_> = data
+        .read_dir()?
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case("Video") && e.path().is_dir())
+        .map(|e| (e.file_name() != "Video", e.path()))
+        .collect();
+    dirs.sort_unstable();
+    for (_, dir) in dirs {
+        let found = dir
+            .read_dir()?
+            .flatten()
+            .filter(|e| e.file_name().eq_ignore_ascii_case(name) && e.path().is_file())
+            .map(|e| (e.file_name() != name, e.path()))
+            .min();
+        if let Some((_, path)) = found {
+            return File::open(path);
+        }
+    }
+    Err(missing)
+}
+
 /// Parcourt récursivement `Data\` pour indexer les fichiers libres, en ignorant les archives
-/// elles-mêmes et les gros dossiers qui ne contiennent aucun asset qu'on sait charger.
+/// elles-mêmes et les dossiers lus séparément ou inutilisés.
 fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
-    /// Dossiers dont le moteur ne sait rien tirer, et qui pèsent lourd sur le disque.
+    /// Dossiers hors de l'index. Les vidéos sont ouvertes à la demande par `open_video`.
     ///
     /// `Music\` et `Sound\` en faisaient partie tant qu'il n'y avait pas de son : ils y sont
     /// rentrés le jour où il a fallu jouer les 199 musiques et les 48 chansons de radio que le
@@ -419,5 +452,38 @@ mod tests {
         // Le gagnant est écrit en dernier pour les disques insensibles à la casse.
         assert_eq!(read_marker(&[("update.bsa", 1), ("UPDATE.BSA", 2)]), [2]);
         assert_eq!(read_marker(&[("UPDATE.BSA", 2), ("Update.bsa", 3)]), [3]);
+    }
+
+    fn read_video(files: &[(&str, &str)]) -> std::io::Result<String> {
+        let id = std::thread::current().id();
+        let data = std::env::temp_dir().join(format!("fnv-video-{}-{id:?}", std::process::id()));
+        fs::create_dir(&data).unwrap();
+        for &(path, marker) in files {
+            let path = data.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, marker).unwrap();
+        }
+        let result = super::open_video(&data, "Intro.bik").and_then(std::io::read_to_string);
+        fs::remove_dir_all(data).unwrap();
+        result
+    }
+
+    #[test]
+    fn finds_video_with_mixed_case_directory_and_file() {
+        assert_eq!(read_video(&[("vIdeo/iNTRO.Bik", "film")]).unwrap(), "film");
+        let missing = read_video(&[("Video/Intro.bik.bak", "copie")]).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn prefers_exact_video_then_a_stable_variant() {
+        let files = [
+            ("video/Intro.bik", "autre dossier"),
+            ("Video/intro.bik", "minuscule"),
+            ("Video/INTRO.BIK", "majuscule"),
+            ("Video/Intro.bik", "exact"),
+        ];
+        assert_eq!(read_video(&files[..3]).unwrap(), "majuscule");
+        assert_eq!(read_video(&files).unwrap(), "exact");
     }
 }
