@@ -286,29 +286,23 @@ impl TextureManager {
     }
 }
 
-/// Niveaux à envoyer, en gardant au moins le plus petit niveau utilisable.
-///
-/// Pour un format par blocs, wgpu exige que la largeur et la hauteur d'une copie soient des
-/// multiples de la taille de bloc (4). Les derniers niveaux d'une chaîne complète (2x2, 1x1)
-/// ne le sont pas et font échouer la validation, alors qu'ils ne représentent qu'une poignée
-/// d'octets : on s'arrête au dernier niveau qui reste aligné.
+/// Seul le premier niveau doit avoir des dimensions multiples du bloc pour
+/// créer la texture. Les suivants restent utiles au loin, jusqu'au texel 1×1.
 fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Range<u32>> {
-    let mut end = img.mip_count();
+    let end = img.mip_count();
+    let mut aligned = end;
     if img.format.is_block_compressed() {
-        end = (0..end)
+        aligned = (0..end)
             .take_while(|&i| img.mip(i as usize).is_some_and(|(w, h, _)| w % 4 == 0 && h % 4 == 0))
             .count() as u32;
     }
-    let last = end.checked_sub(1)?;
-    if skip == 0 || last == 0 {
-        return Some(0..end);
-    }
+    let last = aligned.checked_sub(1)?;
     let interface = key.starts_with(UI_PREFIX)
         || key
             .split(['/', '\\'])
             .any(|part| ["menus", "fonts", "interface"].iter().any(|name| part.eq_ignore_ascii_case(name)));
-    let first = if interface { 0 } else { skip.min(last) };
-    Some(first..end)
+    // Les menus et les polices gardent exactement leur échantillonnage.
+    Some(if interface { 0..aligned } else { skip.min(last)..end })
 }
 
 fn write_level(
@@ -333,7 +327,9 @@ fn write_level(
             bytes_per_row: Some(format.bytes_per_row(width)),
             rows_per_image: Some(format.rows(height)),
         },
-        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        // Un mip BC1 de 2×2 occupe un bloc physique de 4×4. La copie porte
+        // sur le bloc entier, le shader voit toujours les dimensions logiques.
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 }.physical_size(texture.format()),
     );
 }
 
@@ -384,16 +380,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn texture_quality_stops_at_the_last_aligned_level() {
+    fn texture_quality_starts_on_a_block_and_keeps_the_smallest_mips() {
         let levels = [32u32, 16, 8, 4, 2, 1].map(|n| (n, n, vec![0; (n.div_ceil(4).pow(2) * 8) as usize]));
         let image = dds::DdsImage::from_levels(DdsFormat::Bc1, levels.to_vec(), true);
         for skip in 0..=2 {
-            assert_eq!(mip_levels(&image, "sol.dds", skip), Some(skip..4));
+            assert_eq!(mip_levels(&image, "sol.dds", skip), Some(skip..6));
+            assert_eq!(mip_levels(&image, "ui:sol.dds", skip), Some(0..4));
         }
         let short = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[2..].to_vec(), false);
-        assert_eq!(mip_levels(&short, "sol.dds", 2), Some(1..2));
+        assert_eq!(mip_levels(&short, "sol.dds", 2), Some(1..4));
         let tiny = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[4..].to_vec(), false);
         assert_eq!(mip_levels(&tiny, "sol.dds", 2), None);
+    }
+
+    #[test]
+    fn a_narrow_texture_keeps_the_tail_even_if_the_short_side_is_under_four() {
+        let levels = [(16, 8), (8, 4), (4, 2), (2, 1), (1, 1)];
+        let format = DdsFormat::Bc3;
+        let mips = levels.map(|(w, h)| (w, h, vec![0; (format.bytes_per_row(w) * format.rows(h)) as usize]));
+        let image = dds::DdsImage::from_levels(format, mips.to_vec(), false);
+        assert_eq!(mip_levels(&image, "sol.dds", 2), Some(1..5));
+        assert_eq!(mip_levels(&image, "fonts/sol.dds", 0), Some(0..2));
     }
 
     #[test]
