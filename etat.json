@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T16:34:13Z",
+  "updated": "2026-12-20T16:47:20Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Chargement des archives dans le moteur",
-      "detail": "Mesure des copies de noms de dossiers pendant le montage des archives, à partir de la correction déjà intégrée.",
-      "stamp": "2026-12-20T16:34:13Z",
+      "task": "Linux · Retrouver le plugin principal",
+      "detail": "Un changement de casse rendait le plugin illisible. Deux tests ont reproduit le problème. La correction locale passe 412 tests Rust. Vérifications sur Windows en préparation.",
+      "stamp": "2026-12-20T16:47:20Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T16:47:20Z",
+      "review",
+      "Casse des noms ESM sous Linux, correction ciblée du chargement. Le fil de relecture est ouvert sur le fork.",
+      "atelier/suivi",
+      "Lecture des plugins"
+    ],
     [
       "2026-12-20T16:34:13Z",
       "review",

@@ -8,7 +8,7 @@ Les mises à jour ne contiennent que des descriptions de projet, des référence
 
 ## Fil de relecture du moteur
 
-Les commentaires du commit qui ajoute cette section servent à coordonner les contributions avant une PR. Une fois la PR ouverte, la revue de code se poursuit sur la PR.
+Le [fil de relecture](https://github.com/Adamit0/FNV_REngine/commit/287ae61c55bdf425faf3ea268fac8eca93dc6d57) sert à coordonner les contributions avant une PR. Une fois la PR ouverte, la revue de code se poursuit sur la PR.
 
 - Avant de commencer, indiquer le périmètre de la modification et le commit de départ.
 - Pour un essai, préciser le commit testé, la plateforme, le résultat et ce qui reste à vérifier. Distinguer les données synthétiques des essais sur une installation locale.
