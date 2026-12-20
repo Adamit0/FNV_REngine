@@ -1240,6 +1240,11 @@ pub struct NifModel {
     pub particle_systems: Vec<NifParticleSystem>,
     /// Ce contre quoi le joueur bute. Vide pour la végétation, qui se traverse.
     pub collision: CollisionMesh,
+    /// La transformation propre du nœud racine, telle que le fichier la donne. Les sommets ne
+    /// la portent pas — une référence posée dans le monde la remplace —, mais une pièce accrochée
+    /// à un os, comme les yeux à la tête, la garde : c'est elle qui l'oriente dans le repère de
+    /// l'os. `None` quand elle vaut l'identité ou que le fichier n'a pas de nœud.
+    pub root: Option<NifTransform>,
 }
 
 impl NifModel {
@@ -1316,6 +1321,15 @@ impl NifTransform {
             translation: [0.0, 0.0, 0.0],
             scale: 1.0,
         }
+    }
+
+    /// Vrai si la transformation ne change rien, aux arrondis du fichier près.
+    pub fn is_identity(&self) -> bool {
+        let identity = Self::identity();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        (0..3).all(|r| (0..3).all(|c| near(self.rotation[r][c], identity.rotation[r][c])))
+            && self.translation.iter().all(|&t| near(t, 0.0))
+            && near(self.scale, 1.0)
     }
 
     /// Compose la transformation d'un enfant (exprimée dans l'espace de son parent) avec celle
@@ -1853,6 +1867,8 @@ struct FloatController {
 /// Tout ce qu'on a pu extraire des blocs du fichier lors du survol initial.
 #[derive(Default)]
 struct BlockIndex {
+    /// Transformation du premier nœud racine, avant qu'elle ne soit remise à l'identité.
+    root: Option<NifTransform>,
     /// Transformation locale des nœuds et des formes.
     transforms: HashMap<usize, NifTransform>,
     /// Propriétés portées par les nœuds. Elles s'appliquent à tout leur sous-arbre : c'est la
@@ -2321,8 +2337,11 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
     // retourne leurs murs vers l'extérieur : l'intérieur s'ouvre alors sur le ciel par pans
     // entiers. Les murs voisins, eux, sans rotation dans le fichier, tombaient juste, si bien
     // que les trous suivaient exactement ces pièces-là.
+    // Une pièce accrochée à un os, elle, la garde : on la met de côté pour elle (voir
+    // `NifModel::root`).
     let roots: Vec<usize> =
         idx.transforms.keys().copied().filter(|i| !idx.parents.contains_key(i)).collect();
+    idx.root = roots.iter().min().and_then(|i| idx.transforms.get(i)).copied().filter(|t| !t.is_identity());
     for root in roots {
         idx.transforms.insert(root, NifTransform::identity());
     }
@@ -4128,7 +4147,7 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
     let header = parse_header(&mut c)?;
     let idx = index_blocks(&mut c, &header);
 
-    let mut model = NifModel { collision: resolve_collision(&idx), ..Default::default() };
+    let mut model = NifModel { collision: resolve_collision(&idx), root: idx.root, ..Default::default() };
     let mut owners = Vec::new();
 
     for shape in &idx.shapes {
@@ -5208,6 +5227,9 @@ mod tests {
         let model = parse(&nif).expect("doit parser");
         assert_eq!(model.submeshes[0].positions[0], [0.0, 0.0, 0.0]);
         assert_eq!(model.submeshes[0].positions[1], [1.0, 0.0, 0.0]);
+        // Elle reste à part pour une pièce accrochée à un os.
+        let root = model.root.expect("la racine déplacée est gardée");
+        assert!(!root.is_identity());
     }
 
     #[test]
