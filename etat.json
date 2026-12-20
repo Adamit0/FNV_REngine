@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:48:12Z",
+  "updated": "2026-12-20T21:57:59Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Mesure de la rotation en jeu",
-      "detail": "Menu principal et pause testés sur six résolutions. Je vérifie maintenant les angles de caméra avec une souris virtuelle et des sauvegardes de test.",
-      "stamp": "2026-12-20T21:48:12Z",
+      "task": "Commandes et affichage",
+      "detail": "Le clic des menus et le nouveau code de Pain coexistent. 437 tests Linux et deux essais du XML réussis. Essais Windows en cours.",
+      "stamp": "2026-12-20T21:57:59Z",
       "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:57:59Z",
+      "tests",
+      "42 rotations mesurées en vol libre. Écart maximal de 0,00000018 radian sur les sauvegardes de test.",
+      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+      "Commandes"
+    ],
     [
       "2026-12-20T21:48:12Z",
       "tests",
