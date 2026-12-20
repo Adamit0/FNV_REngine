@@ -17,8 +17,16 @@ La fin normale de la vidéo et l’absence du fichier vidéo mènent au même r�
 
 Chez Doc Mitchell, **Espace**, **Entrée** ou un **clic gauche** avancent d’une réplique.
 Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom par défaut.
-**Échap** rend immédiatement la main. Après les présentations, vous pouvez explorer la maison.
-La suite de la création du personnage et les tests du docteur restent à implémenter.
+**Échap** rend immédiatement la main. La création du personnage suit celle du jeu :
+le Reflectron pour l'apparence, la machine Vit-o-Matic pour le S.P.E.C.I.A.L., puis les
+compétences de prédilection et les traits.
+
+## Armes
+
+Une arme s'équipe depuis l'onglet **Objets** du Pip-Boy avec **Entrée**. Le **clic gauche**
+la sort puis tire, **R** recharge. Le compteur de munitions s'affiche sous la jauge des PA.
+À Goodsprings, les bouteilles de Sunny Smiles comptent les tirs comme dans le jeu.
+Les dégâts aux personnages et l'arme vue en main restent à implémenter.
 
 ## Volumes
 
