@@ -149,6 +149,19 @@ pub enum Func {
     EnableFastTravel,
     ShowWarning,
     DoLoop,
+
+    // --- Le début du jeu : la maison de Doc Mitchell. ---
+    IsCurrentFurnitureRef,
+    IsTalking,
+    IsPlayerTagSkill,
+    GetIsSex,
+    SexChange,
+    GetPlayerName,
+    ShowRaceMenu,
+    ShowLoveTesterMenu,
+    SetTagSkills,
+    ShowTraitMenu,
+    SetHardcore,
 }
 
 /// Ce que le moteur sait faire de la fonction.
@@ -250,9 +263,15 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("sendassaultalarm", Func::SendAssaultAlarm, Support::Pending("pas de crime")),
     ("setrestrained", Func::SetRestrained, Support::Pending("l'IA n'obéit pas encore")),
     ("getinfaction", Func::GetInFaction, Support::Pending("les factions ne sont pas lues")),
-    ("setav", Func::SetAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
-    ("getav", Func::GetAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
-    ("modav", Func::ModAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
+    // Tenues pour le joueur seulement, dont la fiche existe ; un PNJ répond 0.
+    ("setav", Func::SetAV, Support::Kept),
+    ("setactorvalue", Func::SetAV, Support::Kept),
+    ("getav", Func::GetAV, Support::Kept),
+    ("getactorvalue", Func::GetAV, Support::Kept),
+    ("getbaseav", Func::GetAV, Support::Kept),
+    ("getbaseactorvalue", Func::GetAV, Support::Kept),
+    ("modav", Func::ModAV, Support::Kept),
+    ("modactorvalue", Func::ModAV, Support::Kept),
     ("restoreav", Func::RestoreAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
     ("playgroup", Func::PlayGroup, Support::Pending("les animations ne se déclenchent pas au script")),
     ("playidle", Func::PlayIdle, Support::Pending("les animations ne se déclenchent pas au script")),
@@ -264,19 +283,19 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("applyimagespacemodifier", Func::ApplyImageSpaceModifier, Support::Pending("pas d'effet d'image")),
     ("imod", Func::ApplyImageSpaceModifier, Support::Pending("pas d'effet d'image")),
     ("removeme", Func::RemoveMe, Support::Pending("un objet dans un sac ne porte pas de script")),
-    ("evp", Func::EVP, Support::Pending("l'IA ne réévalue pas ses paquets")),
+    ("evp", Func::EVP, Support::Kept),
     ("showbartermenu", Func::ShowBarterMenu, Support::Pending("pas d'échange")),
     ("getreputationthreshold", Func::GetReputationThreshold, Support::Pending("seuils de réputation non lus")),
     ("setlevel", Func::SetLevel, Support::Pending("pas de niveaux de PNJ")),
-    ("say", Func::Say, Support::Pending("pas de dialogue")),
-    ("sayto", Func::SayTo, Support::Pending("pas de dialogue")),
+    ("say", Func::Say, Support::Kept),
+    ("sayto", Func::SayTo, Support::Kept),
     // Les plus appelées de celles que le moteur ignorait encore complètement. Les nommer ne les
     // implémente pas — mais un appel *reconnu* et un appel *inconnu* ne veulent pas dire la même
     // chose : le premier attend un sous-système qui n'existe pas, le second dit qu'on n'a pas
     // compris le jeu. Sans cette distinction, la liste des vraies inconnues reste illisible.
-    ("addscriptpackage", Func::AddScriptPackage, Support::Pending("l'IA ne reçoit pas d'ordre au script")),
-    ("removescriptpackage", Func::RemoveScriptPackage, Support::Pending("l'IA ne reçoit pas d'ordre au script")),
-    ("resetai", Func::ResetAI, Support::Pending("l'IA ne se réinitialise pas")),
+    ("addscriptpackage", Func::AddScriptPackage, Support::Kept),
+    ("removescriptpackage", Func::RemoveScriptPackage, Support::Kept),
+    ("resetai", Func::ResetAI, Support::Kept),
     ("addtofaction", Func::AddToFaction, Support::Pending("les factions ne sont pas lues")),
     ("removefromfaction", Func::RemoveFromFaction, Support::Pending("les factions ne sont pas lues")),
     ("placeatme", Func::PlaceAtMe, Support::Pending("rien ne peut apparaître en cours de partie")),
@@ -295,7 +314,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("stopcombatalarmonactor", Func::StopCombatAlarmOnActor, Support::Pending("pas de combat")),
     ("setunconscious", Func::SetUnconscious, Support::Pending("pas d'état d'inconscience")),
     ("setplayerteammate", Func::SetPlayerTeammate, Support::Pending("pas de compagnons")),
-    ("startconversation", Func::StartConversation, Support::Pending("pas de dialogue")),
+    ("startconversation", Func::StartConversation, Support::Kept),
     ("addperk", Func::AddPerk, Support::Pending("pas d'aptitudes")),
     ("removeperk", Func::RemovePerk, Support::Pending("pas d'aptitudes")),
     ("hasperk", Func::HasPerk, Support::Pending("pas d'aptitudes")),
@@ -309,6 +328,20 @@ const TABLE: &[(&str, Func, Support)] = &[
     // traite comme un appel. La nommer ici évite qu'elle passe pour une fonction manquante — mais
     // c'est bien l'analyseur qu'il faudra étendre, pas cette table.
     ("do", Func::DoLoop, Support::Pending("les boucles `do … while` de NVSE ne sont pas analysées")),
+    // Le réveil chez Doc Mitchell : ce que la quête VCG01 appelle, et qui n'a de sens qu'une
+    // fois les dialogues et les meubles en place.
+    ("iscurrentfurnitureref", Func::IsCurrentFurnitureRef, Support::Kept),
+    ("istalking", Func::IsTalking, Support::Kept),
+    ("isplayertagskill", Func::IsPlayerTagSkill, Support::Kept),
+    ("getissex", Func::GetIsSex, Support::Kept),
+    ("sexchange", Func::SexChange, Support::Kept),
+    ("getplayername", Func::GetPlayerName, Support::Kept),
+    ("showracemenu", Func::ShowRaceMenu, Support::Kept),
+    ("showlovetestermenuparams", Func::ShowLoveTesterMenu, Support::Kept),
+    ("showlovetestermenu", Func::ShowLoveTesterMenu, Support::Kept),
+    ("settagskills", Func::SetTagSkills, Support::Kept),
+    ("showtraitmenu", Func::ShowTraitMenu, Support::Kept),
+    ("sethardcore", Func::SetHardcore, Support::Kept),
 ];
 
 /// Le dictionnaire des fonctions, construit une fois.

@@ -838,6 +838,16 @@ impl Cast {
         self.crowd.people().iter().map(|who| who.position).collect()
     }
 
+    /// Chaque habitant par sa référence, et où il se tient.
+    pub fn residents(&self) -> Vec<(u32, [f32; 3])> {
+        self.crowd.people().iter().map(|who| (who.reference, who.position)).collect()
+    }
+
+    /// Envoie un habitant vers un but, ou le fixe sur place : voir [`Crowd::direct`].
+    pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
+        self.crowd.direct(reference, goal, &self.navigation)
+    }
+
     /// Fait vivre les habitants proches du joueur, et dit combien le sont.
     ///
     /// Deux régimes : la **distribution**, qui réinstalle les géométries et ne se produit que
@@ -1493,6 +1503,7 @@ pub(super) fn enlist(
         actor_ref.base_id,
     );
     who.female = dressed.female;
+    who.reference = actor_ref.form_id;
     people.crowd.push(who);
 
     for model in &dressed.models {
@@ -1584,6 +1595,7 @@ fn place_actors(
             actor_ref.base_id,
         );
         who.female = outfit.female;
+        who.reference = actor_ref.form_id;
         who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks);
         stats.crowd.push(who);
 

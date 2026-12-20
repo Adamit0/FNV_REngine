@@ -24,6 +24,10 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+pub mod dialogue;
+
+pub use dialogue::{Condition, Info, Topic};
+
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use memmap2::Mmap;
 
@@ -128,6 +132,10 @@ pub struct Reference {
     /// Une boîte de munitions posée sur une étagère n'est pas vingt références mais une seule qui
     /// en vaut vingt : c'est ce nombre-là qui entre dans le sac quand on la ramasse.
     pub count: i32,
+    /// Le volume de la référence quand c'en est un (`XPRM`) : une boîte ou une sphère invisible
+    /// qui déclenche un script quand on y entre — le testeur d'énergie de Doc Mitchell, la porte
+    /// de sa maison.
+    pub primitive: Option<Primitive>,
 }
 
 /// L'autre bout d'une porte (`XTEL`).
@@ -759,6 +767,13 @@ pub struct Actor {
     /// vide, les paquets s'héritent sur une case cochée — et il faut la lire, parce qu'un
     /// figurant peut parfaitement n'avoir aucun paquet de son plein droit.
     pub template_flags: u16,
+    /// Type de voix (`VTCK`) : le dossier où sont rangées ses répliques enregistrées, et ce
+    /// qu'interroge `GetIsVoiceType`, la deuxième condition la plus fréquente des dialogues.
+    pub voice: u32,
+    /// Les factions (`SNAM`) et le rang dans chacune.
+    pub factions: Vec<(u32, i8)>,
+    /// La classe (`CNAM`).
+    pub class: u32,
 }
 
 /// Bit d'`ACBS.template_flags` : reprendre les paquets d'IA du patron.
@@ -1061,6 +1076,12 @@ pub struct Script {
     /// les deux listes doivent coïncider, sinon c'est que le source est périmé par rapport au
     /// bytecode, ou que notre analyseur a mal lu.
     pub variables: Vec<String>,
+    /// L'index que le compilateur a donné à chacune (`SLSD`), dans le même ordre.
+    ///
+    /// Les noms suffisent au script, mais pas aux conditions : `GetQuestVariable VCG01 13`
+    /// désigne la variable par cet index, qui n'est pas son rang — les index commencent à 1 et
+    /// sautent les variables effacées.
+    pub indices: Vec<u32>,
 }
 
 /// Une entrée de journal d'une étape de quête (`QUST.QSDT`).
@@ -1179,8 +1200,19 @@ pub struct EsmContents {
     /// « Chargement en cours. » — déjà traduits dans la langue de l'installation. Les lire plutôt
     /// que de les réécrire, c'est obtenir gratuitement la bonne langue et la bonne formulation.
     pub texts: HashMap<String, String>,
-    /// Première réponse (NAM1) de chaque INFO du dialogue de réveil, par FormID.
-    pub intro_lines: HashMap<u32, String>,
+    /// Les sujets de dialogue (`DIAL`), par FormID, chacun avec la liste de ses répliques.
+    pub topics: HashMap<u32, Topic>,
+    /// Les répliques (`INFO`), par FormID : 23 247 dans le jeu de base.
+    pub infos: HashMap<u32, Info>,
+    /// Les conditions de chaque paquet d'IA qui en porte : c'est par elles que Doc Mitchell
+    /// passe du chevet au testeur, puis à sa chaise, au fil des étapes de la quête.
+    pub package_conditions: HashMap<u32, Vec<Condition>>,
+    /// Le nom d'éditeur des types de voix (`VTYP`) : c'est aussi le nom du dossier des voix.
+    pub voice_types: HashMap<u32, String>,
+    /// Les messages qui ouvrent une boîte à boutons, par FormID.
+    pub message_boxes: HashMap<u32, MessageBox>,
+    /// Les listes de formes (`FLST`), par FormID.
+    pub form_lists: HashMap<u32, Vec<u32>>,
     /// Écrans de chargement du plugin, dans l'ordre du fichier.
     pub load_screens: Vec<LoadScreen>,
     /// Caractéristiques du personnage (`AVIF`), indexées par identifiant d'éditeur en minuscules.
@@ -1369,6 +1401,9 @@ impl EsmContents {
                 resolved.hair_color = parent.hair_color;
                 resolved.eyes = parent.eyes;
                 resolved.face_owner = next;
+                // Le type de voix fait partie des traits : un figurant qui reprend le visage de
+                // son patron en reprend aussi la voix.
+                resolved.voice = parent.voice;
                 traits = parent.template_flags & TEMPLATE_TRAITS != 0;
             }
             if resolved.race == 0 {
@@ -1377,6 +1412,12 @@ impl EsmContents {
             }
             if resolved.hair == 0 {
                 resolved.hair = parent.hair;
+            }
+            if resolved.voice == 0 {
+                resolved.voice = parent.voice;
+            }
+            if resolved.factions.is_empty() {
+                resolved.factions.clone_from(&parent.factions);
             }
             if resolved.inventory.is_empty() {
                 resolved.inventory.clone_from(&parent.inventory);
@@ -1739,6 +1780,10 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // Un paquet d'IA : ce qu'un personnage fait de sa journée.
             b"PACK" => {
                 out.packages.insert(form_id, parse_package(body));
+                let conditions = dialogue::parse_conditions(body);
+                if !conditions.is_empty() {
+                    out.package_conditions.insert(form_id, conditions);
+                }
             }
 
             b"SCPT" => {
@@ -1750,6 +1795,22 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"MESG" => {
                 if let Some(text) = string_subrecord(body, b"DESC").filter(|t| !t.is_empty()) {
                     out.messages.insert(form_id, text);
+                }
+                // `DNAM` bit 0 : une boîte au milieu de l'écran, qui attend un bouton, plutôt
+                // qu'une notification dans le coin. Les boutons sont les `ITXT`, dans l'ordre :
+                // leur rang est ce que `GetButtonPressed` rendra.
+                let boxed = subrecord(body, b"DNAM").filter(|d| !d.is_empty()).is_some_and(|d| d[0] & 1 != 0);
+                if boxed {
+                    out.message_boxes.insert(
+                        form_id,
+                        MessageBox {
+                            title: string_subrecord(body, b"FULL").unwrap_or_default(),
+                            buttons: subrecords(body)
+                                .filter(|&(sig, _)| sig == b"ITXT")
+                                .map(|(_, data)| decode_string(data))
+                                .collect(),
+                        },
+                    );
                 }
             }
 
@@ -1893,12 +1954,37 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
 
             // Le GRUP enfant porte le FormID du DIAL. Ne pas conserver en mémoire
             // les dizaines de milliers de répliques des autres conversations.
-            b"INFO" if groups.last().is_some_and(|group| {
-                group.kind == GRUP_TOPIC_CHILDREN
-                    && out.forms_by_name.get("vcg01intro") == Some(&group.label)
-            }) => {
-                if let Some(line) = string_subrecord(body, b"NAM1").filter(|s| !s.is_empty()) {
-                    out.intro_lines.insert(form_id, line);
+            b"DIAL" => {
+                let topic = dialogue::parse_topic(body);
+                let entry = out.topics.entry(form_id).or_default();
+                let infos = std::mem::take(&mut entry.infos);
+                *entry = Topic { infos, ..topic };
+            }
+
+            // Une réplique : le GRUP qui l'enveloppe porte le FormID de son sujet.
+            b"INFO" => {
+                if let Some(group) = groups.last().filter(|g| g.kind == GRUP_TOPIC_CHILDREN) {
+                    let topic = group.label;
+                    out.infos.insert(form_id, dialogue::parse_info(body, topic));
+                    out.topics.entry(topic).or_default().infos.push(form_id);
+                }
+            }
+
+            // Une liste de formes (`FLST`) : 28 % des conditions de dialogue demandent « la voix
+            // du locuteur est-elle dans cette liste ? » plutôt que de nommer une voix.
+            b"FLST" => {
+                out.form_lists.insert(
+                    form_id,
+                    subrecords(body)
+                        .filter(|&(sig, data)| sig == b"LNAM" && data.len() >= 4)
+                        .map(|(_, data)| u32_at(data, 0))
+                        .collect(),
+                );
+            }
+
+            b"VTYP" => {
+                if let Some(name) = string_subrecord(body, b"EDID") {
+                    out.voice_types.insert(form_id, name);
                 }
             }
 
@@ -2097,7 +2183,44 @@ fn parse_reference(
         radius_delta: f32_subrecord(body, b"XRDS"),
         linked: u32_subrecord(body, b"XLKR").unwrap_or(0),
         count: u32_subrecord(body, b"XCNT").map_or(1, |n| (n as i32).max(1)),
+        primitive: subrecord(body, b"XPRM").filter(|d| d.len() >= 32).map(|d| Primitive {
+            half: [f32_at(d, 0), f32_at(d, 4), f32_at(d, 8)],
+            sphere: u32_at(d, 28) == 2,
+        }),
     })
+}
+
+/// Un message qui attend une réponse (`MESG` à boîte).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageBox {
+    pub title: String,
+    pub buttons: Vec<String>,
+}
+
+/// Un volume de déclenchement (`XPRM`).
+///
+/// Les trois premiers flottants sont les **demi**-dimensions de la boîte, dans son repère : le
+/// volume du canapé de Doc Mitchell mesure 151 × 104 × 66 pour un canapé d'environ 140 unités de
+/// long posé en son milieu — la boîte le déborde donc de tous côtés, ce qui est le but. Suivent
+/// une couleur d'éditeur, un flottant inutilisé, puis le type : 1 boîte, 2 sphère.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Primitive {
+    pub half: [f32; 3],
+    pub sphere: bool,
+}
+
+impl Primitive {
+    /// Le point est-il dans le volume posé en `center`, tourné de `yaw` autour de la verticale ?
+    pub fn contains(&self, center: [f32; 3], yaw: f32, point: [f32; 3]) -> bool {
+        let d = [point[0] - center[0], point[1] - center[1], point[2] - center[2]];
+        if self.sphere {
+            return d.iter().map(|v| v * v).sum::<f32>() <= self.half[0] * self.half[0];
+        }
+        // Ramené dans le repère de la boîte : la rotation inverse de la sienne.
+        let (s, c) = (-yaw).sin_cos();
+        let local = [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
+        (0..3).all(|a| local[a].abs() <= self.half[a])
+    }
 }
 
 /// Décode un son (`SOUN`).
@@ -2483,6 +2606,12 @@ fn parse_actor(body: &[u8]) -> Actor {
         template_flags: subrecord(body, b"ACBS")
             .filter(|d| d.len() >= 24)
             .map_or(0, |d| u16_at(d, 22)),
+        voice: u32_subrecord(body, b"VTCK").unwrap_or(0),
+        factions: subrecords(body)
+            .filter(|&(sig, data)| sig == b"SNAM" && data.len() >= 5)
+            .map(|(_, data)| (u32_at(data, 0), data[4] as i8))
+            .collect(),
+        class: u32_subrecord(body, b"CNAM").unwrap_or(0),
     }
 }
 
@@ -2510,6 +2639,19 @@ fn parse_script(body: &[u8]) -> Script {
             .filter(|&(sig, _)| sig == b"SCVR")
             .map(|(_, data)| decode_string(data))
             .collect(),
+        // Chaque `SCVR` suit le `SLSD` de sa variable, qui commence par l'index.
+        indices: {
+            let mut index = 0;
+            let mut out = Vec::new();
+            for (sig, data) in subrecords(body) {
+                match sig {
+                    b"SLSD" if data.len() >= 4 => index = u32_at(data, 0),
+                    b"SCVR" => out.push(index),
+                    _ => {}
+                }
+            }
+            out
+        },
     }
 }
 
@@ -2988,21 +3130,28 @@ mod tests {
     }
 
     #[test]
-    fn intro_subtitles_belong_to_their_topic_only() {
+    fn infos_are_filed_under_their_topic_in_file_order() {
         let mut file = Vec::new();
         let mut topic = Vec::new();
         push_subrecord(&mut topic, b"EDID", b"VCG01Intro\0");
+        push_subrecord(&mut topic, b"DATA", &[1, 0]);
         push_record(&mut file, b"DIAL", 42, 0, &topic);
         let mut response = Vec::new();
+        let mut trdt = [0u8; 24];
+        trdt[12] = 1;
+        push_subrecord(&mut response, b"TRDT", &trdt);
         push_subrecord(&mut response, b"NAM1", b"R\xe9veil\0");
-        for id in [42, 43] {
-            let mut info = Vec::new();
-            push_record(&mut info, b"INFO", id + 100, 0, &response);
-            push_group(&mut file, GRUP_TOPIC_CHILDREN, id, &info);
+        let mut infos = Vec::new();
+        for id in [143, 142] {
+            push_record(&mut infos, b"INFO", id, 0, &response);
         }
+        push_group(&mut file, GRUP_TOPIC_CHILDREN, 42, &infos);
         let esm = parse_groups(&file, None);
-        assert_eq!(esm.intro_lines.len(), 1);
-        assert_eq!(esm.intro_lines[&142], "Réveil");
+        assert_eq!(esm.topics[&42].editor_id, "VCG01Intro");
+        assert_eq!(esm.topics[&42].kind, dialogue::topic_kind::CONVERSATION);
+        assert_eq!(esm.topics[&42].infos, vec![143, 142], "l'ordre du fichier est l'ordre d'essai");
+        assert_eq!(esm.infos[&142].responses[0].text, "Réveil");
+        assert_eq!(esm.infos[&142].topic, 42);
     }
 
     fn push_subrecord(out: &mut Vec<u8>, sig: &[u8; 4], data: &[u8]) {

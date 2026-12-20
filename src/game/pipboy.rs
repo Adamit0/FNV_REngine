@@ -290,17 +290,17 @@ impl PipboyScreens {
 
 /// Une ligne de liste : son texte, et les traits propres au gabarit qui la montre.
 #[derive(Debug, Clone, PartialEq)]
-struct Row {
+pub(super) struct Row {
     label: String,
     traits: Vec<(&'static str, Value)>,
 }
 
 impl Row {
-    fn new(label: impl Into<String>) -> Self {
+    pub(super) fn new(label: impl Into<String>) -> Self {
         Self { label: label.into(), traits: Vec::new() }
     }
 
-    fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+    pub(super) fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.traits.push((name, value.into()));
         self
     }
@@ -312,11 +312,11 @@ impl Row {
 /// hauteurs, et la liste défile par son ascenseur (`lb_scrollbar`), dont `_current_value` compte
 /// en pas de `_scroll_delta` (26). La sélection, elle, est un cadre (`lb_highlight_box`) que le
 /// code pose sur la ligne choisie par `_highlight_y` et `_selected_height`.
-struct List {
+pub(super) struct List {
     container: TileId,
     scrollbar: Option<TileId>,
     template: &'static str,
-    items: Vec<TileId>,
+    pub(super) items: Vec<TileId>,
     shown: Vec<Row>,
     /// Le nombre de lignes à montrer, quand le fichier le fixe au lieu d'une hauteur : les
     /// listes de « Stats » n'ont pas de `<height>`, mais `_number_of_visible_items` à 9, et le
@@ -329,7 +329,7 @@ impl List {
         Some(Self::new(tiles, tiles.find(root, name)?, template))
     }
 
-    fn new(tiles: &Tiles, container: TileId, template: &'static str) -> Self {
+    pub(super) fn new(tiles: &Tiles, container: TileId, template: &'static str) -> Self {
         let fixed_rows = (tiles.num(container, "height") <= 0.0)
             .then(|| tiles.num(container, "_number_of_visible_items"))
             .filter(|&n| n > 0.0);
@@ -345,7 +345,7 @@ impl List {
 
     /// Montre `rows`, la ligne `selected` mise en évidence. Rend la sélection ramenée dans la
     /// liste.
-    fn fill(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize) -> usize {
+    pub(super) fn fill(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize) -> usize {
         if self.shown != rows {
             for item in self.items.drain(..) {
                 tiles.remove(item);

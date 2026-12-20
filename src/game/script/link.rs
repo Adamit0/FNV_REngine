@@ -306,11 +306,14 @@ impl<'a> Linker<'a> {
             if let Some(global) = self.global(name) {
                 return Code::Global(global);
             }
-            if let Some(&form) = self.esm.forms_by_name.get(&name.to_ascii_lowercase()) {
-                return Code::Form(form);
-            }
+            // `player` avant le plugin : c'est aussi l'identifiant de l'objet de base du joueur
+            // (0x7), et le lier à celui-ci faisait échouer chaque `IsActionRef player` du jeu — le
+            // testeur de VIGUEUR de Doc ne voyait jamais arriver le joueur.
             if name.eq_ignore_ascii_case("player") {
                 return Code::Form(self.player);
+            }
+            if let Some(&form) = self.esm.forms_by_name.get(&name.to_ascii_lowercase()) {
+                return Code::Form(form);
             }
         }
         self.note_unknown(name, position);
@@ -444,6 +447,7 @@ mod tests {
                 kind: crate::formats::esm::ScriptKind::Quest,
                 source: String::new(),
                 variables: vec!["bStarted".into(), "iCount".into()],
+                indices: Vec::new(),
             },
         );
         esm

@@ -109,6 +109,8 @@ pub struct Person {
     pub phase: f32,
     /// `true` pour une femme : les deux démarches du jeu sont dans deux fichiers.
     pub female: bool,
+    /// Sa référence (`ACHR`) : c'est par elle que les scripts le désignent.
+    pub reference: u32,
     /// Ce qu'il a à faire, par ordre de priorité décroissante.
     pub duties: Vec<Duty>,
     /// Ce qu'il fait en ce moment — une copie vivante de l'occupation retenue, dont la patrouille
@@ -142,6 +144,7 @@ impl Person {
             body,
             phase: (seed >> 8) as f32 / (1u32 << 24) as f32,
             female: false,
+            reference: 0,
             duties: Vec::new(),
             errand: Errand::Still,
             doing: usize::MAX,
@@ -157,6 +160,17 @@ impl Person {
     /// Il est en train de marcher.
     pub fn is_walking(&self) -> bool {
         self.speed > 0.0
+    }
+
+    /// Lui donne une seule occupation, sur-le-champ : c'est ce que fait un paquet d'IA choisi
+    /// par ses conditions, quand une quête l'envoie quelque part.
+    pub fn direct(&mut self, errand: Errand) {
+        self.duties = vec![Duty { hour: None, duration: 0.0, errand: errand.clone() }];
+        self.doing = 0;
+        self.errand = errand;
+        self.path.clear();
+        self.at = 0;
+        self.wait = 0.0;
     }
 
     /// Reprend l'occupation qui vaut à cette heure-là, et dit si elle a changé.
@@ -324,6 +338,31 @@ impl Crowd {
 
     pub fn people(&self) -> &[Person] {
         &self.people
+    }
+
+    /// Envoie l'habitant de cette référence vers `goal`, ou le fixe sur place.
+    ///
+    /// Quand le plan de marche ne mène pas au but — un marqueur posé sur un meuble, hors du
+    /// maillage —, il y est posé directement : mieux vaut un pas de côté qu'un personnage qui
+    /// reste planté et bloque la scène qui l'attend.
+    pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>, nav: &Navigation) -> bool {
+        let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else {
+            return false;
+        };
+        let Some(goal) = goal else {
+            who.direct(Errand::Still);
+            return true;
+        };
+        let walkable = nav.locate(who.position).is_some() && nav.route(who.position, goal).is_some();
+        match walkable {
+            true => who.direct(Errand::Patrol { markers: vec![goal], next: 0, forward: true, loops: false }),
+            false => {
+                who.position = goal;
+                who.ground = None;
+                who.direct(Errand::Still);
+            }
+        }
+        true
     }
 
     /// Combien d'habitants ont une occupation qui les fait bouger.

@@ -1,0 +1,604 @@
+//! Les conversations : qui dit quoi, avec quelle voix, et ce que le joueur peut répondre.
+//!
+//! Deux façons de parler coexistent dans le jeu, et ce module les tient toutes deux :
+//!
+//! - **`SayTo`**, lancé par script : le personnage dit une réplique sans que rien ne s'ouvre. Le
+//!   joueur la lit en sous-titre et garde la main. C'est tout le réveil chez Doc Mitchell —
+//!   quinze répliques de `VCG01Intro`, dont chacune, une fois dite, lance la suivante par son
+//!   propre code de fin (`DocMitchellREF.SayTo Player VCG01Intro`).
+//! - **La conversation**, ouverte par `StartConversation` ou quand le joueur active quelqu'un :
+//!   le menu de dialogue d'origine s'affiche, la réplique de salut (`GREETING`) se dit, puis le
+//!   joueur choisit parmi les sujets qu'elle propose. Le test psychologique de Doc en est une,
+//!   dont chaque réponse incrémente un compteur de la quête `VCG01Test`.
+//!
+//! Dans les deux cas, la réplique dite est **la première du sujet dont les conditions tiennent**,
+//! sa quête étant en cours et la réplique n'ayant pas déjà été dite si elle ne se dit qu'une fois.
+//! Le reste — avancer la quête, donner le Pip-Boy, ouvrir la porte — est dans le code des
+//! répliques, que la machine de script exécute. Ce module ne connaît aucune quête.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use crate::audio::decode::{self, Clip};
+use crate::formats::esm::dialogue::{info_flags, topic_kind};
+use crate::formats::esm::EsmContents;
+use crate::vfs::VirtualFileSystem;
+
+use super::script::Machine;
+
+/// Ce que le jeu demande au son : lancer la voix d'une phrase, ou se taire.
+pub enum Cue {
+    Play(Option<Arc<Clip>>),
+    Silence,
+}
+
+/// Un sujet proposé au joueur.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub topic: u32,
+    pub text: String,
+}
+
+/// La phrase qui se dit.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub info: u32,
+    pub response: usize,
+    pub text: String,
+    elapsed: f32,
+    duration: f32,
+}
+
+/// Une conversation en cours.
+#[derive(Debug, Clone)]
+pub struct Conversation {
+    pub speaker: u32,
+    pub target: u32,
+    /// Le nom du locuteur, tel que le menu l'affiche.
+    pub name: String,
+    /// `true` si le menu de dialogue est ouvert ; `false` pour un `SayTo`, en sous-titre.
+    pub menu: bool,
+    pub line: Option<Line>,
+    /// Les sujets offerts, quand personne ne parle.
+    pub choices: Vec<Choice>,
+    pub selected: usize,
+}
+
+/// Le dialogue de la partie.
+pub struct Dialogue {
+    greeting: u32,
+    /// Les sujets qui s'affichent d'eux-mêmes, rangés par quête : on n'en examine que ceux des
+    /// quêtes en cours, et non les 18 215 sujets du plugin à chaque ouverture du menu.
+    by_quest: HashMap<u32, Vec<u32>>,
+    /// Les sujets que des répliques ont fait connaître au joueur.
+    known: HashSet<u32>,
+    /// Les `SayTo` en attente : (locuteur, sujet, cible).
+    pending: VecDeque<(u32, u32, u32)>,
+    pub current: Option<Conversation>,
+    /// Ce que le son doit faire à la prochaine image.
+    pub cue: Option<Cue>,
+}
+
+/// Le texte affiché seul se lit à cette vitesse, en caractères par seconde, quand la phrase n'a
+/// pas de voix enregistrée.
+const READING_SPEED: f32 = 15.0;
+/// Le souffle après une phrase dite, avant la suivante.
+const PAUSE: f32 = 0.35;
+
+impl Dialogue {
+    pub fn new(contents: &EsmContents) -> Dialogue {
+        let mut by_quest: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&id, topic) in &contents.topics {
+            if topic.kind != topic_kind::TOPIC || !topic.top_level {
+                continue;
+            }
+            let quests: HashSet<u32> =
+                topic.infos.iter().filter_map(|i| contents.infos.get(i)).map(|i| i.quest).collect();
+            for quest in quests {
+                by_quest.entry(quest).or_default().push(id);
+            }
+        }
+        Dialogue {
+            greeting: contents.forms_by_name.get("greeting").copied().unwrap_or(0),
+            by_quest,
+            known: HashSet::new(),
+            pending: VecDeque::new(),
+            current: None,
+            cue: None,
+        }
+    }
+
+    /// Le menu de dialogue est-il ouvert ? Le jeu est alors en mode menu : les scripts de
+    /// `GameMode` ne tournent plus, et les minuteries de quête attendent.
+    pub fn menu_open(&self) -> bool {
+        self.current.as_ref().is_some_and(|c| c.menu)
+    }
+
+    /// Le sous-titre d'un `SayTo` : nom du locuteur et phrase.
+    pub fn subtitle(&self) -> Option<(&str, &str)> {
+        let conversation = self.current.as_ref().filter(|c| !c.menu)?;
+        let line = conversation.line.as_ref()?;
+        Some((conversation.name.as_str(), line.text.as_str()))
+    }
+
+    /// Range un `SayTo` : il se dira quand la phrase en cours sera finie.
+    pub fn say(&mut self, speaker: u32, topic: u32, target: u32) {
+        self.pending.push_back((speaker, topic, target));
+    }
+
+    /// Ouvre une conversation sur `topic`, ou sur la salutation.
+    pub fn converse(
+        &mut self,
+        speaker: u32,
+        target: u32,
+        topic: u32,
+        contents: &EsmContents,
+        machine: &mut Machine,
+        vfs: &VirtualFileSystem,
+    ) -> bool {
+        if self.menu_open() {
+            return false;
+        }
+        let topic = if topic != 0 { topic } else { self.greeting };
+        self.current = Some(Conversation {
+            speaker,
+            target,
+            name: speaker_name(contents, machine, speaker),
+            menu: true,
+            line: None,
+            choices: Vec::new(),
+            selected: 0,
+        });
+        if self.start(topic, contents, machine, vfs) {
+            return true;
+        }
+        // Rien à dire pour ce sujet : la liste des sujets, ou rien du tout.
+        self.offer_topics(contents, machine);
+        if self.current.as_ref().is_some_and(|c| c.choices.is_empty()) {
+            self.end(machine);
+            return false;
+        }
+        true
+    }
+
+    /// Avance le temps : la phrase en cours se termine-t-elle, un `SayTo` attend-il ?
+    pub fn update(&mut self, dt: f32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
+        let mut finished = false;
+        if let Some(line) = self.current.as_mut().and_then(|c| c.line.as_mut()) {
+            line.elapsed += dt;
+            finished = line.elapsed >= line.duration;
+        }
+        if finished {
+            self.next(contents, machine, vfs);
+        }
+        let speaking = self.current.as_ref().is_some_and(|c| c.line.is_some());
+        if speaking {
+            return;
+        }
+        // Un `SayTo` attend : il se dit dans la conversation ouverte avec le même personnage,
+        // ou en sous-titre s'il n'y en a pas.
+        while let Some(&(speaker, topic, target)) = self.pending.front() {
+            match &self.current {
+                Some(c) if c.speaker != speaker => return,
+                Some(_) => {}
+                None => {
+                    self.current = Some(Conversation {
+                        speaker,
+                        target,
+                        name: speaker_name(contents, machine, speaker),
+                        menu: false,
+                        line: None,
+                        choices: Vec::new(),
+                        selected: 0,
+                    });
+                }
+            }
+            self.pending.pop_front();
+            if self.start(topic, contents, machine, vfs) {
+                return;
+            }
+            if !self.menu_open() {
+                self.end(machine);
+            }
+        }
+    }
+
+    /// Passe la phrase en cours, comme un clic dans le jeu.
+    pub fn skip(&mut self, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
+        if self.current.as_ref().is_some_and(|c| c.line.is_some()) {
+            self.next(contents, machine, vfs);
+        }
+    }
+
+    pub fn select(&mut self, delta: i32) {
+        if let Some(c) = self.current.as_mut().filter(|c| c.line.is_none() && !c.choices.is_empty()) {
+            c.selected = (c.selected as i32 + delta).rem_euclid(c.choices.len() as i32) as usize;
+        }
+    }
+
+    pub fn hover(&mut self, index: usize) {
+        if let Some(c) = self.current.as_mut().filter(|c| index < c.choices.len()) {
+            c.selected = index;
+        }
+    }
+
+    /// Le joueur choisit le sujet en surbrillance.
+    pub fn choose(&mut self, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
+        let Some(topic) = self
+            .current
+            .as_ref()
+            .filter(|c| c.line.is_none())
+            .and_then(|c| c.choices.get(c.selected))
+            .map(|choice| choice.topic)
+        else {
+            return;
+        };
+        if let Some(c) = self.current.as_mut() {
+            c.choices.clear();
+        }
+        if !self.start(topic, contents, machine, vfs) {
+            self.offer_topics(contents, machine);
+        }
+    }
+
+    /// Quitte la conversation, comme Tab dans le jeu — seulement quand on a la main.
+    pub fn leave(&mut self, machine: &mut Machine) {
+        if self.current.as_ref().is_some_and(|c| c.menu && c.line.is_none()) {
+            self.end(machine);
+        }
+    }
+
+    // --- Rouages ---------------------------------------------------------------------------
+
+    /// La réplique qui se dirait : la première du sujet dont tout tient.
+    fn pick(&self, topic: u32, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine) -> Option<u32> {
+        let topic = contents.topics.get(&topic)?;
+        for &id in &topic.infos {
+            let Some(info) = contents.infos.get(&id) else { continue };
+            if info.quest != 0 && !machine.quest_running(info.quest) {
+                continue;
+            }
+            if info.has(info_flags::SAY_ONCE) && machine.said(id) {
+                continue;
+            }
+            if machine.holds(&info.conditions, speaker, target) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Commence la réplique du sujet, et dit s'il y en avait une.
+    fn start(&mut self, topic: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        let Some((speaker, target)) = self.current.as_ref().map(|c| (c.speaker, c.target)) else { return false };
+        let Some(id) = self.pick(topic, speaker, target, contents, machine) else { return false };
+        self.begin(id, contents, machine, vfs)
+    }
+
+    /// Commence une réplique précise.
+    fn begin(&mut self, id: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        let Some(speaker) = self.current.as_ref().map(|c| c.speaker) else { return false };
+        machine.mark_said(id, speaker);
+        machine.set_talking(speaker);
+        machine.run_info(id, false, speaker);
+        self.speak(id, 0, contents, machine, vfs)
+    }
+
+    /// Fait dire la phrase `response` de la réplique.
+    fn speak(&mut self, id: u32, response: usize, contents: &EsmContents, machine: &Machine, vfs: &VirtualFileSystem) -> bool {
+        let Some(info) = contents.infos.get(&id) else { return false };
+        let Some(phrase) = info.responses.get(response) else { return false };
+        let Some(conversation) = self.current.as_mut() else { return false };
+        let clip = voice(contents, machine, conversation.speaker, id, phrase.number)
+            .and_then(|path| vfs.read(&path).ok())
+            .and_then(|bytes| decode::decode(&bytes));
+        let duration = match &clip {
+            Some(clip) => clip.seconds() + PAUSE,
+            None => (phrase.text.chars().count() as f32 / READING_SPEED).clamp(2.0, 10.0),
+        };
+        conversation.line = Some(Line { info: id, response, text: phrase.text.clone(), elapsed: 0.0, duration });
+        conversation.choices.clear();
+        self.cue = Some(Cue::Play(clip));
+        true
+    }
+
+    /// La phrase est dite : la suivante, ou la fin de la réplique.
+    fn next(&mut self, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
+        let Some(line) = self.current.as_mut().and_then(|c| c.line.take()) else { return };
+        if self.speak(line.info, line.response + 1, contents, machine, vfs) {
+            return;
+        }
+        self.cue = Some(Cue::Silence);
+        let Some(info) = contents.infos.get(&line.info) else { return };
+        let speaker = self.current.as_ref().map_or(0, |c| c.speaker);
+        self.known.extend(info.adds.iter().copied());
+        machine.run_info(line.info, true, speaker);
+
+        // Une relance : le locuteur continue sans attendre.
+        let (target, menu) = self.current.as_ref().map_or((0, false), |c| (c.target, c.menu));
+        for &next in &info.follow_ups {
+            let Some(follow) = contents.infos.get(&next) else { continue };
+            if follow.has(info_flags::SAY_ONCE) && machine.said(next) {
+                continue;
+            }
+            if machine.holds(&follow.conditions, speaker, target) && self.begin(next, contents, machine, vfs) {
+                return;
+            }
+        }
+
+        if info.has(info_flags::GOODBYE) {
+            if menu || self.pending.is_empty() {
+                self.end(machine);
+            }
+            return;
+        }
+        if !info.choices.is_empty() {
+            let choices = self.offer(&info.choices, contents, machine);
+            if let Some(c) = self.current.as_mut() {
+                // Des réponses à choisir ouvrent le menu, même après un `SayTo`.
+                c.menu |= !choices.is_empty();
+                c.choices = choices;
+                c.selected = 0;
+            }
+            if self.current.as_ref().is_some_and(|c| !c.choices.is_empty()) {
+                return;
+            }
+        }
+        match menu {
+            // Un `SayTo` du même personnage a pu être demandé par le code de fin : il prendra
+            // la suite dans cette conversation.
+            true if self.pending.front().is_some_and(|p| p.0 == speaker) => {}
+            true => {
+                self.offer_topics(contents, machine);
+                if self.current.as_ref().is_some_and(|c| c.choices.is_empty()) {
+                    self.end(machine);
+                }
+            }
+            false if self.pending.front().is_some_and(|p| p.0 == speaker) => {}
+            false => self.end(machine),
+        }
+    }
+
+    /// Les sujets parmi `topics` qui ont quelque chose à dire.
+    fn offer(&self, topics: &[u32], contents: &EsmContents, machine: &mut Machine) -> Vec<Choice> {
+        let Some((speaker, target)) = self.current.as_ref().map(|c| (c.speaker, c.target)) else { return Vec::new() };
+        topics
+            .iter()
+            .filter_map(|&topic| {
+                let info = self.pick(topic, speaker, target, contents, machine)?;
+                let prompt = &contents.infos[&info].prompt;
+                let text = match prompt.is_empty() {
+                    true => contents.topics.get(&topic)?.text.clone(),
+                    false => prompt.clone(),
+                };
+                Some(Choice { topic, text })
+            })
+            .collect()
+    }
+
+    /// La liste des sujets de la conversation : ceux que le joueur connaît et ceux qui
+    /// s'affichent d'eux-mêmes, des quêtes en cours.
+    fn offer_topics(&mut self, contents: &EsmContents, machine: &mut Machine) {
+        let mut topics: Vec<u32> = self.known.iter().copied().collect();
+        for (quest, list) in &self.by_quest {
+            if *quest == 0 || machine.quest_running(*quest) {
+                topics.extend(list.iter().copied());
+            }
+        }
+        topics.retain(|t| *t != self.greeting && contents.topics.get(t).is_some_and(|t| t.kind == topic_kind::TOPIC));
+        topics.sort_by(|a, b| {
+            let (a, b) = (&contents.topics[a], &contents.topics[b]);
+            b.priority.total_cmp(&a.priority).then_with(|| a.text.cmp(&b.text))
+        });
+        topics.dedup();
+        let choices = self.offer(&topics, contents, machine);
+        if let Some(c) = self.current.as_mut() {
+            c.choices = choices;
+            c.selected = 0;
+        }
+    }
+
+    fn end(&mut self, machine: &mut Machine) {
+        self.current = None;
+        self.cue = Some(Cue::Silence);
+        machine.set_talking(0);
+    }
+}
+
+fn speaker_name(contents: &EsmContents, machine: &Machine, speaker: u32) -> String {
+    contents
+        .names
+        .get(&speaker)
+        .or_else(|| contents.names.get(&machine.base_of(speaker)))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Le chemin du fichier de voix d'une phrase.
+///
+/// `sound\voice\<plugin>\<type de voix>\<quête>_<sujet>_<réplique>_<phrase>.ogg`, les noms en
+/// minuscules. Les deux premiers sont tronqués : vérifié sur les fichiers de Doc Mitchell, le
+/// sujet `VCG01DocMitchellTopic000` devient `vcg01docmitchelltopi` derrière la quête `vcg01` —
+/// la quête et le sujet partagent 25 caractères, la quête en gardant au plus 10.
+pub fn voice(contents: &EsmContents, machine: &Machine, speaker: u32, info: u32, number: u8) -> Option<String> {
+    let facts = machine.facts_of(speaker)?;
+    let folder = contents.voice_types.get(&facts.voice)?.to_lowercase();
+    let entry = contents.infos.get(&info)?;
+    let quest = contents.quests.get(&entry.quest).map(|q| q.editor_id.to_lowercase()).unwrap_or_default();
+    let topic = contents.topics.get(&entry.topic).map(|t| t.editor_id.to_lowercase()).unwrap_or_default();
+    let (quest, topic) = truncate_names(&quest, &topic);
+    Some(format!("sound\\voice\\falloutnv.esm\\{folder}\\{quest}_{topic}_{info:08x}_{number}.ogg"))
+}
+
+fn truncate_names(quest: &str, topic: &str) -> (String, String) {
+    let quest: String = quest.chars().take(10).collect();
+    let room = 25usize.saturating_sub(quest.chars().count());
+    (quest, topic.chars().take(room).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_names_share_twenty_five_characters() {
+        assert_eq!(
+            truncate_names("vcg01", "vcg01docmitchelltopic000"),
+            ("vcg01".to_string(), "vcg01docmitchelltopi".to_string())
+        );
+        assert_eq!(truncate_names("vcg01", "greeting"), ("vcg01".to_string(), "greeting".to_string()));
+    }
+
+    /// Joue le réveil chez Doc Mitchell sur les vraies données, sans rendu ni joueur : la quête
+    /// seule, sa minuterie, les répliques qu'elle fait dire, et le nom qu'elle demande.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_wake_up_scene_follows_the_quest() {
+        use crate::game::script::{Effect, Frame, Menu};
+        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let vfs = VirtualFileSystem::mount(data).unwrap();
+        let mut machine = Machine::load(&contents);
+        let mut dialogue = Dialogue::new(&contents);
+        let quest = contents.forms_by_name["vcg01"];
+        let here = contents.forms_by_name["gsdocmitchellhouse"];
+        machine.set_stage(quest, 0);
+        let (mut lines, mut voiced, mut named) = (Vec::new(), 0, false);
+        for _ in 0..(90 * 10) {
+            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: [0.0; 3], here });
+            for effect in machine.drain_effects() {
+                match effect {
+                    Effect::Say { speaker, topic, target } => dialogue.say(speaker, topic, target),
+                    Effect::Open(Menu::Name) => {
+                        named = true;
+                        machine.menu_closed(Menu::Name);
+                    }
+                    Effect::Open(menu) => machine.menu_closed(menu),
+                    Effect::Ask { owner, .. } => machine.answer(owner, 0),
+                    _ => {}
+                }
+            }
+            dialogue.update(0.1, &contents, &mut machine, &vfs);
+            if let Some(Cue::Play(clip)) = dialogue.cue.take() {
+                voiced += usize::from(clip.is_some());
+            }
+            if let Some((_, text)) = dialogue.subtitle() {
+                if lines.last() != Some(&text.to_string()) {
+                    lines.push(text.to_string());
+                }
+            }
+        }
+        let stage = machine.quests()[&quest].stage;
+        println!("étape {stage}, {} répliques dont {voiced} voix :", lines.len());
+        for line in &lines {
+            println!("  « {line} »");
+        }
+        assert!(named, "le nom est demandé");
+        assert!(stage >= 36, "la quête atteint le Reflectron : étape {stage}");
+        assert!(lines.len() >= 8 && voiced >= 8);
+    }
+
+    /// Toute la scène de Doc Mitchell, du réveil à la sortie, sur les vraies données. Le joueur
+    /// et Doc n'ont pas de corps ici : leurs gestes — entrer dans un volume, activer le testeur,
+    /// s'asseoir — sont joués au moment où le jeu les attendrait, et tout le reste est la quête.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_doc_mitchell_scene_runs_to_its_end() {
+        use crate::game::script::{Effect, Frame};
+        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let vfs = VirtualFileSystem::mount(data).unwrap();
+        let mut machine = Machine::load(&contents);
+        let id = |name: &str| contents.forms_by_name[name];
+        let here = id("gsdocmitchellhouse");
+        let room = &contents.interiors[&here];
+        for r in room.references.iter().chain(&room.actors) {
+            if let Some(&script) = contents.object_scripts.get(&r.base_id) {
+                machine.place(r, script);
+            }
+        }
+        let script_name = |form: u32| {
+            contents.forms_by_name.iter().find(|&(_, &f)| f == form).map(|(n, _)| n.clone()).unwrap_or_default()
+        };
+        let scripted = |name: &str| {
+            room.references
+                .iter()
+                .find(|r| contents.object_scripts.get(&r.base_id).is_some_and(|&s| script_name(s) == name))
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        let at = |name: &str| room.references.iter().find(|r| r.form_id == id(name)).unwrap().position;
+        let lift = |p: [f32; 3]| [p[0], p[1], p[2] + 40.0];
+        let (quest, doc, player) = (id("vcg01"), id("docmitchellref"), machine.player_form());
+        let tester_trigger = scripted("vcg01vigortestertriggerscript");
+        let tester = scripted("vcg01vigortesterscript");
+        let exit = scripted("gsdocmitchellexittriggerscript");
+        let (chair, couch) = (id("docmitchellchairref"), id("docmitchellcouchref"));
+
+        let mut dialogue = Dialogue::new(&contents);
+        machine.set_stage(quest, 0);
+        let mut spoken = 0;
+        let mut you = at("gsdocmitchellbesidemarker");
+        let mut doc_at = room.actors.iter().find(|r| r.form_id == doc).unwrap().position;
+        let mut stages = Vec::new();
+        let (mut tested, mut farewell) = (false, false);
+        for _ in 0..(600 * 10) {
+            let stage = machine.quests()[&quest].stage;
+            if stages.last() != Some(&stage) {
+                stages.push(stage);
+            }
+            if stage >= 200 {
+                break;
+            }
+            // Ce que le joueur et Doc feraient à cet instant.
+            match stage {
+                55 => you = tester_trigger.position,
+                60 if !tested && machine.quests()[&quest].objectives_displayed.contains(&30) => {
+                    machine.activate(tester.form_id, player);
+                    tested = true;
+                }
+                80..110 => {
+                    doc_at = at("docmitchellchairref");
+                    machine.sit(doc, chair);
+                    you = at("docmitchellcouchref");
+                    machine.sit(player, couch);
+                }
+                110..115 => {
+                    machine.sit(player, 0);
+                    you = exit.position;
+                }
+                _ => {}
+            }
+            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: you, here });
+            machine.triggers(&[(player, lift(you)), (doc, lift(doc_at))]);
+            for effect in machine.drain_effects() {
+                match effect {
+                    Effect::Say { speaker, topic, target } => dialogue.say(speaker, topic, target),
+                    Effect::Converse { speaker, target, topic } => {
+                        dialogue.converse(speaker, target, topic, &contents, &mut machine, &vfs);
+                    }
+                    Effect::Open(menu) => machine.menu_closed(menu),
+                    Effect::Ask { owner, .. } => machine.answer(owner, 0),
+                    _ => {}
+                }
+            }
+            // Le paquet d'adieu de Doc : à la porte, il aborde le joueur.
+            if stage >= 115 && dialogue.current.is_none() && !farewell {
+                farewell = true;
+                dialogue.converse(doc, player, 0, &contents, &mut machine, &vfs);
+            }
+            dialogue.update(0.1, &contents, &mut machine, &vfs);
+            if let Some(Cue::Play(Some(_))) = dialogue.cue.take() {
+                spoken += 1;
+            }
+            // Le joueur écoute un instant, puis passe : sans quoi les 600 secondes ne
+            // suffiraient pas à tout entendre.
+            if dialogue.current.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.elapsed > 0.5) {
+                dialogue.skip(&contents, &mut machine, &vfs);
+            }
+            dialogue.choose(&contents, &mut machine, &vfs);
+        }
+        println!("étapes : {stages:?}, {spoken} phrases dites avec leur voix");
+        assert!(stages.contains(&90), "le test psychologique se termine");
+        assert!(stages.contains(&200), "la quête s'achève : {stages:?}");
+    }
+}

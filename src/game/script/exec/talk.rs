@@ -1,0 +1,595 @@
+//! Ce que la machine sait des personnages : les conditions de dialogue et d'IA, les répliques à
+//! jouer, les volumes de déclenchement, les meubles, et les boîtes à boutons.
+//!
+//! C'est tout ce qu'il faut au début du jeu. Le réveil chez Doc Mitchell n'est pas une
+//! cinématique : c'est la quête `VCG01`, trente-trois étapes enchaînées par des minuteries, des
+//! `SayTo` de Doc, deux volumes de déclenchement (le testeur d'énergie, la porte), un canapé où
+//! s'asseoir et un dialogue à choix — le test psychologique, qui oriente les compétences.
+//! Rien de ce qui suit n'est propre à cette quête : ce sont les mécanismes du jeu entier, que la
+//! quête se trouve être la première à exercer.
+//!
+//! Les conditions (`CTDA`) désignent la fonction du moteur par un numéro, et non par un nom
+//! comme le font les scripts. Les numéros tenus ici sont ceux qui comptent, mesurés sur les
+//! 59 664 conditions des répliques : `GetIsID` 72 (31 %), `GetIsVoiceType` 427 (28 %),
+//! `GetQuestVariable` 79 (13 %), `GetInFaction` 71 (6 %), `GetGlobalValue` 74 (5 %), puis les
+//! fonctions de quête. Ensemble, elles couvrent plus de 90 % des conditions. Un numéro inconnu
+//! rend 0 et se signale une fois, comme une fonction de script non tenue.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::formats::esm::dialogue::{self, Condition, Operand, RunOn};
+use crate::formats::esm::EsmContents;
+
+use super::super::func::Func;
+use super::super::link::{Code, Linker, Routine, Step};
+use super::super::parse::{self, Event};
+use super::{Context, Effect, Machine, Value};
+
+/// Le FormID de l'objet de base du joueur (`NPC_` 0x07).
+const PLAYER_BASE: u32 = 0x07;
+
+/// Un écran de création du personnage, que la quête du réveil ouvre l'un après l'autre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    /// `GetPlayerName` : le nom.
+    Name,
+    /// `ShowRaceMenu` : le visage, dans le miroir de Doc.
+    Race,
+    /// `ShowLoveTesterMenuParams` : le S.P.E.C.I.A.L., au testeur d'énergie.
+    Special,
+    /// `SetTagSkills` : les trois compétences marquées.
+    TagSkills,
+    /// `ShowTraitMenu` : les traits.
+    Traits,
+}
+
+impl Menu {
+    /// Le numéro du menu, tel que les blocs `begin MenuMode 1036` le citent.
+    pub fn code(self) -> u32 {
+        match self {
+            Menu::Name => 1051,
+            Menu::Race => 1036,
+            Menu::Special => 1057,
+            Menu::TagSkills => 1037,
+            Menu::Traits => 1076,
+        }
+    }
+}
+
+/// Ce que les conditions demandent d'un personnage.
+#[derive(Debug, Clone, Default)]
+pub struct ActorFacts {
+    pub female: bool,
+    pub voice: u32,
+    pub factions: Vec<(u32, i8)>,
+    pub race: u32,
+    pub class: u32,
+}
+
+/// L'état propre au dialogue et aux personnages.
+#[derive(Default)]
+pub(in super::super) struct Talk {
+    /// Par objet de base, déjà résolu à travers ses patrons.
+    actors: HashMap<u32, ActorFacts>,
+    /// L'objet de base de chaque référence posée.
+    refs: HashMap<u32, u32>,
+    form_lists: HashMap<u32, Vec<u32>>,
+    /// (script, index `SLSD`) -> rang de la variable dans la routine liée.
+    var_slots: HashMap<(u32, u32), u16>,
+    /// Le script de chaque objet de base, pour les personnages qu'aucune instance ne porte.
+    object_scripts: HashMap<u32, u32>,
+    /// Les globales que les scripts manipulent, par FormID, avec leur rang dans la machine ;
+    /// les autres, figées à leur valeur du plugin.
+    global_rank: HashMap<u32, usize>,
+    global_fixed: HashMap<u32, f32>,
+    /// Les messages à boutons.
+    pub(in super::super) boxes: HashSet<u32>,
+    /// Le bouton choisi, par porteur du script qui a ouvert la boîte : `GetButtonPressed` le
+    /// rend une fois, puis revient à -1.
+    pub(in super::super) buttons: HashMap<u32, usize>,
+    /// Le meuble qu'occupe chaque personnage.
+    furniture: HashMap<u32, u32>,
+    /// Celui qui parle en ce moment, ou 0.
+    talking: u32,
+    /// Le code des répliques, par (réplique, fin ?).
+    pub(in super::super) info_scripts: HashMap<(u32, bool), Rc<Vec<Step>>>,
+    /// Les noms qui filtrent un bloc — `begin OnTriggerEnter player` — résolus en FormID.
+    filters: HashMap<String, u32>,
+    /// Le paquet d'IA que suit chaque personnage, tel que le moteur l'a choisi.
+    pub(super) packages: HashMap<u32, u32>,
+    /// Qui se tient dans quel volume, pour distinguer l'entrée du séjour.
+    inside: HashSet<(u32, u32)>,
+    /// Les numéros de condition non tenus, déjà signalés.
+    announced: HashSet<u16>,
+}
+
+impl Talk {
+    pub(in super::super) fn load(
+        esm: &EsmContents,
+        routines: &HashMap<u32, Rc<Routine>>,
+        global_names: &[String],
+        player: u32,
+    ) -> Talk {
+        let actors = esm
+            .actors
+            .keys()
+            .filter_map(|&base| {
+                let actor = esm.resolved_actor(base)?;
+                Some((
+                    base,
+                    ActorFacts {
+                        female: actor.female,
+                        voice: actor.voice,
+                        factions: actor.factions,
+                        race: actor.race,
+                        class: actor.class,
+                    },
+                ))
+            })
+            .collect();
+
+        let mut var_slots = HashMap::new();
+        for (&script, source) in &esm.scripts {
+            let Some(routine) = routines.get(&script) else { continue };
+            for (&index, name) in source.indices.iter().zip(&source.variables) {
+                if let Some(slot) = routine.variables.iter().position(|v| v.name.eq_ignore_ascii_case(name)) {
+                    var_slots.insert((script, index), slot as u16);
+                }
+            }
+        }
+
+        let mut global_rank = HashMap::new();
+        for (rank, name) in global_names.iter().enumerate() {
+            if let Some(&form) = esm.forms_by_name.get(&name.to_lowercase()) {
+                global_rank.insert(form, rank);
+            }
+        }
+        let global_fixed = esm
+            .globals
+            .iter()
+            .filter_map(|(name, &value)| Some((*esm.forms_by_name.get(name)?, value)))
+            .filter(|(form, _)| !global_rank.contains_key(form))
+            .collect();
+
+        let mut filters = HashMap::new();
+        for routine in routines.values() {
+            for block in &routine.blocks {
+                let Some(name) = block.filter.first().map(|f| f.to_lowercase()) else { continue };
+                let form = match name.as_str() {
+                    "player" | "playerref" => Some(player),
+                    _ => esm.forms_by_name.get(&name).copied(),
+                };
+                if let Some(form) = form {
+                    filters.insert(name, form);
+                }
+            }
+        }
+
+        Talk {
+            actors,
+            refs: esm.bases.clone(),
+            form_lists: esm.form_lists.clone(),
+            var_slots,
+            object_scripts: esm.object_scripts.clone(),
+            global_rank,
+            global_fixed,
+            boxes: esm.message_boxes.keys().copied().collect(),
+            filters,
+            packages: HashMap::new(),
+            ..Default::default()
+        }
+    }
+
+    /// Le bloc répond-il à ce déclencheur ? Un bloc sans filtre répond à tous.
+    fn passes(&self, filter: &[String], who: u32) -> bool {
+        match filter.first() {
+            None => true,
+            Some(name) => self.filters.get(&name.to_lowercase()) == Some(&who),
+        }
+    }
+}
+
+/// Lie le code de toutes les répliques, avec le lieur des scripts : les globales qu'elles
+/// citent doivent recevoir les mêmes rangs que partout ailleurs.
+///
+/// 23 247 répliques, mais seules celles qui portent du code coûtent quelque chose.
+pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, bool), Rc<Vec<Step>>> {
+    let mut out = HashMap::new();
+    for (&id, info) in &esm.infos {
+        for (end, source) in [(false, &info.begin), (true, &info.end)] {
+            if source.trim().is_empty() {
+                continue;
+            }
+            let Ok(body) = parse::parse_fragment(source) else { continue };
+            out.insert((id, end), Rc::new(linker.link_fragment(&body, &[])));
+        }
+    }
+    out
+}
+
+/// Le numéro d'une caractéristique (`ActorValue`), tel que les conditions l'écrivent et que les
+/// scripts le nomment : `Player.GetActorValue Intelligence` et la condition `GetActorValue 9`
+/// désignent la même chose.
+///
+/// La numérotation est celle du moteur : cinq valeurs d'IA, les sept S.P.E.C.I.A.L. de 5 à 11,
+/// puis à partir de 32 les compétences, dans l'ordre alphabétique anglais de Fallout 3 — d'où
+/// `BigGuns` à 33, que New Vegas a retirée sans renuméroter, et `SmallGuns` à 41, devenue
+/// `Guns`.
+pub fn actor_value_code(name: &str) -> Option<u32> {
+    let code = match name.trim().to_lowercase().trim_start_matches("av") {
+        "strength" => 5,
+        "perception" => 6,
+        "endurance" => 7,
+        "charisma" => 8,
+        "intelligence" => 9,
+        "agility" => 10,
+        "luck" => 11,
+        "actionpoints" => 12,
+        "carryweight" => 13,
+        "health" => 16,
+        "karma" => 23,
+        "experience" | "xp" => 24,
+        "barter" => 32,
+        "bigguns" => 33,
+        "energyweapons" => 34,
+        "explosives" => 35,
+        "lockpick" => 36,
+        "medicine" => 37,
+        "meleeweapons" | "melee" => 38,
+        "repair" => 39,
+        "science" => 40,
+        "guns" | "smallguns" => 41,
+        "sneak" => 42,
+        "speech" => 43,
+        "survival" | "throwing" => 44,
+        "unarmed" => 45,
+        _ => return None,
+    };
+    Some(code)
+}
+
+impl Machine {
+    // --- Ce que le jeu demande à la machine ----------------------------------------------------
+
+    /// Les conditions tiennent-elles pour ce locuteur, parlant à cette cible ?
+    pub fn holds(&mut self, conditions: &[Condition], subject: u32, target: u32) -> bool {
+        let results: Vec<(bool, bool)> =
+            conditions.iter().map(|c| (self.check(c, subject, target), c.or)).collect();
+        dialogue::combine(results)
+    }
+
+    /// Lance le code d'une réplique, dans le contexte de son locuteur.
+    pub fn run_info(&mut self, info: u32, end: bool, speaker: u32) {
+        let Some(steps) = self.talk.info_scripts.get(&(info, end)).cloned() else { return };
+        self.run_fragment(&steps, speaker);
+    }
+
+    /// Le joueur a choisi un bouton dans la boîte qu'a ouverte le script de `owner`.
+    pub fn answer(&mut self, owner: u32, button: usize) {
+        self.talk.buttons.insert(owner, button);
+    }
+
+    pub fn set_talking(&mut self, who: u32) {
+        self.talk.talking = who;
+    }
+
+    /// Le moteur a choisi le paquet que suit un personnage : `GetIsCurrentPackage` le lit.
+    pub fn set_package(&mut self, who: u32, package: u32) {
+        self.talk.packages.insert(who, package);
+    }
+
+    /// `who` s'assoit sur `furniture`, ou se relève s'il vaut 0.
+    pub fn sit(&mut self, who: u32, furniture: u32) {
+        match furniture {
+            0 => self.talk.furniture.remove(&who),
+            _ => self.talk.furniture.insert(who, furniture),
+        };
+    }
+
+    pub fn furniture_of(&self, who: u32) -> u32 {
+        self.talk.furniture.get(&who).copied().unwrap_or(0)
+    }
+
+    pub fn quest_running(&self, quest: u32) -> bool {
+        self.quests.get(&quest).is_some_and(|q| q.running)
+    }
+
+    pub fn player_form(&self) -> u32 {
+        self.player_form
+    }
+
+    pub fn said(&self, info: u32) -> bool {
+        self.player.said.contains(&info)
+    }
+
+    pub fn mark_said(&mut self, info: u32, speaker: u32) {
+        self.player.said.insert(info);
+        self.player.talked.insert(speaker);
+    }
+
+    /// Les variables d'une quête, par nom, avec leur valeur : ce que le moteur lit du test
+    /// psychologique de Doc pour proposer les compétences à marquer.
+    pub fn quest_variables(&self, quest: u32) -> Vec<(String, f32)> {
+        let Some(routine) = self.script_of(quest).and_then(|s| self.routines.get(&s)) else { return Vec::new() };
+        let cells = self.memory.get(&quest);
+        routine
+            .variables
+            .iter()
+            .enumerate()
+            .map(|(slot, v)| (v.name.clone(), cells.and_then(|c| c.get(slot)).map_or(0.0, |v| v.number())))
+            .collect()
+    }
+
+    /// Les compétences que le joueur marque, par numéro de caractéristique.
+    pub fn tag_skills(&mut self, skills: Vec<u32>) {
+        self.player.tags = skills;
+    }
+
+    /// Recopie une caractéristique du joueur, par son numéro : la fiche du personnage est
+    /// tenue ailleurs, les scripts lisent celle-ci.
+    pub fn set_actor_value(&mut self, code: u32, value: f32) {
+        self.player.values.insert(code, value);
+    }
+
+    
+/// Ce que l'on sait d'un personnage, par sa référence.
+    pub fn facts_of(&self, form: u32) -> Option<&ActorFacts> {
+        self.talk.actors.get(&self.base_of(form))
+    }
+
+    /// L'objet de base d'une référence.
+    pub fn base_of(&self, form: u32) -> u32 {
+        if form == self.player_form {
+            return PLAYER_BASE;
+        }
+        self.instance(form)
+            .map(|i| i.base)
+            .or_else(|| self.talk.refs.get(&form).copied())
+            .unwrap_or(0)
+    }
+
+    /// Un menu vient de se refermer : les blocs `begin MenuMode <code>` des quêtes en cours
+    /// tournent. C'est ainsi que `VCG01` apprend que le joueur a quitté le miroir de Doc.
+    pub fn menu_closed(&mut self, menu: Menu) {
+        let code = menu.code().to_string();
+        let quests: Vec<u32> = self.quests.iter().filter(|(_, q)| q.running).map(|(&f, _)| f).collect();
+        for quest in quests {
+            let Some(routine) = self.script_of(quest).and_then(|s| self.routines.get(&s).cloned()) else { continue };
+            let Some(handler) = routine
+                .blocks
+                .iter()
+                .find(|b| b.event == Event::MenuMode && b.filter.first().is_none_or(|f| *f == code))
+            else {
+                continue;
+            };
+            let body = handler.body.clone();
+            self.run_body(quest, routine, &body, 0);
+        }
+    }
+
+    /// Teste les volumes de déclenchement contre ceux qui bougent : le joueur et les
+    /// personnages, chacun par sa référence et sa position.
+    ///
+    /// Trois événements, comme dans le jeu : `OnTriggerEnter` à l'entrée, `OnTrigger` à chaque
+    /// image passée dedans, `OnTriggerLeave` à la sortie. Le filtre d'un bloc —
+    /// `begin OnTriggerEnter player` — dit qui le déclenche.
+    pub fn triggers(&mut self, occupants: &[(u32, [f32; 3])]) {
+        for index in 0..self.instances.len() {
+            let instance = &self.instances[index];
+            let Some((primitive, yaw)) = instance.primitive else { continue };
+            let (form, center) = (instance.form, instance.position);
+            if !instance.awake || !self.objects.get(&form).is_some_and(|o| o.enabled && !o.deleted) {
+                continue;
+            }
+            for &(who, position) in occupants {
+                let inside = primitive.contains(center, yaw, position);
+                let was = self.talk.inside.contains(&(form, who));
+                if inside && !was {
+                    self.talk.inside.insert((form, who));
+                    self.fire_filtered(form, Event::OnTriggerEnter, who);
+                }
+                if inside {
+                    self.fire_filtered(form, Event::OnTrigger, who);
+                }
+                if !inside && was {
+                    self.talk.inside.remove(&(form, who));
+                    self.fire_filtered(form, Event::OnTriggerLeave, who);
+                }
+            }
+        }
+    }
+
+    // --- Rouages ---------------------------------------------------------------------------
+
+    fn fire_filtered(&mut self, form: u32, event: Event, who: u32) -> bool {
+        let Some(routine) = self.script_of(form).and_then(|s| self.routines.get(&s).cloned()) else {
+            return false;
+        };
+        let Some(handler) = routine.blocks.iter().find(|b| b.event == event && self.talk.passes(&b.filter, who)) else {
+            return false;
+        };
+        let body = handler.body.clone();
+        self.run_body(form, routine, &body, who);
+        true
+    }
+
+    /// Fait tourner un bloc sans toucher à l'horloge du script : un `OnTrigger` tiré à chaque
+    /// image ne doit pas faire croire au bloc `GameMode` du même script qu'aucun temps n'a passé.
+    fn run_body(&mut self, form: u32, routine: Rc<Routine>, body: &[Step], action: u32) {
+        self.budget = self.budget.max(10_000);
+        let mut slots = self.memory.remove(&form).unwrap_or_default();
+        slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
+        let mut context = Context { self_ref: form, action, slots, elapsed: self.now.delta, routine };
+        self.block(body, &mut context);
+        self.memory.insert(form, context.slots);
+    }
+
+    fn run_fragment(&mut self, steps: &[Step], owner: u32) {
+        let routine = self
+            .script_of(owner)
+            .or_else(|| self.talk.object_scripts.get(&self.base_of(owner)).copied())
+            .and_then(|s| self.routines.get(&s).cloned())
+            .unwrap_or_else(|| Rc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
+        self.run_body(owner, routine, steps, 0);
+    }
+
+    fn female(&self, form: u32) -> bool {
+        match form == self.player_form {
+            true => self.player.female,
+            false => self.facts_of(form).is_some_and(|f| f.female),
+        }
+    }
+
+    /// La variable de rang `index` (au sens `SLSD`) du script que porte `owner`.
+    fn indexed_variable(&self, owner: u32, index: u32) -> f32 {
+        let script = self
+            .script_of(owner)
+            .or_else(|| self.talk.object_scripts.get(&self.base_of(owner)).copied())
+            .or_else(|| self.talk.object_scripts.get(&owner).copied());
+        let Some(slot) = script.and_then(|s| self.talk.var_slots.get(&(s, index))) else { return 0.0 };
+        self.memory
+            .get(&owner)
+            .and_then(|cells| cells.get(*slot as usize))
+            .map_or(0.0, |v| v.number())
+    }
+
+    fn global_value(&self, form: u32) -> f32 {
+        match self.talk.global_rank.get(&form) {
+            Some(&rank) => self.globals.get(rank).copied().unwrap_or(0.0),
+            None => self.talk.global_fixed.get(&form).copied().unwrap_or(0.0),
+        }
+    }
+
+    /// Évalue une condition.
+    fn check(&mut self, condition: &Condition, subject: u32, target: u32) -> bool {
+        let who = match condition.run_on {
+            RunOn::Subject => subject,
+            RunOn::Target => target,
+            RunOn::Reference(form) => form,
+            RunOn::CombatTarget | RunOn::LinkedReference => 0,
+        };
+        let [a, b] = condition.params;
+        let of = |held: bool| if held { 1.0 } else { 0.0 };
+        let quest = |m: &Machine| m.quests.get(&a).cloned().unwrap_or_default();
+        let value = match condition.function {
+            // GetIsID, GetIsReference.
+            72 => of(self.base_of(who) == a),
+            136 => of(who == a),
+            // GetIsVoiceType : une voix, ou une liste de voix.
+            427 => {
+                let voice = self.facts_of(who).map_or(0, |f| f.voice);
+                of(voice != 0 && (voice == a || self.talk.form_lists.get(&a).is_some_and(|l| l.contains(&voice))))
+            }
+            // GetQuestVariable, GetScriptVariable.
+            79 | 53 => self.indexed_variable(a, b),
+            // GetActorValue, GetBaseActorValue : le joueur seul a une fiche.
+            14 | 277 => match who == self.player_form {
+                true => self.player.values.get(&a).copied().unwrap_or(0.0),
+                false => 5.0,
+            },
+            // GetInFaction, GetFactionRank.
+            71 => of(self.facts_of(who).is_some_and(|f| f.factions.iter().any(|&(x, rank)| x == a && rank >= 0))),
+            73 => self
+                .facts_of(who)
+                .and_then(|f| f.factions.iter().find(|&&(x, _)| x == a))
+                .map_or(-1.0, |&(_, rank)| f32::from(rank)),
+            74 => self.global_value(a),
+            // Les quêtes.
+            56 => of(quest(self).running),
+            546 => of(quest(self).completed),
+            58 => f32::from(quest(self).stage),
+            59 => of(quest(self).stages_done.contains(&(b as u16))),
+            420 => of(quest(self).objectives_completed.contains(&(b as i32))),
+            421 => of(quest(self).objectives_displayed.contains(&(b as i32))),
+            // GetItemCount : seul le joueur a un sac.
+            47 => match who == self.player_form {
+                true => self.player.inventory.get(&a).copied().unwrap_or(0) as f32,
+                false => 0.0,
+            },
+            // GetIsSex, GetPCIsSex : 0 homme, 1 femme.
+            70 => of(self.female(who) == (a == 1)),
+            131 => of(self.player.female == (a == 1)),
+            // GetInCell.
+            67 => match who == self.player_form {
+                true => of(self.now.here == a),
+                false => of(self.instance(who).is_some_and(|i| i.here == a)),
+            },
+            35 => of(self.objects.get(&who).is_some_and(|o| !o.enabled)),
+            // GetTalkedToPC, IsTalking.
+            50 => of(self.player.talked.contains(&who)),
+            141 => of(self.talk.talking != 0 && self.talk.talking == who),
+            // GetInSameCell : une réplique ne se dit qu'à portée de voix, donc dans la même pièce.
+            32 => 1.0,
+            // GetIsCurrentPackage.
+            161 => of(self.talk.packages.get(&who) == Some(&a)),
+            // IsCurrentFurnitureRef, IsCurrentFurnitureObj.
+            162 => of(self.furniture_of(who) == a && a != 0),
+            163 => of(self.base_of(self.furniture_of(who)) == a && a != 0),
+            77 => self.rng.percent(),
+            // Ce que le moteur ne simule pas encore, et dont la réponse d'une partie qui
+            // commence est connue : personne n'est mort, ni en combat, ni blessé.
+            46 | 84 | 289 | 365 | 449 | 182 | 430 => 0.0,
+            431 => 1.0,
+            other => {
+                if self.talk.announced.insert(other) {
+                    eprintln!("[Dialogue] Condition n° {other} non tenue — rend 0.");
+                    self.missing.push(format!("condition n° {other}"));
+                }
+                0.0
+            }
+        };
+        let right = match condition.operand {
+            Operand::Number(n) => n,
+            Operand::Global(form) => self.global_value(form),
+        };
+        condition.compare.holds(value, right)
+    }
+
+    /// Les fonctions de script du dialogue, de l'IA et de la création du personnage.
+    pub(super) fn call_talk(
+        &mut self,
+        func: Func,
+        on: u32,
+        values: &[Value],
+        raw: &[Code],
+        _context: &mut Context,
+    ) -> Value {
+        let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
+        let word = |i: usize| match raw.get(i) {
+            Some(Code::Word(w)) | Some(Code::Text(w)) => w.to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        match func {
+            Func::Say => self.effects.push(Effect::Say { speaker: on, topic: form(0), target: 0 }),
+            Func::SayTo => self.effects.push(Effect::Say { speaker: on, target: form(0), topic: form(1) }),
+            Func::StartConversation => {
+                self.effects.push(Effect::Converse { speaker: on, target: form(0), topic: form(1) })
+            }
+            Func::EVP | Func::ResetAI | Func::AddScriptPackage | Func::RemoveScriptPackage => {
+                if on != self.player_form {
+                    self.effects.push(Effect::Reconsider(on));
+                }
+            }
+            Func::IsCurrentFurnitureRef => return Value::of(form(0) != 0 && self.furniture_of(on) == form(0)),
+            Func::IsTalking => return Value::of(self.talk.talking != 0 && self.talk.talking == on),
+            Func::IsPlayerTagSkill => {
+                return Value::of(actor_value_code(&word(0)).is_some_and(|code| self.player.tags.contains(&code)));
+            }
+            Func::GetIsSex => return Value::of(self.female(on) == (word(0) == "female")),
+            Func::SexChange => {
+                if on == self.player_form {
+                    self.player.female = word(0) == "female";
+                }
+            }
+            Func::GetPlayerName => self.effects.push(Effect::Open(Menu::Name)),
+            Func::ShowRaceMenu => self.effects.push(Effect::Open(Menu::Race)),
+            Func::ShowLoveTesterMenu => self.effects.push(Effect::Open(Menu::Special)),
+            Func::SetTagSkills => self.effects.push(Effect::Open(Menu::TagSkills)),
+            Func::ShowTraitMenu => self.effects.push(Effect::Open(Menu::Traits)),
+            // Le mode Hardcore n'existe pas encore : la réponse est entendue, sans effet.
+            _ => {}
+        }
+        Value::ZERO
+    }
+}

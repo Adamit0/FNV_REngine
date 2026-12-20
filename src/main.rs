@@ -56,6 +56,7 @@ mod audio;
 mod formats;
 mod game;
 mod render;
+mod play;
 mod saves;
 mod vfs;
 
@@ -86,7 +87,7 @@ use game::player::{self, Mode, Movement, Player};
 use game::script;
 use game::sky::Sky;
 use game::terrain::HeightField;
-use game::wake::{Phase, Staging, Wake};
+use game::wake::{Staging, Wake};
 use render::ui::{self, DrawList};
 use render::world::WorldConfig;
 use render::Renderer;
@@ -1419,7 +1420,18 @@ struct App {
     /// Seule une nouvelle partie demande le réveil, jamais une visite par console.
     new_game: bool,
     wake: Option<Wake>,
-    wake_voice: Option<u64>,
+    /// La voix de la phrase dite en ce moment.
+    voice: Option<u64>,
+    /// Les conversations : qui parle, ce qui se dit, ce que le joueur peut répondre.
+    dialogue: Option<game::dialogue::Dialogue>,
+    /// Une boîte à boutons ouverte par un script, et la référence qui attend la réponse.
+    message_box: Option<(u32, game::talk::MessageView)>,
+    /// Le nom en cours de saisie, quand `GetPlayerName` le demande.
+    name_entry: Option<String>,
+    /// Le meuble où le joueur est assis, et sa position.
+    seated: Option<(u32, [f32; 3])>,
+    /// Où les quêtes ont envoyé chaque personnage, par référence.
+    directed: HashMap<u32, play::Directed>,
     /// La cinématique en cours, et la voix qui porte son son.
     movie: Option<Movie>,
     movie_voice: Option<u64>,
@@ -1447,7 +1459,12 @@ impl App {
             new_game: opts.skip_intro && matches!(opts.command, Command::Map),
             saves: saves::Session::default(),
             wake: None,
-            wake_voice: None,
+            voice: None,
+            dialogue: None,
+            message_box: None,
+            name_entry: None,
+            seated: None,
+            directed: HashMap::new(),
             opts,
             window: None,
             renderer: None,
@@ -1551,12 +1568,17 @@ impl App {
             let age = since.elapsed().as_secs_f32();
             (age < 4.0).then(|| Message { text: text.clone(), alpha: (4.0 - age).min(1.0) })
         });
+        let (subtitle, dialog, message_box, name_entry) = self.talk_views();
         HudState {
             prompt,
             health: [self.character.health, self.character.max_health],
             action_points: [self.character.action_points, self.character.action_points],
             heading: (90.0 - yaw).rem_euclid(360.0),
             message,
+            subtitle,
+            dialog,
+            message_box,
+            name_entry,
         }
     }
 
@@ -1573,10 +1595,9 @@ impl App {
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
         });
+        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
         if let Some(wake) = &self.wake {
-            wake.draw(&mut self.interface, size, self.menu.palette.pipboy, &self.character.name);
-        } else {
-            self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+            wake.draw_fade(&mut self.interface, size);
         }
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
@@ -1715,6 +1736,15 @@ impl App {
             self.set_mouse_capture(true);
         }
 
+        // Une partie neuve ou chargée repart sans conversation ni personnage en route.
+        self.dialogue = Some(game::dialogue::Dialogue::new(&self.scene.contents));
+        self.message_box = None;
+        self.name_entry = None;
+        self.seated = None;
+        self.directed.clear();
+        if let Some(id) = self.voice.take() {
+            self.audio.stop_voice(id);
+        }
         if self.restore_save() {
             return;
         }
@@ -1737,76 +1767,62 @@ impl App {
         }
     }
 
+    /// Le début de la partie : le joueur s'éveille dans le lit de Doc Mitchell, et la quête
+    /// `VCG01` prend la main. C'est elle qui retire les commandes, fait parler Doc, demande le
+    /// nom et ne rend les jambes qu'une fois le joueur examiné.
     fn begin_wake(&mut self) {
         let Some(staging) = Staging::find(&self.scene.contents) else {
             eprintln!("[VCG01] Maison, marqueurs ou acteur absents, départ en extérieur.");
             return;
         };
-        let Some(vfs) = self.vfs.clone() else { return };
         self.outdoor_feet = self.player.feet;
         if !self.go_to(staging.cell) {
             return;
         }
         self.place_player_at(staging.bedside);
-        let mut wake = Wake::load(staging, &self.scene.contents, &vfs);
-        if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
-            wake.advance(self.opts.advance);
-        }
-        self.wake = Some(wake);
+        self.sync_player_values();
+        let quest = staging.quest;
+        self.wake = Some(Wake::new(staging));
         self.update_wake_camera();
+        // `VCG01` ne démarre pas d'elle-même : dans le jeu, c'est la fin de `VCG00`, la
+        // cinématique, qui l'amène à l'étape 0.
+        let started = self.scene.machine.quests().get(&quest).is_some_and(|q| q.stages_done.contains(&0));
+        if !started {
+            self.scene.machine.set_stage(quest, 0);
+        }
+        self.apply_script_effects();
+        self.reconsider_all();
         self.last_frame = Instant::now();
     }
 
+    /// L'œil au lit : sa hauteur suit le redressement, et son orientation tant qu'il n'est pas
+    /// fini — ensuite, le regard est au joueur.
     fn update_wake_camera(&mut self) {
-        if let (Some(wake), Some(renderer)) = (&self.wake, &mut self.renderer) {
-            let (eye, yaw, pitch) = wake.camera(self.scene.movement.eye_height);
-            renderer.set_camera_pose(eye, yaw, pitch);
-        }
+        let Some(wake) = &self.wake else { return };
+        let doc = self.residents().into_iter().find(|&(r, _)| r == wake.staging.doc).map(|(_, p)| p);
+        let (eye, gaze) = wake.camera(self.scene.movement.eye_height, doc);
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let (yaw, pitch) = gaze.unwrap_or_else(|| {
+            let camera = renderer.camera();
+            (camera.yaw.to_degrees(), camera.pitch.to_degrees())
+        });
+        renderer.set_camera_pose(eye, yaw, pitch);
     }
 
+    /// Le joueur quitte le lit : ses commandes lui sont rendues, il se tient au pied du lit.
     fn end_wake(&mut self) {
-        if let Some(id) = self.wake_voice.take() {
-            self.audio.stop_voice(id);
-        }
-        self.wake = None;
+        let Some(wake) = self.wake.take() else { return };
+        println!("[VCG01] Le joueur quitte le lit.");
         self.pressed.clear();
+        self.player.feet = wake.staging.bedside;
+        self.last_feet = wake.staging.bedside;
         if let Some(renderer) = self.renderer.as_mut() {
             let yaw = renderer.camera().yaw.to_degrees();
             renderer.set_camera_pose(self.player.eye(&self.scene.movement), yaw, 0.0);
         }
-    }
-
-    /// Une transition coupe la réplique précédente, y compris si le joueur l'a passée.
-    fn sync_wake(&mut self, before: Phase) {
-        let Some(wake) = &self.wake else { return };
-        if wake.phase() != before {
-            if wake.phase() == Phase::Done {
-                self.end_wake();
-                return;
-            }
-            if let Some(id) = self.wake_voice.take() {
-                self.audio.stop_voice(id);
-            }
-            self.wake_voice = wake.clip().and_then(|clip| self.audio.play_clip(clip));
+        if !self.talk_menu_open() {
+            self.set_mouse_capture(true);
         }
-        self.update_wake_camera();
-    }
-
-    fn wake_key(&mut self, code: KeyCode, text: Option<&str>, repeat: bool) {
-        let Some(wake) = self.wake.as_mut() else { return };
-        let before = wake.phase();
-        match code {
-            KeyCode::Escape if !repeat => return self.end_wake(),
-            KeyCode::F2 if !repeat => return self.screenshot(),
-            KeyCode::Enter | KeyCode::NumpadEnter if !repeat && before == Phase::Name => {
-                wake.confirm(&mut self.character.name);
-            }
-            KeyCode::Backspace if before == Phase::Name => wake.erase(),
-            _ if before == Phase::Name => wake.type_name(text.unwrap_or("")),
-            KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter if !repeat => wake.next(),
-            _ => return,
-        }
-        self.sync_wake(before);
     }
 
     /// Ce que la ligne de commande demande une fois le monde en place : ses lignes de console,
@@ -2035,6 +2051,31 @@ impl App {
 
             Cmd::Quete(name, stage) => self.quest_command(&name, stage),
 
+            Cmd::Parler(name, topic) => {
+                let Some(&form) = self.scene.contents.forms_by_name.get(&name.to_lowercase()) else {
+                    self.console.print(format!("Aucune référence ne s'appelle '{name}'."));
+                    return;
+                };
+                let topic = match topic {
+                    None => 0,
+                    Some(t) => match self.scene.contents.forms_by_name.get(&t.to_lowercase()) {
+                        Some(&topic) => topic,
+                        None => {
+                            self.console.print(format!("Aucun sujet ne s'appelle '{t}'."));
+                            return;
+                        }
+                    },
+                };
+                let player = self.scene.machine.player_form();
+                self.apply_talk_effect(&game::script::Effect::Converse { speaker: form, target: player, topic });
+                self.apply_script_effects();
+                let opened = self.dialogue.as_ref().is_some_and(|d| d.menu_open());
+                self.console.print(match opened {
+                    true => format!("Conversation ouverte avec {name}."),
+                    false => format!("{name} n'a rien à dire."),
+                });
+            }
+
             Cmd::Cellule(name) => self.enter_command(name.as_deref()),
 
             Cmd::AjouterObjet(name, count) => self.add_item_command(&name, count),
@@ -2089,9 +2130,18 @@ impl App {
         if outcome == game::script::Activation::Handled {
             return;
         }
+        // Quelqu'un : on lui parle.
+        if self.talk_to(target.form) {
+            return;
+        }
 
         // Le moteur fait ce qu'il fait par défaut : ramasser ce qui se porte, ouvrir les portes.
         let Some(item) = self.scene.reachables().get(target.form) else { return };
+        if &item.kind == b"FURN" {
+            let position = item.position;
+            self.sit_on(target.form, position);
+            return;
+        }
         if item.is_portable() {
             let (base, count, position) = (item.item, item.count, item.position);
             self.pick_up(target.form, base, count, position);
@@ -2383,6 +2433,12 @@ impl App {
         let hidden = &self.hidden;
         let found = self.scene.reachables().aim(eye, forward, &|form| hidden.contains(&form));
         self.aimed = found;
+        self.aim_resident(eye, forward);
+        // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
+        // n'affiche alors aucune invite.
+        if self.wake.is_some() || !self.controls_allowed {
+            self.aimed = None;
+        }
     }
 
     /// Montre l'état d'une quête, ou l'amène à une étape.
@@ -2453,7 +2509,23 @@ impl App {
 
     /// Applique ce que les scripts ont demandé pendant l'image.
     fn apply_script_effects(&mut self) {
-        for effect in self.scene.machine.drain_effects() {
+        // Un effet peut en produire d'autres — une réplique dite lance son code, qui avance une
+        // quête, dont l'étape fait parler quelqu'un. On vide la file jusqu'au calme, avec une
+        // borne contre un script qui se relancerait sans fin.
+        for _ in 0..32 {
+            let effects = self.scene.machine.drain_effects();
+            if effects.is_empty() {
+                return;
+            }
+            self.apply_effects(effects);
+        }
+    }
+
+    fn apply_effects(&mut self, effects: Vec<game::script::Effect>) {
+        for effect in effects {
+            if self.apply_talk_effect(&effect) {
+                continue;
+            }
             match effect {
                 game::script::Effect::Message(text) => self.console.print(text),
                 // La référence cesse d'être visable et de penser — la machine s'en charge — mais
@@ -2470,6 +2542,10 @@ impl App {
                 }
                 game::script::Effect::PlayerControls(allowed) => {
                     self.controls_allowed = allowed;
+                    // `EnablePlayerControls` de l'étape 55 : le joueur sort du lit.
+                    if allowed && self.wake.is_some() {
+                        self.end_wake();
+                    }
                 }
                 game::script::Effect::StageReached { quest, stage } => {
                     let name = self
@@ -2481,6 +2557,10 @@ impl App {
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| format!("{quest:08X}"));
                     self.console.print(format!("Quête « {name} » : étape {stage}."));
+                    println!("[Quête] {name} : étape {stage}.");
+                    // Les conditions des paquets d'IA lisent les étapes : Doc va à son fauteuil
+                    // quand `VCG01` passe à 80, à la porte quand elle passe à 110.
+                    self.reconsider_all();
                 }
                 // Reconnu, pas appliqué. On ne le dit qu'une fois par nature d'effet, sans quoi
                 // un script bavard remplirait la console.
@@ -2522,6 +2602,9 @@ impl App {
             if matches!(code, KeyCode::Escape | KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
                 self.end_movie();
             }
+            return;
+        }
+        if self.menu.screen == Screen::Playing && self.talk_key(code) {
             return;
         }
         if self.menu.screen.wants_cursor() {
@@ -2600,7 +2683,15 @@ impl App {
             self.after_load(event_loop);
 
             if let Some(path) = self.opts.screenshot.clone() {
-                if let Some(renderer) = self.renderer.as_mut() {
+                // Une partie neuve se joue pour de bon, quête comprise : la capture montre où
+                // en est la scène de Doc après `--avance` secondes. Ailleurs, seuls les gens
+                // bougent.
+                if self.wake.is_some() {
+                    const STEP: f32 = 1.0 / 30.0;
+                    for _ in 0..(self.opts.advance / STEP).round() as usize {
+                        self.frame(STEP);
+                    }
+                } else if let Some(renderer) = self.renderer.as_mut() {
                     let hour = self.scene.sky.hour();
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
@@ -2645,273 +2736,8 @@ impl App {
         f32::from(self.pressed.contains(&positive)) - f32::from(self.pressed.contains(&negative))
     }
 
-    fn set_mouse_capture(&mut self, capture: bool) {
-        let Some(window) = &self.window else { return };
-        if capture {
-            // `Locked` (souris figée, deltas bruts) n'est pas supporté partout ; `Confined`
-            // est le repli habituel sur Windows.
-            let grabbed = window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            if grabbed.is_err() {
-                return;
-            }
-        } else if window.set_cursor_grab(CursorGrabMode::None).is_err() {
-            return;
-        }
-        window.set_cursor_visible(!capture);
-        self.mouse_captured = capture;
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
-        }
-
-        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some()
-            || self.opts.saves.save.is_some() || self.opts.saves.export.is_some();
-        let attrs = Window::default_attributes()
-            .with_title("Fallout: New Vegas - REngine")
-            .with_inner_size(winit::dpi::PhysicalSize::new(self.opts.size.0, self.opts.size.1))
-            .with_visible(!headless);
-
-        let window = Arc::new(event_loop.create_window(attrs).expect("création de la fenêtre impossible"));
-        let mut renderer = pollster::block_on(Renderer::new(window.clone()));
-        renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
-        renderer.set_shadows(self.opts.shadows);
-        renderer.set_tonemap(self.opts.expo, self.opts.bloom);
-        renderer.set_wind(self.opts.vent);
-
-        // Une image vide avant tout le reste : la fenêtre apparaît immédiatement, au lieu de
-        // rester un rectangle blanc « ne répond pas » pendant le montage des archives.
-        if !headless {
-            let _ = renderer.render_interface_only();
-        }
-        self.boot(&mut renderer);
-
-        self.window = Some(window.clone());
-        self.renderer = Some(renderer);
-        self.check_saves();
-        self.menu.go_to(Screen::Main);
-        if self.opts.show_saves {
-            self.browse();
-        }
-        if let Err(e) = self.startup_load() {
-            eprintln!("[Sauvegarde] Chargement impossible : {e}");
-            std::process::exit(1);
-        }
-
-        // Mode capture : tout se fait ici. Une fenêtre invisible ne reçoit jamais
-        // `RedrawRequested`, donc attendre cet événement pour charger la scène bloquerait
-        // indéfiniment.
-        if headless {
-            match self.opts.screen {
-                // Un écran seul : rien à charger, on le pose et on le capture tel quel.
-                Some(screen) if !self.opts.skip_menu || screen == Screen::Cinematic => {
-                    self.menu.pick_load_screen(&self.game_data);
-                    self.menu.go_to(screen);
-                    // La cinématique à l'instant demandé par `--avance`.
-                    if screen == Screen::Cinematic {
-                        match Movie::frame_at(&self.opts.data_path, movie::INTRO, self.opts.advance as f64) {
-                            Ok((rgba, w, h)) => {
-                                self.menu.movie_size = [w as f32, h as f32];
-                                if let Some(renderer) = self.renderer.as_mut() {
-                                    renderer.set_streamed_image(movie::IMAGE_KEY, &rgba, w, h);
-                                }
-                            }
-                            Err(e) => eprintln!("[Vidéo] {e}"),
-                        }
-                    }
-                    self.menu.next_pipboy_tab(self.opts.pipboy_tab);
-                    self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
-                    if screen == Screen::Loading {
-                        self.menu.set_progress(0.42, "Lecture des maillages");
-                    }
-                    self.refresh_interface();
-                }
-                _ => {
-                    self.load_world_now(false);
-                    self.after_load(event_loop);
-                    // Une capture doit montrer ce que le joueur verrait, interface comprise. Sans
-                    // ces deux appels elle rend le monde nu : ni réticule, ni nom de ce qu'on
-                    // vise, et rien de ce qui s'affiche par-dessus ne peut donc être vérifié.
-                    self.aim_now();
-                    self.refresh_interface();
-                }
-            }
-            let Some(renderer) = self.renderer.as_mut() else {
-                event_loop.exit();
-                return;
-            };
-            if let Some(path) = self.opts.screenshot.clone() {
-                let hour = self.scene.sky.hour();
-                advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
-                save_screenshot(renderer, &path, self.opts.size);
-            }
-            if let Some(frames) = self.opts.bench {
-                let average = renderer.frame_time(frames, self.opts.size.0, self.opts.size.1);
-                println!(
-                    "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",
-                    average.as_secs_f64() * 1000.0,
-                    1.0 / average.as_secs_f64(),
-                    renderer.stats.draw_calls,
-                    renderer.stats.instances_drawn,
-                    renderer.stats.instances_total
-                );
-            }
-            event_loop.exit();
-            return;
-        }
-
-        // Le menu principal n'a de sens que pour une partie. Le mode démo montre un modèle, et
-        // `--play` sert à retomber sur l'ancien comportement pour travailler sur le rendu.
-        match self.opts.screen {
-            Some(Screen::Cinematic) => self.apply(Action::NewGame, event_loop),
-            Some(screen) if !self.opts.skip_menu => {
-                self.menu.pick_load_screen(&self.game_data);
-                self.menu.go_to(screen);
-                if screen == Screen::Loading {
-                    self.menu.set_progress(0.42, "Lecture des maillages");
-                }
-            }
-            _ if self.opts.skip_menu || self.new_game || !matches!(self.opts.command, Command::Map) => {
-                self.menu.pick_load_screen(&self.game_data);
-                self.menu.go_to(Screen::Loading);
-                self.load_pending = true;
-            }
-            _ => {}
-        }
-        // Le thème du menu principal, quelle que soit la façon dont on y a atterri.
-        if self.menu.screen == Screen::Main {
-            self.audio.play_title_theme();
-        }
-
-        self.refresh_interface();
-        window.request_redraw();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.resize(size);
-                }
-            }
-
-            WindowEvent::RedrawRequested => self.redraw(event_loop),
-
-            WindowEvent::CursorMoved { position, .. } => {
-                let Some(renderer) = self.renderer.as_ref() else { return };
-                self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
-                if self.saves.browsing() {
-                    self.saves.hover(self.cursor);
-                    return;
-                }
-                if self.menu.screen.wants_cursor() {
-                    let before = self.menu.selection();
-                    self.menu.hover(self.cursor);
-                    // Au changement d'entrée seulement : le survol se déclenche à chaque pixel
-                    // parcouru, et un clic par pixel serait un grésillement continu.
-                    if self.menu.selection() != before {
-                        self.audio.play_interface("uimenufocus");
-                    }
-                }
-            }
-
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                if state != ElementState::Pressed || self.console.open {
-                    return;
-                }
-                if self.saves.browsing() {
-                    if self.saves.hover(self.cursor) {
-                        self.browser_key(KeyCode::Enter);
-                    }
-                } else if self.menu.screen == Screen::Cinematic {
-                    self.end_movie();
-                } else if let Some(wake) = self.wake.as_mut() {
-                    let before = wake.phase();
-                    wake.next();
-                    self.sync_wake(before);
-                } else if self.menu.screen.wants_cursor() {
-                    let action = self.menu.click(self.cursor, &self.game_data);
-                    self.audio.play_interface(sound_of(action));
-                    self.apply(action, event_loop);
-                } else if !self.mouse_captured && !self.console.open {
-                    self.set_mouse_capture(true);
-                }
-            }
-
-            WindowEvent::MouseWheel { delta, .. } => {
-                if self.saves.browsing() {
-                    let y = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
-                    };
-                    self.saves.navigate(-y.signum() as i32);
-                    return;
-                }
-                // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
-                if self.menu.screen.wants_cursor() || self.wake.is_some() {
-                    return;
-                }
-                let Some(renderer) = self.renderer.as_mut() else { return };
-                let amount = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
-                };
-                renderer.adjust_move_speed(amount);
-            }
-
-            WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else { return };
-                match event.state {
-                    ElementState::Pressed => {
-                        // Le réveil possède le clavier, y compris les caractères du nom.
-                        // Ailleurs, la console a priorité sur les menus et le déplacement.
-                        if self.wake.is_some() {
-                            self.wake_key(code, event.text.as_deref(), event.repeat);
-                        } else if self.console.open {
-                            self.console_key(code, event.text.as_deref(), event_loop);
-                        } else if code == CONSOLE_KEY {
-                            self.toggle_console();
-                        } else if !event.repeat {
-                            self.pressed.insert(code);
-                            self.key_pressed(code, event_loop);
-                        }
-                    }
-                    ElementState::Released => {
-                        self.pressed.remove(&code);
-                    }
-                }
-            }
-
-            _ => {}
-        }
-    }
-
-    /// Mouvement souris brut : indépendant de la position du curseur, donc utilisable quand il
-    /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
-    /// `CursorMoved` s'arrêtait au bord de la fenêtre.
-    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured || self.wake.is_some() {
-            return;
-        }
-        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.rotate_camera(dx as f32, dy as f32);
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1); // borne les à-coups (debug, pause)
-        self.last_frame = now;
-
+    /// Une image de jeu : entrées, déplacement, scripts, parole, son.
+    fn frame(&mut self, dt: f32) {
         // On lit les entrées avant d'emprunter le renderer en mutable.
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
@@ -2930,15 +2756,33 @@ impl ApplicationHandler for App {
 
         // Un menu ouvert met le monde en pause : ni déplacement, ni particules qui avancent.
         // La console fait de même — on ne tape pas une téléportation en tombant d'une falaise.
-        let running = self.menu.screen.world_runs() && !self.console.open
-            && self.controls_allowed && self.wake.is_none();
-        if running {
+        //
+        // Trois régimes, emboîtés. Le **monde** tourne hors des menus et de la console. Le **jeu**
+        // tourne quand, en plus, aucun menu de la parole n'est ouvert : c'est le `GameMode` des
+        // scripts, et les minuteries des quêtes n'avancent qu'alors. Le **joueur** bouge quand, en
+        // plus, les scripts lui en laissent le droit et qu'il n'est plus au lit.
+        let world = self.menu.screen.world_runs() && !self.console.open && self.world_loaded;
+        let running = world && !self.talk_menu_open();
+        let moves = running && self.controls_allowed && self.wake.is_none();
+        if moves {
             self.saves.tick(dt);
         }
-        if let Some(wake) = self.wake.as_mut() {
-            let before = wake.phase();
+        if let Some(wake) = self.wake.as_mut().filter(|_| running) {
             wake.advance(dt);
-            self.sync_wake(before);
+        }
+        // Assis : un pas suffit à se relever.
+        let (mut f, mut r) = (f, r);
+        if self.seated.is_some() && moves && (f != 0.0 || r != 0.0 || jump) {
+            self.stand_up();
+        }
+        if self.seated.is_some() || !moves {
+            (f, r) = (0.0, 0.0);
+        }
+        let jump = jump && moves && self.seated.is_none();
+        let up = if moves { up } else { 0.0 };
+        // En conversation, le monde se fige mais les gens respirent : Doc continue de cligner
+        // des yeux pendant qu'on choisit sa réponse.
+        if world && !running {
             if let Some(renderer) = self.renderer.as_mut() {
                 let hour = self.scene.sky.hour();
                 if let Some(cast) = self.scene.cast_here() {
@@ -2957,6 +2801,13 @@ impl ApplicationHandler for App {
                 // montée reste indépendante — comme sur toute caméra spectateur.
                 Mode::God => renderer.move_camera(f, r, up, dt, sprint),
                 // À pied : c'est le personnage qui se déplace, et la caméra le suit.
+                // Au lit, la caméra est au réveil ; assis, au-dessus du siège.
+                Mode::FirstPerson if self.wake.is_some() => {}
+                Mode::FirstPerson if self.seated.is_some() => {
+                    let mut eye = self.player.feet;
+                    eye[2] += self.scene.movement.eye_height * 0.62;
+                    renderer.set_camera_position(eye);
+                }
                 Mode::FirstPerson => {
                     let yaw = renderer.camera().yaw;
                     let feet = self.player.feet;
@@ -3055,8 +2906,18 @@ impl ApplicationHandler for App {
         // que rien n'ait à la déclencher.
         self.aim_now();
         if let Some(frame) = script_frame {
+            if self.wake.is_some() {
+                self.update_wake_camera();
+            }
             self.scene.machine.tick(frame);
             self.apply_script_effects();
+            self.test_triggers(frame.player);
+            self.arrivals(frame.player);
+            self.apply_script_effects();
+        }
+        // La parole avance aussi menu ouvert : c'est là que Doc dit ses répliques.
+        if world {
+            self.tick_dialogue(dt);
         }
 
         // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,
@@ -3071,7 +2932,7 @@ impl ApplicationHandler for App {
                 + (feet[1] - self.last_feet[1]).powi(2))
             .sqrt();
             self.last_feet = feet;
-            let walking = running && matches!(self.player.mode, Mode::FirstPerson);
+            let walking = moves && matches!(self.player.mode, Mode::FirstPerson);
             let gait = audio::Walk {
                 travelled: if walking { travelled } else { 0.0 },
                 on_ground: self.player.on_ground,
@@ -3083,6 +2944,290 @@ impl ApplicationHandler for App {
             self.audio.set_hour(self.scene.sky.hour());
             self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);
         }
+
+    }
+
+    fn set_mouse_capture(&mut self, capture: bool) {
+        let Some(window) = &self.window else { return };
+        if capture {
+            // `Locked` (souris figée, deltas bruts) n'est pas supporté partout ; `Confined`
+            // est le repli habituel sur Windows.
+            let grabbed = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            if grabbed.is_err() {
+                return;
+            }
+        } else if window.set_cursor_grab(CursorGrabMode::None).is_err() {
+            return;
+        }
+        window.set_cursor_visible(!capture);
+        self.mouse_captured = capture;
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
+        }
+
+        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some()
+            || self.opts.saves.save.is_some() || self.opts.saves.export.is_some();
+        let attrs = Window::default_attributes()
+            .with_title("Fallout: New Vegas - REngine")
+            .with_inner_size(winit::dpi::PhysicalSize::new(self.opts.size.0, self.opts.size.1))
+            .with_visible(!headless);
+
+        let window = Arc::new(event_loop.create_window(attrs).expect("création de la fenêtre impossible"));
+        let mut renderer = pollster::block_on(Renderer::new(window.clone()));
+        renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
+        renderer.set_shadows(self.opts.shadows);
+        renderer.set_tonemap(self.opts.expo, self.opts.bloom);
+        renderer.set_wind(self.opts.vent);
+
+        // Une image vide avant tout le reste : la fenêtre apparaît immédiatement, au lieu de
+        // rester un rectangle blanc « ne répond pas » pendant le montage des archives.
+        if !headless {
+            let _ = renderer.render_interface_only();
+        }
+        self.boot(&mut renderer);
+
+        self.window = Some(window.clone());
+        self.renderer = Some(renderer);
+        self.check_saves();
+        self.menu.go_to(Screen::Main);
+        if self.opts.show_saves {
+            self.browse();
+        }
+        if let Err(e) = self.startup_load() {
+            eprintln!("[Sauvegarde] Chargement impossible : {e}");
+            std::process::exit(1);
+        }
+
+        // Mode capture : tout se fait ici. Une fenêtre invisible ne reçoit jamais
+        // `RedrawRequested`, donc attendre cet événement pour charger la scène bloquerait
+        // indéfiniment.
+        if headless {
+            match self.opts.screen {
+                // Un écran seul : rien à charger, on le pose et on le capture tel quel.
+                Some(screen) if !self.opts.skip_menu || screen == Screen::Cinematic => {
+                    self.menu.pick_load_screen(&self.game_data);
+                    self.menu.go_to(screen);
+                    // La cinématique à l'instant demandé par `--avance`.
+                    if screen == Screen::Cinematic {
+                        match Movie::frame_at(&self.opts.data_path, movie::INTRO, self.opts.advance as f64) {
+                            Ok((rgba, w, h)) => {
+                                self.menu.movie_size = [w as f32, h as f32];
+                                if let Some(renderer) = self.renderer.as_mut() {
+                                    renderer.set_streamed_image(movie::IMAGE_KEY, &rgba, w, h);
+                                }
+                            }
+                            Err(e) => eprintln!("[Vidéo] {e}"),
+                        }
+                    }
+                    self.menu.next_pipboy_tab(self.opts.pipboy_tab);
+                    self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
+                    if screen == Screen::Loading {
+                        self.menu.set_progress(0.42, "Lecture des maillages");
+                    }
+                    self.refresh_interface();
+                }
+                _ => {
+                    self.load_world_now(false);
+                    self.after_load(event_loop);
+                    // Une capture doit montrer ce que le joueur verrait, interface comprise. Sans
+                    // ces deux appels elle rend le monde nu : ni réticule, ni nom de ce qu'on
+                    // vise, et rien de ce qui s'affiche par-dessus ne peut donc être vérifié.
+                    self.aim_now();
+                    self.refresh_interface();
+                }
+            }
+            // Une partie neuve se joue pour de bon avant la capture, quête comprise : elle montre
+            // où en est la scène de Doc après `--avance` secondes.
+            let talking = self.dialogue.as_ref().is_some_and(|d| d.current.is_some());
+            if self.opts.screenshot.is_some() && (self.wake.is_some() || talking) {
+                const STEP: f32 = 1.0 / 30.0;
+                for _ in 0..(self.opts.advance / STEP).round() as usize {
+                    self.frame(STEP);
+                }
+                self.aim_now();
+                self.refresh_interface();
+            }
+            let Some(renderer) = self.renderer.as_mut() else {
+                event_loop.exit();
+                return;
+            };
+            if let Some(path) = self.opts.screenshot.clone() {
+                if self.wake.is_none() && !talking {
+                    let hour = self.scene.sky.hour();
+                    advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
+                }
+                save_screenshot(renderer, &path, self.opts.size);
+            }
+            if let Some(frames) = self.opts.bench {
+                let average = renderer.frame_time(frames, self.opts.size.0, self.opts.size.1);
+                println!(
+                    "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",
+                    average.as_secs_f64() * 1000.0,
+                    1.0 / average.as_secs_f64(),
+                    renderer.stats.draw_calls,
+                    renderer.stats.instances_drawn,
+                    renderer.stats.instances_total
+                );
+            }
+            event_loop.exit();
+            return;
+        }
+
+        // Le menu principal n'a de sens que pour une partie. Le mode démo montre un modèle, et
+        // `--play` sert à retomber sur l'ancien comportement pour travailler sur le rendu.
+        match self.opts.screen {
+            Some(Screen::Cinematic) => self.apply(Action::NewGame, event_loop),
+            Some(screen) if !self.opts.skip_menu => {
+                self.menu.pick_load_screen(&self.game_data);
+                self.menu.go_to(screen);
+                if screen == Screen::Loading {
+                    self.menu.set_progress(0.42, "Lecture des maillages");
+                }
+            }
+            _ if self.opts.skip_menu || self.new_game || !matches!(self.opts.command, Command::Map) => {
+                self.menu.pick_load_screen(&self.game_data);
+                self.menu.go_to(Screen::Loading);
+                self.load_pending = true;
+            }
+            _ => {}
+        }
+        // Le thème du menu principal, quelle que soit la façon dont on y a atterri.
+        if self.menu.screen == Screen::Main {
+            self.audio.play_title_theme();
+        }
+
+        self.refresh_interface();
+        window.request_redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(size);
+                }
+            }
+
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+
+            WindowEvent::CursorMoved { position, .. } => {
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.saves.browsing() {
+                    self.saves.hover(self.cursor);
+                    return;
+                }
+                if self.menu.screen == Screen::Playing && self.talk_menu_open() {
+                    self.talk_hover();
+                    return;
+                }
+                if self.menu.screen.wants_cursor() {
+                    let before = self.menu.selection();
+                    self.menu.hover(self.cursor);
+                    // Au changement d'entrée seulement : le survol se déclenche à chaque pixel
+                    // parcouru, et un clic par pixel serait un grésillement continu.
+                    if self.menu.selection() != before {
+                        self.audio.play_interface("uimenufocus");
+                    }
+                }
+            }
+
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state != ElementState::Pressed || self.console.open {
+                    return;
+                }
+                if self.saves.browsing() {
+                    if self.saves.hover(self.cursor) {
+                        self.browser_key(KeyCode::Enter);
+                    }
+                } else if self.menu.screen == Screen::Cinematic {
+                    self.end_movie();
+                } else if self.menu.screen == Screen::Playing && self.talk_click() {
+                } else if self.menu.screen.wants_cursor() {
+                    let action = self.menu.click(self.cursor, &self.game_data);
+                    self.audio.play_interface(sound_of(action));
+                    self.apply(action, event_loop);
+                } else if !self.mouse_captured && !self.console.open {
+                    self.set_mouse_capture(true);
+                }
+            }
+
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.saves.browsing() {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    self.saves.navigate(-y.signum() as i32);
+                    return;
+                }
+                // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
+                if self.menu.screen.wants_cursor() || self.wake.is_some() || self.talk_menu_open() {
+                    return;
+                }
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
+                };
+                renderer.adjust_move_speed(amount);
+            }
+
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                match event.state {
+                    ElementState::Pressed => {
+                        // La saisie du nom possède le clavier, caractères compris. Ailleurs, la
+                        // console a priorité sur les menus et le déplacement.
+                        if self.name_entry.is_some() && !self.console.open {
+                            self.name_key(code, event.text.as_deref(), event.repeat);
+                        } else if self.console.open {
+                            self.console_key(code, event.text.as_deref(), event_loop);
+                        } else if code == CONSOLE_KEY {
+                            self.toggle_console();
+                        } else if !event.repeat {
+                            self.pressed.insert(code);
+                            self.key_pressed(code, event_loop);
+                        }
+                    }
+                    ElementState::Released => {
+                        self.pressed.remove(&code);
+                    }
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    /// Mouvement souris brut : indépendant de la position du curseur, donc utilisable quand il
+    /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
+    /// `CursorMoved` s'arrêtait au bord de la fenêtre.
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if !self.mouse_captured || self.wake.as_ref().is_some_and(|w| !w.risen()) {
+            return;
+        }
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.rotate_camera(dx as f32, dy as f32);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1); // borne les à-coups (debug, pause)
+        self.last_frame = now;
+        self.frame(dt);
 
         self.fps_accumulator += dt;
         self.fps_frames += 1;
@@ -3281,24 +3426,8 @@ mod opening_tests {
         app.movie = Some(Movie::open(&app.opts.data_path, movie::INTRO).unwrap());
         app.end_movie();
         assert!(app.movie.is_none() && app.load_pending);
-        let vfs = VirtualFileSystem::mount(&app.opts.data_path).unwrap();
         let contents = esm::load(&app.opts.data_path.join(&app.opts.esm)).unwrap();
-        let staging = Staging::find(&contents).unwrap();
-        app.wake = Some(Wake::load(staging, &contents, &vfs));
-        for i in 0..6 {
-            if i == 4 {
-                app.wake_key(KeyCode::Space, None, false);
-                app.wake_key(KeyCode::KeyZ, Some("Zoé"), false);
-                app.wake_key(KeyCode::Enter, Some("\r"), false);
-                assert_eq!(app.character.name, "Zoé");
-            } else {
-                app.wake_key(KeyCode::Space, None, false);
-            }
-            let wake = app.wake.as_ref().unwrap();
-            assert_eq!(wake.phase(), Phase::Talking(i));
-            assert!(wake.clip().unwrap().seconds() > 0.0);
-        }
-        app.wake_key(KeyCode::Space, None, false);
-        assert!(app.wake.is_none() && app.wake_voice.is_none());
+        let staging = Staging::find(&contents).expect("la maison de Doc et ses marqueurs");
+        assert!(contents.quests.contains_key(&staging.quest));
     }
 }

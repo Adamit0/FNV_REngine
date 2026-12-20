@@ -25,6 +25,10 @@ use super::func::Func;
 use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
+mod talk;
+
+pub use talk::{Menu, actor_value_code};
+
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
 ///
 /// Deux cellules et demie, soit la grille que le moteur d'origine garde chargée autour du joueur.
@@ -107,6 +111,16 @@ pub enum Effect {
     PlayerControls(bool),
     /// Une quête vient de franchir une étape : de quoi mettre le journal à jour.
     StageReached { quest: u32, stage: u16 },
+    /// `SayTo` : un personnage dit le sujet à quelqu'un, sans ouvrir de conversation.
+    Say { speaker: u32, topic: u32, target: u32 },
+    /// `StartConversation` : un personnage engage la conversation, menu de dialogue compris.
+    Converse { speaker: u32, target: u32, topic: u32 },
+    /// Un personnage doit réévaluer ses paquets d'IA (`EVP`, `ResetAI`).
+    Reconsider(u32),
+    /// Une boîte à boutons, dont la réponse reviendra par [`Machine::answer`].
+    Ask { message: u32, owner: u32 },
+    /// Un écran de création du personnage.
+    Open(Menu),
 }
 
 /// Ce que la machine peut lire du monde à l'instant du tour.
@@ -159,6 +173,21 @@ pub struct PlayerState {
     /// Les notes ramassées, dans l'ordre.
     pub notes: Vec<u32>,
     pub controls_disabled: bool,
+    /// Le personnage est une femme : `SexChange`, au réveil, le décide.
+    #[serde(default)]
+    pub female: bool,
+    /// Les compétences marquées, par FormID d'`AVIF`.
+    #[serde(default)]
+    pub tags: Vec<u32>,
+    /// Les répliques « une seule fois » déjà dites.
+    #[serde(default)]
+    pub said: HashSet<u32>,
+    /// Les personnages qui ont déjà parlé au joueur (`GetTalkedToPC`).
+    #[serde(default)]
+    pub talked: HashSet<u32>,
+    /// Les caractéristiques du joueur, par FormID d'`AVIF` : ce que lit `GetActorValue`.
+    #[serde(default)]
+    pub values: HashMap<u32, f32>,
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
@@ -187,6 +216,8 @@ struct Instance {
     here: u32,
     /// La référence est entrée en scène : son `OnLoad` a été tiré.
     awake: bool,
+    /// Son volume de déclenchement et son lacet, si c'en est un.
+    primitive: Option<(esm::Primitive, f32)>,
 }
 
 /// Ce qu'une activation a donné.
@@ -247,6 +278,8 @@ pub struct Machine {
     player_form: u32,
 
     effects: Vec<Effect>,
+    /// Ce que le dialogue et l'IA demandent de savoir des personnages.
+    talk: talk::Talk,
     /// Fonctions reconnues mais non tenues, déjà signalées : une fois suffit.
     announced: HashSet<Func>,
     /// Ce que le liage a trouvé, gardé pour pouvoir le dire.
@@ -315,6 +348,8 @@ impl Machine {
             }
         }
 
+        // Les répliques avant les globales : elles en citent, qui doivent recevoir leur rang.
+        let info_scripts = talk::link_infos(&mut linker, esm);
         let (global_names, globals) = linker.globals().into_iter().unzip();
         let report = linker.report.clone();
 
@@ -336,6 +371,7 @@ impl Machine {
             names: esm.names.clone(),
             player_form: esm.forms_by_name.get("playerref").copied().unwrap_or(super::link::PLAYER),
             effects: Vec::new(),
+            talk: talk::Talk::default(),
             announced: HashSet::new(),
             report,
             missing: Vec::new(),
@@ -347,6 +383,9 @@ impl Machine {
             starved: false,
             rng: Rng::new(0x5EED_1234_ABCD_0001),
         };
+
+        machine.talk = talk::Talk::load(esm, &machine.routines, &machine.global_names, machine.player_form);
+        machine.talk.info_scripts = info_scripts;
 
         for (&form, quest) in &esm.quests {
             machine.quests.insert(
@@ -386,6 +425,7 @@ impl Machine {
                 _ => 0,
             },
             awake: false,
+            primitive: reference.primitive.map(|p| (p, reference.rotation[2])),
         });
         self.objects.entry(reference.form_id).or_insert(ObjectState {
             enabled: !reference.initially_disabled, deleted: false,
@@ -678,6 +718,17 @@ impl Machine {
                 if form == 0 {
                     return;
                 }
+                // Un script qui se nomme lui-même — `set VCG01.bRunTimer to 1` dans le code
+                // d'une étape de `VCG01` — écrit dans ses propres cases, que l'exécution tient
+                // hors de la mémoire le temps du tour : écrire dans la mémoire serait écrit dans
+                // une copie, écrasée au retour. La scène de Doc restait ainsi figée à l'étape 0.
+                if form == context.self_ref {
+                    if context.slots.len() <= *slot as usize {
+                        context.slots.resize(*slot as usize + 1, Value::ZERO);
+                    }
+                    context.slots[*slot as usize] = value;
+                    return;
+                }
                 let size = self
                     .script_of(form)
                     .and_then(|s| self.routines.get(&s))
@@ -706,6 +757,9 @@ impl Machine {
             Code::Global(rank) => Value::Number(self.globals.get(*rank as usize).copied().unwrap_or(0.0)),
             Code::Remote { owner, slot } => {
                 let form = self.owner_form(*owner, context);
+                if form == context.self_ref {
+                    return context.slots.get(*slot as usize).copied().unwrap_or(Value::ZERO);
+                }
                 self.memory
                     .get(&form)
                     .and_then(|cells| cells.get(*slot as usize))
@@ -843,10 +897,44 @@ impl Machine {
             }
 
             // --- Le monde. ---
+            // `Ref.Activate Player` : une autre référence est activée, et son propre script
+            // répond. C'est ainsi que Doc fait surgir la question du mode Hardcore, portée par
+            // une référence posée dans sa maison.
+            Func::Activate if on != 0 && on != context.self_ref => {
+                let by = if form(0) != 0 { form(0) } else { context.self_ref };
+                self.fire(on, &Event::OnActivate, by);
+                Value::ZERO
+            }
             Func::Activate => {
                 // On ne relance pas le script : compter suffit. C'est ce compteur que lit
                 // `activate` pour savoir si le script a relayé l'activation au moteur.
                 self.activations += 1;
+                Value::ZERO
+            }
+            // Les caractéristiques se nomment par un mot (`getav strength`) : c'est lui qu'on lit,
+            // et non sa valeur, qui est nulle.
+            Func::GetAV => {
+                let code = match raw.first() {
+                    Some(Code::Word(name)) => talk::actor_value_code(name),
+                    _ => Some(num(0) as u32),
+                };
+                match (on == self.player_form, code) {
+                    (true, Some(code)) => Value::Number(self.player.values.get(&code).copied().unwrap_or(0.0)),
+                    // Un personnage du plugin a la moyenne : c'est ce que ses fiches
+                    // donnent à peu près, et c'est ce qui ne déclenche aucune réplique de
+                    // seuil.
+                    _ => Value::Number(5.0),
+                }
+            }
+            Func::SetAV | Func::ModAV => {
+                let code = match raw.first() {
+                    Some(Code::Word(name)) => talk::actor_value_code(name),
+                    _ => Some(num(0) as u32),
+                };
+                if let (true, Some(code)) = (on == self.player_form, code) {
+                    let value = self.player.values.entry(code).or_insert(0.0);
+                    *value = if func == Func::SetAV { num(1) } else { *value + num(1) };
+                }
                 Value::ZERO
             }
             Func::GetSelf => Value::Ref(context.self_ref),
@@ -871,7 +959,7 @@ impl Machine {
                 self.effects.push(Effect::Removed(on));
                 Value::ZERO
             }
-            Func::GetIsID => Value::of(self.instance(on).is_some_and(|i| i.base == form(0))),
+            Func::GetIsID => Value::of(self.base_of(on) == form(0)),
             Func::IsInInterior => Value::of(self.instance(on).is_some_and(|i| i.here != 0)),
             // « Cette référence est-elle dans cette cellule-là ? » L'argument est le nom
             // d'éditeur d'une `CELL`, que le liage a déjà résolu en FormID. Seules les cellules
@@ -909,6 +997,10 @@ impl Machine {
             }
 
             // --- Le joueur. ---
+            Func::ShowMessage if self.talk.boxes.contains(&form(0)) => {
+                self.effects.push(Effect::Ask { message: form(0), owner: context.self_ref });
+                Value::ZERO
+            }
             Func::ShowMessage | Func::MessageBox => {
                 let text = match func {
                     Func::MessageBox => word(0),
@@ -932,7 +1024,9 @@ impl Machine {
             }
             // -1 signifie « aucun bouton pressé pour l'instant », et c'est exactement vrai tant
             // qu'aucune boîte à boutons n'est affichée. Un script qui attend attendra.
-            Func::GetButtonPressed => Value::Number(-1.0),
+            Func::GetButtonPressed => {
+                Value::Number(self.talk.buttons.remove(&context.self_ref).map_or(-1.0, |b| b as f32))
+            }
             Func::RewardXP => {
                 self.player.xp += num(0) as i32;
                 Value::ZERO
@@ -990,10 +1084,17 @@ impl Machine {
                 self.effects.push(Effect::MapMarker(form(0)));
                 Value::ZERO
             }
+            // Le premier argument dit si les jambes sont concernées ; sans argument, tout l'est.
+            // L'étape 0 de `VCG01` en dépend : `EnablePlayerControls 0 0 0 0 1` rend le regard
+            // seul, puis `DisablePlayerControls 1 1 1 1 0 0 1` retire tout le reste — lire ces
+            // deux lignes comme « tout rendre » puis « tout retirer » laisserait le joueur
+            // sortir du lit avant que Doc ait dit un mot.
             Func::DisablePlayerControls | Func::EnablePlayerControls => {
                 let disabled = func == Func::DisablePlayerControls;
-                self.player.controls_disabled = disabled;
-                self.effects.push(Effect::PlayerControls(!disabled));
+                if values.is_empty() || num(0) != 0.0 {
+                    self.player.controls_disabled = disabled;
+                    self.effects.push(Effect::PlayerControls(!disabled));
+                }
                 Value::ZERO
             }
             Func::GetPlayerControlsDisabled => Value::of(self.player.controls_disabled),
@@ -1026,6 +1127,15 @@ impl Machine {
                     }
                 }
                 Value::ZERO
+            }
+
+            // --- Le dialogue, l'IA et la création du personnage : voir `talk`. ---
+            Func::Say | Func::SayTo | Func::StartConversation | Func::EVP | Func::ResetAI
+            | Func::AddScriptPackage | Func::RemoveScriptPackage | Func::IsCurrentFurnitureRef
+            | Func::IsTalking | Func::IsPlayerTagSkill | Func::GetIsSex | Func::SexChange
+            | Func::GetPlayerName | Func::ShowRaceMenu | Func::ShowLoveTesterMenu
+            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore => {
+                self.call_talk(func, on, values, raw, context)
             }
 
             // Reconnue, pas tenue : rend 0, et le dit une fois.
@@ -1182,6 +1292,7 @@ mod tests {
                 kind: ScriptKind::Object,
                 source: source.into(),
                 variables: variables.iter().map(|v| v.to_string()).collect(),
+                indices: Vec::new(),
             },
         );
         esm
@@ -1232,6 +1343,7 @@ mod tests {
             linked: 0,
             radius_delta: None,
             count: 1,
+            primitive: None,
         }
     }
 
@@ -1600,6 +1712,7 @@ mod tests {
                 kind: ScriptKind::Quest,
                 source: "scn QScript\nshort iCompteur\nbegin GameMode\nset iCompteur to 7\nend\n".into(),
                 variables: vec!["iCompteur".into()],
+                indices: Vec::new(),
             },
         );
         esm.quests.insert(QUEST, Quest { start_enabled: true, ..quest(Vec::new()) });

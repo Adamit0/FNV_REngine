@@ -18,6 +18,7 @@ use crate::render::ui::{self, Align, Color, DrawList, FontId, Rect};
 use super::character::Character;
 use super::hud::{Hud, HudState};
 use super::pipboy::{self, Carried, PipboyScreens};
+use super::talk::{DialogScreen, MessageScreen, NameScreen};
 use super::tile::draw::HotSpot;
 use super::tile::{Placement, ScreenInfo, SystemColors, TileId, Tiles};
 
@@ -141,6 +142,9 @@ pub struct Interface {
     loading: Option<LoadingMenu>,
     hud: Option<Hud>,
     pipboy: Option<PipboyScreens>,
+    dialog: Option<DialogScreen>,
+    message: Option<MessageScreen>,
+    name: Option<NameScreen>,
 }
 
 impl Interface {
@@ -150,14 +154,20 @@ impl Interface {
         let loading = LoadingMenu::build(&mut tiles);
         let hud = Hud::build(&mut tiles, esm);
         let pipboy = PipboyScreens::build(&mut tiles);
+        let dialog = DialogScreen::build(&mut tiles);
+        let message = MessageScreen::build(&mut tiles);
+        let name = NameScreen::build(&mut tiles);
         println!(
-            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}.",
+            "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}.",
             yes(start.is_some()),
             yes(loading.is_some()),
             yes(hud.is_some()),
-            yes(pipboy.is_some())
+            yes(pipboy.is_some()),
+            yes(dialog.is_some()),
+            yes(message.is_some()),
+            yes(name.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name }
     }
 }
 
@@ -174,6 +184,8 @@ pub struct Menu {
     selected: usize,
     /// Les zones que la souris peut désigner à la dernière image, et l'entrée de chacune.
     hot: Vec<(Rect, usize)>,
+    /// Les sujets du dialogue ou les boutons de la boîte de message, sous la souris.
+    talk_hot: Vec<(Rect, usize)>,
     /// Onglet courant du Pip-Boy.
     pipboy_tab: usize,
     /// Sous-onglet choisi dans chaque onglet : on retrouve « Aide » en revenant aux objets.
@@ -204,6 +216,7 @@ impl Menu {
             palette,
             selected: 0,
             hot: Vec::new(),
+            talk_hot: Vec::new(),
             pipboy_tab: 0,
             pipboy_sub: [0; PIPBOY_TABS],
             pipboy_row: 0,
@@ -344,6 +357,11 @@ impl Menu {
         self.activate(esm)
     }
 
+    /// La ligne du dialogue ou le bouton de message sous la souris.
+    pub fn talk_at(&self, position: [f32; 2]) -> Option<usize> {
+        self.talk_hot.iter().find(|(rect, _)| rect.contains(position)).map(|&(_, i)| i)
+    }
+
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
         self.pipboy_row = 0;
@@ -399,9 +417,26 @@ impl Menu {
 
         match screen {
             Screen::Playing => {
-                if let Some(hud) = &interface.hud {
+                self.talk_hot.clear();
+                // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de
+                // l'écran, là où sont les jauges.
+                if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none()) {
                     hud.update(tiles, hud_state);
                     tiles.draw(hud.root, list, &colors, Placement::default());
+                }
+                if let (Some(view), Some(dialog)) = (&hud_state.dialog, interface.dialog.as_mut()) {
+                    dialog.update(tiles, view);
+                    let hot = tiles.draw(dialog.root, list, &colors, Placement::default());
+                    self.talk_hot = dialog.hot(&hot);
+                }
+                if let (Some(view), Some(message)) = (&hud_state.message_box, interface.message.as_mut()) {
+                    message.update(tiles, view);
+                    let hot = tiles.draw(message.root, list, &colors, Placement::default());
+                    self.talk_hot = message.hot(&hot);
+                }
+                if let (Some(entry), Some(screen)) = (&hud_state.name_entry, interface.name.as_mut()) {
+                    screen.update(tiles, entry);
+                    tiles.draw(screen.root, list, &colors, Placement::default());
                 }
             }
             Screen::Main | Screen::Pause => {

@@ -87,6 +87,9 @@ pub enum Cmd {
     /// Un nombre négatif en retire. C'est la commande du jeu d'origine, `player.additem`, et elle
     /// sert à la même chose : remplir le Pip-Boy pour le regarder, sans traverser la carte.
     AjouterObjet(String, i32),
+    /// Engager la conversation avec quelqu'un, par le nom d'éditeur de sa référence : ce que
+    /// fait `StartConversation`, sans attendre que la quête le demande.
+    Parler(String, Option<String>),
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -161,6 +164,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
 
         "scripts" => Ok(Cmd::Scripts),
+
+        "parler" | "talk" | "startconversation" => {
+            let name = args.first().ok_or("parler <référence> [sujet], par exemple parler DocMitchellREF.")?;
+            Ok(Cmd::Parler(name.to_string(), args.get(1).map(|t| t.to_string())))
+        }
 
         "cellule" | "cell" => Ok(Cmd::Cellule(args.first().map(|n| n.to_string()))),
 
@@ -261,6 +269,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("culling [on|off]", "élimination hors champ"),
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
     ("capture", "enregistrer screenshot.png"),
+    ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
     ("erase", "vider le journal"),
     ("quit", "fermer le jeu"),
 ];

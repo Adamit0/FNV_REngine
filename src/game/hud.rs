@@ -14,6 +14,7 @@
 
 use crate::formats::esm::EsmContents;
 
+use super::talk::{DialogView, MessageView};
 use super::tile::{TileId, Tiles};
 
 /// Ce que l'invite d'activation affiche sous le réticule.
@@ -45,6 +46,14 @@ pub struct HudState {
     /// Cap du regard, en degrés dans le sens des aiguilles d'une montre depuis le nord.
     pub heading: f32,
     pub message: Option<Message>,
+    /// La phrase d'un `SayTo`, en sous-titre.
+    pub subtitle: Option<String>,
+    /// Le menu de dialogue, quand une conversation est ouverte.
+    pub dialog: Option<DialogView>,
+    /// Une boîte à boutons ouverte par un script.
+    pub message_box: Option<MessageView>,
+    /// Le nom en cours de saisie, quand le jeu le demande.
+    pub name_entry: Option<String>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.
@@ -64,6 +73,7 @@ pub struct Hud {
     reticle: Option<TileId>,
     info: Option<Info>,
     messages: Option<Messages>,
+    subtitles: Option<(TileId, Option<TileId>)>,
 }
 
 struct Info {
@@ -92,17 +102,18 @@ const GAUGE_HEIGHT: f32 = 127.0;
 /// La place du réticule dans le cadre `ReticleCenter` (`template_reticle_center`).
 const RETICLE_IMAGE: [f32; 4] = [2.0, 9.0, 64.0, 64.0];
 const INFO_WIDTH: f32 = 320.0;
+/// Largeur du cadre des sous-titres, déclarée par `hud_main_menu.xml`.
+const SUBTITLE_WIDTH: f32 = 800.0;
 /// Écart entre le centre de l'écran et le haut de l'invite.
 const INFO_DROP: f32 = 44.0;
 /// Les graduations font 8 pixels : une jauge n'en montre que des entières.
 const TICK_WIDTH: f32 = 8.0;
 
 /// Les blocs du HUD que le moteur laisse cachés : voir [`Hud::build`].
-const HIDDEN: [&str; 17] = [
+const HIDDEN: [&str; 16] = [
     "SneakMeter",
     "EnemyHealth",
     "QuestReminder",
-    "Subtitles",
     "Hokeys",
     "Region_Location",
     "XPMeter",
@@ -195,7 +206,20 @@ impl Hud {
             Messages { rect, bracket, icon, text }
         });
 
-        Some(Hud { root, health, action_points, compass, reticle_rect, reticle, info, messages })
+        // Les sous-titres : un cadre de 800 sur 110 que le fichier laisse vide, où le code pose un
+        // texte centré. Le jeu les place au-dessus des jauges, au milieu.
+        let subtitles = tiles.find(root, "Subtitles").map(|rect| {
+            tiles.set(rect, "locus", true);
+            let text = tiles.instantiate(rect, "template_justify_center_text");
+            if let Some(text) = text {
+                tiles.set(text, "x", SUBTITLE_WIDTH * 0.5);
+                tiles.set(text, "wrapwidth", SUBTITLE_WIDTH - 40.0);
+                tiles.set(text, "alpha", 255.0);
+            }
+            (rect, text)
+        });
+
+        Some(Hud { root, health, action_points, compass, reticle_rect, reticle, info, messages, subtitles })
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
@@ -267,6 +291,15 @@ impl Hud {
         }
         if let Some(messages) = &self.messages {
             Self::update_messages(tiles, messages, state.message.as_ref(), margin);
+        }
+        if let Some((rect, text)) = self.subtitles {
+            tiles.set(rect, "x", (screen.width - SUBTITLE_WIDTH) * 0.5);
+            tiles.set(rect, "y", bottom - 60.0);
+            tiles.set(rect, "visible", state.subtitle.is_some());
+            if let Some(text) = text {
+                tiles.set(text, "visible", state.subtitle.is_some());
+                tiles.set(text, "string", state.subtitle.clone().unwrap_or_default());
+            }
         }
     }
 
