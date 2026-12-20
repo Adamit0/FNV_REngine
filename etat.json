@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T09:03:14Z",
+  "updated": "2026-12-20T09:56:13Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "done",
-      "task": "Préversion Windows publiée",
-      "detail": "Le kit Windows, le comparateur et les tests sont disponibles. 433 tests réussis par cible. Sur données fictives, les 5 733 versions vérifiées après 28 changements de configuration correspondent à la simulation.",
-      "stamp": "2026-12-20T09:03:14Z",
-      "ref": "v0.2.0-inspecteur.3"
+      "status": "active",
+      "task": "Conflits entre plugins ESM et ESP",
+      "detail": "Étude des références de chaque plugin. Le diagnostic comparera les enregistrements à partir du fichier maître et du numéro d’objet afin de distinguer les conflits des simples homonymes.",
+      "stamp": "2026-12-20T09:56:13Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
