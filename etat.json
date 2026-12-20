@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T17:00:26Z",
+  "updated": "2026-12-20T17:21:14Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "active",
-      "task": "Compatibilité Linux · Contrôles du clavier et des chemins",
-      "detail": "Le correctif ESM est sur le fork pour essai. Les contrôles se poursuivent sur les chemins des vidéos, les réglages et l’ouverture de la console, dans une copie séparée.",
-      "stamp": "2026-12-20T17:00:26Z",
+      "status": "idle",
+      "task": "Linux · Correctif ESM prêt à tester sur le jeu",
+      "detail": "Un commit sur le fork corrige le chargement des plugins dont le nom change de casse. Avant la PR, il reste à vérifier les sons avec une installation du jeu.",
+      "stamp": "2026-12-20T17:21:14Z",
       "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     },
     {
@@ -37,9 +37,9 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Chargement du plugin et de la sauvegarde",
-      "detail": "Le terrain fictif de neuf cellules et la sauvegarde ont produit les mêmes images de référence dans les deux versions du moteur.",
-      "stamp": "2026-12-20T16:53:34Z",
+      "task": "Chargement des plugins sous Linux et Wine",
+      "detail": "Sous Linux, les 4 096 variantes de casse du nom du plugin fictif fonctionnent. Les suites Rust passent sous Linux et sous Wine, avec 412 tests réussis et deux tests sur installation ignorés par suite.",
+      "stamp": "2026-12-20T17:21:14Z",
       "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     },
     {
@@ -47,13 +47,20 @@
       "title": "Relecture",
       "role": "Revue de code",
       "status": "done",
-      "task": "Noms de fichiers en double",
-      "detail": "Quand plusieurs graphies coexistent, le moteur privilégie le nom officiel. La proposition reste consultable sur GitHub.",
-      "stamp": "2026-12-20T04:45:16Z",
-      "ref": "145bf063f226f466d7e93697e08216e1cf961f65"
+      "task": "Vérification du correctif ESM",
+      "detail": "Le patch reconstruit depuis la base de Pain donne le même exécutable Linux. Le nom exact reste prioritaire et une erreur de permission reste visible.",
+      "stamp": "2026-12-20T17:21:14Z",
+      "ref": "64a71c9e235891beb17e44cbc193749976949f5c"
     }
   ],
   "events": [
+    [
+      "2026-12-20T17:21:14Z",
+      "tests",
+      "Essais Linux sur données de synthèse terminés. La casse des chemins de vidéos et du fichier INI demande encore des corrections séparées.",
+      "atelier/suivi",
+      "Bilan des chemins Linux"
+    ],
     [
       "2026-12-20T16:53:34Z",
       "tests",
