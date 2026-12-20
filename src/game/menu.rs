@@ -246,9 +246,9 @@ impl Menu {
 
     /// Branche les écrans du jeu. Sans eux, les menus fonctionnent mais ne s'affichent pas.
     pub fn attach(&mut self, interface: Interface) {
-        self.options.has_controls = interface.start.as_ref()
+        self.options.has_choices = interface.start.as_ref()
             .and_then(|s| s.panel.as_ref())
-            .is_some_and(options::Panel::has_controls);
+            .is_some_and(options::Panel::has_choices);
         self.interface = Some(interface);
     }
 

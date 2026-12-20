@@ -30,11 +30,11 @@ fn audio_screen_is_modal_and_keeps_the_installations_defaults() {
 
 #[test]
 fn controls_keep_their_selection_and_reset_only_the_current_page() {
-    let mut state = Options { has_controls: true, ..Default::default() };
+    let mut state = Options { has_choices: true, ..Default::default() };
     state.controls.defaults.invert_y = true;
     state.volumes.current.music = 0.4;
     state.input(Input::Open);
-    state.input(Input::Move(-1));
+    state.input(Input::Move(1));
     state.input(Input::Select);
     assert!(state.page == Edit(Controls));
     state.input(Input::Adjust(5));
@@ -52,11 +52,42 @@ fn controls_keep_their_selection_and_reset_only_the_current_page() {
     assert_eq!(state.controls.current, state.controls.defaults);
     assert_eq!(state.volumes.current.music, 0.4);
     state.input(Input::Back);
-    state.input(Input::Move(1));
+    state.input(Input::Move(-1));
     state.input(Input::Select);
     state.input(Input::Defaults);
     assert_eq!(state.volumes.current, state.volumes.defaults);
     assert!(state.controls.current.invert_y);
+}
+
+#[test]
+fn display_keeps_custom_limits_and_resets_only_its_own_values() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.display.defaults.limit = 72;
+    state.display.current.limit = 58;
+    state.controls.current.invert_y = true;
+    state.volumes.current.music = 0.2;
+    state.input(Input::Open);
+    state.input(Input::Move(-1));
+    state.input(Input::Select);
+    assert!(state.page == Edit(Display));
+    state.input(Input::Adjust(-1));
+    state.input(Input::Adjust(-1));
+    assert!(!state.display.current.vsync);
+    state.input(Input::Move(1));
+    assert_eq!(state.display.current.limit, 58);
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.limit, 60);
+    state.display.current.limit = 360;
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.limit, 360);
+    state.input(Input::Select);
+    assert_eq!(state.display.current.limit, 0);
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current, state.display.defaults);
+    assert!(state.controls.current.invert_y);
+    assert_eq!(state.volumes.current.music, 0.2);
+    state.input(Input::Back);
+    assert_eq!(state.selected, Section::Display as usize);
 }
 
 #[test]
@@ -89,8 +120,9 @@ fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
     let root = tiles.load_menu("test.xml").unwrap();
     let mut panel = Panel::build(&mut tiles, root, &EsmContents::default()).unwrap();
     let mut state = Options::default();
-    assert!(!panel.has_controls());
+    assert!(!panel.has_choices());
     assert!(!state.open(Controls));
+    assert!(!state.open(Display));
     assert!(!state.active());
     state.input(Input::Open);
     state.input(Input::Move(1));
@@ -113,7 +145,7 @@ fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
     assert_eq!(state.click([270.0, 42.0]), None);
 }
 
-/// Les deux essais lisent les ressources installées sans écrire dans le profil.
+/// Les essais avec le jeu lisent les ressources installées sans écrire dans le profil.
 fn installed() -> (Menu, EsmContents, Character) {
     use crate::formats::esm;
     use crate::game::menu::{Interface, Palette, SystemColors};
@@ -133,22 +165,55 @@ fn installed() -> (Menu, EsmContents, Character) {
     (menu, esm, character)
 }
 
+fn click(m: &mut Menu, hit: Hit) {
+    let rect = m.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
+    let center = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+    assert_eq!(m.options.hit(center).unwrap().1, hit);
+    let input = m.options.click(center).unwrap();
+    m.options.input(input);
+    m.options.release();
+}
+
 #[test]
 #[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
-fn installed_controls_menu() {
+fn installed_display_menu() {
     let (mut menu, esm, character) = installed();
-    assert!(menu.options.has_controls);
     for screen in [Screen::Main, Screen::Pause] {
         for size in [(1024, 768), (1920, 1080), (3440, 1440)] {
             let draw = |m: &mut Menu| {
                 m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default())
             };
-            let click = |m: &mut Menu, hit| {
-                let rect = m.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
-                let center = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
-                let input = m.options.click(center).unwrap();
-                m.options.input(input);
-                m.options.release();
+            menu.go_to(screen);
+            menu.options.input(Input::Open);
+            draw(&mut menu);
+            click(&mut menu, Hit::Category(Display as usize));
+            menu.options.display.current = Default::default();
+            draw(&mut menu);
+            click(&mut menu, Hit::Arrow(0, -1));
+            assert!(!menu.options.display.current.vsync);
+            menu.options.input(Input::Move(1));
+            for (step, rate) in [(1, 30), (1, 40), (-1, 30), (-1, 0)] {
+                draw(&mut menu);
+                click(&mut menu, Hit::Arrow(1, step));
+                assert_eq!(menu.options.display.current.limit, rate);
+            }
+            click(&mut menu, Hit::Defaults);
+            assert!(menu.options.display.current.vsync);
+            click(&mut menu, Hit::Back);
+            assert!(menu.options.page == Categories);
+        }
+    }
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
+fn installed_controls_menu() {
+    let (mut menu, esm, character) = installed();
+    assert!(menu.options.has_choices);
+    for screen in [Screen::Main, Screen::Pause] {
+        for size in [(1024, 768), (1920, 1080), (3440, 1440)] {
+            let draw = |m: &mut Menu| {
+                m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default())
             };
             menu.go_to(screen);
             menu.options.input(Input::Open);

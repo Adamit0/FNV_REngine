@@ -299,6 +299,7 @@ fn parse_args() -> Result<Options, String> {
                     "principal" | "main" => Screen::Main,
                     "audio" => { opts.section = Some(Section::Audio); Screen::Main }
                     "commandes" | "controls" => { opts.section = Some(Section::Controls); Screen::Main }
+                    "affichage" | "display" => { opts.section = Some(Section::Display); Screen::Main }
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
@@ -466,6 +467,7 @@ OPTIONS
   --menu charger           afficher la liste des parties et leurs aperçus
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
+  --menu affichage         régler la synchronisation verticale et la cadence d'affichage
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1559,6 +1561,8 @@ impl App {
         // des archives montées pour indexer ses dossiers de variantes.
         self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
         self.menu.options.controls = preferences::Profile::load(&self.settings);
+        self.menu.options.display = preferences::Profile::load(&self.settings);
+        renderer.set_vsync(self.menu.options.display.current.vsync);
         self.audio = Audio::new(self.menu.options.volumes.current);
         self.audio.mount(vfs.clone());
 
@@ -3352,8 +3356,20 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        if let Some(period) = self.menu.options.display.current.interval() {
+            // Une entrée peut interrompre l'attente. La traiter sans produire une
+            // image de plus à chaque mouvement de souris ni bloquer les messages.
+            let due = self.last_frame + period;
+            if now < due {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+                return;
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + period));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Poll);
+        }
         let dt = (now - self.last_frame).as_secs_f32().min(0.1); // borne les à-coups (debug, pause)
         self.last_frame = now;
         self.frame(dt);

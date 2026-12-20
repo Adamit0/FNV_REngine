@@ -43,13 +43,20 @@ habituelle. Cinq crans à gauche la divisent par deux, cinq à droite la doublen
 La plage va de ×0,25 à ×4. Sur **Inverser Y**, appuyez sur **Entrée** ou cliquez
 sur la valeur pour changer le sens vertical. Le curseur des menus reste inchangé.
 
+**Options → Affichage** ou `cargo run --release -- --menu affichage` permet de
+changer la synchronisation verticale et de limiter les images par seconde.
+**← →** parcourt les valeurs proposées. **Entrée** revient à **Libre** après 360.
+Pour une autre limite, par exemple 58, indiquez `iFPSLimit=58` dans la section
+`[Display]` de `Display.ini`. REngine accepte de 15 à 360, ou 0 pour **Libre**.
+Le pilote et la synchronisation verticale peuvent imposer une cadence inférieure.
+
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
-enregistre les changements dans `Audio.ini` ou `Controls.ini`, sous
+enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous
 `Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ
 proviennent de l’installation quand ils existent. Les fichiers du jeu restent intacts.
 
 Pour vérifier les cibles avec vos propres XML et polices, lancez
-`cargo test --release -- --ignored installed_audio_menu installed_controls_menu`.
+`cargo test --release -- --ignored installed_audio_menu installed_controls_menu installed_display_menu`.
 Si nécessaire, indiquez le dossier `Data` dans la variable d’environnement
 `FNV_DATA` avant le test.
 

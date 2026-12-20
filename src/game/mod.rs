@@ -13,6 +13,7 @@ pub mod collision;
 pub mod console;
 pub mod controls;
 pub mod dialogue;
+pub mod display;
 pub mod hud;
 pub mod menu;
 pub mod movie;

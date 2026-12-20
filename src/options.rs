@@ -4,7 +4,7 @@ use crate::game::menu::options::Input;
 use crate::{App, KeyCode, Screen};
 
 impl App {
-    /// Même accès par `--menu audio` et `--menu commandes`, en fenêtre et en capture.
+    /// Même accès aux rubriques par `--menu`, en fenêtre et en capture.
     pub(crate) fn open_requested_screen(&mut self, screen: Screen) {
         self.menu.go_to(screen);
         if let Some(section) = self.opts.section
@@ -16,9 +16,13 @@ impl App {
 
     pub(crate) fn save_options(&mut self) {
         let options = &mut self.menu.options;
-        for (name, result) in [("volumes", options.volumes.save()), ("commandes", options.controls.save())] {
+        for (name, result) in [
+            ("des volumes", options.volumes.save()),
+            ("des commandes", options.controls.save()),
+            ("de l’affichage", options.display.save()),
+        ] {
             if let Err(e) = result {
-                let message = format!("Enregistrement des {name} impossible ({e}).");
+                let message = format!("Enregistrement {name} impossible ({e}).");
                 eprintln!("[Options] {message}");
                 self.console.print(message);
             }
@@ -29,13 +33,19 @@ impl App {
         let options = &mut self.menu.options;
         let previous = options.volumes.current;
         let mouse = options.controls.current;
+        let display = options.display.current;
         let editing = options.editing();
         options.input(input);
         let changed = options.volumes.current != previous;
         if changed {
             self.audio.set_levels(options.volumes.current);
         }
-        if changed || options.controls.current != mouse {
+        if options.display.current.vsync != display.vsync
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            renderer.set_vsync(options.display.current.vsync);
+        }
+        if changed || options.controls.current != mouse || options.display.current != display {
             self.audio.play_interface("uimenuprevnext");
         }
         if editing && !options.editing() {
