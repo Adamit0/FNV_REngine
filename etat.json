@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:32:44Z",
+  "updated": "2026-12-20T21:38:24Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Téléchargements dans l’atelier",
-      "detail": "Vérification des liens Windows et Linux, des mesures audio et de l’accès au tableau public.",
-      "stamp": "2026-12-20T21:32:44Z",
-      "ref": "v0.2.0-audio.1"
+      "task": "Commandes de la souris",
+      "detail": "Travail local sur la sensibilité et l’inversion de l’axe vertical. Les options audio restent sur une branche distincte.",
+      "stamp": "2026-12-20T21:38:24Z",
+      "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Partie relue sous Linux et Windows via Wine",
-      "detail": "Sur la préversion publiée, une partie fictive a fait un aller-retour entre les deux exécutables. Les 128 références et les quantités de chaque objet ont été vérifiées ainsi que les images après réexport.",
-      "stamp": "2026-12-20T20:41:05Z",
-      "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
+      "task": "Son et profil vérifiés",
+      "detail": "Préversion audio, 443 tests sous Linux, 441 pour Windows sous Wine et un test XML supplémentaire sur chaque cible.",
+      "stamp": "2026-12-20T21:38:24Z",
+      "ref": "v0.2.0-audio.1"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:38:24Z",
+      "tests",
+      "Préversion audio · 443 tests Linux et 441 pour Windows sous Wine",
+      "v0.2.0-audio.1",
+      "Validation"
+    ],
     [
       "2026-12-20T21:29:12Z",
       "release",
