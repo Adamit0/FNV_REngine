@@ -236,6 +236,43 @@ def check(browser, args):
         report.close()
         print('Sept exports authentiques du rapport HTML lus et vérifiés.', flush=True)
 
+    # Les contrôles de transferts portent sur des fichiers physiques et
+    # ne peuvent pas être mélangés à une simulation des priorités du VFS.
+    p.click('#clear')
+    raw = dict(scope='files', version=1, files=[
+        ['copie.bsa', 2**32+17, 'a'*64], ['avant.esm', 13, 'c'*64],
+        ['même taille.esp', 4, 'd'*64], ['stable.nam', 0, 'e'*64]])
+    other = dict(raw, files=[
+        ['copie.bsa', 2**32, 'b'*64], ['apres.esm', 11, 'a'*64],
+        ['même taille.esp', 4, 'f'*64], ['stable.nam', 0, 'e'*64]])
+    load('left', raw)
+    load('right', demo[1])
+    assert p.is_visible('#error') and p.is_hidden('#report')
+    load('right', other)
+    assert counts() == [4, 1, 1, 2] and '1 fichier identique' in p.inner_text('#coverage')
+    assert '17 octets' in p.inner_text('#changes') and 'Même taille' in p.inner_text('#changes')
+    p.locator('#changes summary').nth(2).click()
+    assert p.locator('#changes details[open] .stack code').count() == 2
+    measure('transfert')
+    data = download(p)
+    assert data['scope'] == 'files' and data['content']['checked'] == 3
+    assert data['content']['changed'] == 2 and len(data['differences']) == 4
+    p.click('#swap')
+    assert '+ 17 octets' in p.inner_text('#changes') and counts() == [4, 1, 1, 2]
+    for bad in [dict(raw, files=[]), dict(raw, files=raw['files']*2), dict(raw, files=[['p', 1, '-']]),
+                dict(raw, version=2), dict(raw, scope='bad'), demo[0]]:
+        load('right', bad)
+        assert p.is_visible('#error') and counts() == [4, 1, 1, 2]
+    load('right', other)
+    assert counts() == [0, 0, 0, 0] and 'même empreinte' in p.inner_text('#none')
+    if args.transfert:
+        load('left', (args.transfert / 'depart.json').read_bytes())
+        load('right', (args.transfert / 'arrivee.json').read_bytes())
+        assert counts() == [4, 1, 1, 2]
+        assert '3 fichiers identiques' in p.inner_text('#coverage')
+    p.click('#clear')
+    print('Tailles 64 bits, écarts à taille égale, inversion et séparation des deux formats validés.', flush=True)
+
     if args.grand:
         large = json.loads(args.grand.read_text(encoding='utf-8'))
         updated = dict(large, sources=[s+'.remplacement' for s in large['sources']])
@@ -262,6 +299,7 @@ if __name__ == '__main__':
     cli.add_argument('page', nargs='?', type=Path, default=Path(__file__).with_name('comparer.html'))
     cli.add_argument('--images', type=Path, help='Dossier de sortie des captures')
     cli.add_argument('--grand', type=Path, help='Inventaire intégral avec plus de 60 chemins')
+    cli.add_argument('--transfert', type=Path, help='Dossier des exemples produits par controle_transfert.py')
     cli.add_argument('--inspecteur', type=Path, help='Rapport HTML utilisé pour la démonstration')
     args = cli.parse_args()
     if args.images:

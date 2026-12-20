@@ -154,6 +154,30 @@ ignorées au montage figurent dans `unavailable`, le nombre d’erreurs de parco
 de l’installation dans `scanErrors`. Ces deux champs sont omis en l’absence
 d’erreur.
 
+### Contrôler la copie d’un dossier Data
+
+Pour savoir si les archives ont été transférées en entier, produisez une
+empreinte des fichiers physiques sur chaque ordinateur, une fois la copie
+terminée. Choisissez des noms distincts pour les deux relevés.
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" empreintes depart.json
+cargo run --release -- --data "chemin/vers/Copie/Data" empreintes arrivee.json
+```
+
+Déposez les deux JSON dans [le comparateur](outils/comparer.html). Chaque
+fichier BSA, ESM, ESP ou NAM à la racine est comparé par **nom exact**, taille
+et SHA-256. Les sous-dossiers et les liens symboliques sont exclus. La lecture
+est séquentielle, sans extraction. Même un fichier tronqué peut être mesuré.
+Un résultat identique confirme que les deux copies correspondent, sans
+garantir que le fichier d’origine fonctionne dans le jeu.
+
+Le format `scope: "files"` contient une liste `files` de triplets
+`[nom, taille, empreinte]`. Les rapports d’archives et de ressources sont
+distincts. Une recompression peut modifier la BSA tout en laissant son contenu
+décompressé inchangé. Les rapports restent locaux et révèlent les noms des
+fichiers. Gardez les données du jeu hors du dépôt.
+
 Le test facultatif du comparateur nécessite Python, Playwright et Chromium.
 Lancez `python outils/test_comparateur.py` pour tester l’exemple, les exports,
 les formats incomplets et les dispositions mobile et bureau.

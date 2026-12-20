@@ -19,6 +19,7 @@
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
 //!   source <motif>       explique quelle version de chaque ressource est retenue
 //!   audit <sortie> [motif] [--contenu]  inventaire HTML ou JSON, empreintes facultatives
+//!   empreintes <sortie.json>  vérifie les fichiers BSA, ESM, ESP et NAM tels quels
 //!   blocks <motif>       recense les types de blocs des NIF correspondants
 //!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
 //!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
@@ -113,6 +114,7 @@ enum Command {
     Find(String),
     Source(String),
     Audit { destination: PathBuf, needle: String, html: bool, with_content: bool },
+    Fingerprints(PathBuf),
     Blocks(String),
     /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
     Extract(String, PathBuf),
@@ -409,6 +411,12 @@ fn parse_args() -> Result<Options, String> {
             };
             Command::Audit { destination, needle: positional.get(2).cloned().unwrap_or_default(), html, with_content }
         }
+        Some("empreintes") => match &positional[1..] {
+            [out] if std::path::Path::new(out).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) => {
+                Command::Fingerprints(out.into())
+            }
+            _ => return Err("usage : empreintes <sortie.json>".into()),
+        },
         Some("blocks") => Command::Blocks(
             positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
         ),
@@ -456,6 +464,8 @@ COMMANDES
                        un script (.json) sans écraser un fichier existant
                        --contenu calcule aussi la taille et le SHA-256 de chaque
                        version décompressée, même masquée (plus lent)
+  empreintes <sortie.json>  calcule la taille et le SHA-256 des fichiers BSA,
+                       ESM, ESP et NAM à la racine de Data, sans les extraire
   blocks <motif>       recense les types de blocs des NIF correspondants, et
                        mesure combien de leurs systèmes de particules sont
                        reconstitués par le moteur
@@ -696,6 +706,7 @@ fn load_scene(
         Command::Find(_)
         | Command::Source(_)
         | Command::Audit { .. }
+        | Command::Fingerprints(_)
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
@@ -3285,6 +3296,16 @@ fn main() {
         Command::Source(needle) => {
             let Some(vfs) = mount_or_exit(&opts) else { return };
             println!("{}", vfs.explain(needle));
+            return;
+        }
+        Command::Fingerprints(destination) => {
+            match vfs::write_manifest(&opts.data_path, destination) {
+                Ok(n) => println!("[Empreintes] {n} fichier(s) contrôlé(s). Rapport : {}", destination.display()),
+                Err(e) => {
+                    eprintln!("[Empreintes] Échec du contrôle : {e}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         Command::Audit { destination, needle, html, with_content } => {

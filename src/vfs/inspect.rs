@@ -62,18 +62,15 @@ impl VirtualFileSystem {
     /// Lire exactement la version indiquée, même si une autre la masque.
     /// La taille et le condensat portent sur les octets décompressés.
     fn fingerprint(&self, (path, rank): Entry<'_>) -> io::Result<(u64, String)> {
+        if rank == 0 {
+            return super::manifest::file_digest(&self.loose_files[path]);
+        }
         let mut digest = Sha256::new();
-        let size = if rank == 0 {
-            let mut file = std::fs::File::open(&self.loose_files[path])?;
-            io::copy(&mut file, &mut digest)?
-        } else {
-            let mut size = 0;
-            self.archives[rank - 1].read_chunks(path, |bytes| {
-                digest.update(bytes);
-                size += bytes.len() as u64;
-            })?;
-            size
-        };
+        let mut size = 0;
+        self.archives[rank - 1].read_chunks(path, |bytes| {
+            digest.update(bytes);
+            size += bytes.len() as u64;
+        })?;
         Ok((size, format!("{:x}", digest.finalize())))
     }
 

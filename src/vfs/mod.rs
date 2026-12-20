@@ -13,6 +13,9 @@
 
 pub mod bsa;
 mod inspect;
+mod manifest;
+
+pub(crate) use manifest::write_manifest;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
