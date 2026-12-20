@@ -1,24 +1,35 @@
 # REngine pour Windows x64
 
-Cette branche conserve les fichiers de test du fork Adamit0 à l’écart du code du moteur.
+**[Télécharger le kit Windows](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.3/FNV_REngine-Windows-x64.zip)** · [Tests et mesures](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.3/FNV_REngine-Tests.zip) · [Empreintes SHA-256](v0.2.0-inspecteur.3/SHA256SUMS.txt) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/2c602940e958755d0205774e6240f8861dd832e2)
 
-**[Télécharger la préversion Windows x64](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.2/FNV_REngine-Windows-x64.zip)** · [Tests et mesures](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/v0.2.0-inspecteur.2/FNV_REngine-Tests.zip) · [Sources compilées](https://github.com/Adamit0/FNV_REngine/tree/063a1fea8c59b08a1b7491c489332fb369d8b8eb)
+La troisième préversion du fork Adamit0 intègre les changements FaceGen de PainDe0Mie. Elle accélère le calcul des teintes et l’indexation des archives. Cette branche distribue les outils séparément des sources du moteur. Les [préversions précédentes](https://github.com/Adamit0/FNV_REngine/releases) restent disponibles.
 
-La deuxième préversion corrige la lecture des espaces après la barre oblique dans la console. Le ZIP contient l’exécutable non signé, la notice, un exemple de rapport, le comparateur et les mentions des dépendances. Décompressez-le, puis glissez le dossier de votre installation sur `fnv_rengine.exe`. Les ressources du jeu restent à fournir par l’utilisateur.
+Décompressez le kit dans un dossier à part. Faites glisser votre propre dossier Data sur `fnv_rengine.exe` pour lancer le moteur. Le programme est non signé et testé sous Wine. Le rendu nécessite Vulkan ou DirectX 12. Le kit inclut une notice et les licences des dépendances. Aucune ressource du jeu n’est fournie.
 
-Vous pouvez vérifier le fichier avec `Get-FileHash -Algorithm SHA256 .\fnv_rengine.exe` dans PowerShell. Les [empreintes](v0.2.0-inspecteur.2/SHA256SUMS.txt) couvrent le programme et les deux archives de téléchargement. La [première préversion](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.2.0-inspecteur.1) reste disponible.
+Vérifiez le téléchargement dans PowerShell avec `Get-FileHash -Algorithm SHA256 .\FNV_REngine-Windows-x64.zip`, puis comparez le résultat à la ligne correspondante du fichier d’empreintes.
 
 ## Mesurer l’effet d’un mod
 
-**[Télécharger le comparateur hors ligne](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/outils/Comparateur-REngine.zip)** · [Empreinte SHA-256](outils/SHA256SUMS.txt) · [Code HTML](outils/comparer.html) · [Tests](outils/test_comparateur.py)
+**[Télécharger le comparateur et ses exemples](https://raw.githubusercontent.com/Adamit0/FNV_REngine/refs/heads/downloads/windows-x64/outils/Comparateur-REngine.zip)** · [Empreinte SHA-256](outils/SHA256SUMS.txt) · [Code HTML](outils/comparer.html) · [Tests](outils/test_comparateur.py)
 
-Ouvrez `comparer.html`, puis cliquez sur **Voir l’exemple**. Pour tester votre propre configuration, déposez deux rapports HTML ou JSON produits par `audit`, avant et après un changement. Vous pouvez aussi comparer le rapport initial à une simulation exportée. Dépliez une ligne pour voir dans quel ordre le moteur consulte les archives.
+1. Ouvrez `comparer.html`, puis cliquez sur **Voir l’exemple**. Sélectionnez **Modifiés sur place** pour voir comment le comparateur retrouve deux versions de taille identique sous le même nom.
+2. Pour essayer votre configuration, faites glisser Data sur `Inventaire.cmd` avant et après la modification. Déposez les deux rapports HTML dans le comparateur. Il distingue les changements de contenu, de priorité et de versions masquées.
+3. Pour simuler la désactivation d’une archive, ouvrez un inventaire, décochez une source et exportez la simulation. Comparez le JSON au rapport initial. Les fichiers du disque restent en place.
 
-Les résultats couvrent les chemins et l’ordre des sources. Une modification du contenu sous un chemin et un nom d’archive identiques reste invisible. Un rapport filtré limite la comparaison aux chemins communs. Les fichiers restent sur votre machine.
+La comparaison du contenu demande des empreintes dans les deux rapports. `Inventaire.cmd` active l’option `--contenu` de la commande `audit`. Les simulations et les rapports filtrés ou incomplets limitent l’analyse aux chemins communs. Les calculs ont lieu sur votre machine.
 
-![Exemple de deux inventaires fictifs montrant la nouvelle source du fichier cadre.xml](outils/comparaison.png)
+![Le comparateur trouve deux fichiers bouton.xml de 43 octets avec des empreintes différentes](outils/comparaison.png)
 
-Pour reproduire les contrôles avec Python, Playwright et Chromium, téléchargez le [script de test](outils/test_comparateur.py) dans le dossier décompressé. Lancez `python test_comparateur.py --inspecteur exemples/avant.html`. L’option `--grand` accepte un inventaire JSON de plus de 60 chemins pour tester la pagination.
+## Vérifier un transfert de Data
+
+Attendez la fin des écritures, puis déposez Data sur le même raccourci sur chaque ordinateur. Comparez les deux rapports JSON dans `comparer.html`. Les rapports contiennent les chemins relatifs, les tailles et les empreintes. Vérifiez les noms avant de partager ces rapports.
+
+- `Controle-copie.cmd` lit les BSA, ESM, ESP et NAM à la racine.
+- `Controle-complet.cmd` vérifie tous les fichiers ordinaires de Data, sous-dossiers compris. Il ignore les liens symboliques et les jonctions.
+
+Le comparateur refuse de mélanger ces deux périmètres. Si la copie de départ est incomplète, une reproduction identique peut présenter le même défaut.
+
+Pour rejouer les contrôles avec Python, Playwright et Chromium, décompressez le kit du comparateur et lancez `python test_comparateur.py comparer.html --inspecteur exemples/avant.html --transfert exemples/copie`.
 
 ## Vérifier les sauvegardes sans toucher à une partie personnelle
 

@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 
 def oracle(left, right):
-    """Décoder les deux tables séparément, puis comparer les ensembles de chemins."""
+    """Recalculer indépendamment les ensembles de chemins et de contenus."""
     def table(snapshot):
         return {key: [snapshot['sources'][i] for i in ids] for key, *ids in snapshot['rows']}
 
@@ -19,11 +19,24 @@ def oracle(left, right):
     common = a.keys() & b.keys()
     added, removed = b.keys() - common, a.keys() - common
     replaced = {key for key in common if a[key][0] != b[key][0]}
-    hidden = {key for key in common - replaced if a[key][1:] != b[key][1:]}
+    checked = 'sha256' in left and 'sha256' in right
+    def digests(snapshot):
+        return {r[0]: checks for r, checks in zip(snapshot['rows'], snapshot.get('sha256', ()))}
+    fa, fb = digests(left), digests(right)
+    changed = {key for key in common if fa[key][0] != fb[key][0]} if checked else set()
+    hidden = {key for key in common - replaced - changed
+              if a[key][1:] != b[key][1:] or (checked and fa[key][1:] != fb[key][1:])}
     categories = {'Ajout': added, 'Disparition': removed, 'Source modifiée': replaced,
                   'Versions masquées': hidden}
+    if checked:
+        categories['Contenu modifié'] = changed - replaced
     differences = {k: {'path': k, 'before': a.get(k, []), 'after': b.get(k, []), 'change': name}
                    for name, keys in categories.items() for k in keys}
+    if 'sha256' in left or 'sha256' in right:
+        for key, item in differences.items():
+            item['content'] = ('unknown' if key not in common or not checked else
+                               'different' if key in changed else 'equal')
+            item['sha256'] = [fa.get(key), fb.get(key)]
     return (len(a.keys() | b.keys()), [len(differences), *map(len, categories.values())],
             [differences[path] for path in sorted(differences)])
 
@@ -52,7 +65,7 @@ def check(browser, args):
 
     def counts():
         return [int(re.sub(r'\D', '', s)) if s != '—' else None
-                for s in p.locator('#metrics strong').all_inner_texts()]
+                for s in p.locator('#metrics button:visible strong').all_inner_texts()]
 
     def load(side, data, label='source.json'):
         body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
@@ -76,22 +89,33 @@ def check(browser, args):
     measure('accueil')
     p.click('#demo')
     compared, totals, diffs = oracle(*demo)
-    assert totals == [29, 4, 3, 21, 1]
+    assert totals == [33, 4, 3, 21, 2, 3]
     assert counts() == totals and not p.is_visible('#partial')
     full = download(p)
     assert full == {'versionComparaison': 1, 'partial': False, 'simulation': False,
+                    'content': {'checked': 136, 'changed': 23, 'unreadablePaths': 0},
                     'compared': compared, 'skipped': 0, 'filtered': False, 'differences': diffs}
     p.click('#copy')
     assert (clipboard and str(compared) in clipboard[-1]) or 'copié' in p.inner_text('#copy')
     for i, n in enumerate(totals):
         metric(i).click()
-        assert p.locator('#changes summary').count() == n
-    metric(3).click()
+        assert p.locator('#changes summary').count() == min(n, 30)
+    metric(5).click()
     p.locator('#changes summary').first.click()
     assert p.locator('#changes details[open] .stack ol').count() == 2
     measure('bilan')
     subset = download(p)
-    assert subset['filtered'] and subset['differences'] == [d for d in diffs if d['change'] == 'Source modifiée']
+    assert subset['filtered'] and subset['differences'] == [d for d in diffs if d['change'] == 'Contenu modifié']
+    assert p.locator('#changes details[open] code').count() == 4
+    assert len(p.locator('#changes details[open] code').first.inner_text()) == 64
+    assert sum(d["sha256"][0][0][0] == d["sha256"][1][0][0] for d in subset["differences"]) == 2
+    p.click('#reset')
+    for effect, n in [('different', 23), ('equal', 3), ('unknown', 7)]:
+        p.select_option('#effect', effect)
+        assert counts()[0] == n, (effect, counts(), n)
+        assert download(p)['differences'] == [d for d in diffs if d['content'] == effect]
+    p.select_option('#effect', 'broken')
+    assert counts()[0] == 0 and p.is_disabled('#export')
     p.click('#reset')
     p.fill('#search', '/DATA/' + diffs[0]['path'].replace('\\', '/').upper())
     assert counts()[0] == 1
@@ -110,12 +134,20 @@ def check(browser, args):
     assert counts() == totals
     print('Exemple vérifié par un calcul indépendant, export complet et filtré, 14 largeurs, 2 sens.', flush=True)
 
+    # Compatibilité avec les inventaires qui ne contiennent que les priorités.
+    quick = [{k: v for k, v in d.items() if k != 'sha256'} for d in demo]
+    load('left', quick[0])
+    assert counts() == [29, 4, 3, 21, 1] and p.is_hidden('#effect')
+    assert download(p)['differences'] == oracle(quick[0], demo[1])[2]
+    load('right', quick[1])
+    assert counts() == [29, 4, 3, 21, 1]
+    assert download(p)['differences'] == oracle(*quick)[2]
     # Identifiants déplacés après insertion d'une archive vide, aucun véritable changement.
-    same = dict(demo[0], sources=['Vide.bsa'] + demo[0]['sources'],
+    same = dict(quick[0], sources=['Vide.bsa'] + demo[0]['sources'],
                 rows=[[k] + [i + 1 for i in ids] for k, *ids in demo[0]['rows']])
     load('right', same)
     assert counts() == [0] * 5 and p.is_visible('#none')
-    filtered = dict(demo[1], filtered=True, rows=demo[1]['rows'][:25])
+    filtered = dict(quick[1], filtered=True, rows=demo[1]['rows'][:25])
     load('right', filtered)
     subset = download(p)
     a = {row[0] for row in demo[0]['rows']}
@@ -143,7 +175,10 @@ def check(browser, args):
     for bad in (b'{', b'<html>non reconnu</html>', None, [], {}, dict(a, version=2), dict(a, filtered=None),
                 dict(a, rows=[['a', 0], ['a', 1]]), dict(a, rows=[['x', 2, 1]]),
                 dict(a, rows=[['x', 3]]), dict(a, rows=[['y']]), dict(a, sources=[]),
-                dict(b, active=[True]), dict(b, active=[False, False, True]), dict(b, active=[True]*3)):
+                dict(b, active=[True]), dict(b, active=[False, False, True]), dict(b, active=[True]*3),
+                dict(a, sha256=None), dict(a, sha256=[]), dict(a, scanErrors=-1), dict(a, unavailable=2),
+                dict(a, rows=[['x', 1]], sha256=[[]]), dict(a, rows=[['x', 0]], sha256=[[[1, 'g'*64]]]),
+                dict(a, rows=[['x', 1]], sha256=[[[-1, 'a'*64]]])):
         load('right', bad, 'invalide.json')
         assert p.is_visible('#error') and counts() == [3, 0, 2, 1, None]
         assert metric(3).get_attribute('aria-pressed') == 'true'
@@ -151,13 +186,32 @@ def check(browser, args):
     assert p.is_hidden('#report') and p.is_hidden('#error')
     print('Renouvellement des indices, périmètres partiels, données invalides, texte littéral et remise à zéro validés.', flush=True)
 
+    # Ne pas confondre une archive rejetée et un vrai retrait.
+    tiny = dict(version=1, filtered=False, sources=['Fichiers libres', 'A.bsa'],
+                rows=[['seul', 1], ['commun', 0]], sha256=[[[1, 'a'*64]], [[3, 'b'*64]]])
+    incomplete = dict(tiny, rows=[['commun', 0]], sha256=[[None]],
+                      unavailable=['A.bsa', special], scanErrors=1)
+    load('left', tiny)
+    load('right', incomplete)
+    assert counts() == [1, 0, 0, 0, 0, 0, 1]
+    result = download(p)
+    assert result['partial'] and result['skipped'] == 1 and result['compared'] == 1
+    assert result['mountIssues'][1] == {'unavailable': ['A.bsa', special], 'scanErrors': 1}
+    assert result['differences'][0]['content'] == 'broken'
+    assert special in p.inner_text('#partial') and p.locator('img').count() == 0
+    p.select_option('#effect', 'broken')
+    assert counts()[0] == 1
+    load('left', incomplete)
+    assert counts() == [1, 0, 0, 0, 0, 0, 1] and download(p)['content']['checked'] == 0
+    print("Une version illisible n'est pas une égalité, une archive rejetée n'est pas un retrait.", flush=True)
+
     if args.inspecteur:
         report = page_for(args.inspecteur)
         original = args.inspecteur.read_bytes()
         load('left', original, 'rapport.html')
         load('right', original + b'<script>alert("lecture")</script><img src="https://example.invalid/">',
              'second.html')
-        assert counts() == [0]*5 and len(clipboard) <= 1
+        assert counts() == [0]*6 and len(clipboard) <= 1
         load('right', demo[1])
         assert download(p)['differences'] == diffs
         print('Comparaison des inventaires HTML et JSON sans exécuter le contenu importé.', flush=True)
@@ -172,12 +226,81 @@ def check(browser, args):
             assert expected.keys() == current.keys()
             diff = {k for k, value in current.items() if value != expected[k]}
             missing = list(expected.values()).count(None)
-            assert counts() == [len(diff), 0, missing, len(diff)-missing, None]
+            assert counts() == [len(diff), 0, missing, len(diff)-missing, None, 0]
+            for (path, *indices), sums, active in zip(demo[0]['rows'], demo[0]['sha256'], sim['sha256']):
+                rank = next((j for j, k in enumerate(indices) if sim['active'][k]), None)
+                assert active == ([] if rank is None else [sums[rank]]), path
             if diff:
                 result = download(p)
                 assert {d['path'] for d in result['differences']} == diff
         report.close()
         print('Sept exports authentiques du rapport HTML lus et vérifiés.', flush=True)
+
+    # Les contrôles de transferts portent sur des fichiers physiques et
+    # ne peuvent pas être mélangés à une simulation des priorités du VFS.
+    p.click('#clear')
+    raw = dict(scope='files', version=1, files=[
+        ['copie.bsa', 2**32+17, 'a'*64], ['avant.esm', 13, 'c'*64],
+        ['même taille.esp', 4, 'd'*64], ['stable.nam', 0, 'e'*64]])
+    other = dict(raw, files=[
+        ['copie.bsa', 2**32, 'b'*64], ['apres.esm', 11, 'a'*64],
+        ['même taille.esp', 4, 'f'*64], ['stable.nam', 0, 'e'*64]])
+    load('left', raw)
+    load('right', demo[1])
+    assert p.is_visible('#error') and p.is_hidden('#report')
+    load('right', other)
+    assert counts() == [4, 1, 1, 2] and '1 fichier identique' in p.inner_text('#coverage')
+    assert '17 octets' in p.inner_text('#changes') and 'Même taille' in p.inner_text('#changes')
+    p.locator('#changes summary').nth(2).click()
+    assert p.locator('#changes details[open] .stack code').count() == 2
+    measure('transfert')
+    data = download(p)
+    assert data['scope'] == 'files' and data['content']['checked'] == 3
+    assert data['content']['changed'] == 2 and len(data['differences']) == 4
+    p.click('#swap')
+    assert '+ 17 octets' in p.inner_text('#changes') and counts() == [4, 1, 1, 2]
+    for bad in [dict(raw, files=[]), dict(raw, files=raw['files']*2), dict(raw, files=[['p', 1, '-']]),
+                dict(raw, version=2), dict(raw, scope='bad'), demo[0]]:
+        load('right', bad)
+        assert p.is_visible('#error') and counts() == [4, 1, 1, 2]
+    load('right', other)
+    assert counts() == [0, 0, 0, 0] and 'même empreinte' in p.inner_text('#none')
+    if args.transfert:
+        load('left', (args.transfert / 'depart.json').read_bytes())
+        load('right', (args.transfert / 'arrivee.json').read_bytes())
+        assert counts() == [4, 1, 1, 2]
+        assert '3 fichiers identiques' in p.inner_text('#coverage')
+        if (args.transfert / 'arbre-avant.json').is_file():
+            p.click('#clear')
+            load('left', (args.transfert / 'arbre-avant.json').read_bytes())
+            load('right', (args.transfert / 'arrivee.json').read_bytes())
+            assert p.is_visible('#error') and '--complet' in p.inner_text('#error')
+            assert p.is_hidden('#report')
+            load('right', (args.transfert / 'arbre-apres.json').read_bytes())
+            assert counts() == [1, 0, 0, 1] and '11 fichiers identiques' in p.inner_text('#coverage')
+            assert 'Sous-dossiers inclus' in p.inner_text('#coverage')
+            assert 'Musique/Forêt/' in p.inner_text('#changes') and 'Même taille' in p.inner_text('#changes')
+            for query in [r'Data\Musique\Forêt', 'musique/forêt/vent.mp3']:
+                p.fill('#search', query)
+                assert counts()[0] == 1
+            data = download(p)
+            assert data['scope'] == 'tree'
+            assert data['differences'][0]['path'] == 'Musique/Forêt/vent.mp3'
+            p.fill('#search', 'Musique/Aube')
+            assert p.is_disabled('#export')
+            p.click('#reset')
+            measure('complet')
+            print('Contrôle complet et recherche par dossier, sans mélange des périmètres.', flush=True)
+    p.click('#clear')
+    tree = dict(raw, scope='tree')
+    load('left', tree)
+    load('right', other)
+    assert p.is_visible('#error') and p.is_hidden('#report')
+    load('right', dict(other, scope='tree'))
+    assert p.is_hidden('#error') and counts() == [4, 1, 1, 2]
+    assert download(p)['scope'] == 'tree'
+    p.click('#clear')
+    print('Tailles 64 bits, écarts à taille égale, inversion et séparation des deux formats validés.', flush=True)
 
     if args.grand:
         large = json.loads(args.grand.read_text(encoding='utf-8'))
@@ -187,7 +310,8 @@ def check(browser, args):
         load('right', updated)
         elapsed = time.perf_counter() - start
         n = len(large['rows'])
-        assert counts() == [n, 0, 0, n, 0] and p.locator('#changes summary').count() == 30
+        expected = [n, 0, 0, n, 0] + ([0] if 'sha256' in large else [])
+        assert counts() == expected and p.locator('#changes summary').count() == 30
         p.click('#next')
         assert p.inner_text('#slice').startswith('31–60')
         p.click('#prev')
@@ -204,6 +328,7 @@ if __name__ == '__main__':
     cli.add_argument('page', nargs='?', type=Path, default=Path(__file__).with_name('comparer.html'))
     cli.add_argument('--images', type=Path, help='Dossier de sortie des captures')
     cli.add_argument('--grand', type=Path, help='Inventaire intégral avec plus de 60 chemins')
+    cli.add_argument('--transfert', type=Path, help='Dossier des exemples produits par controle_transfert.py')
     cli.add_argument('--inspecteur', type=Path, help='Rapport HTML utilisé pour la démonstration')
     args = cli.parse_args()
     if args.images:
