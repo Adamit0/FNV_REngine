@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T18:11:26Z",
+  "updated": "2026-12-20T19:05:00Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "idle",
-      "task": "Lecture des réglages INI · Essai sur le jeu demandé",
-      "detail": "Le correctif d’encodage est publié sur une branche séparée du fork. Le test sur installation a été proposé dans le fil commun. La recherche du nom de fichier sans tenir compte de la casse reste en local.",
-      "stamp": "2026-12-20T18:11:26Z",
-      "ref": "d4e34b1f5aa873e91b53504da9fbaf364a876345"
+      "status": "active",
+      "task": "Linux · Chargement des vidéos",
+      "detail": "Je vérifie ce qui arrive à l’intro, aux captures et à la commande bink quand le nom du dossier ou de la vidéo change de casse. Le moteur de référence passe 414 tests sous Linux.",
+      "stamp": "2026-12-20T19:05:00Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T19:05:00Z",
+      "tests",
+      "Les correctifs ESM et INI se combinent sans conflit sur 6b136f9. 420 tests passent sous Linux, cinq sont ignorés.",
+      "atelier/suivi",
+      "Contrôle sur 6b136f9"
+    ],
     [
       "2026-12-20T18:11:26Z",
       "tests",
