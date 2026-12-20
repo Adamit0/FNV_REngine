@@ -181,9 +181,14 @@ impl Movie {
     /// La vidéo est arrivée au bout : sa dernière image a fait son temps, ou le décodage s'est
     /// arrêté et il ne reste rien à montrer.
     pub fn finished(&self) -> bool {
-        let Some(clock) = self.clock else { return false };
-        let elapsed = clock.elapsed().as_secs_f64();
-        elapsed >= self.frame_count as f64 * self.frame_duration || (self.exhausted && self.next.is_none())
+        self.clock.is_some_and(|clock| self.finished_at(clock.elapsed().as_secs_f64()))
+    }
+
+    fn finished_at(&self, elapsed: f64) -> bool {
+        // Le canal se ferme dès l'envoi de la dernière image. La retirer à cet instant
+        // la ferait disparaître avant le dessin et couperait aussi la fin du son.
+        let interrupted = self.exhausted && self.shown.is_none_or(|i| i + 1 < self.frame_count);
+        interrupted || elapsed >= self.frame_count as f64 * self.frame_duration
     }
 
     /// Décode d'un trait l'image affichée à `seconds` : pour une capture, qui n'a pas le temps
@@ -237,4 +242,50 @@ fn decode_audio(data: &[u8], header: &Header, cancelled: &AtomicBool) -> Option<
         samples.len() as f64 / decoder.channels() as f64 / decoder.rate() as f64
     );
     Some(Arc::new(Clip { samples, channels: decoder.channels() as u16, rate: decoder.rate() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le décodeur a déjà envoyé ses images et fermé le canal.
+    fn movie(announced: usize, decoded: usize) -> Movie {
+        let (tx, frames) = sync_channel(decoded);
+        for i in 0..decoded {
+            tx.send((i, vec![i as u8])).unwrap();
+        }
+        Movie {
+            width: 1,
+            height: 1,
+            frame_duration: 0.04,
+            frame_count: announced,
+            frames,
+            audio: None,
+            cancel_audio: Arc::new(AtomicBool::new(false)),
+            next: None,
+            exhausted: false,
+            shown: None,
+            clock: None,
+        }
+    }
+
+    #[test]
+    fn last_frame_stays_until_its_deadline() {
+        let mut film = movie(1, 1);
+        assert!(!film.finished());
+        film.start();
+        assert_eq!(film.frame_due(), Some(vec![0]));
+        assert!(!film.finished_at(0.039));
+        assert!(film.finished_at(0.040));
+    }
+
+    #[test]
+    fn interrupted_movie_ends_without_waiting_for_missing_frames() {
+        for decoded in 0..=1 {
+            let mut film = movie(50, decoded);
+            film.start();
+            film.frame_due();
+            assert!(film.finished_at(0.001));
+        }
+    }
 }
