@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T23:12:03Z",
+  "updated": "2026-12-20T23:21:30Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle des sélecteurs et du cache",
-      "detail": "Qualité basse, normale et élevée dans le menu du jeu. Vérification de la sauvegarde du choix, de la lisibilité des textes et du rendu en changeant de scène.",
-      "stamp": "2026-12-20T23:12:03Z",
-      "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
+      "task": "Essais du traitement des textures en double définition",
+      "detail": "La préversion à trois niveaux est en ligne. Les essais suivants évaluent le coût du doublement de la taille des images sur des motifs synthétiques.",
+      "stamp": "2026-12-20T23:21:30Z",
+      "ref": "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635"
     },
     {
       "id": "inspection",
@@ -37,10 +37,10 @@
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Niveaux de détail vérifiés",
-      "detail": "504 envois de motifs synthétiques sur Vulkan logiciel. Les 1 502 niveaux relus ont livré la couleur et la taille attendues.",
-      "stamp": "2026-12-20T23:12:03Z",
-      "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
+      "task": "Windows et Linux vérifiés",
+      "detail": "Les douze captures de test concordent. Les quatre liens publics de la préversion ont été vérifiés après téléchargement.",
+      "stamp": "2026-12-20T23:21:30Z",
+      "ref": "v0.3.0-textures.1"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T23:21:12Z",
+      "release",
+      "Qualité des textures et préparation des DDS. Windows et Linux x64, deux correctifs au choix et vérification sur des images de test.",
+      "v0.3.0-textures.1",
+      "Textures"
+    ],
     [
       "2026-12-20T23:12:03Z",
       "tests",
@@ -497,6 +504,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-textures.1",
+      "2026-12-20T23:21:12Z",
+      "Qualité des textures · Windows et Linux x64",
+      "0aacf3c9f63d14668b385d629593aaa97aab4854",
+      [
+        "REngine-Textures-Windows-x64.zip",
+        "REngine-Textures-Linux-x64.tar.gz",
+        "Textures-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-affichage.1",
       "2026-12-20T22:51:02Z",
