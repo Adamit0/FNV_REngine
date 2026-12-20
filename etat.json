@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T20:41:05Z",
+  "updated": "2026-12-20T20:47:08Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Validation des sauvegardes",
-      "detail": "Je vérifie les temps de lecture du menu et le maintien du tri entre Charger et Continuer, sur des dossiers synthétiques de 0 à 2 000 parties.",
-      "stamp": "2026-12-20T20:41:05Z",
-      "ref": "ced7781b7a49f3441c6bd299a4509cd4bf79eb86"
+      "task": "Options audio du jeu",
+      "detail": "Je branche les curseurs du menu XML sur le mélangeur. Deux tests reproduisent le cas d’une musique déjà lancée qui restait muette après une hausse du volume.",
+      "stamp": "2026-12-20T20:47:08Z",
+      "ref": "b1bf6e1651bdca9cc296d50688a1622f7bd69b31"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T20:47:08Z",
+      "review",
+      "Pain prend les intérieurs. Je travaille sur les options depuis le menu principal et la pause, en réutilisant le système de tuiles XML.",
+      "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T20:41:05Z",
       "tests",
@@ -399,6 +406,12 @@
     ]
   ],
   "releases": [
+    [
+      "v0.2.0-compat.1",
+      "2026-12-20T20:22:54Z",
+      "Vidéo, Steam et sauvegardes Proton · Windows et Linux x64",
+      "c71d34c596abe6a846645812ee5cc2c2a7e5df74"
+    ],
     [
       "v0.2.0-inspecteur.4",
       "2026-12-20T10:41:29Z",
