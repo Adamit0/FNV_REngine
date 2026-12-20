@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>REngine · Comparer deux inventaires</title>
+<style>
+:root {
+  --navy:#102f34; --ink:#193538; --muted:#526b6d; --line:#d6e1df; --soft:#f2f6f4;
+  --teal:#006e61; --red:#a23a2a; --violet:#574198; --mono:ui-monospace,Consolas,monospace;
+}
+* { box-sizing:border-box }
+body { margin:0; font:14px/1.45 system-ui,sans-serif; background:#f1f5f3; color:var(--ink) }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:clamp(23px,2.25vw,31px); line-height:1.22; letter-spacing:-.9px }
+h2 { font-size:18px; letter-spacing:-.3px }
+button,input,select { font:inherit; color:inherit }
+button,select,summary { cursor:pointer }
+button,select,input { background:white; border-radius:8px; border:1px solid #c4d4d1; padding:9px 13px; font-weight:560 }
+button:disabled { cursor:default; opacity:.5 }
+button:hover:enabled,select:hover { background:#ecf8f5; border-color:#62948f }
+button.primary { background:var(--teal); color:#fff; border-color:transparent }
+button.primary:hover:enabled { background:#00584d }
+:focus-visible { outline:3px solid #1d9988; outline-offset:2px }
+[hidden] { display:none!important }
+svg { flex:none; width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.flex { display:flex; gap:10px; align-items:center }
+.between { justify-content:space-between; flex-wrap:wrap }
+.wrap { width:min(1280px,94vw); margin:auto }
+header { background:var(--navy); color:white }
+header .wrap { min-height:64px; justify-content:space-between }
+.logo { font-size:20px; letter-spacing:-.6px; font-weight:710 }
+.logo svg { width:30px; height:30px; color:#7de3ca }
+.local { color:#c9ebe3; font-size:13px }
+.local::before { width:8px; height:8px; border-radius:50%; content:""; background:#7de3ca }
+main { padding-block:28px }
+.lead { color:var(--muted); margin-top:6px }
+#intro { gap:16px }
+#choices { display:grid; grid-template-columns:1fr auto 1fr; gap:15px; margin:24px 0 18px; align-items:center }
+.file { text-align:left; min-width:0; padding:20px; display:flex; align-items:center; gap:18px; border:1.5px dashed #8caaa5; border-radius:15px }
+.file.ready { border:1px solid #c8d9d5; box-shadow:0 2px 3px #13262b06 }
+.file.drag { background:#d5f6ec; border:2px solid var(--teal) }
+.icon { display:grid; place-items:center; background:#e5f5ef; flex:none; width:52px; height:52px; border-radius:13px; color:var(--teal) }
+#right .icon { background:#e6efff; color:#27569b }
+.icon svg { width:27px; height:27px }
+.descr { min-width:0 }
+.eyebrow { display:block; text-transform:uppercase; color:var(--teal); font-size:11px; font-weight:720; letter-spacing:1.45px }
+#right .eyebrow { color:#27569b }
+.filename { display:block; font-size:17px; margin:2px 0; font-weight:640; text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.sub { display:block; color:var(--muted); font-size:13px; font-weight:420 }
+#swap { display:grid; place-items:center; border-radius:50%; padding:10px }
+.notice { padding:12px 16px; border-radius:9px; margin-bottom:16px; background:#ffefd8; color:#844007; overflow-wrap:anywhere }
+#error { background:#ffede9; color:var(--red) }
+#start,.card { background:white; border:1px solid var(--line); border-radius:14px }
+#start { padding:26px 30px }
+#start ol { color:var(--muted); padding-left:20px; margin:14px 0 0; max-width:1000px }
+#start li { padding:4px }
+#start code { display:block; background:var(--navy); color:#b7efdc; line-height:1.6; margin:9px 0 5px; padding:12px 16px; border-radius:9px; overflow-wrap:anywhere }
+code { font-family:var(--mono) }
+#metrics { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin:22px 0 14px }
+#metrics button { text-align:left; border:1px solid var(--line); border-radius:11px; padding:13px 17px; min-width:0; color:var(--muted); font-size:13px }
+#metrics strong { display:block; color:var(--ink); font-size:25px; line-height:1.2; letter-spacing:-.6px; margin-bottom:3px; font-variant-numeric:tabular-nums }
+#metrics [aria-pressed=true] { background:var(--navy); border-color:transparent; color:white }
+#metrics [aria-pressed=true] strong { color:white }
+#metrics span { display:flex; align-items:center; gap:7px }
+.dot { width:8px; height:8px; border-radius:50%; background:#78b5a9; flex:none }
+.dot.t1 { background:#1ba679 }
+.dot.t2 { background:#dd6549 }
+.dot.t3 { background:#6684dd }
+.dot.t4 { background:#b291d7 }
+#filters { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) auto; align-items:center; gap:10px; padding:16px; border-bottom:1px solid var(--line) }
+#filters select,input { width:100%; min-width:0; font-size:14px; font-weight:420; text-overflow:ellipsis }
+#filters button { border:0; color:var(--teal); font-size:13px }
+#summary { flex-wrap:wrap; padding:0 0 4px 0; font-size:13px; color:var(--muted) }
+#summary button { padding:6px 10px }
+.card { overflow:hidden }
+.columns { display:grid; grid-template-columns:1.45fr 1fr 1fr minmax(150px,.58fr) 20px; gap:16px; padding:15px 19px; align-items:center }
+#legend { color:var(--muted); font-size:12px; background:#f4f8f6; padding-block:11px; font-weight:650 }
+#changes details { border-top:1px solid #e1e8e6 }
+summary { list-style:none; font-size:13px; overflow-wrap:anywhere }
+summary::-webkit-details-marker { display:none }
+summary:hover { background:#f5fbf9 }
+summary:focus-visible { outline-offset:-3px }
+details[open] summary { background:#eaf6f2 }
+details[open] summary::after { transform:rotate(180deg) }
+summary::after { content:""; justify-self:center; width:12px; height:7px; background:#4e7370; clip-path:polygon(0 0,50% 70%,100% 0,100% 30%,50% 100%,0 30%) }
+.base { font-size:14px; font-weight:640 }
+.dir { font-size:12px; display:block; font-weight:400; color:var(--muted); margin-top:3px }
+.badge { display:inline-block; border-radius:6px; font-size:12px; font-weight:630; padding:4px 9px; justify-self:start }
+.badge.t1 { color:#006745; background:#daf5e9 }
+.badge.t2 { color:var(--red); background:#ffebe6 }
+.badge.t3 { color:#2852a7; background:#e7eeff }
+.badge.t4 { color:var(--violet); background:#f1ebfa }
+.stack { padding:16px 20px 20px; background:#f9fcfb; border-left:4px solid #87c4b6; display:grid; grid-template-columns:1fr 1fr; gap:20px; font-size:13px; overflow-wrap:anywhere }
+.stack b { color:var(--teal) }
+.stack ol { padding-left:19px; margin:5px 0 0 }
+.stack li:first-child { font-weight:650 }
+.stack li { padding:2px 0 }
+#none { padding:52px 18px; text-align:center; font-size:15px; color:var(--muted) }
+#foot { border-top:1px solid var(--line); padding:13px 18px; color:var(--muted); font-size:13px }
+#foot button { padding:6px 13px }
+#count { text-align:center; min-width:72px }
+footer { padding:15px 0 24px; color:var(--muted); font-size:13px }
+@media(max-width:900px) {
+  .file { padding:14px; gap:12px }
+  .icon { width:42px; height:42px }
+  .columns { gap:10px; padding:12px; grid-template-columns:1.25fr 1fr 1fr minmax(125px,.7fr) 15px }
+  #metrics button { padding:10px 12px }
+  #metrics span { gap:5px }
+}
+@media(max-width:760px) {
+  .wrap { width:calc(100% - 28px) }
+  main { padding-top:18px }
+  #choices { gap:8px; margin-block:16px; grid-template-columns:1fr; position:relative }
+  .file { padding:13px 47px 13px 12px }
+  #swap { position:absolute; right:9px; top:calc(50% - 20px); transform:rotate(90deg) }
+  #metrics { grid-template-columns:1fr 1fr; gap:7px }
+  #metrics button:first-child { grid-column:1/-1 }
+  #metrics button { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:12px }
+  #metrics strong { order:2; font-size:20px; margin:0 }
+  #filters { padding:12px; grid-template-columns:minmax(0,1fr) auto }
+  #search { grid-column:1/-1; font-size:16px }
+  #start { padding:18px }
+  #start code { font-size:12px; padding:9px 12px }
+  #legend { display:none }
+  summary.columns { grid-template-columns:1fr auto 13px; gap:7px 8px; padding:15px }
+  .base { grid-area:1/1/2/2 }
+  .badge { grid-area:1/2/2/3; justify-self:end; font-size:11px }
+  summary::after { grid-area:1/3/2/4 }
+  .old,.new { grid-column:1/-1; display:flex; gap:8px }
+  .old::before,.new::before { content:"Avant"; color:var(--muted); flex:0 0 50px }
+  .new::before { content:"Après" }
+  #foot { gap:10px; padding:10px 12px }
+  .stack { gap:12px; padding:14px }
+}
+@media(max-width:410px) {
+  .flex { gap:7px }
+  .filename { font-size:15px }
+  .sub { font-size:12px }
+  #metrics .dot { display:none }
+  #summary .flex { flex-wrap:wrap }
+  .badge { max-width:104px }
+  #summary button { font-size:12px }
+  .local { font-size:12px }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap flex">
+    <div class="logo flex"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 9 16 2 30 9 16 16Z" fill="currentColor"/><path d="m2 16 14 7 14-7m-28 7 14 7 14-7"/></svg>REngine</div>
+    <span class="local flex">Comparaison locale</span>
+  </div>
+</header>
+<main class="wrap">
+  <div class="flex between" id="intro">
+    <div>
+      <h1>Comparer deux inventaires</h1>
+      <p class="lead">Repérez les ressources ajoutées, perdues ou remplacées après un changement de mods.</p>
+    </div>
+    <div class="flex">
+      <button id="demo" class="primary">Voir l’exemple</button>
+      <button id="clear" disabled>Réinitialiser</button>
+    </div>
+  </div>
+  <noscript>Activez JavaScript pour comparer les inventaires hors ligne.</noscript>
+  <div id="choices">
+    <button class="file" id="left">
+      <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H4v20h16V8l-6-6v6h6M8 14h8m-8 4h6"/></svg></span>
+      <span class="descr"><span class="eyebrow">Avant</span><span class="filename">Choisir un rapport</span><span class="sub">JSON ou HTML · déposez-le ici</span></span>
+    </button>
+    <button id="swap" title="Inverser les inventaires" aria-label="Inverser les inventaires" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-4-4m4 14H3l4 4"/></svg></button>
+    <button class="file" id="right">
+      <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H4v20h16V8l-6-6v6h6M8 14h8m-8 4h6"/></svg></span>
+      <span class="descr"><span class="eyebrow">Après</span><span class="filename">Choisir un rapport</span><span class="sub">JSON ou HTML · déposez-le ici</span></span>
+    </button>
+  </div>
+  <p id="error" class="notice" role="alert" hidden></p>
+  <section id="start">
+    <h2>Créer les deux inventaires</h2>
+    <ol>
+      <li>Dans PowerShell, adaptez le chemin et lancez cette commande avant de modifier les mods.
+        <code>.\fnv_rengine.exe --data "D:\Jeux\Fallout New Vegas\Data" audit avant.json</code>
+      </li>
+      <li>Après le changement, répétez la commande avec un nouveau nom de fichier.
+        <code>.\fnv_rengine.exe --data "D:\Jeux\Fallout New Vegas\Data" audit apres.json</code>
+      </li>
+      <li>Déposez les deux fichiers ci-dessus. Vous avez déjà un rapport HTML ? Comparez-le directement à un autre rapport ou à une simulation exportée depuis ce rapport.</li>
+    </ol>
+  </section>
+  <section id="report" hidden>
+    <p id="partial" class="notice" hidden></p>
+    <nav id="metrics" aria-label="Filtrer par changement"></nav>
+    <div id="summary" class="flex between">
+      <span id="stats" role="status"></span>
+      <div class="flex">
+        <button id="copy" title="Copier les totaux de toute la comparaison">Copier le bilan</button>
+        <button id="export" class="primary">Exporter les écarts</button>
+      </div>
+    </div>
+    <section class="card" aria-label="Différences">
+      <div id="filters">
+        <input type="search" id="search" aria-label="Rechercher" autocomplete="off" placeholder="Rechercher un chemin ou une source">
+        <select id="origin" aria-label="Source présente avant ou après"></select>
+        <button id="reset">Effacer</button>
+      </div>
+      <div class="columns" id="legend" aria-hidden="true"><span>Ressource</span><span>Avant</span><span>Après</span><span>Changement</span></div>
+      <div id="changes"></div>
+      <p id="none" hidden></p>
+      <div class="flex between" id="foot">
+        <span id="slice" aria-live="polite"></span>
+        <div class="flex">
+          <button id="prev" aria-label="Page précédente">←</button>
+          <span id="count"></span>
+          <button id="next" aria-label="Page suivante">→</button>
+        </div>
+      </div>
+    </section>
+  </section>
+  <footer>Les fichiers restent dans ce navigateur. Seuls les chemins et les noms des sources sont comparés. Un changement de contenu sous un nom identique reste invisible.</footer>
+</main>
+<script id="example" type="application/json">[{"version":1,"filtered":false,"sources":["Fichiers libres","06 - Retouches.bsa","05 - Lumière du soir.bsa","04 - Échos.bsa","03 - Rivages.bsa","02 - Atelier.bsa","01 - Fondations.bsa"],"rows":[["interface\\cartes\\bouton.xml",0,6],["interface\\cartes\\cadre.xml",1,6],["interface\\cartes\\carte.xml",6],["interface\\cartes\\ciel.xml",0,1,6],["interface\\cartes\\détails.xml",1],["interface\\cartes\\icône.xml",6],["interface\\cartes\\liste.xml",1,6],["interface\\cartes\\ruban.xml",0,6],["interface\\cartes\\texte.xml",1,6],["meshes\\atelier\\abri.nif",0,1,4,5,6],["meshes\\atelier\\arche.nif",6],["meshes\\atelier\\balcon.nif",5,6],["meshes\\atelier\\cadran.nif",4,6],["meshes\\atelier\\citerne.nif",5,6],["meshes\\atelier\\clé.nif",5],["meshes\\atelier\\enseigne.nif",1,6],["meshes\\atelier\\fenêtre.nif",4,5,6],["meshes\\atelier\\grille.nif",6],["meshes\\atelier\\horloge.nif",0,5,6],["meshes\\atelier\\lucarne.nif",4,6],["meshes\\atelier\\porte  bleue.nif",5],["meshes\\atelier\\poutre.nif",1,5,6],["meshes\\atelier\\quai.nif",6],["meshes\\atelier\\rampe.nif",4,5,6],["meshes\\atelier\\toit.nif",6],["sound\\port\\brise_01.wav",3,4],["sound\\port\\brise_02.wav",3,4],["sound\\port\\brise_03.wav",3],["sound\\port\\brise_04.wav",1,3],["sound\\port\\brise_05.wav",3],["sound\\port\\cordage_01.wav",3,4],["sound\\port\\cordage_02.wav",3,4],["sound\\port\\cordage_03.wav",3],["sound\\port\\cordage_04.wav",3],["sound\\port\\cordage_05.wav",3],["sound\\port\\digue_01.wav",3,4],["sound\\port\\digue_02.wav",3,4],["sound\\port\\digue_03.wav",3],["sound\\port\\digue_04.wav",1,3],["sound\\port\\digue_05.wav",3],["sound\\port\\mouettes_01.wav",3,4],["sound\\port\\mouettes_02.wav",3,4],["sound\\port\\mouettes_03.wav",3],["sound\\port\\mouettes_04.wav",1,3],["sound\\port\\mouettes_05.wav",3],["sound\\port\\passerelle_01.wav",3,4],["sound\\port\\passerelle_02.wav",3,4],["sound\\port\\passerelle_03.wav",3],["sound\\port\\passerelle_04.wav",3],["sound\\port\\passerelle_05.wav",3],["sound\\port\\voile_01.wav",3,4],["sound\\port\\voile_02.wav",3,4],["sound\\port\\voile_03.wav",3],["sound\\port\\voile_04.wav",1,3],["sound\\port\\voile_05.wav",3],["sound\\port\\écume_01.wav",3,4],["sound\\port\\écume_02.wav",3,4],["sound\\port\\écume_03.wav",3],["sound\\port\\écume_04.wav",3],["sound\\port\\écume_05.wav",3],["textures\\atelier\\abri.dds",0,1,4,5,6],["textures\\atelier\\arche.dds",6],["textures\\atelier\\balcon.dds",5,6],["textures\\atelier\\cadran.dds",4,6],["textures\\atelier\\citerne.dds",5,6],["textures\\atelier\\enseigne.dds",1,6],["textures\\atelier\\fenêtre.dds",4,5,6],["textures\\atelier\\grille.dds",6],["textures\\atelier\\horloge.dds",0,5,6],["textures\\atelier\\lucarne.dds",4,6],["textures\\atelier\\poutre.dds",1,5,6],["textures\\atelier\\quai.dds",6],["textures\\atelier\\rampe.dds",4,5,6],["textures\\atelier\\toit.dds",6],["textures\\essais\\aperçu.dds",0],["textures\\rivage\\ardoise_01.dds",4,6],["textures\\rivage\\ardoise_02.dds",4,6],["textures\\rivage\\ardoise_03.dds",4,6],["textures\\rivage\\ardoise_04.dds",4,6],["textures\\rivage\\ardoise_05.dds",2,6],["textures\\rivage\\ardoise_06.dds",2,6],["textures\\rivage\\ardoise_07.dds",2,6],["textures\\rivage\\ardoise_08.dds",2],["textures\\rivage\\bois_01.dds",2,4,6],["textures\\rivage\\bois_02.dds",0,2,4,6],["textures\\rivage\\bois_03.dds",2,4,6],["textures\\rivage\\bois_04.dds",2,4,6],["textures\\rivage\\bois_05.dds",2,6],["textures\\rivage\\bois_06.dds",2,6],["textures\\rivage\\bois_07.dds",2,6],["textures\\rivage\\bois_08.dds",2],["textures\\rivage\\brique_01.dds",4,6],["textures\\rivage\\brique_02.dds",4,6],["textures\\rivage\\brique_03.dds",4,6],["textures\\rivage\\brique_04.dds",4,6],["textures\\rivage\\brique_05.dds",2,6],["textures\\rivage\\brique_06.dds",2,6],["textures\\rivage\\brique_07.dds",2,6],["textures\\rivage\\brique_08.dds",2],["textures\\rivage\\cuivre_01.dds",2,4,6],["textures\\rivage\\cuivre_02.dds",2,4,6],["textures\\rivage\\cuivre_03.dds",2,4,6],["textures\\rivage\\cuivre_04.dds",2,4,6],["textures\\rivage\\cuivre_05.dds",2,6],["textures\\rivage\\cuivre_06.dds",2,6],["textures\\rivage\\cuivre_07.dds",2,6],["textures\\rivage\\cuivre_08.dds",2],["textures\\rivage\\eau_01.dds",4,6],["textures\\rivage\\eau_02.dds",0,4,6],["textures\\rivage\\eau_03.dds",4,6],["textures\\rivage\\eau_04.dds",4,6],["textures\\rivage\\eau_05.dds",2,6],["textures\\rivage\\eau_06.dds",2,6],["textures\\rivage\\eau_07.dds",2,6],["textures\\rivage\\eau_08.dds",2],["textures\\rivage\\mousse_01.dds",2,4,6],["textures\\rivage\\mousse_02.dds",2,4,6],["textures\\rivage\\mousse_03.dds",2,4,6],["textures\\rivage\\mousse_04.dds",2,4,6],["textures\\rivage\\mousse_05.dds",2,6],["textures\\rivage\\mousse_06.dds",2,6],["textures\\rivage\\mousse_07.dds",2,6],["textures\\rivage\\mousse_08.dds",2],["textures\\rivage\\pierre_01.dds",4,6],["textures\\rivage\\pierre_02.dds",4,6],["textures\\rivage\\pierre_03.dds",4,6],["textures\\rivage\\pierre_04.dds",4,6],["textures\\rivage\\pierre_05.dds",2,6],["textures\\rivage\\pierre_06.dds",2,6],["textures\\rivage\\pierre_07.dds",2,6],["textures\\rivage\\pierre_08.dds",2],["textures\\rivage\\sable_01.dds",2,4,6],["textures\\rivage\\sable_02.dds",0,2,4,6],["textures\\rivage\\sable_03.dds",2,4,6],["textures\\rivage\\sable_04.dds",2,4,6],["textures\\rivage\\sable_05.dds",2,6],["textures\\rivage\\sable_06.dds",2,6],["textures\\rivage\\sable_07.dds",2,6],["textures\\rivage\\sable_08.dds",2]]},{"version":1,"filtered":false,"sources":["Fichiers libres","07 - Clair de lune.bsa","05 - Lumière du soir.bsa","04 - Échos.bsa","03 - Rivages.bsa","02 - Atelier.bsa","01 - Fondations.bsa"],"rows":[["interface\\cartes\\bouton.xml",0,6],["interface\\cartes\\cadre.xml",6],["interface\\cartes\\carte.xml",6],["interface\\cartes\\ciel.xml",6],["interface\\cartes\\icône.xml",6],["interface\\cartes\\liste.xml",6],["interface\\cartes\\ruban.xml",6],["interface\\cartes\\texte.xml",6],["meshes\\atelier\\abri.nif",4,5,6],["meshes\\atelier\\arche.nif",6],["meshes\\atelier\\balcon.nif",5,6],["meshes\\atelier\\cadran.nif",4,6],["meshes\\atelier\\citerne.nif",5,6],["meshes\\atelier\\clé.nif",5],["meshes\\atelier\\enseigne.nif",6],["meshes\\atelier\\fenêtre.nif",4,5,6],["meshes\\atelier\\grille.nif",6],["meshes\\atelier\\horloge.nif",5,6],["meshes\\atelier\\lucarne.nif",4,6],["meshes\\atelier\\porte  bleue.nif",5],["meshes\\atelier\\poutre.nif",5,6],["meshes\\atelier\\quai.nif",6],["meshes\\atelier\\rampe.nif",4,5,6],["meshes\\atelier\\toit.nif",6],["meshes\\quai\\escalier.nif",1],["sound\\port\\brise_01.wav",3,4],["sound\\port\\brise_02.wav",3,4],["sound\\port\\brise_03.wav",3],["sound\\port\\brise_04.wav",3],["sound\\port\\brise_05.wav",3],["sound\\port\\cordage_01.wav",3,4],["sound\\port\\cordage_02.wav",3,4],["sound\\port\\cordage_03.wav",3],["sound\\port\\cordage_04.wav",3],["sound\\port\\cordage_05.wav",3],["sound\\port\\digue_01.wav",3,4],["sound\\port\\digue_02.wav",3,4],["sound\\port\\digue_03.wav",3],["sound\\port\\digue_04.wav",3],["sound\\port\\digue_05.wav",3],["sound\\port\\mouettes_01.wav",3,4],["sound\\port\\mouettes_02.wav",3,4],["sound\\port\\mouettes_03.wav",3],["sound\\port\\mouettes_04.wav",3],["sound\\port\\mouettes_05.wav",3],["sound\\port\\oiseau.wav",1],["sound\\port\\passerelle_01.wav",3,4],["sound\\port\\passerelle_02.wav",3,4],["sound\\port\\passerelle_03.wav",3],["sound\\port\\passerelle_04.wav",3],["sound\\port\\passerelle_05.wav",3],["sound\\port\\voile_01.wav",3,4],["sound\\port\\voile_02.wav",3,4],["sound\\port\\voile_03.wav",3],["sound\\port\\voile_04.wav",1,3],["sound\\port\\écume_01.wav",3,4],["sound\\port\\écume_02.wav",3,4],["sound\\port\\écume_03.wav",3],["sound\\port\\écume_04.wav",3],["sound\\port\\écume_05.wav",3],["textures\\atelier\\abri.dds",0,2,4,5,6],["textures\\atelier\\arche.dds",6],["textures\\atelier\\balcon.dds",5,6],["textures\\atelier\\cadran.dds",1,4,6],["textures\\atelier\\citerne.dds",5,6],["textures\\atelier\\enseigne.dds",6],["textures\\atelier\\fenêtre.dds",4,5,6],["textures\\atelier\\grille.dds",6],["textures\\atelier\\horloge.dds",1,5,6],["textures\\atelier\\lucarne.dds",4,6],["textures\\atelier\\poutre.dds",5,6],["textures\\atelier\\quai.dds",6],["textures\\atelier\\rampe.dds",4,5,6],["textures\\atelier\\toit.dds",6],["textures\\rivage\\ardoise_01.dds",4,6],["textures\\rivage\\ardoise_02.dds",4,6],["textures\\rivage\\ardoise_03.dds",4,6],["textures\\rivage\\ardoise_04.dds",4,6],["textures\\rivage\\ardoise_05.dds",2,6],["textures\\rivage\\ardoise_06.dds",2,6],["textures\\rivage\\ardoise_07.dds",2,6],["textures\\rivage\\ardoise_08.dds",2],["textures\\rivage\\bois_01.dds",2,4,6],["textures\\rivage\\bois_02.dds",2,4,6],["textures\\rivage\\bois_03.dds",2,4,6],["textures\\rivage\\bois_04.dds",2,4,6],["textures\\rivage\\bois_05.dds",2,6],["textures\\rivage\\bois_06.dds",2,6],["textures\\rivage\\bois_07.dds",2,6],["textures\\rivage\\bois_08.dds",2],["textures\\rivage\\brique_01.dds",4,6],["textures\\rivage\\brique_02.dds",4,6],["textures\\rivage\\brique_03.dds",4,6],["textures\\rivage\\brique_04.dds",4,6],["textures\\rivage\\brique_05.dds",2,6],["textures\\rivage\\brique_06.dds",2,6],["textures\\rivage\\brique_07.dds",2,6],["textures\\rivage\\brique_08.dds",2],["textures\\rivage\\cuivre_01.dds",2,4,6],["textures\\rivage\\cuivre_02.dds",2,4,6],["textures\\rivage\\cuivre_03.dds",2,4,6],["textures\\rivage\\cuivre_04.dds",2,4,6],["textures\\rivage\\cuivre_05.dds",2,6],["textures\\rivage\\cuivre_06.dds",2,6],["textures\\rivage\\cuivre_07.dds",2,6],["textures\\rivage\\cuivre_08.dds",2],["textures\\rivage\\eau_01.dds",4,6],["textures\\rivage\\eau_02.dds",4,6],["textures\\rivage\\eau_03.dds",4,6],["textures\\rivage\\eau_04.dds",4,6],["textures\\rivage\\eau_05.dds",2,6],["textures\\rivage\\eau_06.dds",2,6],["textures\\rivage\\eau_07.dds",2,6],["textures\\rivage\\eau_08.dds",2],["textures\\rivage\\mousse_01.dds",2,4,6],["textures\\rivage\\mousse_02.dds",2,4,6],["textures\\rivage\\mousse_03.dds",2,4,6],["textures\\rivage\\mousse_04.dds",2,4,6],["textures\\rivage\\mousse_05.dds",2,6],["textures\\rivage\\mousse_06.dds",2,6],["textures\\rivage\\mousse_07.dds",2,6],["textures\\rivage\\mousse_08.dds",2],["textures\\rivage\\pierre_01.dds",4,6],["textures\\rivage\\pierre_02.dds",4,6],["textures\\rivage\\pierre_03.dds",4,6],["textures\\rivage\\pierre_04.dds",4,6],["textures\\rivage\\pierre_05.dds",2,6],["textures\\rivage\\pierre_06.dds",1,2,6],["textures\\rivage\\pierre_07.dds",2,6],["textures\\rivage\\pierre_08.dds",2],["textures\\rivage\\ponton.dds",2],["textures\\rivage\\sable_01.dds",2,4,6],["textures\\rivage\\sable_02.dds",2,4,6],["textures\\rivage\\sable_03.dds",2,4,6],["textures\\rivage\\sable_04.dds",2,4,6],["textures\\rivage\\sable_05.dds",2,6],["textures\\rivage\\sable_06.dds",2,6],["textures\\rivage\\sable_07.dds",2,6],["textures\\rivage\\sable_08.dds",2],["textures\\tests\\nuages.dds",0]]}]</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const names = ["Tous les écarts","Ajouts","Disparitions","Source modifiée","Versions masquées"];
+const statuses = ["","Ajout","Disparition","Source modifiée","Versions masquées"];
+const numbers = new Intl.NumberFormat("fr-FR");
+const fmt = n => numbers.format(n);
+const files = [null,null];
+const tickets = [0,0];
+const pageSize = 30;
+let changes = [], filtered = [], category = 0, page = 0, compared = 0, skipped = 0;
+let partial = false, simulation = false;
+let allCounts = [];
+const pathsCount = count => fmt(count) + (count === 1 ? " chemin" : " chemins");
+const comparedCount = () => pathsCount(compared) + (compared === 1 ? " comparé" : " comparés");
+
+// Extraire uniquement le bloc JSON émis par audit. Aucun HTML importé n'est
+// interprété, même si le fichier choisi contient des scripts ou des images.
+function parseDocument(source) {
+  if (!source.trimStart().startsWith("<")) return JSON.parse(source);
+  const tag = '<script id="inventory" type="application/json">';
+  const start = source.indexOf(tag);
+  const end = source.indexOf("<" + "/script>", start + tag.length);
+  if (start < 0 || end < 0) throw new Error("Ce fichier HTML ne contient aucun inventaire REngine lisible.");
+  return JSON.parse(source.slice(start + tag.length, end));
+}
+function el(tag,text,style) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (style) node.className = style;
+  return node;
+}
+
+// Les numéros de sources sont locaux à chaque rapport. On les résout une seule fois.
+// Une ligne de simulation conserve uniquement le nom retenu, éventuellement absent.
+function readSnapshot(data, name) {
+  const invalid = message => { throw new Error(message); };
+  const simulated = Array.isArray(data?.active) && data.version === undefined;
+  if (!simulated && (data?.version !== 1 || typeof data.filtered !== "boolean")) {
+    invalid("Fichier non reconnu. Choisissez un inventaire JSON produit par audit ou un export de simulation.");
+  }
+  const {rows, sources, active} = data;
+  if (!Array.isArray(rows) || !Array.isArray(sources) || sources.length === 0 ||
+      !sources.every(v => typeof v === "string" && v.length > 0)) {
+    invalid("Les chemins ou les noms des sources manquent.");
+  }
+  if (simulated && (active.length !== sources.length || !active.every(v => typeof v === "boolean"))) {
+    invalid("La liste des sources actives est incomplète.");
+  }
+  const rank = id => Number.isInteger(id) && id >= 0 && id < sources.length;
+  const entries = new Map();
+  for (let n = 0; n < rows.length; n++) {
+    const row = rows[n];
+    const where = "Ligne " + (n+1) + " de l’inventaire";
+    const path = simulated ? row?.path : row?.[0];
+    if (typeof path !== "string" || !path.length) invalid(where + " sans chemin.");
+    if (entries.has(path)) invalid(where + " en double.");
+    if (simulated) {
+      if (!rank(row.original) || (active[row.original] && row.selected !== row.original) ||
+          (row.selected !== null && (!rank(row.selected) || !active[row.selected] || row.selected < row.original))) {
+        invalid(where + " avec une sélection inconnue.");
+      }
+      entries.set(path, row.selected === null ? [] : [sources[row.selected]]);
+    } else {
+      if (!Array.isArray(row) || row.length < 2) invalid(where + " sans source.");
+      const names = [];
+      for (let j = 1; j < row.length; ++j) {
+        if (!rank(row[j]) || (j > 1 && row[j] <= row[j-1])) invalid(where + " avec une priorité invalide.");
+        names.push(sources[row[j]]);
+      }
+      entries.set(path, names);
+    }
+  }
+  return {name, entries, sources, simulated, partial: simulated || data.filtered};
+}
+
+function compare() {
+  const [a,b] = files;
+  partial = a.partial || b.partial;
+  simulation = a.simulated || b.simulated;
+  changes = [];
+  compared = 0;
+  skipped = 0;
+  allCounts = [0,0,0,0,0];
+  function visit(path, before, after) {
+    // Une omission dans un inventaire filtré ne prouve aucune suppression.
+    if (partial && (!before || !after)) {
+      skipped++;
+      return;
+    }
+    compared++;
+    const first = before?.[0];
+    const last = after?.[0];
+    let type;
+    if (first === undefined && last !== undefined) type = 1;
+    else if (first !== undefined && last === undefined) type = 2;
+    else if (first !== last) type = 3;
+    else if (!simulation && (before.length !== after.length || before.some((v,i) => v !== after[i]))) type = 4;
+    else return;
+    changes.push({path, before: before || [], after: after || [], type});
+    allCounts[0]++;
+    allCounts[type]++;
+  }
+  for (const [path, stack] of a.entries) visit(path, stack, b.entries.get(path));
+  for (const [path, stack] of b.entries) if (!a.entries.has(path)) visit(path, null, stack);
+  changes.sort((x,y) => x.path < y.path ? -1 : x.path > y.path ? 1 : 0);
+  const options = [...new Set([...a.sources,...b.sources])].sort((x,y) => x.localeCompare(y,"fr"));
+  $("origin").replaceChildren(new Option("Toutes les sources",""));
+  for (const source of options) $("origin").add(new Option(source,source));
+  $("partial").hidden = !partial;
+  $("partial").textContent = "Comparaison partielle. Seuls les chemins communs sont évalués. " +
+    fmt(skipped) + " hors périmètre." + (simulation ? " Une simulation indique la source retenue sans détailler les versions masquées." : "");
+  $("stats").textContent = comparedCount() + " · " + fmt(compared-changes.length) + " sans écart détecté";
+  $("copy").textContent = "Copier le bilan";
+  reset();
+}
+
+function refresh(keepResults = false) {
+  ["left","right"].forEach((id,i) => {
+    const entry = files[i];
+    const box = $(id);
+    box.classList.toggle("ready", !!entry);
+    box.querySelector(".filename").textContent = entry ? entry.name : "Choisir un rapport";
+    box.querySelector(".sub").textContent = entry
+      ? pathsCount(entry.entries.size) + " · " + (entry.simulated ? "simulation" : entry.partial ? "inventaire filtré" : "inventaire complet")
+      : "JSON ou HTML · déposez-le ici";
+    box.title = entry ? "Remplacer " + entry.name : "Charger un inventaire";
+  });
+  $("swap").disabled = $("clear").disabled = !files.some(Boolean);
+  const complete = files.every(Boolean);
+  $("start").hidden = complete;
+  $("report").hidden = !complete;
+  if (complete && keepResults) return;
+  if (complete) compare();
+  else {
+    changes = filtered = [];
+    $("changes").replaceChildren();
+    $("origin").replaceChildren();
+  }
+}
+
+async function load(file, index) {
+  if (!file) return;
+  const ticket = ++tickets[index];
+  const target = $(index ? "right" : "left");
+  let failed = false;
+  $("error").hidden = true;
+  target.setAttribute("aria-busy","true");
+  target.querySelector(".sub").textContent = "Lecture du fichier…";
+  try {
+    const source = await file.text();
+    if (ticket !== tickets[index]) return;
+    const next = readSnapshot(parseDocument(source),file.name);
+    // Un inventaire réel ne doit jamais être comparé implicitement à l'exemple.
+    if (files[1-index]?.example) files[1-index] = null;
+    files[index] = next;
+  } catch (error) {
+    if (ticket !== tickets[index]) return;
+    failed = true;
+    const message = error instanceof SyntaxError ? "Les données JSON ne sont pas valides." : error.message;
+    $("error").textContent = file.name + " — " + message + (files[index] ? " Le rapport précédent est conservé." : "");
+    $("error").hidden = false;
+  } finally {
+    if (ticket === tickets[index]) {
+      target.removeAttribute("aria-busy");
+      refresh(failed);
+    }
+  }
+}
+
+function reset() {
+  category = 0;
+  $("search").value = $("origin").value = "";
+  filter();
+}
+function filter() {
+  const needle = $("search").value.trim().toLowerCase().replaceAll("/", "\\").replace(/^\\+/, "").replace(/^data\\/, "");
+  const origin = $("origin").value;
+  const counts = [0,0,0,0,0];
+  filtered = [];
+  for (const d of changes) {
+    if (origin && !d.before.includes(origin) && !d.after.includes(origin)) continue;
+    if (needle && !d.path.toLowerCase().includes(needle)
+        && !d.before.some(s => s.toLowerCase().includes(needle))
+        && !d.after.some(s => s.toLowerCase().includes(needle))) continue;
+    counts[0]++;
+    counts[d.type]++;
+    if (!category || d.type === category) filtered.push(d);
+  }
+  [...$("metrics").children].forEach((button,i) => {
+    button.setAttribute("aria-pressed", String(category === i));
+    button.querySelector("strong").textContent = i === 4 && simulation ? "—" : fmt(counts[i]);
+    button.disabled = i === 4 && simulation;
+  });
+  $("reset").disabled = !category && !$("search").value && !origin;
+  $("export").disabled = !filtered.length;
+  $("none").hidden = !!filtered.length;
+  $("none").textContent = !compared ? "Aucun chemin comparable dans ces deux fichiers."
+    : !changes.length ? "Aucun changement de priorité détecté sur les chemins comparés."
+    : "Aucun écart ne correspond à ces filtres.";
+  renderPage(0);
+}
+
+function stack(title, list, simulated) {
+  const panel = el("div");
+  panel.append(el("b",title + (simulated ? " · simulation" : "")));
+  const ordering = el("ol");
+  for (const source of list) ordering.append(el("li",source));
+  if (list.length) panel.append(ordering);
+  else panel.append(el("p","Aucune source active"));
+  return panel;
+}
+function line(d) {
+  const details = el("details");
+  const row = el("summary",undefined,"columns");
+  const cut = d.path.lastIndexOf("\\")+1;
+  const title = el("span",d.path.slice(cut),"base");
+  title.append(el("span",d.path.slice(0,cut) || "Racine","dir"));
+  row.append(title,el("span",d.before[0] || "Absente","old"),el("span",d.after[0] || "Absente","new"),
+    el("span",statuses[d.type],"badge t"+d.type));
+  const detail = el("div",undefined,"stack");
+  detail.append(stack("Avant",d.before,files[0].simulated),stack("Après",d.after,files[1].simulated));
+  details.append(row, detail);
+  return details;
+}
+function renderPage(index) {
+  const pages = Math.ceil(filtered.length/pageSize);
+  page = Math.max(0,Math.min(index,pages-1));
+  const start = page*pageSize;
+  const end = Math.min(start+pageSize,filtered.length);
+  $("changes").replaceChildren(...filtered.slice(start,end).map(line));
+  $("prev").disabled = page === 0;
+  $("next").disabled = page + 1 >= pages;
+  $("count").textContent = (pages ? page+1 : 0) + " / " + fmt(pages);
+  $("slice").textContent = filtered.length ? fmt(start+1)+"–"+fmt(end)+" sur "+fmt(filtered.length) : "Aucun résultat";
+}
+function turn(step) {
+  renderPage(page+step);
+  $("filters").scrollIntoView({block:"start"});
+}
+function cancelLoads() {
+  tickets[0]++;
+  tickets[1]++;
+  $("left").removeAttribute("aria-busy");
+  $("right").removeAttribute("aria-busy");
+  $("error").hidden = true;
+}
+for (const [i,side] of ["left","right"].entries()) {
+  const box = $(side);
+  const input = el("input");
+  input.type = "file";
+  input.accept = ".json,.html,.htm,application/json,text/html";
+  input.hidden = true;
+  input.id = "pick-"+side;
+  document.body.append(input);
+  box.onclick = () => input.click();
+  input.onchange = () => {
+    load(input.files[0],i);
+    input.value = "";
+  };
+  box.ondragover = event => {
+    event.preventDefault();
+    box.classList.add("drag");
+  };
+  box.ondragleave = () => box.classList.remove("drag");
+  box.ondrop = event => {
+    event.preventDefault();
+    box.classList.remove("drag");
+    load(event.dataTransfer.files[0],i);
+  };
+}
+for (const event of ["dragover","drop"]) document.addEventListener(event,e => e.preventDefault());
+names.forEach((name,i) => {
+  const button = el("button");
+  const title = el("span",name);
+  title.prepend(el("i",undefined,"dot t"+i));
+  button.append(el("strong","0"),title);
+  button.onclick = () => { category = i; filter(); };
+  if (i === 4) button.title = "La source retenue reste la même mais les autres versions changent.";
+  $("metrics").append(button);
+});
+$("prev").onclick = () => turn(-1);
+$("next").onclick = () => turn(1);
+$("search").oninput = $("origin").onchange = filter;
+$("reset").onclick = reset;
+$("swap").onclick = () => { cancelLoads(); files.reverse(); refresh(); };
+$("clear").onclick = () => { cancelLoads(); files.fill(null); refresh(); };
+$("demo").onclick = () => {
+  cancelLoads();
+  const example = JSON.parse($("example").textContent);
+  for (let i=0; i<2; ++i) {
+    files[i] = readSnapshot(example[i], i ? "exemple-après.json" : "exemple-avant.json");
+    files[i].example = true;
+  }
+  refresh();
+};
+$("copy").onclick = async () => {
+  const summary = [comparedCount(),...allCounts.map((n,i) =>
+    names[i]+" "+(i === 4 && simulation ? "non évaluées" : fmt(n)))].join(" · ")
+    + (partial ? "\n"+$("partial").textContent : "");
+  try {
+    await navigator.clipboard.writeText(summary);
+    $("copy").textContent = "Bilan copié";
+  } catch {
+    window.prompt("Copiez ce bilan", summary);
+  }
+};
+$("export").onclick = () => {
+  const data = {
+    versionComparaison:1, partial, simulation, compared, skipped,
+    filtered: filtered.length !== changes.length,
+    differences:filtered.map(d => ({path:d.path,change:statuses[d.type],before:d.before,after:d.after}))
+  };
+  const link = el("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));
+  link.download = "comparaison-rengine.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),1000);
+};
+refresh();
+</script>
+</body>
+</html>
