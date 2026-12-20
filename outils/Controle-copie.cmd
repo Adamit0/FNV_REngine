@@ -4,7 +4,11 @@ if "%~1"=="" goto aide
 if not "%~2"=="" goto aide
 if not exist "%~f1\." goto aide
 if not exist "%~dp0fnv_rengine.exe" goto absent
-set "rapport=%~dp0copie-%RANDOM%-%RANDOM%.json"
+set "numero=0"
+:prochain
+set /a "numero+=1" >nul
+set "rapport=%~dp0copie-%numero%.json"
+if exist "%rapport%" goto prochain
 echo Comparez deux listes de fichiers BSA, ESM, ESP et NAM apres le transfert.
 echo Conservez le dossier inchange jusqu'a la fin de la lecture.
 "%~dp0fnv_rengine.exe" --data "%~f1" empreintes "%rapport%"
