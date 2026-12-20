@@ -14,6 +14,7 @@
 //! Le mapping est *paresseux* : mapper "Fallout - Meshes.bsa" (1 Go) ne consomme pas 1 Go de
 //! RAM, seulement de l'espace d'adressage. Seules les pages réellement touchées sont chargées.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -98,13 +99,13 @@ impl<'a> Reader<'a> {
     }
 
     /// bzstring : un octet de longueur (terminateur nul inclus dans le compte), puis les caractères.
-    fn read_bzstring(&mut self) -> io::Result<String> {
+    fn read_bzstring(&mut self) -> io::Result<Cow<'a, str>> {
         let len = self.take(1)?[0] as usize;
         let mut bytes = self.take(len)?;
         if bytes.last() == Some(&0) {
             bytes = &bytes[..bytes.len() - 1];
         }
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        Ok(String::from_utf8_lossy(bytes))
     }
 }
 
@@ -119,6 +120,23 @@ fn invalid(msg: String) -> io::Error {
 /// Normalise un chemin pour la table de lookup : minuscules et antislashs, comme dans l'archive.
 pub fn normalize_path(path: &str) -> String {
     path.trim_start_matches(['\\', '/']).replace('/', "\\").to_lowercase()
+}
+
+fn file_key(folder: &str, name: &[u8]) -> String {
+    let name = String::from_utf8_lossy(name);
+    let mut full_path = String::with_capacity(folder.len() + 1 + name.len());
+    full_path.push_str(folder);
+    full_path.push('\\');
+    full_path.push_str(&name);
+
+    // Dans le cas courant, les séparateurs sont déjà normalisés et la mise
+    // en minuscules ASCII peut se faire directement dans la clé de l'index.
+    if full_path.is_ascii() && !full_path.starts_with('\\') && !full_path.contains('/') {
+        full_path.make_ascii_lowercase();
+        full_path
+    } else {
+        normalize_path(&full_path)
+    }
 }
 
 impl BsaArchive {
@@ -184,33 +202,41 @@ impl BsaArchive {
             folder_file_counts.push(count);
         }
 
-        // 2. Blocs "nom du dossier + enregistrements de ses fichiers".
-        let mut pending: Vec<(String, FileRecord)> = Vec::with_capacity(file_count as usize);
-        for &count in &folder_file_counts {
+        // 2. Garder une seule vue par dossier sur les enregistrements mappés,
+        // en attendant le bloc des noms. Chaque plage est vérifiée par take().
+        const FILE_RECORD_SIZE: usize = 16; // hash (8), taille (4), offset (4)
+        let mut folders = Vec::with_capacity(folder_file_counts.len());
+        let mut record_count = 0;
+        for count in folder_file_counts {
             let folder_name = r.read_bzstring()?;
-            for _ in 0..count {
-                let _hash = r.read_u64()?;
-                let size = r.read_u32()?;
-                let offset = r.read_u32()?;
-                pending.push((folder_name.clone(), FileRecord { size, offset }));
-            }
+            let len = (count as usize)
+                .checked_mul(FILE_RECORD_SIZE)
+                .ok_or_else(|| eof("dépassement de capacité sur la taille du bloc de fichiers"))?;
+            let (records, _) = r.take(len)?.as_chunks::<FILE_RECORD_SIZE>();
+            folders.push((folder_name, records));
+            record_count += records.len();
         }
 
         // 3. Bloc des noms de fichiers : chaînes terminées par \0, dans le même ordre.
         let name_block = r.take(total_file_name_len as usize)?;
-        let mut files = HashMap::with_capacity(pending.len());
+        let mut files = HashMap::with_capacity(record_count);
         let mut names = name_block.split(|&b| b == 0).filter(|c| !c.is_empty());
 
-        for (folder_name, record) in pending {
-            let Some(name) = names.next() else {
-                return Err(invalid(format!(
-                    "{} : bloc de noms trop court pour {} fichiers",
-                    path.display(),
-                    file_count
-                )));
-            };
-            let full_path = normalize_path(&format!("{}\\{}", folder_name, String::from_utf8_lossy(name)));
-            files.insert(full_path, record);
+        for (folder_name, records) in folders {
+            for bytes in records {
+                let mut record = Reader::new(bytes);
+                let _hash = record.read_u64()?;
+                let size = record.read_u32()?;
+                let offset = record.read_u32()?;
+                let Some(name) = names.next() else {
+                    return Err(invalid(format!(
+                        "{} : bloc de noms trop court pour {} fichiers",
+                        path.display(),
+                        file_count
+                    )));
+                };
+                files.insert(file_key(&folder_name, name), FileRecord { size, offset });
+            }
         }
 
         let name = path
@@ -276,5 +302,20 @@ impl BsaArchive {
     /// Itère sur tous les chemins indexés (exploration / débogage).
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(|s| s.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_keys_match_the_paths_used_for_lookup() {
+        for folder in ["", "Textures", "ArT\\Sol", "/Dossier", "Étage/Été", "ΠΟΣ", "Bas/"] {
+            for name in [b"Porte.DDS".as_slice(), b"/Nom", b"Sous/Objet", b"nom-\xff", "İris".as_bytes()] {
+                let path = format!("{folder}\\{}", String::from_utf8_lossy(name));
+                assert_eq!(file_key(folder, name), normalize_path(&path), "{path:?}");
+            }
+        }
     }
 }
