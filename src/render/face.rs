@@ -220,10 +220,9 @@ fn features(contents: &EsmContents, actor: &Actor) -> Option<FaceGen> {
 
 /// Le fichier voisin d'un maillage : même nom, suffixe et extension changés.
 fn sibling(path: &str, suffix: &str, extension: &str) -> String {
-    let stem = match path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".nif") {
-        true => &path[..path.len() - 4],
-        false => path,
-    };
+    let stem = path.rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("nif"))
+        .map_or(path, |(base, _)| base);
     format!("{stem}{suffix}.{extension}")
 }
 
@@ -298,8 +297,11 @@ pub fn apply_egm(bytes: &[u8], face: &FaceGen, positions: &mut [[f32; 3]]) -> bo
     }
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
     let (count, symmetric, asymmetric) = (word(8), word(12), word(16));
-    let stride = 4 + count * 6;
-    if count < positions.len() || bytes.len() < FACEGEN_HEADER + (symmetric + asymmetric) * stride {
+    let Some(stride) = count.checked_mul(6).and_then(|n| n.checked_add(4)) else {
+        return false;
+    };
+    let available = (bytes.len() - FACEGEN_HEADER) / stride;
+    if count < positions.len() || symmetric > available || asymmetric > available - symmetric {
         return false;
     }
     let coefficients = (0..symmetric)
@@ -340,9 +342,11 @@ fn egt_detail(bytes: &[u8], coefficients: &[f32]) -> Option<Detail> {
     }
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     let (rows, cols, morphs) = (word(8), word(12), word(16) as usize);
-    let plane = (rows * cols) as usize;
-    let stride = 4 + plane * 3;
-    if bytes.len() < FACEGEN_HEADER + morphs * stride {
+    // Le filtrage bilinéaire exige au moins un texel dans chaque direction.
+    // Vérifier la place disponible avant toute allocation de l'image.
+    let plane = rows.checked_mul(cols)? as usize;
+    let stride = plane.checked_mul(3)?.checked_add(4)?;
+    if plane == 0 || morphs == 0 || morphs > (bytes.len() - FACEGEN_HEADER) / stride {
         return None;
     }
     let mut sum = vec![[0.0f32; 3]; plane];
@@ -613,6 +617,7 @@ mod tests {
         );
         assert_eq!(parse_key("characters\\head\\headhuman.nif"), None);
         assert_eq!(sibling("Characters\\Hair\\HairBase.NIF", "nohat", "egm"), "Characters\\Hair\\HairBasenohat.egm");
+        assert_eq!(sibling("Épée", "", "egm"), "Épée.egm");
     }
 
     #[test]
@@ -639,6 +644,37 @@ mod tests {
         assert_eq!(first, [[2.0, -1.0, 0.0]]);
         let mut other = [[0.0f32; 3]; 3];
         assert!(!apply_egm(&egm, &face, &mut other));
+        let old = positions;
+        assert!(!apply_egm(&egm[..egm.len() - 1], &face, &mut positions));
+        assert_eq!(positions, old);
+    }
+
+    #[test]
+    fn a_tint_must_have_pixels_before_sampling() {
+        for dims in [[0u32, 16, 1], [8, 0, 1], [8, 8, 0], [32, 32, 1]] {
+            let mut data = b"FREGT003".to_vec();
+            for word in dims {
+                data.extend(word.to_le_bytes());
+            }
+            data.resize(FACEGEN_HEADER + 4, 0);
+            assert!(egt_detail(&data, &[1.0]).is_none());
+        }
+    }
+
+    #[test]
+    fn tint_uses_signed_channels_and_flips_rows() {
+        let mut data = b"FREGT003".to_vec();
+        for word in [2u32, 2, 1] {
+            data.extend(word.to_le_bytes());
+        }
+        data.resize(FACEGEN_HEADER, 0);
+        data.extend(2.0f32.to_le_bytes());
+        data.extend([1, 2, 3, 4, 5, 6, 7, 8, 254, 253, 252, 251]);
+        let detail = egt_detail(&data, &[1.0]).unwrap();
+        assert_eq!((detail.width, detail.height), (2, 2));
+        assert_eq!(detail.texels[0], [130.5, 134.5, 123.5]);
+        assert_eq!(detail.texels[3], [129.5, 133.5, 124.5]);
+        assert!(egt_detail(&data[..data.len() - 1], &[1.0]).is_none());
     }
 
     #[test]
