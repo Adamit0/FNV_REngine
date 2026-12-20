@@ -105,6 +105,13 @@ deux versions ont les mêmes octets, ajoutez `--contenu` à la commande.
 
 ### Comparer deux états de l’installation
 
+Sous Windows, placez [Inventaire.cmd](outils/Inventaire.cmd) et
+[Controle-copie.cmd](outils/Controle-copie.cmd) à côté de `fnv_rengine.exe`,
+dans un dossier séparé du jeu. Glissez le dossier `Data` sur le premier
+pour créer un rapport HTML détaillé ou sur le second pour contrôler la
+copie des archives. Chaque rapport reçoit un nouveau nom dans ce dossier.
+Les commandes équivalentes sont disponibles sur toutes les plateformes.
+
 ```sh
 cargo run --release -- --data "chemin/vers/Data" audit avant.html --contenu
 # Après la mise à jour du mod, une fois les copies terminées
