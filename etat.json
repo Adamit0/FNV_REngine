@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T22:15:29Z",
+  "updated": "2026-12-20T22:26:39Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Affichage et coût des textures",
-      "detail": "Essais de cadence à 30, 40 et 60 images par seconde. Les commandes de la souris sont sur le fork. Le son et six correctifs ont rejoint la version 0.3.0 de Pain.",
-      "stamp": "2026-12-20T22:15:29Z",
-      "ref": "16cf62e90bf2fa3c4abd04852987e459b1936fb8"
+      "task": "Échelle 3D et résolution de l’interface",
+      "detail": "Le menu Affichage passe les essais de clics sur trois formats d’écran. Une sonde publiée à part permet de mesurer le coût des textures avant de choisir les réglages.",
+      "stamp": "2026-12-20T22:26:39Z",
+      "ref": "738201f45b0a7d9e010ce8beb268131a8b9e26d0"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T22:26:39Z",
+      "tests",
+      "La sonde de textures passe 21 tests Linux et 20 sous Wine. Les estimations du cache concordent sur le même échantillon.",
+      "738201f45b0a7d9e010ce8beb268131a8b9e26d0",
+      "Mesures"
+    ],
     [
       "2026-12-20T22:15:29Z",
       "code",
