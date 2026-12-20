@@ -2,8 +2,20 @@
 //! viennent les archives dans l'ordre où le VFS les consulte.
 
 use super::{VirtualFileSystem, normalize_path};
+use std::io::{self, BufWriter, Write};
 
 type Entry<'a> = (&'a str, usize);
+
+/// Chaîne JSON utilisable aussi dans une balise script. Échapper le '<'
+/// empêche un nom de fichier de fermer prématurément cette balise.
+fn json_string(out: &mut impl Write, value: &str) -> io::Result<()> {
+    if value.contains('<') {
+        let escaped = serde_json::to_string(value)?.replace('<', r"\u003c");
+        out.write_all(escaped.as_bytes())
+    } else {
+        Ok(serde_json::to_writer(out, value)?)
+    }
+}
 
 impl VirtualFileSystem {
     fn source_name(&self, index: usize) -> &str {
@@ -42,6 +54,57 @@ impl VirtualFileSystem {
             .collect();
         hits.sort_unstable();
         hits
+    }
+
+    /// Écrit une ligne [chemin, priorité, ...] par ressource, sans copier les
+    /// contenus ni exposer le chemin d'installation. La page embarque le même
+    /// inventaire que l'export JSON, même quand le motif ne donne aucun résultat.
+    pub fn write_audit(
+        &self,
+        file: impl Write,
+        needle: &str,
+        html: bool,
+    ) -> io::Result<(usize, usize)> {
+        let (before, after) = if html {
+            include_str!("inspect.html")
+                .split_once("<!-- INVENTORY -->")
+                .expect("emplacement de l'inventaire dans le modèle")
+        } else {
+            ("", "\n")
+        };
+        let key = normalize_path(needle);
+        let key = key.strip_prefix("data\\").unwrap_or(&key);
+        let mut out = BufWriter::new(file);
+        write!(
+            out,
+            "{before}{{\"version\":1,\"filtered\":{},\"sources\":[",
+            !key.is_empty()
+        )?;
+        for i in 0..=self.archives.len() {
+            if i != 0 {
+                out.write_all(b",")?;
+            }
+            json_string(&mut out, self.source_name(i))?;
+        }
+        out.write_all(b"],\"rows\":[")?;
+        let hits = self.matching_entries(key);
+        let (mut paths, mut overlaps) = (0, 0);
+        for group in hits.chunk_by(|a, b| a.0 == b.0) {
+            if paths != 0 {
+                out.write_all(b",")?;
+            }
+            out.write_all(b"\n[")?;
+            json_string(&mut out, group[0].0)?;
+            for (_, rank) in group {
+                write!(out, ",{rank}")?;
+            }
+            out.write_all(b"]")?;
+            paths += 1;
+            overlaps += usize::from(group.len() > 1);
+        }
+        write!(out, "]}}{after}")?;
+        out.flush()?;
+        Ok((paths, overlaps))
     }
 
     /// Même réponse pour le terminal et la console en jeu.
@@ -123,6 +186,14 @@ mod tests {
             vfs.explain("ART/A.DDS"),
             format!("{key}\n  Retenu : Fichiers libres\n  Masqué : B.bsa\n  Masqué : A.bsa")
         );
+        let mut report = Vec::new();
+        assert_eq!(vfs.write_audit(&mut report, "", false).unwrap(), (1, 1));
+        let json: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(
+            json["sources"],
+            serde_json::json!(["Fichiers libres", "B.bsa", "A.bsa"])
+        );
+        assert_eq!(json["rows"], serde_json::json!([[key, 0, 1, 2]]));
         drop(vfs);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -135,6 +206,44 @@ mod tests {
                 .collect(),
             data_path: "Data".into(),
         }
+    }
+
+    #[test]
+    fn filenames_remain_data_in_json_and_html() {
+        let mut encoded = Vec::new();
+        let name = "É\"\\<test>\n\t\0</script>";
+        json_string(&mut encoded, name).unwrap();
+        assert!(!encoded.contains(&b'<'));
+        assert_eq!(serde_json::from_slice::<String>(&encoded).unwrap(), name);
+    }
+
+    #[test]
+    fn reports_an_incomplete_write() {
+        let mut too_small = [0u8; 4];
+        let result = loose_only().write_audit(&mut too_small[..], "", false);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn empty_and_filtered_reports_are_deterministic() {
+        let vfs = loose_only();
+        let mut buffer = Vec::new();
+        assert_eq!(
+            vfs.write_audit(&mut buffer, "inconnu", false).unwrap(),
+            (0, 0)
+        );
+        assert!(buffer.ends_with(b"\"rows\":[]}\n"));
+        buffer.clear();
+        assert_eq!(
+            vfs.write_audit(&mut buffer, "DATA/Textures/porte 1", false)
+                .unwrap(),
+            (5, 0)
+        );
+        let mut html = Vec::new();
+        vfs.write_audit(&mut html, "textures/porte 1", true)
+            .unwrap();
+        let data = std::str::from_utf8(&buffer).unwrap().trim();
+        assert!(std::str::from_utf8(&html).unwrap().contains(data));
     }
 
     #[test]

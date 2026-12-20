@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>REngine · Inspecteur de ressources</title>
+<style>
+:root {
+  --ink:#172e32; --sub:#53696d; --line:#dce4e2; --paper:#fff; --bg:#f2f5f3;
+  --teal:#006a5d; --mint:#e4f5ef; --amber:#974a09; --rust:#a53327;
+  --mono:ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,sans-serif }
+h1,h2,p { margin:0 }
+h1 { font-size:18px; font-weight:550; letter-spacing:-.3px }
+h2, summary { font-size:16px; font-weight:650; letter-spacing:-.25px }
+button,input,select { font:inherit; color:inherit }
+button,select,summary,label { cursor:pointer }
+button,select { background:white; border:1px solid #ccd8d6; border-radius:8px; padding:8px 12px; font-weight:550 }
+button:disabled { opacity:.45; cursor:default }
+button:hover:enabled,select:hover { border-color:#709993; background:#f3f9f7 }
+:focus-visible { outline:3px solid #269287; outline-offset:2px }
+[hidden] { display:none!important }
+small,.hint { color:var(--sub); font-size:13px }
+svg { width:18px; height:18px; flex-shrink:0; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+.flex { display:flex; align-items:center; gap:9px }
+.between { justify-content:space-between }
+.wrap { max-width:1740px; margin:auto; padding-inline:clamp(16px,2.4vw,42px) }
+header { background:#122e32; color:white }
+header .wrap { min-height:68px; gap:18px }
+.logo { font-size:20px; font-weight:700; letter-spacing:-.6px }
+.logo svg { width:31px; height:31px; color:#77e2c8 }
+h1 { padding-left:18px; border-left:1px solid #496367 }
+#mode { font-size:13px; margin-left:auto; color:#c3eae0 }
+#mode::before { content:""; width:8px; height:8px; border-radius:100%; background:#73ddba }
+#mode.sim { color:#ffe1b8 }
+#mode.sim::before { background:#ffbe6a }
+main { padding-block:24px }
+#metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:18px; gap:14px }
+#metrics button { min-width:0; display:flex; align-items:center; justify-content:space-between; text-align:left; padding:14px 20px;
+  border-radius:12px; border-color:var(--line); gap:8px; color:var(--sub) }
+#metrics button[aria-pressed=true] { background:var(--teal); border-color:var(--teal); color:white }
+#metrics strong { font-size:clamp(21px,2vw,30px); font-weight:650; line-height:1.2; letter-spacing:-.6px; font-variant-numeric:tabular-nums }
+#metrics span { display:flex; gap:9px; align-items:center }
+#metrics svg { width:20px; height:20px }
+#workspace { display:grid; grid-template-columns:minmax(224px,20%) minmax(0,1fr) minmax(265px,23%); gap:16px; align-items:start }
+.panel { background:var(--paper); border-radius:14px; border:1px solid var(--line); min-width:0 }
+#origins,#detail { padding:19px; max-height:max(510px,calc(100dvh - 258px)); overflow:auto }
+summary { list-style:none }
+summary::-webkit-details-marker { display:none }
+summary::after { content:"−"; font-size:18px; font-weight:400; color:var(--sub); margin-left:auto }
+details:not([open]) summary::after { content:"+" }
+#active { color:var(--teal); background:var(--mint); font-size:12px; font-weight:650; padding:3px 9px; border-radius:12px; white-space:nowrap }
+#origins p { padding-block:10px 13px }
+#switches { margin-bottom:16px }
+#switches label { display:grid; align-items:center; grid-template-columns:auto minmax(0,1fr); gap:12px; border-top:1px solid var(--line); padding:12px 0; font-weight:580; overflow-wrap:anywhere }
+#switches input { appearance:none; width:32px; height:19px; margin:0; background:#99a8aa; border-radius:12px; padding:3px; cursor:pointer }
+#switches input::after { content:""; display:block; width:13px; height:13px; background:white; border-radius:50% }
+#switches input:checked { background:var(--teal) }
+#switches input:checked::after { margin-left:auto }
+#switches small { display:block; font-weight:400; margin-top:2px; font-size:12px }
+#switches input:not(:checked)+span { color:var(--sub) }
+#restore { width:100%; font-size:13px; justify-content:center }
+#browser { display:flex; flex-direction:column; height:max(510px,calc(100dvh - 258px)); overflow:hidden }
+#tools { padding:16px }
+#search { flex:1; min-width:0; width:100%; border:none; outline:none; background:none }
+.search { border:1px solid #bfcfcc; border-radius:9px; padding:8px 12px; color:var(--sub) }
+.search:focus-within { box-shadow:0 0 0 2px var(--teal) }
+.search input { color:var(--ink) }
+#tools .filters { margin-top:12px; display:grid; grid-template-columns:1fr 1.25fr auto; gap:8px; font-size:13px }
+.filters select { min-width:0; max-width:100%; text-overflow:ellipsis }
+#reset { background:none; border:none; color:var(--teal); padding-inline:4px }
+#results { overflow:auto; flex:1; scrollbar-gutter:stable; border-block:1px solid var(--line); overscroll-behavior:contain }
+.grid { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) 46px; gap:12px; align-items:center; padding:12px 16px }
+.labels { position:sticky; top:0; z-index:1; background:#f3f7f6; color:var(--sub); font-size:12px; font-weight:620; padding-block:9px }
+.row { text-align:left; width:100%; border:none; border-bottom:1px solid #e6ecea; border-radius:0; font-weight:550; min-height:66px }
+.row:focus-visible { outline-offset:-3px }
+.row[aria-pressed=true] { box-shadow:inset 4px 0 var(--teal); background:var(--mint) }
+.row span { min-width:0 }
+.row small,.truncate { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.row small { font-size:12px; font-weight:400 }
+.winner { font-size:13px; overflow-wrap:anywhere; font-weight:450 }
+.missing { color:var(--rust) }
+.replaced { color:var(--amber) }
+.count { justify-self:center; font:600 12px var(--mono); color:var(--sub) }
+.count.multi { background:#fff1d9; color:var(--amber); border-radius:6px; padding:3px 7px }
+#empty { text-align:center; color:var(--sub); padding:54px 24px }
+#pages { padding:12px 16px; font-size:13px }
+#pages button { padding:5px 10px }
+#page { min-width:58px; text-align:center; font-variant-numeric:tabular-nums }
+#detail { overflow-wrap:anywhere }
+.overline { text-transform:uppercase; font-size:11px; color:var(--sub); letter-spacing:1.25px; font-weight:700 }
+#filename { font-size:20px; margin-top:14px; line-height:1.25 }
+#path { font:13px/1.55 var(--mono); color:var(--sub); display:block; margin:8px 0 }
+#copy { color:var(--teal); font-size:13px; padding:6px 10px; margin-top:5px }
+#impact { background:#f2f6f5; margin:18px 0; font-size:13px; padding:12px; border-radius:8px }
+#impact.missing { background:#fff0ee }
+#impact.replaced { background:#fff5e4 }
+ol { margin:12px 0 0; padding:0; list-style:none }
+li { padding:0 0 18px 32px; position:relative; font-weight:560 }
+li:last-child { padding-bottom:0 }
+li:not(:last-child)::before { content:""; position:absolute; top:20px; bottom:-2px; width:1px; background:#cfdad9; left:10px }
+.order { position:absolute; left:0; top:0; text-align:center; background:#e9efed; font:12px/21px var(--mono); width:21px; border-radius:50% }
+.chosen .order { background:var(--teal); color:white }
+li small { display:block; font-weight:450; font-size:12px; margin-top:3px }
+.chosen small { color:var(--teal); font-weight:660 }
+.off { color:#647579 }
+#back { display:none }
+footer { margin-top:15px; flex-wrap:wrap; padding-bottom:4px }
+#export { color:var(--teal); font-size:13px }
+@media(max-width:1150px) {
+  #workspace { grid-template-columns:minmax(0,1fr) minmax(245px,31%) }
+  #origins { grid-column:1/-1; padding:12px 16px }
+  #switches { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); column-gap:20px; margin:0 }
+  #restore { width:auto }
+  #browser,#detail { max-height:none; height:max(455px,calc(100dvh - 320px)) }
+  #detail { height:auto }
+  #metrics button { padding:12px }
+  #metrics span { font-size:13px }
+}
+@media(max-width:850px) {
+  .wrap { padding-inline:12px }
+  header .wrap { gap:10px; min-height:62px; flex-wrap:wrap; padding-block:12px }
+  h1 { font-size:16px; padding-left:10px }
+  main { padding-block:14px }
+  #metrics { gap:8px; margin-bottom:12px }
+  #metrics button { align-items:start; flex-direction:column-reverse; padding:10px 12px; gap:3px }
+  #metrics svg { display:none }
+  #workspace { grid-template-columns:1fr; gap:12px }
+  #browser { height:clamp(490px,70dvh,720px) }
+  #detail { height:auto; scroll-margin:12px }
+  #back { display:inline-flex; font-size:13px; margin-top:18px }
+  #tools { padding:12px }
+  .grid { padding-inline:12px }
+}
+@media(max-width:560px) {
+  .logo { font-size:17px }
+  .logo svg { width:25px; height:25px }
+  #mode { font-size:12px; width:100%; margin-left:2px }
+  #metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #metrics button { flex-direction:row; align-items:center; padding:10px; gap:4px; flex-wrap:wrap }
+  #metrics strong { font-size:20px }
+  #metrics span { font-size:12px }
+  #tools .filters { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto; gap:6px }
+  #tools select { padding-inline:5px }
+  #search { font-size:16px }
+  .grid { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 34px; padding-inline:10px; gap:7px }
+  .row { font-size:13px }
+  .winner,.labels { font-size:12px }
+  #pages { padding:9px; flex-wrap:wrap }
+}
+@media(forced-colors:active) {
+  #switches input { appearance:auto }
+  #switches input::after { display:none }
+  button[aria-pressed=true] { outline:2px solid Highlight; outline-offset:-3px }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap flex">
+    <div class="logo flex">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 9 16 2 30 9 16 16Z" fill="#77e2c8"/><path d="m2 16 14 7 14-7m-28 7 14 7 14-7"/></svg>
+      REngine
+    </div>
+    <h1>Inspecteur de ressources</h1>
+    <span class="flex" id="mode" role="status">Inventaire local</span>
+  </div>
+</header>
+<main class="wrap">
+  <noscript>Activez JavaScript dans le navigateur pour explorer ce rapport hors ligne.</noscript>
+  <nav id="metrics" aria-label="Filtrer par état">
+    <button title="Tous les chemins correspondant aux filtres"><span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Ressources
+    </span><strong>0</strong></button>
+    <button title="Plusieurs sources proposent ce chemin dans le montage initial"><span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>En conflit
+    </span><strong>0</strong></button>
+    <button title="Une autre source prend le relais dans la simulation"><span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18l-4-4m4 14H3l4 4"/></svg>Remplacées
+    </span><strong>0</strong></button>
+    <button title="Aucune source active ne fournit cette ressource"><span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>Absentes
+    </span><strong>0</strong></button>
+  </nav>
+  <div id="workspace">
+    <details id="origins" class="panel" open>
+      <summary class="flex">Sources <span id="active"></span></summary>
+      <p class="hint">Désactivez une source pour tester son effet. La première source active de la liste a priorité.</p>
+      <div id="switches"></div>
+      <button class="flex" id="restore">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M4 9a9 9 0 1 1 1 9"/></svg>
+        Tout réactiver
+      </button>
+    </details>
+    <section class="panel" id="browser" aria-label="Liste des ressources">
+      <div id="tools">
+        <label class="search flex">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+          <input type="search" id="search" placeholder="Rechercher un nom ou un chemin" aria-label="Nom ou chemin" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="filters">
+          <select id="type" aria-label="Type de fichier"><option value="">Tous les types</option></select>
+          <select id="origin" aria-label="Présence dans une source, même masquée"><option value="">Toutes les sources</option></select>
+          <button id="reset">Effacer</button>
+        </div>
+      </div>
+      <div id="results">
+        <div class="labels grid" aria-hidden="true"><span>Fichier</span><span>Source retenue</span><span>Copies</span></div>
+        <div id="rows"></div>
+        <p id="empty" hidden></p>
+      </div>
+      <div class="flex between" id="pages">
+        <span id="slice" role="status"></span>
+        <div class="flex">
+          <button id="prev" aria-label="Page précédente">←</button>
+          <span id="page"></span>
+          <button id="next" aria-label="Page suivante">→</button>
+        </div>
+      </div>
+    </section>
+    <aside class="panel" id="detail" aria-label="Détail de la ressource" tabindex="-1">
+      <div class="overline">Ressource sélectionnée</div>
+      <h2 id="filename"></h2>
+      <div id="info">
+        <code id="path"></code>
+        <button id="copy" class="flex">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>
+          <span id="copyLabel" role="status">Copier le chemin</span>
+        </button>
+        <p id="impact"></p>
+        <h2>Ordre de priorité</h2>
+        <ol id="priority"></ol>
+        <button id="back">↑ Retour à la liste</button>
+      </div>
+    </aside>
+  </div>
+  <footer class="flex between">
+    <span class="hint" id="note">Simulation locale. Les fichiers du jeu restent intacts.</span>
+    <button id="export" class="flex">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13l-5-5m5 5 5-5M3 15v6h18v-6"/></svg>Exporter la liste en JSON
+    </button>
+  </footer>
+</main>
+<script id="inventory" type="application/json"><!-- INVENTORY --></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const inventory = JSON.parse($("inventory").textContent);
+const {sources, rows} = inventory;
+const modes = [...$("metrics").children];
+const number = new Intl.NumberFormat("fr-FR");
+const count = n => number.format(n);
+const pageSize = 40;
+let mode = 0, page = 0, selected = -1;
+let visible = [];
+const active = sources.map(() => true);
+const winner = new Int32Array(rows.length);
+const narrow = matchMedia("(max-width:850px)");
+
+function element(tag, text, css) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (css) node.className = css;
+  return node;
+}
+function extension(path) {
+  const dot = path.lastIndexOf(".");
+  return dot > path.lastIndexOf("\\") ? path.slice(dot) : "";
+}
+function situation(i) {
+  if (winner[i] < 0) return "missing";
+  return winner[i] === rows[i][1] ? "" : "replaced";
+}
+
+// Comptages par source pour le montage complet, indépendants des filtres de recherche.
+const totals = sources.map(() => 0);
+const types = new Set();
+for (const row of rows) {
+  types.add(extension(row[0]));
+  for (let j = 1; j < row.length; ++j) totals[row[j]]++;
+}
+for (const type of [...types].sort()) {
+  if (type) $("type").add(new Option(type, type));
+}
+const toggles = sources.map((name, rank) => {
+  if (!totals[rank]) return null;
+  $("origin").add(new Option(name, String(rank)));
+  const label = element("label");
+  const box = element("input");
+  box.type = "checkbox";
+  box.checked = true;
+  box.setAttribute("aria-label", name);
+  box.onchange = () => {
+    active[rank] = box.checked;
+    simulate();
+  };
+  const title = element("span", name);
+  const amount = element("small");
+  title.append(amount);
+  label.append(box, title);
+  $("switches").append(label);
+  return {box, amount};
+});
+
+function simulate() {
+  const wins = sources.map(() => 0);
+  for (let i = 0; i < rows.length; ++i) {
+    const row = rows[i];
+    winner[i] = -1;
+    for (let j = 1; j < row.length; ++j) {
+      if (!active[row[j]]) continue;
+      winner[i] = row[j];
+      wins[row[j]]++;
+      break;
+    }
+  }
+  let total = 0, enabled = 0;
+  toggles.forEach((toggle, i) => {
+    if (!toggle) return;
+    total++;
+    if (active[i]) enabled++;
+    toggle.box.checked = active[i];
+    toggle.amount.textContent = active[i]
+      ? count(wins[i]) + (wins[i] > 1 ? " retenus sur " : " retenu sur ") + count(totals[i])
+      : "Désactivée · " + count(totals[i]) + (totals[i] > 1 ? " fichiers" : " fichier");
+  });
+  const original = enabled === total;
+  $("restore").disabled = original;
+  $("mode").textContent = (original ? "Inventaire local" : "Simulation en cours")
+    + (inventory.filtered ? " · extrait filtré" : "");
+  $("mode").classList.toggle("sim", !original);
+  $("active").textContent = enabled + " / " + total;
+  filter(true);
+}
+
+function filter(keepPage = false) {
+  const query = $("search").value.trim().toLowerCase().replaceAll("/", "\\")
+    .replace(/^\\+/, "").replace(/^data\\/, "");
+  const type = $("type").value;
+  const rank = $("origin").value === "" ? -1 : Number($("origin").value);
+  const counts = [0, 0, 0, 0];
+  visible = [];
+  for (let i = 0; i < rows.length; ++i) {
+    const row = rows[i];
+    if (query && !row[0].includes(query)) continue;
+    if (type && extension(row[0]) !== type) continue;
+    if (rank >= 0 && !row.includes(rank, 1)) continue;
+    const overlap = row.length > 2;
+    const state = winner[i] < 0 ? 3 : winner[i] !== row[1] ? 2 : 0;
+    counts[0]++;
+    if (overlap) counts[1]++;
+    if (state) counts[state]++;
+    if (!mode || (mode === 1 && overlap) || mode === state) visible.push(i);
+  }
+  modes.forEach((button, i) => {
+    button.setAttribute("aria-pressed", String(i === mode));
+    button.querySelector("strong").textContent = count(counts[i]);
+  });
+  $("reset").disabled = !$("search").value && !type && rank < 0 && !mode;
+  $("export").disabled = !visible.length;
+  $("empty").hidden = visible.length > 0;
+  $("empty").textContent = !rows.length ? "L’inventaire est vide. Vérifiez le motif de la commande audit."
+    : mode >= 2 && active.every(Boolean) ? "Désactivez une source pour voir son effet ici."
+    : "Aucune ressource ne correspond à ces filtres.";
+  showPage(keepPage ? page : 0, keepPage);
+}
+
+function showPage(next, preserve = false) {
+  const pages = Math.ceil(visible.length / pageSize);
+  page = Math.max(0, Math.min(pages - 1, next));
+  const offset = page * pageSize;
+  const subset = visible.slice(offset, offset + pageSize);
+  const list = $("rows");
+  list.replaceChildren();
+  for (const i of subset) {
+    const path = rows[i][0];
+    const cut = path.lastIndexOf("\\") + 1;
+    const button = element("button", undefined, "grid row");
+    const cell = element("span");
+    cell.append(element("span", path.slice(cut), "truncate"),
+      element("small", path.slice(0, cut) || "Racine"));
+    const source = element("span", sources[winner[i]] ?? "Absente", "winner " + situation(i));
+    const copies = rows[i].length - 1;
+    button.append(cell, source, element("span", copies, "count" + (copies > 1 ? " multi" : "")));
+    button.title = path;
+    button.dataset.index = i;
+    button.onclick = () => {
+      selectRow(i);
+      if (narrow.matches) $("detail").focus();
+    };
+    list.append(button);
+  }
+  if (!preserve) $("results").scrollTop = 0;
+  $("slice").textContent = visible.length
+    ? count(offset + 1) + "–" + count(offset + subset.length) + " sur " + count(visible.length)
+    : "Aucun résultat";
+  $("page").textContent = (pages ? page + 1 : 0) + " / " + count(pages);
+  $("prev").disabled = page === 0;
+  $("next").disabled = page + 1 >= pages;
+  selectRow(subset.includes(selected) ? selected : (subset[0] ?? -1));
+}
+
+function selectRow(i) {
+  selected = i;
+  for (const row of $("rows").children) {
+    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === i));
+  }
+  $("info").hidden = i < 0;
+  $("detail").scrollTop = 0;
+  if (i < 0) {
+    $("filename").textContent = "Aucune sélection";
+    return;
+  }
+  const [path, ...ranks] = rows[i];
+  $("filename").textContent = path.slice(path.lastIndexOf("\\") + 1);
+  $("path").textContent = path;
+  $("copyLabel").textContent = "Copier le chemin";
+  $("impact").className = situation(i);
+  $("impact").textContent = winner[i] < 0 ? "Cette ressource disparaîtrait du montage."
+    : winner[i] !== ranks[0] ? sources[winner[i]] + " prendrait le relais de " + sources[ranks[0]] + "."
+    : ranks.length === 1 ? "Cette source est la seule à fournir ce chemin."
+    : ranks.slice(1).some(rank => active[rank]) ? "La première version active masque les suivantes."
+    : "Les autres sources de ce chemin sont désactivées.";
+  $("priority").replaceChildren();
+  ranks.forEach((rank, position) => {
+    const chosen = rank === winner[i];
+    const entry = element("li", sources[rank], chosen ? "chosen" : active[rank] ? "" : "off");
+    entry.prepend(element("span", position + 1, "order"));
+    entry.append(element("small", chosen ? "Retenue" : active[rank] ? "Masquée" : "Désactivée"));
+    $("priority").append(entry);
+  });
+}
+
+modes.forEach((button, i) => button.onclick = () => { mode = i; filter(); });
+$("prev").onclick = () => showPage(page - 1);
+$("next").onclick = () => showPage(page + 1);
+$("search").oninput = $("type").onchange = $("origin").onchange = () => filter();
+$("reset").onclick = () => {
+  $("search").value = $("type").value = $("origin").value = "";
+  mode = 0;
+  filter();
+};
+$("restore").onclick = () => {
+  active.fill(true);
+  if (mode >= 2) mode = 0;
+  simulate();
+};
+$("back").onclick = () => $("rows").querySelector('[aria-pressed="true"]')?.focus();
+$("copy").onclick = async () => {
+  const i = selected;
+  try {
+    await navigator.clipboard.writeText(rows[i][0]);
+    if (selected === i) $("copyLabel").textContent = "Chemin copié";
+  } catch {
+    if (selected !== i) return;
+    getSelection().selectAllChildren($("path"));
+    $("copyLabel").textContent = "Texte sélectionné, copiez-le";
+  }
+};
+$("export").onclick = () => {
+  const result = {sources, active, rows: visible.map(i => ({
+    path: rows[i][0], original: rows[i][1], selected: winner[i] < 0 ? null : winner[i]
+  }))};
+  const link = element("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(result)], {type:"application/json"}));
+  link.download = "simulation-rengine.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+document.addEventListener("keydown", event => {
+  if (event.key === "/" && !["INPUT","SELECT"].includes(event.target.tagName)
+      && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    event.preventDefault();
+    $("search").focus();
+  }
+});
+$("origins").open = !matchMedia("(max-width:1150px)").matches;
+simulate();
+</script>
+</body>
+</html>

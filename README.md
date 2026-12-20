@@ -83,3 +83,27 @@ dans l’ordre de priorité. Un fichier libre passe avant les archives. Un fragm
 nom donne jusqu’à douze chemins. La recherche ignore la casse, accepte
 les deux types de barres et le préfixe facultatif `Data/`. Elle consulte l’index monté
 sans décompresser les fichiers.
+
+### Tester l’effet d’une archive sans la déplacer
+
+```sh
+cargo run --release -- --data "chemin/vers/Data" audit rapport.html
+cargo run --release -- --data "chemin/vers/Data" audit textures.json "textures/"
+```
+
+Ouvrez `rapport.html` hors ligne dans un navigateur. Sélectionnez **En conflit**
+pour voir les chemins présents dans plusieurs sources au montage initial. Coupez
+une ou plusieurs sources dans le panneau **Sources**. **Remplacées** affiche les
+ressources qui changeraient de source et **Absentes** celles qui disparaîtraient.
+Le bouton d’export enregistre la simulation pour tous les résultats filtrés.
+
+Le moteur ne modifie aucun fichier de l’installation. Les fichiers libres forment
+un groupe unique. Deux versions peuvent avoir le même contenu. L’inventaire décrit
+les chemins indexés et la priorité des archives, sans comparer leurs octets ni les
+enregistrements ESM et ESP. Un rapport peut révéler les noms des mods installés.
+
+Pour les scripts, `audit` avec une sortie `.json` écrit un inventaire de version 1.
+Chaque ligne de `rows` contient le chemin relatif suivi des indices dans `sources`,
+par priorité décroissante. Le premier indice désigne la version retenue.
+`filtered` indique si un motif a limité le rapport. Choisissez un nouveau nom
+à chaque exécution, les deux formats refusent d’écraser un fichier existant.

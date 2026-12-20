@@ -18,6 +18,7 @@
 //!   demo [chemin.nif]    affiche un seul maillage, cadré automatiquement
 //!   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
 //!   source <motif>       explique quelle version de chaque ressource est retenue
+//!   audit <sortie> [motif]  inventaire interactif (.html) ou pour un script (.json)
 //!   blocks <motif>       recense les types de blocs des NIF correspondants
 //!   extract <motif> [d]  extrait sur le disque les fichiers correspondants
 //!   sons [motif]         recense les sons du plugin et vérifie qu'on sait les jouer
@@ -111,6 +112,7 @@ enum Command {
     Demo(Option<String>),
     Find(String),
     Source(String),
+    Audit { destination: PathBuf, needle: String, html: bool },
     Blocks(String),
     /// Sort du VFS, sur le disque, les fichiers dont le chemin contient un motif.
     Extract(String, PathBuf),
@@ -369,6 +371,18 @@ fn parse_args() -> Result<Options, String> {
             [needle] if !needle.trim().is_empty() => Command::Source(needle.clone()),
             _ => return Err("usage : source <chemin ou motif>".into()),
         },
+        Some("audit") => {
+            if !(2..=3).contains(&positional.len()) {
+                return Err("usage : audit <rapport.html ou inventaire.json> [motif]".into());
+            }
+            let destination = PathBuf::from(&positional[1]);
+            let html = match destination.extension().and_then(|s| s.to_str()) {
+                Some(ext) if ext.eq_ignore_ascii_case("html") => true,
+                Some(ext) if ext.eq_ignore_ascii_case("json") => false,
+                _ => return Err("audit attend un nouveau fichier .html ou .json".into()),
+            };
+            Command::Audit { destination, needle: positional.get(2).cloned().unwrap_or_default(), html }
+        }
         Some("blocks") => Command::Blocks(
             positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
         ),
@@ -412,6 +426,8 @@ COMMANDES
   find <motif>         liste les fichiers du VFS dont le chemin contient <motif>
   source <motif>       affiche la source retenue et les versions masquées
                        (chemin exact en priorité, sinon 12 résultats au plus)
+  audit <sortie> [motif]  crée un inventaire interactif (.html) ou lisible par
+                       un script (.json) sans écraser un fichier existant
   blocks <motif>       recense les types de blocs des NIF correspondants, et
                        mesure combien de leurs systèmes de particules sont
                        reconstitués par le moteur
@@ -650,6 +666,7 @@ fn load_scene(
     match &opts.command {
         Command::Find(_)
         | Command::Source(_)
+        | Command::Audit { .. }
         | Command::Blocks(_)
         | Command::Extract(..)
         | Command::Sounds(..)
@@ -3239,6 +3256,22 @@ fn main() {
         Command::Source(needle) => {
             let Some(vfs) = mount_or_exit(&opts) else { return };
             println!("{}", vfs.explain(needle));
+            return;
+        }
+        Command::Audit { destination, needle, html } => {
+            let Some(vfs) = mount_or_exit(&opts) else { return };
+            let result = std::fs::File::create_new(destination)
+                .and_then(|file| vfs.write_audit(file, needle, *html));
+            match result {
+                Ok((paths, overlaps)) => println!(
+                    "[Audit] {paths} chemin(s), dont {overlaps} en plusieurs versions. Rapport : {}",
+                    destination.display()
+                ),
+                Err(e) => {
+                    eprintln!("[Audit] Impossible de créer {} : {e}", destination.display());
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         Command::Blocks(needle) => {
