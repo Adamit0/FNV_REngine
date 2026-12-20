@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T10:06:41Z",
+  "updated": "2026-12-20T10:23:38Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Simulation des priorités de plugins",
-      "detail": "Les fichiers maîtres, les suppressions et les remplacements ont été vérifiés sur des données fictives. Réalisation du rapport interactif avec import de sélection et comparaison de scénarios.",
-      "stamp": "2026-12-20T10:06:41Z",
+      "task": "Vérification du diagnostic des sauvegardes",
+      "detail": "376 configurations ont été comparées à un calcul indépendant. Correction en cours de vérification pour conserver la priorité des mods lorsqu’un maître désactivé est rétabli.",
+      "stamp": "2026-12-20T10:23:38Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T10:23:38Z",
+      "tests",
+      "256 sélections de plugins et 120 ordres de chargement comparés sur des données fictives.",
+      "atelier/suivi",
+      "Plugins · simulation"
+    ],
     [
       "2026-12-20T10:06:41Z",
       "tests",
