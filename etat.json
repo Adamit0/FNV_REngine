@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T23:21:30Z",
+  "updated": "2026-12-20T23:34:36Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Essais du traitement des textures en double définition",
-      "detail": "La préversion à trois niveaux est en ligne. Les essais suivants évaluent le coût du doublement de la taille des images sur des motifs synthétiques.",
-      "stamp": "2026-12-20T23:21:30Z",
+      "task": "Comparaison de deux filtres d’agrandissement",
+      "detail": "Essais séparés de la préversion. Je mesure la fidélité des couleurs, le coût de la compression et la conservation des niveaux d’origine.",
+      "stamp": "2026-12-20T23:34:36Z",
       "ref": "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T23:34:36Z",
+      "tests",
+      "Premier essai sur 47 textures opaques. Le niveau supplémentaire représente 36,2 Mio. Les 470 niveaux d’origine ont conservé leurs octets.",
+      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+      "Base des essais"
+    ],
     [
       "2026-12-20T23:21:12Z",
       "release",
