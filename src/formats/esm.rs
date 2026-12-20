@@ -925,6 +925,77 @@ fn parse_item(sig: &[u8], body: &[u8]) -> Option<Item> {
     Some(Item { kind, value, weight: weight.max(0.0) })
 }
 
+/// Ce qu'une arme dit de son tir.
+///
+/// Relevé sur `WeapNV9mmPistol` et `WeapNVVarmintRifle`, dont on connaît les chiffres du jeu :
+/// 16 et 18 points de dégâts, 13 et 5 balles par chargeur. `DATA` fait 15 octets — prix, état,
+/// poids, puis dégâts (`i16`, +12) et chargeur (`u8`, +14). `DNAM` en fait 204, dont on ne lit
+/// que ce qui sert à tirer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Weapon {
+    /// Le type d'animation (`DNAM`+0) : 0 mains nues, 1 et 2 corps à corps, 3 et 4 pistolets,
+    /// 5 à 7 fusils, 8 poignée, 9 lance-roquettes, au-delà les armes lancées et les mines. C'est
+    /// ce que rend `GetWeaponAnimType`, et le tutoriel de Sunny Smiles n'accepte que les
+    /// valeurs 4 à 8.
+    pub anim_type: u8,
+    /// Dégâts de base d'un projectile.
+    pub damage: f32,
+    /// Balles par chargeur.
+    pub clip: u32,
+    /// La munition consommée (`NAM0`), ou 0 pour une arme qui n'en use pas.
+    pub ammo: u32,
+    /// Munitions consommées par tir (`DNAM`+14).
+    pub ammo_use: u32,
+    /// L'arme tire tant qu'on tient la détente (`DNAM`+12, bit 1).
+    pub automatic: bool,
+    /// Tirs par seconde au plus (`DNAM`+88) : 3,125 pour le pistolet 9 mm.
+    pub shots_per_second: f32,
+    /// Projectiles par tir (`DNAM`+42) : plus d'un pour un fusil à pompe.
+    pub projectiles: u32,
+    /// Dispersion minimale, en degrés (`DNAM`+16).
+    pub min_spread: f32,
+    /// Portée au-delà de laquelle les dégâts tombent (`DNAM`+48), en unités du jeu.
+    pub max_range: f32,
+    /// Durée du rechargement, en secondes (`DNAM`+92).
+    pub reload_time: f32,
+    /// Le bruit du tir entendu par le tireur (`XNAM`), puis par les autres (premier `SNAM`).
+    pub sound_2d: u32,
+    pub sound_3d: u32,
+    /// Le bruit d'un chargeur vide (`TNAM`) — le « clic » de la détente.
+    pub sound_empty: u32,
+    /// Le bruit de l'arme qu'on sort (`NAM9`).
+    pub sound_equip: u32,
+    /// L'objet qui sert de modèle à la première personne (`WNAM`, un `STAT`).
+    pub first_person: u32,
+}
+
+fn parse_weapon(body: &[u8]) -> Weapon {
+    let data = subrecord(body, b"DATA").unwrap_or(&[]);
+    let dnam = subrecord(body, b"DNAM").unwrap_or(&[]);
+    let form = |sig: &[u8; 4]| subrecord(body, sig).filter(|d| d.len() >= 4).map_or(0, |d| u32_at(d, 0));
+    let byte = |d: &[u8], at: usize| d.get(at).copied().unwrap_or(0);
+    let float = |at: usize| (dnam.len() >= at + 4).then(|| f32_at(dnam, at)).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let damage = (data.len() >= 14).then(|| i16::from_le_bytes([data[12], data[13]]) as f32).unwrap_or(0.0);
+    Weapon {
+        anim_type: byte(dnam, 0),
+        damage,
+        clip: byte(data, 14) as u32,
+        ammo: form(b"NAM0"),
+        ammo_use: (byte(dnam, 14) as u32).max(1),
+        automatic: byte(dnam, 12) & 0x02 != 0,
+        shots_per_second: float(88),
+        projectiles: (byte(dnam, 42) as u32).max(1),
+        min_spread: float(16),
+        max_range: float(48),
+        reload_time: float(92),
+        sound_2d: form(b"XNAM"),
+        sound_3d: form(b"SNAM"),
+        sound_empty: form(b"TNAM"),
+        sound_equip: form(b"NAM9"),
+        first_person: form(b"WNAM"),
+    }
+}
+
 /// Une entrée d'une liste de niveau (`LVLO`) : ce qu'elle donne, et à partir de quel niveau.
 #[derive(Debug, Clone, Copy)]
 pub struct LeveledEntry {
@@ -1279,6 +1350,9 @@ pub struct EsmContents {
     pub actor_values: HashMap<String, ActorValue>,
     /// Aptitudes et traits (`PERK`), par FormID.
     pub perks: HashMap<u32, Perk>,
+    /// Ce que les armes (`WEAP`) disent de leur tir, par FormID. Leur prix et leur poids sont
+    /// dans [`EsmContents::items`], comme ceux de tout objet.
+    pub weapons: HashMap<u32, Weapon>,
     /// Météos (`WTHR`) indexées par FormID.
     pub weathers: HashMap<u32, Weather>,
     /// Climats (`CLMT`) indexés par FormID.
@@ -2119,6 +2193,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
                 }
+                if sig == b"WEAP" {
+                    out.weapons.insert(form_id, parse_weapon(body));
+                }
                 // Un élément du visage garde aussi sa place parmi les objets de base, où le
                 // corps des personnages va chercher son maillage.
                 if sig == b"HDPT" {
@@ -2196,6 +2273,17 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     for reference in out.references.iter().chain(out.interiors.values().flat_map(|c| &c.references)) {
         if destinations.contains(&reference.form_id) {
             out.door_cells.insert(reference.form_id, reference.cell_form);
+        }
+    }
+
+    // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
+    // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le
+    // fusil à vermines nomme ainsi `0x1537EA` et non une `AMMO`. La première de la liste est
+    // celle du chargeur d'origine, et c'est elle qu'on charge.
+    let lists = &out.form_lists;
+    for weapon in out.weapons.values_mut() {
+        if let Some(&first) = lists.get(&weapon.ammo).and_then(|list| list.first()) {
+            weapon.ammo = first;
         }
     }
 

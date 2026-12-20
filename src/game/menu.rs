@@ -390,6 +390,11 @@ impl Menu {
         self.talk_hot.iter().find(|(rect, _)| rect.contains(position)).map(|&(_, i)| i)
     }
 
+    /// L'onglet, le sous-onglet et la ligne choisis dans le Pip-Boy.
+    pub fn pipboy_view(&self) -> pipboy::View {
+        pipboy::View { tab: self.pipboy_tab, sub: self.pipboy_sub[self.pipboy_tab], row: self.pipboy_row }
+    }
+
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
         self.pipboy_row = 0;
@@ -432,11 +437,7 @@ impl Menu {
         let selected = self.selected;
         let load_screen = self.load_screen.clone();
         let (progress, progress_label) = (self.progress, self.progress_label.clone());
-        let pipboy_view = pipboy::View {
-            tab: self.pipboy_tab,
-            sub: self.pipboy_sub[self.pipboy_tab],
-            row: self.pipboy_row,
-        };
+        let pipboy_view = self.pipboy_view();
 
         let Some(interface) = self.interface.as_mut() else { return };
         interface.tiles.set_screen(ScreenInfo { width, height, crop });

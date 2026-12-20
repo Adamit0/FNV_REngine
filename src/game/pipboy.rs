@@ -673,6 +673,17 @@ impl ItemsPage {
             .collect();
         let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
 
+        // La petite case pleine devant ce qu'on a en main (`IM_Template_ItemMarker`) : le
+        // gabarit la crée cachée, et c'est au code de l'allumer.
+        let equipped = carried.map_or(0, |c| c.player.weapon);
+        if let Some(list) = self.list.as_ref() {
+            for (&item, line) in list.items.iter().zip(&lines) {
+                if let Some(marker) = tiles.find(item, "im_template_itemmarker") {
+                    tiles.set(marker, "visible", equipped != 0 && line.form == equipped);
+                }
+            }
+        }
+
         // La fiche de l'objet choisi : son poids et sa valeur, dans les cartouches du bas.
         let chosen = lines.get(selected);
         if let Some(info) = self.info {
