@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T08:39:22Z",
+  "updated": "2026-12-20T08:46:38Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Animation des postes en 3D",
-      "detail": "Les cinq robots et les écrans sont en place. Raccordement du journal et des versions aux références GitHub.",
-      "stamp": "2026-12-20T08:39:22Z",
-      "ref": "atelier/suivi"
+      "task": "Contrôle complet de Data",
+      "detail": "Extension du contrôle de copie aux sous-dossiers. Le relevé sera distingué de celui des seules archives à la racine.",
+      "stamp": "2026-12-20T08:46:38Z",
+      "ref": "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8"
     },
     {
       "id": "inspection",
@@ -55,11 +55,25 @@
   ],
   "events": [
     [
+      "2026-12-20T08:46:30Z",
+      "tests",
+      "Atelier 3D vérifié sur 36 vues et cinq postes",
+      "atelier/suivi",
+      "Atelier 3D"
+    ],
+    [
       "2026-12-20T08:24:08Z",
       "code",
       "Détection des fichiers modifiés pendant une copie",
       "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
       "feat/resource-inspector"
+    ],
+    [
+      "2026-12-20T08:24:07Z",
+      "tests",
+      "Quatre copies en cours détectées, aucun rapport périmé",
+      "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
+      "Transfert"
     ],
     [
       "2026-12-20T08:19:43Z",
