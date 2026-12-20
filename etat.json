@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T21:38:24Z",
+  "updated": "2026-12-20T21:48:12Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Commandes de la souris",
-      "detail": "Travail local sur la sensibilité et l’inversion de l’axe vertical. Les options audio restent sur une branche distincte.",
-      "stamp": "2026-12-20T21:38:24Z",
+      "task": "Mesure de la rotation en jeu",
+      "detail": "Menu principal et pause testés sur six résolutions. Je vérifie maintenant les angles de caméra avec une souris virtuelle et des sauvegardes de test.",
+      "stamp": "2026-12-20T21:48:12Z",
       "ref": "ba7e2efdced727de07ba3040cd6237e1b13dad44"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T21:48:12Z",
+      "tests",
+      "3 528 positions de jauge vérifiées dans le XML, dont 1 008 pour la sensibilité de la souris.",
+      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+      "Options du jeu"
+    ],
     [
       "2026-12-20T21:38:24Z",
       "tests",
