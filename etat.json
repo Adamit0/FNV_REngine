@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T22:39:59Z",
+  "updated": "2026-12-20T22:51:21Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérification du rendu FSR 1",
-      "detail": "Résolutions impaires corrigées. Sur un banc synthétique, 1 451 430 pixels comparés au calcul CPU et un niveau d’écart au maximum sur 255. Compilation et vérification du profil en cours.",
-      "stamp": "2026-12-20T22:39:59Z",
-      "ref": "16cf62e90bf2fa3c4abd04852987e459b1936fb8"
+      "task": "Contrôle des téléchargements et des textures",
+      "detail": "Windows et Linux x64 publiés sur le fork. Contrôle des liens puis vérification du coût des textures. La version officielle de Pain est séparée.",
+      "stamp": "2026-12-20T22:51:21Z",
+      "ref": "5db398bcd28835c91fe99090dbc3719c2bd0333b"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T22:51:02Z",
+      "release",
+      "Affichage et commandes sont disponibles en version de test. Les archives contiennent le programme, les correctifs et un essai de FSR 1 sur motifs synthétiques.",
+      "v0.3.0-affichage.1",
+      "Affichage et commandes"
+    ],
     [
       "2026-12-20T22:39:59Z",
       "tests",
@@ -476,6 +483,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-affichage.1",
+      "2026-12-20T22:51:02Z",
+      "Affichage et commandes · FSR 1, Windows et Linux x64",
+      "be63c5a27d29151fe6d547d7685d6adb4f1f6389",
+      [
+        "REngine-Affichage-Windows-x64.zip",
+        "REngine-Affichage-Linux-x64.tar.gz",
+        "Affichage-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.2.0-audio.1",
       "2026-12-20T21:29:12Z",
