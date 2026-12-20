@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T16:30:20Z",
+  "updated": "2026-12-20T16:34:13Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle des champs et compatibilité avec le dépôt de Pain",
-      "detail": "La correction des archives est intégrée à la branche principale. La comparaison détaillée est développée à part pour préserver la relecture de l’inspecteur.",
-      "stamp": "2026-12-20T16:30:20Z",
+      "task": "Chargement des archives dans le moteur",
+      "detail": "Mesure des copies de noms de dossiers pendant le montage des archives, à partir de la correction déjà intégrée.",
+      "stamp": "2026-12-20T16:34:13Z",
       "ref": "atelier/suivi"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-20T16:34:13Z",
+      "review",
+      "La comparaison des champs est mise de côté. Le travail reprend dans le chargeur BSA du moteur.",
+      "atelier/suivi",
+      "Montage des archives"
+    ],
     [
       "2026-12-20T16:28:47Z",
       "review",
