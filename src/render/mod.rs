@@ -21,6 +21,7 @@ use winit::window::Window;
 
 use crate::formats::ini::Ini;
 use crate::formats::nif::{BlendMode, SubMeshAnimation};
+use crate::game::display::{Display, Scale};
 use crate::game::sky::Atmosphere;
 use crate::vfs::VirtualFileSystem;
 use camera::{Camera, FrameUniform, SceneLight};
@@ -845,7 +846,8 @@ struct Post {
     /// Image + bloom -> la fenêtre, développés par la courbe filmique.
     tonemap_layout: wgpu::BindGroupLayout,
     tonemap: wgpu::RenderPipeline,
-    /// Le bloom change de résolution à chaque étage : lui seul filtre au lieu de lire.
+    linear: wgpu::RenderPipeline,
+    /// Le bloom et l'agrandissement de la scène filtrent entre les pixels.
     sampler: wgpu::Sampler,
 }
 
@@ -890,7 +892,7 @@ impl Post {
             layout("Composition Layout", &[read(0, color), read(1, color), read(2, color)]);
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
-            layout("Développement Layout", &[read(0, color), read(1, filtered), sampler_entry(2)]);
+            layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
 
         let module = |label, source: String| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -961,6 +963,7 @@ impl Post {
                 build("Bloom remontée", &bloom_layout, &bloom_module, "fs_up", BLOOM_FORMAT, add),
             ],
             tonemap: build("Développement", &tonemap_layout, &tonemap_module, "fs_main", output, replace),
+            linear: build("Agrandissement", &tonemap_layout, &tonemap_module, "fs_linear", output, replace),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Bloom"),
                 // Les bords se prolongent : un flou qui reboucle ferait déborder le soleil
@@ -987,6 +990,7 @@ impl Post {
 /// invalide les textures *et* les groupes qui les désignent, et en oublier un donnerait une passe
 /// lisant une texture à l'ancienne taille.
 struct Targets {
+    reduced: bool,
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     surface: wgpu::TextureView,
@@ -1007,8 +1011,12 @@ struct Targets {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, post: &Post, width: u32, height: u32) -> Self {
-        let (width, height) = (width.max(1), height.max(1));
+    fn new(device: &wgpu::Device, post: &Post, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
+        let (width, height) = scale.size(screen_w, screen_h);
+        let reduced = (width, height) != (screen_w, screen_h);
+        if reduced {
+            println!("[Affichage] Scène {width} × {height}, sortie et interface {screen_w} × {screen_h}.");
+        }
         let sized = |label: &str, format: wgpu::TextureFormat, width: u32, height: u32| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -1084,6 +1092,7 @@ impl Targets {
             .collect();
 
         Self {
+            reduced,
             occlusion_bind: bind("Occlusion", &post.occlusion_layout, &[&depth, &surface]),
             blur_bind: [
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
@@ -1184,7 +1193,10 @@ pub struct Renderer {
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
-    targets: Targets,
+    // Attendre la première scène. Le profil est lu après la création de la
+    // fenêtre et les modes hors écran possèdent déjà leurs propres cibles.
+    targets: std::cell::OnceCell<Targets>,
+    scale: Scale,
     /// Force de l'occlusion ambiante, en exposant : 0 l'éteint (et court-circuite ses passes),
     /// 1 laisse le résultat physique, au-delà on creuse. Voir `set_ambient_occlusion`.
     ao_strength: f32,
@@ -1416,7 +1428,6 @@ impl Renderer {
         });
 
         let post = Post::new(&device, &camera_bind_group_layout, config.format);
-        let targets = Targets::new(&device, &post, config.width, config.height);
 
         let interface = UiRenderer::new(&device, config.format, &textures);
 
@@ -1456,7 +1467,8 @@ impl Renderer {
             shadows,
             shadow_frame: None,
             post,
-            targets,
+            targets: Default::default(),
+            scale: Scale::default(),
             ao_strength: 1.0,
             ao_debug: false,
             exposure_bias: 1.0,
@@ -1759,12 +1771,22 @@ impl Renderer {
 
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
     /// de présentation ne demande pas de recréer les cibles de la scène.
-    pub fn set_vsync(&mut self, enabled: bool) {
-        let mode = if enabled { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+    pub fn set_display(&mut self, display: Display) {
+        let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
             self.surface.configure(&self.device, &self.config);
         }
+        if display.scale != self.scale {
+            self.scale = display.scale;
+            self.targets.take();
+        }
+    }
+
+    // Même traitement pour la fenêtre, les captures et la mesure hors écran.
+    // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
+    fn make_targets(&self, width: u32, height: u32) -> Targets {
+        Targets::new(&self.device, &self.post, self.scale, width, height)
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -1775,7 +1797,7 @@ impl Renderer {
         self.config.width = new_size.width;
         self.config.height = new_size.height;
         self.surface.configure(&self.device, &self.config);
-        self.targets = Targets::new(&self.device, &self.post, self.config.width, self.config.height);
+        self.targets.take();
         self.camera.aspect = new_size.width as f32 / new_size.height as f32;
         self.write_camera_uniform();
     }
@@ -2785,7 +2807,8 @@ impl Renderer {
             }
         }
 
-        steps.push(("Développement", &self.post.tonemap, &targets.tonemap_bind, output, clear));
+        let develop = if targets.reduced { &self.post.linear } else { &self.post.tonemap };
+        steps.push(("Développement", develop, &targets.tonemap_bind, output, clear));
 
         for (label, pipeline, bind, view, load) in &steps {
             self.fullscreen(encoder, label, pipeline, bind, view, *load);
@@ -2889,9 +2912,10 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
 
         let shadow_calls = self.encode_shadows(&mut encoder);
-        self.stats = self.encode_scene(&mut encoder, &self.targets);
+        let targets = self.targets.get_or_init(|| self.make_targets(self.config.width, self.config.height));
+        self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, &self.targets, &view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &view);
         self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -2926,7 +2950,7 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         // Tout le chemin d'une vraie image, après-rendu compris : mesurer la scène seule
         // donnerait un chiffre qui ne correspond à rien de ce que le joueur voit.
-        let targets = Targets::new(&self.device, &self.post, width, height);
+        let targets = self.make_targets(width, height);
 
         let previous_aspect = self.camera.aspect;
         self.camera.aspect = width as f32 / height as f32;
@@ -2984,7 +3008,7 @@ impl Renderer {
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let targets = Targets::new(&self.device, &self.post, width, height);
+        let targets = self.make_targets(width, height);
 
         let previous_aspect = self.camera.aspect;
         self.camera.aspect = width as f32 / height as f32;

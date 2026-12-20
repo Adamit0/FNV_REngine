@@ -1932,10 +1932,8 @@ fn aces(color: vec3<f32>) -> vec3<f32> {
     return clamp(ACES_OUT * (numerator / denominator), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let coord = vec2<i32>(in.clip_position.xy);
-    var color = textureLoad(t_image, coord, 0).rgb;
+fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
+    var color = source;
     // Vue de contrôle : l'occlusion seule, déjà en niveaux de gris d'écran. La développer
     // reviendrait à mesurer une grandeur au travers de la courbe qu'on est en train de régler.
     if (frame.view_params.w > 0.5) {
@@ -1947,6 +1945,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     color += textureSampleLevel(t_bloom, s_linear, in.uv, 0.0).rgb * frame.tonemap.y;
     // La sortie est linéaire : le format d'écran est en sRGB et se charge lui-même de l'encoder.
     return vec4<f32>(aces(color), 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return develop(in, textureLoad(t_image, vec2<i32>(in.clip_position.xy), 0).rgb);
+}
+
+// En résolution réduite, agrandir au moment de développer l'image évite de
+// passer par une seconde cible plein écran. Le calque 2D vient ensuite.
+@fragment
+fn fs_linear(in: VertexOutput) -> @location(0) vec4<f32> {
+    return develop(in, textureSampleLevel(t_image, s_linear, in.uv, 0.0).rgb);
 }
 "#;
 

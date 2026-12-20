@@ -40,10 +40,10 @@ impl App {
         if changed {
             self.audio.set_levels(options.volumes.current);
         }
-        if options.display.current.vsync != display.vsync
+        if options.display.current != display
             && let Some(renderer) = self.renderer.as_mut()
         {
-            renderer.set_vsync(options.display.current.vsync);
+            renderer.set_display(options.display.current);
         }
         if changed || options.controls.current != mouse || options.display.current != display {
             self.audio.play_interface("uimenuprevnext");

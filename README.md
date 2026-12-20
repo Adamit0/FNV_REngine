@@ -50,6 +50,12 @@ Pour une autre limite, par exemple 58, indiquez `iFPSLimit=58` dans la section
 `[Display]` de `Display.ini`. REngine accepte de 15 à 360, ou 0 pour **Libre**.
 Le pilote et la synchronisation verticale peuvent imposer une cadence inférieure.
 
+**Échelle 3D** réduit la définition du décor sans réduire les menus, les textes
+ou le viseur. À 50 % sur un écran 1920 × 1080, la scène est calculée en
+960 × 540. À 100 % le rendu garde sa définition native. La clé `iRenderScale`
+accepte tout pourcentage entier de 50 à 100. Les captures et `--bench` utilisent
+la même échelle que la fenêtre.
+
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
 enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous
 `Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ

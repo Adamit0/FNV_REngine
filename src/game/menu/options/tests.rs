@@ -82,6 +82,13 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     assert_eq!(state.display.current.limit, 360);
     state.input(Input::Select);
     assert_eq!(state.display.current.limit, 0);
+    state.input(Input::Move(1));
+    state.input(Input::Adjust(-1));
+    assert_eq!(state.display.current.scale.percent(), 85);
+    state.input(Input::Select);
+    assert_eq!(state.display.current.scale.percent(), 100);
+    state.input(Input::Select);
+    assert_eq!(state.display.current.scale.percent(), 50);
     state.input(Input::Defaults);
     assert_eq!(state.display.current, state.display.defaults);
     assert!(state.controls.current.invert_y);
@@ -197,8 +204,15 @@ fn installed_display_menu() {
                 click(&mut menu, Hit::Arrow(1, step));
                 assert_eq!(menu.options.display.current.limit, rate);
             }
+            menu.options.input(Input::Move(1));
+            for (step, expected) in [(-1, 85), (-1, 77), (1, 85)] {
+                draw(&mut menu);
+                click(&mut menu, Hit::Arrow(2, step));
+                assert_eq!(menu.options.display.current.scale.percent(), expected);
+            }
             click(&mut menu, Hit::Defaults);
             assert!(menu.options.display.current.vsync);
+            assert_eq!(menu.options.display.current.scale.percent(), 100);
             click(&mut menu, Hit::Back);
             assert!(menu.options.page == Categories);
         }

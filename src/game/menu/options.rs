@@ -45,7 +45,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit],
+            Display => &[Vsync, Limit, Scale],
         }
     }
 }
@@ -58,6 +58,7 @@ enum Field {
     InvertY,
     Vsync,
     Limit,
+    Scale,
 }
 
 impl Field {
@@ -76,6 +77,7 @@ impl Field {
             Self::InvertY => ("sInvertY", "Inverser Y"),
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
+            Self::Scale => ("sRenderScale", "Échelle 3D"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -173,13 +175,8 @@ impl Options {
         match self.field(self.selected) {
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
-            Some(Field::Limit) => {
-                if step.is_none() && self.display.current.at_max() {
-                    self.display.current.limit = 0;
-                } else {
-                    self.display.current.step(step.unwrap_or(1));
-                }
-            }
+            Some(Field::Limit) => self.display.current.adjust_limit(step),
+            Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(_) => {
                 if let Some(n) = step {
                     let tick = (self.ticks(self.selected) as i32).saturating_add(n).clamp(0, TICKS as i32);
@@ -388,6 +385,7 @@ impl Panel {
                 // Garder les flèches au même endroit quand la valeur change.
                 let samples = match field {
                     Field::Limit => [UNLIMITED, "360"],
+                    Field::Scale => ["100 %", "85 %"],
                     _ => [self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
@@ -459,6 +457,15 @@ impl Panel {
             self.show(tiles, section, state.selected);
             for (i, &row) in self.list.items.iter().enumerate() {
                 let arrows = match section.rows()[i] {
+                    Field::Scale => {
+                        let percent = state.display.current.scale.percent();
+                        tiles.set(row, "user0", format!("{percent} %"));
+                        match percent {
+                            50 => 2,
+                            100 => 0,
+                            _ => 1,
+                        }
+                    }
                     Field::Limit => {
                         let display = state.display.current;
                         let limit = display.limit;

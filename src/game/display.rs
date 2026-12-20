@@ -6,16 +6,57 @@ use crate::preferences::Settings;
 use std::time::Duration;
 
 const RATES: &[u32] = &[0, 30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240, 360];
+const SCALES: &[u32] = &[50, 59, 67, 77, 85, 100];
+
+// Les flèches s'arrêtent aux extrémités, Entrée fait le tour. Une valeur saisie
+// à la main reste en place jusqu'au premier mouvement (58 est entre 50 et 60).
+fn step(values: &[u32], current: u32, direction: Option<i32>) -> u32 {
+    if direction.is_some_and(|n| n < 0) {
+        values.iter().rev().copied().find(|&n| n < current).unwrap_or(current)
+    } else {
+        let end = if direction.is_none() { values[0] } else { current };
+        values.iter().copied().find(|&n| n > current).unwrap_or(end)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scale {
+    percent: u32,
+}
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self { percent: 100 }
+    }
+}
+
+impl Scale {
+    pub fn percent(self) -> u32 {
+        self.percent
+    }
+
+    /// Arrondir au pixel le plus proche. Même en réduisant une fenêtre de 1 × 1,
+    /// chaque cible doit avoir au moins un pixel pour wgpu.
+    pub fn size(self, width: u32, height: u32) -> (u32, u32) {
+        let axis = |n| ((u64::from(n) * u64::from(self.percent) + 50) / 100).max(1) as u32;
+        (axis(width), axis(height))
+    }
+
+    pub fn adjust(&mut self, direction: Option<i32>) {
+        self.percent = step(SCALES, self.percent, direction);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Display {
     pub vsync: bool,
     pub limit: u32,
+    pub scale: Scale,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0 }
+        Self { vsync: true, limit: 0, scale: Scale::default() }
     }
 }
 
@@ -25,14 +66,8 @@ impl Display {
         (self.limit != 0).then(|| Duration::from_secs_f64(1.0 / self.limit as f64))
     }
 
-    pub fn step(&mut self, direction: i32) {
-        // Une limite saisie à la main, par exemple 58, est conservée jusqu'au
-        // premier mouvement. Ses voisines sont alors 50 et 60.
-        if direction > 0 {
-            self.limit = RATES.iter().copied().find(|&n| n > self.limit).unwrap_or(self.limit);
-        } else if direction < 0 {
-            self.limit = RATES.iter().rev().copied().find(|&n| n < self.limit).unwrap_or(self.limit);
-        }
+    pub fn adjust_limit(&mut self, direction: Option<i32>) {
+        self.limit = step(RATES, self.limit, direction);
     }
 
     pub fn at_max(self) -> bool {
@@ -52,11 +87,18 @@ impl Settings for Display {
         if let Some(n @ (0 | 15..=360)) = ini.get(Self::SECTION, "iFPSLimit").and_then(|s| s.parse().ok()) {
             value.limit = n;
         }
+        if let Some(n @ 50..=100) = ini.get(Self::SECTION, "iRenderScale").and_then(|s| s.parse().ok()) {
+            value.scale.percent = n;
+        }
         value
     }
 
     fn fields(self) -> Vec<(&'static str, String)> {
-        vec![("iPresentInterval", u8::from(self.vsync).to_string()), ("iFPSLimit", self.limit.to_string())]
+        vec![
+            ("iPresentInterval", u8::from(self.vsync).to_string()),
+            ("iFPSLimit", self.limit.to_string()),
+            ("iRenderScale", self.scale.percent.to_string()),
+        ]
     }
 }
 
@@ -69,17 +111,17 @@ mod tests {
     fn each_limit_has_its_own_period_and_survives_reloading() {
         let mut display = Display::default();
         assert!(display.vsync && display.interval().is_none());
-        display.step(-1);
+        display.adjust_limit(Some(-1));
         for &rate in &RATES[1..] {
-            display.step(1);
+            display.adjust_limit(Some(1));
             assert_eq!(display.limit, rate);
             assert!((display.interval().unwrap().as_secs_f64() * rate as f64 - 1.0).abs() < 1e-6);
             assert_eq!(personal(&updated("", display), Display::default()), display);
         }
-        display.step(1);
+        display.adjust_limit(Some(1));
         assert!(display.at_max());
         for &rate in RATES.iter().rev().skip(1) {
-            display.step(-1);
+            display.adjust_limit(Some(-1));
             assert_eq!(display.limit, rate);
         }
     }
@@ -94,8 +136,27 @@ mod tests {
             assert_eq!(personal(&ini, display), display);
         }
         let mut other = display;
-        display.step(-1);
-        other.step(1);
+        display.adjust_limit(Some(-1));
+        other.adjust_limit(Some(1));
         assert_eq!((display.limit, other.limit), (50, 60));
+    }
+    #[test]
+    fn native_and_odd_scenes_keep_their_size_after_a_round_trip() {
+        let mut d = Display::default();
+        assert_eq!(d.scale.size(859, 481), (859, 481));
+        d.scale.adjust(None);
+        assert_eq!(d.scale.size(859, 481), (430, 241));
+        assert_eq!(d.scale.size(1, 1), (1, 1));
+        for &percent in SCALES {
+            assert_eq!(d.scale.percent(), percent);
+            assert_eq!(personal(&updated("", d), Display::default()), d);
+            d.scale.adjust(Some(1));
+        }
+        assert_eq!(d.scale, Scale::default());
+        let custom = personal("[Display]\niRenderScale=73", d);
+        assert_eq!(custom.scale.size(1920, 1080), (1402, 788));
+        for bad in ["49", "101", "-5", "0", "68%"] {
+            assert_eq!(personal(&format!("[Display]\niRenderScale={bad}"), custom), custom);
+        }
     }
 }

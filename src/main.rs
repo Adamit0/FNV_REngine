@@ -467,7 +467,7 @@ OPTIONS
   --menu charger           afficher la liste des parties et leurs aperçus
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
-  --menu affichage         régler la synchronisation verticale et la cadence d'affichage
+  --menu affichage         régler la synchronisation, la cadence et la résolution 3D
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1562,7 +1562,7 @@ impl App {
         self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
         self.menu.options.controls = preferences::Profile::load(&self.settings);
         self.menu.options.display = preferences::Profile::load(&self.settings);
-        renderer.set_vsync(self.menu.options.display.current.vsync);
+        renderer.set_display(self.menu.options.display.current);
         self.audio = Audio::new(self.menu.options.volumes.current);
         self.audio.mount(vfs.clone());
 
