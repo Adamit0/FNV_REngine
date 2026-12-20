@@ -164,6 +164,48 @@ mod tests {
         bytes
     }
 
+    fn compressed(content: &[u8], declared: u32, cut: usize) -> Vec<u8> {
+        use flate2::{Compression, write::ZlibEncoder};
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(content).unwrap();
+        let mut payload = declared.to_le_bytes().to_vec();
+        payload.extend(encoder.finish().unwrap());
+        payload.truncate(payload.len() - cut);
+        let mut bytes = archive(0);
+        bytes.pop();
+        bytes[12] |= 4;
+        bytes[65..69].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend(payload);
+        bytes
+    }
+
+    #[test]
+    fn rejects_incomplete_or_inconsistent_payloads() {
+        let dir = std::env::temp_dir().join(format!("fnv-payload-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("Test.bsa");
+        let read = |bytes: Vec<u8>| {
+            fs::write(&path, bytes).unwrap();
+            VirtualFileSystem::mount(&dir).unwrap().read("art/a.dds")
+        };
+        for size in [0, 1, 32767, 32768, 32769, 131072, 131073] {
+            let input = vec![b'x'; size as usize];
+            assert_eq!(read(compressed(&input, size, 0)).unwrap(), input);
+        }
+        let mut embedded = archive(10);
+        embedded[13] |= 1; // Nom embarqué plus long que le bloc.
+        let rejected = [
+            compressed(b"ABCDEF", 6, 2),
+            compressed(b"ABCDEF", 6, 8),
+            compressed(b"ABCDEF", 3, 0),
+            compressed(b"ABCDEF", 9, 0),
+            embedded,
+        ]
+        .map(|bytes| read(bytes).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(rejected, [true; 5]);
+    }
+
     #[test]
     fn reported_priority_matches_what_the_vfs_reads() {
         let dir = std::env::temp_dir().join(format!("fnv-priority-{}", std::process::id()));
