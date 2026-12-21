@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T02:30:30Z",
+  "updated": "2026-12-21T03:25:46Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Radio du Pip-Boy",
-      "detail": "Repérage des émetteurs, des conditions de réception et des pistes définies par le plugin. Étude du menu XML et de la lecture audio existante.",
-      "stamp": "2026-12-21T02:30:30Z",
-      "ref": "a8b88f6312258249b8f75ad5b4ac68dbd8948962"
+      "task": "Validation de la radio du Pip-Boy",
+      "detail": "Les scripts pilotent les antennes. Le son continue en jeu et la station revient après une sauvegarde rapide. Compilation des versions Linux et Windows et vérification des menus.",
+      "stamp": "2026-12-21T03:25:46Z",
+      "ref": "atelier/suivi"
     },
     {
       "id": "inspection",
