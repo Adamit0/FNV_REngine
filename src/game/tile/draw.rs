@@ -284,6 +284,7 @@ impl Tiles {
             path,
             color: self.tint(id, color, colors, placement),
             uv,
+            angle: self.value(id, k.rotateangle).num(),
         })
     }
 

@@ -91,6 +91,14 @@ impl Jukebox {
         self.quiet = QUIET.0;
     }
 
+    pub(super) fn interrupt(&mut self, commands: &Sender<Command>) {
+        if self.voice != 0 {
+            let _ = commands.send(Command::Stop { id: self.voice, fade: 0.25 });
+        }
+        // Oublier aussi un décodage en cours, sinon il se lancerait par-dessus la radio.
+        self.reset();
+    }
+
     /// Joue un morceau désigné par son chemin, en boucle, tout de suite.
     ///
     /// C'est ainsi que le thème du menu principal se lance : contrairement aux musiques

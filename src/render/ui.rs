@@ -140,7 +140,8 @@ pub enum Command {
     /// Une image, ou la portion `uv` (gauche, haut, droite, bas, en coordonnées de texture) d'une
     /// image. Au-delà de 1, la texture se répète : c'est ainsi que se dessinent les jauges à
     /// graduations et la bande de la boussole.
-    Image { rect: Rect, path: String, color: Color, uv: [f32; 4] },
+    /// L'angle, en radians, tourne autour du centre de l'image, dans le sens horaire.
+    Image { rect: Rect, path: String, color: Color, uv: [f32; 4], angle: f32 },
     /// Du texte. `scale` agrandit la police : les pages du Pip-Boy, dessinées dans un cadre plus
     /// petit que l'écran, en ont besoin.
     Text { rect: Rect, text: String, font: FontId, color: Color, align: Align, wrap: bool, scale: f32 },
@@ -191,7 +192,7 @@ impl DrawList {
 
     /// Une portion d'image : `uv` en donne les bords gauche, haut, droit et bas.
     pub fn image_part(&mut self, rect: Rect, path: &str, color: Color, uv: [f32; 4]) {
-        self.push(Command::Image { rect, path: path.to_string(), color, uv });
+        self.push(Command::Image { rect, path: path.to_string(), color, uv, angle: 0. });
     }
 
     /// Une ligne de texte, alignée dans la largeur du rectangle et posée sur son bord haut.
@@ -417,11 +418,11 @@ impl UiRenderer {
             match command {
                 Command::Rect { rect, color } => {
                     let white = self.white.clone();
-                    self.push_quad(white, *rect, [0.0, 0.0], [1.0, 1.0], *color, canvas, false);
+                    self.push_quad(white, *rect, [0.0, 0.0], [1.0, 1.0], *color, canvas, false, 0.);
                 }
-                Command::Image { rect, path, color, uv } => {
+                Command::Image { rect, path, color, uv, angle } => {
                     if let Some(bind_group) = assets.image(path, device, queue, textures) {
-                        self.push_quad(bind_group, *rect, [uv[0], uv[1]], [uv[2], uv[3]], *color, canvas, false);
+                        self.push_quad(bind_group, *rect, [uv[0], uv[1]], [uv[2], uv[3]], *color, canvas, false, *angle);
                     }
                 }
                 Command::Text { rect, text, font, color, align, wrap, scale } => {
@@ -488,11 +489,13 @@ impl UiRenderer {
         color: Color,
         canvas: [f32; 2],
         glyph: bool,
+        angle: f32,
     ) {
         if rect.width <= 0.0 || rect.height <= 0.0 || color.a <= 0.0 {
             return;
         }
-        let (rect, uv_min, uv_max) = match self.clip {
+        let turn = angle != 0. && angle.is_finite();
+        let (rect, uv_min, uv_max) = match self.clip.filter(|_| !turn) {
             Some(clip) => match clip_quad(rect, uv_min, uv_max, clip) {
                 Some(clipped) => clipped,
                 None => return,
@@ -507,18 +510,29 @@ impl UiRenderer {
         let ndc = |x: f32, y: f32| [x / canvas[0] * 2.0 - 1.0, 1.0 - y / canvas[1] * 2.0];
         let glyph = f32::from(glyph);
 
-        for (x, y, u, v) in [
-            (rect.x, rect.y, uv_min[0], uv_min[1]),
-            (rect.right(), rect.y, uv_max[0], uv_min[1]),
-            (rect.right(), rect.bottom(), uv_max[0], uv_max[1]),
-            (rect.x, rect.bottom(), uv_min[0], uv_max[1]),
-        ] {
+        let corners = [
+            [rect.x, rect.y, uv_min[0], uv_min[1]],
+            [rect.right(), rect.y, uv_max[0], uv_min[1]],
+            [rect.right(), rect.bottom(), uv_max[0], uv_max[1]],
+            [rect.x, rect.bottom(), uv_min[0], uv_max[1]],
+        ];
+        // Les rectangles ordinaires, texte compris, ne font aucune allocation.
+        let rotated;
+        let points = if turn {
+            rotated = turn_image(corners, angle, self.clip);
+            if rotated.len() < 3 { return; }
+            rotated.as_slice()
+        } else {
+            &corners[..]
+        };
+        for &[x, y, u, v] in points {
             self.vertices.push(UiVertex { position: ndc(x, y), uv: [u, v], color: linear, glyph });
         }
 
         let start = self.indices.len() as u32;
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        for i in 1..points.len() as u32 - 1 {
+            self.indices.extend_from_slice(&[base, base + i, base + i + 1]);
+        }
         let end = self.indices.len() as u32;
 
         // On prolonge le lot en cours tant que la texture ne change pas.
@@ -568,7 +582,7 @@ impl UiRenderer {
                         glyph.size[0] * scale,
                         glyph.size[1] * scale,
                     );
-                    self.push_quad(atlas.clone(), quad, glyph.uv_min, glyph.uv_max, color, canvas, true);
+                    self.push_quad(atlas.clone(), quad, glyph.uv_min, glyph.uv_max, color, canvas, true, 0.);
                 }
                 pen_x += glyph.advance * scale;
             }
@@ -579,6 +593,42 @@ impl UiRenderer {
 /// Coupe un texte aux espaces pour qu'aucune ligne ne dépasse `width`.
 fn wrap_lines(font: &BitmapFont, text: &str, width: f32) -> Vec<String> {
     font.wrap(text, width)
+}
+
+/// Le curseur tourne dans le plan du menu, avant la mise à l'échelle de l'écran. Au bord
+/// d'une carte il faut couper le polygone après rotation, en interpolant aussi ses UV.
+fn turn_image(mut corners: [[f32; 4]; 4], angle: f32, clip: Option<Rect>) -> Vec<[f32; 4]> {
+    let x = (corners[0][0] + corners[2][0]) * 0.5;
+    let y = (corners[0][1] + corners[2][1]) * 0.5;
+    let (s, c) = angle.sin_cos();
+    for p in &mut corners {
+        let (dx, dy) = (p[0] - x, p[1] - y);
+        p[0] = x + dx * c - dy * s;
+        p[1] = y + dx * s + dy * c;
+    }
+    let mut points = corners.to_vec();
+    let Some(r) = clip else { return points };
+    if points.iter().all(|p| r.contains([p[0], p[1]])) {
+        return points;
+    }
+    let mut next = Vec::with_capacity(8);
+    for (axis, edge, sign) in [(0, r.x, 1.), (0, r.right(), -1.), (1, r.y, 1.), (1, r.bottom(), -1.)] {
+        let Some(mut a) = points.last().copied() else { break };
+        let inside = |p: [f32; 4]| (p[axis] - edge) * sign >= 0.;
+        for &b in &points {
+            if inside(a) != inside(b) {
+                let t = (edge - a[axis]) / (b[axis] - a[axis]);
+                next.push(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+            }
+            if inside(b) {
+                next.push(b);
+            }
+            a = b;
+        }
+        std::mem::swap(&mut points, &mut next);
+        next.clear();
+    }
+    points
 }
 
 /// Rogne un quad à un rectangle, en rognant ses coordonnées de texture dans la même proportion.
@@ -613,6 +663,29 @@ mod tests {
         let space = 296 + 32 * 56;
         bytes[space + 48..space + 52].copy_from_slice(&10.0f32.to_le_bytes());
         fnt::parse(&bytes).expect("police de test valide")
+    }
+
+    #[test]
+    fn a_rotated_cursor_keeps_its_center_and_clips_uvs() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let corners = [
+            [0., 0., 0., 0.], [4., 0., 1., 0.], [4., 2., 1., 1.], [0., 2., 0., 1.],
+        ];
+        let points = turn_image(corners, FRAC_PI_2, Some(Rect::new(0., 0., 4., 2.)));
+        assert_eq!(points.len(), 4);
+        for [x, y, u, v] in points {
+            assert!((x - (3. - 2. * v)).abs() < 1e-5);
+            assert!((y - (4. * u - 1.)).abs() < 1e-5);
+            assert!((0.0..=2.0).contains(&y));
+        }
+        let off = Rect::new(7., 0., 2., 2.);
+        assert!(turn_image(corners, FRAC_PI_4, Some(off)).is_empty());
+        let frame = Rect::new(0., 0., 4., 2.);
+        let clipped = turn_image(corners, FRAC_PI_4, Some(frame));
+        assert!(clipped.len() > 4);
+        assert!(clipped.iter().all(|[x, y, _, _]| {
+            (-1e-5..=4.00001).contains(x) && (-1e-5..=2.00001).contains(y)
+        }));
     }
 
     #[test]

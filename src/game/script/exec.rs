@@ -416,7 +416,11 @@ impl Machine {
         // Enable doit aussi atteindre une créature sans script, avant même que sa
         // cellule ait été montée. Les acteurs actifs sont traités à la demande.
         for &form in &esm.disabled_actors {
-            machine.objects.insert(form, ObjectState { enabled: false, deleted: false });
+            machine.register_object(form, false);
+        }
+        // Un script de quête peut allumer une station dont le studio n'a jamais été visité.
+        for station in &esm.stations {
+            machine.register_object(station.form, !station.disabled);
         }
 
         for (&form, quest) in &esm.quests {
@@ -459,9 +463,13 @@ impl Machine {
             awake: false,
             primitive: reference.primitive.map(|p| (p, reference.rotation[2])),
         });
-        self.objects.entry(reference.form_id).or_insert(ObjectState {
-            enabled: !reference.initially_disabled, deleted: false,
-        });
+        self.register_object(reference.form_id, !reference.initially_disabled);
+    }
+
+    /// Une référence sans script peut recevoir Enable et Disable. Le chargement
+    /// tardif de sa cellule ne doit pas annuler une décision de la quête.
+    pub fn register_object(&mut self, form: u32, enabled: bool) {
+        self.objects.entry(form).or_insert(ObjectState { enabled, deleted: false });
     }
 
     // Un acteur sans script ne passe pas par place. Ne créer son état qu'au
@@ -1681,6 +1689,26 @@ mod tests {
         // des `GetSecondsPassed` d'un script égale le temps réellement écoulé. Sans elle, un
         // compte-à-rebours de quête s'écoulerait cinq fois trop lentement.
         assert!((waited - 11.0).abs() < 1e-3, "attendu 11 s cumulées, obtenu {waited}");
+    }
+
+    #[test]
+    fn a_script_can_switch_a_distant_reference_without_a_script() {
+        let esm = plugin(
+            "scn S\nbegin GameMode\nif LaPorte.GetDisabled\nLaPorte.Enable\nelse\nLaPorte.Disable\nendif\nend\n",
+            &[],
+        );
+        let mut machine = Machine::load(&esm);
+        machine.register_object(DOOR, false);
+        machine.place(&reference(0x100, [0.; 3]), SCRIPT);
+        machine.tick(here());
+        assert!(machine.drain_effects().contains(&Effect::Shown { form: DOOR, visible: true }));
+
+        let mut loaded = Machine::load(&esm);
+        loaded.restore(machine.snapshot());
+        loaded.register_object(DOOR, false);
+        loaded.place(&reference(0x100, [0.; 3]), SCRIPT);
+        loaded.tick(here());
+        assert!(loaded.drain_effects().contains(&Effect::Shown { form: DOOR, visible: false }));
     }
 
     /// `Disable` cache l'objet, le signale, et l'endort : un objet éteint ne pense plus.

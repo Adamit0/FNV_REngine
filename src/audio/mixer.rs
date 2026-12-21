@@ -194,8 +194,8 @@ pub enum Command {
         position: [f32; 3],
     },
     Levels(Levels),
-    /// Coupe tout, sans fondu : au retour au menu principal.
-    Silence,
+    /// Une porte arrête les sons de la pièce, le retour au menu arrête aussi la radio.
+    Silence { keep: Option<u64> },
 }
 
 /// Un filtre passe-bas à un pôle, celui qui tient lieu d'ombre de la tête.
@@ -485,20 +485,20 @@ impl Mixer {
                     voice.aim(&self.listener, self.rate, self.levels);
                 }
             }
-            Command::Silence => self.voices.clear(),
+            Command::Silence { keep } => self.voices.retain(|v| Some(v.id) == keep),
         }
     }
 
     /// Fait de la place en sacrifiant la voix la moins audible. `false` si tout est indispensable.
     ///
-    /// Les boucles sont épargnées : une ambiance coupée ne revient pas d'elle-même, alors qu'un
-    /// son ponctuel perdu passe inaperçu.
+    /// Une ambiance coupée ne revient pas d'elle-même. Évincer un morceau
+    /// ferait aussi passer la radio au suivant en plein milieu de la chanson.
     fn evict(&mut self) -> bool {
         let quietest = self
             .voices
             .iter()
             .enumerate()
-            .filter(|(_, v)| !v.looping)
+            .filter(|(_, v)| !v.looping && v.bus != Bus::Music)
             .min_by(|a, b| {
                 let level = |v: &Voice| v.current[0].gain + v.current[1].gain;
                 level(a.1).total_cmp(&level(b.1))
@@ -554,6 +554,27 @@ mod tests {
             fade_in: 0.0,
             bus: Bus::Effect,
         })
+    }
+
+    #[test]
+    fn a_station_survives_a_burst_of_effects_and_a_door_but_not_the_main_menu() {
+        let mut mixer = Mixer::new(RATE);
+        let mut music = start(clip(vec![0.25; 256], 1), [0.; 3]);
+        music.bus = Bus::Music;
+        music.falloff = None;
+        music.id = 23;
+        mixer.apply(Command::Start(music));
+        for _ in 0..MAX_VOICES {
+            mixer.apply(Command::Start(start(impulse(64), [0.; 3])));
+        }
+        mixer.apply(Command::Silence { keep: Some(23) });
+        assert_eq!(mixer.voices.len(), 1);
+        let mut out = [0.; 128];
+        mixer.render(&mut out);
+        assert!(out.iter().any(|&v| v > 0.));
+        mixer.apply(Command::Silence { keep: None });
+        mixer.render(&mut out);
+        assert_eq!(out, [0.; 128]);
     }
 
     /// Indice de la première crête d'un canal, et sa valeur.

@@ -95,6 +95,7 @@ pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
     File::open(actual.ok_or(missing)?)
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct VirtualFileSystem {
     /// Archives montées, **de la plus prioritaire à la moins prioritaire** : la recherche
     /// s'arrête au premier hit, ce qui donne gratuitement la sémantique « le dernier chargé

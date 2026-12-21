@@ -24,6 +24,8 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub mod dialogue;
+pub mod map;
+pub mod radio;
 mod terrain;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -402,6 +404,8 @@ pub struct Worldspace {
     pub editor_id: String,
     /// FormID du `CLMT` qui règle le ciel de cette carte (`CNAM`), ou 0.
     pub climate: u32,
+    /// Fond et limites de la carte du Pip-Boy, quand la zone en possède une.
+    pub map: Option<map::WorldMap>,
 }
 
 // --- Ciel et météo ---------------------------------------------------------------------------
@@ -1325,6 +1329,8 @@ pub struct EsmContents {
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
     pub waters: Vec<WaterCell>,
     pub worldspaces: Vec<Worldspace>,
+    /// Les lieux de la carte, y compris ceux dont le joueur ne sait encore rien.
+    pub markers: Vec<map::Marker>,
     /// Textures de terrain (`LTEX`) : FormID -> chemin, relatif à `Textures\`.
     pub land_textures: HashMap<u32, String>,
     /// Herbes semées par chaque texture de terrain (`LTEX.GNAM`), dans l'ordre du fichier.
@@ -1422,6 +1428,8 @@ pub struct EsmContents {
     pub object_sounds: HashMap<u32, ObjectSounds>,
     /// Pistes de musique (`MUSC`), indexées par FormID.
     pub music: HashMap<u32, MusicTrack>,
+    /// Stations que le Pip-Boy peut capter, par nom dans la langue du plugin.
+    pub stations: Vec<radio::Station>,
     /// Variables globales (`GLOB`) numériques, par identifiant d'éditeur en minuscules.
     ///
     /// Une seule sert pour l'instant : `TimeScale`, le rapport entre le temps réel et l'heure du
@@ -1729,6 +1737,7 @@ struct OpenGroup {
 /// `groups` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
     let mut out = EsmContents::default();
+    let mut radio = radio::Index::default();
     let mut groups: Vec<OpenGroup> = Vec::new();
     let mut pos = 0usize;
 
@@ -1833,6 +1842,12 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 // `NAME` ne désigne l'objet de base que sur une référence posée : ailleurs, il
                 // veut dire tout autre chose. D'où le garde sur la signature.
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
+                b"XRDO" if sig == b"REFR" => radio.source(form_id, flags, data),
+                b"XMRK" if sig == b"REFR" => {
+                    if let Some(marker) = map::marker(body, form_id, worldspace, flags) {
+                        out.markers.push(marker);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1865,7 +1880,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"WRLD" => {
                 let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
                 let climate = u32_subrecord(body, b"CNAM").unwrap_or(0);
-                out.worldspaces.push(Worldspace { form_id, editor_id, climate });
+                let map = map::world_map(body);
+                out.worldspaces.push(Worldspace { form_id, editor_id, climate, map });
             }
 
             b"CELL" => {
@@ -2031,12 +2047,13 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             }
 
             b"QUST" => {
+                radio.quest(form_id, body);
                 out.quests.insert(form_id, parse_quest(body));
             }
 
-            // Le plan de marche d'une cellule. Les intérieurs ne sont pas rendus : les garder
-            // coûterait un cinquième des maillages du fichier pour un monde qu'on ne visite pas.
-            b"NAVM" if worldspace != 0 => {
+            // Les pièces closes ont aussi leur plan de marche. La carte locale les sélectionne
+            // par cellule ; leurs coordonnées ne sont pas celles du monde extérieur.
+            b"NAVM" if worldspace != 0 || in_interior => {
                 if let Some(mesh) = parse_nav_mesh(body, worldspace, cell_coords) {
                     out.nav_meshes.push(mesh);
                 }
@@ -2130,6 +2147,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
             }
 
+            b"TACT" => radio.activator(form_id, flags, body),
             b"MUSC" => {
                 if let Some(file) = string_subrecord(body, b"FNAM").filter(|s| !s.is_empty()) {
                     let decibels = f32_subrecord(body, b"ANAM").filter(|d| d.is_finite());
@@ -2350,6 +2368,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             out.door_cells.insert(reference.form_id, reference.cell_form);
         }
     }
+
+    out.stations = radio.finish(&out);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
     // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le
@@ -3440,6 +3460,45 @@ mod tests {
     }
 
     #[test]
+    fn stations_follow_the_antenna_and_ignore_private_broadcasts() {
+        let mut file = Vec::new();
+        let mut antenna = Vec::new();
+        let mut xyz = [0; 24];
+        xyz[..4].copy_from_slice(&90f32.to_le_bytes());
+        push_subrecord(&mut antenna, b"DATA", &xyz);
+        push_subrecord(&mut antenna, b"NAME", &2u32.to_le_bytes());
+        let mut world = Vec::new();
+        push_record(&mut world, b"REFR", 19, 0, &antenna);
+        push_group(&mut file, GRUP_WORLD_CHILDREN, 7, &world);
+
+        let mut signal = [0; 16];
+        signal[..4].copy_from_slice(&5f32.to_le_bytes());
+        signal[12..].copy_from_slice(&19u32.to_le_bytes());
+        for (id, base) in [(20, 1u32), (21, 2), (22, 3)] {
+            let mut source = Vec::new();
+            push_subrecord(&mut source, b"NAME", &base.to_le_bytes());
+            push_subrecord(&mut source, b"DATA", &[0; 24]);
+            push_subrecord(&mut source, b"XRDO", &signal);
+            push_record(&mut file, b"REFR", id, INITIALLY_DISABLED, &source);
+        }
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"FULL", b"Ondes\0");
+        push_record(&mut file, b"TACT", 1, 0x4002_0000, &body);
+        push_record(&mut file, b"TACT", 2, 0x5002_0000, &body);
+        push_record(&mut file, b"TACT", 3, 0, &body);
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.stations.len(), 1);
+        let s = &esm.stations[0];
+        assert_eq!(s.form, 20);
+        assert!(s.disabled);
+        assert!(s.reaches(7, 0, [90., 3., 4.]));
+        assert!(!s.reaches(7, 0, [90., 4., 4.]));
+        assert!(!s.reaches(7, 0, [0.; 3]));
+        assert!(!s.reaches(8, 0, [90., 0., 0.]));
+        assert!(!s.reaches(7, 6, [90., 0., 0.]));
+    }
+
+    #[test]
     fn infos_are_filed_under_their_topic_in_file_order() {
         let mut file = Vec::new();
         let mut topic = Vec::new();
@@ -4140,6 +4199,23 @@ mod tests {
     }
 
     #[test]
+    fn interior_walkable_surfaces_keep_their_cell() {
+        let body = navm_body(
+            0x40,
+            &[[0., 0., 2.], [8., 0., 2.], [0., 8., 2.]],
+            &[([0, 1, 2], [-1; 3])],
+        );
+        let mut inner = Vec::new();
+        push_record(&mut inner, b"NAVM", 17, 0, &body);
+        let mut file = Vec::new();
+        push_group(&mut file, GRUP_INTERIOR_CELL_BLOCK, 0, &inner);
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.nav_meshes.len(), 1);
+        let mesh = &esm.nav_meshes[0];
+        assert_eq!((mesh.worldspace, mesh.cell, mesh.grid), (0, 0x40, None));
+    }
+
+    #[test]
     fn un_maillage_de_navigation_se_lit_avec_ses_voisinages() {
         let vertices = [[0.0, 0.0, 10.0], [100.0, 0.0, 10.0], [0.0, 100.0, 12.0], [100.0, 100.0, 12.0]];
         // Le second voisinage du premier triangle sort des bornes : c'est une couture de cellule.
@@ -4334,6 +4410,44 @@ mod tests {
         assert_eq!(esm.worldspace_by_editor_id("wastelandnv").unwrap().form_id, 0xDA726);
         assert_eq!(esm.references[0].worldspace, 0xDA726);
         assert_eq!(esm.references[1].worldspace, 0, "le worldspace est quitté à la fin du GRUP");
+    }
+
+    #[test]
+    fn map_markers_keep_world_scope_and_signed_cell_bounds() {
+        let mut world = Vec::new();
+        push_subrecord(&mut world, b"ICON", b"map.dds\0");
+        let mut dims = [800i32, 600].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
+        dims.extend([-3i16, 2, 5, -2].into_iter().flat_map(i16::to_le_bytes));
+        push_subrecord(&mut world, b"MNAM", &dims);
+        let mut body = refr_body(77, [0.0, -4096.0, 3.0], None);
+        let mut refs = Vec::new();
+        push_record(&mut refs, b"REFR", 8, 0, &body);
+        push_subrecord(&mut body, b"XMRK", &[]);
+        push_subrecord(&mut body, b"FNAM", &[1]);
+        push_subrecord(&mut body, b"XRDS", &900f32.to_le_bytes());
+        push_record(&mut refs, b"REFR", 9, INITIALLY_DISABLED, &body);
+        let mut file = Vec::new();
+        push_record(&mut file, b"WRLD", 7, 0, &world);
+        push_group(&mut file, GRUP_WORLD_CHILDREN, 7, &refs);
+        let esm = parse_groups(&file, None);
+        let [marker] = esm.markers.as_slice() else { panic!("un seul XMRK") };
+        assert_eq!((marker.form, marker.world, marker.radius), (9, 7, Some(900.0)));
+        assert!(marker.visible && marker.disabled);
+        let map = esm.worldspaces[0].map.as_ref().unwrap();
+        assert_eq!(map.size, [800.0, 600.0]);
+        assert_eq!(map.project(marker.position), Some([0.375, 0.75]));
+        assert_eq!(map.project([-5.0 * CELL_SIZE, 0.0]), Some([-0.25, 0.5]));
+        assert_eq!(map.project([f32::NAN, 0.0]), None);
+    }
+
+    #[test]
+    fn malformed_map_data_cannot_place_a_marker_at_the_origin() {
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"ICON", b"map.dds\0");
+        push_subrecord(&mut body, b"MNAM", &[0; 16]);
+        push_subrecord(&mut body, b"DATA", &[0; 8]);
+        assert!(map::world_map(&body).is_none());
+        assert!(map::marker(&body, 1, 1, 0).is_none());
     }
 
     #[test]

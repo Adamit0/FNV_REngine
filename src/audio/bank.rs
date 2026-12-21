@@ -188,7 +188,7 @@ fn normalize(path: &str) -> String {
 }
 
 /// Cherche le même fichier sous une autre extension.
-fn re_extend(vfs: &VirtualFileSystem, key: &str) -> Option<String> {
+pub(crate) fn re_extend(vfs: &VirtualFileSystem, key: &str) -> Option<String> {
     let stem = key.rsplit_once('.').map_or(key, |(s, _)| s);
     EXTENSIONS.iter().map(|ext| format!("{stem}.{ext}")).find(|candidate| vfs.exists(candidate))
 }
