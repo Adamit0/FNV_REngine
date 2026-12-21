@@ -411,6 +411,15 @@ impl Menu {
         pipboy::View { tab: self.pipboy_tab, sub: self.pipboy_sub[self.pipboy_tab], row: self.pipboy_row }
     }
 
+    pub fn scroll_note(&mut self, delta: f32, page: bool) {
+        if self.screen == Screen::Pipboy && self.pipboy_view().notes()
+            && let Some(ui) = self.interface.as_mut()
+            && let Some(pipboy) = &mut ui.pipboy
+        {
+            pipboy.scroll_note(&mut ui.tiles, delta, page);
+        }
+    }
+
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.chart = None;
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;

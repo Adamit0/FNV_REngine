@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind};
+use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note};
 
 use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState};
@@ -174,7 +174,16 @@ impl Carried<'_> {
 
     /// Les notes ramassées, dans l'ordre où elles l'ont été.
     pub fn notes(&self) -> Vec<String> {
-        self.player.notes.iter().map(|&note| self.name(note)).collect()
+        self.player.notes.iter().map(|&id| {
+            // 160 textes du plugin français n'ont pas de titre.
+            if !self.contents.names.contains_key(&id)
+                && let Some(Note::Text(body)) = self.contents.notes.get(&id)
+                && let Some(line) = body.trim().lines().next()
+            {
+                return shorten(line);
+            }
+            self.name(id)
+        }).collect()
     }
 
     fn name(&self, form: u32) -> String {
@@ -199,6 +208,7 @@ pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
 /// Les indices de `_CurrentTab` appartiennent au XML, même en l'absence de certaines pages.
 const DATA_TAB_INDEX: [usize; 5] = [0, 1, 2, 3, 4];
 pub const QUESTS: usize = 2;
+pub const NOTES: usize = 3;
 pub const RADIO: usize = 4;
 
 /// La carte demande une projection et la radio la position du joueur, toutes deux
@@ -237,6 +247,10 @@ impl View {
         self.tab == 2 && self.sub < QUESTS
     }
 
+    pub fn notes(self) -> bool {
+        self.tab == 2 && self.sub == NOTES
+    }
+
     pub fn radio(self) -> bool {
         self.tab == 2 && self.sub == RADIO
     }
@@ -268,6 +282,24 @@ pub struct PipboyScreens {
 }
 
 impl PipboyScreens {
+    pub(super) fn scroll_note(&mut self, tiles: &mut Tiles, delta: f32, page: bool) {
+        let Some(data) = self.data.as_mut().filter(|p| p.reading.is_some()) else { return };
+        let Some(bar) = data.scrollbar else { return };
+        let visible = tiles.num(bar, "_number_of_visible_items");
+        let last = (tiles.num(bar, "_number_of_items") - visible).max(0.);
+        // Une ligne commune à deux pages, et des pas entiers même au pavé tactile.
+        let step = if page {
+            data.fraction = 0.;
+            delta * (visible - 1.).max(1.)
+        } else {
+            let lines = data.fraction + delta;
+            data.fraction = lines.fract();
+            lines.trunc()
+        };
+        let top = tiles.num(bar, "_current_value") + step;
+        tiles.set(bar, "_current_value", top.clamp(0., last));
+    }
+
     /// Charge les pages. Rend `None` si aucune n'est trouvée.
     pub fn build(tiles: &mut Tiles) -> Option<Self> {
         let screens = Self {
@@ -758,6 +790,11 @@ struct DataPage {
     objectives: Option<List>,
     data: Option<TileId>,
     text: Option<TileId>,
+    image: Option<TileId>,
+    scrollbar: Option<TileId>,
+    frame: Option<(TileId, f32)>,
+    reading: Option<u32>,
+    fraction: f32,
 }
 
 impl DataPage {
@@ -766,9 +803,17 @@ impl DataPage {
         let objectives = tiles
             .find(root, "mm_questobjectiveslist")
             .map(|container| List::new(tiles, container, "MM_ListMarkerTemplate"));
-        // Le texte d'une note tient dans son cadre : son ascenseur n'a rien à faire défiler.
-        if let Some(scrollbar) = tiles.find(root, "mm_textscrollbar") {
-            tiles.set(scrollbar, "_number_of_items", 1.0);
+        let scrollbar = tiles.find(root, "mm_textscrollbar");
+        // Les défis partagent l'onglet Divers avec les notes. Leurs commandes
+        // se superposeraient au texte même quand seule la liste des notes est ouverte.
+        for name in ["mm_headline_challengetype", "mm_challengelist"] {
+            if let Some(id) = tiles.find(root, name) {
+                tiles.set(id, "visible", false);
+            }
+        }
+        if let Some(bar) = scrollbar {
+            tiles.set(bar, "_number_of_items", 1.);
+            tiles.set(bar, "_current_value", 0.);
         }
         Some(Self {
             root,
@@ -780,7 +825,40 @@ impl DataPage {
             objectives,
             data: tiles.find(root, "mm_datarect"),
             text: tiles.find(root, "mm_datatext"),
+            image: tiles.find(root, "mm_dataimage"),
+            scrollbar,
+            frame: tiles.find(root, "mm_datatextrect").map(|id| (id, tiles.num(id, "height"))),
+            reading: None,
+            fraction: 0.,
         })
+    }
+
+    /// Le XML décale et découpe lui-même le texte. Avancer par lignes entières
+    /// garde le début de chaque page lisible, même si la police a changé.
+    fn fit_note(&mut self, tiles: &mut Tiles, form: Option<u32>) {
+        if self.reading == form {
+            return;
+        }
+        self.reading = form;
+        self.fraction = 0.;
+        let Some(bar) = self.scrollbar else { return };
+        tiles.set(bar, "_current_value", 0.);
+        tiles.set(bar, "_number_of_items", 1.);
+        tiles.set(bar, "_number_of_visible_items", 1.);
+        if let Some((frame, height)) = self.frame {
+            tiles.set(frame, "height", height);
+        }
+        let Some(text) = self.text.filter(|_| form.is_some()) else { return };
+        let Some(font) = tiles.library.font(tiles.font_index(text)) else { return };
+        let line = font.line_height;
+        let visible = (tiles.num(bar, "_height") / line).floor().max(1.);
+        if let Some((frame, _)) = self.frame {
+            tiles.set(frame, "height", visible * line);
+        }
+        let count = (tiles.num(text, "height") / line).round().max(1.);
+        tiles.set(bar, "_scrolldelta", line);
+        tiles.set(bar, "_number_of_items", count);
+        tiles.set(bar, "_number_of_visible_items", visible.min(count));
     }
 
     fn update(
@@ -837,6 +915,10 @@ impl DataPage {
             }
         }
         let mut item_type = 0.0;
+        if let Some(buttons) = tiles.find(root, "mm_buttonrect") {
+            tiles.set(buttons, "visible", !view.notes());
+        }
+        let mut reading = None;
         let rows = if view.map() {
             self.maps[sub].update(tiles, root, chart, view.row)
         } else if sub == QUESTS {
@@ -884,9 +966,21 @@ impl DataPage {
             let notes = carried.map(|c| c.notes()).unwrap_or_default();
             let rows: Vec<Row> = notes.iter().map(Row::new).collect();
             let selected = self.notes.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
-            if let (Some(note), Some(text)) = (notes.get(selected), self.text) {
-                item_type = 1.0;
-                tiles.set(text, "string", note.as_str());
+            if let Some(c) = carried && let Some(&id) = c.player.notes.get(selected) {
+                match (c.contents.notes.get(&id), self.text, self.image) {
+                    (Some(Note::Text(body)), Some(text), _) => {
+                        if self.reading != Some(id) {
+                            tiles.set(text, "string", fit_words(tiles, text, body));
+                        }
+                        item_type = 1.;
+                        reading = Some(id);
+                    }
+                    (Some(Note::Image(path)), _, Some(image)) if tiles.library.image_size(path).is_some() => {
+                        tiles.set(image, "filename", path.as_str());
+                        item_type = 2.;
+                    }
+                    _ => {}
+                }
             }
             notes.len()
         };
@@ -894,8 +988,34 @@ impl DataPage {
             tiles.set(data, "visible", item_type > 0.0);
             tiles.set(data, "_itemtype", item_type);
         }
+        self.fit_note(tiles, reading);
         rows
     }
+}
+
+/// Le retour à la ligne normal garde chaque mot entier. Dans 14 notes françaises
+/// un mot seul dépasse les 400 pixels du cadre, parfois de presque autant.
+fn fit_words(tiles: &Tiles, text: TileId, body: &str) -> String {
+    let width = tiles.num(text, "wrapwidth");
+    let Some(font) = tiles.library.font(tiles.font_index(text)).filter(|_| width > 0.) else {
+        return body.into();
+    };
+    let mut out = String::with_capacity(body.len());
+    let mut word = 0.;
+    for c in body.chars() {
+        if c.is_whitespace() {
+            word = 0.;
+        } else {
+            let advance = font.glyph(c).map_or(0., |g| g.advance);
+            if word > 0. && word + advance > width {
+                out.push('\n');
+                word = 0.;
+            }
+            word += advance;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn fit_label(tiles: &Tiles, label: TileId, name: &str, room: f32) -> String {
@@ -978,6 +1098,82 @@ mod tests {
         let view = View { sub: QUESTS, ..view };
         page.update(&mut tiles, view, &esm, Some(&carried), DataView::default());
         assert!(!tiles.get(page.radio.unwrap().container, "visible").truthy());
+    }
+
+    #[test]
+    fn notes_keep_the_players_order_and_do_not_reuse_a_missing_page() {
+        let mut lib = crate::game::tile::Library::default();
+        lib.add_file("map_menu.xml", br#"<menu name="Test">
+            <rect name="MM_NotesList"/>
+            <template name="MM_ListTemplate"><rect name="row"/></template>
+            <rect name="MM_DataRect">
+                <text name="MM_DataText"/><image name="MM_DataImage"/>
+            </rect>
+        </menu>"#);
+        lib.add_image_size("plan.dds", [16., 16.]);
+        let mut tiles = Tiles::new(lib);
+        let mut page = DataPage::build(&mut tiles).unwrap();
+        let mut esm = EsmContents::default();
+        esm.names.insert(2, "Titre".into());
+        esm.notes.insert(2, Note::Text("Contenu".into()));
+        esm.notes.insert(1, Note::Image("plan.dds".into()));
+        esm.notes.insert(3, Note::Image("absent.dds".into()));
+        esm.notes.insert(5, Note::Text("\nPremier indice\nDeuxième indice".into()));
+        let player = PlayerState { notes: vec![2, 1, 3, 4, 5], ..Default::default() };
+        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new() };
+        assert_eq!(carried.notes()[4], "Premier indice");
+        for (row, kind) in [(0, 1.), (1, 2.), (2, 0.), (3, 0.)] {
+            let view = View { tab: 2, sub: NOTES, row };
+            let count = page.update(&mut tiles, view, &esm, Some(&carried), DataView::default());
+            assert_eq!(count, 5);
+            assert_eq!(tiles.num(page.data.unwrap(), "_itemtype"), kind);
+            assert_eq!(tiles.get(page.data.unwrap(), "visible").truthy(), kind != 0.);
+            if row == 0 {
+                assert_eq!(tiles.get(page.text.unwrap(), "string").text(), "Contenu");
+            } else if row == 1 {
+                assert_eq!(tiles.get(page.image.unwrap(), "filename").text(), "plan.dds");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "nécessite le plugin, les menus et les polices de Fallout New Vegas"]
+    fn installed_long_note_scrolls_to_its_last_line() {
+        use crate::{formats::esm, game::tile::Library, vfs};
+        let data = std::env::var_os("FNV_DATA").map(std::path::PathBuf::from).unwrap_or_else(vfs::default_data_path);
+        let vfs = std::sync::Arc::new(vfs::VirtualFileSystem::mount(&data).unwrap());
+        let esm = esm::load_groups(&data.join(crate::DEFAULT_ESM), Some(&[b"NOTE"])).unwrap();
+        let settings = crate::render::world::game_settings(&vfs);
+        let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
+        let mut screens = PipboyScreens::build(&mut tiles).unwrap();
+        let mut notes: Vec<_> = esm.notes.iter().filter_map(|(&id, note)| match note {
+            Note::Text(body) => Some((body.len(), id)),
+            _ => None,
+        }).collect();
+        notes.sort_unstable();
+        let player = PlayerState { notes: vec![notes.last().unwrap().1, notes[0].1], ..Default::default() };
+        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new() };
+        let show = |screens: &mut PipboyScreens, tiles: &mut Tiles, row| {
+            let view = View { tab: 2, sub: NOTES, row };
+            screens.data.as_mut().unwrap().update(tiles, view, &esm, Some(&carried), DataView::default());
+        };
+        show(&mut screens, &mut tiles, 0);
+        let page = screens.data.as_ref().unwrap();
+        let text = page.text.unwrap();
+        let bar = page.scrollbar.unwrap();
+        let line = tiles.num(bar, "_scrolldelta");
+        let height = tiles.num(bar, "_height");
+        assert!(height > line && tiles.num(text, "height") > height);
+        screens.scroll_note(&mut tiles, 1., true);
+        assert_eq!(tiles.num(text, "y"), line - height);
+        screens.scroll_note(&mut tiles, 0.5, false);
+        screens.scroll_note(&mut tiles, 0.5, false);
+        assert_eq!(tiles.num(text, "y"), -height);
+        screens.scroll_note(&mut tiles, 10000., false);
+        show(&mut screens, &mut tiles, 0);
+        assert_eq!(tiles.num(text, "y") + tiles.num(text, "height"), height);
+        show(&mut screens, &mut tiles, 1);
+        assert_eq!(tiles.num(text, "y"), 0.);
     }
 
     fn plugin() -> EsmContents {

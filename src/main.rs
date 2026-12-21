@@ -318,11 +318,12 @@ fn parse_args() -> Result<Options, String> {
                         opts.pipboy_tab = 1;
                         Screen::Pipboy
                     }
-                    "donnees" | "données" | "data" | "monde" | "locale" | "radio" => {
+                    "donnees" | "données" | "data" | "monde" | "locale" | "notes" | "radio" => {
                         opts.pipboy_tab = 2;
                         let index = match name.to_lowercase().as_str() {
                             "locale" => 0,
                             "monde" => 1,
+                            "notes" => game::pipboy::NOTES,
                             "radio" => game::pipboy::RADIO,
                             _ => game::pipboy::QUESTS,
                         };
@@ -478,6 +479,7 @@ OPTIONS
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
+  --menu notes            avec --play, lire les notes du Pip-Boy (molette ou Page haut/bas)
   --menu radio            avec --play, afficher les stations reçues par le Pip-Boy
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
@@ -2479,10 +2481,12 @@ impl App {
             return;
         };
         let label = contents.names.get(&form).cloned().unwrap_or_else(|| format!("{form:08X}"));
-        match contents.items[&form].kind {
-            esm::ItemKind::Note => self.scene.machine.pick_up(0, form, 1, true),
-            _ => self.scene.machine.give(form, count),
+        if contents.items[&form].kind == esm::ItemKind::Note {
+            self.scene.machine.pick_up(0, form, 1, true);
+            self.console.print(format!("{label} figure dans les notes du Pip-Boy."));
+            return;
         }
+        self.scene.machine.give(form, count);
         let held = self.scene.machine.player().inventory.get(&form).copied().unwrap_or(0);
         self.console.print(format!("{label} : {held} dans le sac."));
     }
@@ -2847,8 +2851,11 @@ impl App {
                     self.menu.move_selection(-(self.menu.selection() as i32), &self.game_data);
                 }
                 KeyCode::PageUp | KeyCode::PageDown => {
+                    let up = code == KeyCode::PageUp;
                     if let Some(chart) = &mut self.menu.chart {
-                        chart.zoom(if code == KeyCode::PageUp { 1.0 } else { -1.0 });
+                        chart.zoom(if up { 1.0 } else { -1.0 });
+                    } else {
+                        self.menu.scroll_note(if up { -1. } else { 1. }, true);
                     }
                 }
                 KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS => {
@@ -3549,6 +3556,9 @@ impl ApplicationHandler for App {
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {
                     chart.zoom(amount);
                     return;
+                }
+                if !self.console.open {
+                    self.menu.scroll_note(-amount, false);
                 }
                 if self.menu.screen.wants_cursor() || self.wake.is_some() || self.talk_menu_open() {
                     return;
