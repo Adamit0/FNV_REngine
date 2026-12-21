@@ -1649,6 +1649,11 @@ impl App {
             (age < 4.0).then(|| Message { text: text.clone(), alpha: (4.0 - age).min(1.0) })
         });
         let (subtitle, dialog, message_box, name_entry) = self.talk_views();
+        let radio = &self.menu.radio;
+        let subtitle = subtitle.or_else(|| {
+            (radio.tuned.is_some() && !radio.caption.is_empty() && dialog.is_none())
+                .then(|| radio.caption.clone())
+        });
         HudState {
             prompt,
             health: [self.character.health, self.character.max_health],
@@ -1666,10 +1671,34 @@ impl App {
         }
     }
 
+    /// La liste et le récepteur suivent exactement la même portée, même si
+    /// une quête éteint l'antenne pendant que le Pip-Boy est fermé.
+    fn scan_stations(&mut self) {
+        self.menu.stations.clear();
+        let at = match (self.player.mode, &self.renderer) {
+            (Mode::God, Some(renderer)) => renderer.camera().position,
+            _ => self.player.feet,
+        };
+        let esm = &self.scene.contents;
+        let world = esm.worldspace_by_editor_id(&self.opts.world.worldspace).map_or(0, |w| w.form_id);
+        for s in &esm.stations {
+            if !self.hidden.contains(&s.form) && s.reaches(world, self.scene.here, at) {
+                self.menu.stations.push(s.form);
+            } else if self.menu.radio.tuned == Some(s.form) {
+                self.menu.radio.tune(&mut self.audio, None);
+                let lost = esm.text("sRadioSignalLost", "%s - signal perdu.").replace("%s", &s.name);
+                self.notice = Some((lost, Instant::now()));
+            }
+        }
+    }
+
     /// Redessine l'écran courant dans la liste de commandes de l'interface.
     fn refresh_interface(&mut self) {
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();
+        if self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().radio() {
+            self.scan_stations();
+        }
         let Some(renderer) = self.renderer.as_mut() else { return };
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
         // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
@@ -1698,20 +1727,6 @@ impl App {
             }
         } else {
             self.menu.chart = None;
-        }
-        self.menu.stations.clear();
-        if self.world_loaded && self.menu.screen == Screen::Pipboy && view.radio() {
-            let at = match self.player.mode {
-                Mode::God => renderer.camera().position,
-                Mode::FirstPerson => self.player.feet,
-            };
-            let esm = &self.scene.contents;
-            let world = esm.worldspace_by_editor_id(&self.opts.world.worldspace).map_or(0, |w| w.form_id);
-            for s in &esm.stations {
-                if !self.hidden.contains(&s.form) && s.reaches(world, self.scene.here, at) {
-                    self.menu.stations.push(s.form);
-                }
-            }
         }
         let size = (renderer.size.width, renderer.size.height);
         // Le sac et le journal ne se lisent qu'une partie lancée : avant, la machine à scripts et
@@ -1757,6 +1772,7 @@ impl App {
             Action::Save => self.manual_save(),
             Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
             Action::MainMenu => {
+                self.menu.radio.tune(&mut self.audio, None);
                 self.set_mouse_capture(false);
                 self.check_saves();
                 self.menu.go_to(Screen::Main);
@@ -1769,6 +1785,7 @@ impl App {
 
     /// Lance le chargement de la zone, écran d'attente à l'appui.
     fn start_loading(&mut self) {
+        self.menu.radio.tune(&mut self.audio, None);
         self.new_game = true;
         self.pressed.clear();
         self.audio.silence();
@@ -2834,6 +2851,14 @@ impl App {
                     }
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                    if self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().radio() =>
+                {
+                    let selected = self.menu.stations.get(self.menu.pipboy_view().row).copied();
+                    let station = selected.filter(|id| Some(*id) != self.menu.radio.tuned);
+                    self.menu.radio.tune(&mut self.audio, station);
+                    self.audio.play_interface("uimenuprevnext");
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
                     if self.menu.screen == Screen::Pipboy && self.pipboy_use() => {}
                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                     let action = self.menu.activate(&self.game_data);
@@ -3195,7 +3220,14 @@ impl App {
             self.audio.set_hour(self.scene.sky.hour());
             self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);
         }
-
+        if self.world_loaded && matches!(self.menu.screen, Screen::Playing | Screen::Pipboy) {
+            if self.menu.radio.tuned.is_some() {
+                self.scan_stations();
+            }
+            if let Some(vfs) = &self.vfs {
+                self.menu.radio.update(dt, &mut self.audio, &self.scene.contents, &mut self.scene.machine, vfs);
+            }
+        }
     }
 
     fn set_mouse_capture(&mut self, capture: bool) {
@@ -3735,6 +3767,36 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn a_script_can_stop_the_station_and_restore_its_signal() {
+        let mut app = App::new(Options::default());
+        let mut data = esm::EsmContents::default();
+        data.stations.push(esm::radio::Station::default());
+        data.stations[0].form = 42;
+        data.stations[0].name = "Phare".into();
+        data.forms_by_name.insert("phareref".into(), 42);
+        data.infos.insert(9, esm::Info {
+            begin: "PhareREF.Disable".into(), end: "PhareREF.Enable".into(), ..Default::default()
+        });
+        app.scene.machine = game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        let (audio, _rx) = Audio::test_output();
+        app.audio = audio;
+        app.menu.radio.tune(&mut app.audio, Some(42));
+        app.scan_stations();
+        assert_eq!(app.menu.radio.tuned, Some(42));
+        app.scene.machine.run_info(9, false, 0);
+        app.apply_script_effects();
+        app.scan_stations();
+        assert!(app.menu.stations.is_empty() && app.menu.radio.tuned.is_none());
+        assert!(app.notice.as_ref().unwrap().0.contains("Phare"));
+        app.scene.machine.run_info(9, true, 0);
+        app.apply_script_effects();
+        app.scan_stations();
+        assert_eq!(app.menu.stations, [42]);
+        assert!(app.menu.radio.tuned.is_none(), "ne pas rallumer le poste à la place du joueur");
+    }
 
     #[test]
     fn movie_exit_requests_a_new_game_and_consumes_the_skip_key() {

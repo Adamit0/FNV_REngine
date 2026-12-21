@@ -46,6 +46,10 @@ struct State {
     // Absent des premières sauvegardes, qui n'enregistraient pas les découvertes.
     #[serde(default)]
     markers: Option<HashSet<u32>>,
+    // Un FormID nul signifie « éteinte ». Sans ce champ, la partie précède la
+    // radio et les stations désactivées n'ont pas encore rejoint hidden.
+    #[serde(default)]
+    radio: Option<u32>,
     vertical: f32,
     grounded: bool,
     center: Option<(i32, i32)>,
@@ -300,6 +304,7 @@ mod tests {
             hour: 13.75,
             hidden: HashSet::from([777]),
             markers: Some(HashSet::from([445])),
+            radio: Some(112),
             vertical: -1.,
             grounded: false,
             center: Some((-1, 5)),
@@ -314,7 +319,9 @@ mod tests {
         assert_eq!(loaded.state.time(), "001.01.01");
         let mut legacy = serde_json::to_value(&state).unwrap();
         legacy.as_object_mut().unwrap().remove("markers");
-        assert!(serde_json::from_value::<State>(legacy).unwrap().markers.is_none());
+        legacy.as_object_mut().unwrap().remove("radio");
+        let old = serde_json::from_value::<State>(legacy).unwrap();
+        assert!(old.markers.is_none() && old.radio.is_none());
         assert_eq!(
             serde_json::to_value(&state).unwrap(),
             serde_json::to_value(&loaded.state).unwrap()
@@ -436,6 +443,7 @@ impl App {
             machine: self.scene.machine.snapshot(),
             hidden: self.hidden.clone(),
             markers: Some(self.discoveries.known.clone()),
+            radio: Some(self.menu.radio.tuned.unwrap_or(0)),
             outdoor: Some(self.outdoor_feet),
             location,
             elapsed: self.saves.elapsed as u64,
@@ -539,6 +547,7 @@ impl App {
         }
         self.saves.message = None;
         self.set_mouse_capture(false);
+        self.menu.radio.tune(&mut self.audio, None);
         self.audio.silence();
         self.menu.pick_load_screen(&self.game_data);
         self.menu.go_to(Screen::Loading);
@@ -581,6 +590,9 @@ impl App {
         self.wake = None;
         self.saves.elapsed = s.elapsed as f64;
         self.hidden = s.hidden;
+        if s.radio.is_none() {
+            self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
+        }
         match s.markers {
             Some(known) => self.discoveries.known = known,
             None => self.discoveries.start(&self.scene.contents, &mut self.hidden),
@@ -604,6 +616,13 @@ impl App {
             return true;
         }
         self.scene.machine.restore(s.machine);
+        // On retrouve la station, pas le curseur du décodeur. La portée est
+        // vérifiée à la première image avant de diffuser le moindre son.
+        if let Some(form) = s.radio.filter(|&id| id != 0 && !self.hidden.contains(&id))
+            && self.scene.contents.stations.iter().any(|s| s.form == form)
+        {
+            self.menu.radio.tune(&mut self.audio, Some(form));
+        }
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
         self.player.feet = s.feet;

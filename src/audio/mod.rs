@@ -121,6 +121,8 @@ pub struct Audio {
     emitters: Vec<Emitter>,
     active: Vec<Active>,
     jukebox: Jukebox,
+    /// Aucune station, station entre deux morceaux (0) ou numéro de la voix en cours.
+    radio: Option<u64>,
 
     next_voice: u64,
     since_review: f32,
@@ -138,6 +140,15 @@ impl Audio {
     /// modes qui n'ont rien à faire entendre — une capture d'écran, un banc d'essai.
     pub fn silent() -> Self {
         Self::build(Levels::default(), false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_output() -> (Self, std::sync::mpsc::Receiver<Command>) {
+        let mut audio = Self::silent();
+        let (tx, rx) = channel();
+        audio.started = true;
+        audio.commands = tx;
+        (audio, rx)
     }
 
     /// Ouvre la carte son. Le moteur reste utilisable si elle échoue : il sera simplement muet.
@@ -162,6 +173,7 @@ impl Audio {
             emitters: Vec::new(),
             active: Vec::new(),
             jukebox: Jukebox::default(),
+            radio: None,
             next_voice: 1,
             since_review: EMITTER_REVIEW,
             stride: 0.0,
@@ -211,7 +223,9 @@ impl Audio {
 
     /// Installe les sons posés par une zone qui vient d'être chargée.
     pub fn set_emitters(&mut self, emitters: Vec<Emitter>) {
-        self.silence();
+        let keep = self.radio.filter(|&id| id != 0);
+        let _ = self.commands.send(Command::Silence { keep });
+        self.jukebox.reset();
         self.emitters = emitters;
         self.active.clear();
         self.since_review = EMITTER_REVIEW;
@@ -231,9 +245,27 @@ impl Audio {
 
     /// Coupe tout — au retour au menu principal, ou avant de recharger une zone.
     pub fn silence(&mut self) {
-        let _ = self.commands.send(Command::Silence);
+        self.radio = None;
+        let _ = self.commands.send(Command::Silence { keep: None });
         self.active.clear();
         self.jukebox.reset();
+    }
+
+    /// La radio prend la place de la musique d'ambiance, jamais celle des dialogues.
+    pub fn tune(&mut self, on: bool) -> bool {
+        if let Some(id) = self.radio.take().filter(|&id| id != 0) {
+            self.stop_voice(id);
+        }
+        if on && self.started {
+            self.jukebox.interrupt(&self.commands);
+            self.radio = Some(0);
+        }
+        self.radio.is_some()
+    }
+
+    pub fn broadcast(&mut self, clip: Arc<Clip>) -> bool {
+        self.radio = self.play_clip(clip, Bus::Music);
+        self.radio.is_some()
     }
 
     /// Déclenche un son d'interface : plat, hors du monde.
@@ -343,7 +375,9 @@ impl Audio {
 
         self.footsteps(position, walk);
         self.review_emitters(position, dt);
-        self.jukebox.update(dt, &self.commands, &mut self.next_voice);
+        if self.radio.is_none() {
+            self.jukebox.update(dt, &self.commands, &mut self.next_voice);
+        }
     }
 
     /// Choisit les émetteurs audibles et fait vivre ceux qui sont intermittents.

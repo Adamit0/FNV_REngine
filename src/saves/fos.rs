@@ -528,6 +528,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         day: days.floor() as u32,
         hour,
         hidden: Default::default(),
+        radio: None,
         markers: None,
         vertical: 0.,
         grounded: false,

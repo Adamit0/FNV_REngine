@@ -207,6 +207,8 @@ pub const RADIO: usize = 4;
 pub struct DataView<'a> {
     pub chart: Option<&'a maps::Chart>,
     pub stations: &'a [u32],
+    pub tuned: Option<u32>,
+    pub caption: &'a str,
 }
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
@@ -864,12 +866,18 @@ impl DataPage {
             if let Some(c) = carried {
                 for id in data.stations {
                     if let Some(s) = c.contents.stations.iter().find(|s| s.form == *id) {
-                        rows.push(Row::new(&s.name).with("_showemptymarker", true));
+                        let active = Some(*id) == data.tuned;
+                        rows.push(Row::new(&s.name).with("_showemptymarker", true)
+                            .with("_selected", if active { 1.0 } else { 0.0 }));
                     }
                 }
             }
             if let Some(list) = self.radio.as_mut() {
                 list.fill(tiles, &rows, view.row);
+            }
+            if let Some(text) = self.text.filter(|_| !data.caption.is_empty()) {
+                tiles.set(text, "string", data.caption);
+                item_type = 1.;
             }
             rows.len()
         } else {
@@ -951,11 +959,17 @@ mod tests {
         assert!(!goodsprings.contains(&esm.forms_by_name["nvcgradioref"]));
         let view = View { tab: 2, sub: RADIO, row: 1 };
         for stations in [guardian.as_slice(), &goodsprings, &[]] {
-            let data = DataView { stations, ..Default::default() };
+            let data = DataView {
+                stations, tuned: stations.first().copied(), caption: "Bulletin de test", ..Default::default()
+            };
             assert_eq!(page.update(&mut tiles, view, &esm, Some(&carried), data), stations.len());
             let list = page.radio.as_ref().unwrap();
             assert!(tiles.get(list.container, "visible").truthy());
             assert_eq!(list.items.len(), stations.len());
+            for (i, &item) in list.items.iter().enumerate() {
+                assert_eq!(tiles.num(item, "_selected"), if i == 0 { 1.0 } else { 0.0 });
+            }
+            assert_eq!(tiles.get(page.text.unwrap(), "string").text(), "Bulletin de test");
             let tabs = page.tabs.as_ref().unwrap();
             let last = *tabs.buttons.last().unwrap();
             assert_eq!(tiles.num(last, "listindex"), RADIO as f32);

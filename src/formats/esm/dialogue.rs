@@ -200,6 +200,8 @@ pub struct Response {
     /// Rang de la phrase dans la réplique, à partir de 1 : c'est le dernier chiffre du nom du
     /// fichier de voix.
     pub number: u8,
+    /// Un SOUN remplace la voix enregistrée, par exemple pour une chanson de radio.
+    pub sound: u32,
     /// L'émotion jouée sur le visage : 0 neutre, 1 colère, 2 dégoût, 3 peur, 4 tristesse,
     /// 5 joie, 6 surprise, 7 pitié.
     pub emotion: u32,
@@ -227,6 +229,8 @@ pub struct Info {
     /// La quête dont elle dépend : elle ne se dit que si cette quête tourne.
     pub quest: u32,
     pub flags: u16,
+    /// Acteur dont la voix remplace celle de l'émetteur, ou 0.
+    pub speaker: u32,
     pub responses: Vec<Response>,
     pub conditions: Vec<Condition>,
     /// Les sujets offerts en réponse (`TCLT`), dans l'ordre de la liste.
@@ -265,7 +269,8 @@ pub fn parse_info(body: &[u8], topic: u32) -> Info {
             b"QSTI" if data.len() >= 4 => info.quest = u32_at(data, 0),
             b"TRDT" if data.len() >= 13 => {
                 info.responses.extend(pending.take());
-                pending = Some(Response { number: data[12], emotion: u32_at(data, 0), text: String::new() });
+                let sound = if data.len() >= 20 { u32_at(data, 16) } else { 0 };
+                pending = Some(Response { number: data[12], sound, emotion: u32_at(data, 0), text: String::new() });
             }
             b"NAM1" => {
                 if let Some(response) = pending.as_mut() {
@@ -273,6 +278,7 @@ pub fn parse_info(body: &[u8], topic: u32) -> Info {
                 }
             }
             b"CTDA" => info.conditions.extend(parse_condition(data)),
+            b"ANAM" if data.len() >= 4 => info.speaker = u32_at(data, 0),
             b"TCLT" if data.len() >= 4 => info.choices.push(u32_at(data, 0)),
             b"NAME" if data.len() >= 4 => info.adds.push(u32_at(data, 0)),
             b"TCFU" if data.len() >= 4 => info.follow_ups.push(u32_at(data, 0)),
@@ -311,6 +317,20 @@ mod tests {
         d.extend_from_slice(&1u32.to_le_bytes());
         d.extend_from_slice(&0u32.to_le_bytes());
         d
+    }
+
+    #[test]
+    fn a_radio_sound_belongs_to_one_response_not_the_whole_info() {
+        let mut body = Vec::new();
+        let mut line = [0; 24];
+        line[16..20].copy_from_slice(&0xABCDEFu32.to_le_bytes());
+        sub(&mut body, b"ANAM", &42u32.to_le_bytes());
+        sub(&mut body, b"TRDT", &line);
+        sub(&mut body, b"TRDT", &line[..19]);
+        let info = parse_info(&body, 0);
+        assert_eq!(info.speaker, 42);
+        assert_eq!(info.responses[0].sound, 0xABCDEF);
+        assert_eq!(info.responses[1].sound, 0);
     }
 
     #[test]

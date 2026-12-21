@@ -210,6 +210,7 @@ pub struct Menu {
     pipboy_rows: usize,
     pub chart: Option<pipboy::maps::Chart>,
     pub stations: Vec<u32>,
+    pub radio: super::radio::Radio,
 
     /// Avancement du chargement, entre 0 et 1, et l'étape en cours.
     progress: f32,
@@ -237,6 +238,7 @@ impl Menu {
             pipboy_sub: [0, 0, pipboy::QUESTS],
             chart: None,
             stations: Vec::new(),
+            radio: super::radio::Radio::default(),
             pipboy_row: 0,
             pipboy_rows: 0,
             progress: 0.0,
@@ -567,7 +569,10 @@ impl Menu {
             Screen::Pipboy => {
                 list.rect(canvas, Color::BLACK);
                 if let Some(pipboy) = interface.pipboy.as_mut() {
-                    let data = pipboy::DataView { chart: self.chart.as_ref(), stations: &self.stations };
+                    let data = pipboy::DataView {
+                        chart: self.chart.as_ref(), stations: &self.stations,
+                        tuned: self.radio.tuned, caption: &self.radio.caption,
+                    };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);
                     tiles.draw(shown.root, list, &colors, placement);

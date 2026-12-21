@@ -82,6 +82,10 @@ pub struct Dialogue {
 /// Le texte affiché seul se lit à cette vitesse, en caractères par seconde, quand la phrase n'a
 /// pas de voix enregistrée.
 const READING_SPEED: f32 = 15.0;
+
+pub(super) fn reading_time(text: &str) -> f32 {
+    (text.chars().count() as f32 / READING_SPEED).clamp(2.0, 10.0)
+}
 /// Le souffle après une phrase dite, avant la suivante.
 const PAUSE: f32 = 0.35;
 
@@ -294,7 +298,7 @@ impl Dialogue {
             .and_then(|bytes| decode::decode(&bytes));
         let duration = match &clip {
             Some(clip) => clip.seconds() + PAUSE,
-            None => (phrase.text.chars().count() as f32 / READING_SPEED).clamp(2.0, 10.0),
+            None => reading_time(&phrase.text),
         };
         conversation.line = Some(Line { info: id, response, text: phrase.text.clone(), elapsed: 0.0, duration });
         conversation.choices.clear();
@@ -422,7 +426,11 @@ fn speaker_name(contents: &EsmContents, machine: &Machine, speaker: u32) -> Stri
 /// la quête et le sujet partagent 25 caractères, la quête en gardant au plus 10.
 pub fn voice(contents: &EsmContents, machine: &Machine, speaker: u32, info: u32, number: u8) -> Option<String> {
     let facts = machine.facts_of(speaker)?;
-    let folder = contents.voice_types.get(&facts.voice)?.to_lowercase();
+    voice_path(contents, facts.voice, info, number)
+}
+
+pub(super) fn voice_path(contents: &EsmContents, voice: u32, info: u32, number: u8) -> Option<String> {
+    let folder = contents.voice_types.get(&voice)?.to_lowercase();
     let entry = contents.infos.get(&info)?;
     let quest = contents.quests.get(&entry.quest).map(|q| q.editor_id.to_lowercase()).unwrap_or_default();
     let topic = contents.topics.get(&entry.topic).map(|t| t.editor_id.to_lowercase()).unwrap_or_default();

@@ -2047,6 +2047,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             }
 
             b"QUST" => {
+                radio.quest(form_id, body);
                 out.quests.insert(form_id, parse_quest(body));
             }
 
@@ -2146,7 +2147,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
             }
 
-            b"TACT" => radio.activator(form_id, flags),
+            b"TACT" => radio.activator(form_id, flags, body),
             b"MUSC" => {
                 if let Some(file) = string_subrecord(body, b"FNAM").filter(|s| !s.is_empty()) {
                     let decibels = f32_subrecord(body, b"ANAM").filter(|d| d.is_finite());
