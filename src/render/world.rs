@@ -508,8 +508,9 @@ impl Rig {
         // pieds ne patinent pas. Un homme couvre 102 unités par cycle de 1,2 s, soit 85 u/s.
         let moves = animator::Moves::load(vfs, &skeleton);
         eprintln!(
-            "[World] {} séquences de déplacement lues ; marche à {:.0} u/s, course à {:.0} u/s.",
+            "[World] {} séquences de déplacement lues, et {} arme en main ; marche à {:.0} u/s, course à {:.0} u/s.",
             moves.len(),
+            moves.armed_len(),
             moves.walking_pace(animator::Build::Male),
             moves.get(animator::Build::Male, animator::Group::FastForward).map_or(0.0, |c| c.pace),
         );
@@ -613,6 +614,9 @@ pub(super) enum Hold {
     Skin(nif::SkinBinding),
     /// En bloc, sur un seul os : la chevelure, rangée droite autour de l'origine.
     Bone(usize),
+    /// En bloc, dans le repère même de l'os : une arme, modelée dans celui du nœud `Weapon` que
+    /// le squelette porte au creux de la main droite.
+    Rigid(usize),
 }
 
 /// La géométrie de repos d'une forme animable, mise de côté avant que la pose du chargement ne
@@ -771,8 +775,11 @@ pub(super) fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], o
                 },
             );
         }
-        &Hold::Bone(bone) => {
-            let attachment = rig.attachment(world, bone);
+        &Hold::Bone(bone) | &Hold::Rigid(bone) => {
+            let attachment = match source.hold {
+                Hold::Rigid(_) => world[bone],
+                _ => rig.attachment(world, bone),
+            };
             for (vertex, slot) in out.iter_mut().enumerate() {
                 slot.position = attachment.apply_point(source.positions[vertex]);
                 if let Some(&normal) = source.normals.get(vertex) {
@@ -3809,7 +3816,7 @@ fn append_mesh(destination: &mut TerrainMesh, mut source: TerrainMesh) {
 /// Renvoie les normales du maillage, ou les recalcule en moyennant celles des faces adjacentes.
 /// La plupart des meshes statiques de Fallout NV en fournissent, mais un éclairage approximatif
 /// vaut mieux qu'un modèle noir.
-fn normals_or_computed(sub: &NifSubMesh) -> Vec<[f32; 3]> {
+pub(super) fn normals_or_computed(sub: &NifSubMesh) -> Vec<[f32; 3]> {
     if sub.normals.len() == sub.positions.len() {
         return sub.normals.clone();
     }

@@ -57,6 +57,10 @@ impl App {
             self.avatar_built = Some(appearance);
         }
 
+        let weapon = self.scene.machine.player().weapon;
+        let out = self.scene.machine.player().weapon_out;
+        self.avatar.arm(renderer, &vfs, &contents, weapon, out);
+
         let camera = renderer.camera();
         let (yaw, pitch) = (camera.yaw, camera.pitch);
         let feet = self.player.feet;
@@ -64,8 +68,10 @@ impl App {
             true => std::array::from_fn(|a| (feet[a] - self.last_feet[a]) / dt),
             false => [0.0; 3],
         };
-        self.avatar.step(velocity, yaw, dt);
-        self.avatar.show(renderer, feet, yaw);
+        // La caméra peut tourner autour du joueur : le corps, lui, regarde où il regardait.
+        let body = yaw - self.orbit;
+        self.avatar.step(velocity, body, dt);
+        self.avatar.show(renderer, feet, body);
 
         // Le pivot : la nuque. La caméra recule dans l'axe du regard, puis s'écarte vers la droite.
         let pivot = [feet[0], feet[1], feet[2] + self.avatar.head_height * 0.92];

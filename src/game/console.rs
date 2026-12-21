@@ -95,7 +95,9 @@ pub enum Cmd {
     /// habitants de la scène, sur place ; seul, les rendre à leur allure.
     JouerGroupe(Option<String>),
     /// Passer de la vue subjective à la troisième personne, et inversement (touche F).
-    Vue,
+    /// L'angle optionnel fait tourner la caméra autour du joueur, en degrés : `vue 90` le montre de
+    /// profil, pour regarder une pose.
+    Vue(Option<f32>),
     /// Engager la conversation avec quelqu'un, par le nom d'éditeur de sa référence : ce que
     /// fait `StartConversation`, sans attendre que la quête le demande.
     Parler(String, Option<String>),
@@ -225,7 +227,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "equipitem" | "equiper" | "equip" => Ok(Cmd::Equiper(args.first().map(|n| n.to_string()))),
         "tirer" | "fire" => Ok(Cmd::Tirer),
         "playgroup" | "animer" => Ok(Cmd::JouerGroupe(args.first().map(|n| n.to_string()))),
-        "vue" | "pov" => Ok(Cmd::Vue),
+        "vue" | "pov" => match args.first() {
+            None => Ok(Cmd::Vue(None)),
+            Some(angle) => angle.parse().map(|a| Cmd::Vue(Some(a))).map_err(|_| "vue [angle en degrés]".to_string()),
+        },
 
         "heure" | "time" => {
             let hour = number(0, "l'heure")?;
@@ -314,7 +319,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
     ("equipitem [arme]", "prendre une arme du sac en main ; seul, la ranger"),
     ("tirer", "un coup de détente, comme un clic gauche"),
-    ("vue", "passer à la troisième personne, ou revenir à la vue subjective (F)"),
+    ("vue [angle]", "passer à la troisième personne, ou revenir à la vue subjective (F) ; l'angle fait tourner la caméra autour du joueur"),
     ("playgroup [groupe]", "faire jouer un groupe (forward, fastleft, turnright…) aux habitants ici"),
     ("capture", "enregistrer screenshot.png"),
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
@@ -603,7 +608,8 @@ mod tests {
         assert_eq!(parse("tirer"), Ok(Cmd::Tirer));
         assert_eq!(parse("playgroup Forward"), Ok(Cmd::JouerGroupe(Some("Forward".into()))));
         assert_eq!(parse("playgroup"), Ok(Cmd::JouerGroupe(None)));
-        assert_eq!(parse("vue"), Ok(Cmd::Vue));
+        assert_eq!(parse("vue"), Ok(Cmd::Vue(None)));
+        assert_eq!(parse("vue 90"), Ok(Cmd::Vue(Some(90.0))));
     }
 
     #[test]

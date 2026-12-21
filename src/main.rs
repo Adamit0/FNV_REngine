@@ -1462,6 +1462,8 @@ struct App {
     trigger: arms::Trigger,
     /// Vue à la troisième personne (touche F, console `vue`).
     third_person: bool,
+    /// Rotation de la caméra autour du joueur dans cette vue, en radians (console `vue <angle>`).
+    orbit: f32,
     /// Le corps du joueur pour cette vue, et l'apparence pour laquelle il a été assemblé.
     avatar: render::avatar::Avatar,
     avatar_built: Option<game::reflectron::Appearance>,
@@ -1507,6 +1509,7 @@ impl App {
             mirror: None,
             trigger: arms::Trigger::default(),
             third_person: false,
+            orbit: 0.0,
             avatar: render::avatar::Avatar::new(),
             avatar_built: None,
             vigor_machine: None,
@@ -2143,12 +2146,17 @@ impl App {
                 self.trigger(true);
                 self.trigger(false);
             }
-            Cmd::Vue => {
+            Cmd::Vue(None) => {
                 let message = match self.toggle_view() {
                     true => "Vue à la troisième personne.",
                     false => "Vue subjective.",
                 };
                 self.console.print(message.to_string());
+            }
+            Cmd::Vue(Some(angle)) => {
+                self.third_person = true;
+                self.orbit = angle.to_radians();
+                self.console.print(format!("Vue à la troisième personne, caméra tournée de {angle}°."));
             }
             Cmd::JouerGroupe(name) => {
                 let group = name.as_deref().map(|n| (n, game::animator::Group::parse(n)));

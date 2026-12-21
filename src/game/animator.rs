@@ -4,8 +4,8 @@
 //! décide **laquelle**, à partir de ce que fait le personnage. Le jeu range ses déplacements par
 //! groupes nommés (`mtidle`, `mtforward`, `mtfastleft`, `mtturnright`…) dans
 //! `meshes\characters\_male\locomotion` : 125 fichiers, tous types d'arme confondus. Le préfixe
-//! `mt` est celui des mains vides ; les autres (`1hp` pistolet, `2hr` fusil…) suivront avec les
-//! armes en main.
+//! `mt` est celui des mains vides ; les autres (`1hp` pistolet, `2hr` fusil…) sont ceux d'une arme
+//! sortie, voir [`Stance`].
 //!
 //! Le rangement mêle deux règles, relevées dans les archives :
 //! - le repos et les pivots sur place sont communs à tous : `mtidle.kf`, `mtturnleft.kf` ;
@@ -25,6 +25,16 @@ use crate::vfs::VirtualFileSystem;
 
 /// Dossier des séquences de déplacement des humanoïdes.
 const LOCOMOTION: &str = r"meshes\characters\_male\locomotion";
+
+/// Dossier des séquences d'action : viser, dégainer, rengainer, et les pivots arme en main.
+const ACTIONS: &str = r"meshes\characters\_male";
+
+/// Os à partir duquel le corps est « le haut » : la colonne, et tout ce qui en descend — bras,
+/// tête, arme. Le reste — le bassin, les jambes, `Bip01` et `Bip01 NonAccum` — porte le pas.
+const UPPER_BODY: &str = "Bip01 Spine";
+
+/// Durée du fondu d'entrée et de sortie d'une action jouée une fois (dégainer, rengainer).
+const ACTION_FADE: f32 = 0.1;
 
 /// Durée d'un fondu d'une séquence à la suivante, en secondes.
 ///
@@ -131,12 +141,110 @@ impl Build {
     }
 }
 
+/// La façon de tenir le corps selon l'arme sortie : le préfixe des groupes du jeu.
+///
+/// Le type d'animation d'une arme (`WEAP` `DNAM`+0) dit lequel. Mains vides et arme rangée, c'est
+/// `mt` ; poings levés, `h2h`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Stance {
+    #[default]
+    Unarmed,
+    HandToHand,
+    OneHandMelee,
+    TwoHandMelee,
+    Pistol,
+    RifleAutomatic,
+    Rifle,
+    Handle,
+    Launcher,
+    Grenade,
+    LandMine,
+    MineDrop,
+}
+
+impl Stance {
+    pub const ARMED: [Stance; 11] = [
+        Stance::HandToHand,
+        Stance::OneHandMelee,
+        Stance::TwoHandMelee,
+        Stance::Pistol,
+        Stance::RifleAutomatic,
+        Stance::Rifle,
+        Stance::Handle,
+        Stance::Launcher,
+        Stance::Grenade,
+        Stance::LandMine,
+        Stance::MineDrop,
+    ];
+
+    /// La tenue pour une arme de ce type d'animation, telle que l'éditeur du jeu les numérote :
+    /// pistolets balistique et à énergie (3, 4) se tiennent pareil, comme les fusils à un coup
+    /// balistique et à énergie (5, 7) ; les armes lancées (13) comme les grenades.
+    pub fn of_weapon(anim_type: u8) -> Stance {
+        match anim_type {
+            0 => Stance::HandToHand,
+            1 => Stance::OneHandMelee,
+            2 => Stance::TwoHandMelee,
+            3 | 4 => Stance::Pistol,
+            5 | 7 => Stance::Rifle,
+            6 => Stance::RifleAutomatic,
+            8 => Stance::Handle,
+            9 => Stance::Launcher,
+            10 | 13 => Stance::Grenade,
+            11 => Stance::LandMine,
+            12 => Stance::MineDrop,
+            _ => Stance::Rifle,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Stance::Unarmed => "mt",
+            Stance::HandToHand => "h2h",
+            Stance::OneHandMelee => "1hm",
+            Stance::TwoHandMelee => "2hm",
+            Stance::Pistol => "1hp",
+            Stance::RifleAutomatic => "2ha",
+            Stance::Rifle => "2hr",
+            Stance::Handle => "2hh",
+            Stance::Launcher => "2hl",
+            Stance::Grenade => "1gt",
+            Stance::LandMine => "1lm",
+            Stance::MineDrop => "1md",
+        }
+    }
+}
+
+/// Ce qu'une arme fait faire au haut du corps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Tenir l'arme prête : la pose de fond de toute la tenue.
+    Aim,
+    /// Dégainer, une fois.
+    Equip,
+    /// Rengainer, une fois.
+    Unequip,
+}
+
+impl Action {
+    fn stem(self) -> &'static str {
+        match self {
+            Action::Aim => "aim",
+            Action::Equip => "equip",
+            Action::Unequip => "unequip",
+        }
+    }
+}
+
 /// Une séquence prête à jouer.
 pub struct Clip {
     pub animation: Animation,
     /// Vitesse au sol qu'elle impose, en unités par seconde, lue sur la séquence elle-même (voir
     /// [`animation::stride`]). Zéro pour le repos et les pivots.
     pub pace: f32,
+    /// Les os du squelette que la séquence anime, par rang. Les autres restent à ce que la couche
+    /// du dessous leur donne.
+    pub bones: Vec<bool>,
 }
 
 impl Clip {
@@ -146,14 +254,41 @@ impl Clip {
             true => animation::stride(skeleton, &animation) / duration,
             false => 0.0,
         };
-        Clip { animation, pace }
+        let mut bones = vec![false; skeleton.bones.len()];
+        for track in &animation.tracks {
+            if let Some(bone) = skeleton.find(&track.bone) {
+                bones[bone] = true;
+            }
+        }
+        Clip { animation, pace, bones }
+    }
+
+    fn sample(&self, skeleton: &Skeleton, time: f32) -> Vec<NifTransform> {
+        animation::local_pose(skeleton, &self.animation, self.animation.start + time)
     }
 }
 
-/// Les séquences de déplacement mains vides, par morphologie.
+fn read_clip(vfs: &VirtualFileSystem, skeleton: &Skeleton, path: &str) -> Option<Clip> {
+    let bytes = vfs.read(path).ok()?;
+    match nif::parse_animation(&bytes) {
+        Ok(animation) => Some(Clip::new(animation, skeleton)),
+        Err(e) => {
+            eprintln!("[Animation] {path} illisible : {e}");
+            None
+        }
+    }
+}
+
+/// Les séquences de déplacement : mains vides par morphologie, et celles de chaque arme.
 #[derive(Default)]
 pub struct Moves {
     clips: HashMap<(Build, Group), Clip>,
+    /// Les pas et pivots propres à une arme. Le jeu n'en a pas pour toutes : `2hr` n'a que la
+    /// marche en avant et les quatre courses. Les autres se font avec les jambes mains vides.
+    armed: HashMap<(Stance, Group), Clip>,
+    actions: HashMap<(Stance, Action), Clip>,
+    /// Les os du haut du corps, par rang : voir [`UPPER_BODY`].
+    upper: Vec<bool>,
 }
 
 impl Moves {
@@ -167,22 +302,42 @@ impl Moves {
                     true => format!(r"{LOCOMOTION}\{}\mt{}.kf", build.folder(), group.stem()),
                     false => format!(r"{LOCOMOTION}\mt{}.kf", group.stem()),
                 };
-                let Ok(bytes) = vfs.read(&path) else { continue };
-                match nif::parse_animation(&bytes) {
-                    Ok(animation) => {
-                        clips.insert((build, group), Clip::new(animation, skeleton));
-                    }
-                    Err(e) => eprintln!("[Animation] {path} illisible : {e}"),
+                if let Some(clip) = read_clip(vfs, skeleton, &path) {
+                    clips.insert((build, group), clip);
                 }
             }
         }
-        Moves { clips }
+        // Arme en main, les pas sont dans `locomotion` et le reste à la racine : `1hpforward`
+        // d'un côté, `1hpturnleft`, `1hpaim`, `1hpequip` de l'autre. `h2hidle` et `1hmidle`
+        // existent aussi, pour les armes de poing.
+        let mut armed = HashMap::new();
+        let mut actions = HashMap::new();
+        for stance in Stance::ARMED {
+            let prefix = stance.prefix();
+            for group in Group::ALL {
+                let folder = if group.moves() { LOCOMOTION } else { ACTIONS };
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{}.kf", group.stem())) {
+                    armed.insert((stance, group), clip);
+                }
+            }
+            for action in [Action::Aim, Action::Equip, Action::Unequip] {
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{ACTIONS}\{prefix}{}.kf", action.stem())) {
+                    actions.insert((stance, action), clip);
+                }
+            }
+        }
+        Moves { clips, armed, actions, upper: upper_body(skeleton) }
+    }
+
+    /// Combien de séquences d'arme ont été lues : pas, pivots, et actions.
+    pub fn armed_len(&self) -> usize {
+        self.armed.len() + self.actions.len()
     }
 
     /// Construit un jeu de séquences à partir de clips déjà lus : pour les tests.
     #[cfg(test)]
     pub fn from_clips(clips: impl IntoIterator<Item = ((Build, Group), Clip)>) -> Moves {
-        Moves { clips: clips.into_iter().collect() }
+        Moves { clips: clips.into_iter().collect(), ..Moves::default() }
     }
 
     /// La séquence d'un groupe pour cette morphologie, celle de l'homme à défaut, le repos en
@@ -217,6 +372,17 @@ impl Moves {
     }
 }
 
+/// Les os du haut du corps : `UPPER_BODY` et ses descendants. Les parents précédant toujours
+/// leurs enfants dans le squelette, un seul passage suffit.
+fn upper_body(skeleton: &Skeleton) -> Vec<bool> {
+    let root = skeleton.find(UPPER_BODY);
+    let mut upper = vec![false; skeleton.bones.len()];
+    for (number, bone) in skeleton.bones.iter().enumerate() {
+        upper[number] = Some(number) == root || bone.parent.is_some_and(|parent| upper[parent]);
+    }
+    upper
+}
+
 /// Ce que fait le corps, dans le repère du personnage.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Motion {
@@ -244,6 +410,13 @@ pub struct Animator {
     leaving: Option<(Playing, f32)>,
     /// Un groupe imposé de l'extérieur, joué à sa cadence propre quoi que fasse le corps.
     forced: Option<Group>,
+    /// L'arme tenue, sortie ou non. Rangée, le corps se tient mains vides.
+    stance: Stance,
+    out: bool,
+    /// Le temps de la pose de visée, qui boucle doucement sous tout le reste.
+    aim_time: f32,
+    /// Une action jouée une fois par-dessus le haut du corps, et où elle en est.
+    action: Option<(Action, f32)>,
 }
 
 impl Animator {
@@ -255,7 +428,35 @@ impl Animator {
             current: Playing { group: Group::Idle, time: phase.fract() * duration },
             leaving: None,
             forced: None,
+            stance: Stance::Unarmed,
+            out: false,
+            aim_time: 0.0,
+            action: None,
         }
+    }
+
+    /// Donne l'arme tenue et dit si elle est sortie. Sortir ou ranger l'arme joue la séquence
+    /// pour dégainer ou rengainer, quand le jeu en a une.
+    pub fn arm(&mut self, moves: &Moves, stance: Stance, out: bool) {
+        let out = out && stance != Stance::Unarmed;
+        if out != self.out {
+            let action = if out { Action::Equip } else { Action::Unequip };
+            // Rengainer se joue avec l'arme qu'on range, pas celle qui la remplace.
+            let with = if out { stance } else { self.stance };
+            self.action = moves.actions.contains_key(&(with, action)).then_some((action, 0.0));
+            if !out {
+                self.stance = with;
+            }
+        }
+        if out || self.action.is_none() {
+            self.stance = stance;
+        }
+        self.out = out;
+    }
+
+    /// L'arme est dans la main : sortie, ou en train d'être dégainée ou rengainée.
+    pub fn holding(&self) -> bool {
+        self.out || self.action.is_some()
     }
 
     /// Le groupe joué en ce moment.
@@ -303,6 +504,15 @@ impl Animator {
             }
             _ => 1.0,
         };
+        self.aim_time += dt;
+        if let Some((action, time)) = &mut self.action {
+            *time += dt;
+            let ended = moves.actions.get(&(self.stance, *action)).is_none_or(|c| *time >= c.animation.duration());
+            if ended {
+                self.action = None;
+            }
+        }
+
         let current_rate = rate(self.current);
         advance(moves, build, &mut self.current, dt * current_rate);
         if let Some((leaving, fade)) = &mut self.leaving {
@@ -316,15 +526,85 @@ impl Animator {
     }
 
     /// La pose locale du squelette en ce moment, fondu compris.
+    ///
+    /// Arme sortie, le corps se compose en couches, comme le jeu le fait avec les priorités de ses
+    /// séquences : la visée de l'arme au fond ; par-dessus, le pas propre à l'arme s'il existe,
+    /// sinon les seules jambes du pas mains vides ; enfin dégainer ou rengainer, sur le haut du
+    /// corps.
     pub fn pose(&self, moves: &Moves, build: Build, skeleton: &Skeleton) -> Vec<NifTransform> {
-        let sample = |playing: Playing| match moves.get(build, playing.group) {
-            Some(clip) => animation::local_pose(skeleton, &clip.animation, clip.animation.start + playing.time),
-            None => skeleton.bones.iter().map(|b| b.rest).collect(),
+        let armed = self.out && self.stance != Stance::Unarmed;
+        let aim = moves.actions.get(&(self.stance, Action::Aim)).filter(|_| armed);
+        // Le fond de la tenue. Un os qu'aucune séquence en cours n'anime garde, dans le moteur du
+        // jeu, la dernière valeur qu'on lui a donnée : le nœud `Weapon` n'est animé que pour
+        // dégainer, et c'est la fin de cette séquence qui oriente l'arme pour la suite — le fusil
+        // à l'horizontale, alors qu'au repos du squelette il pointerait vers le sol.
+        let held = || {
+            let mut pose = rest(skeleton);
+            if let Some(equip) = moves.actions.get(&(self.stance, Action::Equip)) {
+                overlay(&mut pose, &equip.sample(skeleton, equip.animation.duration()), &equip.bones);
+            }
+            if let Some(aim) = aim {
+                overlay(&mut pose, &aim.sample(skeleton, looped(aim, self.aim_time)), &aim.bones);
+            }
+            pose
+        };
+        let sample = |playing: Playing| {
+            let own = moves.armed.get(&(self.stance, playing.group)).filter(|_| armed);
+            match (aim, own, moves.get(build, playing.group)) {
+                (_, Some(own), _) => {
+                    let mut pose = held();
+                    overlay(&mut pose, &own.sample(skeleton, playing.time), &own.bones);
+                    pose
+                }
+                // Immobile, la visée est la pose entière : jambes écartées pour un fusil.
+                (Some(_), None, _) if playing.group == Group::Idle => held(),
+                (Some(_), None, Some(legs)) => {
+                    let mut pose = held();
+                    let lower: Vec<bool> = moves.upper.iter().map(|upper| !upper).collect();
+                    overlay(&mut pose, &legs.sample(skeleton, playing.time), &lower);
+                    pose
+                }
+                (_, None, Some(clip)) => clip.sample(skeleton, playing.time),
+                (_, None, None) => rest(skeleton),
+            }
         };
         let current = sample(self.current);
-        match self.leaving {
+        let mut pose = match self.leaving {
             Some((leaving, fade)) => animation::blend(&sample(leaving), &current, smooth(fade)),
             None => current,
+        };
+        if let Some((action, time)) = self.action {
+            if let Some(clip) = moves.actions.get(&(self.stance, action)) {
+                let duration = clip.animation.duration();
+                let weight = smooth((time / ACTION_FADE).min((duration - time) / ACTION_FADE));
+                let mut over = pose.clone();
+                let mask: Vec<bool> = moves.upper.iter().zip(&clip.bones).map(|(u, b)| *u && *b).collect();
+                overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &mask);
+                pose = animation::blend(&pose, &over, weight);
+            }
+        }
+        pose
+    }
+}
+
+/// La pose de repos du squelette.
+fn rest(skeleton: &Skeleton) -> Vec<NifTransform> {
+    skeleton.bones.iter().map(|b| b.rest).collect()
+}
+
+/// Un temps bouclé sur la durée d'une séquence.
+fn looped(clip: &Clip, time: f32) -> f32 {
+    match clip.animation.duration() {
+        d if d > 0.0 => time.rem_euclid(d),
+        _ => 0.0,
+    }
+}
+
+/// Recouvre une pose par une autre, sur les os de `mask` seulement.
+fn overlay(pose: &mut [NifTransform], over: &[NifTransform], mask: &[bool]) {
+    for ((bone, over), &take) in pose.iter_mut().zip(over).zip(mask) {
+        if take {
+            *bone = *over;
         }
     }
 }
@@ -358,7 +638,7 @@ mod tests {
 
     /// Un clip vide d'une durée donnée, qui impose une allure donnée.
     fn clip(duration: f32, pace: f32) -> Clip {
-        Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new() }, pace }
+        Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new() }, pace, bones: Vec::new() }
     }
 
     fn moves() -> Moves {
@@ -435,6 +715,34 @@ mod tests {
         assert!((animator.current.time - 0.6).abs() < 1e-4);
     }
 
+    #[test]
+    fn drawing_and_holstering_play_once_then_settle() {
+        let mut m = moves();
+        m.actions.insert((Stance::Pistol, Action::Equip), clip(0.4, 0.0));
+        m.actions.insert((Stance::Pistol, Action::Unequip), clip(0.5, 0.0));
+        let mut animator = Animator::new(&m, Build::Male, 0.0);
+        animator.arm(&m, Stance::Pistol, false);
+        assert!(!animator.holding(), "une arme rangée n'est pas dans la main");
+        animator.arm(&m, Stance::Pistol, true);
+        assert_eq!(animator.action.map(|a| a.0), Some(Action::Equip));
+        animator.step(&m, Build::Male, Motion::default(), 0.5);
+        assert!(animator.action.is_none() && animator.holding(), "dégainée, l'arme reste en main");
+        animator.arm(&m, Stance::Pistol, false);
+        assert_eq!(animator.action.map(|a| a.0), Some(Action::Unequip));
+        assert!(animator.holding(), "l'arme reste visible le temps de la rengainer");
+        animator.step(&m, Build::Male, Motion::default(), 0.6);
+        assert!(!animator.holding());
+    }
+
+    #[test]
+    fn weapon_types_pick_the_game_prefix() {
+        assert_eq!(Stance::of_weapon(3).prefix(), "1hp");
+        assert_eq!(Stance::of_weapon(4).prefix(), "1hp");
+        assert_eq!(Stance::of_weapon(5).prefix(), "2hr");
+        assert_eq!(Stance::of_weapon(6).prefix(), "2ha");
+        assert_eq!(Stance::of_weapon(0).prefix(), "h2h");
+    }
+
     /// Toutes les séquences de déplacement du jeu, sur le vrai squelette : à chaque instant, le
     /// corps reste debout (la tête au-dessus des pieds, à hauteur d'homme) et ne se disloque pas ;
     /// pendant un pas, les pieds bougent vraiment, dans le sens du pas.
@@ -446,6 +754,14 @@ mod tests {
         let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
         let moves = Moves::load(&vfs, &skeleton);
         assert_eq!(moves.len(), 33, "onze groupes pour chacune des trois morphologies");
+        // Chaque arme a au moins sa visée, et le pistolet ses quatre pas et ses deux pivots.
+        for stance in Stance::ARMED {
+            assert!(moves.actions.contains_key(&(stance, Action::Aim)), "{stance:?} sans visée");
+        }
+        for group in [Group::Forward, Group::Backward, Group::Left, Group::Right, Group::TurnLeft, Group::TurnRight] {
+            assert!(moves.armed.contains_key(&(Stance::Pistol, group)), "pistolet sans {group:?}");
+        }
+        assert!(moves.upper[skeleton.find("Bip01 R Hand").unwrap()] && !moves.upper[skeleton.find("Bip01 L Thigh").unwrap()]);
         let bone = |name: &str| skeleton.find(name).unwrap();
         let (head, left, right) = (bone("Bip01 Head"), bone("Bip01 L Foot"), bone("Bip01 R Foot"));
         // Le cap du bassin, vu d'en haut : l'axe X de `Bip01 NonAccum` dans le plan du sol.
@@ -498,3 +814,4 @@ mod tests {
         }
     }
 }
+

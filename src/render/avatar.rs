@@ -15,12 +15,15 @@ use super::world::{self, Part, Rig, HEAD_BONE};
 use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
-use crate::game::animator::{Animator, Build, Motion};
+use crate::game::animator::{Animator, Build, Motion, Stance};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : un corps habillé en compte une quinzaine, le Pip-Boy une trentaine
 /// de plus sur le bras gauche.
 const SLOTS: usize = 64;
+
+/// Le nœud du squelette où se tient l'arme, dans la main droite.
+const WEAPON_BONE: &str = "Weapon";
 
 /// Rayon de la sphère englobante du corps, en unités, autour du bassin : de quoi contenir un bras
 /// tendu et la tête, quelle que soit la pose.
@@ -45,6 +48,9 @@ pub struct Avatar {
     pub head_height: f32,
     /// Un groupe imposé par la console, gardé d'un assemblage à l'autre.
     forced: Option<crate::game::animator::Group>,
+    /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
+    weapon: u32,
+    weapon_parts: usize,
 }
 
 impl Avatar {
@@ -61,6 +67,8 @@ impl Avatar {
             last_yaw: None,
             head_height: 120.0,
             forced: None,
+            weapon: 0,
+            weapon_parts: 0,
         }
     }
 
@@ -132,6 +140,9 @@ impl Avatar {
                 });
             }
         }
+        let body = parts.len();
+        parts.extend(weapon_parts(renderer, vfs, contents, rig, self.weapon));
+        self.weapon_parts = parts.len() - body;
         if parts.len() > SLOTS {
             eprintln!("[Joueur] {} pièces, {SLOTS} montrées.", parts.len());
             parts.truncate(SLOTS);
@@ -165,6 +176,37 @@ impl Avatar {
         self.forced = group;
         if let Some(animator) = self.animator.as_mut() {
             animator.force(group);
+        }
+    }
+
+    /// Change l'arme portée : refait ses pièces si c'en est une autre, et dit au corps comment la
+    /// tenir. `out` dit qu'elle est sortie.
+    pub fn arm(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        weapon: u32,
+        out: bool,
+    ) {
+        let Some(rig) = self.rig.as_ref() else { return };
+        if weapon != self.weapon {
+            self.parts.truncate(self.parts.len() - self.weapon_parts);
+            let mut extra = weapon_parts(renderer, vfs, contents, rig, weapon);
+            extra.truncate(SLOTS.saturating_sub(self.parts.len()));
+            self.weapon_parts = extra.len();
+            self.parts.extend(extra);
+            self.skinned = vec![Vec::new(); self.parts.len()];
+            self.weapon = weapon;
+            self.shown = false;
+        }
+        // Mains vides, sortir l'arme, c'est lever les poings.
+        let stance = match contents.weapons.get(&weapon) {
+            Some(record) => Stance::of_weapon(record.anim_type),
+            None => Stance::HandToHand,
+        };
+        if let Some(animator) = self.animator.as_mut() {
+            animator.arm(&rig.moves, stance, out);
         }
     }
 
@@ -215,8 +257,16 @@ impl Avatar {
         let turn = std::f32::consts::FRAC_PI_2 - yaw;
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
         let sphere = (center, RADIUS);
+        let holding = animator.holding();
+        let first_weapon_part = self.parts.len() - self.weapon_parts;
         for (number, part) in self.parts.iter().enumerate() {
-            world::skin_part(part, rig, &world, &mut self.skinned[number]);
+            // L'arme n'est dans la main que sortie : rangée, elle n'est pas montrée.
+            if number >= first_weapon_part && !holding {
+                self.skinned[number].clear();
+                self.skinned[number].extend(part.vertices.iter().map(|v| ModelVertex { position: [0.0; 3], ..*v }));
+            } else {
+                world::skin_part(part, rig, &world, &mut self.skinned[number]);
+            }
             let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
             match self.shown {
                 true => renderer.reskin_cast(base + number, &self.skinned[number], sphere, Some(instance.model_matrix)),
@@ -261,6 +311,62 @@ impl Avatar {
         }
         self.shown = false;
     }
+}
+
+/// Les pièces d'une arme, prêtes à suivre l'os de la main. Rien pour les mains nues.
+fn weapon_parts(
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    contents: &EsmContents,
+    rig: &Rig,
+    weapon: u32,
+) -> Vec<Part> {
+    let Some(object) = contents.base_objects.get(&weapon).filter(|o| &o.kind == b"WEAP") else { return Vec::new() };
+    let Some(bone) = rig.skeleton.find(WEAPON_BONE) else { return Vec::new() };
+    let mut model = match vfs.read_mesh(&object.model).map_err(|e| e.to_string()).and_then(|b| nif::parse(&b).map_err(|e| e.to_string())) {
+        Ok(model) => model,
+        Err(e) => {
+            eprintln!("[Joueur] Arme illisible ({e}) : {}", object.model);
+            return Vec::new();
+        }
+    };
+    // Comme les yeux : une pièce accrochée à un os garde la transformation de son nœud racine,
+    // qui l'oriente dans le repère de l'os.
+    if let Some(root) = model.root.take() {
+        for sub in model.submeshes.iter_mut() {
+            for position in sub.positions.iter_mut() {
+                *position = root.apply_point(*position);
+            }
+            for normal in sub.normals.iter_mut() {
+                *normal = root.apply_normal(*normal);
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    for sub in &model.submeshes {
+        if sub.indices.is_empty() || sub.dismember_cap {
+            continue;
+        }
+        parts.push(Part {
+            positions: sub.positions.clone(),
+            normals: world::normals_or_computed(sub),
+            vertices: world::build_vertices_swaying(sub, world::Sway::None),
+            indices: sub.indices.clone(),
+            hold: world::Hold::Rigid(bone),
+            texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
+            two_sided: sub.material.two_sided,
+            alpha_threshold: match (sub.material.alpha_threshold, sub.material.blend) {
+                (Some(threshold), _) => threshold,
+                (None, nif::BlendMode::Opaque) => 0.0,
+                (None, _) => 0.5,
+            },
+            flags: world::material_flags(&sub.material),
+            opacity: world::material_opacity(&sub.material),
+            emissive: world::material_emissive(&sub.material),
+        });
+    }
+    println!("[Joueur] Arme en main : {} pièce(s) de {}.", parts.len(), object.model);
+    parts
 }
 
 impl Default for Avatar {
