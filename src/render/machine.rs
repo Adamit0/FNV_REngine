@@ -326,10 +326,7 @@ mod tests {
     #[test]
     #[ignore = "lit l'installation du jeu"]
     fn installed_vigor_tester_pieces() {
-        let vfs = VirtualFileSystem::mount(
-            "C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data",
-        )
-        .unwrap();
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
         let bytes = vfs
             .read_mesh("meshes\\architecture\\goodsprings\\nv_vitomaticvigortester_activate.nif")
             .unwrap();

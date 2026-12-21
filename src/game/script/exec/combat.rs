@@ -473,7 +473,7 @@ mod tests {
     #[test]
     #[ignore = "nécessite FalloutNV.esm"]
     fn installed_sunny_two_geckos() {
-        let path = crate::vfs::default_data_path();
+        let path = crate::vfs::installed_data();
         let esm = crate::formats::esm::load(&path.join("FalloutNV.esm")).unwrap();
         let id = |key: &str| esm.forms_by_name[key];
         let mut m = Machine::load(&esm);

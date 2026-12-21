@@ -106,7 +106,7 @@ mod tests {
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_sunny_counts_three_bottles() {
-        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let data = crate::vfs::installed_data();
         let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
         let id = |name: &str| contents.forms_by_name[name];
         let mut machine = Machine::load(&contents);
