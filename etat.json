@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T01:16:01Z",
+  "updated": "2026-12-21T01:32:04Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Comparer les deux versions sous Linux et Windows",
-      "detail": "Lecture des reliefs en lots, indices du sol partagés. Les scènes de Doc et de Sunny passent. Pain a proposé les cartes et la radio du Pip-Boy pour la suite.",
-      "stamp": "2026-12-21T01:16:01Z",
-      "ref": "1954146c2827465199bb461d4a1d50dbb8fe4b8e"
+      "task": "Étudier les cartes du Pip-Boy",
+      "detail": "Le XML du jeu contient les cadres des cartes locale et du monde. Travail sur la position du joueur et les marqueurs décrits par le plugin. La radio suivra.",
+      "stamp": "2026-12-21T01:32:04Z",
+      "ref": "545bc1e31dfc0930add6119f9d5f225d1774889a"
     },
     {
       "id": "inspection",
@@ -27,20 +27,20 @@
       "title": "Optimisation",
       "role": "Performances",
       "status": "done",
-      "task": "Vérifier le partage des grilles du terrain",
-      "detail": "Carte extérieure, 1 902 lots pour 497 tampons, 308 Mio d’indices évités. Vérification séparée sur trois emplacements animés, dont les tampons restent exclusifs.",
-      "stamp": "2026-12-21T01:16:01Z",
-      "ref": "1954146c2827465199bb461d4a1d50dbb8fe4b8e"
+      "task": "Chargement de la zone mesuré sur huit paires",
+      "detail": "Médiane de 4,68 à 3,07 s, pic résident réduit de 580 Mio. Linux sur quatre fils avec rendu logiciel, plugin principal et trois archives. Les durées chez Doc et au saloon restent à vérifier sur une installation complète.",
+      "stamp": "2026-12-21T01:32:04Z",
+      "ref": "545bc1e31dfc0930add6119f9d5f225d1774889a"
     },
     {
       "id": "tests",
       "title": "Validation",
       "role": "Tests",
       "status": "done",
-      "task": "Windows et Linux vérifiés",
-      "detail": "Les douze captures de test concordent. Les quatre liens publics de la préversion ont été vérifiés après téléchargement.",
-      "stamp": "2026-12-20T23:21:30Z",
-      "ref": "v0.3.0-textures.1"
+      "task": "Deux programmes validés et vérifiés après téléchargement",
+      "detail": "491 tests automatiques sous Linux, 489 avec le binaire Windows sous Wine et 6 autres sur données de chaque côté. Les huit comparaisons de rendu concordent, y compris avec 20 653 couches peintes sur motifs de test.",
+      "stamp": "2026-12-21T01:32:04Z",
+      "ref": "v0.3.0-scenes.1"
     },
     {
       "id": "review",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T01:32:04Z",
+      "release",
+      "Les deux correctifs sont disponibles séparément. Les paquets Windows et Linux réunissent les deux versions du moteur et un essai local sur cinq lancements.",
+      "v0.3.0-scenes.1",
+      "Chargement des scènes"
+    ],
     [
       "2026-12-21T01:16:01Z",
       "tests",
@@ -560,6 +567,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-scenes.1",
+      "2026-12-21T01:31:29Z",
+      "Chargement des scènes · Trajet comparatif à Goodsprings, chez Doc et au saloon",
+      "f46828cbe6253c22a4df51d8d798b273b95023d5",
+      [
+        "REngine-Scenes-Windows-x64.zip",
+        "REngine-Scenes-Linux-x64.tar.gz",
+        "Chargement-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-textures-x2.1",
       "2026-12-21T00:42:44Z",
