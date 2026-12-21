@@ -28,6 +28,7 @@ pub mod reflectron;
 pub mod script;
 pub mod sky;
 pub mod talk;
+pub mod terminal;
 pub mod vigor;
 pub mod terrain;
 pub mod tile;

@@ -26,6 +26,7 @@ use std::path::Path;
 pub mod dialogue;
 pub mod map;
 pub mod radio;
+pub mod terminal;
 mod terrain;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -1441,6 +1442,10 @@ pub struct EsmContents {
     pub items: HashMap<u32, Item>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
     pub notes: HashMap<u32, Note>,
+    /// Répertoires déjà déverrouillés, y compris les sous-menus sans modèle.
+    pub terminals: HashMap<u32, terminal::Directory>,
+    /// Un verrou sur la référence (`XLOC`) prime sur l'état de l'objet de base.
+    pub locks: HashSet<u32>,
     /// Listes de niveau (`LVLI`), indexées par FormID.
     pub leveled_items: HashMap<u32, Vec<LeveledEntry>>,
     /// Paquets d'IA (`PACK`), indexés par FormID.
@@ -1872,7 +1877,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         let mut attached_script = 0u32;
         let mut base_object = 0u32;
         let placed = matches!(sig, b"REFR" | b"ACHR" | b"ACRE");
-        for (sub, data) in subrecords(body) {
+        let mut fields = subrecords(body);
+        for (sub, data) in fields.by_ref() {
             match sub {
                 b"EDID" => editor_id = Some(data),
                 b"FULL" => display_name = Some(data),
@@ -1881,6 +1887,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 // veut dire tout autre chose. D'où le garde sur la signature.
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
                 b"XRDO" if sig == b"REFR" => radio.source(form_id, flags, data),
+                b"XLOC" if sig == b"REFR" => {
+                    out.locks.insert(form_id);
+                }
                 b"XMRK" if sig == b"REFR" => {
                     if let Some(marker) = map::marker(body, form_id, worldspace, flags) {
                         out.markers.push(marker);
@@ -1888,6 +1897,10 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
                 _ => {}
             }
+        }
+        // Une référence tronquée a pu perdre son verrou en fin de record.
+        if sig == b"REFR" && !fields.complete() {
+            out.locks.insert(form_id);
         }
         if base_object != 0 {
             out.bases.insert(form_id, base_object);
@@ -2326,6 +2339,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
                 if sig == b"NOTE" && let Some(note) = parse_note(body) {
                     out.notes.insert(form_id, note);
+                }
+                if sig == b"TERM" && let Some(directory) = terminal::parse(body) {
+                    out.terminals.insert(form_id, directory);
                 }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));
@@ -3315,6 +3331,12 @@ struct Subrecords<'a> {
     override_size: Option<usize>,
 }
 
+impl Subrecords<'_> {
+    fn complete(&self) -> bool {
+        self.pos == self.body.len() && self.override_size.is_none()
+    }
+}
+
 impl<'a> Iterator for Subrecords<'a> {
     /// (signature, données)
     type Item = (&'a [u8], &'a [u8]);
@@ -3323,9 +3345,8 @@ impl<'a> Iterator for Subrecords<'a> {
         while self.pos + 6 <= self.body.len() {
             let sig = &self.body[self.pos..self.pos + 4];
             let declared = u16::from_le_bytes([self.body[self.pos + 4], self.body[self.pos + 5]]) as usize;
-            self.pos += 6;
-
             if sig == b"XXXX" {
+                self.pos += 6;
                 if declared == 4 && self.pos + 4 <= self.body.len() {
                     self.override_size = Some(u32_at(self.body, self.pos) as usize);
                 }
@@ -3334,11 +3355,11 @@ impl<'a> Iterator for Subrecords<'a> {
             }
 
             let size = self.override_size.take().unwrap_or(declared);
-            let end = self.pos.checked_add(size)?;
-            if end > self.body.len() {
-                return None; // sous-record tronqué : on s'arrête plutôt que lire hors bornes
-            }
-            let data = &self.body[self.pos..end];
+            // Ne consommer l'en-tête qu'avec toutes ses données. Sinon
+            // le dernier champ tronqué passerait pour une fin normale.
+            let start = self.pos + 6;
+            let end = start.checked_add(size)?;
+            let data = self.body.get(start..end)?;
             self.pos = end;
             return Some((sig, data));
         }
@@ -3480,6 +3501,69 @@ fn f32_at(data: &[u8], offset: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_keeps_only_unconditional_read_only_choices() {
+        use terminal::Target;
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"DESC", b"Premi\xe8re\r\npage\0");
+        push_subrecord(&mut body, b"DNAM", &[0, 2, 5, 0]);
+        for i in 0usize..10 {
+            push_subrecord(&mut body, b"ITXT", b"Entr\xe9e\0");
+            push_subrecord(&mut body, b"RNAM", b"R\xe9ponse\0");
+            push_subrecord(&mut body, b"ANAM", &[match i { 1 => 2, 2 => 1, _ => 0 }]);
+            if i != 9 {
+                push_subrecord(&mut body, if i == 1 { b"TNAM" } else { b"INAM" }, &7u32.to_le_bytes());
+            }
+            let mut header = [0; 20];
+            if i == 3 {
+                header[8] = 1;
+            }
+            push_subrecord(&mut body, b"SCHR", if i == 4 { &header[..12] } else { &header });
+            if (5..9).contains(&i) {
+                push_subrecord(&mut body, [b"SCDA", b"SCTX", b"CTDA", b"SCRO"][i - 5], &[1]);
+            }
+        }
+        let dir = terminal::parse(&body).unwrap();
+        assert_eq!(dir.welcome, "Première\npage");
+        assert_eq!(dir.server, 5);
+        assert_eq!(dir.entries[0].label, "Entrée");
+        assert_eq!(dir.entries[2].reply, "Réponse");
+        let actions: Vec<_> = dir.entries.iter().map(|e| e.target).collect();
+        assert_eq!(actions, [Target::Note(7), Target::Menu(7), Target::Reply]);
+
+        // Une condition dont l'en-tête seul subsiste ne doit pas rendre l'entrée libre.
+        body.extend_from_slice(b"CTDA\x1C\0");
+        assert!(terminal::parse(&body).is_none());
+    }
+
+    #[test]
+    fn a_lock_can_belong_to_the_directory_or_a_single_placement() {
+        let mut file = Vec::new();
+        for flags in [&[][..], &[0, 2][..], &[5, 2, 0, 0][..]] {
+            let mut bad = Vec::new();
+            push_subrecord(&mut bad, b"DNAM", flags);
+            assert!(terminal::parse(&bad).is_none());
+        }
+        for (i, flags) in [0, 2, 2, 2].into_iter().enumerate() {
+            let mut record = Vec::new();
+            push_subrecord(&mut record, b"DNAM", &[0, flags, 0, 0]);
+            if i >= 2 {
+                push_subrecord(&mut record, if i == 2 { b"SCRI" } else { b"PNAM" }, &[1, 0, 0, 0]);
+            }
+            push_record(&mut file, b"TERM", 1 + i as u32, 0, &record);
+        }
+        let mut placed = Vec::new();
+        push_subrecord(&mut placed, b"NAME", &2u32.to_le_bytes());
+        push_record(&mut file, b"REFR", 5, 0, &placed);
+        push_subrecord(&mut placed, b"XLOC", &[0; 20]);
+        push_record(&mut file, b"REFR", 6, 0, &placed);
+        placed.truncate(placed.len() - 20);
+        push_record(&mut file, b"REFR", 7, 0, &placed);
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.terminals.keys().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(esm.locks, HashSet::from([6, 7]));
+    }
 
     #[test]
     fn a_note_has_a_title_and_a_separate_body_even_without_a_model() {

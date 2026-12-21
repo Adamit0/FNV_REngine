@@ -1005,7 +1005,7 @@ impl DataPage {
 
 /// Le retour à la ligne normal garde chaque mot entier. Dans 14 notes françaises
 /// un mot seul dépasse les 400 pixels du cadre, parfois de presque autant.
-fn fit_words(tiles: &Tiles, text: TileId, body: &str) -> String {
+pub(super) fn fit_words(tiles: &Tiles, text: TileId, body: &str) -> String {
     let width = tiles.num(text, "wrapwidth");
     let Some(font) = tiles.library.font(tiles.font_index(text)).filter(|_| width > 0.) else {
         return body.into();
@@ -1028,7 +1028,7 @@ fn fit_words(tiles: &Tiles, text: TileId, body: &str) -> String {
     out
 }
 
-fn fit_label(tiles: &Tiles, label: TileId, name: &str, room: f32) -> String {
+pub(super) fn fit_label(tiles: &Tiles, label: TileId, name: &str, room: f32) -> String {
     let Some(font) = tiles.library.font(tiles.font_index(label)) else { return name.to_string() };
     if font.measure(name) <= room {
         return name.to_string();

@@ -118,6 +118,7 @@ impl App {
     /// mode menu, les blocs `GameMode` s'arrêtent et les minuteries des quêtes avec eux.
     pub(crate) fn talk_menu_open(&self) -> bool {
         self.message_box.is_some()
+            || self.menu.terminal.is_some()
             || self.name_entry.is_some()
             || self.vigor.is_some()
             || self.choice.is_some()
@@ -762,6 +763,29 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
+        if let Some(reader) = &mut self.menu.terminal {
+            let stay = match code {
+                KeyCode::ArrowUp | KeyCode::ArrowLeft | KeyCode::PageUp | KeyCode::KeyW => {
+                    reader.step(-1);
+                    true
+                }
+                KeyCode::ArrowDown | KeyCode::ArrowRight | KeyCode::PageDown | KeyCode::KeyS => {
+                    reader.step(1);
+                    true
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE => reader.confirm(&self.scene.contents),
+                KeyCode::Tab | KeyCode::Escape | KeyCode::Backspace => reader.back(),
+                KeyCode::F2 => { self.screenshot(); true }
+                _ => true,
+            };
+            self.menu.clear_talk_hits();
+            if !stay {
+                self.menu.terminal = None;
+                self.pressed.clear();
+                self.set_mouse_capture(true);
+            }
+            return true;
+        }
         let was_open = self.talk_menu_open();
         if let Some((owner, view)) = self.message_box.as_mut() {
             match code {
@@ -817,6 +841,15 @@ impl App {
 
     /// Un clic, tant qu'un menu de la parole est ouvert. Rend `true` s'il l'est.
     pub(crate) fn talk_click(&mut self) -> bool {
+        if self.menu.terminal.is_some() {
+            if let Some(i) = self.menu.talk_at(self.cursor)
+                && let Some(reader) = &mut self.menu.terminal
+            {
+                reader.hover(i);
+                self.talk_key(KeyCode::Enter);
+            }
+            return true;
+        }
         if self.mirror.is_some() {
             if let Some(hit) = self.menu.talk_at(self.cursor) {
                 self.reflectron_press(hit);
@@ -859,6 +892,10 @@ impl App {
 
     pub(crate) fn talk_hover(&mut self) {
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
+        if let Some(reader) = &mut self.menu.terminal {
+            reader.hover(index);
+            return;
+        }
         if let Some(mirror) = self.mirror.as_mut() {
             if index < reflectron::BACK {
                 mirror.state.cursor = index;

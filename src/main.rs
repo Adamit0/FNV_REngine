@@ -1900,6 +1900,7 @@ impl App {
         // Une partie neuve ou chargée repart sans conversation ni personnage en route.
         self.dialogue = Some(game::dialogue::Dialogue::new(&self.scene.contents));
         self.message_box = None;
+        self.menu.terminal = None;
         self.name_entry = None;
         self.seated = None;
         self.directed.clear();
@@ -2389,6 +2390,16 @@ impl App {
 
         // Le moteur fait ce qu'il fait par défaut : ramasser ce qui se porte, ouvrir les portes.
         let Some(item) = self.scene.reachables().get(target.form) else { return };
+        if &item.kind == b"TERM" {
+            // Un OnActivate qui a pris la main est déjà sorti plus haut.
+            if !self.talk_menu_open() && self.menu.open_terminal(&self.scene.contents, target.form) {
+                self.pressed.clear();
+                self.set_mouse_capture(false);
+            } else {
+                self.notice = Some(("Terminal inaccessible".into(), Instant::now()));
+            }
+            return;
+        }
         if &item.kind == b"FURN" {
             let position = item.position;
             self.sit_on(target.form, position);
@@ -3606,7 +3617,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
-                if !self.console.open && self.message_box.is_some() && amount != 0.0 {
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some()) && amount != 0.0 {
                     self.talk_key(if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown });
                     return;
                 }
