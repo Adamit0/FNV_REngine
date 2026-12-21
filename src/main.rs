@@ -46,6 +46,7 @@
 //!   --ao-debug               affiche l'occlusion seule, en niveaux de gris
 //!   --ombres <texels>        finesse des ombres portées (0 les éteint, défaut 2048)
 //!   --expo <facteur>         corrige la luminosité, 1 laissant décider l'heure (défaut 1)
+//!   --ciel <rendu>           atmosphere (défaut) ou original
 //!   --bloom <force>          débordement des sources vives : 0 l'éteint (défaut 1)
 //!   --vent <force>           vent, en multiple de celui de la météo : 0 le coupe (défaut 1)
 //!   --bench <n>              chronomètre n images hors écran puis quitte
@@ -91,7 +92,7 @@ use game::menu::options::{Input as OptionInput, Section};
 use game::tile::{Library, SystemColors, Tiles};
 use game::player::{self, Mode, Movement, Player};
 use game::script;
-use game::sky::Sky;
+use game::sky::{Sky, SkyMode};
 use game::terrain::HeightField;
 use game::wake::{Staging, Wake};
 use render::ui::{self, DrawList};
@@ -152,6 +153,7 @@ struct Options {
     expo: f32,
     /// Force du bloom. `0` l'éteint.
     bloom: f32,
+    sky_mode: SkyMode,
     /// Force du vent, en multiple de celle de la météo. `0` fige la végétation.
     vent: f32,
     size: (u32, u32),
@@ -220,6 +222,7 @@ impl Default for Options {
             shadows: render::SHADOW_RESOLUTION,
             models: None,
             expo: 1.0,
+            sky_mode: SkyMode::default(),
             bloom: 1.0,
             vent: 1.0,
             god: false,
@@ -354,6 +357,7 @@ fn parse_args() -> Result<Options, String> {
                 opts.shadows = parse_i32(next("--ombres")?, "--ombres")?.clamp(0, 8192) as u32;
             }
             "--expo" => opts.expo = parse_f32(next("--expo")?, "--expo")?.clamp(0.05, 8.0),
+            "--ciel" | "--sky" => opts.sky_mode = next("--ciel")?.parse()?,
             "--bloom" => opts.bloom = parse_f32(next("--bloom")?, "--bloom")?.clamp(0.0, 4.0),
             "--vent" | "--wind" => opts.vent = parse_f32(next("--vent")?, "--vent")?.clamp(0.0, 8.0),
             "--bench" => opts.bench = Some(parse_i32(next("--bench")?, "--bench")?.max(1) as u32),
@@ -504,6 +508,7 @@ OPTIONS
                            (défaut : 2048 ; 0 les éteint)
   --expo <facteur>         corrige la luminosité, en multiple de l'exposition que
                            l'heure commande (défaut : 1)
+  --ciel <rendu>           atmosphere (défaut) ou original, aussi dans la console avec ciel
   --bloom <force>          débordement des sources vives (défaut : 1 ; 0 l'éteint)
   --vent <force>           force du vent qui fait ployer l'herbe et le feuillage, en
                            multiple de celle de la météo (défaut : 1 ; 0 le coupe)
@@ -2201,6 +2206,15 @@ impl App {
                 });
             }
 
+            Cmd::Ciel(mode) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.sky_mode = mode;
+                self.console.print(match mode {
+                    SkyMode::Original => "Ciel extérieur d’origine.",
+                    SkyMode::Atmosphere => "Ciel extérieur avec diffusion atmosphérique.",
+                });
+            }
+
             Cmd::Yeux(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.eyes.enabled = enabled;
@@ -3437,6 +3451,7 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(attrs).expect("création de la fenêtre impossible"));
         let mut renderer = pollster::block_on(Renderer::new(window.clone()));
+        renderer.sky_mode = self.opts.sky_mode;
         renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
         renderer.set_shadows(self.opts.shadows);
         renderer.set_tonemap(self.opts.expo, self.opts.bloom);

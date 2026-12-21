@@ -27,7 +27,7 @@ use winit::window::Window;
 use crate::formats::ini::Ini;
 use crate::formats::nif::{BlendMode, SubMeshAnimation};
 use crate::game::display::{Display, Scale};
-use crate::game::sky::Atmosphere;
+use crate::game::sky::{Atmosphere, SkyMode};
 use crate::vfs::VirtualFileSystem;
 use camera::{Camera, FrameUniform, SceneLight};
 use particles::ParticleSystem;
@@ -1208,6 +1208,8 @@ pub struct Renderer {
     pipelines: [wgpu::RenderPipeline; PIPELINE_COUNT],
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
+    atmosphere_pipeline: wgpu::RenderPipeline,
+    pub sky_mode: SkyMode,
     /// Les nuages et la lune que le plugin lui donne.
     sky_textures: SkyTextures,
 
@@ -1477,20 +1479,20 @@ impl Renderer {
         // les textures que le plugin donne à la météo.
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader ciel"),
-            source: wgpu::ShaderSource::Wgsl(shaders::sky_shader().into()),
+            source: wgpu::ShaderSource::Wgsl(sky::shader().into()),
         });
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Sky Pipeline Layout"),
             bind_group_layouts: &[&camera_bind_group_layout, &sky_textures.layout],
             push_constant_ranges: &[],
         });
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_sky = |entry_point| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Sky Pipeline"),
             layout: Some(&sky_layout),
             vertex: wgpu::VertexState { module: &sky_shader, entry_point: "vs_main", buffers: &[] },
             fragment: Some(wgpu::FragmentState {
                 module: &sky_shader,
-                entry_point: "fs_main",
+                entry_point,
                 targets: &scene_targets(wgpu::BlendState::REPLACE, true),
             }),
             primitive: wgpu::PrimitiveState::default(),
@@ -1506,6 +1508,9 @@ impl Renderer {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+
+        let sky_pipeline = make_sky("fs_main");
+        let atmosphere_pipeline = make_sky("fs_atmosphere");
 
         // Buffer d'instances vide au départ : `finalize_scene` le dimensionne une fois la
         // scène connue.
@@ -1536,6 +1541,8 @@ impl Renderer {
             debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
             pipelines,
             sky_pipeline,
+            atmosphere_pipeline,
+            sky_mode: SkyMode::default(),
             sky_textures,
             camera,
             atmosphere,
@@ -2855,7 +2862,12 @@ impl Renderer {
 
         // Le ciel en premier : il donne le fond sur lequel le brouillard fera fondre le décor
         // lointain, et son dégradé doit être exactement la couleur vers laquelle celui-ci tend.
-        pass.set_pipeline(&self.sky_pipeline);
+        // En intérieur, le fond est la brume de la pièce, sans astre.
+        let sky = match (self.here, self.sky_mode) {
+            (0, SkyMode::Atmosphere) => &self.atmosphere_pipeline,
+            _ => &self.sky_pipeline,
+        };
+        pass.set_pipeline(sky);
         pass.set_bind_group(1, &self.sky_textures.bind_group, &[]);
         pass.draw(0..3, 0..1);
         stats.draw_calls = 1;

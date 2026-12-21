@@ -16,6 +16,26 @@ use crate::formats::esm::{
     Climate, EsmContents, MOON_PHASES, Weather, cloud_layer, sky_color, sky_time,
 };
 
+/// Le choix du rendu ne change ni la météo ni l'heure de la partie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkyMode {
+    Original,
+    #[default]
+    Atmosphere,
+}
+
+impl std::str::FromStr for SkyMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_lowercase().as_str() {
+            "original" => Ok(Self::Original),
+            "atmosphere" | "atmosphère" => Ok(Self::Atmosphere),
+            _ => Err("Le ciel attend original ou atmosphere.".into()),
+        }
+    }
+}
+
 /// Rapport temps réel / temps de jeu quand le plugin ne déclare pas `TimeScale`.
 ///
 /// C'est la valeur livrée par Fallout New Vegas : une seconde réelle vaut trente secondes de jeu,
