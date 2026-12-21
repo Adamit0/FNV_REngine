@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T11:48:45Z",
+  "updated": "2026-12-21T12:06:00Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Reprendre la scène chez Doc sans perdre les consignes",
-      "detail": "Je vérifie la position et la vitesse du joueur sur le canapé. Je compare aussi les consignes de Doc avant et après deux chargements aux étapes 80, 110 et 115.",
-      "stamp": "2026-12-21T11:48:45Z",
-      "ref": "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b"
+      "task": "Tester une sauvegarde juste avant la première question de Doc",
+      "detail": "Je vérifie la reprise de la quête à trois étapes et les réponses au clavier. Les deux branches du siège sont déjà sur le fork.",
+      "stamp": "2026-12-21T12:06:00Z",
+      "ref": "10e12fe59f486dd495e3bbcda60f283534feb83e"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T12:06:00Z",
+      "tests",
+      "Après une téléportation, les yeux du joueur sont à la même hauteur qu’en partant debout. Écart précédent de 45 unités. Vérifié sous Linux et Wine.",
+      "5d54fd2877343036b3bd26a41811531c02846f92",
+      "fork"
+    ],
+    [
+      "2026-12-21T12:06:00Z",
+      "tests",
+      "La sauvegarde native retient le siège si le même meuble est disponible à cet endroit. Les deux exécutables relisent la partie de l’autre.",
+      "10e12fe59f486dd495e3bbcda60f283534feb83e",
+      "fork"
+    ],
     [
       "2026-12-21T11:48:45Z",
       "tests",
