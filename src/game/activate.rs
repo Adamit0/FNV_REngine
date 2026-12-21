@@ -121,13 +121,22 @@ pub struct Target {
     pub distance: f32,
 }
 
+/// Le centre de visée suit le corps. La référence conserve la position du plugin, qui sert
+/// encore à retirer l'instance du monde et à restaurer une sauvegarde.
+struct Entry {
+    item: Activatable,
+    centre: [f32; 3],
+    radius: f32,
+}
+
 /// Les objets activables de la zone chargée, rangés pour être retrouvés vite.
 #[derive(Default)]
 pub struct Reachables {
-    items: Vec<Activatable>,
+    items: Vec<Entry>,
     /// Case de la grille -> rangs des objets qui s'y trouvent.
     grid: HashMap<(i32, i32), Vec<u32>>,
     by_form: HashMap<u32, u32>,
+    by_body: HashMap<u32, u32>,
     /// Portée du bras, lue dans les `GMST` du plugin.
     reach: f32,
     /// Libellés du plugin, pour composer l'invite dans la langue de l'installation.
@@ -155,23 +164,56 @@ impl Reachables {
     }
 
     pub fn get(&self, form: u32) -> Option<&Activatable> {
-        self.by_form.get(&form).map(|&i| &self.items[i as usize])
+        self.by_form.get(&form).map(|&i| &self.items[i as usize].item)
     }
 
     /// Ajoute un objet activable.
     pub fn add(&mut self, item: Activatable) {
         let index = self.items.len() as u32;
         self.by_form.insert(item.form, index);
-        // Un objet ne couvre jamais plus de quatre cases : son rayon de visée est cent fois plus
-        // petit qu'une case.
         let (centre, radius) = item.sphere();
+        self.items.push(Entry { item, centre, radius });
+        self.insert_in_grid(index, centre, radius);
+    }
+
+    fn insert_in_grid(&mut self, index: u32, centre: [f32; 3], radius: f32) {
         let (lo, hi) = span(centre, radius);
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
-                self.grid.entry((gx, gy)).or_default().push(index);
+                // Conserver l'ordre de chargement en cas de cibles à égale distance.
+                let cell = self.grid.entry((gx, gy)).or_default();
+                let slot = cell.partition_point(|&i| i < index);
+                cell.insert(slot, index);
             }
         }
-        self.items.push(item);
+    }
+
+    pub fn bind_body(&mut self, body: u32, form: u32) {
+        if let Some(&index) = self.by_form.get(&form) {
+            self.by_body.insert(body, index);
+        }
+    }
+
+    /// Seuls les objets qui franchissent un bord de case demandent de retoucher la grille.
+    pub fn move_body(&mut self, body: u32, centre: [f32; 3]) {
+        let Some(&index) = self.by_body.get(&body) else { return };
+        let entry = &mut self.items[index as usize];
+        let radius = entry.radius;
+        let (lo, hi) = span(entry.centre, radius);
+        entry.centre = centre;
+        if (lo, hi) == span(centre, radius) {
+            return;
+        }
+        for gx in lo.0..=hi.0 {
+            for gy in lo.1..=hi.1 {
+                let Some(cell) = self.grid.get_mut(&(gx, gy)) else { continue };
+                cell.retain(|&i| i != index);
+                if cell.is_empty() {
+                    self.grid.remove(&(gx, gy));
+                }
+            }
+        }
+        self.insert_in_grid(index, centre, radius);
     }
 
     /// Ce que le regard rencontre en premier, s'il rencontre quelque chose.
@@ -229,11 +271,10 @@ impl Reachables {
                     if !seen.insert(index) {
                         continue;
                     }
-                    let item = &self.items[index as usize];
+                    let Entry { ref item, centre: target, radius } = self.items[index as usize];
                     if hidden(item.form) {
                         continue;
                     }
-                    let (target, radius) = item.sphere();
                     let Some(along) = ray_hits_sphere(eye, forward, target, radius) else {
                         continue;
                     };
@@ -371,6 +412,28 @@ mod tests {
 
     fn nothing_hidden(_: u32) -> bool {
         false
+    }
+
+    #[test]
+    fn moving_between_cells_keeps_neighbours_and_the_original_reference() {
+        let mut targets = Reachables::new(&esm());
+        let start = [-GRID_STEP, GRID_STEP, 0.0];
+        targets.add(portable(11, start, "Boîte", 3));
+        targets.add(portable(12, start, "Voisine", 1));
+        targets.bind_body(0, 11);
+        let down = [0.0, 0.0, -1.0];
+        let old = [-GRID_STEP, GRID_STEP, 75.0];
+        let new = [GRID_STEP, -GRID_STEP, 75.0];
+        targets.move_body(0, [GRID_STEP, -GRID_STEP, 0.0]);
+        assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 12);
+        assert_eq!(targets.aim(new, down, &nothing_hidden).unwrap().count, 3);
+        assert_eq!(targets.shoot(new, down, 200.0, &nothing_hidden).unwrap().0, 11);
+        assert!(targets.aim(new, down, &|id| id == 11).is_none());
+        assert_eq!(targets.get(11).unwrap().position, start);
+        targets.move_body(0, start);
+        assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 11);
+        assert!(targets.aim(new, down, &nothing_hidden).is_none());
+        assert_eq!(targets.grid.len(), 4);
     }
 
     #[test]
