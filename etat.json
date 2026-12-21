@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T08:35:07Z",
+  "updated": "2026-12-21T08:55:18Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Brancher les terminaux sur le moteur",
-      "detail": "Je vérifie les notes, les sous-menus et les refus de lecture dans les fichiers d’origine.",
-      "stamp": "2026-12-21T08:35:07Z",
-      "ref": "1e7609414f87783ddd04adc0f324cf312eecc3c0"
+      "task": "Vérifier les notes et les sous-menus",
+      "detail": "Dans le moteur local, j’ai testé le clavier, la molette et les clics. J’isole un problème de visée quand le bureau et le terminal se superposent.",
+      "stamp": "2026-12-21T08:55:18Z",
+      "ref": "04b51ee8ccac0b59a48082a2bfabf166519ecaa8"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T08:55:18Z",
+      "tests",
+      "Lecteur local sur 96 répertoires et 315 pages. Aucun texte hors cadre dans ce parcours.",
+      "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
+      "amont"
+    ],
     [
       "2026-12-21T08:35:07Z",
       "code",
