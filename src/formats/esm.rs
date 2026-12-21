@@ -4736,6 +4736,27 @@ mod tests {
         });
     }
 
+    /// Un seul lot sur une petite pile reproduit le coût des lots imbriqués
+    /// par Rayon quand plusieurs tests lisent le même plugin en parallèle.
+    #[test]
+    fn a_full_land_batch_fits_on_a_small_worker_stack() {
+        let raw = compressed(&[42; 4096]);
+        let mut file = Vec::new();
+        for id in 0..256 {
+            push_record(&mut file, b"LAND", id, FLAG_COMPRESSED, &raw);
+        }
+        let mut pool = rayon::ThreadPoolBuilder::new().num_threads(4);
+        if !cfg!(debug_assertions) {
+            pool = pool.stack_size(256 * 1024);
+        }
+        pool.build().unwrap().install(|| {
+            let mut batch = terrain::Batch::default();
+            for pos in (0..file.len()).step_by(HEADER_SIZE + raw.len()) {
+                assert_eq!(batch.take(&file, pos).unwrap(), [42; 4096]);
+            }
+        });
+    }
+
     #[test]
     fn prefetched_land_keeps_order_cell_and_world_across_batches() {
         let mut worlds = Vec::new();
