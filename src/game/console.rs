@@ -16,6 +16,7 @@ use crate::render::ui::{Align, Color, DrawList, FontId, Rect};
 
 use super::menu::Palette;
 use super::player::Mode;
+use super::sky::SkyMode;
 
 /// Lignes de journal conservées. Au-delà, les plus anciennes s'effacent.
 const MAX_LINES: usize = 240;
@@ -64,6 +65,7 @@ pub enum Cmd {
     Reflets(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
+    Ciel(SkyMode),
     Yeux(bool),
     Pupilles(Option<u8>),
     /// Aperçu du taux de perfusion, sans modifier la santé.
@@ -268,6 +270,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "ciel" => match args.as_slice() {
+            [mode] => mode.parse().map(Cmd::Ciel),
+            _ => Err("Utilisez ciel original ou ciel atmosphere.".into()),
+        },
+
         "yeux" => match args.as_slice() {
             [v] if v.eq_ignore_ascii_case("on") => Ok(Cmd::Yeux(true)),
             [v] if v.eq_ignore_ascii_case("off") => Ok(Cmd::Yeux(false)),
@@ -379,6 +386,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("ciel original|atmosphere", "changer le rendu du ciel extérieur"),
     ("yeux on|off", "cornée, film lacrymal et iris réactif"),
     ("pupilles auto|0..100", "ouverture automatique ou aperçu du minimum au maximum"),
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
@@ -654,6 +662,17 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn sky_mode_requires_one_known_choice() {
+        assert_eq!(parse("ciel Original"), Ok(Cmd::Ciel(SkyMode::Original)));
+        for cmd in ["ciel atmosphere", "ciel ATMOSPHÈRE"] {
+            assert_eq!(parse(cmd), Ok(Cmd::Ciel(SkyMode::Atmosphere)));
+        }
+        for cmd in ["ciel", "ciel inconnu", "ciel original atmosphere"] {
+            assert!(parse(cmd).is_err());
+        }
     }
 
     #[test]

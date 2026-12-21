@@ -10,6 +10,12 @@ use crate::formats::esm::{MOON_PHASES, cloud_layer};
 use crate::render::texture::{self, PreparedTexture, TextureManager};
 use crate::vfs::VirtualFileSystem;
 
+/// Le second point d'entrée partage le triangle, les projections et
+/// les textures du ciel d'origine. Un seul est dessiné par image.
+pub(super) fn shader() -> String {
+    super::shaders::sky_shader() + include_str!("atmosphere.wgsl")
+}
+
 /// Combien de textures le shader de ciel échantillonne : les couches de nuages, plus la lune.
 const TEXTURE_COUNT: usize = cloud_layer::COUNT + 1;
 
