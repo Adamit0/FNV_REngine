@@ -239,19 +239,20 @@ impl CollisionWorld {
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);
-        // Une même case peut être visitée plusieurs fois par un gros objet ; le test de sphère
-        // ci-dessous est assez bon marché pour qu'un dédoublonnage coûterait plus qu'il ne
-        // rapporte, mais un objet vu deux fois pousserait deux fois. D'où le suivi.
-        let mut seen: Vec<u32> = Vec::new();
+        // L'objet couvre un rectangle de cases, la requête aussi. Ne le visiter
+        // qu'au coin sud-ouest de leur intersection. S'il s'étend à gauche ou
+        // en dessous dans la requête, on l'a déjà vu. On garde ainsi l'ordre
+        // des contacts sans rechercher chaque numéro dans la liste des précédents.
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
                 for &index in cell {
-                    if seen.contains(&index) {
+                    let body = &self.bodies[index as usize];
+                    if (gx > lo.0 && body.position[0] - body.radius < gx as f32 * GRID_STEP)
+                        || (gy > lo.1 && body.position[1] - body.radius < gy as f32 * GRID_STEP)
+                    {
                         continue;
                     }
-                    seen.push(index);
-                    let body = &self.bodies[index as usize];
                     let span = body.radius + reach;
                     let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
                     if d2 <= span * span {
@@ -346,6 +347,10 @@ fn penetration(
     let la: [f32; 3] = local(a);
     let lb: [f32; 3] = local(b);
     let local_radius = radius / scale;
+    // Boîte de la capsule dans le repère de la coque. Un triangle entièrement
+    // d'un côté ne peut pas toucher, même par une arête ou par un sommet.
+    let lo: [f32; 3] = std::array::from_fn(|k| la[k].min(lb[k]) - local_radius);
+    let hi: [f32; 3] = std::array::from_fn(|k| la[k].max(lb[k]) + local_radius);
 
     let mut best: Option<([f32; 3], f32)> = None;
     for tri in &shape.triangles {
@@ -354,6 +359,12 @@ fn penetration(
             shape.vertices[tri[1] as usize],
             shape.vertices[tri[2] as usize],
         ];
+        if (0..3).any(|k| {
+            (p[0][k] < lo[k] && p[1][k] < lo[k] && p[2][k] < lo[k])
+                || (p[0][k] > hi[k] && p[1][k] > hi[k] && p[2][k] > hi[k])
+        }) {
+            continue;
+        }
         let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
         if best.is_none_or(|(_, d)| depth > d) {
             best = Some((normal, depth));
@@ -542,6 +553,54 @@ mod tests {
         let id = world.add_shape(&shape.0, &shape.1).expect("coque non vide");
         world.place(id, at, IDENTITY, 1.0);
         world
+    }
+
+    #[test]
+    fn either_end_of_the_capsule_can_graze_a_rotated_face() {
+        let quarter = [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]];
+        // Dans ce repère le haut de la capsule a un X inférieur à celui du bas.
+        for z in [10., 110.] {
+            let mut world = CollisionWorld::default();
+            let (v, t) = floor(12., 0.);
+            let shape = world.add_shape(&v, &t).unwrap();
+            world.place(shape, [0., 0., z], quarter, 2.);
+            let contact = world.resolve([6., 0., 0.], 10., 120.);
+            assert!((contact.position[0] - 10.).abs() < 0.01, "z = {z}");
+            assert!(world.sphere_contact([9.99, 0., z], 10.).is_some());
+            assert!(world.sphere_contact([10.01, 0., z], 10.).is_none());
+        }
+    }
+
+    #[test]
+    fn a_body_is_visited_once_even_if_the_query_starts_inside_its_grid_span() {
+        let mut world = CollisionWorld::default();
+        let (v, t) = floor(4. * GRID_STEP, 0.);
+        let shape = world.add_shape(&v, &t).unwrap();
+        for x in [-GRID_STEP, 0., 0., GRID_STEP] {
+            world.place(shape, [x, 0., 0.], IDENTITY, 1.);
+        }
+        // Les deux corps superposés sont distincts. Un corps vu de plusieurs
+        // cases ne doit en revanche pousser le joueur qu'une seule fois.
+        for reach in [0., 1., GRID_STEP, 4. * GRID_STEP] {
+            for x in [-0.5, 0., 0.5] {
+                let mut at = Vec::new();
+                world.for_each_nearby([x * GRID_STEP, 0., 0.], reach, |_, b| at.push(b.position[0]));
+                assert_eq!(at, [-GRID_STEP, 0., 0., GRID_STEP]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_lower_grid_edge_belongs_to_the_cell_that_starts_there() {
+        let mut world = CollisionWorld::default();
+        let vertices = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.]];
+        let shape = world.add_shape(&vertices, &[[0, 1, 2]]).unwrap();
+        for x in [-GRID_STEP, 0., GRID_STEP] {
+            world.place(shape, [x + 4., 4., 0.], IDENTITY, 1.);
+        }
+        let mut visits = 0;
+        world.for_each_nearby([0.; 3], 2. * GRID_STEP, |_, _| visits += 1);
+        assert_eq!(visits, 3);
     }
 
     /// Un mur posé à x = 500, tourné et grossi : le rayon le rencontre là où il est dans le monde,
