@@ -934,12 +934,21 @@ impl App {
     pub(crate) fn reconsider(&mut self, actor: u32) {
         // Ceux d'ailleurs attendront qu'on entre chez eux : leurs paquets ne mènent nulle part
         // qu'on puisse voir, et leurs positions sont dans un autre repère.
-        if !self.residents().iter().any(|&(r, _)| r == actor) {
-            return;
+        if self.residents().iter().any(|&(r, _)| r == actor) {
+            self.reconsider_resident(actor);
         }
+    }
+
+    /// Le parcours collectif connaît déjà les présents. Refaire cette liste pour
+    /// chacun d'eux rendrait chaque changement d'étape quadratique.
+    fn reconsider_resident(&mut self, actor: u32) {
         let contents = self.scene.contents.clone();
         let base = self.scene.machine.base_of(actor);
-        let Some(npc) = contents.resolved_actor(base) else { return };
+        // Sans modèle, ses paquets sont déjà complets. Inutile de copier le visage
+        // et l'inventaire de chaque habitant pour décider où il va.
+        let Some(actor_data) = contents.actors.get(&base) else { return };
+        let inherited = if actor_data.template == 0 { None } else { contents.resolved_actor(base) };
+        let npc = inherited.as_ref().unwrap_or(actor_data);
         if !npc.packages.iter().any(|p| contents.package_conditions.contains_key(p)) {
             return;
         }
@@ -996,7 +1005,7 @@ impl App {
     /// changer ce que leurs conditions lisent.
     pub(crate) fn reconsider_all(&mut self) {
         for (actor, _) in self.residents() {
-            self.reconsider(actor);
+            self.reconsider_resident(actor);
         }
     }
 
