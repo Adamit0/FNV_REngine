@@ -46,10 +46,22 @@ pub struct Message {
 
 /// Les conseils d'un script attendent leur tour derrière les messages immédiats.
 /// Le compteur ne tourne que pendant les images où le conseil peut se lire.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Notices(std::collections::VecDeque<(String, f32)>);
 
 impl Notices {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Une sauvegarde modifiée ne doit pas pouvoir bloquer la file.
+    pub fn restored(mut self) -> Self {
+        self.0.retain(|(line, left)| !line.trim().is_empty() && *left > 0.0 && *left <= 14.0);
+        self.0.truncate(8);
+        self
+    }
+
     pub fn push(&mut self, text: String) {
         if text.trim().is_empty() || self.0.iter().any(|(line, _)| *line == text) {
             return;
@@ -499,5 +511,14 @@ mod tests {
         assert_eq!(hints.current().unwrap().alpha, 1.0);
         hints.advance(2.0);
         assert!(hints.current().is_none());
+    }
+
+    #[test]
+    fn a_stale_notice_cannot_hold_up_the_next_one_on_load() {
+        let data = r#"[["bloqué",36000],["fini",0],[" ",2],["suite",0.25]]"#;
+        let mut hints = serde_json::from_str::<Notices>(data).unwrap().restored();
+        assert_eq!(hints.current().unwrap(), Message { text: "suite".into(), alpha: 0.25 });
+        hints.advance(0.25);
+        assert!(hints.is_empty());
     }
 }
