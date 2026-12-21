@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T09:11:06Z",
+  "updated": "2026-12-21T09:36:24Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Corriger la visée sur un terminal posé sur un meuble",
-      "detail": "Les deux programmes et le guide sont disponibles. À l’Abri 21, le bureau peut intercepter la touche E. Je mesure les angles concernés et je vérifie le tir séparément.",
-      "stamp": "2026-12-21T09:11:06Z",
-      "ref": "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668"
+      "task": "Contrôler les deux correctifs ensemble et examiner les captures à froid",
+      "detail": "Les deux branches sont relisibles séparément. Un plantage intermittent de capture se reproduit sur la base et la correction sous Linux avec Vulkan logiciel. Je mesure le temps réel de rendu.",
+      "stamp": "2026-12-21T09:36:24Z",
+      "ref": "7ea609a07fe4dc7609927abe31ab72dec7490896"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T09:36:24Z",
+      "code",
+      "La touche E distingue un terminal de son support. Les tests retrouvent 2 207 bonnes cibles sur 2 664 angles contre 1 648 auparavant. Les 77 372 tirs de contrôle gardent le même impact.",
+      "7ea609a07fe4dc7609927abe31ab72dec7490896",
+      "fork"
+    ],
+    [
+      "2026-12-21T09:36:24Z",
+      "code",
+      "Sans configuration explicite, le moteur retrouve les polices dans Data. Quatre menus donnent les mêmes captures avec et sans le fichier INI de test.",
+      "7071bc571ab04c923a3ec07fa2d927bb338f5130",
+      "fork"
+    ],
     [
       "2026-12-21T09:11:06Z",
       "release",
