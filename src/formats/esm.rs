@@ -24,6 +24,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub mod dialogue;
+mod terrain;
 
 pub use dialogue::{Condition, Info, Topic};
 
@@ -1731,6 +1732,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     let mut cell_form: u32 = 0;
     // Tampon réutilisé pour la décompression, pour ne pas réallouer à chaque record compressé.
     let mut scratch: Vec<u8> = Vec::new();
+    let mut terrain = terrain::Batch::default();
 
     // Résolution `LTEX -> TXST -> chemin` : les deux records peuvent apparaître dans n'importe
     // quel ordre, donc on relie les deux tables une fois le fichier entièrement parcouru.
@@ -1792,13 +1794,16 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
 
         // Corps du record, décompressé si nécessaire.
         let body: &[u8] = if flags & FLAG_COMPRESSED != 0 {
-            match decompress(raw, &mut scratch) {
-                Some(()) => &scratch,
-                None => {
-                    out.stats.decompression_failures += 1;
-                    continue;
-                }
+            // Pas de lecture anticipée pour le menu et les autres lectures par groupes.
+            if groups_wanted.is_none() && sig == b"LAND"
+                && let Some(bytes) = terrain.take(data, header_start)
+            {
+                scratch = bytes;
+            } else if decompress(raw, &mut scratch).is_none() {
+                out.stats.decompression_failures += 1;
+                continue;
             }
+            &scratch
         } else {
             raw
         };
@@ -4326,6 +4331,76 @@ mod tests {
         assert_eq!(esm.lands[0].grid, (-13, 2));
         assert_eq!(esm.lands[0].base_height, 512.0);
         assert_eq!(esm.lands[0].heights.len(), LAND_GRID * LAND_GRID);
+    }
+
+    #[test]
+    fn land_prefetch_declines_excessive_sizes_without_losing_the_next_record() {
+        let mut file = Vec::new();
+        let mut offsets = Vec::new();
+        for n in 0..8u8 {
+            let mut raw = compressed(&[n; 32]);
+            match n {
+                1 => raw[..4].copy_from_slice(&u32::MAX.to_le_bytes()),
+                2 => raw = compressed(&vec![0; 65_536]),
+                3 => raw[..4].copy_from_slice(&1u32.to_le_bytes()),
+                _ => {}
+            }
+            offsets.push(file.len());
+            push_record(&mut file, b"LAND", n.into(), FLAG_COMPRESSED, &raw);
+        }
+        rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(|| {
+            let mut batch = terrain::Batch::default();
+            for (n, pos) in offsets.into_iter().enumerate() {
+                let expected = (!(1..=3).contains(&n)).then(|| vec![n as u8; 32]);
+                assert_eq!(batch.take(&file, pos), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn prefetched_land_keeps_order_cell_and_world_across_batches() {
+        let mut worlds = Vec::new();
+        for world in 1..=2u32 {
+            let mut records = Vec::new();
+            for x in 0..134i32 {
+                let id = world * 1000 + 2 * x as u32;
+                let mut cell = Vec::new();
+                let mut grid = [0; 8];
+                grid[..4].copy_from_slice(&x.to_le_bytes());
+                push_subrecord(&mut cell, b"XCLC", &grid);
+                push_record(&mut records, b"CELL", id, 0, &cell);
+
+                let mut land = Vec::new();
+                let mut heights = vec![0; 4 + LAND_GRID * LAND_GRID];
+                heights[..4].copy_from_slice(&(id as f32).to_le_bytes());
+                push_subrecord(&mut land, b"VHGT", &heights);
+                if x == 3 {
+                    push_record(&mut records, b"LAND", id + 1, 0, &land);
+                    continue;
+                }
+                let mut raw = compressed(&land);
+                match x {
+                    4 => *raw.last_mut().unwrap() ^= 1, // somme erronée, données intactes
+                    5 => raw[0] ^= 1,                   // taille annoncée inexacte
+                    6 => raw.truncate(3),               // même la taille est incomplète
+                    _ => {}
+                }
+                push_record(&mut records, b"LAND", id + 1, FLAG_COMPRESSED, &raw);
+            }
+            push_group(&mut worlds, GRUP_WORLD_CHILDREN, world, &records);
+        }
+        let mut file = Vec::new();
+        push_group(&mut file, GRUP_TOP, u32::from_le_bytes(*b"WRLD"), &worlds);
+        // La lecture filtrée garde le chemin séquentiel et sert ici de témoin.
+        let serial = parse_groups(&file, Some(&[b"WRLD"]));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let full = pool.install(|| parse_groups(&file, None));
+        assert_eq!(full.stats.decompression_failures, 2);
+        assert_eq!(full.lands.len(), 266);
+        assert_eq!(full.lands.len(), serial.lands.len());
+        for (a, b) in full.lands.iter().zip(&serial.lands) {
+            assert_eq!((a.worldspace, a.grid, a.base_height), (b.worldspace, b.grid, b.base_height));
+        }
     }
 
     /// Une cellule intérieure n'a pas de XCLC : les coordonnées de la cellule extérieure
