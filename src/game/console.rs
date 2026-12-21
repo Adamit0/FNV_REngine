@@ -12,6 +12,7 @@
 //! C'est ce qui permet de tester l'analyse de toutes les commandes sans ouvrir de fenêtre ni de
 //! GPU, et c'est `main` qui décide ensuite quoi en faire.
 
+use crate::render::effects::Effect;
 use crate::render::ui::{Align, Color, DrawList, FontId, Rect};
 
 use super::menu::Palette;
@@ -66,6 +67,8 @@ pub enum Cmd {
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
     Ciel(SkyMode),
+    /// Aperçu devant la caméra à un âge donné en millisecondes.
+    Effet(Effect, u16),
     Yeux(bool),
     Pupilles(Option<u8>),
     /// Aperçu du taux de perfusion, sans modifier la santé.
@@ -273,6 +276,18 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "effet" => {
+            let (kind, ms) = match args.as_slice() {
+                [kind] => (kind, 0),
+                [kind, age] => (kind, age.parse::<u16>().map_err(|_| "Âge attendu en millisecondes.")?),
+                _ => return Err("Utilisez effet <matière> [ms], par exemple effet métal 80.".into()),
+            };
+            let effect: Effect = kind.parse()?;
+            if ms >= effect.duration_ms() {
+                return Err(format!("Cet effet est terminé à {} ms.", effect.duration_ms()));
+            }
+            Ok(Cmd::Effet(effect, ms))
+        }
         "ciel" => match args.as_slice() {
             [mode] => mode.parse().map(Cmd::Ciel),
             _ => Err("Utilisez ciel original ou ciel atmosphere.".into()),
@@ -390,6 +405,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
     ("ciel original|atmosphere", "changer le rendu du ciel extérieur"),
+    ("effet <nom> [ms]", "terre, pierre, bois, métal, verre, eau, sang, canon, explosion"),
     ("yeux on|off", "cornée, film lacrymal et iris réactif"),
     ("pupilles auto|0..100", "ouverture automatique ou aperçu du minimum au maximum"),
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
@@ -666,6 +682,16 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn effect_preview_needs_a_live_instant() {
+        assert_eq!(parse("effet MÉTAL 80"), Ok(Cmd::Effet(Effect::Metal, 80)));
+        assert_eq!(parse("effet eau"), Ok(Cmd::Effet(Effect::Water, 0)));
+        assert_eq!(parse("effet canon 239"), Ok(Cmd::Effet(Effect::Muzzle, 239)));
+        for cmd in ["effet", "effet ? 30", "effet eau -10", "effet canon 240", "effet bois 10 20"] {
+            assert!(parse(cmd).is_err());
+        }
     }
 
     #[test]

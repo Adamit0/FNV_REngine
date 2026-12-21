@@ -371,7 +371,7 @@ pub fn identity_instance(alpha_threshold: f32, flags: u32) -> InstanceRaw {
 /// taille, pas la signification des champs.
 /// La taille du tableau de lumières vient de Rust : les deux déclarations doivent coïncider au
 /// bit près, et la dupliquer à la main dans le WGSL serait un décalage d'uniforme en attente.
-fn frame_uniform() -> String {
+pub(super) fn frame_uniform() -> String {
     format!(
         "const MAX_LIGHTS: u32 = {}u;\nconst CASCADES: i32 = {};\n{FRAME_UNIFORM}",
         super::camera::MAX_LIGHTS,
