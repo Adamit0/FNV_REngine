@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T12:21:26Z",
+  "updated": "2026-12-21T12:34:08Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier F5 et F9 pendant une question",
-      "detail": "Je vérifie que la réponse surlignée revient, que le script de la réplique reste exécuté une seule fois et que le prochain choix est disponible.",
-      "stamp": "2026-12-21T12:21:26Z",
-      "ref": "0b6e5ac15cf7677dd867241093677e54c184113f"
+      "task": "Tester la version combinée chez Doc",
+      "detail": "Je vérifie le trajet du canapé au choix des compétences dans les archives Linux et Windows, puis les six correctifs sur la base de Pain.",
+      "stamp": "2026-12-21T12:34:08Z",
+      "ref": "41328b3dd5d3d97bc05bb961953453b15c32c666"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T12:34:08Z",
+      "tests",
+      "F5 sur la deuxième réponse, puis F9. Le même choix revient devant Doc assis. La quête avance de 80 à 85 puis 90.",
+      "41328b3dd5d3d97bc05bb961953453b15c32c666",
+      "fork"
+    ],
+    [
+      "2026-12-21T12:34:08Z",
+      "tests",
+      "Le chargement ferme les quatre écrans de création sans valider le menu de la partie quittée.",
+      "5485a101fb718f1f835f40d543b57ce05c3806f4",
+      "fork"
+    ],
     [
       "2026-12-21T12:21:26Z",
       "tests",
