@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T07:03:04Z",
+  "updated": "2026-12-21T07:23:24Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier le réveil et les visages animés",
-      "detail": "Correction des boutons transmise à Claude. Je compare le rendu de la peau, les clignements et le cadrage en position assise.",
-      "stamp": "2026-12-21T07:03:04Z",
-      "ref": "f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954"
+      "task": "Replacer les coiffures et vérifier le lissage",
+      "detail": "Le cadrage et les messages sont dans la préversion. Je vérifie les coiffures avec et sans chapeau sur les modèles qui ont leur propre rotation.",
+      "stamp": "2026-12-21T07:23:24Z",
+      "ref": "40d1b788f79195057071b331f9316273cdf2fb9d"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T07:23:24Z",
+      "release",
+      "La visée retrouve le visage assis et les questions gardent leurs boutons à l’écran. Les deux archives et le guide ont été retéléchargés et vérifiés.",
+      "v0.3.0-reveil.1",
+      "Réveil et messages"
+    ],
+    [
+      "2026-12-21T07:23:24Z",
+      "tests",
+      "550 tests Linux, 548 sous Wine et 21 sur données installées par système. Les deux exécutables extraits ont produit la même image du réveil à quatre secondes sur le même pilote logiciel.",
+      "40d1b788f79195057071b331f9316273cdf2fb9d",
+      "fork"
+    ],
     [
       "2026-12-21T07:03:04Z",
       "tests",
@@ -721,6 +735,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-reveil.1",
+      "2026-12-21T07:22:58Z",
+      "Réveil et messages",
+      "555d279dea5329e27ea6e54e6e5615aec46ec3da",
+      [
+        "REngine-Reveil-Windows-x64.zip",
+        "REngine-Reveil-Linux-x64.tar.gz",
+        "Reveil-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-steam.1",
       "2026-12-21T06:19:13Z",
