@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T16:06:29Z",
+  "updated": "2026-12-21T16:44:49Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier les animations en boucle de l’enseigne du saloon",
-      "detail": "Les quatre parcours du guide Goodsprings ont été relus dans les archives extraites. Je distingue maintenant les mouvements répétés de l’enseigne des animations déclenchées par une interaction.",
-      "stamp": "2026-12-21T16:06:29Z",
-      "ref": "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca"
+      "task": "Vérifier le ciel et les décors après les deux fusions",
+      "detail": "L’enseigne, les éoliennes et le drapeau bougent dans les essais locaux. Les portes restent au repos. Je compare le ciel d’origine au nouveau rendu sur les mêmes vues de Goodsprings.",
+      "stamp": "2026-12-21T16:44:49Z",
+      "ref": "1002df7de7aa9532800422eef9ec4b614ff1b379"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T16:44:49Z",
+      "upstream",
+      "La branche principale de Pain reprend le dialogue après F9 sans relancer la salutation.",
+      "52873b159b187bee0a36c3d1d0e2f90267f3e2f8",
+      "base"
+    ],
+    [
+      "2026-12-21T16:44:49Z",
+      "upstream",
+      "Le bouton OK valide le nom du personnage à la souris sur la branche principale de Pain.",
+      "27d69fab54dcd625e7d7580af7c800a0f254e6df",
+      "base"
+    ],
     [
       "2026-12-21T16:06:29Z",
       "tests",
