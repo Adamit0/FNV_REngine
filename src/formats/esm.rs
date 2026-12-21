@@ -897,6 +897,31 @@ pub enum ItemKind {
 pub const ITEM_KINDS: [ItemKind; 5] =
     [ItemKind::Weapon, ItemKind::Apparel, ItemKind::Aid, ItemKind::Misc, ItemKind::Ammo];
 
+/// Le titre d'une note est dans `FULL`. Son contenu dépend du type indiqué par `DATA` :
+/// le même champ `TNAM` contient du texte ou, pour un enregistrement, un FormID.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    Text(String),
+    Image(String),
+    Recording { topic: u32, speaker: u32 },
+}
+
+fn parse_note(body: &[u8]) -> Option<Note> {
+    match *subrecord(body, b"DATA")?.first()? {
+        1 => {
+            let text = string_subrecord(body, b"TNAM")?;
+            // Le plugin français mêle les fins de ligne Windows et Unix.
+            (!text.trim().is_empty()).then(|| Note::Text(text.replace("\r\n", "\n").replace('\r', "\n")))
+        }
+        2 => string_subrecord(body, b"XNAM").filter(|s| !s.trim().is_empty()).map(Note::Image),
+        3 => Some(Note::Recording {
+            topic: u32_subrecord(body, b"TNAM").filter(|&id| id != 0)?,
+            speaker: u32_subrecord(body, b"SNAM").filter(|&id| id != 0)?,
+        }),
+        _ => None,
+    }
+}
+
 /// Un objet qu'on peut porter : ce que le Pip-Boy en affiche.
 ///
 /// Le nom n'est pas ici : il vit dans [`EsmContents::names`], comme celui de tout record.
@@ -1405,6 +1430,8 @@ pub struct EsmContents {
     /// Ce qui se ramasse et se porte, indexé par FormID : armes, vêtements, nourriture,
     /// munitions, clés, notes et le reste. Voir [`parse_item`].
     pub items: HashMap<u32, Item>,
+    /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
+    pub notes: HashMap<u32, Note>,
     /// Listes de niveau (`LVLI`), indexées par FormID.
     pub leveled_items: HashMap<u32, Vec<LeveledEntry>>,
     /// Paquets d'IA (`PACK`), indexés par FormID.
@@ -2287,6 +2314,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
+                }
+                if sig == b"NOTE" && let Some(note) = parse_note(body) {
+                    out.notes.insert(form_id, note);
                 }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));
@@ -3441,6 +3471,30 @@ fn f32_at(data: &[u8], offset: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_has_a_title_and_a_separate_body_even_without_a_model() {
+        let mut file = Vec::new();
+        for (id, kind, key, value) in [
+            (1, 1, b"TNAM", &b"Cl\xe9\r\n\r\nEtage\n2\0"[..]),
+            (2, 2, b"XNAM", b"plan.dds\0"),
+            (3, 3, b"TNAM", b"ABCD"),
+            (4, 1, b"TNAM", b" \0"),
+            (5, 2, b"TNAM", b"autre\0"),
+        ] {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"FULL", b"Indice\0");
+            push_subrecord(&mut body, key, value);
+            push_subrecord(&mut body, b"DATA", &[kind]);
+            push_record(&mut file, b"NOTE", id, 0, &body);
+        }
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.items.len(), 5);
+        assert_eq!(esm.names[&1], "Indice");
+        assert_eq!(esm.notes.len(), 2);
+        assert_eq!(esm.notes[&1], Note::Text("Clé\n\nEtage\n2".into()));
+        assert_eq!(esm.notes[&2], Note::Image("plan.dds".into()));
+    }
 
     fn push_record(out: &mut Vec<u8>, sig: &[u8; 4], form_id: u32, flags: u32, body: &[u8]) {
         out.extend_from_slice(sig);

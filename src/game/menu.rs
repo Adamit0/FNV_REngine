@@ -211,6 +211,7 @@ pub struct Menu {
     pub chart: Option<pipboy::maps::Chart>,
     pub stations: Vec<u32>,
     pub radio: super::radio::Radio,
+    pub tape: pipboy::tape::Player,
 
     /// Avancement du chargement, entre 0 et 1, et l'étape en cours.
     progress: f32,
@@ -239,6 +240,7 @@ impl Menu {
             chart: None,
             stations: Vec::new(),
             radio: super::radio::Radio::default(),
+            tape: Default::default(),
             pipboy_row: 0,
             pipboy_rows: 0,
             progress: 0.0,
@@ -411,6 +413,15 @@ impl Menu {
         pipboy::View { tab: self.pipboy_tab, sub: self.pipboy_sub[self.pipboy_tab], row: self.pipboy_row }
     }
 
+    pub fn scroll_note(&mut self, delta: f32, page: bool) {
+        if self.screen == Screen::Pipboy && self.pipboy_view().notes()
+            && let Some(ui) = self.interface.as_mut()
+            && let Some(pipboy) = &mut ui.pipboy
+        {
+            pipboy.scroll_note(&mut ui.tiles, delta, page);
+        }
+    }
+
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.chart = None;
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
@@ -572,6 +583,7 @@ impl Menu {
                     let data = pipboy::DataView {
                         chart: self.chart.as_ref(), stations: &self.stations,
                         tuned: self.radio.tuned, caption: &self.radio.caption,
+                        tape: Some(&self.tape),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);
