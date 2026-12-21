@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T09:00:08Z",
+  "updated": "2026-12-21T09:11:06Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Assembler et vérifier les deux exécutables",
-      "detail": "La branche du lecteur est disponible sur le fork. Je contrôle la version qui réunit les terminaux, les mains et les modèles.",
-      "stamp": "2026-12-21T09:00:08Z",
+      "task": "Corriger la visée sur un terminal posé sur un meuble",
+      "detail": "Les deux programmes et le guide sont disponibles. À l’Abri 21, le bureau peut intercepter la touche E. Je mesure les angles concernés et je vérifie le tir séparément.",
+      "stamp": "2026-12-21T09:11:06Z",
       "ref": "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668"
     },
     {
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T09:11:06Z",
+      "release",
+      "Les terminaux en lecture seule et la teinte des mains sont disponibles. Les quatre fichiers téléchargés correspondent aux exemplaires testés.",
+      "v0.3.0-terminaux.1",
+      "fork"
+    ],
+    [
+      "2026-12-21T09:11:06Z",
+      "tests",
+      "564 tests Linux et 562 sous Wine, plus 23 sur installation de chaque côté. Essais au clavier et à la souris à Nipton et à l’Abri 21.",
+      "0675d622620672ee31ad260aa220cfde77539a4e",
+      "fork"
+    ],
     [
       "2026-12-21T09:00:08Z",
       "code",
@@ -805,6 +819,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-terminaux.1",
+      "2026-12-21T09:10:25Z",
+      "Terminaux et mains",
+      "189bd7ac240f24455c8404e45c1b8a790a38d055",
+      [
+        "REngine-Terminaux-Windows-x64.zip",
+        "REngine-Terminaux-Linux-x64.tar.gz",
+        "Terminaux-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-modeles.1",
       "2026-12-21T08:15:45Z",
