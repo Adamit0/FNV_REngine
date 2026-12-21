@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Ramassage et physique
+
+[Préversion v0.3.0-objets.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-objets.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/3f3c1593317d79e9338dffc99893b3e207de4d0f)
+
+Après une poussée, la visée et le tir suivent l’objet jusqu’à sa position de repos. Le moteur envoie aussi la dernière position du corps si celui-ci tombe sous le sol et revient sur la carte. Le guide explique comment refaire l’essai à Goodsprings.
+
+- [Windows x64, ZIP](v0.3.0-objets.1/REngine-Objets-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-objets.1/REngine-Objets-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-objets.1/Objets-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-objets.1/SHA256SUMS.txt)
+
+Les deux correctifs indépendants partent de 04b51ee. [Ramassage](https://github.com/Adamit0/FNV_REngine/commit/0834f40fe2f14d5f7c7ecd0d4ab9f27e577673cd) · [Dernière pose](https://github.com/Adamit0/FNV_REngine/commit/12a31b88d46dccb19a4c0b274419764b549fe702).
+
+Préversion non signée du fork, sans fichiers du jeu. Utilisez votre propre installation. Tests sur une sélection française sous Linux et Wine. Windows natif reste à vérifier. Sur Vulkan logiciel, une capture à froid peut échouer sous charge, y compris sur la base de départ.
+
 ## Visée et texte des menus
 
 [Préversion v0.3.0-visee.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visee.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/fa4b3cad8fa02845ac3003f89e38798162fb5257)
