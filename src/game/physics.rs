@@ -30,6 +30,8 @@ use crate::game::collision::CollisionWorld;
 use crate::game::player::UNITS_PER_METRE;
 use crate::game::terrain::HeightField;
 
+mod contacts;
+
 /// Distance au joueur au-delà de laquelle un corps ne peut ni se réveiller ni rester éveillé.
 ///
 /// Trente mètres : de quoi voir bouger ce qu'on vient de bousculer, et de quoi qu'une boîte
@@ -136,6 +138,7 @@ struct Solid {
     /// rendu partage, mais plus rien ne le bouge ni ne le réveille.
     retired: bool,
     awake: bool,
+    supported: bool,
     /// Temps passé sous les seuils d'immobilité.
     still: f32,
 }
@@ -147,11 +150,14 @@ pub struct PhysicsWorld {
     gravity: f32,
     /// Corps dont la pose a changé à la dernière image : c'est la seule liste que le rendu relit.
     moved: Vec<u32>,
+    /// Voisins à portée et paires à examiner. Réutilisés d'une image à l'autre.
+    nearby: Vec<usize>,
+    pairs: Vec<(usize, usize)>,
 }
 
 impl PhysicsWorld {
     pub fn new(gravity: f32) -> Self {
-        Self { bodies: Vec::new(), gravity, moved: Vec::new() }
+        Self { gravity, ..Self::default() }
     }
 
     /// Inscrit une référence libre de bouger et renvoie son numéro.
@@ -201,6 +207,7 @@ impl PhysicsWorld {
             placed: position,
             retired: false,
             awake: false,
+            supported: false,
             still: 0.0,
         });
         (self.bodies.len() - 1) as u32
@@ -208,6 +215,42 @@ impl PhysicsWorld {
 
     pub fn body_count(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// Point en coordonnées monde, impulsion en masse × unités de jeu par seconde.
+    /// Le tir fournit un point sur la sphère de visée, parfois hors de la boîte :
+    /// borner le levier évite qu'une balle tangente donne un couple démesuré.
+    pub fn impulse(&mut self, body: u32, point: [f32; 3], momentum: [f32; 3]) -> bool {
+        let index = body as usize;
+        let Some(target) = self.bodies.get(index) else { return false };
+        let strength = dot(momentum, momentum);
+        if target.retired || !strength.is_finite() || strength <= 0.0 || !point.iter().all(|x| x.is_finite()) {
+            return false;
+        }
+        let lever = target.lever(point);
+        if !target.awake {
+            self.wake_above(index);
+        }
+        let target = &mut self.bodies[index];
+        target.awake = true;
+        target.still = 0.0;
+        push(target, lever, momentum);
+        true
+    }
+
+    /// Suivre les appuis vers le haut, avant que le support ne soit déplacé ou retiré.
+    /// Le tas reste endormi au chargement et le parcours ne dépend pas de l'ordre des références.
+    fn wake_above(&mut self, index: usize) {
+        let mut pending = vec![index];
+        while let Some(lower) = pending.pop() {
+            for upper in 0..self.bodies.len() {
+                let b = &self.bodies[upper];
+                if !b.awake && !b.retired && b.rests_on(&self.bodies[lower]) {
+                    self.bodies[upper].awake = true;
+                    pending.push(upper);
+                }
+            }
+        }
     }
 
     /// Retire du monde le corps d'une référence posée à `placed`, et rend son numéro.
@@ -221,6 +264,7 @@ impl PhysicsWorld {
             .bodies
             .iter()
             .position(|b| !b.retired && distance2(b.placed, placed) < RETIRE_TOLERANCE * RETIRE_TOLERANCE)?;
+        self.wake_above(index);
         let body = &mut self.bodies[index];
         body.retired = true;
         body.awake = false;
@@ -273,34 +317,89 @@ impl PhysicsWorld {
         }
 
         let reach2 = SIMULATION_REACH * SIMULATION_REACH;
+        self.nearby.clear();
         for index in 0..self.bodies.len() {
-            if self.bodies[index].retired {
+            let body = &self.bodies[index];
+            if body.retired {
                 continue;
             }
-            let near = distance2(self.bodies[index].position, walker.feet) <= reach2;
-            if near {
+            if distance2(body.position, walker.feet) <= reach2 {
+                self.nearby.push(index);
                 self.shove(index, &walker);
-                // Relever les corps avant les sous-pas : celui qui se rendort pendant le
-                // dernier contact doit encore transmettre sa pose de repos au rendu.
-                if self.bodies[index].awake {
-                    self.moved.push(index as u32);
-                }
-            } else if self.bodies[index].awake {
-                // Trop loin pour être vu : on l'endort là où il en est. Le laisser tourner
-                // reviendrait à simuler toute la Mojave pour un caillou que personne ne regarde.
+            } else if body.awake {
                 self.sleep(index);
                 self.moved.push(index as u32);
             }
         }
 
+        // Une poussée peut réveiller un appui d'indice inférieur déjà examiné.
+        for &index in &self.nearby {
+            if self.bodies[index].awake {
+                self.moved.push(index as u32);
+            }
+        }
         let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let h = (dt / steps as f32).min(SUBSTEP);
         for _ in 0..steps {
+            if self.moved.is_empty() {
+                break;
+            }
+            self.substep(h, solid, ground);
+        }
+    }
+
+    fn substep(&mut self, h: f32, world: &CollisionWorld, ground: &HeightField) {
+        for i in 0..self.moved.len() {
+            let index = self.moved[i] as usize;
+            if self.bodies[index].awake {
+                self.integrate(index, h, world);
+            }
+        }
+
+        // Ne comparer que les corps actifs à leurs voisins. Figer les paires avant
+        // de résoudre les chocs évite de compter deux fois un corps juste réveillé.
+        self.pairs.clear();
+        for &id in &self.moved {
+            let i = id as usize;
+            let a = &self.bodies[i];
+            if !a.awake {
+                continue;
+            }
+            for &j in &self.nearby {
+                let b = &self.bodies[j];
+                if (i < j || !b.awake) && a.near(b) {
+                    self.pairs.push((i.min(j), i.max(j)));
+                }
+            }
+        }
+
+        for _ in 0..SOLVER_PASSES {
             for i in 0..self.moved.len() {
                 let index = self.moved[i] as usize;
-                if self.bodies[index].awake {
-                    self.integrate(index, h, solid, ground);
+                if self.bodies[index].awake && self.solve_contacts(index, world, ground) {
+                    self.bodies[index].supported = true;
                 }
+            }
+            for pair in 0..self.pairs.len() {
+                let (i, j) = self.pairs[pair];
+                let (left, right) = self.bodies.split_at_mut(j);
+                let (a, b) = (&mut left[i], &mut right[0]);
+                let before = (a.awake, b.awake);
+                contacts::solve(a, b);
+                for (k, woke) in [(i, !before.0 && a.awake), (j, !before.1 && b.awake)] {
+                    if woke {
+                        self.wake_above(k);
+                        if !self.moved.contains(&(k as u32)) {
+                            self.moved.push(k as u32);
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..self.moved.len() {
+            let index = self.moved[i] as usize;
+            if self.bodies[index].awake {
+                self.finish_step(index, h);
             }
         }
     }
@@ -341,48 +440,53 @@ impl PhysicsWorld {
         // pas la faire décoller. Un joueur immobile pousse quand même un peu, sans quoi un objet
         // dans lequel on s'est arrêté resterait planté dans le personnage.
         let approach = dot(walker.velocity, direction).max(0.0) + SLEEP_SPEED * 2.0;
-        let body = &mut self.bodies[index];
-        // La quantité de mouvement disponible est plafonnée : c'est ce qui fait qu'une capsule
-        // s'envole là où une moto grogne à peine.
-        let speed = approach.min(PUSH_IMPULSE * body.inverse_mass);
-
-        body.awake = true;
-        body.still = 0.0;
-        for a in 0..3 {
-            body.velocity[a] += direction[a] * speed;
-        }
-        // Un peu de rotation : un objet poussé du pied part en tournant, jamais en glissant à
-        // plat. L'axe est vertical croisé avec la poussée, soit un basculement vers l'avant.
-        let lever = cross([0.0, 0.0, 1.0], direction);
-        for a in 0..3 {
-            body.spin[a] += lever[a] * speed * body.inverse_mass.min(1.0);
+        // Ne pas ajouter à chaque image la vitesse complète du joueur à un objet
+        // qui file déjà devant lui. Pousser à hauteur du pied fait aussi basculer la boîte.
+        let closing = approach.min(PUSH_IMPULSE * body.inverse_mass) - dot(body.velocity, direction);
+        if closing > 0.0 {
+            let momentum = (closing / body.inverse_mass).min(PUSH_IMPULSE);
+            self.impulse(index as u32, axis, scaled(direction, momentum));
         }
     }
 
-    /// Un sous-pas : pesanteur, déplacement, contacts, puis sommeil éventuel.
-    fn integrate(&mut self, index: usize, dt: f32, world: &CollisionWorld, ground: &HeightField) {
-        {
-            let body = &mut self.bodies[index];
-            body.velocity[2] -= self.gravity * dt;
-            for a in 0..3 {
-                body.position[a] += body.velocity[a] * dt;
+    fn integrate(&mut self, index: usize, dt: f32, world: &CollisionWorld) {
+        let body = &mut self.bodies[index];
+        body.supported = false;
+        body.velocity[2] -= self.gravity * dt;
+        let turn = |h| orthonormalise(&integrate_rotation(&body.rotation, body.spin, h));
+        let mut rotation = turn(dt);
+        let travel = scaled(body.velocity, dt);
+        let mut fraction = 1.0_f32;
+        // Un coin peut traverser entièrement une table entre deux poses. Balayer
+        // les coins rapides et les arrêter du bon côté, à portée du solveur.
+        let reach = CONTACT_RADIUS * 0.5;
+        let motion = dot(travel, travel).sqrt() + body.radius * dot(body.spin, body.spin).sqrt() * dt;
+        if motion > reach && world.body_count() != 0 {
+            for corner in body.local_corners() {
+                let offset = rotate(&body.rotation, corner);
+                let from = add(body.position, offset);
+                let delta = add(travel, sub(rotate(&rotation, corner), offset));
+                let len = dot(delta, delta).sqrt();
+                if len > reach && let Some(hit) = world.ray(from, scaled(delta, len.recip()), len) {
+                    fraction = fraction.min(((hit - reach) / len).max(0.0));
+                }
             }
-            let spin = body.spin;
-            body.rotation = orthonormalise(&integrate_rotation(&body.rotation, spin, dt));
-
-            let linear = (1.0 - LINEAR_DAMPING * dt).max(0.0);
-            let angular = (1.0 - ANGULAR_DAMPING * dt).max(0.0);
-            for a in 0..3 {
-                body.velocity[a] *= linear;
-                body.spin[a] *= angular;
+            if fraction < 1.0 {
+                rotation = turn(dt * fraction);
             }
         }
+        body.position = add(body.position, scaled(travel, fraction));
+        body.rotation = rotation;
 
-        let mut touched = false;
-        for _ in 0..SOLVER_PASSES {
-            touched |= self.solve_contacts(index, world, ground);
+        let linear = (1.0 - LINEAR_DAMPING * dt).max(0.0);
+        let angular = (1.0 - ANGULAR_DAMPING * dt).max(0.0);
+        for a in 0..3 {
+            body.velocity[a] *= linear;
+            body.spin[a] *= angular;
         }
+    }
 
+    fn finish_step(&mut self, index: usize, dt: f32) {
         let body = &mut self.bodies[index];
         // Passé sous le monde : le corps a traversé quelque chose, on le rend à sa pose d'origine
         // plutôt que de le laisser tomber pour l'éternité.
@@ -392,12 +496,11 @@ impl PhysicsWorld {
             return;
         }
 
-        let body = &mut self.bodies[index];
         let slow = dot(body.velocity, body.velocity) < SLEEP_SPEED * SLEEP_SPEED
             && dot(body.spin, body.spin) < SLEEP_SPIN * SLEEP_SPIN;
         // Un corps ne s'endort qu'appuyé sur quelque chose : lent en plein vol, c'est le sommet
         // d'une trajectoire, pas un objet posé.
-        body.still = match slow && touched {
+        body.still = match slow && body.supported {
             true => body.still + dt,
             false => 0.0,
         };
@@ -408,40 +511,53 @@ impl PhysicsWorld {
 
     /// Une passe du solveur : contacts aux huit coins, impulsions, puis dégagement du plus profond.
     ///
-    /// Les impulsions s'appliquent contact par contact — un coin qui rebondit ne doit pas empêcher
-    /// les autres de le faire — mais le **dégagement** ne retient que le plus profond. Sommer les
-    /// huit éjecterait à la verticale une boîte simplement posée à plat, dont les quatre coins bas
-    /// sont enfoncés du même cheveu.
+    /// Deux coins à la même profondeur sur un plan forment un seul appui. Les traiter
+    /// l'un après l'autre donnait toujours le premier coup au même coin et faisait
+    /// basculer une pile de boîtes pourtant centrée. Pour le dégagement, garder
+    /// l'enfoncement maximal au lieu d'ajouter ceux des quatre coins d'une face.
     fn solve_contacts(
         &mut self,
         index: usize,
         world: &CollisionWorld,
         ground: &HeightField,
     ) -> bool {
-        let corners = self.corners(index);
+        let body = &self.bodies[index];
+        let corners = body.local_corners().map(|c| add(body.position, rotate(&body.rotation, c)));
         let mut deepest: Option<([f32; 3], f32)> = None;
         let mut touched = false;
+        let mut patch: Option<([f32; 3], f32, [f32; 3], f32)> = None;
 
         for corner in corners {
             let mut contacts: [Option<([f32; 3], f32)>; 2] = [None, None];
             // Le relief d'abord : c'est le sol de la Mojave, celui que 80 % des objets touchent.
-            if let Some(height) = ground.height_at(corner[0], corner[1]) {
-                if corner[2] < height {
-                    contacts[0] = Some((ground_normal(ground, corner), height - corner[2]));
-                }
+            if let Some(height) = ground.height_at(corner[0], corner[1]) && corner[2] < height {
+                contacts[0] = Some((ground_normal(ground, corner), height - corner[2]));
             }
             // Puis le décor solide : planchers, tables, rochers — tout ce qui passe au-dessus.
             contacts[1] = world.sphere_contact(corner, CONTACT_RADIUS);
 
             for (normal, depth) in contacts.into_iter().flatten() {
-                touched = true;
-                self.apply_impulse(index, corner, normal);
+                touched |= normal[2] > 0.5;
+                if let Some((n, d, sum, count)) = &mut patch
+                    && dot(*n, normal) > 0.9999 && (*d - depth).abs() < 0.001
+                {
+                    *sum = add(*sum, corner);
+                    *count += 1.0;
+                } else {
+                    if let Some((n, _, sum, count)) = patch {
+                        contacts::respond(&mut self.bodies[index], None, scaled(sum, 1.0 / count), n);
+                    }
+                    patch = Some((normal, depth, corner, 1.0));
+                }
                 if deepest.is_none_or(|(_, d)| depth > d) {
                     deepest = Some((normal, depth));
                 }
             }
         }
 
+        if let Some((n, _, sum, count)) = patch {
+            contacts::respond(&mut self.bodies[index], None, scaled(sum, 1.0 / count), n);
+        }
         if let Some((normal, depth)) = deepest {
             let body = &mut self.bodies[index];
             for a in 0..3 {
@@ -451,68 +567,21 @@ impl PhysicsWorld {
         touched
     }
 
-    /// Impulsion normale et frottement tangentiel en un point de contact.
-    fn apply_impulse(&mut self, index: usize, at: [f32; 3], normal: [f32; 3]) {
-        let body = &mut self.bodies[index];
-        let lever = sub(at, body.position);
-        let point_velocity = add(body.velocity, cross(body.spin, lever));
-        let approach = dot(point_velocity, normal);
-        if approach >= 0.0 {
-            return; // le coin s'éloigne déjà : le dégagement suffira
-        }
-
-        // Masse effective au point de contact : la masse du corps plus ce que son inertie oppose
-        // à la rotation que l'impulsion lui imprimerait.
-        let angular = cross(apply_inertia(body, cross(lever, normal)), lever);
-        let denominator = body.inverse_mass + dot(normal, angular);
-        if denominator <= 1e-9 {
-            return;
-        }
-
-        // Un contact lent ne rebondit pas : voir `RESTITUTION_FLOOR`. Le seuil se mesure sur la
-        // vitesse d'approche, pas sur l'enfoncement, qui n'est qu'une conséquence.
-        let bounce = match -approach > RESTITUTION_FLOOR {
-            true => body.restitution,
-            false => 0.0,
-        };
-        let magnitude = -(1.0 + bounce) * approach / denominator;
-        push(body, lever, scaled(normal, magnitude));
-
-        // Frottement : la part de la vitesse qui glisse le long de la surface, freinée jusqu'à
-        // concurrence de ce que la loi de Coulomb autorise.
-        let point_velocity = add(body.velocity, cross(body.spin, lever));
-        let sliding = sub(point_velocity, scaled(normal, dot(point_velocity, normal)));
-        let speed2 = dot(sliding, sliding);
-        if speed2 < 1e-6 {
-            return;
-        }
-        let tangent = normalise(sliding);
-        let angular = cross(apply_inertia(body, cross(lever, tangent)), lever);
-        let denominator = body.inverse_mass + dot(tangent, angular);
-        if denominator <= 1e-9 {
-            return;
-        }
-        let limit = body.friction * magnitude;
-        let along = (-dot(point_velocity, tangent) / denominator).clamp(-limit, limit);
-        push(body, lever, scaled(tangent, along));
-    }
-
-    /// Les huit coins de la boîte, dans le monde.
-    fn corners(&self, index: usize) -> [[f32; 3]; 8] {
-        let body = &self.bodies[index];
-        std::array::from_fn(|i| {
-            let local: [f32; 3] =
-                std::array::from_fn(|a| match i >> a & 1 { 0 => -body.half[a], _ => body.half[a] });
-            add(body.position, rotate(&body.rotation, local))
-        })
-    }
-
     fn sleep(&mut self, index: usize) {
         let body = &mut self.bodies[index];
         body.awake = false;
         body.still = 0.0;
+        body.supported = false;
         body.velocity = [0.0; 3];
         body.spin = [0.0; 3];
+    }
+}
+
+impl Solid {
+    fn local_corners(&self) -> [[f32; 3]; 8] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|a| if i >> a & 1 == 0 { -self.half[a] } else { self.half[a] })
+        })
     }
 }
 
@@ -659,6 +728,96 @@ mod tests {
         }
         ground
     }
+    #[test]
+    fn an_off_centre_shot_turns_only_the_body_that_was_hit() {
+        let mut world = PhysicsWorld::new(0.0);
+        let id = crate_at(&mut world, 5.0, 2.0);
+        let hit = [0.0, 2.0, 5.0];
+        let impulse = [60.0, 0.0, 0.0];
+        assert!(!world.impulse(99, hit, impulse));
+        assert!(!world.impulse(id, [f32::NAN; 3], impulse));
+        assert!(!world.impulse(id, hit, [0.0; 3]));
+        assert!(!world.impulse(id, hit, [f32::INFINITY; 3]));
+        assert_eq!(world.awake_count(), 0);
+        assert!(world.impulse(id, hit, impulse));
+        assert_eq!(world.bodies[0].velocity, [30.0, 0.0, 0.0]);
+        assert!(world.bodies[0].spin[2] < 0.0);
+        world.retire_at([0.0, 0.0, 5.0]);
+        assert!(!world.impulse(id, hit, impulse));
+        assert_eq!(world.awake_count(), 0);
+    }
+
+    #[test]
+    fn a_collision_transfers_momentum_once_and_respects_both_masses() {
+        for reverse in [false, true] {
+            let mut world = PhysicsWorld::new(0.0);
+            let (a, b) = if reverse {
+                let b = crate_at(&mut world, 100.0, 3.0);
+                (crate_at(&mut world, 110.5, 1.0), b)
+            } else {
+                (crate_at(&mut world, 110.5, 1.0), crate_at(&mut world, 100.0, 3.0))
+            };
+            world.impulse(a, [0.0, 0.0, 110.5], [0.0, 0.0, -120.0]);
+            let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
+            world.step(SUBSTEP, away, &CollisionWorld::default(), &HeightField::default());
+            let before = -120.0 * (1.0 - LINEAR_DAMPING * SUBSTEP);
+            let va = world.bodies[a as usize].velocity[2];
+            let vb = world.bodies[b as usize].velocity[2];
+            assert!((va + 3.0 * vb - before).abs() < 0.01);
+            assert!((va - vb + 0.4 * before).abs() < 0.01);
+            assert_eq!(world.moved(), &[a, b]);
+        }
+    }
+
+    #[test]
+    fn a_neighbouring_stack_is_not_supported_by_the_same_plate() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        let rotation = [[c, -c, 0.0], [c, c, 0.0], [0.0, 0.0, 1.0]];
+        let bounds = ([-24.0, -1.0, -1.0], [24.0, 1.0, 1.0]);
+        for p in [[0., 0., 5.], [-2., 2., 3.], [0., 0., 3.], [0., 0., 1.]] {
+            world.add(&motion(1.0), bounds, p, rotation, 1.0);
+        }
+        world.retire_at([0., 0., 1.]);
+        assert!(world.bodies[0].awake && world.bodies[2].awake);
+        assert!(!world.bodies[1].awake);
+    }
+
+    #[test]
+    fn a_sliding_contact_exchanges_tangential_momentum_only_with_friction() {
+        for grip in [0.0, 0.8] {
+            let mut world = PhysicsWorld::new(0.0);
+            crate_at(&mut world, 5.0, 1.0);
+            crate_at(&mut world, 15.0, 1.0);
+            world.bodies[0].friction = grip;
+            world.impulse(1, [0., 0., 15.], [30., 0., -90.]);
+            let (a, b) = world.bodies.split_at_mut(1);
+            contacts::solve(&mut a[0], &mut b[0]);
+            let gained = a[0].velocity[0];
+            assert_eq!(gained > 0.0, grip != 0.0);
+            assert!((gained + b[0].velocity[0] - 30.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_fast_fall_stops_on_a_thin_table() {
+        let mut walls = CollisionWorld::default();
+        let verts = [[-80., -80., 20.], [80., -80., 20.], [80., 80., 20.], [-80., 80., 20.]];
+        let shape = walls.add_shape(&verts, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        walls.place(shape, [0.0; 3], IDENTITY, 1.0);
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let id = crate_at(&mut world, 121.0, 1.0);
+        world.impulse(id, [0., 0., 121.], [0., 0., -300.]);
+        let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
+        let ground = flat_ground();
+        for _ in 0..180 {
+            world.step(1.0 / 60.0, away, &walls, &ground);
+        }
+        let z = world.bounding_sphere(id).0[2];
+        assert!((z - (25.0 + CONTACT_RADIUS)).abs() < 0.2, "la boîte finit à {z}");
+        assert_eq!(world.awake_count(), 0);
+    }
+
 
     #[test]
     fn a_displaced_item_is_collected_at_its_visible_position() {
@@ -740,6 +899,58 @@ mod tests {
         assert_eq!(world.moved(), &[body]);
         world.step(1.0 / 60.0, away, &walls, &ground);
         assert!(world.moved().is_empty());
+    }
+
+    #[test]
+    fn removing_the_middle_crate_drops_only_what_it_carried() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let base = crate_at(&mut world, 5.0, 10.0);
+        let middle = crate_at(&mut world, 15.0, 10.0);
+        let top = crate_at(&mut world, 25.0, 1.0);
+        let other = crate_at(&mut world, 50.0, 1.0);
+        let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
+        let (walls, ground) = (CollisionWorld::default(), flat_ground());
+        world.step(1.0 / 60.0, away, &walls, &ground);
+        assert!(world.moved().is_empty());
+        assert_eq!(world.retire_at([0.0, 0.0, 15.0]), Some(middle));
+        let mut last_pose = None;
+        for _ in 0..180 {
+            world.step(1.0 / 60.0, away, &walls, &ground);
+            assert!(!world.moved().contains(&middle));
+            assert!(!world.moved().contains(&other));
+            if world.moved().contains(&top) {
+                last_pose = Some(world.model_matrix(top));
+            }
+        }
+        let z = |id| world.bounding_sphere(id).0[2];
+        assert!((z(top) - 15.0).abs() < 0.2, "caisse du haut à {}", z(top));
+        assert!((z(base) - 5.0).abs() < 0.2);
+        assert_eq!(last_pose, Some(world.model_matrix(top)));
+        assert_eq!(world.awake_count(), 0);
+        assert!(world.moved().is_empty());
+    }
+
+    #[test]
+    fn falling_crates_settle_on_one_another_in_either_insertion_order() {
+        for heights in [[5.0, 19.0, 32.0], [32.0, 19.0, 5.0]] {
+            let mut world = PhysicsWorld::new(GRAVITY);
+            let ids = heights.map(|z| crate_at(&mut world, z, 2.0));
+            for body in &mut world.bodies {
+                body.awake = true;
+            }
+            let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
+            let (walls, ground) = (CollisionWorld::default(), flat_ground());
+            for _ in 0..300 {
+                world.step(1.0 / 60.0, away, &walls, &ground);
+            }
+            for (i, id) in ids.into_iter().enumerate() {
+                let [x, y, z] = world.bounding_sphere(id).0;
+                let level = if heights[0] == 5.0 { i } else { 2 - i };
+                assert!((z - (5 + level * 10) as f32).abs() < 0.3, "niveau {level} à {z}");
+                assert!(x.hypot(y) < 0.5, "glissement de la pile : {x}, {y}");
+            }
+            assert_eq!(world.awake_count(), 0);
+        }
     }
 
     /// Une boîte réveillée en l'air tombe, puis s'arrête sur le relief et finit par s'endormir.
