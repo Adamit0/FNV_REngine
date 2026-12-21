@@ -214,7 +214,7 @@ impl NameScreen {
     }
 }
 
-fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
+pub(super) fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
     let Some(list) = list else { return Vec::new() };
     hot.iter()
         .filter_map(|spot| Some((spot.rect, list.items.iter().position(|&item| item == spot.tile)?)))

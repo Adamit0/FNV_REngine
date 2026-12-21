@@ -151,6 +151,7 @@ pub struct Interface {
     tag_skills: Option<super::chargen::ChoiceScreen>,
     traits: Option<super::chargen::ChoiceScreen>,
     reflectron: Option<super::reflectron::ReflectronScreen>,
+    terminal: Option<super::terminal::Panel>,
 }
 
 impl Interface {
@@ -166,6 +167,7 @@ impl Interface {
         let tag_skills = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::TagSkills);
         let traits = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::Traits);
         let reflectron = super::reflectron::ReflectronScreen::build(&mut tiles);
+        let terminal = super::terminal::Panel::build(&mut tiles);
         println!(
             "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}, Reflectron {}.",
             yes(start.is_some()),
@@ -179,7 +181,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron, terminal }
     }
 }
 
@@ -199,6 +201,7 @@ pub struct Menu {
     hot: Vec<(Rect, usize)>,
     /// Les sujets du dialogue ou les boutons de la boîte de message, sous la souris.
     talk_hot: Vec<(Rect, usize)>,
+    pub terminal: Option<super::terminal::Reader>,
     /// Onglet courant du Pip-Boy.
     pipboy_tab: usize,
     /// Sous-onglet choisi dans chaque onglet : on retrouve « Aide » en revenant aux objets.
@@ -235,6 +238,7 @@ impl Menu {
             selected: 0,
             hot: Vec::new(),
             talk_hot: Vec::new(),
+            terminal: None,
             pipboy_tab: 0,
             pipboy_sub: [0, 0, pipboy::QUESTS],
             chart: None,
@@ -412,6 +416,20 @@ impl Menu {
         self.interface.as_ref().and_then(|ui| ui.message.as_ref()).map_or(1, |m| m.pages)
     }
 
+    pub fn open_terminal(&mut self, esm: &EsmContents, form: u32) -> bool {
+        if self.interface.as_ref().is_none_or(|ui| ui.terminal.is_none()) {
+            return false;
+        }
+        self.talk_hot.clear();
+        self.terminal = super::terminal::Reader::open(esm, form);
+        self.terminal.is_some()
+    }
+
+    /// Ne pas appliquer un second clic aux lignes de l'écran précédent.
+    pub fn clear_talk_hits(&mut self) {
+        self.talk_hot.clear();
+    }
+
     /// L'onglet, le sous-onglet et la ligne choisis dans le Pip-Boy.
     pub fn pipboy_view(&self) -> pipboy::View {
         pipboy::View { tab: self.pipboy_tab, sub: self.pipboy_sub[self.pipboy_tab], row: self.pipboy_row }
@@ -480,6 +498,10 @@ impl Menu {
         match screen {
             Screen::Playing => {
                 self.talk_hot.clear();
+                if let (Some(reader), Some(panel), Some(data)) = (&mut self.terminal, &mut interface.terminal, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, reader);
+                    return;
+                }
                 // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de
                 // l'écran, là où sont les jauges.
                 if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine && hud_state.choice.is_none()) {
