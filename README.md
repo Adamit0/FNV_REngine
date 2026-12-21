@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Voix et réglages
+
+[Préversion v0.3.0-voix.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-voix.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/225b50265da2805aeee1c5959d441f4c3b499d2f)
+
+Le moteur retrouve 11 819 fichiers de voix supplémentaires sur l’index français testé. Sur Radio New Vegas, 196 annonces sur 196 produisent un signal à la sortie du mixeur, contre 75 auparavant. Sous Linux, les réglages et les polices sont lus même si la casse de `Fallout_default.ini` a changé.
+
+- [Windows x64, ZIP](v0.3.0-voix.1/REngine-Voix-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-voix.1/REngine-Voix-Linux-x64.tar.gz)
+- [Guide des voix, PDF](v0.3.0-voix.1/Voix-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-voix.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part, puis lancez le programme avec `--play --sans-intro --save-dir Essai --menu radio`. La liste des stations dépend de votre partie et de votre position. Pour voir le réveil chez Doc, retirez `--menu radio`.
+
+Les deux changements sont indépendants sur la base de Pain [17cfa71](https://github.com/PainDe0Mie/FNV_REngine/commit/17cfa715288e69483ff58f65cd879683559bed65) et sur la version avec les visages [2750053](https://github.com/Adamit0/FNV_REngine/commit/275005301a45ea468cc214507b83a75e7bcd0455). Les programmes incluent les visages, [les voix](https://github.com/Adamit0/FNV_REngine/commit/330592b1dcd98ccbf29b27920c3aa0acc4718bbe) et [les réglages](https://github.com/Adamit0/FNV_REngine/commit/83f8deeabdf4a69146a4af5e49922a435fd4f721).
+
+Préversion non signée, sans données du jeu. Tests sous Linux et avec Windows sous Wine sur une installation partielle. L’essai du mixeur appelle les réponses directement. Windows natif et l’écoute sur haut-parleurs restent à vérifier.
+
 ## Les visages des personnages
 
 [Préversion v0.3.0-visages.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visages.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/275005301a45ea468cc214507b83a75e7bcd0455)
