@@ -2782,6 +2782,13 @@ impl App {
     }
 
     fn apply_effects(&mut self, effects: Vec<game::script::Effect>) {
+        // Un script peut réactiver plusieurs habitants d'un coup. Les remettre
+        // en scène avant la prochaine interaction, même sans image entre les deux.
+        if effects.iter().any(|effect| matches!(effect,
+            game::script::Effect::Shown { form, .. } if self.scene.machine.facts_of(*form).is_some()
+        )) && let Some(renderer) = self.renderer.as_mut() {
+            self.scene.sync_cast(renderer, self.dialogue.as_ref());
+        }
         for effect in effects {
             if self.apply_talk_effect(&effect) {
                 continue;

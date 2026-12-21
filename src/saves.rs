@@ -631,6 +631,9 @@ impl App {
         self.last_feet = s.feet;
         if let Some(r) = &mut self.renderer {
             r.set_camera_pose(self.player.eye(&self.scene.movement), s.yaw, s.pitch);
+            // Les commandes peuvent viser avant la première image. Un acteur que la
+            // sauvegarde a réactivé doit déjà figurer parmi les habitants de la scène.
+            self.scene.sync_cast(r, self.dialogue.as_ref());
         }
         self.last_frame = Instant::now();
         println!(
