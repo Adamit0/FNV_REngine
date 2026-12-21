@@ -1,0 +1,3 @@
+833b3363d7f9999b1743b853988a4cfff5e785c8911fa4b0d54409db66ada874  REngine-Goodsprings-Windows-x64.zip
+85ec6c87184c0cec54f541b17052a65dcc4e2aa042bf13a1350c91dec0fe3e8e  REngine-Goodsprings-Linux-x64.tar.gz
+5b17eb7133801972a265b63f98d0b3ce9924a32712ef458b18c0b597505ed791  Goodsprings-REngine.pdf

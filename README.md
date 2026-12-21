@@ -1,5 +1,17 @@
 # REngine pour Windows et Linux x64
 
+## Du réveil au saloon de Goodsprings
+
+[Préversion v0.3.0-goodsprings.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-goodsprings.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca)
+
+Avancez les répliques du réveil à la souris et cliquez sur OK pour choisir un nom. Les conseils attendent la fin d’une conversation. Une sauvegarde garde le temps de lecture restant. À l’entrée du saloon, le personnage regarde vers la salle.
+
+Dans le dossier `v0.3.0-goodsprings.1`, choisissez l’archive de votre système. Le guide en deux pages et les commandes du fichier LIRE-MOI permettent de vérifier ces changements. Votre propre installation du jeu est nécessaire.
+
+[Nom](https://github.com/Adamit0/FNV_REngine/commit/c1d7368bc477df8546b0986bcd0266b1ec223b90) · [Salutation](https://github.com/Adamit0/FNV_REngine/commit/1002df7de7aa9532800422eef9ec4b614ff1b379) · [Portes](https://github.com/Adamit0/FNV_REngine/commit/f865ee5fb9a460f9b163b47fe1cbee0b8aba3679) · [Commandes](https://github.com/Adamit0/FNV_REngine/commit/a4321993e8db028bde31945d564ef6f6ffc65d92) · [Conseils](https://github.com/Adamit0/FNV_REngine/commit/748cdd1def330a6d941c00e661c0ce9a242d8f46) · [Reprise](https://github.com/Adamit0/FNV_REngine/commit/2e43969040934a3aa251916244f29d2fc60e25ce) · [Clic](https://github.com/Adamit0/FNV_REngine/commit/27aa72f419b81d257f3e91973f160a418bdbe187) · [Créatures](https://github.com/Adamit0/FNV_REngine/commit/0d6dc5103553e3653d2ec1fa90ee64d328dbf8d6)
+
+Les archives contiennent huit correctifs et le même travail sous la forme d’un seul patch pour `ab792a6`. Cette préversion non signée du fork précède le travail sur les yeux et la riposte des ennemis. Essais sous Linux et Wine, sur une installation française partielle.
+
 ## Créer son personnage chez Doc
 
 [Préversion v0.3.0-creation.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-creation.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/ab792a61bc530d672a39c88ca2da1bb54e456644)
