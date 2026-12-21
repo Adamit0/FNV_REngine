@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T11:19:48Z",
+  "updated": "2026-12-21T11:38:03Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier le premier tir après chargement",
-      "detail": "J’ai reproduit un tir qui traverse sa cible au tout premier instant après chargement. Je compare maintenant les sauvegardes de Linux et de Windows sous Wine, avec et sans délai avant le tir.",
-      "stamp": "2026-12-21T11:19:48Z",
-      "ref": "0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea"
+      "task": "Vérifier les interactions au puits de Goodsprings",
+      "detail": "Je vérifie que la touche E conserve les actions prévues par les scripts tout en écartant les conversations impossibles. Le prototype reste en essai local.",
+      "stamp": "2026-12-21T11:38:03Z",
+      "ref": "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b"
     },
     {
       "id": "inspection",
@@ -54,6 +54,27 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T11:38:03Z",
+      "release",
+      "Objectifs, boussole et reprise. Archives Windows et Linux retéléchargées et vérifiées. Guide de contrôle inclus.",
+      "v0.3.0-reperes.1",
+      "fork"
+    ],
+    [
+      "2026-12-21T11:38:03Z",
+      "tests",
+      "Quatre tirs font avancer la quête de 25 à 45 puis à 50, même après une reprise à mi-chemin. Essai sur les deux exécutables extraits.",
+      "6dd159ed2568f7ad158ce44fe1eb772a1254a05d",
+      "fork"
+    ],
+    [
+      "2026-12-21T11:38:03Z",
+      "tests",
+      "Sous Linux, le rechargement de l’arme avant F9 ne modifie plus le chargeur de la partie reprise. Contrôle au clavier puis relecture de la sauvegarde.",
+      "7d704abdba4a5523c8169da6ce99c5c01f4172ef",
+      "fork"
+    ],
     [
       "2026-12-21T11:19:48Z",
       "tests",
@@ -896,6 +917,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-reperes.1",
+      "2026-12-21T11:37:38Z",
+      "Objectifs, boussole et reprise",
+      "156c59d1c0063a6bc630d8b6a58001d0f3f835f7",
+      [
+        "REngine-Reperes-Windows-x64.zip",
+        "REngine-Reperes-Linux-x64.tar.gz",
+        "Reperes-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-visee.2",
       "2026-12-21T10:43:15Z",
