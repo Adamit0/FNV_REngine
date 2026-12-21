@@ -2433,10 +2433,17 @@ pub fn load_world(
     // --- 1. Plugin ---
     progress(renderer, 0.02, "Lecture du plugin");
     let t_esm = Instant::now();
-    let contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
+    let region = esm::TerrainRegion {
+        worldspace: &config.worldspace,
+        center: config.center_cell,
+        radius: config.radius_cells,
+        enabled: config.load_terrain,
+    };
+    let contents = esm::load_region(esm_path, region)
+        .map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
     println!(
         "[World] '{}' lu en {:.2?} : {} objets de base, {} références extérieures, \
-         {} cellules de terrain dont {} en eau.",
+         {} cellules de terrain retenues, {} cellules en eau dans le plugin.",
         esm_path.file_name().unwrap_or_default().to_string_lossy(),
         t_esm.elapsed(),
         contents.base_objects.len(),
@@ -2604,16 +2611,7 @@ pub fn load_world(
     // Elle est le seul décor que le plugin ne place pas : c'est le moteur qui la sème, d'après
     // les textures de sol. Le semis a lieu ici pour que les touffes rejoignent `by_model` avant
     // la lecture des maillages, et suivent donc exactement le même chemin que le reste du décor.
-    let lands_in_region: Vec<&esm::Land> = if config.load_terrain {
-        contents
-            .lands
-            .iter()
-            .filter(|l| l.worldspace == worldspace_id)
-            .filter(|l| r.is_none_or(|r| (l.grid.0 - cx).abs() <= r && (l.grid.1 - cy).abs() <= r))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let lands_in_region: Vec<&esm::Land> = contents.lands.iter().collect();
 
     // L'herbe ne se voit que sur quelques milliers d'unités : en semer sur la Mojave entière
     // reviendrait à garder en mémoire des millions de touffes qu'on ne verra jamais.
