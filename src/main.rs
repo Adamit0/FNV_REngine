@@ -619,13 +619,14 @@ impl Scene {
     /// pièce. Jamais les deux — les repères se recouvrent, et chaque scène vit dans le sien.
     /// Met les habitants d'ici dans l'état que les scripts leur donnent : là ou absents, vivants
     /// ou morts. À faire avant de les animer.
-    fn sync_cast(&mut self, renderer: &mut Renderer) {
+    fn sync_cast(&mut self, renderer: &mut Renderer, dialogue: Option<&game::dialogue::Dialogue>) {
         let machine = &self.machine;
         let cast = match self.here {
             0 => self.cast.as_mut(),
             cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
         };
         if let Some(cast) = cast {
+            cast.speaking(dialogue.and_then(game::dialogue::Dialogue::expression));
             cast.sync(renderer, |reference| machine.is_present(reference), |reference| machine.is_dead(reference));
         }
     }
@@ -2950,7 +2951,7 @@ impl App {
                     }
                 } else if let Some(renderer) = self.renderer.as_mut() {
                     let hour = self.scene.sky.hour();
-                    self.scene.sync_cast(renderer);
+                    self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
                 // La capture sort avant la première image de jeu : sans ces deux appels, elle
@@ -3046,7 +3047,7 @@ impl App {
         if world && !running {
             if let Some(renderer) = self.renderer.as_mut() {
                 let hour = self.scene.sky.hour();
-                self.scene.sync_cast(renderer);
+                self.scene.sync_cast(renderer, self.dialogue.as_ref());
                 if let Some(cast) = self.scene.cast_here() {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
@@ -3122,14 +3123,14 @@ impl App {
                 // les corps proches : c'est la même borne, et pour la même raison. L'heure de jeu
                 // décide de qui est de service — les paquets d'IA du plugin ont des horaires.
                 let hour = self.scene.sky.hour();
-                self.scene.sync_cast(renderer);
+                self.scene.sync_cast(renderer, self.dialogue.as_ref());
                 if let Some(cast) = self.scene.cast.as_mut() {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
             } else {
                 // Sous un toit, ce sont les habitants de la pièce qui respirent, et eux seuls.
                 let hour = self.scene.sky.hour();
-                self.scene.sync_cast(renderer);
+                self.scene.sync_cast(renderer, self.dialogue.as_ref());
                 if let Some(cast) = self.scene.cast_here() {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
@@ -3363,7 +3364,7 @@ impl ApplicationHandler for App {
             if let Some(path) = self.opts.screenshot.clone() {
                 if self.wake.is_none() && !talking {
                     let hour = self.scene.sky.hour();
-                    self.scene.sync_cast(renderer);
+                    self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
                 save_screenshot(renderer, &path, self.opts.size);

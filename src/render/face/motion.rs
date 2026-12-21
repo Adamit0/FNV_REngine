@@ -3,13 +3,62 @@
 
 use super::{Key, model_key, sibling};
 use crate::formats::tri::{self, Morph};
+use crate::formats::{lip, nif::NifTransform};
+use crate::game::dialogue::Expression;
 use crate::game::people::{Crowd, Presence};
 use crate::vfs::VirtualFileSystem;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 type Point = [f32; 3];
-pub(crate) type Shapes = Arc<[Morph]>;
+pub(crate) type Shapes = Arc<[Target]>;
+
+// L'ordre vient de TRDT, zéro désigne un visage neutre.
+const EMOTIONS: [&str; 7] = ["Anger", "Disgust", "Fear", "Sad", "Happy", "Surprise", "Pained"];
+
+enum Driver {
+    Voice(usize),
+    Emotion(u32),
+}
+
+/// Retrouver une fois au chargement la voie de chaque morphe. Les noms
+/// absents d'une pièce sont normaux, les dents du haut sont même fixes.
+pub(crate) struct Target {
+    driver: Driver,
+    deltas: Arc<[(u32, Point)]>,
+}
+
+impl Target {
+    fn new(morph: Morph, frame: Option<NifTransform>) -> Option<Self> {
+        let driver = if let Some(i) = lip::NAMES.iter().position(|&name| name == morph.name) {
+            Driver::Voice(i)
+        } else {
+            let i = EMOTIONS.iter().position(|&name| name == morph.name)?;
+            Driver::Emotion(1 + i as u32)
+        };
+        let mut deltas = morph.deltas;
+        if deltas.is_empty() {
+            return None;
+        }
+        if let Some(mut frame) = frame {
+            // Un déplacement suit la rotation et l'échelle de la pièce,
+            // jamais la translation du nœud racine, déjà dans le repos.
+            frame.translation = [0.; 3];
+            for (_, delta) in Arc::make_mut(&mut deltas) {
+                *delta = frame.apply_point(*delta);
+            }
+        }
+        Some(Self { driver, deltas })
+    }
+
+    fn weight(&self, pose: &Expression) -> f32 {
+        match self.driver {
+            Driver::Voice(i) => pose.voice.as_ref().map_or(0., |w| w[i]),
+            Driver::Emotion(id) if id == pose.emotion => pose.strength,
+            _ => 0.,
+        }
+    }
+}
 
 /// Un .tri par chemin, une adaptation par modèle, le temps du chargement
 /// parallèle. Seuls les déplacements des pièces montées survivent à ce lot.
@@ -36,6 +85,7 @@ impl Library {
         key: Key,
         sub: usize,
         count: usize,
+        frame: Option<NifTransform>,
         fit: impl FnOnce(&mut [Point]),
     ) {
         let Some(file) = self.files.get(key.path) else { return };
@@ -44,8 +94,8 @@ impl Library {
         else {
             return;
         };
-        let Some(mut shapes) = tri.fit(count, fit) else { return };
-        shapes.retain(|m| matches!(m.name.as_str(), "BlinkLeft" | "BlinkRight"));
+        let Some(morphs) = tri.fit(count, fit) else { return };
+        let shapes: Vec<_> = morphs.into_iter().filter_map(|m| Target::new(m, frame)).collect();
         if !shapes.is_empty() {
             let _ = slot.set((sub, shapes.into()));
         }
@@ -68,8 +118,16 @@ fn blink(time: f64, phase: f32) -> f32 {
 #[derive(Default)]
 pub(crate) struct Stage {
     pub(crate) parts: Vec<Option<Shapes>>,
+    pub(crate) speaker: Option<(u32, Expression)>,
     time: f64,
-    weights: Vec<f32>,
+    weights: Vec<Expression>,
+}
+
+fn eyelids(weight: f32) -> lip::Weights {
+    let mut voice = [0.; lip::NAMES.len()];
+    voice[16] = weight;
+    voice[17] = weight;
+    voice
 }
 
 impl Stage {
@@ -78,15 +136,22 @@ impl Stage {
         self.weights.clear();
         for &i in crowd.on_stage() {
             let who = &crowd.people()[i];
-            let weight = match who.presence {
-                Presence::Here => {
+            let mut pose = Expression::default();
+            if who.presence == Presence::Here {
+                if let Some((_, current)) = self.speaker.filter(|(id, _)| *id == who.reference) {
+                    pose = current;
+                }
+                // Les .lip portent déjà leurs propres clignements.
+                if pose.voice.is_none() {
                     // Deux références du même patron peuvent partir du même point.
                     let offset = who.reference.wrapping_mul(2_654_435_761) as f32 / u32::MAX as f32;
-                    blink(self.time, (who.phase + offset).fract())
+                    let weight = blink(self.time, (who.phase + offset).fract());
+                    if weight > 0. {
+                        pose.voice = Some(eyelids(weight));
+                    }
                 }
-                _ => 0.,
-            };
-            self.weights.push(weight);
+            }
+            self.weights.push(pose);
         }
     }
 
@@ -100,13 +165,19 @@ impl Stage {
         scratch: &'a mut Vec<Point>,
     ) -> &'a [Point] {
         let Some(shapes) = &self.parts[part] else { return rest };
-        let weight = self.weights[rank];
-        if weight == 0. {
+        let pose = &self.weights[rank];
+        if pose.voice.is_none() && (pose.emotion == 0 || pose.strength == 0.) {
             return rest;
         }
         scratch.clear();
-        scratch.extend_from_slice(rest);
         for shape in shapes.iter() {
+            let weight = shape.weight(pose);
+            if weight == 0. {
+                continue;
+            }
+            if scratch.is_empty() {
+                scratch.extend_from_slice(rest);
+            }
             for &(i, delta) in shape.deltas.iter() {
                 let p = &mut scratch[i as usize];
                 for k in 0..3 {
@@ -114,7 +185,7 @@ impl Stage {
                 }
             }
         }
-        scratch
+        if scratch.is_empty() { rest } else { scratch }
     }
 }
 
@@ -140,8 +211,8 @@ mod tests {
         let rest = [[1., 2., 3.]];
         let mut scratch = Vec::new();
         let mut stage = Stage::default();
-        stage.parts.push(Some(Arc::from([Morph {
-            name: "BlinkLeft".into(),
+        stage.parts.push(Some(Arc::from([Target {
+            driver: Driver::Voice(16),
             deltas: Arc::from([(0, [0., 0., -1.])]),
         }])));
         let mut people = Vec::new();
@@ -173,14 +244,77 @@ mod tests {
     }
 
     #[test]
+    fn speech_follows_the_reference_and_combines_with_emotion_before_skinning() {
+        let target = |name: &str, delta: Point| {
+            Target::new(
+                Morph { name: name.into(), deltas: Arc::from([(0, delta)]) },
+                Some(NifTransform {
+                    rotation: [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]],
+                    translation: [13., -9., 5.],
+                    scale: 2.,
+                }),
+            )
+            .unwrap()
+        };
+        let mut stage = Stage::default();
+        stage.parts.push(Some(Arc::from([
+            target("Aah", [1., 0., 0.]),
+            target("Happy", [0., 0., 2.]),
+            target("Sad", [0., 5., 0.]),
+            target("BlinkLeft", [3., 4., 5.]),
+        ])));
+        let mut a = Person::new([0.; 3], 0., 1., 0, 0);
+        a.phase = 0.;
+        a.reference = 2;
+        let mut b = a.clone();
+        b.reference = 3;
+        let mut crowd = Crowd::new(vec![a, b]);
+        crowd.restage([0.; 3]);
+        let rest = [[4., 0., 5.]];
+        let mut buf = Vec::new();
+        let mut voice = eyelids(0.);
+        voice[0] = 0.75;
+        for speaker in [Some(2), Some(3), None] {
+            stage.speaker =
+                speaker.map(|id| (id, Expression { voice: Some(voice), emotion: 5, strength: 0.5 }));
+            stage.advance(0., &crowd);
+            for (rank, &index) in crowd.on_stage().iter().enumerate() {
+                let moved = stage.positions(rank, 0, &rest, &mut buf);
+                if speaker == Some(crowd.people()[index].reference) {
+                    assert_eq!(moved, &[[4., 1.5, 7.]]);
+                } else {
+                    assert_eq!(moved, &rest);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recorded_blink_replaces_the_spontaneous_one() {
+        let mut who = Person::new([0.; 3], 0., 1., 0, 0);
+        who.phase = 0.;
+        let mut crowd = Crowd::new(vec![who]);
+        crowd.restage([0.; 3]);
+        let mut stage = Stage::default();
+        stage.advance(1.27, &crowd);
+        assert_eq!(stage.weights[0].voice.unwrap()[16], 1.);
+        stage.speaker = Some((0, Expression { voice: Some(eyelids(0.25)), ..Default::default() }));
+        stage.advance(0., &crowd);
+        assert_eq!(stage.weights[0].voice.unwrap()[16], 0.25);
+        stage.speaker = None;
+        stage.advance(0., &crowd);
+        assert_eq!(stage.weights[0].voice.unwrap()[16], 1.);
+    }
+
+    #[test]
     #[ignore = "nécessite les données de Fallout New Vegas"]
     fn installed_face_closes_both_eyelids() {
         use crate::formats::esm;
         let data = std::env::var_os("FNV_DATA")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data".into());
+            .unwrap_or_else(crate::vfs::default_data_path);
         let vfs = VirtualFileSystem::mount(&data).unwrap();
-        let esm = esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let esm = esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
         let id = esm.forms_by_name["docmitchell"];
         let actor = esm.resolved_actor(id).unwrap();
         let body = esm.races[&actor.race].body(actor.female);
@@ -189,12 +323,52 @@ mod tests {
         let head = super::super::read_model(&vfs, &esm, &key, &tints).unwrap();
         let mut stage = Stage::default();
         stage.parts.push(tints.motion.get(&key, 0));
-        stage.weights.push(1.);
+        stage.weights.push(Expression { voice: Some(eyelids(1.)), ..Default::default() });
         let rest = &head.submeshes[0].positions;
         let mut scratch = Vec::new();
         let closed = stage.positions(0, 0, rest, &mut scratch);
         let moved = rest.iter().zip(closed).filter(|(a, b)| a != b).count();
         assert_eq!(moved, 40, "vingt sommets par paupière");
         assert!(closed.iter().flatten().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    #[ignore = "nécessite les données de Fallout New Vegas"]
+    fn installed_face_eyes_teeth_and_tongue_follow_their_own_channels() {
+        use super::super::{SkinTints, read_model};
+        use crate::formats::esm;
+        let data = std::env::var_os("FNV_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::vfs::default_data_path);
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let esm = esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let id = esm.forms_by_name["docmitchell"];
+        let actor = esm.resolved_actor(id).unwrap();
+        let body = esm.races[&actor.race].body(actor.female);
+        let keys: Vec<_> =
+            body.eyes.iter().chain(&body.mouth).flatten().map(|s| model_key(id, false, s)).collect();
+        assert_eq!(keys.len(), 6);
+        let tints = SkinTints::new(keys.iter().map(String::as_str));
+        let mut stage = Stage::default();
+        // L'intérieur de la bouche a bien un morphe Aah, mais ses
+        // déplacements sont tous nuls. Seul BigAah l'ouvre ici.
+        for channel in [0, 1, 25] {
+            let mut voice = eyelids(0.);
+            voice[channel] = 0.6;
+            stage.weights.push(Expression { voice: Some(voice), ..Default::default() });
+        }
+        let mut buf = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let model = read_model(&vfs, &esm, key, &tints).unwrap();
+            stage.parts.push(tints.motion.get(key, 0));
+            let rest = &model.submeshes[0].positions;
+            for (rank, expected) in
+                [matches!(i, 3 | 5), matches!(i, 2 | 3 | 5), i < 2].into_iter().enumerate()
+            {
+                let moved = stage.positions(rank, i, rest, &mut buf);
+                assert_eq!(moved != rest, expected, "pièce {i}, mouvement {rank}");
+                assert!(moved.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
     }
 }

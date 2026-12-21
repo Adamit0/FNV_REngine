@@ -940,6 +940,11 @@ fn crushed(position: [f32; 3]) -> [[f32; 4]; 4] {
 }
 
 impl Cast {
+    /// Même en conversation, seule la référence qui parle anime ses lèvres.
+    pub fn speaking(&mut self, speaker: Option<(u32, crate::game::dialogue::Expression)>) {
+        self.faces.speaker = speaker;
+    }
+
     /// Combien d'habitants respirent en ce moment.
     /// Le squelette et la pose de repos, lus une fois pour toute la partie.
     ///
@@ -1700,11 +1705,12 @@ pub(super) fn dress_actor(
         }
     }
 
-    // Les pièces du visage sont centrées sur la tête, comme les coiffures : les yeux, puis les
-    // sourcils, barbes et moustaches.
+    // Les pièces du visage sont centrées sur la tête, comme les coiffures.
     if covered & biped::HEAD == 0 {
-        for eye in body.eyes.iter().flatten() {
-            let key = own(eye);
+        // L'avatar ne parle pas. Ses lèvres closes cachent l'intérieur de la bouche.
+        let mouth = body.mouth.iter().filter(|_| owner & 0xFF00_0000 != face::PLAYER_FACES);
+        for path in body.eyes.iter().chain(mouth).flatten() {
+            let key = own(path);
             on_head.insert(key.clone());
             models.push(key);
         }

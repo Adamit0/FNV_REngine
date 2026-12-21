@@ -187,6 +187,7 @@ pub fn read_model(
 enum Piece {
     Head,
     Eye,
+    Mouth,
     /// La chevelure, et tout ce qui en prend la couleur : sourcils, barbe, moustache.
     Hair,
     Beard,
@@ -203,6 +204,9 @@ fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
     }
     if body.eyes.iter().flatten().any(|eye| same(eye)) {
         return Some(Piece::Eye);
+    }
+    if body.mouth.iter().flatten().any(|part| same(part)) {
+        return Some(Piece::Mouth);
     }
     let hair = match actor.hair {
         0 => race.hair(actor.female),
@@ -259,6 +263,10 @@ fn wear(
         }
     }
 
+    let frame = match piece {
+        Piece::Eye | Piece::Mouth => upright(vfs, model),
+        _ => None,
+    };
     for (index, sub) in model.submeshes.iter_mut().enumerate() {
         // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
         let egm = face.and_then(|face| {
@@ -268,22 +276,26 @@ fn wear(
         if let Some((face, bytes)) = &egm {
             apply_egm(bytes, face, &mut sub.positions);
         }
-        if piece == Piece::Head {
-            tints.motion.prepare(vfs, key, index, sub.positions.len(), |vertices| {
+        if piece != Piece::Hair {
+            tints.motion.prepare(vfs, key, index, sub.positions.len(), frame, |vertices| {
                 if let Some((face, bytes)) = &egm {
                     apply_egm(bytes, face, vertices);
                 }
             });
         }
+        if let Some(frame) = frame {
+            for position in &mut sub.positions {
+                *position = frame.apply_point(*position);
+            }
+            for normal in &mut sub.normals {
+                *normal = frame.apply_normal(*normal);
+            }
+        }
         dye(contents, actor, key, piece, sub);
-    }
-
-    if piece == Piece::Eye {
-        upright(vfs, model);
     }
 }
 
-/// Redresse des yeux dans le repère des coiffures.
+/// Repère qui redresse les yeux et la bouche comme les coiffures.
 ///
 /// Une coiffure est rangée debout, l'axe Z vers le ciel, et le moteur l'accroche en ne lui
 /// appliquant que le **déplacement** de l'os de la tête (voir `Rig::attach`). Les yeux, eux, sont
@@ -296,7 +308,7 @@ fn wear(
 /// autour de Y sur `eyelefthuman.nif`) : le parseur ne l'applique plus aux sommets, puisqu'une
 /// référence posée la remplace, alors c'est ici qu'on la rend aux yeux, comme le jeu qui la
 /// garde à la pièce accrochée. Sans elle, ils flottaient à côté de la tête.
-fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
+fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) -> Option<nif::NifTransform> {
     static FRAME: OnceLock<Option<nif::NifTransform>> = OnceLock::new();
     let frame = FRAME.get_or_init(|| {
         let skeleton = nif::parse_skeleton(&vfs.read(SKELETON_MESH).ok()?).ok()?;
@@ -304,19 +316,11 @@ fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
         let rest = *skeleton.rest_pose().get(head)?;
         Some(nif::NifTransform { translation: [0.0; 3], ..rest })
     });
-    let Some(frame) = frame else { return };
-    let frame = match model.root.take() {
+    let frame = frame.as_ref()?;
+    Some(match model.root.take() {
         Some(root) => nif::NifTransform::combine(frame, &root),
         None => *frame,
-    };
-    for sub in model.submeshes.iter_mut() {
-        for position in sub.positions.iter_mut() {
-            *position = frame.apply_point(*position);
-        }
-        for normal in sub.normals.iter_mut() {
-            *normal = frame.apply_normal(*normal);
-        }
-    }
+    })
 }
 
 /// Le visage complet d'un personnage : le sien, posé sur celui de sa race.
@@ -355,6 +359,7 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
                 sub.material.diffuse = Some(in_textures(iris));
             }
         }
+        Piece::Mouth => {}
         Piece::Hair | Piece::Beard => {
             if piece == Piece::Hair {
                 let hair = match actor.hair {

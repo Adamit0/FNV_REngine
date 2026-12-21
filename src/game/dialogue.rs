@@ -22,6 +22,7 @@ use std::sync::Arc;
 use crate::audio::decode::{self, Clip};
 use crate::formats::esm::dialogue::{info_flags, topic_kind};
 use crate::formats::esm::EsmContents;
+use crate::formats::lip;
 use crate::vfs::VirtualFileSystem;
 
 use super::script::Machine;
@@ -47,6 +48,31 @@ pub struct Line {
     pub text: String,
     elapsed: f32,
     duration: f32,
+    lip: Option<lip::Lip>,
+    emotion: u32,
+    intensity: i32,
+}
+
+/// L'état du visage à cette image. La voix peut manquer alors que le
+/// plugin indique tout de même une émotion pour le sous-titre.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Expression {
+    pub voice: Option<lip::Weights>,
+    pub emotion: u32,
+    pub strength: f32,
+}
+
+impl Line {
+    fn expression(&self) -> Expression {
+        // Entrer et sortir de l'émotion avec la phrase pour éviter une
+        // coupure entre deux répliques. La bouche suit sa propre courbe.
+        let fade = (self.elapsed / 0.15).min((self.duration - self.elapsed) / 0.2).clamp(0., 1.);
+        Expression {
+            voice: self.lip.as_ref().and_then(|lip| lip.sample(self.elapsed)),
+            emotion: self.emotion,
+            strength: self.intensity.clamp(0, 100) as f32 * 0.01 * fade,
+        }
+    }
 }
 
 /// Une conversation en cours.
@@ -123,6 +149,13 @@ impl Dialogue {
         let conversation = self.current.as_ref().filter(|c| !c.menu)?;
         let line = conversation.line.as_ref()?;
         Some((conversation.name.as_str(), line.text.as_str()))
+    }
+
+    /// Le locuteur est une référence placée, plusieurs habitants pouvant
+    /// partager le même visage. Au choix d'une réponse, personne ne parle.
+    pub fn expression(&self) -> Option<(u32, Expression)> {
+        let current = self.current.as_ref()?;
+        Some((current.speaker, current.line.as_ref()?.expression()))
     }
 
     /// Range un `SayTo` : il se dira quand la phrase en cours sera finie.
@@ -293,14 +326,23 @@ impl Dialogue {
         let Some(info) = contents.infos.get(&id) else { return false };
         let Some(phrase) = info.responses.get(response) else { return false };
         let Some(conversation) = self.current.as_mut() else { return false };
-        let clip = voice(contents, machine, conversation.speaker, id, phrase.number)
-            .and_then(|path| vfs.read(&path).ok())
+        let path = voice(contents, machine, conversation.speaker, id, phrase.number);
+        let clip = path.as_deref().and_then(|path| vfs.read(path).ok())
             .and_then(|bytes| decode::decode(&bytes));
+        // La durée de lecture d'un sous-titre sans voix ne donne aucune
+        // indication sur le rythme de ses syllabes.
+        let lip = clip.as_ref().and_then(|_| {
+            let stem = path.as_deref()?.strip_suffix(".ogg")?;
+            lip::parse(&vfs.read(&format!("{stem}.lip")).ok()?)
+        });
         let duration = match &clip {
             Some(clip) => clip.seconds() + PAUSE,
             None => reading_time(&phrase.text),
         };
-        conversation.line = Some(Line { info: id, response, text: phrase.text.clone(), elapsed: 0.0, duration });
+        conversation.line = Some(Line {
+            info: id, response, text: phrase.text.clone(), elapsed: 0.0, duration,
+            lip, emotion: phrase.emotion, intensity: phrase.intensity,
+        });
         conversation.choices.clear();
         self.cue = Some(Cue::Play(clip));
         true
@@ -455,6 +497,61 @@ mod tests {
             ("vcg01".to_string(), "vcg01docmitchelltopi".to_string())
         );
         assert_eq!(truncate_names("vcg01", "greeting"), ("vcg01".to_string(), "greeting".to_string()));
+    }
+
+    #[test]
+    fn a_silent_response_keeps_the_emotion_only_while_it_is_spoken() {
+        let mut line = Line {
+            info: 1, response: 0, text: String::new(), elapsed: 0., duration: 2.,
+            lip: None, emotion: 6, intensity: 60,
+        };
+        assert_eq!(line.expression().strength, 0.);
+        line.elapsed = 1.;
+        let face = line.expression();
+        assert_eq!(face.emotion, 6);
+        assert!(face.voice.is_none());
+        assert!((face.strength - 0.6).abs() < 0.001);
+        line.intensity = 125;
+        assert_eq!(line.expression().strength, 1.);
+        line.intensity = -20;
+        assert_eq!(line.expression().strength, 0.);
+        line.intensity = 60;
+        line.elapsed = 1.9;
+        assert!((line.expression().strength - 0.3).abs() < 0.001);
+        line.elapsed = 2.;
+        assert_eq!(line.expression().strength, 0.);
+    }
+
+    #[test]
+    #[ignore = "nécessite les voix et le plugin de Fallout New Vegas"]
+    fn installed_face_tracks_the_line_and_stops_on_skip() {
+        let data = std::env::var_os("FNV_DATA").map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::vfs::default_data_path);
+        let contents = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let mut machine = Machine::load(&contents);
+        let mut dialogue = Dialogue::new(&contents);
+        let speaker = contents.forms_by_name["docmitchellref"];
+        dialogue.current = Some(Conversation {
+            speaker, target: machine.player_form(), name: String::new(), menu: false,
+            line: None, choices: Vec::new(), selected: 0,
+        });
+        // Une vraie phrase de surprise du réveil, échantillonnée sans carte son.
+        assert!(dialogue.speak(0x104bef, 0, &contents, &machine, &vfs));
+        let Some(Cue::Play(Some(clip))) = &dialogue.cue else { panic!("voix absente") };
+        let frames = (clip.seconds() * 30.) as usize;
+        let mut moved = false;
+        for _ in 0..frames {
+            dialogue.update(1. / 30., &contents, &mut machine, &vfs);
+            let (who, pose) = dialogue.expression().unwrap();
+            assert_eq!((who, pose.emotion), (speaker, 6));
+            if let Some(w) = pose.voice {
+                moved |= w[..16].iter().any(|&v| v > 0.1);
+            }
+        }
+        assert!(moved);
+        dialogue.skip(&contents, &mut machine, &vfs);
+        assert!(dialogue.expression().is_none());
     }
 
     /// Joue le réveil chez Doc Mitchell sur les vraies données, sans rendu ni joueur : la quête
