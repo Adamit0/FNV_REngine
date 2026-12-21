@@ -2153,6 +2153,12 @@ impl App {
                 });
             }
 
+            Cmd::Reflets(enabled) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.reflections = enabled;
+                self.console.print(if enabled { "Reflets actifs." } else { "Reflets désactivés." });
+            }
+
             Cmd::Normales(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.normal_maps = enabled;

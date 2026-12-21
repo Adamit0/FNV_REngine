@@ -60,6 +60,8 @@ pub enum Cmd {
     OcclusionVue(bool),
     /// Éclairage par les cartes de normales des matériaux.
     Normales(bool),
+    /// Reflets des cartes d’environnement des matériaux.
+    Reflets(bool),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     Ombres(u32),
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
@@ -259,6 +261,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "reflets" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Reflets(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Reflets(false)),
+            _ => Err("Utilisez reflets on ou reflets off.".into()),
+        },
+
         "normales" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Normales(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Normales(false)),
@@ -323,6 +331,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("reflets on|off", "reflets des matériaux métalliques et des vitres"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
@@ -592,6 +601,14 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn reflections_require_a_single_switch() {
+        assert_eq!(parse("reflets off"), Ok(Cmd::Reflets(false)));
+        assert_eq!(parse("reflets ON"), Ok(Cmd::Reflets(true)));
+        assert!(parse("reflets").is_err());
+        assert!(parse("reflets on off").is_err());
     }
 
     #[test]

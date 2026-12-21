@@ -1277,6 +1277,7 @@ pub struct Renderer {
     wind_scale: f32,
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     pub(crate) normal_maps: bool,
+    pub(crate) reflections: bool,
 
     /// Le calque 2D, dessiné par-dessus la scène.
     interface: UiRenderer,
@@ -1543,6 +1544,7 @@ impl Renderer {
             bloom: 1.0,
             wind_scale: 1.0,
             normal_maps: true,
+            reflections: true,
             stats: FrameStats::default(),
             culling_enabled: true,
         }
@@ -1828,6 +1830,7 @@ impl Renderer {
         uniform.update_sky(&self.atmosphere);
         uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
         uniform.light_count[1] = f32::from(self.normal_maps);
+        uniform.light_count[2] = f32::from(self.reflections);
         uniform.view_params[2] = self.ao_strength.max(0.0);
         uniform.view_params[3] = f32::from(self.ao_debug);
         // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui

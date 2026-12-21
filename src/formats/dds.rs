@@ -109,6 +109,7 @@ pub struct DdsImage {
     pub has_alpha: bool,
     data: Vec<u8>,
     mips: Vec<MipRange>,
+    faces: usize,
 }
 
 impl DdsImage {
@@ -122,16 +123,36 @@ impl DdsImage {
             mips.push(MipRange { width: w, height: h, offset: data.len(), len: bytes.len() });
             data.extend_from_slice(&bytes);
         }
-        Self { width, height, format, has_alpha, data, mips }
+        Self { width, height, format, has_alpha, data, mips, faces: 1 }
     }
 
     pub fn mip_count(&self) -> u32 {
-        self.mips.len() as u32
+        (self.mips.len() / self.faces) as u32
     }
 
     /// Dimensions et octets d'un niveau de mip.
     pub fn mip(&self, level: usize) -> Option<(u32, u32, &[u8])> {
+        self.face_mip(0, level)
+    }
+
+    /// La correction de couverture ne modifie que les mips des diffuses 2D.
+    pub(crate) fn mip_mut(&mut self, level: usize) -> Option<&mut [u8]> {
+        if self.is_cube() { return None; }
         let m = self.mips.get(level)?;
+        self.data.get_mut(m.offset..m.offset + m.len)
+    }
+
+    pub fn is_cube(&self) -> bool {
+        self.faces == 6
+    }
+
+    /// Ordre DDS et WebGPU, +X, −X, +Y, −Y, +Z, −Z. Chaque face a sa chaîne complète.
+    pub fn face_mip(&self, face: usize, level: usize) -> Option<(u32, u32, &[u8])> {
+        let count = self.mip_count() as usize;
+        if face >= self.faces || level >= count {
+            return None;
+        }
+        let m = self.mips.get(face * count + level)?;
         Some((m.width, m.height, &self.data[m.offset..m.offset + m.len]))
     }
 }
@@ -142,6 +163,9 @@ const MAGIC: &[u8; 4] = b"DDS ";
 const HEADER_SIZE: usize = 124;
 const PIXELFORMAT_OFFSET: usize = 4 + 72; // magic + les 18 premiers u32 de l'en-tête
 
+// DDS_HEADER.dwCaps2 (Microsoft, DDS Cube Map Example).
+const DDSCAPS2_CUBEMAP: u32 = 0x200;
+const ALL_FACES: u32 = 0xfc00;
 const DDPF_ALPHAPIXELS: u32 = 0x1;
 const DDPF_FOURCC: u32 = 0x4;
 const DDPF_RGB: u32 = 0x40;
@@ -204,7 +228,17 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
     let b_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 24)?;
     let a_mask = u32_at(bytes, PIXELFORMAT_OFFSET + 28)?;
 
-    if width == 0 || height == 0 {
+    let caps2 = u32_at(bytes, 112)?;
+    let faces = if caps2 & DDSCAPS2_CUBEMAP != 0 {
+        // Les anciens DDS tolèrent un cube partiel. Une vue Cube exige six faces carrées.
+        if caps2 & ALL_FACES != ALL_FACES || width != height {
+            return None;
+        }
+        6
+    } else {
+        1
+    };
+    if width == 0 || height == 0 || width > 65536 || height > 65536 {
         return None;
     }
 
@@ -213,6 +247,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
     let max_levels = 32 - width.max(height).leading_zeros();
     let mip_count = mip_count_field.clamp(1, max_levels.max(1));
 
+    if faces == 6 && mip_count_field > max_levels { return None; }
     if pf_flags & DDPF_FOURCC != 0 {
         let format = match four_cc {
             b"DXT1" => DdsFormat::Bc1,
@@ -224,7 +259,25 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
             // texture de FNV vanilla ne l'utilise ; on laisse l'appelant retomber sur `image`.
             _ => return None,
         };
-        let mips = compute_mips(format, width, height, mip_count, 4 + HEADER_SIZE, bytes.len())?;
+        let mut mips = compute_mips(format, width, height, mip_count, 4 + HEADER_SIZE, bytes.len())?;
+        if faces == 6 {
+            let count = mip_count as usize;
+            if mips.len() != count {
+                return None;
+            }
+            let end = mips.last()?;
+            let stride = end.offset + end.len - (4 + HEADER_SIZE);
+            if stride.checked_mul(6)? > bytes.len() - (4 + HEADER_SIZE) {
+                return None;
+            }
+            for face in 1..6 {
+                for level in 0..count {
+                    let mut mip = mips[level];
+                    mip.offset += face * stride;
+                    mips.push(mip);
+                }
+            }
+        }
         // DXT3 et DXT5 rangent un canal alpha explicite dans chaque bloc : ils en ont un par
         // construction. Pour le DXT1, il faut aller regarder les blocs. Voir `has_alpha`.
         let has_alpha = match format {
@@ -235,7 +288,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
             _ => false,
         };
         let data = std::mem::take(bytes);
-        return Some(DdsImage { width, height, format, has_alpha, data, mips });
+        return Some(DdsImage { width, height, format, has_alpha, data, mips, faces });
     }
 
     // --- Formats non compressés : conversion en RGBA8 ---
@@ -255,7 +308,8 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
     let mut mips = Vec::with_capacity(mip_count as usize);
     let mut src_offset = 4 + HEADER_SIZE;
 
-    for level in 0..mip_count {
+    for index in 0..mip_count * faces as u32 {
+        let level = index % mip_count;
         let w = (width >> level).max(1);
         let h = (height >> level).max(1);
         let src_len = w as usize * h as usize * bytes_per_pixel;
@@ -296,7 +350,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
         src_offset += src_len;
     }
 
-    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips })
+    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips, faces })
 }
 
 /// Extrait un canal 8 bits d'un pixel packé, d'après son masque.
@@ -383,6 +437,28 @@ mod tests {
         f.extend_from_slice(&header);
         f.extend_from_slice(payload);
         f
+    }
+
+    #[test]
+    fn cube_faces_have_independent_mip_chains() {
+        let mut dds = build_dds(b"DXT1", 8, 8, 2, 6 * 40);
+        dds[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        for i in 0..6 {
+            dds[128 + i * 40] = i as u8;
+            dds[160 + i * 40] = i as u8 + 10;
+        }
+        let cube = parse(dds.clone()).unwrap();
+        assert!(cube.is_cube());
+        assert_eq!(cube.mip_count(), 2);
+        for i in 0..6 {
+            assert_eq!(cube.face_mip(i, 0).unwrap().2[0], i as u8);
+            assert_eq!(cube.face_mip(i, 1).unwrap().2[0], i as u8 + 10);
+        }
+        assert!(cube.face_mip(6, 0).is_none());
+        assert!(cube.mip(2).is_none());
+        assert!(parse(dds[..dds.len()-1].to_vec()).is_none());
+        dds[112..116].copy_from_slice(&0x7e00u32.to_le_bytes());
+        assert!(parse(dds).is_none());
     }
 
     /// Un DXT1 n'a de transparence que si ses blocs en contiennent vraiment. L'en-tête ne dit

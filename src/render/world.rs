@@ -3063,6 +3063,12 @@ pub fn load_world(
         }
     }
 
+    let t_cutout = Instant::now();
+    let adjusted: usize = decoded.par_iter_mut()
+        .map(|(key, image)| texture::adjust_coverage(key, image))
+        .sum();
+    println!("[Découpe] {adjusted} mips corrigés en {:.2?}.", t_cutout.elapsed());
+
     stats.textures_missing = failures.len() + normals.iter().filter(|(_, image)| image.is_none()).count();
     println!(
         "[World] {} textures uniques décodées en {:.2?} ({} en échec), dont {} visage(s) composé(s).",
@@ -3097,9 +3103,13 @@ pub fn load_world(
         if !prepared.has_alpha() {
             textures_without_alpha.insert(path.clone());
         }
-        let bind_group = renderer.textures.insert(&renderer.device, &renderer.queue, &path, prepared);
+        let bind_group = renderer.textures.insert_ready(&renderer.device, &renderer.queue, &path, prepared);
         texture_groups.insert(path, bind_group);
     }
+    let reflected = materials.iter()
+        .filter(|key| texture_groups.contains_key(**key) && renderer.textures.has_environment(key))
+        .count();
+    println!("[Reflets] {reflected} matériaux NIF avec cube chargé.");
     let mut mapped = 0;
     let mut flat = 0;
     for key in materials {

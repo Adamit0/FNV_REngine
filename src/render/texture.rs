@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::formats::dds::{self, DdsFormat};
 
 mod cache;
+mod coverage;
 mod filter;
 mod upscale;
 
@@ -53,7 +54,7 @@ impl PreparedTexture {
 /// contraire (très rare sur desktop), on repasse par `image` pour obtenir du RGBA8.
 pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
     if supports_bc && let Some(img) = dds::parse_or_keep(&mut bytes) {
-        return Some(PreparedTexture::Dds(img));
+        return (!img.is_cube()).then_some(PreparedTexture::Dds(img));
     }
 
     // Repli : `image` sait décoder les DDS DXT1/3/5 vers du RGBA8, ainsi que PNG/TGA/BMP pour
@@ -87,26 +88,72 @@ fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
 pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
     for sub in &mut model.submeshes {
         let mat = &mut sub.material;
-        if let (Some(key), Some(normal)) = (&mut mat.diffuse, &mat.normal) {
+        let Some(key) = &mut mat.diffuse else { continue };
+        let threshold = (mat.alpha_threshold.unwrap_or(0.0) * 255.0).round() as u8;
+        if mat.normal.is_some() || mat.environment.is_some() || threshold != 0 {
             key.push('|');
-            key.push_str(normal);
+            key.push_str(mat.normal.as_deref().unwrap_or(""));
+        }
+        if mat.environment.is_some() || threshold != 0 {
+            key.push('|');
+            key.push_str(mat.environment.as_deref().unwrap_or(""));
+            key.push('|');
+            key.push_str(mat.environment_mask.as_deref().unwrap_or(""));
+            key.push('|');
+            key.push_str(&threshold.to_string());
         }
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct MaterialKey<'a> {
+    diffuse: &'a str,
+    normal: Option<&'a str>,
+    cube: Option<&'a str>,
+    mask: Option<&'a str>,
+    threshold: u8,
+}
+
+impl<'a> MaterialKey<'a> {
+    fn parse(key: &'a str) -> Self {
+        let mut fields = key.split('|');
+        let diffuse = fields.next().unwrap_or_default();
+        let normal = fields.next().filter(|s| !s.is_empty());
+        let cube = fields.next().filter(|s| !s.is_empty());
+        let mask = fields.next().filter(|s| !s.is_empty() && cube.is_some());
+        let threshold = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        Self { diffuse, normal, cube, mask, threshold }
+    }
+}
+
 pub(super) fn material_paths(key: &str) -> (&str, Option<&str>) {
-    key.split_once('|').map_or((key, None), |(d, n)| (d, Some(n)))
+    let material = MaterialKey::parse(key);
+    (material.diffuse, material.normal)
+}
+
+/// Le chargement du monde traite les images en parallèle. Les pièces utilisent
+/// le même traitement à la demande avant l'envoi au GPU.
+pub(super) fn adjust_coverage(key: &str, prepared: &mut PreparedTexture) -> usize {
+    let threshold = MaterialKey::parse(key).threshold;
+    match prepared {
+        PreparedTexture::Dds(img) if threshold > 0 && img.has_alpha => coverage::correct(img, threshold),
+        _ => 0,
+    }
 }
 
 pub struct TextureManager {
     pub(super) source: Option<Arc<crate::vfs::VirtualFileSystem>>,
     // Chaque fichier est envoyé une seule fois, même si plusieurs couples le citent.
-    diffuse_views: HashMap<String, wgpu::TextureView>,
+    // GrassWastelandComp01 apparaît avec deux seuils (100 et 128) à Goodsprings.
+    diffuse_views: HashMap<(String, u8), wgpu::TextureView>,
+    cube_views: HashMap<String, Option<wgpu::TextureView>>,
+    mask_views: HashMap<String, Option<wgpu::TextureView>>,
+    black_cube: wgpu::TextureView,
     normal_views: HashMap<String, Option<wgpu::TextureView>>,
     flat: wgpu::TextureView,
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Couple (diffuse, normale) -> groupe de liaison partagé.
+    /// Ensemble des textures et seuil de découpe du matériau.
     cache: HashMap<String, Arc<wgpu::BindGroup>>,
     /// Texture blanche 1x1, pour tout matériau sans diffuse ou dont la texture a échoué.
     default: Arc<wgpu::BindGroup>,
@@ -156,6 +203,8 @@ impl TextureManager {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture_entry(4, wgpu::TextureViewDimension::Cube),
+                texture_entry(5, wgpu::TextureViewDimension::D2),
             ],
         });
 
@@ -173,13 +222,17 @@ impl TextureManager {
             ..Default::default()
         });
 
-        let white = solid_view(device, queue, [255; 4], true);
-        let flat = solid_view(device, queue, [128, 128, 255, 0], false);
-        let default = material_group(device, &layout, &sampler, &white, &flat);
+        let white = solid_view(device, queue, [255; 4], true, false);
+        let flat = solid_view(device, queue, [128, 128, 255, 0], false, false);
+        let black_cube = solid_view(device, queue, [0; 4], false, true);
+        let default = material_group(device, &layout, &sampler, &white, &flat, &black_cube, &flat);
 
         Self {
             source: None,
             diffuse_views: HashMap::new(),
+            cube_views: HashMap::new(),
+            mask_views: HashMap::new(),
+            black_cube,
             normal_views: HashMap::new(),
             flat,
             layout,
@@ -225,7 +278,7 @@ impl TextureManager {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat);
+        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat);
         (texture, bind_group)
     }
 
@@ -237,6 +290,20 @@ impl TextureManager {
     /// Uploade une texture préparée et la met en cache sous `key`. Si `key` est déjà connue, la
     /// version en cache est renvoyée sans rien uploader.
     pub fn insert(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        mut prepared: PreparedTexture,
+    ) -> Arc<wgpu::BindGroup> {
+        if let Some(existing) = self.cache.get(key) {
+            return existing.clone();
+        }
+        adjust_coverage(key, &mut prepared);
+        self.insert_ready(device, queue, key, prepared)
+    }
+
+    pub(super) fn insert_ready(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -279,7 +346,15 @@ impl TextureManager {
         prepared: &PreparedTexture,
         extra: Option<&[u8]>,
     ) -> Option<Arc<wgpu::BindGroup>> {
-        let (diffuse, normal) = material_paths(key);
+        let MaterialKey { diffuse, normal, cube, mask, threshold } = MaterialKey::parse(key);
+        if let Some(path) = cube && !self.cube_views.contains_key(path) {
+            let view = self.environment_view(device, queue, path, true);
+            self.cube_views.insert(path.to_owned(), view);
+        }
+        if let Some(path) = mask && !self.mask_views.contains_key(path) {
+            let view = self.environment_view(device, queue, path, false);
+            self.mask_views.insert(path.to_owned(), view);
+        }
         if let Some(path) = normal && !self.normal_views.contains_key(path) {
             // Les extérieurs préchargent les normales en parallèle. Les pièces et
             // les changements de tenue peuvent ensuite introduire un nouveau fichier.
@@ -288,13 +363,37 @@ impl TextureManager {
                 .and_then(|bytes| prepare(bytes, self.supports_bc));
             self.insert_normal(device, queue, path, image.as_ref());
         }
-        if extra.is_some() || !self.diffuse_views.contains_key(diffuse) {
+        let variant = (diffuse.to_owned(), threshold);
+        if extra.is_some() || !self.diffuse_views.contains_key(&variant) {
             let view = self.upload_levels(device, queue, diffuse, prepared, extra, true)?;
-            self.diffuse_views.insert(diffuse.to_owned(), view);
+            self.diffuse_views.insert(variant.clone(), view);
         }
-        let view = &self.diffuse_views[diffuse];
+        let view = &self.diffuse_views[&variant];
         let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
-        Some(material_group(device, &self.layout, &self.sampler, view, normal))
+        let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
+        let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(&self.flat);
+        Some(material_group(device, &self.layout, &self.sampler, view, normal, cube, mask))
+    }
+
+    fn environment_view(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str, cube: bool,
+    ) -> Option<wgpu::TextureView> {
+        let bytes = self.source.as_ref()?.read_texture(path).ok()?;
+        let image = if cube {
+            let dds = dds::parse(bytes)?;
+            if !dds.is_cube() || (dds.format.is_block_compressed() && !self.supports_bc) {
+                return None;
+            }
+            PreparedTexture::Dds(dds)
+        } else {
+            prepare(bytes, self.supports_bc)?
+        };
+        // La couleur du cube vient du fichier sRGB. Un masque représente une intensité linéaire.
+        self.upload_levels(device, queue, path, &image, None, cube)
+    }
+
+    pub(super) fn has_environment(&self, key: &str) -> bool {
+        MaterialKey::parse(key).cube.and_then(|p| self.cube_views.get(p)).is_some_and(Option::is_some)
     }
 
     /// Uploade une texture et rend sa vue, sans bind group ni cache.
@@ -333,6 +432,7 @@ impl TextureManager {
                 (wgpu_format(DdsFormat::Rgba8, srgb), *width, *height, 0..1)
             }
         };
+        let cube = matches!(prepared, PreparedTexture::Dds(img) if img.is_cube());
         let offset = u32::from(extra.is_some());
         let (width, height) = (width.checked_mul(1 + offset)?, height.checked_mul(1 + offset)?);
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d {
@@ -341,7 +441,7 @@ impl TextureManager {
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(key),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: if cube { 6 } else { 1 } },
             mip_level_count: levels.len() as u32 + offset,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -351,24 +451,26 @@ impl TextureManager {
         });
 
         if let Some(level) = extra {
-            write_level(queue, &texture, 0, width, height, level, DdsFormat::Bc1);
+            write_level(queue, &texture, 0, 0, width, height, level, DdsFormat::Bc1);
             self.uploaded_bytes += level.len() as u64;
         }
         match prepared {
             PreparedTexture::Dds(img) => {
-                for (target, source) in levels.enumerate() {
-                    let (w, h, data) = img.mip(source as usize)?;
-                    write_level(queue, &texture, target as u32 + offset, w, h, data, img.format);
-                    self.uploaded_bytes += data.len() as u64;
+                for face in 0..if cube { 6 } else { 1 } {
+                    for (target, source) in levels.clone().enumerate() {
+                        let (w, h, data) = img.face_mip(face, source as usize)?;
+                        write_level(queue, &texture, face as u32, target as u32 + offset, w, h, data, img.format);
+                        self.uploaded_bytes += data.len() as u64;
+                    }
                 }
             }
             PreparedTexture::Rgba8 { width, height, pixels } => {
-                write_level(queue, &texture, 0, *width, *height, pixels, DdsFormat::Rgba8);
+                write_level(queue, &texture, 0, 0, *width, *height, pixels, DdsFormat::Rgba8);
                 self.uploaded_bytes += pixels.len() as u64;
             }
         }
 
-        Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+        Some(view_of(&texture, cube))
     }
 
     /// Vide le cache (changement de scène). Les bind groups encore référencés par des groupes
@@ -376,6 +478,8 @@ impl TextureManager {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.diffuse_views.clear();
+        self.cube_views.clear();
+        self.mask_views.clear();
         self.normal_views.clear();
         self.uploaded_bytes = 0;
         self.mip_skip = self.next_mip_skip;
@@ -405,6 +509,7 @@ fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Ran
 fn write_level(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
+    face: u32,
     level: u32,
     width: u32,
     height: u32,
@@ -415,7 +520,7 @@ fn write_level(
         wgpu::ImageCopyTexture {
             texture,
             mip_level: level,
-            origin: wgpu::Origin3d::ZERO,
+            origin: wgpu::Origin3d { x: 0, y: 0, z: face },
             aspect: wgpu::TextureAspect::All,
         },
         data,
@@ -430,8 +535,28 @@ fn write_level(
     );
 }
 
-fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: bool) -> wgpu::TextureView {
-    let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            view_dimension: dimension,
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        },
+        count: None,
+    }
+}
+
+fn view_of(texture: &wgpu::Texture, cube: bool) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: cube.then_some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    })
+}
+
+fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: bool, cube: bool) -> wgpu::TextureView {
+    let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: if cube { 6 } else { 1 } };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Texture neutre"),
         size,
@@ -450,17 +575,18 @@ fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: b
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        &rgba,
+        &rgba.repeat(size.depth_or_array_layers as usize),
         wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
         size,
     );
 
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    view_of(&texture, cube)
 }
 
 fn material_group(
     device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler,
     diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
+    cube: &wgpu::TextureView, mask: &wgpu::TextureView,
 ) -> Arc<wgpu::BindGroup> {
     Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Diffuse et normale"),
@@ -470,6 +596,8 @@ fn material_group(
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(normal) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(cube) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mask) },
         ],
     }))
 }
@@ -494,6 +622,18 @@ mod tests {
         assert_eq!(material_paths(keys[0]), (keys[2], Some("metal_n.dds")));
         assert_eq!(material_paths(keys[1]), (keys[2], Some("bois_n.dds")));
         assert_eq!(material_paths(keys[2]), ("face:00000123:mur.dds", None));
+    }
+
+    #[test]
+    fn material_variants_keep_mask_and_cutoff_independent() {
+        let key = MaterialKey::parse("a.dds||chrome.dds|metal.dds|100");
+        assert_eq!(key.normal, None);
+        assert_eq!(key.cube, Some("chrome.dds"));
+        assert_eq!(key.mask, Some("metal.dds"));
+        assert_eq!(key.threshold, 100);
+        assert_ne!(key, MaterialKey::parse("a.dds||chrome.dds|metal.dds|128"));
+        assert_eq!(MaterialKey::parse("a.dds|n.dds|cube.dds||0").mask, None);
+        assert_eq!(material_paths("a.dds|n.dds|||128"), ("a.dds", Some("n.dds")));
     }
 
     #[test]

@@ -423,7 +423,7 @@ struct Frame {
     cloud_layers: array<vec4<f32>, 4>,
     // xyz = direction vers la lune, w = sa visibilité
     moon: vec4<f32>,
-    // x = nombre de lumières locales, y = cartes de normales actives
+    // x = nombre de lumières locales, y = cartes de normales actives, z = reflets actifs
     light_count: vec4<f32>,
     // xyz = position monde, w = portée
     light_position: array<vec4<f32>, MAX_LIGHTS>,
@@ -708,6 +708,8 @@ pub const MODEL_SHADER_BODY: &str = r#"
 @group(1) @binding(1) var s_diffuse: sampler;
 @group(1) @binding(2) var t_normal: texture_2d<f32>;
 @group(1) @binding(3) var s_normal: sampler;
+@group(1) @binding(4) var t_environment: texture_cube<f32>;
+@group(1) @binding(5) var t_mask: texture_2d<f32>;
 
 // Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
 const FLAG_UNLIT: u32 = 1u;
@@ -1227,12 +1229,14 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         let geometric = normalize(in.world_normal);
         var n = geometric;
         var gloss = 0.0;
+        var normal_alpha = 0.0;
         // La normale de repli 1×1 reprend exactement le rendu sans carte.
         if (frame.light_count.y > 0.0 && (in.flags & FLAG_GROUND) == 0u
             && any(textureDimensions(t_normal, 0) > vec2<u32>(1u))) {
             let texel = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy);
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
             n = surface.xyz;
+            normal_alpha = texel.a;
             // Les lampes de la maison de Doc se cumulent. À 0,25 les plis
             // du tissu viraient au blanc malgré le masque de brillance.
             gloss = surface.w * 0.035;
@@ -1271,6 +1275,20 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         if (gloss > 0.0) {
             let reflection = highlight(n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
             lit += lamps.specular + frame.sunlight.rgb * (reflection * shade * SUN_GAIN * gloss);
+        }
+        // Un cube noir de 1×1 distingue les matériaux sans environnement.
+        if (frame.light_count.z > 0.0 && textureDimensions(t_environment, 0).x > 1u) {
+            var mask = normal_alpha;
+            if (any(textureDimensions(t_mask, 0) > vec2<u32>(1u))) {
+                mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
+            } else if (frame.light_count.y == 0.0) {
+                mask = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy).a;
+            }
+            // Z vertical en Mojave, Y vertical dans le cube DirectX.
+            // Le premier mip adoucit les hautes lumières des cubes 32×32.
+            let direction = reflect(-eye, n).xzy;
+            let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
+            lit += environment * (0.18 * mask);
         }
     }
 

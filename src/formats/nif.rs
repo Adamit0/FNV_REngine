@@ -120,6 +120,9 @@ pub enum BlendMode {
 /// Comment un sous-maillage doit être rendu. Extrait des `NiProperty` attachées à sa forme.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NifMaterial {
+    /// Slots 4 et 5 du BSShaderTextureSet. Le masque est facultatif.
+    pub environment: Option<String>,
+    pub environment_mask: Option<String>,
     /// Chemin de la texture diffuse, relatif à `Data\` (inclut en général déjà `textures\`).
     pub diffuse: Option<String>,
     /// Carte de normales linéaire (slot 1 du `BSShaderTextureSet`), brillance dans l’alpha.
@@ -179,6 +182,8 @@ impl Default for NifMaterial {
     fn default() -> Self {
         Self {
             diffuse: None,
+            environment: None,
+            environment_mask: None,
             normal: None,
             blend: BlendMode::default(),
             alpha_threshold: None,
@@ -4046,6 +4051,10 @@ fn resolve_material(idx: &BlockIndex, properties: &[i32]) -> NifMaterial {
         match prop {
             Property::ShaderTextureSet(set_ref, flags) if *set_ref >= 0 => {
                 if let Some(textures) = idx.texture_sets.get(&(*set_ref as usize)) {
+                    // Goodsprings, 7 matériaux avec un cube dans le slot 4.
+                    // Les deux masques de la boîte Mojave Express réutilisent la diffuse.
+                    mat.environment = textures.get(4).filter(|s| !s.is_empty()).cloned();
+                    mat.environment_mask = textures.get(5).filter(|s| !s.is_empty()).cloned();
                     mat.diffuse = textures.first().filter(|s| !s.is_empty()).cloned();
                     mat.normal = textures.get(1).filter(|s| !s.is_empty()).cloned();
                     mat.glow = textures.get(2).filter(|s| !s.is_empty()).cloned();
@@ -5073,7 +5082,7 @@ mod tests {
                 ("NiTriShape", build_trishape(1, &[2])),
                 ("NiTriShapeData", build_trishape_data()),
                 ("BSShaderPPLightingProperty", build_shader_property(3)),
-                ("BSShaderTextureSet", build_texture_set(&["textures\\mur.dds", "textures\\mur_n.dds"])),
+                ("BSShaderTextureSet", build_texture_set(&["textures\\mur.dds", "textures\\mur_n.dds", "", "", "chrome_e.dds", "mur_m.dds"])),
                 ("NiTriShape", build_trishape(5, &[6])),
                 ("NiTriShapeData", build_trishape_data()),
                 ("BSShaderPPLightingProperty", build_shader_property(7)),
@@ -5086,6 +5095,9 @@ mod tests {
         assert_eq!(model.submeshes.len(), 2, "une forme = un sous-maillage");
         assert_eq!(model.submeshes[0].material.diffuse.as_deref(), Some("textures\\mur.dds"));
         assert_eq!(model.submeshes[0].material.normal.as_deref(), Some("textures\\mur_n.dds"));
+        assert_eq!(model.submeshes[0].material.environment.as_deref(), Some("chrome_e.dds"));
+        assert_eq!(model.submeshes[0].material.environment_mask.as_deref(), Some("mur_m.dds"));
+        assert_eq!(model.submeshes[1].material.environment, None);
         assert_eq!(model.submeshes[1].material.diffuse.as_deref(), Some("textures\\toit.dds"));
         assert_eq!(model.submeshes[1].material.normal, None);
     }

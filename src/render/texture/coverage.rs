@@ -1,0 +1,316 @@
+//! Couverture du test alpha (Ignacio Castaño, « Computing Alpha Mipmaps »).
+//! Le shader garde a >= seuil. Un histogramme donne en 256 pas le seuil local
+//! le plus proche de la couverture du niveau zéro, sans retester toute l'image.
+//! DXT3 et DXT5 séparent l'alpha des couleurs, seuls les huit octets de tête
+//! changent. Le DXT1 troué demande de reconstruire les surfaces sous-pixel.
+use crate::formats::dds::{DdsFormat, DdsImage};
+
+fn palette(a: u8, b: u8) -> [u8; 8] {
+    // BC3, Direct3D Block Compression. Dans le second mode, 6 et 7
+    // désignent les deux extrêmes, indépendamment des deux bornes.
+    let mut p = [a, b, 0, 0, 0, 0, 0, 255];
+    let steps = if a > b { 7 } else { 5 };
+    for i in 1..steps {
+        p[i + 1] = (((steps - i) * a as usize + i * b as usize + steps / 2) / steps) as u8;
+    }
+    p
+}
+
+fn block_alpha(format: DdsFormat, b: &[u8]) -> [u8; 16] {
+    let bits = u64::from_le_bytes(b[..8].try_into().unwrap());
+    match format {
+        DdsFormat::Bc1 => {
+            if bits as u16 > (bits >> 16) as u16 {
+                return [255; 16];
+            }
+            std::array::from_fn(|i| {
+                if (bits >> (32 + 2 * i)) & 3 == 3 {
+                    0
+                } else {
+                    255
+                }
+            })
+        }
+        DdsFormat::Bc2 => std::array::from_fn(|i| ((bits >> (4 * i)) & 15) as u8 * 17),
+        DdsFormat::Bc3 => {
+            let p = palette(b[0], b[1]);
+            std::array::from_fn(|i| p[((bits >> (16 + 3 * i)) & 7) as usize])
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn plane(format: DdsFormat, w: usize, h: usize, bytes: &[u8]) -> Vec<u8> {
+    if format == DdsFormat::Rgba8 {
+        return bytes.chunks_exact(4).map(|p| p[3]).collect();
+    }
+    let mut pixels = vec![0; w * h];
+    let stride = if format == DdsFormat::Bc1 { 8 } else { 16 };
+    let across = w.div_ceil(4);
+    for (i, b) in bytes.chunks_exact(stride).enumerate() {
+        let x = i % across * 4;
+        let y = i / across * 4;
+        let a = block_alpha(format, b);
+        let len = (w - x).min(4);
+        for row in 0..(h - y).min(4) {
+            let start = (y + row) * w + x;
+            pixels[start..start + len].copy_from_slice(&a[row * 4..row * 4 + len]);
+        }
+    }
+    pixels
+}
+
+// Un seuil 256 désigne une couverture nulle. À erreur égale on choisit
+// la correction la plus faible, pour ne pas modifier un mip déjà juste.
+fn cutoff(alpha: &[u8], threshold: u8, goal: usize) -> (usize, usize) {
+    let mut hist = [0usize; 256];
+    for &a in alpha {
+        hist[a as usize] += 1;
+    }
+    let mut kept = 0usize;
+    let mut best = (usize::MAX, usize::MAX, 0);
+    for t in (1..=256usize).rev() {
+        if t < 256 {
+            kept += hist[t];
+        }
+        best = best.min((kept.abs_diff(goal), t.abs_diff(threshold as usize), t));
+    }
+    (best.2, best.0)
+}
+
+// Une couleur DXT1 est soit transparente, soit opaque. Retrouver la fraction
+// occupée à partir du masque fin, avant qu'elle ne soit arrondie à un bit.
+fn reduce(src: &[u8], width: usize, w: usize, h: usize) -> Vec<u8> {
+    let height = src.len() / width;
+    let mut dst = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0u32;
+            let mut count = 0;
+            for sy in y * height / h..(y + 1) * height / h {
+                for sx in x * width / w..(x + 1) * width / w {
+                    sum += src[sy * width + sx] as u32;
+                    count += 1;
+                }
+            }
+            dst.push(((sum + count / 2) / count) as u8);
+        }
+    }
+    dst
+}
+
+fn encode_bc1(block: &mut [u8], visible: [bool; 16]) {
+    let old = u32::from_le_bytes(block[4..8].try_into().unwrap());
+    let four = u16::from_le_bytes([block[0], block[1]]) > u16::from_le_bytes([block[2], block[3]]);
+    if four {
+        if visible.iter().all(|v| *v) {
+            return;
+        }
+        // Il faut libérer l'indice 3. Échanger les couleurs RGB565 et
+        // ramener les deux intermédiaires à la moyenne du mode à trois couleurs.
+        block[..4].rotate_left(2);
+    }
+    let mut indices = 0u32;
+    for (i, show) in visible.into_iter().enumerate() {
+        let code = (old >> (2 * i)) & 3;
+        let new = if !show {
+            3
+        } else if four && code < 2 {
+            1 - code
+        } else {
+            code.min(2)
+        };
+        indices |= new << (2 * i);
+    }
+    block[4..8].copy_from_slice(&indices.to_le_bytes());
+}
+
+fn encode_bc3(block: &mut [u8], alpha: [u8; 16], threshold: u8) {
+    let lo = *alpha.iter().min().unwrap();
+    let hi = *alpha.iter().max().unwrap();
+    let p = palette(hi, lo);
+    // Chaque indice doit rester du bon côté du seuil après quantification.
+    // Les deux extrémités garantissent qu'il y a toujours un candidat.
+    let mut bits = hi as u64 | (lo as u64) << 8;
+    for (i, v) in alpha.into_iter().enumerate() {
+        let code = p
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &a)| ((a >= threshold) != (v >= threshold), a.abs_diff(v)))
+            .unwrap()
+            .0 as u64;
+        bits |= code << (16 + 3 * i);
+    }
+    block[..8].copy_from_slice(&bits.to_le_bytes());
+}
+
+pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
+    let f = image.format;
+    if threshold == 0
+        || !image.has_alpha
+        || image.is_cube()
+        || image.mip_count() < 2
+        || matches!(f, DdsFormat::Bc4 | DdsFormat::Bc5)
+    {
+        return 0;
+    }
+    let (w, h, bytes) = image.mip(0).unwrap();
+    let mut width = w as usize;
+    let mut base = plane(f, width, h as usize, bytes);
+    let total = base.len() as u64;
+    let kept = base.iter().filter(|&&a| a >= threshold).count() as u64;
+    if kept == 0 || kept == total {
+        return 0;
+    }
+    let mut changed = 0;
+    for level in 1..image.mip_count() as usize {
+        let (w, h, bytes) = image.mip(level).unwrap();
+        let (w, h) = (w as usize, h as usize);
+        let original = plane(f, w, h, bytes);
+        let goal = ((kept * (w * h) as u64 + total / 2) / total) as usize;
+        let old = original.iter().filter(|&&a| a >= threshold).count();
+        let source = if f == DdsFormat::Bc1 {
+            base = reduce(&base, width, w, h);
+            width = w;
+            &base
+        } else {
+            &original
+        };
+        if goal == old {
+            continue;
+        }
+        let (pivot, error) = cutoff(source, threshold, goal);
+        if error >= old.abs_diff(goal) {
+            continue;
+        }
+        let dst = image.mip_mut(level).unwrap();
+        changed += 1;
+        let scale = |a: u8| (a as usize * threshold as usize / pivot).min(255) as u8;
+        if f == DdsFormat::Rgba8 {
+            for px in dst.chunks_exact_mut(4) {
+                px[3] = scale(px[3]);
+            }
+            continue;
+        }
+        let stride = if f == DdsFormat::Bc1 { 8 } else { 16 };
+        let across = w.div_ceil(4);
+        let step = threshold.div_ceil(17);
+        for (i, b) in dst.chunks_exact_mut(stride).enumerate() {
+            if f == DdsFormat::Bc1 {
+                let x = i % across * 4;
+                let y = i / across * 4;
+                encode_bc1(
+                    b,
+                    std::array::from_fn(|j| {
+                        let k = (y + j / 4).min(h - 1) * w + (x + j % 4).min(w - 1);
+                        source[k] as usize >= pivot
+                    }),
+                );
+            } else {
+                let values = block_alpha(f, b).map(scale);
+                if f == DdsFormat::Bc3 {
+                    encode_bc3(b, values, threshold);
+                } else {
+                    let mut bits = 0u64;
+                    for (j, a) in values.into_iter().enumerate() {
+                        let nibble = ((a as u16 + 8) / 17) as u8;
+                        let code = if a >= threshold {
+                            nibble.max(step)
+                        } else {
+                            nibble.min(step - 1)
+                        };
+                        bits |= (code as u64) << (4 * j);
+                    }
+                    b[..8].copy_from_slice(&bits.to_le_bytes());
+                }
+            }
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn kept(img: &DdsImage, level: usize, threshold: u8) -> usize {
+        let (w, h, b) = img.mip(level).unwrap();
+        plane(img.format, w as usize, h as usize, b)
+            .into_iter()
+            .filter(|&v| v >= threshold)
+            .count()
+    }
+
+    #[test]
+    fn dxt3_reaches_the_cutoff_without_touching_rgb_or_mip_zero() {
+        let mut block = [0xa5; 16];
+        block[..8].fill(0xf0);
+        let mut small = block;
+        small[..8].fill(0x50);
+        let base = block.repeat(4);
+        let mut img = DdsImage::from_levels(
+            DdsFormat::Bc2,
+            vec![(8, 8, base.clone()), (4, 4, small.to_vec())],
+            true,
+        );
+        assert_eq!(kept(&img, 1, 100), 0);
+        assert_eq!(correct(&mut img, 100), 1);
+        assert_eq!(kept(&img, 1, 100), 8);
+        assert_eq!(img.mip(0).unwrap().2, base);
+        assert_eq!(&img.mip(1).unwrap().2[8..], &block[8..]);
+        assert_eq!(correct(&mut img, 100), 0);
+    }
+
+    #[test]
+    fn bc3_quantization_preserves_both_sides_and_partial_blocks() {
+        assert_eq!(palette(0, 200), [0, 200, 40, 80, 120, 160, 0, 255]);
+        let mut big = [0; 16];
+        encode_bc3(
+            &mut big,
+            std::array::from_fn(|i| if i % 2 == 0 { 255 } else { 0 }),
+            128,
+        );
+        let mut small = [71; 16];
+        encode_bc3(
+            &mut small,
+            std::array::from_fn(|i| if i % 2 == 0 { 90 } else { 30 }),
+            128,
+        );
+        let mut img = DdsImage::from_levels(
+            DdsFormat::Bc3,
+            vec![(4, 4, big.to_vec()), (2, 2, small.to_vec())],
+            true,
+        );
+        assert_eq!(correct(&mut img, 128), 1);
+        assert_eq!(kept(&img, 1, 128), 2);
+        assert_eq!(&img.mip(1).unwrap().2[8..], &[71; 8]);
+    }
+
+    #[test]
+    fn binary_alpha_uses_the_fine_silhouette_for_a_lost_mip() {
+        let hole = [0, 0, 255, 255, 255, 255, 255, 255];
+        let full = [255, 255, 0, 0, 0, 0, 0, 0];
+        let base = [hole, full, full, hole].concat();
+        for lower in [hole, full] {
+            let mut img = DdsImage::from_levels(
+                DdsFormat::Bc1,
+                vec![(8, 8, base.clone()), (4, 4, lower.to_vec())],
+                true,
+            );
+            assert_eq!(correct(&mut img, 128), 1);
+            assert_eq!(kept(&img, 1, 128), 8);
+            assert_eq!(img.mip(0).unwrap().2, base);
+        }
+    }
+
+    #[test]
+    fn an_accurate_chain_keeps_its_original_bytes() {
+        let bytes = [5, 6, 7, 128, 8, 9, 10, 127].repeat(8);
+        let mut img = DdsImage::from_levels(
+            DdsFormat::Rgba8,
+            vec![(4, 4, bytes.clone()), (2, 2, bytes[..16].to_vec())],
+            true,
+        );
+        assert_eq!(correct(&mut img, 128), 0);
+        assert_eq!(img.mip(1).unwrap().2, &bytes[..16]);
+    }
+}
