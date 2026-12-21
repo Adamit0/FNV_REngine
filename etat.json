@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T01:00:38Z",
+  "updated": "2026-12-21T01:16:01Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Accélérer la préparation du terrain",
-      "detail": "Sur le terrain extérieur, plusieurs centaines de Mio d’indices de triangles se répètent. Essais sur la lecture des reliefs et la réutilisation de ces indices. Les mesures des intérieurs restent partielles.",
-      "stamp": "2026-12-21T01:00:38Z",
+      "task": "Comparer les deux versions sous Linux et Windows",
+      "detail": "Lecture des reliefs en lots, indices du sol partagés. Les scènes de Doc et de Sunny passent. Pain a proposé les cartes et la radio du Pip-Boy pour la suite.",
+      "stamp": "2026-12-21T01:16:01Z",
       "ref": "1954146c2827465199bb461d4a1d50dbb8fe4b8e"
     },
     {
@@ -27,10 +27,10 @@
       "title": "Optimisation",
       "role": "Performances",
       "status": "done",
-      "task": "Indexation des BSA",
-      "detail": "Le moteur normalise le nom du dossier une seule fois pour tous les fichiers qui y sont rangés.",
-      "stamp": "2026-12-20T06:03:18Z",
-      "ref": "aae00b595bda80f1985713a7370b1dbb201d8492"
+      "task": "Vérifier le partage des grilles du terrain",
+      "detail": "Carte extérieure, 1 902 lots pour 497 tampons, 308 Mio d’indices évités. Vérification séparée sur trois emplacements animés, dont les tampons restent exclusifs.",
+      "stamp": "2026-12-21T01:16:01Z",
+      "ref": "1954146c2827465199bb461d4a1d50dbb8fe4b8e"
     },
     {
       "id": "tests",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T01:16:01Z",
+      "tests",
+      "Premier comparatif local sur six paires. Zone de Goodsprings de 4,18 s à 2,96 s en médiane, pic du processus réduit de 580 Mio. Linux, rendu logiciel, archives partielles. La première paire de captures concorde.",
+      "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
+      "base"
+    ],
     [
       "2026-12-21T01:00:38Z",
       "upstream",
