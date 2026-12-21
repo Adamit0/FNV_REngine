@@ -362,9 +362,11 @@ impl Library {
             library.add_file(&path, &bytes);
         }
 
-        for index in 1..=16usize {
-            let Some(path) = settings.get("Fonts", &format!("sFontFile_{index}")) else { continue };
-            if let Some(font) = vfs.read(path).ok().and_then(|b| fnt::parse(&b)) {
+        for (index, path) in fnt::files(settings, |p| vfs.exists(p)) {
+            // Sans atlas, le dessin se rabat sur une autre police. La mesurer aussi ici.
+            if let Some(font) = vfs.read(path).ok().and_then(|b| fnt::parse(&b))
+                && vfs.exists(&font.atlas_path())
+            {
                 library.fonts.insert(index, font);
             }
         }
@@ -427,7 +429,7 @@ impl Library {
     }
 
     pub fn font(&self, index: usize) -> Option<&BitmapFont> {
-        self.fonts.get(&index).or_else(|| self.fonts.get(&1)).or_else(|| self.fonts.values().next())
+        fnt::select(&self.fonts, index)
     }
 
     /// Chemin VFS d'une image désignée comme le fait le XML.

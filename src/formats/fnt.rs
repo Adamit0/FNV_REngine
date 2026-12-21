@@ -13,6 +13,46 @@
 //! Rien ici ne dépend du GPU : le module produit des rectangles et des métriques, `render::ui` en
 //! fait des triangles.
 
+use std::collections::HashMap;
+
+use crate::formats::ini::Ini;
+
+/// Les numéros employés dans le XML ne dépendent pas de l'ordre des fichiers sur disque.
+/// Une copie de Data seule n'a pas le fichier INI, qui se trouve un cran au-dessus.
+/// Garder toute configuration explicite, même partielle, pour respecter les mods.
+pub fn files(settings: &Ini, exists: impl Fn(&str) -> bool) -> Vec<(usize, &str)> {
+    let configured: Vec<_> = (1..=16)
+        .filter_map(|i| settings.get("Fonts", &format!("sFontFile_{i}")).map(|path| (i, path)))
+        .collect();
+    if !configured.is_empty() {
+        return configured;
+    }
+    const DEFAULTS: [&str; 9] = [
+        r"textures\fonts\glow_monofonto_large.fnt",
+        r"textures\fonts\monofonto_large.fnt",
+        r"textures\fonts\glow_monofonto_medium.fnt",
+        r"textures\fonts\monofonto_verylarge02_dialogs2.fnt",
+        r"textures\fonts\fixedsys_comp_uniform_width.fnt",
+        r"textures\fonts\glow_monofonto_vl_dialogs.fnt",
+        r"textures\fonts\baked-in_monofonto_large.fnt",
+        r"textures\fonts\glow_futura_caps_large.fnt",
+        r"textures\fonts\nvfont_test.fnt",
+    ];
+    DEFAULTS
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, path)| exists(path).then_some((i + 1, path)))
+        .collect()
+}
+
+/// La mesure des tuiles et le dessin doivent choisir la même police si un numéro manque.
+/// L'ordre d'une table de hachage change d'une table à l'autre.
+pub fn select<T>(fonts: &HashMap<usize, T>, index: usize) -> Option<&T> {
+    fonts.get(&index).or_else(|| fonts.get(&1)).or_else(|| {
+        fonts.iter().min_by_key(|(id, _)| *id).map(|(_, font)| font)
+    })
+}
+
 /// Taille de l'en-tête, avant les métriques du premier caractère.
 const HEADER_SIZE: usize = 296;
 /// Taille des métriques d'un caractère.
@@ -255,6 +295,33 @@ mod tests {
             f[base + 52..base + 56].copy_from_slice(&height.to_le_bytes()); // ascendante
         }
         f
+    }
+
+    #[test]
+    fn a_data_only_copy_keeps_the_original_font_numbers() {
+        let settings = Ini::default();
+        let fonts = files(&settings, |p| p.ends_with("medium.fnt") || p.contains("fixedsys"));
+        assert_eq!(fonts.iter().map(|&(i, _)| i).collect::<Vec<_>>(), [3, 5]);
+        assert!(files(&settings, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_custom_font_list_is_not_supplemented_or_replaced() {
+        let settings = Ini::parse("[fONts]\nsFONTfile_3=Police perso.fnt\nsFontFile_16=Autre.fnt");
+        for present in [true, false] {
+            assert_eq!(files(&settings, |_| present), [(3, "Police perso.fnt"), (16, "Autre.fnt")]);
+        }
+    }
+
+    #[test]
+    fn missing_fonts_fall_back_to_the_lowest_loaded_number() {
+        let mut fonts = HashMap::from([(5, "console"), (3, "texte")]);
+        assert_eq!(select(&fonts, 5), Some(&"console"));
+        assert_eq!(select(&fonts, 7), Some(&"texte"));
+        fonts.insert(1, "menu");
+        assert_eq!(select(&fonts, 7), Some(&"menu"));
+        fonts.clear();
+        assert!(select(&fonts, 1).is_none());
     }
 
     #[test]

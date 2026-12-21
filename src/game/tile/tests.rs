@@ -1,6 +1,17 @@
 use super::*;
 use crate::render::ui::{Command, DrawList};
 
+#[test]
+#[ignore = "demande les données du jeu"]
+fn installed_data_alone_has_menu_text() {
+    use crate::vfs::VirtualFileSystem;
+    let vfs = std::sync::Arc::new(VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap());
+    // Pas de Fallout_default.ini à côté de Data : passer volontairement une configuration vide.
+    let library = Library::load(vfs, &crate::formats::ini::Ini::default(), Default::default());
+    let font = library.font(1).expect("la police du menu doit venir de Data");
+    assert!(font.measure("Continuer") > 0.0);
+}
+
 /// Un jeu d'écrans en mémoire, sans archives : les fichiers sont donnés en clair.
 fn tiles_with(files: &[(&str, &str)]) -> Tiles {
     let mut library = Library::default();
