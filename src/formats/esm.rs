@@ -22,15 +22,18 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 pub mod dialogue;
 pub mod map;
 pub mod radio;
+pub mod stores;
 pub mod terminal;
 mod terrain;
 pub mod water;
 
 pub use dialogue::{Condition, Info, Topic};
+pub use stores::{Lock, Stores};
 
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use memmap2::Mmap;
@@ -82,6 +85,20 @@ impl BaseObject {
     pub fn kind_str(&self) -> &str {
         std::str::from_utf8(&self.kind).unwrap_or("????")
     }
+}
+
+/// Le milieu de la boîte d'un modèle (`OBND`), s'il en a une à la taille d'une porte. Certaines
+/// sont nulles, et celle d'un champ de force fait mille unités de large.
+fn door_centre(body: &[u8]) -> Option<[f32; 3]> {
+    let bounds = subrecord(body, b"OBND")?;
+    let side = |i: usize| Some(f32::from(i16::from_le_bytes([*bounds.get(2 * i)?, *bounds.get(2 * i + 1)?])));
+    let (mut centre, mut widest) = ([0.0; 3], 0.0f32);
+    for (axis, middle) in centre.iter_mut().enumerate() {
+        let (low, high) = (side(axis)?, side(axis + 3)?);
+        *middle = (low + high) * 0.5;
+        widest = widest.max(high - low);
+    }
+    (1.0..=600.0).contains(&widest).then_some(centre)
 }
 
 /// Une instance d'objet placée dans le monde (`REFR`).
@@ -835,6 +852,8 @@ pub struct Actor {
     pub template: u32,
     /// Contenu de l'inventaire (`CNTO`), d'où sortent les vêtements portés.
     pub inventory: Vec<u32>,
+    /// Le même contenu avec ses quantités : ce que son corps rend quand on le fouille.
+    pub stock: Vec<(u32, i32)>,
     /// Modèle propre, pour les créatures qui n'ont pas de race.
     pub model: String,
     /// Paquets d'IA (`PKID`), du plus prioritaire au moins prioritaire.
@@ -1461,10 +1480,16 @@ pub struct EsmContents {
     pub items: HashMap<u32, Item>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
     pub notes: HashMap<u32, Note>,
-    /// Répertoires déjà déverrouillés, y compris les sous-menus sans modèle.
+    /// Répertoires des terminaux, verrouillés ou non, y compris les sous-menus sans modèle.
     pub terminals: HashMap<u32, terminal::Directory>,
-    /// Un verrou sur la référence (`XLOC`) prime sur l'état de l'objet de base.
-    pub locks: HashSet<u32>,
+    /// Serrures, coffres et propriétaires, partagés avec la machine à scripts.
+    pub stores: Arc<Stores>,
+    /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
+    /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
+    pub door_centres: HashMap<u32, [f32; 3]>,
+    /// Le verbe que certains objets substituent à « Ouvrir » ou « Activer » (`XATO`), sur l'objet
+    /// de base ou sur la référence : « Cueillir la fleur de broc », « Jouer au blackjack ».
+    pub action_texts: HashMap<u32, String>,
     /// Listes de niveau (`LVLI`), indexées par FormID.
     pub leveled_items: HashMap<u32, Vec<LeveledEntry>>,
     /// Paquets d'IA (`PACK`), indexés par FormID.
@@ -1684,6 +1709,7 @@ impl EsmContents {
             }
             if resolved.inventory.is_empty() {
                 resolved.inventory.clone_from(&parent.inventory);
+                resolved.stock.clone_from(&parent.stock);
             }
             if resolved.model.is_empty() {
                 resolved.model.clone_from(&parent.model);
@@ -1828,6 +1854,9 @@ struct OpenGroup {
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
     let mut out = EsmContents::default();
     let mut radio = radio::Index::default();
+    let mut stores = Stores::default();
+    // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
+    let mut cell_owner = 0u32;
     let mut groups: Vec<OpenGroup> = Vec::new();
     let mut pos = 0usize;
 
@@ -1924,6 +1953,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         let mut attached_script = 0u32;
         let mut base_object = 0u32;
         let placed = matches!(sig, b"REFR" | b"ACHR" | b"ACRE");
+        if sig == b"CELL" {
+            cell_owner = 0;
+        }
         let mut fields = subrecords(body);
         for (sub, data) in fields.by_ref() {
             match sub {
@@ -1935,7 +1967,24 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
                 b"XRDO" if sig == b"REFR" => radio.source(form_id, flags, data),
                 b"XLOC" if sig == b"REFR" => {
-                    out.locks.insert(form_id);
+                    stores.locks.insert(form_id, Lock::parse(data));
+                }
+                b"XOWN" if data.len() >= 4 => match sig {
+                    b"REFR" => {
+                        stores.owners.insert(form_id, u32_at(data, 0));
+                    }
+                    b"CELL" => cell_owner = u32_at(data, 0),
+                    _ => {}
+                },
+                // Le bit 3 : la porte est ouverte quand on arrive.
+                b"XACT" if sig == b"REFR" && data.first().is_some_and(|flags| flags & 8 != 0) => {
+                    stores.open.insert(form_id);
+                }
+                b"XATO" => {
+                    let text = decode_string(data);
+                    if !text.trim().is_empty() {
+                        out.action_texts.insert(form_id, text);
+                    }
                 }
                 b"XMRK" if sig == b"REFR" => {
                     if let Some(marker) = map::marker(body, form_id, worldspace, flags) {
@@ -1947,7 +1996,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
         // Une référence tronquée a pu perdre son verrou en fin de record.
         if sig == b"REFR" && !fields.complete() {
-            out.locks.insert(form_id);
+            stores.locks.entry(form_id).or_insert(Lock::parse(&[]));
         }
         if base_object != 0 {
             out.bases.insert(form_id, base_object);
@@ -2050,6 +2099,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // Les `ACRE` — Rex, ED-E et les bêtes de la Mojave sont des créatures pour le plugin —
             // rejoignent les habitants, dedans comme dehors.
             b"REFR" | b"ACHR" | b"ACRE" => {
+                if sig == b"REFR" && cell_owner != 0 {
+                    stores.owners.entry(form_id).or_insert(cell_owner);
+                }
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
                 {
@@ -2107,6 +2159,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             }
 
             b"LVLI" => {
+                stores.lists.insert(form_id, stores::LootList::parse(body));
                 out.leveled_items.insert(form_id, parse_leveled_list(body));
             }
             b"LVLN" | b"LVLC" => {
@@ -2405,6 +2458,12 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 if sig == b"TERM" && let Some(directory) = terminal::parse(body) {
                     out.terminals.insert(form_id, directory);
                 }
+                if sig == b"CONT" {
+                    stores.containers.insert(form_id, stores::contents_of(body));
+                }
+                if sig == b"NOTE" {
+                    stores.notes.insert(form_id);
+                }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));
                 }
@@ -2417,6 +2476,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 if let Some(model) = string_subrecord(body, b"MODL") {
                     if !model.is_empty() {
                         let kind = [sig[0], sig[1], sig[2], sig[3]];
+                        if let Some(centre) = door_centre(body).filter(|_| sig == b"DOOR") {
+                            out.door_centres.insert(form_id, centre);
+                        }
                         out.base_objects.insert(
                             form_id,
                             BaseObject {
@@ -2492,6 +2554,34 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     }
 
     out.stations = radio.finish(&out);
+
+    // Les coffres posés, et la chance des listes que le plugin confie à une globale.
+    let placed = out.references.iter().chain(out.interiors.values().flat_map(|cell| &cell.references));
+    stores.placed = placed
+        .filter(|r| stores.containers.contains_key(&r.base_id))
+        .map(|r| (r.form_id, r.base_id))
+        .collect();
+    // Un terminal porte sa serrure sur son objet de base, et son mot de passe est une note : à
+    // cela près, c'est une serrure comme une autre, et les scripts la traitent ainsi.
+    let placed = out.references.iter().chain(out.interiors.values().flat_map(|cell| &cell.references));
+    for r in placed {
+        if let Some(terminal) = out.terminals.get(&r.base_id)
+            && let Some(rank) = terminal.lock
+        {
+            stores.locks.entry(r.form_id).or_insert(Lock::of_rank(rank, terminal.password));
+        }
+    }
+    let chances: HashMap<u32, f32> = out
+        .globals
+        .iter()
+        .filter_map(|(name, &value)| Some((*out.forms_by_name.get(name)?, value)))
+        .collect();
+    for list in stores.lists.values_mut() {
+        if let Some(chance) = chances.get(&list.chance_global) {
+            list.chance_none = chance.clamp(0.0, 100.0) as u8;
+        }
+    }
+    out.stores = Arc::new(stores);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
     // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le
@@ -3029,6 +3119,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             .filter(|&(sig, data)| sig == b"CNTO" && data.len() >= 4)
             .map(|(_, data)| u32_at(data, 0))
             .collect(),
+        stock: stores::contents_of(body),
         // Une créature ne range pas son modèle dans un `MODL` mais dans un `NIFZ`, qui en
         // contient une liste : les variantes d'un même monstre. La première suffit.
         model: string_subrecord(body, b"MODL")
@@ -3576,34 +3667,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_terminal_keeps_only_unconditional_read_only_choices() {
+    fn a_terminal_reads_its_choices_their_code_and_their_conditions() {
         use terminal::Target;
         let mut body = Vec::new();
         push_subrecord(&mut body, b"DESC", b"Premi\xe8re\r\npage\0");
         push_subrecord(&mut body, b"DNAM", &[0, 2, 5, 0]);
-        for i in 0usize..10 {
+        for i in 0usize..8 {
             push_subrecord(&mut body, b"ITXT", b"Entr\xe9e\0");
-            push_subrecord(&mut body, b"RNAM", b"R\xe9ponse\0");
-            push_subrecord(&mut body, b"ANAM", &[match i { 1 => 2, 2 => 1, _ => 0 }]);
-            if i != 9 {
+            push_subrecord(&mut body, b"RNAM", if i == 7 { b"\0" } else { b"R\xe9ponse\0" });
+            push_subrecord(&mut body, b"ANAM", &[match i { 1 => 2, 2 => 4, _ => 0 }]);
+            if i < 6 {
                 push_subrecord(&mut body, if i == 1 { b"TNAM" } else { b"INAM" }, &7u32.to_le_bytes());
             }
             let mut header = [0; 20];
-            if i == 3 {
-                header[8] = 1;
-            }
+            header[8] = u8::from(i == 3 || i == 7);
             push_subrecord(&mut body, b"SCHR", if i == 4 { &header[..12] } else { &header });
-            if (5..9).contains(&i) {
-                push_subrecord(&mut body, [b"SCDA", b"SCTX", b"CTDA", b"SCRO"][i - 5], &[1]);
+            match i {
+                5 => push_subrecord(&mut body, b"CTDA", &[1]),
+                7 => push_subrecord(&mut body, b"SCTX", b"CoffreRef.Unlock\0"),
+                _ => {}
             }
         }
         let dir = terminal::parse(&body).unwrap();
-        assert_eq!(dir.welcome, "Première\npage");
-        assert_eq!(dir.server, 5);
+        assert_eq!((dir.welcome.as_str(), dir.server, dir.lock), ("Première\npage", 5, None));
         assert_eq!(dir.entries[0].label, "Entrée");
         assert_eq!(dir.entries[2].reply, "Réponse");
-        let actions: Vec<_> = dir.entries.iter().map(|e| e.target).collect();
-        assert_eq!(actions, [Target::Note(7), Target::Menu(7), Target::Reply]);
+        // Écartées : un drapeau inconnu, du code sans source, un en-tête tronqué, une condition
+        // illisible.
+        let actions: Vec<_> = dir.entries.iter().map(|e| (e.target, e.script.as_str())).collect();
+        assert_eq!(
+            actions,
+            [(Target::Note(7), ""), (Target::Menu(7), ""), (Target::Reply, ""), (Target::Reply, "CoffreRef.Unlock")]
+        );
 
         // Une condition dont l'en-tête seul subsiste ne doit pas rendre l'entrée libre.
         body.extend_from_slice(b"CTDA\x1C\0");
@@ -3613,7 +3708,7 @@ mod tests {
     #[test]
     fn a_lock_can_belong_to_the_directory_or_a_single_placement() {
         let mut file = Vec::new();
-        for flags in [&[][..], &[0, 2][..], &[5, 2, 0, 0][..]] {
+        for flags in [&[][..], &[0, 2][..]] {
             let mut bad = Vec::new();
             push_subrecord(&mut bad, b"DNAM", flags);
             assert!(terminal::parse(&bad).is_none());
@@ -3634,8 +3729,10 @@ mod tests {
         placed.truncate(placed.len() - 20);
         push_record(&mut file, b"REFR", 7, 0, &placed);
         let esm = parse_groups(&file, None);
-        assert_eq!(esm.terminals.keys().copied().collect::<Vec<_>>(), [2]);
-        assert_eq!(esm.locks, HashSet::from([6, 7]));
+        let locks: Vec<_> = (1..=4).map(|id| (esm.terminals[&id].lock, esm.terminals[&id].password)).collect();
+        assert_eq!(locks, [(Some(0), 0), (None, 0), (None, 0), (None, 1)]);
+        assert_eq!(esm.stores.locks.keys().copied().collect::<HashSet<_>>(), HashSet::from([6, 7]));
+        assert!(esm.stores.locks[&7].needs_key(), "une référence tronquée reste fermée");
     }
 
     #[test]

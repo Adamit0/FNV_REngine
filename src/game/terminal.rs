@@ -1,10 +1,14 @@
-//! Lecture des terminaux depuis `computers_menu.xml`. Le lecteur n'a qu'un
-//! emprunt partagé du plugin : consulter une note ne la donne pas au joueur
-//! et aucune entrée ne peut envoyer de commande à la machine des scripts.
+//! Lecture des terminaux depuis `computers_menu.xml`.
+//!
+//! Une entrée peut porter du code — déverrouiller un coffre, couper des tourelles — et ne
+//! s'afficher que sous condition. Le lecteur ne parle à la machine des scripts que pour ces deux
+//! questions, et relit les conditions après chaque choix : ouvrir une porte depuis son terminal
+//! remplace souvent « Ouvrir » par « Fermer ».
 
 use crate::formats::esm::{EsmContents, Note, terminal::{Entry, Target}};
 use crate::render::ui::{DrawList, Rect};
 use super::pipboy::{List, Row, fit_label, fit_words};
+use super::script::Machine;
 use super::tile::{Placement, SystemColors, TileId, Tiles};
 
 struct Folder {
@@ -14,6 +18,8 @@ struct Folder {
 }
 
 pub struct Reader {
+    /// La référence du terminal : c'est elle que les scripts et les conditions désignent.
+    form: u32,
     current: Folder,
     parents: Vec<Folder>,
     reading: bool,
@@ -22,29 +28,38 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn open(esm: &EsmContents, form: u32) -> Option<Self> {
-        if esm.locks.contains(&form) || esm.object_scripts.contains_key(&form) {
-            return None;
-        }
-        let current = Self::folder(esm, *esm.bases.get(&form)?, None)?;
-        Some(Self { current, parents: Vec::new(), reading: false, page: 0, pages: 1 })
+    pub fn open(esm: &EsmContents, machine: &mut Machine, form: u32) -> Option<Self> {
+        let current = Self::folder(esm, machine, form, *esm.bases.get(&form)?, &[])?;
+        Some(Self { form, current, parents: Vec::new(), reading: false, page: 0, pages: 1 })
     }
 
-    fn folder(esm: &EsmContents, id: u32, from: Option<&Self>) -> Option<Folder> {
+    /// Un répertoire et les entrées qui s'y montrent. `above` sont ceux qu'on a traversés : un lien
+    /// qui y ramène ferait double emploi avec « Retour ».
+    fn folder(esm: &EsmContents, machine: &mut Machine, form: u32, id: u32, above: &[u32]) -> Option<Folder> {
         let dir = esm.terminals.get(&id)?;
-        let cycle = |m| from.is_some_and(|r| r.current.id == m || r.parents.iter().any(|p| p.id == m));
+        let player = machine.player_form();
         let mut rows = Vec::new();
         for (i, entry) in dir.entries.iter().enumerate() {
             let show = match entry.target {
-                Target::Note(n) => matches!(esm.notes.get(&n), Some(Note::Text(_))),
-                Target::Menu(m) => m != id && !cycle(m) && esm.terminals.contains_key(&m),
+                Target::Note(n) => matches!(esm.notes.get(&n), Some(Note::Text(_))) || !entry.script.is_empty(),
+                Target::Menu(m) => m != id && !above.contains(&m) && esm.terminals.contains_key(&m),
                 Target::Reply => true,
             };
-            if show {
+            if show && machine.holds(&entry.conditions, form, player) {
                 rows.push(i);
             }
         }
         (!rows.is_empty() || !dir.welcome.trim().is_empty()).then_some(Folder { id, rows, selected: 0 })
+    }
+
+    /// Relit les conditions du répertoire courant.
+    fn refresh(&mut self, esm: &EsmContents, machine: &mut Machine) {
+        let above: Vec<u32> = self.parents.iter().map(|p| p.id).collect();
+        let selected = self.current.selected;
+        if let Some(folder) = Self::folder(esm, machine, self.form, self.current.id, &above) {
+            self.current = folder;
+            self.current.selected = selected.min(self.current.rows.len());
+        }
     }
 
     fn entry<'a>(&self, esm: &'a EsmContents) -> Option<&'a Entry> {
@@ -72,33 +87,45 @@ impl Reader {
 
     /// Rend faux en quittant le répertoire racine. Une note longue se feuillette
     /// avant de revenir à la ligne depuis laquelle on l'a ouverte.
-    pub fn confirm(&mut self, esm: &EsmContents) -> bool {
+    pub fn confirm(&mut self, esm: &EsmContents, machine: &mut Machine) -> bool {
         if !self.in_list() {
             if self.page + 1 >= self.pages {
-                return self.back();
+                return self.back(esm, machine);
             }
             self.page += 1;
         } else if let Some(entry) = self.entry(esm) {
-            if let Target::Menu(id) = entry.target {
-                if let Some(next) = Self::folder(esm, id, Some(self)) {
-                    self.parents.push(std::mem::replace(&mut self.current, next));
+            machine.run_terminal(self.current.id, self.current.rows[self.current.selected], self.form);
+            match entry.target {
+                Target::Menu(id) => {
+                    let above: Vec<u32> =
+                        self.parents.iter().map(|p| p.id).chain([self.current.id]).collect();
+                    if let Some(next) = Self::folder(esm, machine, self.form, id, &above) {
+                        self.parents.push(std::mem::replace(&mut self.current, next));
+                    }
                 }
-            } else {
-                self.reading = true;
+                Target::Note(note) if entry.gives => {
+                    machine.learn_note(note);
+                    self.reading = true;
+                }
+                // Une commande sans réponse agit et laisse le menu à l'écran.
+                Target::Reply if entry.reply.trim().is_empty() => self.refresh(esm, machine),
+                _ => self.reading = true,
             }
         } else {
-            return self.back();
+            return self.back(esm, machine);
         }
         true
     }
 
-    pub fn back(&mut self) -> bool {
+    pub fn back(&mut self, esm: &EsmContents, machine: &mut Machine) -> bool {
         self.page = 0;
         self.pages = 1;
         if self.reading {
             self.reading = false;
+            self.refresh(esm, machine);
         } else if let Some(parent) = self.parents.pop() {
             self.current = parent;
+            self.refresh(esm, machine);
         } else {
             return false;
         }
@@ -181,14 +208,35 @@ impl Panel {
         tiles.set(self.zone, "visible", !menu);
         tiles.set(self.text, "visible", !menu);
         if menu {
-            tiles.set(self.welcome, "string", fit_words(tiles, self.welcome, dir.welcome.trim_end()));
-            let height = tiles.num(self.result, "y") - tiles.num(self.folder, "y");
-            tiles.set(self.folder, "height", height);
             let rows: Vec<_> = f.rows.iter().map(|&i| dir.entries[i].label.as_str())
                 .chain([exit]).map(|s| {
                     let label = fit_label(tiles, self.name, s, tiles.num(self.folder, "width") - 10.0);
                     Row::new("").with("user0", label)
                 }).collect();
+            // Un accueil de quatorze lignes (0x001645E1) ne laisserait aucune place aux choix : il
+            // perd alors ses lignes vides, puis sa fin, jusqu'à en laisser trois.
+            let mut text = fit_words(tiles, self.welcome, dir.welcome.trim());
+            self.list.fill(tiles, &rows, f.selected);
+            let wanted: f32 = self.list.items.iter().take(3).map(|&item| tiles.num(item, "height")).sum();
+            let mut squeezed = false;
+            let height = loop {
+                tiles.set(self.welcome, "string", text.as_str());
+                let height = tiles.num(self.result, "y") - tiles.num(self.folder, "y");
+                if height >= wanted {
+                    break height;
+                }
+                if !squeezed {
+                    squeezed = true;
+                    let font = tiles.library.font(tiles.font_index(self.welcome)).unwrap();
+                    let lines = font.wrap(&text, tiles.num(self.welcome, "wrapwidth"));
+                    text = lines.into_iter().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+                } else if let Some((kept, _)) = text.trim_end_matches('…').rsplit_once('\n') {
+                    text = format!("{kept}…");
+                } else {
+                    break height;
+                }
+            };
+            tiles.set(self.folder, "height", height);
             self.list.fill(tiles, &rows, f.selected);
             // Le gabarit compare le haut de la ligne à celui de la sélection.
             if let Some(&item) = self.list.items.get(f.selected) {
@@ -252,11 +300,9 @@ mod tests {
     fn only_readable_links_survive_and_back_keeps_the_selection() {
         let mut data = EsmContents::default();
         data.bases.extend([(1, 10), (2, 10), (3, 10)]);
-        data.locks.insert(2);
-        data.object_scripts.insert(3, 47);
         let folder = |targets: &[Target]| Directory {
             entries: targets.iter().map(|&target| Entry {
-                label: "Choix".into(), reply: "Avis".into(), target,
+                label: "Choix".into(), reply: "Avis".into(), target, ..Default::default()
             }).collect(),
             ..Default::default()
         };
@@ -265,19 +311,48 @@ mod tests {
         data.notes.insert(7, Note::Image("image.dds".into()));
         data.notes.insert(8, Note::Text("Page".into()));
 
-        assert!(Reader::open(&data, 2).is_none());
-        assert!(Reader::open(&data, 3).is_none());
-        let mut reader = Reader::open(&data, 1).unwrap();
+        let m = &mut Machine::load(&data);
+        let mut reader = Reader::open(&data, m, 1).unwrap();
         assert_eq!(reader.current.rows, [0, 1]);
         reader.step(1);
-        assert!(reader.confirm(&data));
+        assert!(reader.confirm(&data, m));
         assert_eq!(reader.current.rows, [3]);
-        assert!(reader.confirm(&data) && reader.reading);
-        assert!(reader.back() && !reader.reading);
-        assert!(reader.back());
+        assert!(reader.confirm(&data, m) && reader.reading);
+        assert!(reader.back(&data, m) && !reader.reading);
+        assert!(reader.back(&data, m));
         assert_eq!(reader.current.selected, 1);
         reader.step(1);
-        assert!(!reader.confirm(&data));
+        assert!(!reader.confirm(&data, m));
+    }
+
+    /// Une entrée agit, et ce qu'elle change décide de ce que le menu propose ensuite.
+    #[test]
+    fn a_choice_runs_its_code_and_the_menu_is_read_again() {
+        use crate::formats::esm::dialogue::{Compare, Condition, Operand, RunOn};
+        let mut data = EsmContents::default();
+        data.bases.insert(1, 10);
+        data.forms_by_name.insert("caps001".into(), 15);
+        let holds = |compare| Condition {
+            compare, or: false, operand: Operand::Number(0.0), function: 47, params: [15, 0], run_on: RunOn::Target,
+        };
+        let entry = |label: &str, script: &str, compare| Entry {
+            label: label.into(), script: script.into(), conditions: vec![holds(compare)], ..Default::default()
+        };
+        data.terminals.insert(10, Directory {
+            entries: vec![
+                entry("Prendre", "player.AddItem Caps001 5", Compare::Equal),
+                entry("Rendre", "player.RemoveItem Caps001 5", Compare::Greater),
+            ],
+            ..Default::default()
+        });
+        let m = &mut Machine::load(&data);
+        let mut reader = Reader::open(&data, m, 1).unwrap();
+        assert_eq!(reader.current.rows, [0]);
+        assert!(reader.confirm(&data, m) && !reader.reading);
+        assert_eq!(m.player().inventory.get(&15), Some(&5));
+        assert_eq!(reader.current.rows, [1]);
+        reader.confirm(&data, m);
+        assert_eq!(reader.current.rows, [0]);
     }
 
     #[test]
@@ -291,26 +366,34 @@ mod tests {
         let mut panel = Panel::build(&mut tiles).unwrap();
         let mut list = DrawList::default();
         let mut long = false;
+        let m = &mut Machine::load(&data);
         for &form in data.bases.keys() {
-            let Some(mut reader) = Reader::open(&data, form) else { continue };
+            let Some(mut reader) = Reader::open(&data, m, form) else { continue };
             if !reader.in_list() {
                 continue;
             }
             for i in 0..=reader.current.rows.len() {
+                // Lire une note peut en retirer l'entrée : elle a servi.
+                if i > reader.current.rows.len() {
+                    break;
+                }
                 reader.hover(i);
                 list.clear();
                 let hits = panel.draw(&mut tiles, &mut list, &Default::default(), &data, &mut reader);
-                assert!(hits.iter().any(|(r, row)| *row == i && r.width > 0. && r.height > 0.));
+                assert!(
+                    hits.iter().any(|(r, row)| *row == i && r.width > 0. && r.height > 0.),
+                    "terminal 0x{form:08X}, ligne {i} sur {}", reader.current.rows.len()
+                );
                 if !matches!(reader.entry(&data).map(|e| e.target), Some(Target::Note(_))) {
                     continue;
                 }
-                assert!(reader.confirm(&data));
+                assert!(reader.confirm(&data, m));
                 loop {
                     list.clear();
                     panel.draw(&mut tiles, &mut list, &Default::default(), &data, &mut reader);
                     assert!(!tiles.get(panel.text, "string").text().trim().is_empty());
                     long |= reader.pages > 1;
-                    assert!(reader.confirm(&data));
+                    assert!(reader.confirm(&data, m));
                     if !reader.reading {
                         break;
                     }

@@ -152,6 +152,9 @@ pub struct Interface {
     traits: Option<super::chargen::ChoiceScreen>,
     reflectron: Option<super::reflectron::ReflectronScreen>,
     terminal: Option<super::terminal::Panel>,
+    container: Option<super::container::Panel>,
+    lockpick: Option<super::lockpick::Panel>,
+    hacking: Option<super::hacking::Panel>,
 }
 
 impl Interface {
@@ -168,6 +171,9 @@ impl Interface {
         let traits = super::chargen::ChoiceScreen::build(&mut tiles, super::chargen::Chooser::Traits);
         let reflectron = super::reflectron::ReflectronScreen::build(&mut tiles);
         let terminal = super::terminal::Panel::build(&mut tiles);
+        let container = super::container::Panel::build(&mut tiles);
+        let lockpick = super::lockpick::Panel::build(&mut tiles);
+        let hacking = super::hacking::Panel::build(&mut tiles);
         println!(
             "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}, Reflectron {}.",
             yes(start.is_some()),
@@ -181,7 +187,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron, terminal }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron, terminal, container, lockpick, hacking }
     }
 }
 
@@ -204,6 +210,11 @@ pub struct Menu {
     /// Les sujets du dialogue ou les boutons de la boîte de message, sous la souris.
     talk_hot: Vec<(Rect, usize)>,
     pub terminal: Option<super::terminal::Reader>,
+    /// Le coffre ou le corps qu'on fouille.
+    pub exchange: Option<super::container::Exchange>,
+    /// L'encart du crochetage en cours, et le terminal qu'on pirate.
+    pub lockpick: Option<super::lockpick::View>,
+    pub hack: Option<super::hacking::Hack>,
     /// Onglet courant du Pip-Boy.
     pipboy_tab: usize,
     /// Sous-onglet choisi dans chaque onglet : on retrouve « Aide » en revenant aux objets.
@@ -242,6 +253,9 @@ impl Menu {
             hot: Vec::new(),
             talk_hot: Vec::new(),
             terminal: None,
+            exchange: None,
+            lockpick: None,
+            hack: None,
             pipboy_tab: 0,
             pipboy_sub: [0, 0, pipboy::QUESTS],
             chart: None,
@@ -423,13 +437,22 @@ impl Menu {
         self.interface.as_ref().and_then(|ui| ui.message.as_ref()).map_or(1, |m| m.pages)
     }
 
-    pub fn open_terminal(&mut self, esm: &EsmContents, form: u32) -> bool {
+    pub fn open_terminal(&mut self, esm: &EsmContents, machine: &mut super::script::Machine, form: u32) -> bool {
         if self.interface.as_ref().is_none_or(|ui| ui.terminal.is_none()) {
             return false;
         }
         self.talk_hot.clear();
-        self.terminal = super::terminal::Reader::open(esm, form);
+        self.terminal = super::terminal::Reader::open(esm, machine, form);
         self.terminal.is_some()
+    }
+
+    /// L'écran d'échange a-t-il pu être chargé ?
+    pub fn has_containers(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.container.is_some())
+    }
+
+    pub fn has_hacking(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.hacking.is_some())
     }
 
     /// Ne pas appliquer un second clic aux lignes de l'écran précédent.
@@ -508,6 +531,18 @@ impl Menu {
                 self.talk_hot.clear();
                 if let (Some(reader), Some(panel), Some(data)) = (&mut self.terminal, &mut interface.terminal, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, reader);
+                    return;
+                }
+                if let (Some(exchange), Some(panel), Some(data)) = (&self.exchange, &mut interface.container, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, exchange, data.caps());
+                    return;
+                }
+                if let (Some(hack), Some(panel), Some(data)) = (&self.hack, &interface.hacking, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, hack);
+                    return;
+                }
+                if let (Some(view), Some(panel), Some(data)) = (&self.lockpick, &interface.lockpick, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, view);
                     return;
                 }
                 // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de

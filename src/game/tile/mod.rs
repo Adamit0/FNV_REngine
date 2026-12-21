@@ -444,7 +444,14 @@ impl Library {
             }
             return format!("textures\\interface\\{name}");
         }
-        if name.starts_with("textures\\") { name } else { format!("textures\\{name}") }
+        let path = if name.starts_with("textures\\") { name } else { format!("textures\\{name}") };
+        // `lockpick_menu.xml` nomme `Interface\Shared\Line\solid.dds`, qui n'existe pas : le jeu
+        // trouve l'image dans son atlas, sous son seul nom, comme quand le fichier l'écrit ainsi.
+        let missing = self.vfs.as_ref().is_some_and(|vfs| !vfs.exists(&path));
+        match path.rsplit('\\').next().and_then(|short| self.images.get(short)) {
+            Some(known) if missing => known.clone(),
+            _ => path,
+        }
     }
 
     /// Taille d'une image en pixels, lue dans l'en-tête de son DDS et gardée.

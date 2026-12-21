@@ -3,6 +3,7 @@
 pub mod camera;
 pub mod effects;
 mod eyes;
+pub mod fixtures;
 pub mod face;
 mod indices;
 mod night;

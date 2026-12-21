@@ -101,6 +101,7 @@ pub(in super::super) struct Talk {
     talking: u32,
     /// Le code des répliques, par (réplique, fin ?).
     pub(in super::super) info_scripts: HashMap<(u32, bool), Rc<Vec<Step>>>,
+    pub(in super::super) terminal_scripts: HashMap<(u32, usize), Rc<Vec<Step>>>,
     /// Les noms qui filtrent un bloc — `begin OnTriggerEnter player` — résolus en FormID.
     filters: HashMap<String, u32>,
     /// Le paquet d'IA que suit chaque personnage, tel que le moteur l'a choisi.
@@ -222,6 +223,21 @@ pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> Ha
     out
 }
 
+/// Le code que choisir une entrée de terminal exécute, par objet de base et rang d'entrée.
+pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, usize), Rc<Vec<Step>>> {
+    let mut out = HashMap::new();
+    for (&id, terminal) in &esm.terminals {
+        for (rank, entry) in terminal.entries.iter().enumerate() {
+            if entry.script.trim().is_empty() {
+                continue;
+            }
+            let Ok(body) = parse::parse_fragment(&entry.script) else { continue };
+            out.insert((id, rank), Rc::new(linker.link_fragment(&body, &[])));
+        }
+    }
+    out
+}
+
 /// Le numéro d'une caractéristique (`ActorValue`), tel que les conditions l'écrivent et que les
 /// scripts le nomment : `Player.GetActorValue Intelligence` et la condition `GetActorValue 9`
 /// désignent la même chose.
@@ -277,6 +293,12 @@ impl Machine {
     pub fn run_info(&mut self, info: u32, end: bool, speaker: u32) {
         let Some(steps) = self.talk.info_scripts.get(&(info, end)).cloned() else { return };
         self.run_fragment(&steps, speaker);
+    }
+
+    /// Lance le code d'une entrée de terminal, au nom du terminal `on`.
+    pub fn run_terminal(&mut self, terminal: u32, rank: usize, on: u32) {
+        let Some(steps) = self.talk.terminal_scripts.get(&(terminal, rank)).cloned() else { return };
+        self.run_fragment(&steps, on);
     }
 
     /// Le joueur a choisi un bouton dans la boîte qu'a ouverte le script de `owner`.

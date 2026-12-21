@@ -824,12 +824,13 @@ mod tests {
         use crate::game::activate::{Activatable, Reachables};
         let mut targets = Reachables::new(&crate::formats::esm::EsmContents::default());
         targets.add(Activatable {
+            centre: None,
             form: 7,
             position: [0.0, 0.0, 5.0],
             name: "Boîte".into(),
             kind: *b"MISC",
             teleport: None,
-            open_sound: 0,
+            open_sound: 0, close_sound: 0, verb: None,
             item: 9,
             count: 1,
         });

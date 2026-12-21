@@ -45,6 +45,7 @@ use crate::render::particles;
 use crate::render::texture::{self, PreparedTexture};
 use crate::vfs::VirtualFileSystem;
 
+use super::fixtures::{self, Fixtures};
 use super::{face, rocks};
 use super::shaders::{self, ModelVertex};
 use super::{GroupUpload, Renderer};
@@ -1746,13 +1747,20 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
     if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"FURN") {
         return None;
     }
+    let centre = contents.door_centres.get(&r.base_id).map(|&centre| {
+        let rotation = shaders::placement_rotation(r.rotation);
+        crate::formats::nif::NifTransform { rotation, translation: r.position, scale: r.scale }.apply_point(centre)
+    });
     Some(Activatable {
         form: r.form_id,
         position: r.position,
+        centre,
         name: contents.name_of(r).unwrap_or_default().to_string(),
         kind: base.kind,
         teleport: r.teleport,
         open_sound: contents.object_sounds.get(&r.base_id).map_or(0, |s| s.open),
+        close_sound: contents.object_sounds.get(&r.base_id).map_or(0, |s| s.close),
+        verb: [r.form_id, r.base_id].iter().find_map(|id| contents.action_texts.get(id)).cloned(),
         item: if portable { r.base_id } else { 0 },
         count: r.count,
     })
@@ -2439,6 +2447,8 @@ pub struct LoadedWorld {
     pub collision: CollisionWorld,
     /// Les objets libres de bouger, tous endormis à la pose que le plugin leur a donnée.
     pub physics: PhysicsWorld,
+    /// Les portes, coffres et interrupteurs, prêts à jouer leurs séquences.
+    pub fixtures: Fixtures,
     /// Les constantes de déplacement lues dans les `GMST` du plugin.
     pub movement: Movement,
     /// Le ciel de la carte : son climat, sa météo, et l'horloge qui les anime.
@@ -2564,6 +2574,8 @@ pub fn load_world(
     // Le chargement parallèle réordonne les modèles, mais pas les poses d'un même modèle.
     // Leur rang identifie la bonne référence même si deux objets sont au même endroit.
     let mut portables = HashMap::new();
+    // De même pour ce qui peut s'ouvrir, qu'il faudra retrouver par sa référence.
+    let mut openables: HashMap<(String, usize), u32> = HashMap::new();
     // Modèles dont au moins un objet de base porte le bit « visible de loin » : ceux-là gardent
     // toute la portée du décor fin, les autres s'effacent selon leur taille.
     let mut distant_models: HashSet<String> = HashSet::new();
@@ -2633,6 +2645,9 @@ pub fn load_world(
                     let placements = by_model.entry(base.model.clone()).or_default();
                     if contents.items.contains_key(&r.base_id) {
                         portables.insert((base.model.as_str(), placements.len()), r.form_id);
+                    }
+                    if fixtures::may_move(&contents, r.base_id) {
+                        openables.insert((base.model.clone(), placements.len()), r.form_id);
                     }
                     placements.push((r.position, r.rotation, r.scale));
                 }
@@ -2861,6 +2876,12 @@ pub fn load_world(
     // modèle reprendront tous. Voir `game::physics`.
     let mut physics = PhysicsWorld::new(Movement::from_settings(&contents).gravity);
     let mut mobile_bodies: HashMap<usize, Vec<u32>> = HashMap::new();
+    // Ce qui s'ouvre : portes, couvercles, interrupteurs. Leurs corps solides vont un par un, avec
+    // le nœud qui les porte, au lieu d'être fondus dans la coque du modèle.
+    let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
+    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
+    let mut fixtures = Fixtures::default();
+    let mut fixture_shapes: HashMap<usize, Vec<Option<usize>>> = HashMap::new();
     for (number, model) in prepared.iter().enumerate() {
         // Ce qui bouge n'est pas du décor. Un objet libre laissé dans le monde solide y
         // abandonnerait sa coque : le joueur buterait sur la boîte de conserve qu'il vient
@@ -2885,6 +2906,10 @@ pub fn load_world(
                 );
                 continue;
             }
+        }
+        if let Some(mechanism) = mechanisms.get(&model.path).filter(|m| m.parts() == model.submeshes.len()) {
+            fixture_shapes.insert(number, Fixtures::shapes(mechanism, &mut collision));
+            continue;
         }
         let Some(shape) = collision.add_shape(&model.collision.vertices, &model.collision.triangles)
         else {
@@ -3187,6 +3212,26 @@ pub fn load_world(
             .insert(number, wearers.iter().map(|&who| handle_base + who as u32).collect());
     }
 
+    // Chaque exemplaire d'un mécanisme prend autant de numéros qu'il a de sous-maillages.
+    let mut fixture_base: HashMap<usize, u32> = HashMap::new();
+    for (number, model) in prepared.iter().enumerate() {
+        let Some(shapes) = fixture_shapes.get(&number) else { continue };
+        let mechanism = &mechanisms[&model.path];
+        let parts = mechanism.parts() as u32;
+        let base = renderer.claim_bodies(parts * model.placements.len() as u32);
+        fixture_base.insert(number, base);
+        for (slot, &placement) in model.placements.iter().enumerate() {
+            let form = openables.get(&(model.path.clone(), slot)).copied().unwrap_or(0);
+            fixtures.install(form, mechanism, shapes, placement, base + parts * slot as u32, &mut collision);
+        }
+    }
+    stats.solid_bodies = collision.body_count();
+    println!(
+        "[World] Pièces mobiles : {} porte(s), coffre(s) et interrupteur(s) sur {} modèle(s).",
+        fixtures.len(),
+        fixture_shapes.len()
+    );
+
     let mut rocky = Vec::new();
     for (number, model) in prepared.iter().enumerate() {
         // Les numéros de corps du modèle, s'il est libre de bouger : les mêmes pour tous ses
@@ -3205,7 +3250,7 @@ pub fn load_world(
 
         // Toutes les instances partagent les mêmes transformations ; on les recalcule par
         // sous-maillage car chacun a sa propre sphère englobante et son propre seuil alpha.
-        for sub in &model.submeshes {
+        for (part, sub) in model.submeshes.iter().enumerate() {
             // Chair de démembrement : elle ne se montre qu'une fois le membre arraché, ce que le
             // moteur ne simule pas encore. La dessiner met à chaque personnage un anneau sanglant
             // au cou et aux poignets.
@@ -3333,7 +3378,10 @@ pub fn load_world(
                 two_sided: sub.material.two_sided,
                 instances,
                 instance_spheres: spheres,
-                mobile: bodies.cloned().unwrap_or_default(),
+                mobile: match fixture_base.get(&number) {
+                    Some(&base) => part_handles(base, model.submeshes.len(), part, model.placements.len()),
+                    None => bodies.cloned().unwrap_or_default(),
+                },
                 particles: None,
                 animation: sub.animation.clone(),
                 // Au-delà, ce sont les blocs de LOD du jeu qui prennent le relais — ou plus rien,
@@ -3803,6 +3851,7 @@ pub fn load_world(
         heights,
         collision,
         physics,
+        fixtures,
         movement,
         sky,
         emitters,
@@ -4403,6 +4452,12 @@ fn submesh_bounds(sub: &NifSubMesh) -> ([f32; 3], [f32; 3]) {
         }
     }
     (min, max)
+}
+
+/// Les numéros de corps d'un même sous-maillage sur tous les exemplaires d'un mécanisme : le
+/// `part`-ième de chaque paquet de `parts`.
+pub(super) fn part_handles(base: u32, parts: usize, part: usize, copies: usize) -> Vec<u32> {
+    (0..copies).map(|slot| base + (slot * parts + part) as u32).collect()
 }
 
 pub(super) fn submesh_bounding_sphere(sub: &NifSubMesh) -> ([f32; 3], f32) {

@@ -1,0 +1,607 @@
+//! La touche E : ce qui s'ouvre, ce qui résiste, ce qu'on fouille.
+//!
+//! Une activation passe par trois mains, dans cet ordre. Le **script** de l'objet d'abord, qui peut
+//! tout interdire ; puis la **serrure**, qui demande une clé, une épingle et du talent, ou un mot
+//! de passe ; et enfin ce que le moteur fait **par défaut** pour chaque famille d'objets : pousser
+//! une porte, franchir un seuil, soulever un couvercle, s'asseoir, allumer un terminal, ramasser.
+//!
+//! L'invite du réticule suit la même logique, si bien que ce qu'on lit est ce que E fera :
+//! « Ouvrir » devient « Fermer » devant une porte ouverte, « Crocheter » devant une serrure,
+//! « Voler » devant le bien d'autrui.
+
+use std::collections::HashMap;
+
+use winit::keyboard::KeyCode;
+
+use crate::App;
+use crate::formats::esm::{ItemKind, Lock};
+use crate::game::activate::{Activatable, Target};
+use crate::game::container::{Exchange, Wish};
+use crate::game::script::Effect;
+use crate::render::fixtures::Fixtures;
+
+/// Longueur du plus grand battant qu'on cherche au-delà de la portée du bras.
+const LEAF: f32 = 160.0;
+
+/// Rangs de « Crochetage » et de « Science » dans [`crate::game::character::SKILLS`].
+const LOCKPICK: usize = 4;
+const SCIENCE: usize = 8;
+
+/// Portée de la main d'un habitant sur une porte, et distance à laquelle il la laisse se refermer.
+const DOOR_REACH: f32 = 110.0;
+const DOOR_CLEAR: f32 = 190.0;
+/// Les habitants plus loin du joueur ne poussent pas les portes : on ne le verrait pas.
+const DOOR_WITNESS: f32 = 4_000.0;
+
+/// Les portes que les habitants tiennent ouvertes, et la dernière position de chacun d'eux.
+#[derive(Default)]
+pub(crate) struct Doormen {
+    clock: f32,
+    held: Vec<u32>,
+    last: HashMap<u32, [f32; 3]>,
+}
+
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
+}
+
+impl crate::Scene {
+    /// Les pièces mobiles du lieu où se tient le joueur, et le décor qu'elles déplacent.
+    /// Ce que le joueur a sous la main. Une porte se vise par son battant : son origine est sur ses
+    /// gonds, à soixante unités du milieu qu'on regarde. Ouverte, elle ne se vise plus que par lui,
+    /// où qu'il soit — son embrasure est vide.
+    pub(crate) fn reach_for(
+        &self,
+        eye: [f32; 3],
+        forward: [f32; 3],
+        hidden: &dyn Fn(u32) -> bool,
+    ) -> Option<Target> {
+        let (reachables, fixtures) = (self.reachables(), self.fixtures());
+        let ajar = |form| self.machine.is_open(form) && fixtures.is_solid(form);
+        let mut found = reachables.aim(eye, forward, &|form| hidden(form) || ajar(form));
+        let reach = reachables.reach();
+        fixtures.near(eye, reach + LEAF, &mut |form| {
+            let Some(item) = reachables.get(form).filter(|item| item.is_door() && !hidden(form)) else { return };
+            if let Some(distance) = fixtures.struck(form, eye, forward, reach, self.solid())
+                && found.as_ref().is_none_or(|target| distance < target.distance)
+            {
+                found = Some(reachables.target(item, distance));
+            }
+        });
+        found
+    }
+
+    fn fixtures(&self) -> &Fixtures {
+        match self.interiors.get(&self.here) {
+            Some(mounted) => &mounted.fixtures,
+            None => &self.fixtures,
+        }
+    }
+
+    /// Remet les portes et les couvercles d'un lieu dans l'état de la partie.
+    pub(crate) fn settle_fixtures(&mut self, cell: u32, renderer: &mut crate::Renderer) {
+        let groups = self.machine.settled_groups();
+        match self.interiors.get_mut(&cell) {
+            Some(mounted) => mounted.fixtures.restore(&groups, renderer, &mut mounted.collision),
+            None => self.fixtures.restore(&groups, renderer, &mut self.collision),
+        }
+    }
+
+    pub(crate) fn settle_all_fixtures(&mut self, renderer: &mut crate::Renderer) {
+        let cells: Vec<u32> = std::iter::once(0).chain(self.interiors.keys().copied()).collect();
+        for cell in cells {
+            self.settle_fixtures(cell, renderer);
+        }
+    }
+
+    /// Joue une séquence là où se trouve la référence. Ailleurs que sous les yeux du joueur, elle
+    /// prend directement sa pose finale. Rend `true` si le joueur peut la voir bouger.
+    fn play_group(&mut self, form: u32, group: &str, renderer: &mut crate::Renderer) -> bool {
+        let here = self.here;
+        if here != 0 && self.fixtures.has(form, group) {
+            self.fixtures.settle(form, group, renderer, &mut self.collision);
+        }
+        for (&cell, mounted) in &mut self.interiors {
+            if cell != here && mounted.fixtures.has(form, group) {
+                mounted.fixtures.settle(form, group, renderer, &mut mounted.collision);
+            }
+        }
+        match self.interiors.get_mut(&here) {
+            Some(mounted) => mounted.fixtures.play(form, group),
+            None => self.fixtures.play(form, group),
+        }
+    }
+}
+
+impl App {
+    /// Une ligne en haut à gauche, à la suite des autres.
+    pub(crate) fn tell(&mut self, text: String) {
+        self.console.print(text.clone());
+        self.script_notices.push(text);
+    }
+
+    pub(crate) fn text(&self, setting: &str, fallback: &str) -> String {
+        self.scene.contents.text(setting, fallback).to_string()
+    }
+
+    // --- L'invite ------------------------------------------------------------------------------
+
+    /// Accorde l'invite à l'état de ce qu'elle désigne.
+    pub(crate) fn qualify_target(&mut self) {
+        let Some(mut target) = self.aimed.take() else { return };
+        let Some(item) = self.scene.reachables().get(target.form).cloned() else {
+            self.aimed = Some(target);
+            return;
+        };
+        let machine = &self.scene.machine;
+        let stolen = machine.owner_of(item.form).is_some();
+        let esm = &self.scene.contents;
+        let mut detail = String::new();
+        if let Some(lock) = machine.lock_of(item.form) {
+            if machine.has(lock.key) {
+                target.verb = esm.text("sHUDUseKey", "Utiliser clé").into();
+            } else if &item.kind != b"TERM" {
+                if !lock.needs_key() {
+                    target.verb = esm.text("sPick", "Crocheter").into();
+                }
+                detail = level_name(esm, lock);
+            } else if !lock.needs_key() {
+                detail = level_name(esm, lock);
+            } else {
+                detail = esm.text("sLocked", "Verrouillé(e)(s)").into();
+            }
+        } else {
+            match &item.kind {
+                b"DOOR" if item.teleport.is_none() && item.verb.is_none() && machine.is_open(item.form) => {
+                    target.verb = esm.text("sCloseButton", "Fermer").into();
+                }
+                b"CONT" => {
+                    if stolen {
+                        target.verb = esm.text("sSteal", "Voler").into();
+                    }
+                    if machine.is_emptied(item.form) {
+                        detail = esm.text("sEmpty", "[VIDE]").into();
+                    }
+                }
+                _ if item.is_portable() && stolen => target.verb = esm.text("sSteal", "Voler").into(),
+                _ => {}
+            }
+        }
+        if !detail.is_empty() {
+            let detail = detail.trim_matches(['[', ']']);
+            target.name = format!("{} [{detail}]", target.name).trim_start().to_string();
+        }
+        target.prompt = format!("{} {}", target.verb, target.name);
+        self.aimed = Some(target);
+    }
+
+    // --- Le geste par défaut -------------------------------------------------------------------
+
+    /// Ce que fait le moteur quand aucun script ne l'en empêche. `form` est ce que le joueur active.
+    pub(crate) fn use_default(&mut self, form: u32) {
+        // Quelqu'un : on lui parle, ou on le fouille.
+        if self.talk_to(form) || self.search_body(form) {
+            return;
+        }
+        let Some(item) = self.scene.reachables().get(form).cloned() else { return };
+        if !self.pass_lock(&item) {
+            return;
+        }
+        match &item.kind {
+            b"TERM" => self.open_terminal(form),
+            b"FURN" => self.sit_on(form, item.position),
+            _ if item.is_portable() => {
+                if self.scene.machine.owner_of(form).is_some() {
+                    self.scene.machine.pay_for_theft();
+                }
+                self.pick_up(form, item.item, item.count, item.position);
+            }
+            b"CONT" => {
+                let owned = self.scene.machine.owner_of(form).is_some();
+                self.open_container(Exchange::new(form, item.name.clone(), Vec::new(), owned));
+            }
+            b"DOOR" if item.teleport.is_none() => self.push_door(&item),
+            _ => {
+                // Le son d'abord : il se déclenche là où la porte est, pas là où l'on arrive.
+                self.audio.play_at(item.open_sound, item.position);
+                if let Some(teleport) = item.teleport {
+                    self.cross(teleport);
+                }
+            }
+        }
+    }
+
+    fn open_terminal(&mut self, form: u32) {
+        let contents = self.scene.contents.clone();
+        if !self.talk_menu_open() && self.menu.open_terminal(&contents, &mut self.scene.machine, form) {
+            self.pressed.clear();
+            self.set_mouse_capture(false);
+        } else {
+            self.tell("Terminal inaccessible".into());
+        }
+    }
+
+    /// Une porte sans destination : elle s'ouvre, ou se referme.
+    fn push_door(&mut self, item: &Activatable) {
+        let fixtures = self.scene.fixtures();
+        if fixtures.is_moving(item.form) {
+            return;
+        }
+        // Une porte sans séquence est un décor en forme de porte : elle fait son bruit, sans plus.
+        let open = !self.scene.machine.is_open(item.form);
+        if !fixtures.has(item.form, group_of(open)) {
+            self.audio.play_at(item.open_sound, item.position);
+            return;
+        }
+        self.scene.machine.set_open(item.form, open);
+        self.apply_script_effects();
+    }
+
+    // --- Les serrures --------------------------------------------------------------------------
+
+    /// La serrure laisse-t-elle passer ? Sinon, dit pourquoi, ou propose de la forcer.
+    fn pass_lock(&mut self, item: &Activatable) -> bool {
+        let machine = &self.scene.machine;
+        let Some(lock) = machine.lock_of(item.form) else { return true };
+        if machine.has(lock.key) {
+            let key = self.scene.contents.names.get(&lock.key).cloned().unwrap_or_default();
+            self.release(item);
+            self.tell(self.text("sOpenWithKey", "Déverrouillage avec %s.").replace("%s", &key));
+            self.audio.play_named_at("UILockpickingUnlock", item.position);
+            return true;
+        }
+        let terminal = &item.kind == b"TERM";
+        let skill = self.character.skills[if terminal { SCIENCE } else { LOCKPICK }];
+        let refusal = if terminal {
+            if lock.needs_key() || machine.lock_is_broken(item.form) {
+                Some(self.text("sTerminalLocked", "Impossible de pirater cet ordinateur."))
+            } else if skill < lock.level {
+                Some(
+                    self.text("sHackIneligible", "Une compétence en %s de %d est requise pour pirater ce terminal.")
+                        .replace("%s", self.scene.contents.actor_value("AVScience", "Sciences"))
+                        .replace("%d", &lock.level.to_string()),
+                )
+            } else {
+                None
+            }
+        } else if lock.needs_key() {
+            Some(self.text("sImpossibleLock", "Cette serrure ne peut pas être crochetée. L'ouvrir nécessite une clé."))
+        } else if machine.lock_is_broken(item.form) {
+            Some(self.text("sLockBroken", "La serrure a été cassée."))
+        } else if skill < lock.level {
+            Some(
+                self.text("sLockpickSkillTooLow", "Il vous faut une capacité de crochetage de %d pour crocheter cette serrure.")
+                    .replace("%d", &lock.level.to_string()),
+            )
+        } else if self.pins() == 0 {
+            Some(self.text("sNoLockPick", "Vous n'avez pas d'épingle à cheveux."))
+        } else {
+            None
+        };
+        match refusal {
+            Some(reason) => {
+                self.tell(reason);
+                self.audio.play_named_at(if terminal { "UIHackingPassBad" } else { "DRSLocked" }, item.position);
+            }
+            None if terminal => self.start_hacking(item.form, lock, skill),
+            None => self.start_picking(item.form, lock, skill),
+        }
+        false
+    }
+
+    /// Déverrouille une référence — et la porte d'en face, qui est la même vue de l'autre côté.
+    fn release(&mut self, item: &Activatable) {
+        self.scene.machine.unlock(item.form);
+        if let Some(twin) = item.teleport.map(|t| t.door)
+            && self.scene.machine.lock_of(twin).is_some()
+        {
+            self.scene.machine.unlock(twin);
+        }
+    }
+
+    /// La serrure a cédé : le jeu récompense, puis fait ce que E demandait.
+    pub(crate) fn lock_defeated(&mut self, form: u32, lock: Lock) {
+        const RANKS: [(&str, f32); 5] =
+            [("VeryEasy", 20.0), ("Easy", 30.0), ("Average", 40.0), ("Hard", 50.0), ("VeryHard", 60.0)];
+        let Some(item) = self.scene.reachables().get(form).cloned() else { return };
+        let (suffix, xp) = RANKS[lock.rank().min(4)];
+        let deed = if &item.kind == b"TERM" { "iXPRewardHackComputer" } else { "iXPRewardPickLock" };
+        let xp = self.scene.machine.reward_xp(&format!("{deed}{suffix}"), xp);
+        self.tell(format!("{} : {xp}", self.text("sRewardXP", "Points d'expérience acquis")));
+        self.release(&item);
+        self.use_default(form);
+    }
+
+    /// Combien d'épingles à cheveux il reste.
+    pub(crate) fn pins(&self) -> i32 {
+        self.scene.machine.player().inventory.get(&self.pin_form()).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn pin_form(&self) -> u32 {
+        self.scene.contents.forms_by_name.get("lockpick").copied().unwrap_or(0xA)
+    }
+
+    // --- Les coffres et les corps --------------------------------------------------------------
+
+    /// Fouille quelqu'un qui est mort.
+    fn search_body(&mut self, form: u32) -> bool {
+        let machine = &self.scene.machine;
+        if !machine.is_present(form) || !machine.is_dead(form) || !self.residents().iter().any(|&(r, _)| r == form) {
+            return false;
+        }
+        let base = machine.base_of(form);
+        let contents = &self.scene.contents;
+        let name = contents.names.get(&base).cloned().unwrap_or_default();
+        let stock = contents.resolved_actor(base).map(|actor| actor.stock).unwrap_or_default();
+        self.open_container(Exchange::new(form, name, stock, false));
+        true
+    }
+
+    fn open_container(&mut self, mut exchange: Exchange) {
+        if self.talk_menu_open() || !self.menu.has_containers() {
+            return;
+        }
+        self.scene.machine.content(exchange.form, &exchange.stock);
+        self.refresh_exchange(&mut exchange);
+        self.lid(exchange.form, true);
+        self.menu.exchange = Some(exchange);
+        self.menu.clear_talk_hits();
+        self.pressed.clear();
+        self.trigger(false);
+        self.set_mouse_capture(false);
+    }
+
+    /// Soulève ou rabat le couvercle, avec le son du coffre.
+    fn lid(&mut self, form: u32, open: bool) {
+        let Some(item) = self.scene.reachables().get(form) else { return };
+        let (sound, position) = (if open { item.open_sound } else { item.close_sound }, item.position);
+        self.audio.play_at(sound, position);
+        if let Some(renderer) = self.renderer.as_mut() {
+            self.scene.play_group(form, group_of(open), renderer);
+        }
+    }
+
+    fn refresh_exchange(&mut self, exchange: &mut Exchange) {
+        let content = self.scene.machine.content(exchange.form, &exchange.stock).clone();
+        let bag = self.scene.machine.player().inventory.iter().map(|(&item, &count)| (item, count));
+        exchange.refresh(&self.scene.contents, bag, &content);
+    }
+
+    /// Une touche pendant un échange. Rend `true` si un coffre est ouvert.
+    pub(crate) fn exchange_key(&mut self, code: KeyCode) -> bool {
+        let Some(exchange) = self.menu.exchange.as_mut() else { return false };
+        let wish = match code {
+            KeyCode::ArrowUp | KeyCode::KeyW => {
+                exchange.step(-1);
+                Wish::Nothing
+            }
+            KeyCode::ArrowDown | KeyCode::KeyS => {
+                exchange.step(1);
+                Wish::Nothing
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                (0..9).for_each(|_| exchange.step(if code == KeyCode::PageUp { -1 } else { 1 }));
+                Wish::Nothing
+            }
+            KeyCode::ArrowLeft | KeyCode::ArrowRight => {
+                exchange.turn(if code == KeyCode::ArrowRight { 1 } else { -1 });
+                Wish::Nothing
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => exchange.confirm(),
+            // Les raccourcis qu'affiche l'écran du jeu : A pour tout prendre, E pour quitter.
+            KeyCode::KeyA | KeyCode::KeyQ => exchange.take_all(),
+            KeyCode::KeyE | KeyCode::Escape | KeyCode::Tab | KeyCode::Backspace => exchange.back(),
+            KeyCode::F2 => {
+                self.screenshot();
+                Wish::Nothing
+            }
+            _ => Wish::Nothing,
+        };
+        self.fulfil(wish);
+        true
+    }
+
+    pub(crate) fn exchange_click(&mut self) -> bool {
+        let hit = self.menu.talk_at(self.cursor);
+        let Some(exchange) = self.menu.exchange.as_mut() else { return false };
+        let wish = hit.map_or(Wish::Nothing, |hit| exchange.click(hit));
+        self.fulfil(wish);
+        true
+    }
+
+    fn fulfil(&mut self, wish: Wish) {
+        self.menu.clear_talk_hits();
+        let Some(mut exchange) = self.menu.exchange.take() else { return };
+        let form = exchange.form;
+        let mut taken = 0;
+        match wish {
+            Wish::Nothing => {}
+            Wish::Take { item, count } => {
+                taken = self.scene.machine.take_from(form, item, count);
+                self.item_sound(item);
+            }
+            Wish::Put { item, count } => {
+                self.scene.machine.put_into(form, item, count);
+                self.item_sound(item);
+            }
+            Wish::TakeAll | Wish::Close => {
+                if wish == Wish::TakeAll {
+                    let all: Vec<_> =
+                        self.scene.machine.content(form, &exchange.stock).iter().map(|(&i, &n)| (i, n)).collect();
+                    if let Some(&(item, _)) = all.first() {
+                        self.item_sound(item);
+                    }
+                    for (item, count) in all {
+                        taken += self.scene.machine.take_from(form, item, count);
+                    }
+                }
+                if exchange.owned && taken > 0 {
+                    self.scene.machine.pay_for_theft();
+                }
+                self.lid(form, false);
+                self.set_mouse_capture(true);
+                return;
+            }
+        }
+        if exchange.owned && taken > 0 {
+            self.scene.machine.pay_for_theft();
+        }
+        if wish != Wish::Nothing {
+            self.refresh_exchange(&mut exchange);
+        }
+        self.menu.exchange = Some(exchange);
+    }
+
+    /// Le bruit de chaque famille d'objets : une arme ne se ramasse pas comme un chiffon.
+    pub(crate) fn item_sound(&mut self, item: u32) {
+        self.audio.play_interface(match self.scene.contents.items.get(&item).map(|i| i.kind) {
+            Some(ItemKind::Weapon) => "uiitemgunssmallup",
+            Some(ItemKind::Apparel) => "uiitemsclothingup",
+            Some(ItemKind::Ammo) => "uiitemsammobbsup",
+            _ => "uiitemgenericup",
+        });
+    }
+
+    // --- Ce que les scripts demandent ----------------------------------------------------------
+
+    /// Applique un effet qui touche aux portes, aux sons et aux activations. Rend `true` si c'en
+    /// était un.
+    pub(crate) fn apply_interaction(&mut self, effect: &Effect) -> bool {
+        match effect {
+            Effect::Swing { form, open } => {
+                let Some(renderer) = self.renderer.as_mut() else { return true };
+                if self.scene.play_group(*form, group_of(*open), renderer)
+                    && let Some(item) = self.scene.reachables().get(*form)
+                {
+                    let sound = if *open { item.open_sound } else { item.close_sound };
+                    self.audio.play_at(sound, item.position);
+                }
+            }
+            Effect::Group { form, group } => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    self.scene.play_group(*form, group, renderer);
+                }
+            }
+            Effect::Sound { sound, at: 0 } => {
+                let ear = self.renderer.as_ref().map_or(self.player.feet, |r| r.camera().position);
+                self.audio.play_at(*sound, ear);
+            }
+            Effect::Sound { sound, at } => {
+                let place = self.scene.reachables().get(*at).map(|item| item.position);
+                let place = place.or_else(|| self.residents().iter().find(|(r, _)| r == at).map(|&(_, p)| p));
+                // Une référence qu'on ne trouve pas ici est ailleurs : on ne l'entendrait pas.
+                if let Some(place) = place {
+                    self.audio.play_at(*sound, place);
+                }
+            }
+            Effect::Activated { form, by } => {
+                if *by == self.scene.machine.player_form() {
+                    self.use_default(*form);
+                } else if let Some(item) = self.scene.reachables().get(*form).cloned()
+                    && &item.kind == b"DOOR"
+                    && item.teleport.is_none()
+                {
+                    // Un levier, un détecteur : la porte obéit, serrure ou non.
+                    self.push_door(&item);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // --- À chaque image ------------------------------------------------------------------------
+
+    /// Fait avancer les pièces en mouvement et sonner celles qui le demandent.
+    pub(crate) fn tick_fixtures(&mut self, dt: f32) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let here = self.scene.here;
+        let cues = match self.scene.interiors.get_mut(&here) {
+            Some(mounted) => mounted.fixtures.advance(dt, renderer, &mut mounted.collision),
+            None => self.scene.fixtures.advance(dt, renderer, &mut self.scene.collision),
+        };
+        for cue in cues {
+            // Une porte dont le record nomme déjà ses deux sons les répète dans ses séquences.
+            let told = self.scene.reachables().get(cue.form).is_some_and(|i| i.open_sound | i.close_sound != 0);
+            if !told {
+                self.audio.play_named_at(&cue.sound, cue.position);
+            }
+        }
+    }
+
+    /// Les habitants poussent les portes qui les gênent et les referment derrière eux.
+    ///
+    /// Leurs chemins suivent le maillage de navigation, qui traverse les battants : sans ce geste
+    /// ils passeraient au travers d'une porte close.
+    pub(crate) fn tick_doormen(&mut self, dt: f32) {
+        self.doormen.clock += dt;
+        if self.doormen.clock < 0.25 {
+            return;
+        }
+        self.doormen.clock = 0.0;
+        let feet = self.player.feet;
+        let mut walkers = Vec::new();
+        let mut present = vec![feet];
+        for (who, at) in self.residents() {
+            if apart(at, feet) > DOOR_WITNESS || !self.scene.machine.can_target(who) {
+                continue;
+            }
+            present.push(at);
+            if self.doormen.last.insert(who, at).is_some_and(|before| apart(before, at) > 4.0) {
+                walkers.push(at);
+            }
+        }
+        let fixtures = self.scene.fixtures();
+        let mut wanted = Vec::new();
+        for at in walkers {
+            fixtures.near(at, DOOR_REACH, &mut |form| {
+                if !wanted.contains(&form) {
+                    wanted.push(form);
+                }
+            });
+        }
+        wanted.retain(|&form| {
+            let door = self.scene.reachables().get(form);
+            door.is_some_and(|d| &d.kind == b"DOOR" && d.teleport.is_none())
+                && !self.scene.machine.is_open(form)
+                && !fixtures.is_moving(form)
+                && fixtures.has(form, "Open")
+                && self.scene.machine.lock_of(form).is_none()
+                && !self.hidden.contains(&form)
+                && !self.scene.machine.has_activation_handler(form)
+        });
+        let clear: Vec<u32> = (self.doormen.held.iter().copied())
+            .filter(|&form| {
+                fixtures.position(form).is_none_or(|door| present.iter().all(|&p| apart(p, door) > DOOR_CLEAR))
+            })
+            .collect();
+        for form in clear {
+            self.doormen.held.retain(|&held| held != form);
+            self.scene.machine.set_open(form, false);
+        }
+        for form in wanted {
+            self.doormen.held.push(form);
+            self.scene.machine.set_open(form, true);
+        }
+        self.apply_script_effects();
+    }
+}
+
+/// Le nom de la séquence qui ouvre ou qui ferme.
+fn group_of(open: bool) -> &'static str {
+    if open { "Open" } else { "Close" }
+}
+
+/// « Facile », « Très diffi. », « Nécessite une clé » : les libellés du plugin.
+pub(crate) fn level_name(esm: &crate::esm::EsmContents, lock: Lock) -> String {
+    const NAMES: [(&str, &str); 6] = [
+        ("sLockLevelNameVeryEasy", "Très facile"),
+        ("sLockLevelNameEasy", "Facile"),
+        ("sLockLevelNameAverage", "Moyen"),
+        ("sLockLevelNameHard", "Difficile"),
+        ("sLockLevelNameVeryHard", "Très diffi."),
+        ("sLockLevelNameImpossible", "Nécessite une clé"),
+    ];
+    let (setting, fallback) = NAMES[lock.rank()];
+    esm.text(setting, fallback).to_string()
+}

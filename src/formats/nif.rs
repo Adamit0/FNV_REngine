@@ -944,6 +944,9 @@ pub struct Articulated {
     pub hidden: Vec<bool>,
     /// Les séquences du fichier, dans leur ordre d'apparition.
     pub sequences: Vec<Animation>,
+    /// Les corps solides du fichier, chacun avec le nœud qui le porte, dans l'espace du fichier au
+    /// repos. Une porte en a deux : le chambranle, fixe, et le battant.
+    pub solids: Vec<(Option<usize>, CollisionMesh)>,
 }
 
 /// Lit un modèle articulé. Voir [`Articulated`].
@@ -981,7 +984,12 @@ pub fn parse_articulated(bytes: &[u8]) -> Result<Articulated, NifError> {
         hidden[bone] = idx.node_flags.get(&block).is_some_and(|flags| flags & 0x0001 != 0);
     }
     let sequences = idx.sequences.iter().map(|s| sequence_animation(&idx, &header, s)).collect();
-    Ok(Articulated { model, skeleton, hidden, sequences })
+    let solids = collision_parts(&idx, true)
+        .into_iter()
+        .filter(|(_, mesh)| !mesh.is_empty())
+        .map(|(node, mesh)| (rank.get(&node).copied(), mesh))
+        .collect();
+    Ok(Articulated { model, skeleton, hidden, sequences, solids })
 }
 
 /// Remet tous les quaternions d'une piste dans le même hémisphère.
@@ -2128,6 +2136,15 @@ struct BlockIndex {
     packed_shapes: HashMap<usize, i32>,
     /// `hkPackedNiTriStripsData` : index -> (sommets en unités Havok, triangles).
     packed_data: HashMap<usize, TriangleSoup>,
+    /// `bhkConvexVerticesShape` et `bhkBoxShape` : index -> leur surface, ramenée à des triangles.
+    ///
+    /// À part des soupes parce que seuls les [`Articulated`] s'en servent : c'est sous cette forme
+    /// que sont rangés les battants de porte et les couvercles (1 408 et 263 des portes posées),
+    /// mais aussi les bouteilles et les boîtes de conserve, que le reste du moteur laisse à la
+    /// physique ou se laisse traverser.
+    convex_shapes: HashMap<usize, TriangleSoup>,
+    /// `bhkConvexTransformShape` et `bhkTransformShape` : index -> la forme et où elle la pose.
+    placed_shapes: HashMap<usize, (i32, NifTransform)>,
 }
 
 struct ShapeRef {
@@ -2319,6 +2336,18 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             // la première référence du bloc, et c'est tout ce qu'on en tire.
             if let Ok(shape) = c.read_i32() {
                 idx.shape_wrappers.insert(i, shape);
+            }
+        } else if type_name == "bhkConvexVerticesShape" {
+            if let Some(hull) = parse_convex_vertices(c) {
+                idx.convex_shapes.insert(i, hull);
+            }
+        } else if type_name == "bhkBoxShape" {
+            if let Some(hull) = parse_box_shape(c) {
+                idx.convex_shapes.insert(i, hull);
+            }
+        } else if type_name == "bhkConvexTransformShape" || type_name == "bhkTransformShape" {
+            if let Some(placed) = parse_transform_shape(c) {
+                idx.placed_shapes.insert(i, placed);
             }
         } else if type_name == "bhkListShape" {
             if let Ok(shapes) = c.read_ref_list() {
@@ -2540,11 +2569,14 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
 /// Les formes que l'on ne sait pas lire sont simplement absentes du résultat, sans bruit : ce
 /// sont des boîtes, des coques convexes et des capsules, **8 266** placements sur 119 383, et un
 /// objet sans collision se traverse au lieu de bloquer à tort.
-fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
+///
+/// Rend un corps par nœud porteur. `convex` y joint les boîtes et les coques convexes, que
+/// seules les pièces animées demandent (voir `BlockIndex::convex_shapes`).
+fn collision_parts(idx: &BlockIndex, convex: bool) -> Vec<(usize, CollisionMesh)> {
     /// Garde-fou contre un fichier qui se référencerait lui-même en boucle.
     const MAX_DEPTH: usize = 8;
 
-    fn gather(idx: &BlockIndex, shape: i32, at: &NifTransform, depth: usize, out: &mut CollisionMesh) {
+    fn gather(idx: &BlockIndex, shape: i32, at: &NifTransform, depth: usize, convex: bool, out: &mut CollisionMesh) {
         let Ok(shape) = usize::try_from(shape) else {
             return;
         };
@@ -2553,11 +2585,19 @@ fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
         }
 
         if let Some(&inner) = idx.shape_wrappers.get(&shape) {
-            gather(idx, inner, at, depth + 1, out);
+            gather(idx, inner, at, depth + 1, convex, out);
+        }
+        if convex {
+            if let Some((vertices, triangles)) = idx.convex_shapes.get(&shape) {
+                out.extend(vertices, triangles, at);
+            }
+            if let Some((inner, placed)) = idx.placed_shapes.get(&shape) {
+                gather(idx, *inner, &NifTransform::combine(at, placed), depth + 1, convex, out);
+            }
         }
         if let Some(list) = idx.shape_lists.get(&shape) {
             for &inner in list {
-                gather(idx, inner, at, depth + 1, out);
+                gather(idx, inner, at, depth + 1, convex, out);
             }
         }
         let soup = idx
@@ -2570,7 +2610,7 @@ fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
         }
     }
 
-    let mut mesh = CollisionMesh::default();
+    let mut parts = Vec::new();
     for &(node, object) in &idx.collision_attachments {
         let Some(&body) = usize::try_from(object).ok().and_then(|o| idx.collision_bodies.get(&o))
         else {
@@ -2579,8 +2619,19 @@ fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
         let Some(&rigid) = usize::try_from(body).ok().and_then(|b| idx.rigid_bodies.get(&b)) else {
             continue;
         };
+        let mut mesh = CollisionMesh { motion: rigid.motion, ..Default::default() };
         let at = NifTransform::combine(&world_transform(idx, node), &rigid.local);
-        gather(idx, rigid.shape, &at, 0, &mut mesh);
+        gather(idx, rigid.shape, &at, 0, convex, &mut mesh);
+        parts.push((node, mesh));
+    }
+    parts
+}
+
+/// La soupe du fichier entier, tous corps réunis : ce qui suffit à un objet qui ne se déforme pas.
+fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
+    let mut mesh = CollisionMesh::default();
+    for (_, part) in collision_parts(idx, false) {
+        mesh.extend(&part.vertices, &part.triangles, &NifTransform::identity());
         // Le régime du **premier** corps fait celui du fichier, qu'il ait apporté de la géométrie
         // ou non. Les objets à plusieurs corps existent, mais aucun ne mélange du décor fixe et
         // des morceaux libres : c'est un seul objet, qui bouge ou ne bouge pas.
@@ -2590,7 +2641,7 @@ fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
         // par terre — canettes, bouteilles, capsules — les range en coques convexes, qu'on ne
         // reconstitue pas encore. Ce sont pourtant les seuls objets libres du jeu.
         if mesh.motion.is_none() {
-            mesh.motion = rigid.motion;
+            mesh.motion = part.motion;
         }
     }
     mesh
@@ -3459,6 +3510,100 @@ fn quaternion_matrix([x, y, z, w]: [f32; 4]) -> [[f32; 3]; 3] {
         [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
         [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
     ]
+}
+
+/// Lit un `bhkConvexVerticesShape` : une coque convexe, donnée par ses sommets **et** par les plans
+/// de ses faces.
+///
+/// Les plans dispensent de calculer l'enveloppe : les sommets d'une face sont ceux qui touchent
+/// son plan, et les ranger en tournant autour de leur centre suffit à la découper en triangles.
+fn parse_convex_vertices(c: &mut Cursor) -> Option<TriangleSoup> {
+    const MAX_COUNT: u32 = 1024;
+    /// Écart toléré au plan, en unités Havok : un quatorzième d'unité du jeu.
+    const TOUCHES: f32 = 0.01;
+
+    let _material = c.read_u32().ok()?;
+    let _radius = c.read_f32().ok()?;
+    for _ in 0..6 {
+        c.read_u32().ok()?; // deux `hkWorldObjCinfoProperty`, vides dans tout le jeu
+    }
+    let list = |c: &mut Cursor| -> Option<Vec<[f32; 4]>> {
+        let count = c.read_u32().ok().filter(|&n| n <= MAX_COUNT)?;
+        (0..count)
+            .map(|_| Some([c.read_f32().ok()?, c.read_f32().ok()?, c.read_f32().ok()?, c.read_f32().ok()?]))
+            .collect()
+    };
+    let points = list(c)?;
+    let planes = list(c)?;
+
+    let mut triangles = Vec::new();
+    for [nx, ny, nz, d] in planes {
+        let normal = [nx, ny, nz];
+        let along = |p: &[f32; 4], axis: [f32; 3]| p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+        let mut face: Vec<u32> = (0..points.len() as u32)
+            .filter(|&i| (along(&points[i as usize], normal) + d).abs() < TOUCHES)
+            .collect();
+        if face.len() < 3 {
+            continue;
+        }
+        // Un repère dans le plan : l'axe du monde le moins aligné sur la normale, redressé.
+        let flat = (0..3).min_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs())).unwrap_or(0);
+        let mut u: [f32; 3] = std::array::from_fn(|a| f32::from(a == flat) - normal[a] * normal[flat]);
+        let length = u.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        u = u.map(|x| x / length);
+        let v = [ny * u[2] - nz * u[1], nz * u[0] - nx * u[2], nx * u[1] - ny * u[0]];
+        let share = 1.0 / face.len() as f32;
+        let centre = face.iter().fold([0.0f32; 2], |sum, &i| {
+            let p = &points[i as usize];
+            [sum[0] + along(p, u) * share, sum[1] + along(p, v) * share]
+        });
+        let angle = |i: u32| {
+            let p = &points[i as usize];
+            (along(p, v) - centre[1]).atan2(along(p, u) - centre[0])
+        };
+        face.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+        triangles.extend((1..face.len() - 1).map(|i| [face[0], face[i], face[i + 1]]));
+    }
+    let vertices = points.iter().map(|p| std::array::from_fn(|a| p[a] * HAVOK_SCALE)).collect();
+    (!triangles.is_empty()).then_some((vertices, triangles))
+}
+
+/// Lit un `bhkBoxShape` : une boîte centrée, par ses demi-dimensions.
+fn parse_box_shape(c: &mut Cursor) -> Option<TriangleSoup> {
+    let _material = c.read_u32().ok()?;
+    let _radius = c.read_f32().ok()?;
+    let _unused = (c.read_u32().ok()?, c.read_u32().ok()?);
+    let half = c.read_vec3().ok()?.map(|h| h * HAVOK_SCALE);
+    if half.iter().any(|h| !h.is_finite() || *h <= 0.0) {
+        return None;
+    }
+    // Le sommet `i` prend le côté positif de l'axe `a` quand son bit `a` est levé.
+    let vertices = (0..8u32).map(|i| std::array::from_fn(|a| if i >> a & 1 == 1 { half[a] } else { -half[a] })).collect();
+    let faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    Some((vertices, faces.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect()))
+}
+
+/// Lit un `bhkConvexTransformShape` : la forme enveloppée, et la matrice qui la déplace, rangée
+/// colonne par colonne avec sa translation en longueurs Havok.
+fn parse_transform_shape(c: &mut Cursor) -> Option<(i32, NifTransform)> {
+    let shape = c.read_i32().ok()?;
+    let _material = c.read_u32().ok()?;
+    let _radius = c.read_f32().ok()?;
+    let _unused = (c.read_u32().ok()?, c.read_u32().ok()?);
+    let mut m = [[0.0f32; 4]; 4];
+    for column in &mut m {
+        for cell in column {
+            *cell = c.read_f32().ok().filter(|x| x.is_finite())?;
+        }
+    }
+    Some((
+        shape,
+        NifTransform {
+            rotation: std::array::from_fn(|r| std::array::from_fn(|k| m[k][r])),
+            translation: std::array::from_fn(|a| m[3][a] * HAVOK_SCALE),
+            scale: 1.0,
+        },
+    ))
 }
 
 /// Lit un `hkPackedNiTriStripsData` : la soupe de triangles elle-même, en longueurs Havok.

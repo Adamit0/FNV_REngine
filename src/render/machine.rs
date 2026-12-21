@@ -70,7 +70,7 @@ impl Machine {
     /// deux tableaux de surnoms sous `terminals\french\`.
     pub fn load(vfs: &VirtualFileSystem, path: &str, language: Option<&str>) -> Result<Self, String> {
         let bytes = vfs.read_mesh(path).map_err(|e| format!("{path} : {e}"))?;
-        let Articulated { model, skeleton, hidden, sequences } =
+        let Articulated { model, skeleton, hidden, sequences, .. } =
             nif::parse_articulated(&bytes).map_err(|e| format!("{path} : {e}"))?;
         let bounds = model.bounding_sphere();
         let pieces: Vec<Piece> = model
@@ -121,6 +121,14 @@ impl Machine {
             emptied: false,
             language,
         })
+    }
+
+    /// Écarte les pièces sans texture : l'ombre portée d'un modèle d'interface, que le moteur
+    /// d'origine mélange et qui ferait ici une plaque blanche.
+    pub fn textured_only(mut self) -> Self {
+        self.pieces.retain(|piece| piece.texture.is_some());
+        self.skinned.truncate(self.pieces.len());
+        self
     }
 
     /// Rang d'une séquence par son nom.

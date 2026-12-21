@@ -305,15 +305,16 @@ fn parse_src(src: &str) -> Src {
 /// Les libellés que les écrans emploient mais que le plugin ne contient pas.
 ///
 /// Un `GMST` n'est écrit dans `FalloutNV.esm` que si sa valeur diffère de celle que
-/// l'exécutable porte en dur : ces dix-là n'y sont pas, ni en français ni en anglais. Leurs
+/// l'exécutable porte en dur : ces onze-là n'y sont pas, ni en français ni en anglais. Leurs
 /// valeurs sont celles que le jeu affiche à leur place.
-const BUILT_IN: [(&str, &str); 10] = [
+const BUILT_IN: [(&str, &str); 11] = [
     ("sStatsRADAbbrev", "RAD"),
     ("sStatsEFFAbbrev", "EFF"),
     ("sStatsSpecial", "S.P.E.C.I.A.L."),
     ("sPCMenuHintS", "S)"),
     ("sPCMenuHintX", "X)"),
     ("sPCMenuHintE", "E)"),
+    ("sPCMenuHintF", "F)"),
     ("sPCMenuHintR", "R)"),
     ("sInventoryMod", "Modifier"),
     ("sModffects", "Modifications"),

@@ -47,6 +47,16 @@ pub enum Cmd {
     Teleport([f32; 3]),
     /// Dire où l'on est.
     Ou,
+    /// Tuer un habitant, par son numéro.
+    Tuer(u32),
+    /// Fixer une compétence, par un morceau de son nom interne.
+    Competence(usize, u8),
+    /// Tenir une touche enfoncée un moment, comme au clavier.
+    Touche(winit::keyboard::KeyCode, f32),
+    /// Poser la souris, en parts de l'écran.
+    Souris(f32, f32),
+    /// Se poser devant une référence, par son numéro.
+    Devant(u32),
     /// Tourner le regard : lacet et tangage, en degrés.
     Regard(f32, f32),
     /// Activer ce qui est sous le réticule, comme la touche E.
@@ -185,6 +195,40 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(1, "la coordonnée Y")?,
             number(2, "l'altitude Z")?,
         ])),
+
+        "devant" | "moveto" | "tuer" | "kill" => {
+            let raw = args.first().ok_or("devant ou tuer <numéro hexadécimal d'une référence>.")?;
+            let digits = raw.trim_start_matches("0x");
+            let form = u32::from_str_radix(digits, 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))?;
+            Ok(if verb.to_lowercase().starts_with(['t', 'k']) { Cmd::Tuer(form) } else { Cmd::Devant(form) })
+        }
+
+        "setav" => {
+            let wanted = args.first().ok_or("setav <compétence> <valeur>, par exemple setav lockpick 50.")?;
+            let name = format!("av{}", wanted.to_lowercase());
+            let rank = super::character::SKILLS
+                .iter()
+                .position(|s| s.editor_id.to_lowercase().starts_with(&name))
+                .ok_or_else(|| format!("Aucune compétence ne s'appelle '{wanted}'."))?;
+            Ok(Cmd::Competence(rank, number(1, "la valeur")?.clamp(0.0, 100.0) as u8))
+        }
+
+        "touche" | "tapkey" => {
+            use winit::keyboard::KeyCode::*;
+            let name = args.first().ok_or("touche <nom> [secondes], par exemple touche e.")?.to_lowercase();
+            let (_, code) = [
+                ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
+                ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
+                ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
+            ]
+            .into_iter()
+            .find(|(known, _)| *known == name)
+            .ok_or_else(|| format!("Touche inconnue : '{name}'."))?;
+            let time = if args.len() > 1 { number(1, "la durée")?.clamp(0.0, 60.0) } else { 0.0 };
+            Ok(Cmd::Touche(code, time))
+        }
+
+        "souris" | "mouse" => Ok(Cmd::Souris(number(0, "la part de largeur")?, number(1, "la part de hauteur")?)),
 
         "ou" | "où" | "pos" | "where" => Ok(Cmd::Ou),
 
@@ -398,6 +442,11 @@ pub const HELP: &[(&str, &str)] = &[
     ("help", "cette liste"),
     ("gamemode 1 | 2", "à pied, ou vol libre"),
     ("tp <x> <y> <z>", "se poser à une position du monde"),
+    ("setav <comp.> <n>", "fixer une compétence : setav lockpick 50"),
+    ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
+    ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
+    ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
+    ("tuer <numéro>", "tuer un habitant"),
     ("where", "position, cellule et heure courantes"),
     ("look <lacet> <tangage>", "tourner le regard, en degrés"),
     ("activate", "activer ce qui est sous le réticule (touche E)"),

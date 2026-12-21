@@ -160,6 +160,9 @@ impl App {
     pub(crate) fn talk_menu_open(&self) -> bool {
         self.message_box.is_some()
             || self.menu.terminal.is_some()
+            || self.menu.exchange.is_some()
+            || self.menu.hack.is_some()
+            || self.picking.is_some()
             || self.name_entry.is_some()
             || self.vigor.is_some()
             || self.choice.is_some()
@@ -172,6 +175,7 @@ impl App {
     pub(crate) fn cancel_creation(&mut self) {
         self.wake = None;
         self.choice = None;
+        self.close_picking();
         if let Some(mut mirror) = self.mirror.take() && let Some(r) = &mut self.renderer {
             mirror.bust.hide(r);
             r.set_field_of_view(mirror.camera.3);
@@ -870,6 +874,9 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
+        if self.exchange_key(code) || self.picking_key(code) || self.hacking_key(code) {
+            return true;
+        }
         if let Some(reader) = &mut self.menu.terminal {
             let stay = match code {
                 KeyCode::ArrowUp | KeyCode::ArrowLeft | KeyCode::PageUp | KeyCode::KeyW => {
@@ -880,8 +887,12 @@ impl App {
                     reader.step(1);
                     true
                 }
-                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE => reader.confirm(&self.scene.contents),
-                KeyCode::Tab | KeyCode::Escape | KeyCode::Backspace => reader.back(),
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyE => {
+                    reader.confirm(&self.scene.contents, &mut self.scene.machine)
+                }
+                KeyCode::Tab | KeyCode::Escape | KeyCode::Backspace => {
+                    reader.back(&self.scene.contents, &mut self.scene.machine)
+                }
                 KeyCode::F2 => { self.screenshot(); true }
                 _ => true,
             };
@@ -891,6 +902,8 @@ impl App {
                 self.pressed.clear();
                 self.set_mouse_capture(true);
             }
+            // Une entrée a pu ouvrir une porte ou faire sonner une alarme.
+            self.apply_script_effects();
             return true;
         }
         let was_open = self.talk_menu_open();
@@ -948,6 +961,9 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
+        if self.exchange_click() || self.picking_click() || self.hacking_click() {
+            return true;
+        }
         if self.menu.terminal.is_some() {
             if let Some(i) = self.menu.talk_at(self.cursor)
                 && let Some(reader) = &mut self.menu.terminal
@@ -1010,10 +1026,14 @@ impl App {
     }
 
     pub(crate) fn talk_hover(&mut self) {
-        if self.vigor.is_some() {
+        if self.vigor.is_some() || self.picking_hover() || self.hacking_hover() {
             return;
         }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
+        if let Some(exchange) = &mut self.menu.exchange {
+            exchange.hover(index);
+            return;
+        }
         if let Some(reader) = &mut self.menu.terminal {
             reader.hover(index);
             return;
@@ -1230,21 +1250,37 @@ impl App {
 
     /// Le personnage que vise le réticule, s'il est plus proche que l'objet visé.
     pub(crate) fn aim_resident(&mut self, eye: [f32; 3], forward: [f32; 3]) {
-        let limit = self.aimed.as_ref().map_or(TALK_REACH, |t| t.distance.min(TALK_REACH));
+        // Debout contre un tabouret, on est dans sa sphère : il est « touché » à distance nulle dans
+        // toutes les directions. Il ne l'emporte alors sur quelqu'un que s'il est mieux visé.
+        let around = self.aimed.as_ref().filter(|t| t.distance <= 0.0).map(|t| {
+            let at = self.scene.reachables().get(t.form).map_or(eye, |item| item.position);
+            let to: [f32; 3] = std::array::from_fn(|a| at[a] + if a == 2 { 16.0 } else { 0.0 } - eye[a]);
+            let along = (0..3).map(|a| to[a] * forward[a]).sum::<f32>().max(0.0);
+            (0..3).map(|a| (to[a] - forward[a] * along).powi(2)).sum::<f32>().sqrt()
+        });
+        let limit = match (&self.aimed, around) {
+            (Some(t), None) => t.distance.min(TALK_REACH),
+            _ => TALK_REACH,
+        };
         let mut best: Option<(f32, u32, ResidentAction)> = None;
         for (reference, position) in self.residents() {
-            if self.hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
+            if self.hidden.contains(&reference) || !self.scene.machine.is_present(reference) {
                 continue;
             }
-            let center = [position[0], position[1], position[2] + HEAD * 0.7];
+            // Un corps est à terre, et se fouille.
+            let dead = self.scene.machine.is_dead(reference);
+            let center = [position[0], position[1], position[2] + if dead { 12.0 } else { HEAD * 0.7 }];
             let to: [f32; 3] = std::array::from_fn(|a| center[a] - eye[a]);
             let along: f32 = (0..3).map(|a| to[a] * forward[a]).sum();
             if along <= 0.0 || along > limit {
                 continue;
             }
             let off: f32 = (0..3).map(|a| (to[a] - forward[a] * along).powi(2)).sum::<f32>().sqrt();
-            if off < 45.0 && best.is_none_or(|(d, ..)| along < d)
-                && let Some(action) = resident_action(&self.scene.machine, reference)
+            if off < around.unwrap_or(45.0).min(45.0) && best.is_none_or(|(d, ..)| along < d)
+                && let Some(action) = match dead {
+                    true => Some(ResidentAction::Search),
+                    false => resident_action(&self.scene.machine, reference),
+                }
             {
                 best = Some((along, reference, action));
             }
@@ -1256,6 +1292,7 @@ impl App {
         let verb = match action {
             ResidentAction::Talk => contents.text("sTalk", "Parler"),
             ResidentAction::Activate => contents.text("sActivate", "Activer"),
+            ResidentAction::Search => contents.text("sSearch", "Fouiller"),
         }.to_string();
         self.aimed = Some(crate::Target {
             form: reference,

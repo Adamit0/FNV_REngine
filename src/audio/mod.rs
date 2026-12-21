@@ -286,6 +286,13 @@ impl Audio {
         }
     }
 
+    /// Le même, désigné par son nom : c'est ainsi que les séquences des modèles appellent leurs
+    /// bruits (`Sound: DRSMetalOfficeSingle01Open`).
+    pub fn play_named_at(&mut self, name: &str, position: [f32; 3]) {
+        let id = self.by_name.get(&name.to_lowercase()).copied().unwrap_or(0);
+        self.play_at(id, position);
+    }
+
     /// L'heure de jeu, qui choisit entre musique de jour et musique de nuit.
     pub fn set_hour(&mut self, hour: f32) {
         self.jukebox.set_hour(hour);

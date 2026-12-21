@@ -632,7 +632,8 @@ mod tests {
         app.player.feet = pos;
         for (form, kind) in [(42, *b"FURN"), (43, *b"CONT")] {
             app.scene.reachables.add(crate::game::activate::Activatable {
-                form, kind, position: pos, name: String::new(), open_sound: 0,
+                centre: None,
+                form, kind, position: pos, name: String::new(), open_sound: 0, close_sound: 0, verb: None,
                 teleport: None, item: 0, count: 1,
             });
         }
@@ -675,7 +676,8 @@ mod tests {
         let actor = 200;
         for (form, kind) in [(48, *b"FURN"), (49, *b"CONT")] {
             app.scene.reachables.add(crate::game::activate::Activatable {
-                form, kind, position: [0.; 3], name: String::new(), open_sound: 0,
+                centre: None,
+                form, kind, position: [0.; 3], name: String::new(), open_sound: 0, close_sound: 0, verb: None,
                 teleport: None, item: 0, count: 1,
             });
         }
@@ -829,6 +831,11 @@ impl App {
         self.slot_save(QUICK, true)
     }
     pub(crate) fn auto_save(&mut self) {
+        // Une capture ou une mesure qui franchit une porte n'est pas une partie : elle écraserait la
+        // vraie sauvegarde automatique du joueur.
+        if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
+            return;
+        }
         self.slot_save(AUTO, true)
     }
     pub(crate) fn quick_load(&mut self) {
@@ -962,6 +969,9 @@ impl App {
             return true;
         }
         self.scene.machine.restore(s.machine);
+        if let Some(renderer) = self.renderer.as_mut() {
+            self.scene.settle_all_fixtures(renderer);
+        }
         self.scene.refresh_packages = true;
         // On retrouve la station, pas le curseur du décodeur. La portée est
         // vérifiée à la première image avant de diffuser le moindre son.

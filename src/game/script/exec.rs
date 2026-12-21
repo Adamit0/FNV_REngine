@@ -28,6 +28,7 @@ use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 mod arms;
 mod combat;
 mod talk;
+mod things;
 
 pub use talk::{Menu, actor_value_code};
 
@@ -123,6 +124,14 @@ pub enum Effect {
     Ask { message: u32, owner: u32 },
     /// Un écran de création du personnage.
     Open(Menu),
+    /// Une porte s'ouvre ou se ferme, poussée par le joueur ou par un script.
+    Swing { form: u32, open: bool },
+    /// `PlayGroup` : jouer une séquence du modèle.
+    Group { form: u32, group: String },
+    /// `PlaySound`, et `PlaySound3D` quand `at` désigne la référence qui sonne.
+    Sound { sound: u32, at: u32 },
+    /// Un script active une référence, et rien ne retient le moteur de faire sa part.
+    Activated { form: u32, by: u32 },
 }
 
 /// Ce que la machine peut lire du monde à l'instant du tour.
@@ -258,6 +267,9 @@ pub struct MachineSave {
     /// Les anciennes parties ne contiennent aucun acteur blessé.
     #[serde(default)]
     health: HashMap<u32, f32>,
+    /// Absent des parties d'avant les serrures et les coffres.
+    #[serde(default)]
+    things: things::Things,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -271,6 +283,7 @@ pub struct MachineSave {
 /// La machine.
 pub struct Machine {
     combat: combat::Combat,
+    things: things::Things,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
     routines: HashMap<u32, Rc<Routine>>,
     /// Le code des étapes de quête, par (quête, étape).
@@ -380,11 +393,13 @@ impl Machine {
 
         // Les répliques avant les globales : elles en citent, qui doivent recevoir leur rang.
         let info_scripts = talk::link_infos(&mut linker, esm);
+        let terminal_scripts = talk::link_terminals(&mut linker, esm);
         let (global_names, globals) = linker.globals().into_iter().unzip();
         let report = linker.report.clone();
 
         let mut machine = Machine {
             combat: combat::Combat::new(esm),
+            things: things::Things::new(&esm.stores),
             routines,
             stage_results,
             memory: HashMap::new(),
@@ -419,6 +434,7 @@ impl Machine {
 
         machine.talk = talk::Talk::load(esm, &machine.routines, &machine.global_names, machine.player_form);
         machine.talk.info_scripts = info_scripts;
+        machine.talk.terminal_scripts = terminal_scripts;
         // Enable doit aussi atteindre une créature sans script, avant même que sa
         // cellule ait été montée. Les acteurs actifs sont traités à la demande.
         for &form in &esm.disabled_actors {
@@ -490,6 +506,7 @@ impl Machine {
     pub fn snapshot(&self) -> MachineSave {
         MachineSave {
             health: self.combat.health.clone(),
+            things: self.things.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -500,6 +517,7 @@ impl Machine {
 
     pub fn restore(&mut self, saved: MachineSave) {
         self.combat.health = saved.health;
+        self.things.restore(saved.things);
         self.player = saved.player;
         self.quests.extend(saved.quests);
         for (name, value) in self.global_names.iter().zip(&mut self.globals) {
@@ -554,6 +572,18 @@ impl Machine {
         }
     }
 
+    /// Une note rejoint celles du joueur, une seule fois.
+    pub fn learn_note(&mut self, note: u32) {
+        if note != 0 && !self.player.notes.contains(&note) {
+            self.player.notes.push(note);
+        }
+    }
+
+    /// Le joueur possède-t-il cet objet, ou cette note ?
+    pub fn has(&self, item: u32) -> bool {
+        item != 0 && (self.player.inventory.contains_key(&item) || self.player.notes.contains(&item))
+    }
+
     /// Le joueur ramasse une référence posée : ses exemplaires entrent dans le sac — dans les
     /// notes, pour une note — et elle cesse d'exister dans le monde.
     ///
@@ -561,8 +591,7 @@ impl Machine {
     /// faire réapparaître sur l'étagère la bouteille qu'on a dans la poche.
     pub fn pick_up(&mut self, form: u32, item: u32, count: i32, note: bool) {
         match note {
-            true if !self.player.notes.contains(&item) => self.player.notes.push(item),
-            true => {}
+            true => self.learn_note(item),
             false => self.give(item, count.max(1)),
         }
         if let Some(state) = self.objects.get_mut(&form) {
@@ -974,7 +1003,7 @@ impl Machine {
             // une référence posée dans sa maison.
             Func::Activate if on != 0 && on != context.self_ref => {
                 let by = if form(0) != 0 { form(0) } else { context.self_ref };
-                self.fire(on, &Event::OnActivate, by);
+                self.activate_other(on, by);
                 Value::ZERO
             }
             Func::Activate => {
@@ -1138,29 +1167,14 @@ impl Machine {
                     false => entry.0,
                 })
             }
-            // Seul le sac du joueur existe. Ce qu'un script donne à quelqu'un d'autre —
-            // `CraigBooneRef.AddItem`, ou un `AddItem` nu dans le script d'un coffre, qui vise le
-            // coffre — n'a nulle part où aller, et surtout pas dans le Pip-Boy du joueur.
-            Func::AddItem | Func::RemoveItem => {
-                if on == self.player_form {
-                    let count = num(1).max(0.0) as i32;
-                    let signed = match func {
-                        Func::AddItem => count,
-                        _ => -count,
-                    };
-                    self.give(form(0), signed);
-                }
-                Value::ZERO
+            // --- Les serrures, les portes et les coffres : voir `things`. ---
+            Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
+            | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
+            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D => {
+                self.call_things(func, on, values, raw)
             }
-            Func::GetItemCount => match on == self.player_form {
-                true => Value::Number(self.player.inventory.get(&form(0)).copied().unwrap_or(0) as f32),
-                false => Value::ZERO,
-            },
             Func::AddNote => {
-                let note = form(0);
-                if note != 0 && !self.player.notes.contains(&note) {
-                    self.player.notes.push(note);
-                }
+                self.learn_note(form(0));
                 Value::ZERO
             }
             Func::ShowMap => {
@@ -1352,6 +1366,12 @@ struct Rng(u64);
 impl Rng {
     fn new(seed: u64) -> Rng {
         Rng(seed | 1)
+    }
+
+    /// Trente et un bits au hasard, pour choisir dans une liste.
+    fn draw(&mut self) -> u32 {
+        self.percent();
+        (self.0 >> 33) as u32
     }
 
     fn percent(&mut self) -> f32 {

@@ -192,6 +192,54 @@ impl Carried<'_> {
     }
 }
 
+/// Toutes les lignes d'un sac ou d'un coffre, capsules comprises, par ordre alphabétique.
+///
+/// Ce que le plugin ne nomme pas n'y figure pas : ce sont les accessoires techniques que portent
+/// les créatures, que le jeu ne montre jamais.
+pub(super) fn all_lines(contents: &EsmContents, bag: impl Iterator<Item = (u32, i32)>) -> Vec<Line> {
+    let mut lines: Vec<Line> = bag
+        .filter(|&(_, count)| count > 0)
+        .filter_map(|(form, count)| {
+            let name = contents.names.get(&form).filter(|name| !name.trim().is_empty())?.clone();
+            let item = contents.items.get(&form);
+            Some(Line {
+                form,
+                name,
+                count,
+                weight: item.map_or(0.0, |i| i.weight),
+                value: item.map_or(0, |i| i.value),
+            })
+        })
+        .collect();
+    lines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.form.cmp(&b.form)));
+    lines
+}
+
+/// Une ligne d'objets : le nom, et le nombre au-delà d'un.
+pub(super) fn line_row(line: &Line) -> Row {
+    match line.count {
+        1 => Row::new(shorten(&line.name)),
+        n => Row::new(format!("{} ({n})", shorten(&line.name))),
+    }
+}
+
+/// La fiche de l'objet choisi (`item_stats_display.xml`) : son poids et sa valeur.
+///
+/// Les autres cartouches — dégâts, état, effets — attendent des données que le moteur ne lit pas
+/// encore : ils restent cachés.
+pub(super) fn item_card(tiles: &mut Tiles, info: TileId, chosen: Option<&Line>) {
+    for card in tiles.children(info).to_vec() {
+        tiles.set(card, "visible", false);
+    }
+    for name in ["weightinfo", "valueinfo"] {
+        show(tiles, info, name, chosen.is_some());
+    }
+    if let Some(line) = chosen {
+        card(tiles, info, "weightinfo", weight(line.weight));
+        card(tiles, info, "valueinfo", line.value);
+    }
+}
+
 /// Le libellé d'un onglet d'objets, tel que le plugin le traduit.
 pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
     match kind {
@@ -415,6 +463,14 @@ impl List {
                 let Some(item) = tiles.instantiate(self.container, template) else { break };
                 tiles.set(item, "string", row.label.as_str());
                 tiles.set(item, "listindex", index);
+                // Le gabarit de `container_menu.xml` laisse le code écrire dans son texte, là où
+                // les autres recopient le libellé de la ligne.
+                if let Some(text) = tiles.find(item, "listitemtext")
+                    && !row.label.is_empty()
+                    && tiles.get(text, "string").text().is_empty()
+                {
+                    tiles.set(text, "string", row.label.as_str());
+                }
                 for (name, value) in &row.traits {
                     tiles.set(item, name, value.clone());
                 }
@@ -470,6 +526,12 @@ impl List {
             tiles.set(scrollbar, "_current_value", steps);
         }
         selected
+    }
+
+    /// Éteint le cadre de sélection : la liste n'a pas la main. `list_box.xml` le garde visible tant
+    /// que son bas dépasse le haut de la liste, d'où cette hauteur plutôt que −1.
+    pub(super) fn dim(&self, tiles: &mut Tiles) {
+        tiles.set(self.container, "_highlight_y", -1000.0);
     }
 }
 
@@ -743,10 +805,7 @@ impl ItemsPage {
         let lines = carried.map(|c| c.lines(kind)).unwrap_or_default();
         let rows: Vec<Row> = lines
             .iter()
-            .map(|line| match line.count {
-                1 => Row::new(shorten(&line.name)),
-                n => Row::new(format!("{} ({n})", shorten(&line.name))),
-            })
+            .map(line_row)
             .collect();
         let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
 
@@ -766,18 +825,7 @@ impl ItemsPage {
         // La fiche de l'objet choisi : son poids et sa valeur, dans les cartouches du bas.
         let chosen = lines.get(selected);
         if let Some(info) = self.info {
-            // Les autres cartouches — dégâts, état, effets, munitions, modifications — attendent
-            // des données que le moteur ne lit pas encore : ils restent cachés.
-            for card in tiles.children(info).to_vec() {
-                tiles.set(card, "visible", false);
-            }
-            for name in ["weightinfo", "valueinfo"] {
-                show(tiles, info, name, chosen.is_some());
-            }
-            if let Some(line) = chosen {
-                card(tiles, info, "weightinfo", weight(line.weight));
-                card(tiles, info, "valueinfo", line.value);
-            }
+            item_card(tiles, info, chosen);
         }
         lines.len()
     }
@@ -1046,7 +1094,7 @@ pub(super) fn fit_label(tiles: &Tiles, label: TileId, name: &str, room: f32) -> 
     if start.is_empty() { String::new() } else { format!("{}...{suffix}", start.trim_end()) }
 }
 
-fn shorten(name: &str) -> String {
+pub(super) fn shorten(name: &str) -> String {
     match name.chars().count() > NAME_MAX_CHARS {
         true => format!("{}...", name.chars().take(NAME_MAX_CHARS - 3).collect::<String>().trim_end()),
         false => name.to_string(),

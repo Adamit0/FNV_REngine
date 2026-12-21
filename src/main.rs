@@ -57,6 +57,8 @@ mod arms;
 mod death;
 mod hostiles;
 mod impacts;
+mod interact;
+mod locks;
 mod third_person;
 mod audio;
 mod formats;
@@ -595,6 +597,8 @@ struct Scene {
     collision: CollisionWorld,
     /// Les objets libres de bouger, et le solveur qui les fait tomber quand on les bouscule.
     physics: PhysicsWorld,
+    /// Les portes, les couvercles et les leviers du dehors.
+    fixtures: render::fixtures::Fixtures,
     movement: Movement,
     /// L'heure du jeu et la météo : c'est de là que le rendu tire toutes ses couleurs.
     sky: Sky,
@@ -630,7 +634,7 @@ impl Scene {
     ///
     /// Les deux mondes ne se mêlent jamais : les repères se recouvrant, garder la Mojave solide
     /// pendant qu'on est dans le saloon ferait buter le joueur sur un rocher situé ailleurs.
-    fn solid(&self) -> &CollisionWorld {
+    pub(crate) fn solid(&self) -> &CollisionWorld {
         match self.interiors.get(&self.here) {
             Some(mounted) => &mounted.collision,
             None => &self.collision,
@@ -771,6 +775,7 @@ fn load_scene(
                         heights: loaded.heights,
                         collision: loaded.collision,
                         physics: loaded.physics,
+                        fixtures: loaded.fixtures,
                         movement: loaded.movement,
                         sky: loaded.sky,
                         emitters: loaded.emitters,
@@ -781,6 +786,8 @@ fn load_scene(
                         contents: loaded.contents,
                         ..Scene::default()
                     };
+                    // Les portes que le plugin veut entrebâillées.
+                    world.settle_fixtures(0, renderer);
                 }
                 Err(e) => eprintln!("[Main] Chargement de la carte impossible : {e}"),
             }
@@ -1543,6 +1550,10 @@ struct App {
     /// Ce que le réticule désigne, recalculé à chaque image.
     aimed: Option<Target>,
     script_notices: game::hud::Notices,
+    doormen: interact::Doormen,
+    /// La serrure qu'on crochète, et ses modèles gardés pour la suivante.
+    picking: Option<locks::Picking>,
+    lock_models: Option<locks::LockModels>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
     reminders: Reminders,
@@ -1616,6 +1627,9 @@ impl App {
             movie_voice: None,
             aimed: None,
             script_notices: game::hud::Notices::default(),
+            doormen: Default::default(),
+            picking: None,
+            lock_models: None,
             notice: None,
             reminders: Reminders::default(),
             hidden: HashSet::new(),
@@ -1962,6 +1976,10 @@ impl App {
         self.dialogue = Some(game::dialogue::Dialogue::new(&self.scene.contents));
         self.message_box = None;
         self.menu.terminal = None;
+        self.menu.exchange = None;
+        self.menu.hack = None;
+        self.close_picking();
+        self.doormen = Default::default();
         self.name_entry = None;
         self.seated = None;
         self.directed.clear();
@@ -2176,6 +2194,28 @@ impl App {
                 self.aim_now();
             }
 
+            Cmd::Devant(form) => self.stand_before(form),
+            Cmd::Tuer(form) => {
+                self.scene.machine.slay(form);
+                self.apply_script_effects();
+            }
+            Cmd::Competence(rank, value) => {
+                self.character.skills[rank] = value;
+                self.console.print(format!("{} : {value}.", game::character::SKILLS[rank].editor_id));
+            }
+            Cmd::Touche(code, seconds) => {
+                self.pressed.insert(code);
+                self.key_pressed(code, event_loop);
+                self.play_for(seconds);
+                self.pressed.remove(&code);
+            }
+            Cmd::Souris(x, y) => {
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                let canvas = render::ui::canvas_size(renderer.size.width, renderer.size.height);
+                self.cursor = [canvas[0] * x, canvas[1] * y];
+                self.talk_hover();
+            }
+
             Cmd::Activer => {
                 self.aim_now();
                 match self.aimed.as_ref() {
@@ -2385,10 +2425,7 @@ impl App {
                 self.trigger(false);
             }
             Cmd::Attendre(seconds) => {
-                const STEP: f32 = 1.0 / 30.0;
-                for _ in 0..(seconds / STEP).round() as usize {
-                    self.frame(STEP);
-                }
+                self.play_for(seconds);
                 self.console.print(format!("{seconds} s de jeu écoulées."));
             }
             Cmd::Pv(health) => {
@@ -2492,39 +2529,11 @@ impl App {
         if outcome == game::script::Activation::Handled {
             return;
         }
-        // Quelqu'un : on lui parle.
-        if self.talk_to(target.form) {
-            return;
-        }
+        self.use_default(target.form);
+    }
 
-        // Le moteur fait ce qu'il fait par défaut : ramasser ce qui se porte, ouvrir les portes.
-        let Some(item) = self.scene.reachables().get(target.form) else { return };
-        if &item.kind == b"TERM" {
-            // Un OnActivate qui a pris la main est déjà sorti plus haut.
-            if !self.talk_menu_open() && self.menu.open_terminal(&self.scene.contents, target.form) {
-                self.pressed.clear();
-                self.set_mouse_capture(false);
-            } else {
-                self.notice = Some(("Terminal inaccessible".into(), Instant::now()));
-            }
-            return;
-        }
-        if &item.kind == b"FURN" {
-            let position = item.position;
-            self.sit_on(target.form, position);
-            return;
-        }
-        if item.is_portable() {
-            let (base, count, position) = (item.item, item.count, item.position);
-            self.pick_up(target.form, base, count, position);
-            return;
-        }
-        // Le son d'abord : il se déclenche là où la porte est, pas là où l'on arrive. Le jouer
-        // après la téléportation le ferait sonner à l'autre bout de la carte.
-        let (sound, position, teleport) = (item.open_sound, item.position, item.teleport);
-        self.audio.play_at(sound, position);
-        let Some(teleport) = teleport else { return };
-
+    /// Franchit une porte qui mène ailleurs.
+    fn cross(&mut self, teleport: esm::Teleport) {
         // Où mène cette porte : la cellule qui contient la porte d'en face. Le plugin ne le dit
         // pas autrement — une porte nomme sa jumelle, jamais un lieu.
         //
@@ -2587,14 +2596,7 @@ impl App {
             }
         }
 
-        // Le bruit du jeu pour chaque famille d'objets : une arme ne se ramasse pas comme un
-        // chiffon.
-        self.audio.play_interface(match kind {
-            Some(esm::ItemKind::Weapon) => "uiitemgunssmallup",
-            Some(esm::ItemKind::Apparel) => "uiitemsclothingup",
-            Some(esm::ItemKind::Ammo) => "uiitemsammobbsup",
-            _ => "uiitemgenericup",
-        });
+        self.item_sound(item);
         let name = self.scene.contents.names.get(&item).cloned().unwrap_or_else(|| format!("{item:08X}"));
         let added = self.scene.contents.texts.get("saddeditem").cloned().unwrap_or_else(|| "ajouté".into());
         let message = match count > 1 {
@@ -2677,6 +2679,57 @@ impl App {
         }
     }
 
+    /// Fait passer du temps de jeu, image par image.
+    fn play_for(&mut self, seconds: f32) {
+        const STEP: f32 = 1.0 / 30.0;
+        for _ in 0..(seconds / STEP).round() as usize {
+            self.frame(STEP);
+        }
+    }
+
+    /// Pose le joueur devant une référence, les yeux dessus, dans le lieu où elle se trouve.
+    ///
+    /// Le point choisi est le premier, en tournant autour, d'où l'on voit l'objet et sous lequel il
+    /// y a un sol.
+    fn stand_before(&mut self, form: u32) {
+        let inside = self.scene.contents.interiors.iter().find(|(_, c)| c.references.iter().chain(&c.actors).any(|r| r.form_id == form));
+        let cell = inside.map_or(0, |(&cell, _)| cell);
+        if !self.go_to(cell) {
+            self.console.print("Ce lieu ne s'ouvre pas.".to_string());
+            return;
+        }
+        let someone = || self.residents().into_iter().find(|&(r, _)| r == form).map(|(_, at)| at);
+        let Some(position) = self.scene.reachables().get(form).map(|item| item.centre.unwrap_or(item.position)).or_else(someone) else {
+            self.console.print(format!("0x{form:08X} n'est pas un objet qu'on active ici."));
+            return;
+        };
+        let solid = self.scene.solid();
+        let ground = (cell == 0).then_some(&self.scene.heights);
+        let eyes = self.player.eye(&self.scene.movement)[2] - self.player.feet[2];
+        let around = (0..48).find_map(|i| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_8).sin_cos();
+            let away = [80.0, 100.0, 60.0][i / 16];
+            let above = [position[0] + c * away, position[1] + s * away, position[2] + 40.0];
+            let (fall, ..) = solid.ray_surface(above, [0.0, 0.0, -1.0], 220.0, ground)?;
+            let eye = [above[0], above[1], above[2] - fall + eyes];
+            let aim = [position[0], position[1], position[2] + 24.0];
+            let to: [f32; 3] = std::array::from_fn(|k| aim[k] - eye[k]);
+            let far = to.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let clear = solid.ray(eye, to.map(|x| x / far), far - 30.0).is_none();
+            clear.then(|| ([eye[0], eye[1], eye[2] - eyes], to[1].atan2(to[0]).to_degrees(), (to[2] / far).asin().to_degrees()))
+        });
+        let Some((feet, yaw, pitch)) = around else {
+            self.console.print("Aucun endroit dégagé devant cet objet.".to_string());
+            return;
+        };
+        self.place_player_at(feet);
+        if let Some(renderer) = self.renderer.as_mut() {
+            let eye = renderer.camera().position;
+            renderer.set_camera_pose(eye, yaw, pitch);
+        }
+        self.aim_now();
+    }
+
     /// Une porte ou une téléportation réussie quitte le siège, comme un pas.
     /// C'est le décor du lieu d'arrivée qui porte désormais le joueur.
     fn relocate(&mut self, feet: [f32; 3]) {
@@ -2740,6 +2793,7 @@ impl App {
                 Ok(mounted) => {
                     self.scene.next_location = location + 1;
                     self.scene.interiors.insert(cell, mounted);
+                    self.scene.settle_fixtures(cell, renderer);
                 }
                 Err(reason) => {
                     self.console.print(format!("Cette porte ne mène nulle part : {reason}."));
@@ -2807,7 +2861,7 @@ impl App {
         let camera = renderer.camera();
         let (eye, forward) = (camera.position, camera.forward());
         let hidden = &self.hidden;
-        let found = self.scene.reachables().aim(eye, forward, &|form| hidden.contains(&form));
+        let found = self.scene.reach_for(eye, forward, &|form| hidden.contains(&form));
         self.aimed = found;
         self.aim_resident(eye, forward);
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
@@ -2815,6 +2869,7 @@ impl App {
         if !self.in_control() {
             self.aimed = None;
         }
+        self.qualify_target();
     }
 
     /// Montre l'état d'une quête, ou l'amène à une étape.
@@ -2906,7 +2961,7 @@ impl App {
             self.scene.sync_cast(renderer, self.dialogue.as_ref());
         }
         for effect in effects {
-            if self.apply_talk_effect(&effect) {
+            if self.apply_talk_effect(&effect) || self.apply_interaction(&effect) {
                 continue;
             }
             match effect {
@@ -3395,6 +3450,8 @@ impl App {
         }
         // La parole avance aussi menu ouvert : c'est là que Doc dit ses répliques.
         if world {
+            self.tick_fixtures(dt);
+            self.tick_picking(dt);
             self.tick_dialogue(dt);
             self.tick_vigor(dt);
             self.tick_reflectron();
@@ -3402,6 +3459,7 @@ impl App {
         if moves {
             self.tick_weapon(dt);
             self.tick_hostiles(dt);
+            self.tick_doormen(dt);
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
         if running && !self.talk_menu_open() {
@@ -3750,7 +3808,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
-                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some()) && amount != 0.0 {
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some()) && amount != 0.0 {
                     self.talk_key(if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown });
                     return;
                 }

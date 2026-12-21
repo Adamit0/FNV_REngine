@@ -97,9 +97,10 @@ impl CollisionWorld {
         Some(self.shapes.len() - 1)
     }
 
-    /// Pose une occurrence d'une coque dans le monde.
-    pub fn place(&mut self, shape: usize, position: [f32; 3], rotation: [[f32; 3]; 3], scale: f32) {
-        let Some(source) = self.shapes.get(shape) else { return };
+    /// Pose une occurrence d'une coque dans le monde, et rend son numéro, à donner à
+    /// [`CollisionWorld::shift`] pour la déplacer.
+    pub fn place(&mut self, shape: usize, position: [f32; 3], rotation: [[f32; 3]; 3], scale: f32) -> u32 {
+        let Some(source) = self.shapes.get(shape) else { return u32::MAX };
         let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
         let radius = source.radius * scale.abs();
         let index = self.bodies.len() as u32;
@@ -108,6 +109,33 @@ impl CollisionWorld {
         let (lo, hi) = cell_range(position, radius);
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
+                self.grid.entry((gx, gy)).or_default().push(index);
+            }
+        }
+        index
+    }
+
+    /// Change la pose d'un objet : le battant d'une porte qui s'ouvre, un couvercle qu'on lève.
+    ///
+    /// La grille n'est retouchée que si l'objet change de cases, ce qui n'arrive presque jamais à
+    /// un battant qui tourne sur ses gonds.
+    pub fn shift(&mut self, index: u32, position: [f32; 3], rotation: [[f32; 3]; 3]) {
+        let Some(body) = self.bodies.get_mut(index as usize) else { return };
+        let (old, new) = (cell_range(body.position, body.radius), cell_range(position, body.radius));
+        body.position = position;
+        body.rotation = rotation;
+        if old == new {
+            return;
+        }
+        for gx in old.0.0..=old.1.0 {
+            for gy in old.0.1..=old.1.1 {
+                if let Some(cell) = self.grid.get_mut(&(gx, gy)) {
+                    cell.retain(|&i| i != index);
+                }
+            }
+        }
+        for gx in new.0.0..=new.1.0 {
+            for gy in new.0.1..=new.1.1 {
                 self.grid.entry((gx, gy)).or_default().push(index);
             }
         }
@@ -213,6 +241,15 @@ impl CollisionWorld {
         self.ray_surface(origin, direction, range, None).map(|hit| hit.0)
     }
 
+    /// Où un rayon touche un objet précis, s'il le touche : le battant d'une porte, et non le vide
+    /// qu'elle laisse en s'ouvrant.
+    pub fn ray_body(&self, index: u32, origin: [f32; 3], direction: [f32; 3], range: f32) -> Option<f32> {
+        let body = self.bodies.get(index as usize)?;
+        let mut best = None;
+        ray_shape(&self.shapes[body.shape], body, origin, direction, range, &mut best);
+        best.map(|hit| hit.0)
+    }
+
     /// Première surface rencontrée dans une direction unitaire. Passer le relief seulement en extérieur.
     /// Quand une crête arrête le tir, inutile de visiter les objets derrière.
     pub fn ray_surface(
@@ -229,31 +266,7 @@ impl CollisionWorld {
         let range = best.map_or(range, |hit| hit.0);
         let centre: [f32; 3] = std::array::from_fn(|k| origin[k] + direction[k] * range * 0.5);
         self.for_each_nearby(centre, range * 0.5, |shape, body| {
-            // La sphère englobante d'abord : la plupart des objets proches du segment ne sont
-            // pas sur sa route.
-            let to: [f32; 3] = std::array::from_fn(|k| body.position[k] - origin[k]);
-            let along = (to[0] * direction[0] + to[1] * direction[1] + to[2] * direction[2]).clamp(0.0, range);
-            let gap: f32 = (0..3).map(|k| (to[k] - direction[k] * along).powi(2)).sum();
-            if gap > body.radius * body.radius {
-                return;
-            }
-            let scale = body.scale.abs().max(1e-4);
-            let d = [origin[0] - body.position[0], origin[1] - body.position[1], origin[2] - body.position[2]];
-            let local = |v: [f32; 3]| -> [f32; 3] {
-                std::array::from_fn(|r| body.rotation[0][r] * v[0] + body.rotation[1][r] * v[1] + body.rotation[2][r] * v[2])
-            };
-            let o = local(d).map(|v| v / scale);
-            let dir = local(direction);
-            for tri in &shape.triangles {
-                let [a, b, c] = tri.map(|i| shape.vertices[i as usize]);
-                if let Some(t) = ray_triangle(o, dir, a, b, c) {
-                    let t = t * scale;
-                    if t <= range && best.is_none_or(|hit| t < hit.0) {
-                        let n = face_normal(a, b, c, dir);
-                        best = Some((t, body.rotation.map(|row| dot(row, n)), None));
-                    }
-                }
-            }
+            ray_shape(shape, body, origin, direction, range, &mut best);
         });
         best
     }
@@ -280,6 +293,42 @@ impl CollisionWorld {
                         visit(&self.shapes[body.shape], body);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Confronte un rayon à une coque posée, et garde dans `best` la surface la plus proche.
+fn ray_shape(
+    shape: &Shape,
+    body: &Body,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    range: f32,
+    best: &mut Option<SurfaceHit>,
+) {
+    // La sphère englobante d'abord : la plupart des objets proches du segment ne sont
+    // pas sur sa route.
+    let to: [f32; 3] = std::array::from_fn(|k| body.position[k] - origin[k]);
+    let along = (to[0] * direction[0] + to[1] * direction[1] + to[2] * direction[2]).clamp(0.0, range);
+    let gap: f32 = (0..3).map(|k| (to[k] - direction[k] * along).powi(2)).sum();
+    if gap > body.radius * body.radius {
+        return;
+    }
+    let scale = body.scale.abs().max(1e-4);
+    let d = [origin[0] - body.position[0], origin[1] - body.position[1], origin[2] - body.position[2]];
+    let local = |v: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|r| body.rotation[0][r] * v[0] + body.rotation[1][r] * v[1] + body.rotation[2][r] * v[2])
+    };
+    let o = local(d).map(|v| v / scale);
+    let dir = local(direction);
+    for tri in &shape.triangles {
+        let [a, b, c] = tri.map(|i| shape.vertices[i as usize]);
+        if let Some(t) = ray_triangle(o, dir, a, b, c) {
+            let t = t * scale;
+            if t <= range && best.is_none_or(|hit| t < hit.0) {
+                let n = face_normal(a, b, c, dir);
+                *best = Some((t, body.rotation.map(|row| dot(row, n)), None));
             }
         }
     }

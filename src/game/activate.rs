@@ -67,6 +67,8 @@ const SCREEN_RADIUS: f32 = 10.0;
 pub(crate) enum ResidentAction {
     Talk,
     Activate,
+    /// Fouiller un corps.
+    Search,
 }
 
 /// Seule la conversation commencée par le joueur dépend du drapeau ACBS.
@@ -90,6 +92,9 @@ const DEFAULT_REACH: f32 = 152.0;
 pub struct Activatable {
     pub form: u32,
     pub position: [f32; 3],
+    /// Le milieu de ce qu'on regarde, quand on le connaît mieux que par `position` : celui d'une
+    /// porte, dont l'origine est souvent sur ses gonds.
+    pub centre: Option<[f32; 3]>,
     /// Le nom que le joueur doit lire, déjà traduit. Vide si l'objet n'en porte pas.
     pub name: String,
     /// La signature de l'objet de base : `DOOR`, `ACTI`, `CONT`, `TERM`.
@@ -98,6 +103,10 @@ pub struct Activatable {
     pub teleport: Option<esm::Teleport>,
     /// Le son que fait l'objet quand on l'ouvre (`ANAM` du record de base), ou 0.
     pub open_sound: u32,
+    /// Le son qu'il fait en se refermant, ou 0.
+    pub close_sound: u32,
+    /// Le verbe que le plugin lui donne en propre (`XATO`) : « Cueillir la fleur de broc ».
+    pub verb: Option<String>,
     /// L'objet de base, s'il se ramasse : ce qui entre dans le sac. 0 pour le reste du décor.
     pub item: u32,
     /// Combien d'exemplaires on ramasse d'un coup (`XCNT` de la référence).
@@ -113,17 +122,21 @@ impl Activatable {
         self.item != 0
     }
 
-    /// Le meuble doit être sous le terminal et assez proche pour porter l'écran.
+    /// Le meuble doit être sous le terminal et assez proche pour porter l'écran. Une boîte à outils
+    /// posée à côté de lui, sur la même table, ne le cache pas davantage.
     fn above_desk(&self, desk: &Self) -> bool {
         let [x, y, z] = self.position;
         let [a, b, c] = desk.position;
         matches!(&desk.kind, b"FURN" | b"CONT")
-            && (0.0..=PICK_LIFT).contains(&(z - c))
+            && (-SCREEN_LIFT..=PICK_LIFT).contains(&(z - c))
             && (x - a).hypot(y - b) <= PICK_RADIUS
     }
 
     /// La sphère qu'on vise : son centre et son rayon.
     fn sphere(&self) -> ([f32; 3], f32) {
+        if let Some(centre) = self.centre {
+            return (centre, PICK_RADIUS);
+        }
         match self.is_portable() {
             true => (self.position, SMALL_PICK_RADIUS),
             false => (aim_point(self.position), PICK_RADIUS),
@@ -260,7 +273,16 @@ impl Reachables {
     /// mieux aligné. Seule exception : l'écran visé au-dessus d'un meuble.
     pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
         let (distance, item) = self.first_along(eye, forward, self.reach, hidden, true)?;
-        Some(Target {
+        Some(self.target(item, distance))
+    }
+
+    /// Jusqu'où le joueur peut tendre la main.
+    pub fn reach(&self) -> f32 {
+        self.reach
+    }
+
+    pub fn target(&self, item: &Activatable, distance: f32) -> Target {
+        Target {
             form: item.form,
             prompt: self.prompt_for(item),
             verb: self.verb_for(item).to_string(),
@@ -268,7 +290,7 @@ impl Reachables {
             count: item.count,
             item: item.item,
             distance,
-        })
+        }
     }
 
     /// Ce qu'une balle rencontre en premier le long du rayon, jusqu'à `range` : sa référence et
@@ -360,8 +382,11 @@ impl Reachables {
         best
     }
 
-    fn verb_for(&self, item: &Activatable) -> &str {
-        match (item.is_door(), item.is_portable()) {
+    fn verb_for<'a>(&'a self, item: &'a Activatable) -> &'a str {
+        if let Some(verb) = &item.verb {
+            return verb;
+        }
+        match (item.is_door() || &item.kind == b"CONT", item.is_portable()) {
             (true, _) => &self.verb_open,
             (false, true) => &self.verb_take,
             (false, false) => &self.verb_use,
@@ -448,12 +473,13 @@ mod tests {
 
     fn item(form: u32, position: [f32; 3], kind: &[u8; 4], name: &str) -> Activatable {
         Activatable {
+            centre: None,
             form,
             position,
             name: name.into(),
             kind: *kind,
             teleport: None,
-            open_sound: 0,
+            open_sound: 0, close_sound: 0, verb: None,
             item: 0,
             count: 1,
         }

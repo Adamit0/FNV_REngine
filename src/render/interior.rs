@@ -34,6 +34,7 @@ use crate::render::texture::PreparedTexture;
 use crate::vfs::VirtualFileSystem;
 
 use super::camera::SceneLight;
+use super::fixtures::{self, Fixtures};
 use super::shaders;
 use super::world::{
     self, Cast, ModelPlacements, PeopleStats, Placement, RestShape, Rig, Sway, material_emissive,
@@ -51,6 +52,8 @@ pub struct Mounted {
     /// Les murs et les meubles de cette pièce, et rien d'autre : le décor de la Mojave n'y a pas
     /// sa place, et l'y laisser ferait buter le joueur sur un rocher qui est ailleurs.
     pub collision: CollisionWorld,
+    /// Ses portes, ses coffres et ses interrupteurs, prêts à jouer leurs séquences.
+    pub fixtures: Fixtures,
     /// Ce qu'on peut viser ici. À part, pour la même raison que la collision.
     pub reachables: Reachables,
     pub lights: Vec<SceneLight>,
@@ -114,6 +117,9 @@ pub fn mount(
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     let mut stats = MountStats::default();
     let mut by_model: ModelPlacements = HashMap::new();
+    // La référence de ce qui peut s'ouvrir, par modèle et par rang : la lecture parallèle réordonne
+    // les modèles, jamais les poses de l'un d'eux.
+    let mut openables: HashMap<(String, usize), u32> = HashMap::new();
     let mut lights = Vec::new();
     let mut emitters = Vec::new();
     let mut reachables = Reachables::new(contents);
@@ -132,10 +138,11 @@ pub fn mount(
         }
         match contents.base_objects.get(&reference.base_id) {
             Some(base) if skip_reason(&base.model).is_none() => {
-                by_model
-                    .entry(base.model.clone())
-                    .or_default()
-                    .push((reference.position, reference.rotation, reference.scale));
+                let placements = by_model.entry(base.model.clone()).or_default();
+                if fixtures::may_move(contents, reference.base_id) {
+                    openables.insert((base.model.clone(), placements.len()), reference.form_id);
+                }
+                placements.push((reference.position, reference.rotation, reference.scale));
             }
             _ => {}
         }
@@ -268,7 +275,23 @@ pub fn mount(
     // assumé — la physique numérote ses corps pour un seul monde à la fois, et deux mondes montés
     // ensemble se disputeraient ces numéros.
     let mut collision = CollisionWorld::default();
+    // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
+    let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
+    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
+    let mut fixtures = Fixtures::default();
+    let mut fixture_base: HashMap<&str, u32> = HashMap::new();
     for model in &prepared {
+        if let Some(mechanism) = mechanisms.get(&model.path).filter(|m| m.parts() == model.submeshes.len()) {
+            let shapes = Fixtures::shapes(mechanism, &mut collision);
+            let parts = mechanism.parts() as u32;
+            let base = renderer.claim_bodies(parts * model.placements.len() as u32);
+            fixture_base.insert(&model.path, base);
+            for (slot, &placement) in model.placements.iter().enumerate() {
+                let form = openables.get(&(model.path.clone(), slot)).copied().unwrap_or(0);
+                fixtures.install(form, mechanism, &shapes, placement, base + parts * slot as u32, &mut collision);
+            }
+            continue;
+        }
         let Some(shape) = collision.add_shape(&model.collision.vertices, &model.collision.triangles)
         else {
             continue;
@@ -292,7 +315,7 @@ pub fn mount(
             .filter(|wearers| wearers.len() == model.placements.len())
             .map(|wearers| wearers.iter().map(|&who| handle_base + who as u32).collect())
             .unwrap_or_default();
-        for sub in &model.submeshes {
+        for (part, sub) in model.submeshes.iter().enumerate() {
             if sub.dismember_cap {
                 continue;
             }
@@ -341,7 +364,10 @@ pub fn mount(
                 two_sided: sub.material.two_sided,
                 instances,
                 instance_spheres: spheres,
-                mobile: bodies.clone(),
+                mobile: match fixture_base.get(model.path.as_str()) {
+                    Some(&base) => world::part_handles(base, model.submeshes.len(), part, model.placements.len()),
+                    None => bodies.clone(),
+                },
                 particles: None,
                 animation: sub.animation.clone(),
                 // Aucune disparition par la distance : une pièce tient dans la portée du regard,
@@ -411,6 +437,7 @@ pub fn mount(
         location,
         name,
         collision,
+        fixtures,
         reachables,
         lights,
         emitters,

@@ -1,0 +1,392 @@
+//! L'état des choses qu'on ouvre : serrures, portes, coffres.
+//!
+//! Le plugin dit d'où tout part — quelle serrure, quel butin, quelle porte entrebâillée —, et ce
+//! module ne garde que ce qui a **changé** depuis : c'est ce qui part dans la sauvegarde, et ce que
+//! `GetLocked`, `GetOpenState` ou `GetItemCount` consultent.
+//!
+//! Le moteur et les scripts passent par les mêmes fonctions. Une porte que le joueur pousse et une
+//! porte que `SetOpenState` commande depuis un terminal finissent toutes deux en
+//! [`Effect::Swing`], si bien qu'il n'y a qu'une façon de l'animer et de la faire grincer.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use super::super::func::Func;
+use super::super::link::Code;
+use super::{Effect, Event, Machine, Value};
+use crate::formats::esm::{Lock, Stores};
+
+/// Ce que le joueur et les scripts ont fait d'une serrure.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct LockState {
+    lock: Lock,
+    locked: bool,
+    /// Un piratage raté l'a bloquée : `GetLocked` rend alors 2.
+    broken: bool,
+}
+
+/// Ce qui a changé depuis le plugin.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Things {
+    locks: HashMap<u32, LockState>,
+    open: HashMap<u32, bool>,
+    /// Le contenu des coffres déjà tirés.
+    contents: HashMap<u32, BTreeMap<u32, i32>>,
+    /// Ce qu'un script a donné ou repris à quelqu'un, en attendant qu'on le fouille.
+    gifts: HashMap<u32, BTreeMap<u32, i32>>,
+    /// La dernière séquence qu'un script a jouée sur chaque référence.
+    groups: HashMap<u32, String>,
+    #[serde(skip)]
+    pub(super) stores: Arc<Stores>,
+}
+
+impl Things {
+    pub(super) fn new(stores: &Arc<Stores>) -> Self {
+        Self { stores: stores.clone(), ..Default::default() }
+    }
+
+    /// Reprend une sauvegarde sans perdre le lien vers le plugin.
+    pub(super) fn restore(&mut self, saved: Things) {
+        *self = Things { stores: self.stores.clone(), ..saved };
+    }
+}
+
+impl Machine {
+    fn lock_state(&self, form: u32) -> Option<LockState> {
+        self.things.locks.get(&form).copied().or_else(|| {
+            let lock = *self.things.stores.locks.get(&form)?;
+            Some(LockState { lock, locked: true, broken: false })
+        })
+    }
+
+    /// La serrure qui ferme encore cette référence, si elle est verrouillée.
+    pub fn lock_of(&self, form: u32) -> Option<Lock> {
+        self.lock_state(form).filter(|s| s.locked).map(|s| s.lock)
+    }
+
+    /// Un piratage raté a-t-il bloqué ce terminal ?
+    pub fn lock_is_broken(&self, form: u32) -> bool {
+        self.lock_state(form).is_some_and(|s| s.locked && s.broken)
+    }
+
+    pub fn break_lock(&mut self, form: u32) {
+        if let Some(state) = self.lock_state(form) {
+            self.things.locks.insert(form, LockState { broken: true, ..state });
+        }
+    }
+
+    pub fn unlock(&mut self, form: u32) {
+        let state = self.lock_state(form).unwrap_or(LockState {
+            lock: Lock { level: 0, key: 0 },
+            locked: false,
+            broken: false,
+        });
+        self.things.locks.insert(form, LockState { locked: false, broken: false, ..state });
+    }
+
+    /// Ferme une référence. Sans niveau, elle reprend celui qu'elle avait.
+    fn lock(&mut self, form: u32, level: Option<u8>) {
+        let known = self.lock_state(form).map(|s| s.lock);
+        let lock = Lock {
+            level: level.or(known.map(|l| l.level)).unwrap_or(0),
+            key: known.map_or(0, |l| l.key),
+        };
+        self.things.locks.insert(form, LockState { lock, locked: true, broken: false });
+    }
+
+    /// La porte est-elle ouverte ? Au départ, seulement si le plugin le dit.
+    pub fn is_open(&self, form: u32) -> bool {
+        self.things.open.get(&form).copied().unwrap_or_else(|| self.things.stores.open.contains(&form))
+    }
+
+    /// Ouvre ou ferme une porte, et demande au moteur de le montrer si c'est un changement.
+    pub fn set_open(&mut self, form: u32, open: bool) {
+        if self.is_open(form) != open {
+            self.things.open.insert(form, open);
+            self.effects.push(Effect::Swing { form, open });
+        }
+    }
+
+    /// Les références qui ne sont plus dans la pose du plugin, avec la séquence qui les y met.
+    pub fn settled_groups(&self) -> Vec<(u32, String)> {
+        let doors = self.things.stores.open.iter().filter(|f| !self.things.open.contains_key(f)).copied();
+        let doors = doors.chain(self.things.open.iter().filter(|&(_, &open)| open).map(|(&f, _)| f));
+        doors
+            .map(|form| (form, "Open".to_string()))
+            .chain(self.things.groups.iter().map(|(&f, g)| (f, g.clone())))
+            .collect()
+    }
+
+    /// Ce que contient un coffre ou un corps. `stock` est ce que le plugin met sur un corps ; un
+    /// coffre connaît le sien.
+    ///
+    /// Le tirage se fait à la première ouverture, avec le niveau du joueur à cet instant, et ne se
+    /// refait jamais : rouvrir un coffre vidé le trouve vide.
+    pub fn content(&mut self, form: u32, stock: &[(u32, i32)]) -> &BTreeMap<u32, i32> {
+        if !self.things.contents.contains_key(&form) {
+            let stores = self.things.stores.clone();
+            let own = stores.placed.get(&form).and_then(|base| stores.containers.get(base));
+            let level = self.combat.level.clamp(1, u32::from(u16::MAX)) as u16;
+            let rng = &mut self.rng;
+            let mut found =
+                stores.fill(own.map_or(stock, Vec::as_slice), level, &mut || rng.draw());
+            for (item, count) in self.things.gifts.remove(&form).unwrap_or_default() {
+                *found.entry(item).or_insert(0) += count;
+            }
+            found.retain(|_, count| *count > 0);
+            self.things.contents.insert(form, found);
+        }
+        &self.things.contents[&form]
+    }
+
+    /// Un coffre déjà ouvert, et qui n'a plus rien.
+    pub fn is_emptied(&self, form: u32) -> bool {
+        self.things.contents.get(&form).is_some_and(|content| content.is_empty())
+    }
+
+    /// Range des objets dans un coffre, ou en retire si `count` est négatif. Rend ce qui a
+    /// réellement bougé.
+    fn stow(&mut self, form: u32, item: u32, count: i32) -> i32 {
+        let is_container = self.things.stores.placed.contains_key(&form);
+        if !is_container && !self.things.contents.contains_key(&form) {
+            // Quelqu'un dont on n'a pas encore ouvert le sac : on s'en souvient pour plus tard.
+            *self.things.gifts.entry(form).or_default().entry(item).or_insert(0) += count;
+            return count;
+        }
+        self.content(form, &[]);
+        let held = self.things.contents.entry(form).or_default();
+        let slot = held.entry(item).or_insert(0);
+        let moved = count.max(-*slot);
+        *slot += moved;
+        if *slot == 0 {
+            held.remove(&item);
+        }
+        moved
+    }
+
+    /// Le joueur prend dans un coffre ou sur un corps. Une note rejoint ses notes.
+    pub fn take_from(&mut self, form: u32, item: u32, count: i32) -> i32 {
+        let taken = -self.stow(form, item, -count.max(0));
+        if taken > 0 {
+            match self.things.stores.notes.contains(&item) {
+                true => self.learn_note(item),
+                false => self.give(item, taken),
+            }
+        }
+        taken
+    }
+
+    /// Le joueur dépose dans un coffre.
+    pub fn put_into(&mut self, form: u32, item: u32, count: i32) -> i32 {
+        let held = self.player.inventory.get(&item).copied().unwrap_or(0);
+        let given = count.clamp(0, held);
+        if given > 0 {
+            self.give(item, -given);
+            self.stow(form, item, given);
+        }
+        given
+    }
+
+    /// Le propriétaire de cette référence, si prendre ce qui s'y trouve est un vol.
+    ///
+    /// Une chambre d'hôtel louée ou la planque du joueur lui appartiennent : leur propriétaire est
+    /// alors le joueur lui-même, sous l'un de ses deux FormID.
+    pub fn owner_of(&self, form: u32) -> Option<u32> {
+        const PLAYER_BASE: u32 = 7;
+        const PLAYER_FACTION: u32 = 0x0001_B2A4;
+        let owner = *self.things.stores.owners.get(&form)?;
+        (![0, PLAYER_BASE, PLAYER_FACTION, self.player_form].contains(&owner)).then_some(owner)
+    }
+
+    /// Prendre le bien d'autrui coûte du karma (`fKarmaModStealing`, −5).
+    pub fn pay_for_theft(&mut self) {
+        self.player.karma += self.settings.get("fkarmamodstealing").copied().unwrap_or(-5.0) as i32;
+    }
+
+    pub fn reward_xp(&mut self, setting: &str, fallback: f32) -> i32 {
+        let xp = self.settings.get(&setting.to_ascii_lowercase()).copied().unwrap_or(fallback) as i32;
+        self.player.xp += xp;
+        xp
+    }
+
+    /// `Ref.Activate` depuis un script : le bloc `OnActivate` de la référence répond, puis le
+    /// moteur fait ce qu'il fait par défaut si rien ne l'en empêche.
+    pub(super) fn activate_other(&mut self, on: u32, by: u32) {
+        let before = self.activations;
+        let handled = self.fire(on, &Event::OnActivate, by);
+        let relayed = std::mem::replace(&mut self.activations, before) > before;
+        if !handled || relayed {
+            self.effects.push(Effect::Activated { form: on, by });
+        }
+    }
+
+    pub(super) fn call_things(&mut self, func: Func, on: u32, values: &[Value], raw: &[Code]) -> Value {
+        let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
+        let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
+        match func {
+            Func::Lock => self.lock(on, values.first().map(|v| v.number().clamp(0.0, 255.0) as u8)),
+            Func::Unlock => self.unlock(on),
+            Func::GetLocked => {
+                return Value::Number(match self.lock_state(on) {
+                    Some(LockState { locked: true, broken, .. }) => 1.0 + f32::from(u8::from(broken)),
+                    _ => 0.0,
+                });
+            }
+            Func::GetLockLevel => {
+                return Value::Number(self.lock_of(on).map_or(0.0, |lock| f32::from(lock.level)));
+            }
+            // 1 ouverte, 3 fermée. Les états 2 et 4, « en train de », ne durent qu'une seconde.
+            Func::GetOpenState => return Value::Number(if self.is_open(on) { 1.0 } else { 3.0 }),
+            Func::SetOpenState => self.set_open(on, num(0) != 0.0),
+            Func::PlayGroup => {
+                if let Some(Code::Word(group) | Code::Text(group)) = raw.first() {
+                    self.things.groups.insert(on, group.clone());
+                    self.effects.push(Effect::Group { form: on, group: group.clone() });
+                }
+            }
+            Func::PlaySound => self.effects.push(Effect::Sound { sound: form(0), at: 0 }),
+            Func::PlaySound3D => self.effects.push(Effect::Sound { sound: form(0), at: on }),
+            Func::AddItem | Func::RemoveItem => {
+                let count = num(1).max(0.0) as i32;
+                let (item, removing) = (form(0), func == Func::RemoveItem);
+                if on == self.player_form {
+                    // Une liste de niveau se tire au moment où on la donne.
+                    if !removing && self.things.stores.lists.contains_key(&item) {
+                        let (stores, level) = (self.things.stores.clone(), self.combat.level.max(1) as u16);
+                        let rng = &mut self.rng;
+                        for (item, n) in
+                            stores.fill(&[(item, count)], level, &mut || rng.draw())
+                        {
+                            self.give(item, n);
+                        }
+                    } else {
+                        self.give(item, if removing { -count } else { count });
+                    }
+                } else if on != 0 && item != 0 {
+                    self.stow(on, item, if removing { -count } else { count });
+                }
+            }
+            Func::GetItemCount => {
+                let item = form(0);
+                let count = if on == self.player_form {
+                    self.player.inventory.get(&item).copied()
+                } else if self.things.stores.placed.contains_key(&on) || self.things.contents.contains_key(&on) {
+                    self.content(on, &[]).get(&item).copied()
+                } else {
+                    self.things.gifts.get(&on).and_then(|bag| bag.get(&item)).copied()
+                };
+                return Value::Number(count.unwrap_or(0).max(0) as f32);
+            }
+            // `CoffreRef.RemoveAllItems player` vide l'un dans l'autre ; sans destinataire, tout
+            // disparaît.
+            Func::RemoveAllItems => {
+                let to = form(0);
+                let bag: Vec<(u32, i32)> = match on == self.player_form {
+                    true => self.player.inventory.iter().map(|(&item, &count)| (item, count)).collect(),
+                    false => self.content(on, &[]).iter().map(|(&item, &count)| (item, count)).collect(),
+                };
+                for (item, count) in bag {
+                    match on == self.player_form {
+                        true => self.give(item, -count),
+                        false => {
+                            self.stow(on, item, -count);
+                        }
+                    }
+                    if to == self.player_form {
+                        self.give(item, count);
+                    } else if to != 0 {
+                        self.stow(to, item, count);
+                    }
+                }
+            }
+            _ => return self.unmet(func),
+        }
+        Value::ZERO
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::EsmContents;
+
+    const PLAYER: u32 = 0x14;
+
+    fn machine() -> Machine {
+        let stores = Stores {
+            locks: HashMap::from([(1, Lock { level: 50, key: 9 })]),
+            containers: HashMap::from([(100, vec![(7, 3)])]),
+            placed: HashMap::from([(2, 100)]),
+            owners: HashMap::from([(2, 55), (3, PLAYER)]),
+            open: [4].into(),
+            notes: [8].into(),
+            ..Default::default()
+        };
+        Machine::load(&EsmContents { stores: Arc::new(stores), ..Default::default() })
+    }
+
+    #[test]
+    fn a_lock_opens_closes_and_breaks() {
+        let mut m = machine();
+        let locked = |m: &mut Machine, form| m.call_things(Func::GetLocked, form, &[], &[]).number();
+        assert_eq!((m.lock_of(1).unwrap().key, m.lock_of(2)), (9, None));
+        m.break_lock(1);
+        assert_eq!(locked(&mut m, 1), 2.0);
+        m.unlock(1);
+        assert_eq!(locked(&mut m, 1), 0.0);
+        m.call_things(Func::Lock, 1, &[], &[]);
+        assert_eq!(m.lock_of(1), Some(Lock { level: 50, key: 9 }), "elle reprend son niveau et sa clé");
+        m.call_things(Func::Lock, 5, &[Value::Number(255.0)], &[]);
+        assert!(m.lock_of(5).unwrap().needs_key());
+    }
+
+    #[test]
+    fn a_door_only_swings_when_it_changes() {
+        let mut m = machine();
+        assert!(m.is_open(4) && !m.is_open(5));
+        m.set_open(4, true);
+        assert!(m.drain_effects().is_empty());
+        m.call_things(Func::SetOpenState, 5, &[Value::Number(1.0)], &[]);
+        assert_eq!(m.drain_effects(), [Effect::Swing { form: 5, open: true }]);
+        assert_eq!(m.settled_groups().len(), 2);
+        m.set_open(4, false);
+        assert_eq!(m.settled_groups(), [(5, "Open".to_string())]);
+    }
+
+    #[test]
+    fn a_container_is_filled_once_and_survives_a_save() {
+        let mut m = machine();
+        assert_eq!(m.take_from(2, 7, 2), 2);
+        assert_eq!(m.take_from(2, 7, 5), 1, "il n'en restait qu'un");
+        assert!(m.content(2, &[]).is_empty());
+        assert_eq!(m.put_into(2, 7, 99), 3);
+        let text = serde_json::to_string(&m.snapshot()).unwrap();
+        let mut again = machine();
+        again.restore(serde_json::from_str(&text).unwrap());
+        assert_eq!(again.content(2, &[]).get(&7), Some(&3));
+        assert_eq!(again.lock_of(1).unwrap().level, 50, "le plugin reste relié après une reprise");
+        assert_eq!(again.owner_of(2), Some(55));
+        assert_eq!(again.owner_of(3), None, "ce qui est au joueur ne se vole pas");
+    }
+
+    /// Ce qu'un script donne à quelqu'un l'attend sur son corps.
+    #[test]
+    fn a_gift_is_found_on_the_body() {
+        let mut m = machine();
+        m.call_things(Func::AddItem, 30, &[Value::Ref(8), Value::Number(1.0)], &[]);
+        assert_eq!(m.call_things(Func::GetItemCount, 30, &[Value::Ref(8)], &[]).number(), 1.0);
+        assert_eq!(m.content(30, &[(7, 1)]).len(), 2);
+        assert_eq!(m.take_from(30, 8, 1), 1);
+        assert_eq!(m.player().notes, [8]);
+    }
+
+    #[test]
+    fn emptying_a_chest_into_the_bag_moves_everything() {
+        let mut m = machine();
+        m.call_things(Func::RemoveAllItems, 2, &[Value::Ref(PLAYER)], &[]);
+        assert_eq!(m.player().inventory.get(&7), Some(&3));
+        m.call_things(Func::RemoveAllItems, PLAYER, &[Value::Ref(2)], &[]);
+        assert!(m.player().inventory.is_empty());
+        assert_eq!(m.content(2, &[]).get(&7), Some(&3));
+    }
+}

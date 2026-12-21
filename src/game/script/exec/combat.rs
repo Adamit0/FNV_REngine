@@ -283,6 +283,11 @@ impl Machine {
         actor.aggression == 2 && !allied
     }
 
+    /// La commande `kill` de la console.
+    pub fn slay(&mut self, target: u32) {
+        self.kill(target, self.player_form);
+    }
+
     pub(super) fn kill(&mut self, target: u32, killer: u32) {
         if target == self.player_form || self.health_value(target, false) <= 0. {
             return;
