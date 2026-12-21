@@ -634,7 +634,18 @@ fn encode_block(block: &[[f32; 3]; 16]) -> [u8; 8] {
         let next: [f32; 3] = std::array::from_fn(|i| (0..3).map(|j| cov[i][j] * axis[j]).sum());
         let norm = next.iter().map(|v| v * v).sum::<f32>().sqrt();
         if norm < 1e-6 {
-            break;
+            // La différence entre deux couleurs de même somme R+V+B est
+            // orthogonale à l'axe gris. Repartir du canal qui varie le plus.
+            let best = (0..3).max_by(|&i, &j| cov[i][i].total_cmp(&cov[j][j])).unwrap();
+            // Garder la moyenne sous le bruit de quantification du RGB565.
+            // Pour un canal à 5 bits, la variance de l'arrondi vaut pas² / 12.
+            let noise = (255.0f32 / 31.0).powi(2) / 12.0;
+            if cov[best][best] <= block.len() as f32 * noise {
+                break;
+            }
+            axis = [0.0; 3];
+            axis[best] = 1.0;
+            continue;
         }
         axis = next.map(|v| v / norm);
     }
@@ -862,6 +873,30 @@ mod tests {
                     sum += coefficient * scales[m] * f32::from(delta(m, channel * PLANE + pixel) as i8);
                 }
                 assert_eq!(*value, 127.5 + 0.5 * sum);
+            }
+        }
+    }
+
+    #[test]
+    fn bc1_keeps_nearby_colors_in_a_single_bin() {
+        let pixels = [[15, 181, 203, 255], [12, 184, 203, 255]].concat().repeat(8);
+        let encoded = encode_bc1(&pixels, 4);
+        assert_eq!(encoded[..2], encoded[2..4]);
+    }
+
+    #[test]
+    fn bc1_keeps_two_colors_with_the_same_rgb_sum() {
+        let red = [255, 0, 0, 255];
+        for other in [[0, 255, 0, 255], [0, 0, 255, 255]] {
+            let pixels = [red, other].concat().repeat(8);
+            let encoded = encode_bc1(&pixels, 4);
+            let codes = u32::from_le_bytes(encoded[4..].try_into().unwrap());
+            for (i, expected) in [red, other].iter().enumerate() {
+                let code = (codes >> (2 * i)) & 3;
+                assert!(code < 2);
+                let j = code as usize * 2;
+                let rgb = from_565(u16::from_le_bytes([encoded[j], encoded[j + 1]]));
+                assert_eq!(rgb.map(|v| v as u8), expected[..3]);
             }
         }
     }
