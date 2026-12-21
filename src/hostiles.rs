@@ -184,6 +184,9 @@ impl App {
     /// Un coup de `actor` sur `target`.
     fn strike(&mut self, actor: u32, target: u32, attack: &Attack, feet: [f32; 3], aim: [f32; 3]) {
         self.audio.play_at(attack.sound, feet);
+        if attack.ranged {
+            self.resident_muzzle(raise(feet), aim);
+        }
         let far = flat(feet, aim);
         let chance = match attack.ranged {
             true => (0.9 - far / (2.0 * attack.reach)).clamp(0.2, 0.9),
@@ -203,6 +206,7 @@ impl App {
             for _ in 0..landed as u32 {
                 self.scene.machine.strike(target, actor, attack.weapon, attack.damage);
             }
+            self.resident_wound(aim, raise(feet));
             return;
         }
         let character = &mut self.character;

@@ -56,6 +56,7 @@
 mod arms;
 mod death;
 mod hostiles;
+mod impacts;
 mod third_person;
 mod audio;
 mod formats;

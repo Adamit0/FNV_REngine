@@ -36,7 +36,7 @@ pub(crate) struct Trigger {
 
 /// Ce qu'une balle a touché.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Struck {
+pub(crate) enum Struck {
     /// Une référence : un objet, ou quelqu'un.
     Reference(u32, f32),
     /// Le décor, à cette distance.
@@ -201,11 +201,13 @@ impl App {
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
         self.viewmodel.fire();
+        self.muzzle_flash(eye, forward);
 
         let player = self.scene.machine.player_form();
         for shot in 0..weapon.projectiles {
             let direction = self.scatter(forward, weapon.min_spread, shot);
-            match self.trace(eye, direction) {
+            let struck = self.trace(eye, direction);
+            match struck {
                 Struck::Reference(target, distance) => {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
                     self.scene.machine.hit(target, player, form);
@@ -213,6 +215,7 @@ impl App {
                 Struck::Scenery(distance) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
                 Struck::Nothing => {}
             }
+            self.show_impact(eye, direction, &struck);
         }
         self.apply_script_effects();
         // Le chargeur vidé par ce tir se recharge de lui-même, comme dans le jeu.
@@ -230,7 +233,7 @@ impl App {
         if spread <= 0.0 {
             return forward;
         }
-        let seed = (self.scene.machine.clock().to_bits() as u64) ^ ((shot as u64 + 1) * 0x9E37_79B9_7F4A_7C15);
+        let seed = (self.scene.machine.clock().to_bits() as u64) ^ (shot as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mix = |x: u64| {
             let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -249,7 +252,12 @@ impl App {
 
     /// Ce qu'un rayon rencontre en premier : le décor, un objet, ou quelqu'un.
     fn trace(&self, eye: [f32; 3], direction: [f32; 3]) -> Struck {
+        // Le décor, puis le relief, qui arrête aussi les balles (voir `impacts::ground_hit`).
         let wall = self.scene.solid().ray(eye, direction, SHOT_RANGE);
+        let wall = match self.ground_hit(eye, direction, wall.unwrap_or(SHOT_RANGE)) {
+            Some(ground) => Some(ground),
+            None => wall,
+        };
         let range = wall.unwrap_or(SHOT_RANGE);
         let hidden = &self.hidden;
         let mut best = self
