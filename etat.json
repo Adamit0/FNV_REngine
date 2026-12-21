@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T10:20:25Z",
+  "updated": "2026-12-21T10:43:31Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Comparer la visée et vérifier les objets voisins",
-      "detail": "Les deux programmes et le guide sont disponibles. Je contrôle les cas où plusieurs cibles se recouvrent et les passages entre les cases de la grille de visée.",
-      "stamp": "2026-12-21T10:20:25Z",
-      "ref": "3f3c1593317d79e9338dffc99893b3e207de4d0f"
+      "task": "Relier le suivi des objectifs au HUD du jeu",
+      "detail": "Je vérifie comment afficher une consigne quand la quête la révèle et cocher sa réussite, en conservant les modèles du jeu et sans rejouer les annonces après un chargement.",
+      "stamp": "2026-12-21T10:43:31Z",
+      "ref": "5fcdf9fb6cdd7213cf6a40564a1d4588ed614975"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T10:43:31Z",
+      "release",
+      "Visée et rotations. Téléchargements Windows et Linux, guide et empreintes vérifiés.",
+      "v0.3.0-visee.2",
+      "fork"
+    ],
+    [
+      "2026-12-21T10:43:31Z",
+      "tests",
+      "302 488 comparaisons sur les données du jeu et 16 000 cas synthétiques concordent. Le tutoriel compte trois bouteilles distinctes en quatre tirs sous Linux et Wine.",
+      "5fcdf9fb6cdd7213cf6a40564a1d4588ed614975",
+      "fork"
+    ],
     [
       "2026-12-21T10:20:25Z",
       "release",
@@ -868,6 +882,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-visee.2",
+      "2026-12-21T10:43:15Z",
+      "Visée et rotations",
+      "5abb4661dd35923a1519d80032d7ab9bd1a0228d",
+      [
+        "REngine-Visee-Windows-x64.zip",
+        "REngine-Visee-Linux-x64.tar.gz",
+        "Visee-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-objets.1",
       "2026-12-21T10:19:53Z",
