@@ -354,7 +354,7 @@ impl MotionTrack {
 /// une nappe de fumée est un simple plan dont la texture défile, une bourrasque de sable un
 /// éventail de bandes dont l'opacité monte et redescend. Sans jouer ces contrôleurs, on
 /// n'obtient pas « un effet un peu figé » mais un panneau blanc opaque planté dans le décor.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct SubMeshAnimation {
     /// Translation des coordonnées de texture, en U puis en V
     /// (`NiTextureTransformController`, opérations 0 et 1).
@@ -377,6 +377,37 @@ pub struct SubMeshAnimation {
     /// chaque nappe d'un facteur 3,7. Ne retenir que le plus proche laisse la bourrasque sur
     /// place ; ne retenir que le plus lointain la laisse au quart de sa taille.
     pub motion: Vec<NodeMotion>,
+    /// Une pièce souple suit plusieurs nœuds. La matrice du lot ne suffit plus.
+    pub fabric: Option<Arc<Fabric>>,
+}
+
+/// Pose de référence du tissu et mouvements relatifs de ses os.
+#[derive(Debug)]
+pub struct Fabric {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub skin: SkinBinding,
+    bones: Vec<(NifTransform, Vec<NodeMotion>)>,
+}
+
+impl Fabric {
+    pub fn palette(&self, time: f32, out: &mut Vec<NifTransform>) {
+        out.clear();
+        out.extend(self.bones.iter().map(|(base, chain)| {
+            compose_motion(chain, time).map_or(*base, |pose| NifTransform::combine(&pose, base))
+        }));
+    }
+
+    fn reach(&self, center: [f32; 3], radius: f32) -> f32 {
+        // Les poids sont positifs et de somme un. La sphère qui couvre chaque
+        // os séparément contient aussi tous les mélanges entre eux.
+        self.bones.iter().map(|(base, chain)| {
+            let at = base.apply_point(center);
+            let size = radius * base.scale.abs();
+            let shift = (0..3).map(|i| (at[i] - center[i]).powi(2)).sum::<f32>().sqrt();
+            shift + size - radius + motion_reach(chain, at, size)
+        }).fold(0.0, f32::max)
+    }
 }
 
 /// Transformation d'un nœud par rapport à la géométrie déjà figée.
@@ -451,7 +482,7 @@ const UV_TRANSFORM_CENTER: [f32; 2] = [0.5, 0.5];
 
 impl SubMeshAnimation {
     pub fn is_empty(&self) -> bool {
-        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty()
+        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty() && self.fabric.is_none()
     }
 
     fn tracks(&self) -> impl Iterator<Item = &FloatTrack> {
@@ -464,9 +495,8 @@ impl SubMeshAnimation {
 
     /// Durée du cycle le plus long : sert à amorcer la simulation à un instant quelconque.
     pub fn duration(&self) -> f32 {
-        let motion = self
-            .motion
-            .iter()
+        let bones = self.fabric.iter().flat_map(|f| f.bones.iter().flat_map(|(_, chain)| chain));
+        let motion = self.motion.iter().chain(bones)
             .map(|m| m.translate.duration().max(m.scale.duration()).max(m.rotation_duration().unwrap_or(0.0)))
             .fold(0.0, f32::max);
         self.tracks().map(FloatTrack::duration).fold(motion, f32::max)
@@ -482,7 +512,10 @@ impl SubMeshAnimation {
 
     /// Marge de visibilité autour de la sphère du sous-maillage au repos.
     pub fn motion_reach(&self, center: [f32; 3], radius: f32) -> f32 {
-        motion_reach(&self.motion, center, radius)
+        match &self.fabric {
+            Some(fabric) => fabric.reach(center, radius),
+            None => motion_reach(&self.motion, center, radius),
+        }
     }
 
     /// Transformation des coordonnées de texture à l'instant `time`, sous la forme
@@ -4323,6 +4356,31 @@ pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
     parse_indexed(bytes).map(|(model, ..)| model)
 }
 
+/// Les pièces pondérées d'un décor animé utilisent le squelette de ce
+/// fichier. Laisser les corps et vêtements au squelette des personnages.
+fn fabric(idx: &BlockIndex, shape: &ShapeRef, sub: &NifSubMesh) -> Option<Arc<Fabric>> {
+    let skin = sub.skin.as_ref()?;
+    if idx.node_motion.is_empty() {
+        return None;
+    }
+    let blocks = &idx.skins.get(&usize::try_from(shape.skin_ref).ok()?)?.bones;
+    let mut bones = Vec::with_capacity(blocks.len());
+    for (&block, inverse) in blocks.iter().zip(&skin.inverse_bind) {
+        let node = usize::try_from(block).ok()?;
+        let base = NifTransform::combine(&world_transform(idx, node), inverse);
+        bones.push((base, node_motion_chain(idx, node)));
+    }
+    if bones.iter().all(|(_, chain)| chain.is_empty()) {
+        return None;
+    }
+    Some(Arc::new(Fabric {
+        positions: sub.positions.clone(),
+        normals: sub.normals.clone(),
+        skin: skin.clone(),
+        bones,
+    }))
+}
+
 /// Comme [`parse`], en gardant pour chaque sous-maillage le bloc de la forme d'où il vient, avec
 /// l'en-tête et l'index : de quoi retrouver ensuite le nœud qui le porte.
 fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, BlockIndex), NifError> {
@@ -4403,6 +4461,10 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
             .is_ok_and(|skin| idx.dismember_caps.contains(&skin));
         sub.skin =
             resolve_skin(&mut c, &idx, &header, shape.skin_ref, sub.positions.len(), &transform);
+        if let Some(fabric) = fabric(&idx, shape, &sub) {
+            sub.animation.motion.clear();
+            sub.animation.fabric = Some(fabric);
+        }
         model.submeshes.push(sub);
         owners.push(shape.index);
     }
@@ -4414,6 +4476,29 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
         if let Some(built) = build_particle_system(&mut c, &idx, &header, system) {
             model.particle_systems.push(built);
         }
+    }
+
+    // Avec le drapeau, l'exporteur livre aussi les boîtes des os. Une
+    // boîte sans shader sous un os sert à l'édition, jamais de tissu.
+    if model.submeshes.iter().any(|s| s.animation.fabric.is_some()) {
+        let mut joints = HashSet::new();
+        for &bone in idx.skins.values().flat_map(|s| &s.bones) {
+            let mut at = usize::try_from(bone).ok();
+            while let Some(b) = at {
+                if !joints.insert(b) {
+                    break;
+                }
+                at = idx.parents.get(&b).copied();
+            }
+        }
+        let helpers: HashSet<_> = idx.shapes.iter().filter(|s| {
+            s.skin_ref < 0 && idx.parents.get(&s.index).is_some_and(|p| joints.contains(p))
+                && matches!(inherited_properties(&idx, s).as_slice(),
+                    &[id] if id >= 0 && header.block_type(id as usize) == "NiMaterialProperty")
+        }).map(|s| s.index).collect();
+        (model.submeshes, owners) = model.submeshes.into_iter().zip(owners)
+            .filter(|(s, id)| !(helpers.contains(id) && s.indices.len() == 36 && s.positions.len() == 24))
+            .unzip();
     }
 
     trim_stray_collision(&mut model);
@@ -5175,6 +5260,25 @@ mod tests {
         assert!(near(turn.pose(0.0).apply_point(point), point));
         assert!(near(turn.pose(0.5).apply_point(pivot), pivot));
         assert!(near(turn.pose(1.5).apply_point(point), [pivot[0] - 2.0, pivot[1], pivot[2]]));
+    }
+
+    #[test]
+    fn fabric_combines_motion_with_the_bind_pose() {
+        let mut base = NifTransform::identity();
+        base.translation = [0.0, 3.0, 0.0];
+        let turn = turning_sign("Idle", 0);
+        let fabric = Fabric {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            skin: SkinBinding::default(),
+            bones: vec![(base, turn.motion), (base, Vec::new())],
+        };
+        let mut palette = vec![base; 4];
+        fabric.palette(1.0, &mut palette);
+        assert_eq!(palette.len(), 2);
+        assert!((palette[0].translation[0] + 3.0).abs() < 1e-5);
+        assert_eq!(palette[1].translation, base.translation);
+        assert!(fabric.reach([0.0; 3], 1.0) >= 3.0);
     }
 
     /// Deux nœuds animés l'un sous l'autre — un qui glisse, un qui gonfle — se composent, comme

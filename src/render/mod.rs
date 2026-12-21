@@ -253,9 +253,29 @@ pub struct CastPart<'a> {
     pub fade_band: f32,
 }
 
+/// Tampons de travail partagés par les instances de la même toile.
+struct FabricBuffer {
+    vertices: Vec<ModelVertex>,
+    palette: Vec<NifTransform>,
+}
+
+impl FabricBuffer {
+    fn pose(&mut self, fabric: &crate::formats::nif::Fabric, time: f32) {
+        fabric.palette(time, &mut self.palette);
+        crate::game::animation::deform_each(
+            &fabric.positions, &fabric.normals, &fabric.skin, &self.palette,
+            |i, p, n| {
+                self.vertices[i].position = p;
+                self.vertices[i].normal = n;
+            },
+        );
+    }
+}
+
 /// Un lot instancié résident sur le GPU.
 struct DrawGroup {
     vertex_buffer: wgpu::Buffer,
+    fabric: Option<Box<FabricBuffer>>,
     index_buffer: Arc<wgpu::Buffer>,
     num_indices: u32,
     texture: Arc<wgpu::BindGroup>,
@@ -1988,10 +2008,21 @@ impl Renderer {
             }
         };
 
+        let time = animation_start(&upload.animation, &instances_origin);
+        let mut vertices = upload.vertices;
+        let fabric = upload.animation.fabric.as_ref().map(|source| {
+            let mut buf = Box::new(FabricBuffer { vertices: std::mem::take(&mut vertices), palette: Vec::new() });
+            buf.pose(source, time);
+            buf
+        });
+        let mut usage = wgpu::BufferUsages::VERTEX;
+        if fabric.is_some() {
+            usage |= wgpu::BufferUsages::COPY_DST;
+        }
         let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Vertex Buffer"),
-            contents: bytemuck::cast_slice(&upload.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            contents: bytemuck::cast_slice(fabric.as_ref().map_or(&vertices, |f| &f.vertices)),
+            usage,
         });
         let num_indices = upload.indices.len() as u32;
         let create = |indices: &[u32]| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2014,6 +2045,7 @@ impl Renderer {
 
         self.groups.push(DrawGroup {
             vertex_buffer,
+            fabric,
             index_buffer,
             num_indices,
             texture: upload.texture,
@@ -2037,7 +2069,7 @@ impl Renderer {
             // Deux exemplaires du même effet ne doivent pas jouer la même image au même
             // instant : on décale la lecture d'après la position, ce qui reste déterministe
             // (deux exécutions donnent la même scène) tout en désynchronisant les copies.
-            time: animation_start(&upload.animation, &instances_origin),
+            time,
             animation: upload.animation,
             // Un lot de particules ne montre rien tant qu'il n'a pas été simulé : ses
             // emplacements ne contiennent encore aucune particule.
@@ -2073,6 +2105,7 @@ impl Renderer {
                 })
             };
             self.groups.push(DrawGroup {
+                fabric: None,
                 vertex_buffer: empty(
                     "Cast Vertex Buffer",
                     wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -2358,6 +2391,10 @@ impl Renderer {
             }
             if !group.animation.is_empty() {
                 group.time += dt;
+                if let (Some(buf), Some(fabric)) = (&mut group.fabric, &group.animation.fabric) {
+                    buf.pose(fabric, group.time);
+                    self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(&buf.vertices));
+                }
                 let (uv_matrix, uv_offset) = group.animation.uv_transform(group.time);
                 // Une piste d'opacité *remplace* celle du matériau : c'est elle qui décide, et
                 // c'est ce qui fait respirer une nappe de poussière au lieu de la figer.

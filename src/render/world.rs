@@ -635,6 +635,9 @@ impl Rig {
         let mut posed = 0;
 
         for sub in model.submeshes.iter_mut() {
+            if sub.animation.fabric.is_some() {
+                continue;
+            }
             let Some(skin) = sub.skin.clone() else { continue };
             let palette = animation::palette(&skin, &self.skeleton, &world);
             animation::deform(
@@ -3856,6 +3859,7 @@ pub fn load_single_mesh(
             // La pose demandée contient déjà le mouvement de ses nœuds.
             for sub in &mut articulated.model.submeshes {
                 sub.animation.motion.clear();
+                sub.animation.fabric = None;
             }
             println!("[Demo] Pose : {} à {time:.2} s.", names.join(" puis "));
             articulated.model
@@ -3950,6 +3954,9 @@ pub fn load_single_mesh(
             }
             if !sub.animation.alpha.is_empty() {
                 driven.push(format!("opacité sur {:.1}s", sub.animation.alpha.duration()));
+            }
+            if let Some(fabric) = &sub.animation.fabric {
+                driven.push(format!("{} os sur {:.1}s", fabric.skin.bones.len(), sub.animation.duration()));
             }
             for stage in &sub.animation.motion {
                 if !stage.translate.is_empty() {
@@ -4125,6 +4132,18 @@ pub fn load_single_mesh(
     renderer.finalize_scene();
     renderer.prime_particles();
 
+    // Le cadrage automatique suit la première pose du tissu. Les positions
+    // brutes de la peau peuvent se trouver entièrement à côté du modèle.
+    for sub in &mut model.submeshes {
+        if let Some(fabric) = &sub.animation.fabric {
+            let mut palette = Vec::new();
+            fabric.palette(0.0, &mut palette);
+            animation::deform(
+                &fabric.positions, &fabric.normals, &fabric.skin, &palette,
+                &mut sub.positions, &mut sub.normals,
+            );
+        }
+    }
     let (center, radius) = model.bounding_sphere();
     renderer.frame_camera(center, radius);
 
@@ -5150,6 +5169,31 @@ mod tests {
         let expected = transform_point(&base.model_matrix, pose.apply_point(point));
         let actual = transform_point(&moved, point);
         assert!((0..3).all(|i| (actual[i] - expected[i]).abs() < 1e-5));
+    }
+
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_ambient_motions_follow_the_scene() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let load = |path| nif::parse(&vfs.read(path).unwrap()).unwrap().submeshes;
+        let gate = load(r"meshes\clutter\fence\nv_fencepickburntgate01.nif");
+        assert!(!gate.is_empty() && gate.iter().all(|s| s.animation.node_motion(1.0).is_none()));
+        let sign = load(r"meshes\architecture\goodsprings\nv_gs-saloon-sign.nif");
+        assert_eq!(sign.iter().filter(|s| s.animation.node_motion(1.0).is_some()).count(), 3);
+        let flag = load(r"meshes\clutter\flags\nv_nevadaflag.nif");
+        assert_eq!(flag.len(), 2, "les deux faces du tissu, sans les boîtes du squelette");
+        for sub in flag {
+            let mut buf = super::super::FabricBuffer { vertices: build_vertices(&sub), palette: Vec::new() };
+            let fabric = sub.animation.fabric.as_ref().unwrap();
+            buf.pose(fabric, 0.0);
+            let first = buf.vertices.clone();
+            buf.pose(fabric, 20.0);
+            assert!(first.iter().zip(&buf.vertices).any(|(a, b)| (a.position[0] - b.position[0]).abs() > 1.0));
+            let (center, radius) = submesh_bounding_sphere(&sub);
+            for v in first.iter().chain(&buf.vertices) {
+                assert!(super::super::distance2(v.position, center) <= radius * radius);
+            }
+        }
     }
 
     fn flat_land(base: f32) -> esm::Land {
