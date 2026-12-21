@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T00:16:06Z",
+  "updated": "2026-12-21T00:28:08Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle des changements de scène et du cache ×2",
-      "detail": "L’essai garde les fichiers d’origine et traite d’abord les objets proches. Une texture de contrôle a révélé un compromis entre fidélité des couleurs et netteté.",
-      "stamp": "2026-12-21T00:16:06Z",
-      "ref": "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635"
+      "task": "Compilation et contrôle du ×2 sur Linux et Windows",
+      "detail": "Deux passages sur neuf modèles en démo. Le cache a servi les 17 demandes du second passage. La compilation repart du dernier code de Pain.",
+      "stamp": "2026-12-21T00:28:08Z",
+      "ref": "8b017839e58cbb8940a8b2b98aa0f758719caedb"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T00:28:08Z",
+      "tests",
+      "Pain a fusionné les deux correctifs de couleur et de niveaux DDS. Sa vérification chez Doc donne la même image au pixel près.",
+      "8b017839e58cbb8940a8b2b98aa0f758719caedb",
+      "Intégration des deux correctifs"
+    ],
     [
       "2026-12-21T00:16:06Z",
       "tests",
