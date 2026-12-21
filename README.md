@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Bibliothèques Steam
+
+[Préversion v0.3.0-steam.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-steam.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/572d86bca2f1cc2a12270d1f288d69c8aa6a138b)
+
+REngine retrouve le jeu installé dans une autre bibliothèque Steam. Le moteur vérifie la présence de FalloutNV.esm, même si la casse de son nom a changé. Une installation déjà reconnue et le paramètre `--data` gardent leur priorité.
+
+- [Windows x64, ZIP](v0.3.0-steam.1/REngine-Steam-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-steam.1/REngine-Steam-Linux-x64.tar.gz)
+- [Guide de démarrage, PDF](v0.3.0-steam.1/Steam-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-steam.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part et lancez le programme avec `--menu intro --radius 1 --save-dir Essai`. Échap passe la vidéo et charge la maison de Doc. Si besoin, ajoutez `--data` et le chemin de Data entre guillemets.
+
+Deux branches indépendantes partent de [9acfe74](https://github.com/PainDe0Mie/FNV_REngine/commit/9acfe742be4940063f22fc9dc0f7f001073047fd). [La détection Steam](https://github.com/Adamit0/FNV_REngine/commit/b6f36ca88a5066766b96f35b4fb8e4ba09ac4f91) concerne le moteur. [Le choix du dossier de test](https://github.com/Adamit0/FNV_REngine/commit/5dc14e39e43445369c7e5c9eba571531cc8f414e) concerne sept tests. Les programmes incluent les deux et la préversion des notes et des holodisques.
+
+Préversion non signée, sans données du jeu. Il faut votre propre installation. Les essais couvrent une copie française partielle avec des bibliothèques simulées sous Linux et sous Wine. Windows natif reste à vérifier.
+
 ## Notes et holodisques
 
 [Préversion v0.3.0-notes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-notes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/630865907b85458b1872a855529c3b36a1691f2b)
