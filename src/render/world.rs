@@ -828,6 +828,8 @@ pub struct Cast {
     skinned: Vec<Vec<ModelVertex>>,
     /// Sphère englobante monde de chaque habitant en scène, par rang.
     spheres: Vec<([f32; 3], f32)>,
+    /// Position de la tête dans le monde, relevée sur la pose déjà calculée.
+    heads: Vec<(u32, [f32; 3])>,
     /// Où l'on a le droit de marcher.
     navigation: Arc<navigation::Navigation>,
     /// Ce que joue chaque habitant, par numéro d'habitant, et son cap à l'image précédente :
@@ -1038,6 +1040,10 @@ impl Cast {
             .collect()
     }
 
+    pub fn head_position(&self, reference: u32) -> Option<[f32; 3]> {
+        self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
+    }
+
     /// Envoie un habitant vers un but, ou le fixe sur place : voir [`Crowd::direct`].
     pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
         self.crowd.direct(reference, goal, &self.navigation)
@@ -1144,12 +1150,14 @@ impl Cast {
     /// l'habitant. Un bras qui se lève n'en sort pas, la marge de l'assemblage y pourvoit.
     fn poses(&mut self, eye: [f32; 3]) -> Vec<Vec<nif::NifTransform>> {
         self.spheres.clear();
+        self.heads.clear();
         self.crowd
             .on_stage()
             .to_vec()
             .into_iter()
             .map(|person| {
-                self.spheres.push(self.statue(person).1);
+                let (matrix, sphere) = self.statue(person);
+                self.spheres.push(sphere);
                 let who = &self.crowd.people()[person];
                 let rig = self.rig_of(person);
                 let standing = || match self.animators.get(person) {
@@ -1172,6 +1180,9 @@ impl Cast {
                 // demi-tour, et le regard se calcule sur le cap de ses pieds.
                 if rig.human && who.presence == people::Presence::Here && who.sitting.is_none() {
                     self.glance(&mut world, person, eye);
+                }
+                if let Some(head) = rig.head.first().and_then(|&i| world.get(i)) {
+                    self.heads.push((who.reference, transform_point(&matrix, head.translation)));
                 }
                 world
             })
@@ -1514,6 +1525,7 @@ impl Cast {
             hidden: Vec::new(),
             skinned: vec![Vec::new(); people::STAGE_SIZE * per_person],
             spheres: Vec::new(),
+            heads: Vec::new(),
             navigation,
             slot_base: 0,
         }

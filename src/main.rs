@@ -1956,8 +1956,10 @@ impl App {
     /// fini — ensuite, le regard est au joueur.
     fn update_wake_camera(&mut self) {
         let Some(wake) = &self.wake else { return };
-        let doc = self.residents().into_iter().find(|&(r, _)| r == wake.staging.doc).map(|(_, p)| p);
-        let (eye, gaze) = wake.camera(self.scene.movement.eye_height, doc);
+        let head = self.scene.interiors.get(&wake.staging.cell)
+            .and_then(|room| room.cast.as_ref())
+            .and_then(|cast| cast.head_position(wake.staging.doc));
+        let (eye, gaze) = wake.camera(self.scene.movement.eye_height, head);
         let Some(renderer) = self.renderer.as_mut() else { return };
         let (yaw, pitch) = gaze.unwrap_or_else(|| {
             let camera = renderer.camera();

@@ -73,8 +73,8 @@ impl Wake {
     }
 
     /// L'œil, et tant qu'il se redresse, l'orientation : tourné vers Doc, de la tête qui
-    /// regarde le plafond (65°) au regard droit.
-    pub fn camera(&self, eye_height: f32, doc: Option<[f32; 3]>) -> ([f32; 3], Option<(f32, f32)>) {
+    /// regarde le plafond (65°) jusqu'au visage, même si Doc est assis.
+    pub fn camera(&self, eye_height: f32, head: Option<[f32; 3]>) -> ([f32; 3], Option<(f32, f32)>) {
         let t = (self.elapsed / OPENING).min(1.0);
         let eased = t * t * (3.0 - 2.0 * t);
         let mut eye = self.staging.bed;
@@ -82,10 +82,14 @@ impl Wake {
         if self.risen() {
             return (eye, None);
         }
-        let [x, y, z] = doc.unwrap_or(self.staging.doc_mark);
+        // Avant la première pose, ou sans squelette, garder la visée du marqueur.
+        let [x, y, z] = head.unwrap_or_else(|| {
+            let [x, y, z] = self.staging.doc_mark;
+            [x, y, z + eye_height * 0.92]
+        });
         let (dx, dy) = (x - eye[0], y - eye[1]);
         let yaw = dy.atan2(dx).to_degrees();
-        let pitch = (z + eye_height * 0.92 - eye[2]).atan2(dx.hypot(dy)).to_degrees();
+        let pitch = (z - eye[2]).atan2(dx.hypot(dy)).to_degrees();
         (eye, Some((yaw, pitch + (65.0 - pitch) * (1.0 - eased))))
     }
 
@@ -119,8 +123,15 @@ mod tests {
         let (_, Some((yaw, pitch))) = wake.camera(120.0, None) else { panic!() };
         assert!(pitch < up);
         assert!((yaw + 90.0).abs() < 0.001);
+        // La pose assise déplace le visage de côté et l'abaisse. On ne
+        // rajoute pas une taille debout à une position déjà dans le monde.
+        let head = [30.0, -40.0, 80.0];
+        let (eye, Some((yaw, pitch))) = wake.camera(120.0, Some(head)) else { panic!() };
+        assert!((yaw + 53.13).abs() < 0.01);
+        assert!((pitch - (head[2] - eye[2]).atan2(50.0).to_degrees()).abs() < 0.05);
         wake.advance(1.0);
         let (end, gaze) = wake.camera(120.0, None);
         assert!(end[2] > start[2] && gaze.is_none() && wake.risen());
+        assert!(wake.camera(120.0, Some(head)).1.is_none());
     }
 }
