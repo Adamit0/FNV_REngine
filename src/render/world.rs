@@ -2732,6 +2732,8 @@ pub fn load_world(
                 posed.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
             }
             let (_, radius) = model.bounding_sphere();
+            // Ni simulés ni dessinés tant que rien ne joue l'animation qui les allume.
+            model.particle_systems.retain(|system| !system.awaits_trigger);
             Ok(PreparedModel {
                 submeshes: model.submeshes,
                 particle_systems: model.particle_systems,
@@ -3961,7 +3963,8 @@ pub fn load_single_mesh(
 
     for system in &model.particle_systems {
         println!(
-            "[Demo]   système de particules : {} particules, débit {}, rayon {:.0}, vie {:.1}s, vitesse {:.0}, émetteur {}, {}, {} vignette(s), rotation {}, {}, texture {}",
+            "[Demo]   système de particules{} : {} particules, débit {}, rayon {:.0}, vie {:.1}s, vitesse {:.0}, émetteur {}, {}, {} vignette(s), rotation {}, {}, texture {}",
+            if system.awaits_trigger { " (éteint, attend une animation)" } else { "" },
             system.max_particles,
             match system.birth_rate {
                 Some(rate) => format!("{rate:.1}/s"),

@@ -1133,6 +1133,9 @@ pub struct NifParticleSystem {
     /// Particules émises par seconde (`NiPSysEmitterCtlr`). `None` quand le fichier ne le dit
     /// pas : il faut alors se rabattre sur la capacité, ce qui sature le système.
     pub birth_rate: Option<f32>,
+    /// `true` quand l'émetteur attend qu'on joue une animation du modèle : lancement de fusée,
+    /// tir de canon, porte d'abri. Au repos, le jeu le laisse éteint (voir [`awaits_trigger`]).
+    pub awaits_trigger: bool,
     pub texture: Option<String>,
     pub additive: bool,
     pub emitter: EmitterShape,
@@ -2034,8 +2037,17 @@ struct BlockIndex {
     /// d'émission). Résolu après le survol : l'interpolateur peut venir plus loin dans le
     /// fichier, et le bloc du contrôleur sert à retrouver ses clés dans la séquence d'animation.
     birth_controllers: Vec<(usize, usize, i32)>,
+    /// `NiPSysEmitterCtlr` : bloc du contrôleur -> interpolateur de sa visibilité, l'interrupteur
+    /// qui dit si l'émetteur crache ou se tait.
+    emitter_visibility: HashMap<usize, i32>,
+    /// `NiBoolInterpolator` et `NiBoolTimelineInterpolator` : index -> (valeur figée, données).
+    bool_interpolators: HashMap<usize, (bool, i32)>,
+    /// `NiBoolData` : index -> clés `(instant, valeur)`.
+    bool_data: HashMap<usize, Vec<(f32, bool)>>,
     /// Particules émises par seconde, par index de système.
     birth_rates: HashMap<usize, f32>,
+    /// Systèmes dont l'émetteur reste éteint tant qu'aucune séquence n'est déclenchée.
+    awaiting_trigger: HashSet<usize>,
 
     // --- Animation ---
     /// Premier contrôleur de la chaîne attachée à un bloc `NiObjectNET`.
@@ -2343,8 +2355,9 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             // contrôleur, pas un modificateur, et `parse_modifier` le rejetterait en silence.
             // C'est ce bloc qui porte le vrai débit d'émission ; sans lui on retombe sur la
             // capacité du tampon, et chaque effet part saturé.
-            if let Some((target, interpolator)) = parse_emitter_ctlr(c) {
+            if let Some((target, interpolator, visibility)) = parse_emitter_ctlr(c) {
                 idx.birth_controllers.push((target, i, interpolator));
+                idx.emitter_visibility.insert(i, visibility);
             }
         } else if type_name.starts_with("NiPSys") || type_name.starts_with("BSPSys") {
             // Les deux préfixes coexistent : Bethesda a ajouté ses propres modificateurs à côté
@@ -2409,6 +2422,14 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             if let (Ok(value), Ok(data)) = (c.read_f32(), c.read_i32()) {
                 idx.float_interpolators.insert(i, (value, data));
             }
+        } else if type_name == "NiBoolInterpolator" || type_name == "NiBoolTimelineInterpolator" {
+            if let (Ok(value), Ok(data)) = (c.read_u8(), c.read_i32()) {
+                idx.bool_interpolators.insert(i, (value == 1, data));
+            }
+        } else if type_name == "NiBoolData" {
+            if let Some(keys) = parse_bool_data(c) {
+                idx.bool_data.insert(i, keys);
+            }
         } else if type_name == "NiFloatData" {
             if let Some(track) = parse_float_data(c) {
                 idx.float_data.insert(i, track);
@@ -2469,6 +2490,9 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
 
         if let Some(rate) = rate.filter(|r| r.is_finite() && *r > 0.0) {
             idx.birth_rates.insert(target, rate);
+        }
+        if awaits_trigger(&idx, header, controller) {
+            idx.awaiting_trigger.insert(target);
         }
     }
 
@@ -3156,7 +3180,7 @@ fn read_transform(c: &mut Cursor) -> Option<NifTransform> {
 /// et la seule borne disponible est la capacité du tampon — une borne que les artistes prennent
 /// large. Émettre à ce rythme remplit chaque effet à ras bord : une volute de fumée devient un
 /// mur opaque, et la simulation coûte plusieurs fois son prix.
-fn parse_emitter_ctlr(c: &mut Cursor) -> Option<(usize, i32)> {
+fn parse_emitter_ctlr(c: &mut Cursor) -> Option<(usize, i32, i32)> {
     let _next = c.read_i32().ok()?;
     let _flags = c.read_u16().ok()?;
     let _frequency = c.read_f32().ok()?;
@@ -3165,7 +3189,94 @@ fn parse_emitter_ctlr(c: &mut Cursor) -> Option<(usize, i32)> {
     let _stop_time = c.read_f32().ok()?;
     let target = c.read_i32().ok()?;
     let interpolator = c.read_i32().ok()?;
-    Some((usize::try_from(target).ok()?, interpolator))
+    // Nom du modificateur visé (index de chaîne), puis l'interpolateur de visibilité.
+    let _modifier_name = c.read_i32().ok()?;
+    let visibility = c.read_i32().unwrap_or(-1);
+    Some((usize::try_from(target).ok()?, interpolator, visibility))
+}
+
+/// Dit si un émetteur attend le déclenchement d'une animation pour cracher.
+///
+/// Un `NiPSysEmitterCtlr` a deux pistes : le débit, et une visibilité qui l'allume et l'éteint.
+/// Quand un `NiControllerManager` pilote le modèle, cette seconde piste vit dans les séquences,
+/// et seule une séquence de repos qui boucle — `Idle` ou `SpecialIdle` — se joue sans qu'on la
+/// demande. C'est la règle de [`resolve_node_motion`] pour les pièces mobiles. Un émetteur allumé
+/// seulement par `Forward`, `Open` et consorts est donc éteint au repos.
+///
+/// Sans elle, le dôme du site d'essai de la REPCONN (`repbay.nif`) jouait sans fin les
+/// 56 systèmes du lancement de ses fusées, avec des bouffées de plusieurs milliers d'unités.
+/// Seize modèles posés dans le jeu ont ainsi, sans aucune séquence de repos, des émetteurs à
+/// déclencher.
+fn awaits_trigger(idx: &BlockIndex, header: &NifHeader, controller: usize) -> bool {
+    const CYCLE_LOOP: u32 = 0;
+
+    let switch = |reference: i32| {
+        let &(value, data) = idx.bool_interpolators.get(&usize::try_from(reference).ok()?)?;
+        let keys = usize::try_from(data).ok().and_then(|data| idx.bool_data.get(&data));
+        Some(match keys {
+            Some(keys) if !keys.is_empty() => keys.iter().any(|key| key.1),
+            _ => value,
+        })
+    };
+    // Un interrupteur que l'émetteur porte lui-même tourne tout seul, sans séquence.
+    if idx.emitter_visibility.get(&controller).is_some_and(|&own| switch(own).is_some()) {
+        return false;
+    }
+
+    let mut driven = false;
+    for sequence in &idx.sequences {
+        let resting = sequence.cycle == CYCLE_LOOP
+            && usize::try_from(sequence.name)
+                .ok()
+                .and_then(|name| header.strings.get(name))
+                .is_some_and(|name| name.eq_ignore_ascii_case("Idle") || name.eq_ignore_ascii_case("SpecialIdle"));
+        for &(target, interpolator, _) in &sequence.controlled {
+            if usize::try_from(target) != Ok(controller) {
+                continue;
+            }
+            if let Some(on) = switch(interpolator) {
+                if resting && on {
+                    return false;
+                }
+                driven = true;
+            }
+        }
+    }
+    driven
+}
+
+/// Décode un `NiBoolData` : une piste de clés tout-ou-rien.
+///
+/// Les valeurs sont des octets, non des flottants : `read_key_group` ne convient pas. Une piste
+/// quadratique porterait deux octets de tangentes par clé ; aucune du jeu ne l'est, mais on les
+/// saute quand même plutôt que de lire de travers.
+fn parse_bool_data(c: &mut Cursor) -> Option<Vec<(f32, bool)>> {
+    const MAX_KEYS: u32 = 8192;
+    let count = c.read_u32().ok()?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if count > MAX_KEYS {
+        return None;
+    }
+    let extra = match c.read_u32().ok()? {
+        2 => 2,
+        3 => 12,
+        _ => 0,
+    };
+    let mut keys = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let time = c.read_f32().ok()?;
+        let value = c.read_u8().ok()?;
+        for _ in 0..extra {
+            c.read_u8().ok()?;
+        }
+        if !time.is_finite() || value > 1 {
+            return None;
+        }
+        keys.push((time, value == 1));
+    }
+    Some(keys)
 }
 
 /// Décode un contrôleur de transformation de nœud.
@@ -4687,6 +4798,7 @@ fn build_particle_system(
         rotation: transform.rotation,
         max_particles: capacity.min(4096),
         birth_rate: idx.birth_rates.get(&system.index).copied(),
+        awaits_trigger: idx.awaiting_trigger.contains(&system.index),
         texture: material.diffuse,
         additive: material.blend == BlendMode::Additive,
         emitter: scale_shape(emitter.shape, scale),
@@ -5987,6 +6099,21 @@ mod tests {
 #[cfg(test)]
 mod particles_on_data {
     use super::*;
+
+    /// Le dôme de la REPCONN garde ses fusées éteintes ; les effets d'ambiance, eux, tournent.
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_rocket_launch_waits_for_its_animation() {
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let waiting = |path: &str| {
+            let systems = parse(&vfs.read(path).unwrap()).unwrap().particle_systems;
+            (systems.iter().filter(|s| s.awaits_trigger).count(), systems.len())
+        };
+        assert_eq!(waiting(r"meshes\architecture\repcon\repbay.nif"), (56, 56));
+        for ambient in [r"meshes\effects\fxlightsmoke.nif", r"meshes\effects\fxhelios_steam.nif"] {
+            assert_eq!(waiting(ambient).0, 0, "{ambient}");
+        }
+    }
 
     #[test]
     #[ignore = "lit l'installation du jeu"]

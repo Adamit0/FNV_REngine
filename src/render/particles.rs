@@ -638,6 +638,7 @@ mod tests {
             rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             max_particles: 40,
             birth_rate: None,
+            awaits_trigger: false,
             texture: Some("textures\\effects\\fumee.dds".into()),
             additive: true,
             emitter: EmitterShape::Point,
