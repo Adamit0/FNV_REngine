@@ -66,6 +66,7 @@ pub enum Cmd {
     Peau(u8),
     /// Aperçu du taux de perfusion, sans modifier la santé.
     Sang(Option<u8>),
+    Models(Option<u8>),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     Ombres(u32),
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
@@ -285,6 +286,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("peau on|off|faible|elevee|ultra ou peau sang auto|0..100".into()),
         },
 
+        "modeles" | "modèles" | "models" => match args.as_slice() {
+            [] => Ok(Cmd::Models(None)),
+            [s] => match s.parse() {
+                Ok(n @ 0..=2) => Ok(Cmd::Models(Some(n))),
+                _ => Err("Utilisez modeles 0, 1 ou 2.".into()),
+            },
+            _ => Err("Utilisez modeles, ou modeles 0, 1 ou 2.".into()),
+        },
         "reflets" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Reflets(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Reflets(false)),
@@ -358,6 +367,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des matériaux métalliques et des vitres"),
+    ("modeles [0|1|2]", "lissage à la prochaine partie (non, moyen, élevé)"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
@@ -640,6 +650,17 @@ mod tests {
         assert_eq!(parse("peau sang 0"), Ok(Cmd::Sang(Some(0))));
         assert_eq!(parse("peau sang 100"), Ok(Cmd::Sang(Some(100))));
         for cmd in ["peau", "peau sang -1", "peau sang 101", "peau on off"] {
+            assert!(parse(cmd).is_err());
+        }
+    }
+
+    #[test]
+    fn model_detail_can_be_queried_or_set_to_three_levels() {
+        assert_eq!(parse("modeles"), Ok(Cmd::Models(None)));
+        assert_eq!(parse("models 0"), Ok(Cmd::Models(Some(0))));
+        assert_eq!(parse("modèles 1"), Ok(Cmd::Models(Some(1))));
+        assert_eq!(parse("modeles 2"), Ok(Cmd::Models(Some(2))));
+        for cmd in ["modeles 3", "modeles -1", "modeles 1 2", "modeles ?"] {
             assert!(parse(cmd).is_err());
         }
     }

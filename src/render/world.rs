@@ -3844,6 +3844,9 @@ pub fn load_single_mesh(
         }
     };
 
+    if pose.is_none() {
+        nif::refine::model(&mut model, mesh_path, face::detail());
+    }
     if let Some(rig) = Rig::load(vfs) {
         match rig.pose(&mut model, rig.idle.start) {
             0 => {}

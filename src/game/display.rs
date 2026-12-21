@@ -68,12 +68,13 @@ pub struct Display {
     pub limit: u32,
     pub scale: Scale,
     texture_level: u32,
+    pub models: u8,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0 }
     }
 }
 
@@ -106,6 +107,10 @@ impl Display {
     pub fn adjust_textures(&mut self, direction: Option<i32>) {
         self.texture_level = step(&[0, 1, 2, 3], self.texture_level, direction);
     }
+
+    pub fn adjust_models(&mut self, direction: Option<i32>) {
+        self.models = step(&[0, 1, 2], u32::from(self.models), direction) as u8;
+    }
 }
 
 impl Settings for Display {
@@ -135,6 +140,9 @@ impl Settings for Display {
         if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
             value.cache_mib = n;
         }
+        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
+            value.models = n;
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -155,6 +163,7 @@ impl Settings for Display {
             ("iTexMipMapSkip", self.mip_skip().to_string()),
             ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
             ("iTextureCacheMiB", self.cache_mib.to_string()),
+            ("iModelDetail", self.models.to_string()),
         ]
     }
 }
@@ -237,6 +246,18 @@ mod tests {
             d.scale.adjust(Some(1));
         }
         assert_eq!(d.scale, Scale::default());
+    }
+
+    #[test]
+    fn model_detail_round_trips_and_ignores_invalid_levels() {
+        let mut display = Display::default();
+        for level in 0..=2 {
+            display.models = level;
+            assert_eq!(personal(&updated("", display), Display::default()), display);
+        }
+        for bad in ["-1", "3", "2.5", "haut"] {
+            assert_eq!(personal(&format!("[Display]\niModelDetail={bad}"), display), display);
+        }
     }
 
     #[test]
