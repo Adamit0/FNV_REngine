@@ -657,6 +657,8 @@ pub struct BodyParts {
     pub head_texture: Option<String>,
     /// Les deux yeux, gauche puis droit (morceaux de tête 6 et 7).
     pub eyes: [Option<String>; 2],
+    /// Intérieur de la bouche, dents du bas, dents du haut et langue (tête 2 à 5).
+    pub mouth: [Option<String>; 4],
     /// La teinte du corps (`MODL` du morceau de corps 3) : un `.egt`, pas un maillage. Les mêmes
     /// coefficients que ceux du visage y donnent la couleur de peau du torse et des mains.
     pub body_tint: Option<String>,
@@ -2829,13 +2831,13 @@ fn parse_race(body: &[u8]) -> Race {
                 let parts = if female { &mut race.female } else { &mut race.male };
                 let slot = match (in_body, index) {
                     (false, HEAD) => &mut parts.head,
+                    (false, 2..=5) => &mut parts.mouth[index as usize - 2],
                     (false, LEFT_EYE) => &mut parts.eyes[0],
                     (false, RIGHT_EYE) => &mut parts.eyes[1],
                     (true, UPPER_BODY) => &mut parts.upper_body,
                     (true, LEFT_HAND) => &mut parts.left_hand,
                     (true, RIGHT_HAND) => &mut parts.right_hand,
                     (true, BODY_TINT) => &mut parts.body_tint,
-                    // Bouche, dents, langue : cachées derrière des lèvres closes.
                     _ => continue,
                 };
                 *slot = Some(path);
@@ -3922,9 +3924,13 @@ mod tests {
         push_subrecord(&mut body, b"MNAM", b"");
         push_subrecord(&mut body, b"INDX", &0u32.to_le_bytes());
         push_subrecord(&mut body, b"MODL", b"tetes/homme.nif\0");
+        push_subrecord(&mut body, b"INDX", &3u32.to_le_bytes());
+        push_subrecord(&mut body, b"MODL", b"tetes/dents.nif\0");
         push_subrecord(&mut body, b"FNAM", b"");
         push_subrecord(&mut body, b"INDX", &0u32.to_le_bytes());
         push_subrecord(&mut body, b"MODL", b"tetes/femme.nif\0");
+        push_subrecord(&mut body, b"INDX", &5u32.to_le_bytes());
+        push_subrecord(&mut body, b"MODL", b"tetes/langue.nif\0");
         push_subrecord(&mut body, b"NAM1", b"");
         push_subrecord(&mut body, b"MNAM", b"");
         push_subrecord(&mut body, b"INDX", &0u32.to_le_bytes());
@@ -3938,6 +3944,9 @@ mod tests {
 
         assert_eq!(race.body(false).head.as_deref(), Some("tetes/homme.nif"));
         assert_eq!(race.body(true).head.as_deref(), Some("tetes/femme.nif"));
+        assert_eq!(race.body(false).mouth[1].as_deref(), Some("tetes/dents.nif"));
+        assert_eq!(race.body(true).mouth[3].as_deref(), Some("tetes/langue.nif"));
+        assert_eq!(race.body(true).mouth[1], None);
         assert_eq!(race.body(false).upper_body.as_deref(), Some("corps/homme.nif"));
         assert_eq!(race.body(false).left_hand.as_deref(), Some("mains/gauche.nif"));
         assert_eq!(race.body(true).upper_body, None, "la section femme du corps est vide");

@@ -706,6 +706,7 @@ pub(super) enum Hold {
 /// savent plus : rejouer la déformation sur un maillage déjà déformé le disloquerait. La scène
 /// animée a donc besoin de l'original, pas de ce qui est parti au GPU.
 pub(super) struct RestShape {
+    morphs: Option<face::motion::Shapes>,
     /// Rang du sous-maillage dans le modèle, d'où viennent matériau, indices et coordonnées.
     pub(super) sub: usize,
     pub(super) positions: Vec<[f32; 3]>,
@@ -729,11 +730,24 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Ve
         };
         let Some(hold) = hold else { continue };
         rest.push(RestShape {
+            morphs: None,
             sub: number,
             positions: sub.positions.clone(),
             normals: normals_or_computed(sub),
             hold,
         });
+    }
+    rest
+}
+
+/// Seuls les habitants en scène animent leur visage. Le mannequin du
+/// Reflectron et l'avatar gardent la même préparation qu'auparavant.
+pub(super) fn living_shapes(
+    rig: &Rig, model: &nif::NifModel, on_head: bool, library: &face::motion::Library, path: &str,
+) -> Vec<RestShape> {
+    let mut rest = rest_shapes(rig, model, on_head);
+    for shape in &mut rest {
+        shape.morphs = library.get(path, shape.sub);
     }
     rest
 }
@@ -791,6 +805,7 @@ pub struct Cast {
     synced: bool,
     /// Tous les morceaux de corps rencontrés, sans doublon.
     parts: Vec<Part>,
+    faces: face::motion::Stage,
     outfits: Vec<Outfit>,
     crowd: Crowd,
     /// Premier numéro de corps réservé aux habitants : celui d'un habitant est ce nombre plus son
@@ -926,13 +941,17 @@ fn turn_about(axis: [f32; 3], angle: f32) -> nif::NifTransform {
 /// Le sommet de repos porte déjà sa coordonnée de texture et sa couleur, que rien ne déforme :
 /// seules la position et la normale sont réécrites par-dessus.
 pub(super) fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
+    skin_at(source, &source.positions, rig, world, out);
+}
+
+fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
     out.clear();
     out.extend_from_slice(&source.vertices);
     match &source.hold {
         Hold::Skin(skin) => {
             let palette = animation::palette(skin, &rig.skeleton, world);
             animation::deform_each(
-                &source.positions,
+                positions,
                 &source.normals,
                 skin,
                 &palette,
@@ -950,7 +969,7 @@ pub(super) fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], o
                 _ => rig.attachment(world, bone),
             };
             for (vertex, slot) in out.iter_mut().enumerate() {
-                slot.position = attachment.apply_point(source.positions[vertex]);
+                slot.position = attachment.apply_point(positions[vertex]);
                 if let Some(&normal) = source.normals.get(vertex) {
                     slot.normal = attachment.apply_normal(normal);
                 }
@@ -976,6 +995,11 @@ fn crushed(position: [f32; 3]) -> [[f32; 4]; 4] {
 }
 
 impl Cast {
+    /// Même en conversation, seule la référence qui parle anime ses lèvres.
+    pub fn speaking(&mut self, speaker: Option<(u32, crate::game::dialogue::Expression)>) {
+        self.faces.speaker = speaker;
+    }
+
     /// Combien d'habitants respirent en ce moment.
     /// Le squelette et la pose de repos, lus une fois pour toute la partie.
     ///
@@ -1059,13 +1083,16 @@ impl Cast {
 
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
         // sommets par image sont le poste dominant du coût de la scène animée.
-        let Cast { parts, rigs, filled, skinned, .. } = self;
+        self.faces.advance(dt, &self.crowd);
+        let Cast { parts, rigs, filled, skinned, faces, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
-            .for_each(|(out, filled)| {
+            .for_each_init(Vec::new, |scratch, (out, filled)| {
                 let Some((rank, part)) = *filled else { return };
-                skin_part(&parts[part], &rigs.list[parts[part].rig], &poses[rank], out);
+                let source = &parts[part];
+                let rest = faces.positions(rank, part, &source.positions, scratch);
+                skin_at(source, rest, &rigs.list[source.rig], &poses[rank], out);
             });
 
         // Le téléversement, lui, reste en série : il passe par la file du GPU. La matrice suit les
@@ -1343,6 +1370,7 @@ impl Cast {
         navigation: Arc<navigation::Navigation>,
     ) -> Cast {
         let mut parts: Vec<Part> = Vec::new();
+        let mut faces = face::motion::Stage::default();
         let mut bounds: Vec<([f32; 3], [f32; 3])> = Vec::new();
         let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
         // Une pièce sans texture est écartée de la scène animée : l'habitant y perdrait sa tête
@@ -1369,6 +1397,7 @@ impl Cast {
                 // celle-là qui dit où l'habitant occupe la place, et une chevelure au repos est
                 // rangée autour de l'origine, à mille unités de la tête qui la porte.
                 bounds.push(submesh_bounds(sub));
+                faces.parts.push(shape.morphs.clone());
                 parts.push(Part {
                     rig,
                     positions: shape.positions.clone(),
@@ -1464,6 +1493,7 @@ impl Cast {
             footfalls: Vec::new(),
             synced: false,
             parts,
+            faces,
             outfits,
             animators,
             crowd,
@@ -1798,11 +1828,12 @@ pub(super) fn dress_actor(
         }
     }
 
-    // Les pièces du visage sont centrées sur la tête, comme les coiffures : les yeux, puis les
-    // sourcils, barbes et moustaches.
+    // Les pièces du visage sont centrées sur la tête, comme les coiffures.
     if covered & biped::HEAD == 0 {
-        for eye in body.eyes.iter().flatten() {
-            let key = own(eye);
+        // L'avatar ne parle pas. Ses lèvres closes cachent l'intérieur de la bouche.
+        let mouth = body.mouth.iter().filter(|_| owner & 0xFF00_0000 != face::PLAYER_FACES);
+        for path in body.eyes.iter().chain(mouth).flatten() {
+            let key = own(path);
             on_head.insert(key.clone());
             models.push(key);
         }
@@ -2729,7 +2760,7 @@ pub fn load_world(
                 let on_head = on_head.contains(&model_path);
                 // La posture d'origine est mise de côté **avant** la pose, qui l'écrase : c'est
                 // elle, et elle seule, que les matrices de la peau savent défaire.
-                rest = rest_shapes(rig, &model, on_head);
+                rest = living_shapes(rig, &model, on_head, &tints.motion, &model_path);
                 let count = match on_head {
                     true => rig.attach(&mut model, HEAD_BONE, rig.idle.start),
                     false => rig.pose(&mut model, rig.idle.start),

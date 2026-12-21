@@ -43,6 +43,8 @@ use crate::vfs::VirtualFileSystem;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+pub(super) mod motion;
+
 const MODEL_PREFIX: &str = "pnj:";
 pub const TEXTURE_PREFIX: &str = "visage:";
 
@@ -127,16 +129,26 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 /// Les mains et le torse portent la même teinte, même si le chargement
 /// en parallèle les attribue à des threads différents. Une case par visage,
 /// limitée au lot de modèles courant, sans conserver les images ni les EGT.
-pub struct SkinTints(HashMap<u32, OnceLock<Option<[u8; 3]>>>);
+pub struct SkinTints {
+    colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
+    pub(super) motion: motion::Library,
+}
 
 impl SkinTints {
     pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
-        let slots = keys.filter_map(parse_key).map(|key| (key.owner, OnceLock::new())).collect();
-        Self(slots)
+        let mut colors = HashMap::new();
+        let mut motion = motion::Library::default();
+        for key in keys.filter_map(parse_key) {
+            colors.entry(key.owner).or_default();
+            if key.owner & 0xFF00_0000 != PLAYER_FACES {
+                motion.reserve(key);
+            }
+        }
+        Self { colors, motion }
     }
 
     fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
-        match self.0.get(&owner) {
+        match self.colors.get(&owner) {
             Some(slot) => *slot.get_or_init(compute),
             None => compute(),
         }
@@ -175,6 +187,7 @@ pub fn read_model(
 enum Piece {
     Head,
     Eye,
+    Mouth,
     /// La chevelure, et tout ce qui en prend la couleur : sourcils, barbe, moustache.
     Hair,
     Beard,
@@ -191,6 +204,9 @@ fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
     }
     if body.eyes.iter().flatten().any(|eye| same(eye)) {
         return Some(Piece::Eye);
+    }
+    if body.mouth.iter().flatten().any(|part| same(part)) {
+        return Some(Piece::Mouth);
     }
     let hair = match actor.hair {
         0 => race.hair(actor.female),
@@ -247,26 +263,39 @@ fn wear(
         }
     }
 
-    for sub in model.submeshes.iter_mut() {
-        if let Some(face) = face {
-            // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
-            let suffix = match piece {
-                Piece::Hair => sub.name.to_ascii_lowercase(),
-                _ => String::new(),
-            };
-            if let Ok(bytes) = vfs.read_mesh(&sibling(key.path, &suffix, "egm")) {
-                apply_egm(&bytes, face, &mut sub.positions);
+    let frame = match piece {
+        Piece::Eye | Piece::Mouth => upright(vfs, model),
+        _ => None,
+    };
+    for (index, sub) in model.submeshes.iter_mut().enumerate() {
+        // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
+        let egm = face.and_then(|face| {
+            let suffix = if piece == Piece::Hair { sub.name.to_ascii_lowercase() } else { String::new() };
+            Some((face, vfs.read_mesh(&sibling(key.path, &suffix, "egm")).ok()?))
+        });
+        if let Some((face, bytes)) = &egm {
+            apply_egm(bytes, face, &mut sub.positions);
+        }
+        if piece != Piece::Hair {
+            tints.motion.prepare(vfs, key, index, sub.positions.len(), frame, |vertices| {
+                if let Some((face, bytes)) = &egm {
+                    apply_egm(bytes, face, vertices);
+                }
+            });
+        }
+        if let Some(frame) = frame {
+            for position in &mut sub.positions {
+                *position = frame.apply_point(*position);
+            }
+            for normal in &mut sub.normals {
+                *normal = frame.apply_normal(*normal);
             }
         }
         dye(contents, actor, key, piece, sub);
     }
-
-    if piece == Piece::Eye {
-        upright(vfs, model);
-    }
 }
 
-/// Redresse des yeux dans le repère des coiffures.
+/// Repère qui redresse les yeux et la bouche comme les coiffures.
 ///
 /// Une coiffure est rangée debout, l'axe Z vers le ciel, et le moteur l'accroche en ne lui
 /// appliquant que le **déplacement** de l'os de la tête (voir `Rig::attach`). Les yeux, eux, sont
@@ -279,7 +308,7 @@ fn wear(
 /// autour de Y sur `eyelefthuman.nif`) : le parseur ne l'applique plus aux sommets, puisqu'une
 /// référence posée la remplace, alors c'est ici qu'on la rend aux yeux, comme le jeu qui la
 /// garde à la pièce accrochée. Sans elle, ils flottaient à côté de la tête.
-fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
+fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) -> Option<nif::NifTransform> {
     static FRAME: OnceLock<Option<nif::NifTransform>> = OnceLock::new();
     let frame = FRAME.get_or_init(|| {
         let skeleton = nif::parse_skeleton(&vfs.read(SKELETON_MESH).ok()?).ok()?;
@@ -287,19 +316,11 @@ fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) {
         let rest = *skeleton.rest_pose().get(head)?;
         Some(nif::NifTransform { translation: [0.0; 3], ..rest })
     });
-    let Some(frame) = frame else { return };
-    let frame = match model.root.take() {
+    let frame = frame.as_ref()?;
+    Some(match model.root.take() {
         Some(root) => nif::NifTransform::combine(frame, &root),
         None => *frame,
-    };
-    for sub in model.submeshes.iter_mut() {
-        for position in sub.positions.iter_mut() {
-            *position = frame.apply_point(*position);
-        }
-        for normal in sub.normals.iter_mut() {
-            *normal = frame.apply_normal(*normal);
-        }
-    }
+    })
 }
 
 /// Le visage complet d'un personnage : le sien, posé sur celui de sa race.
@@ -338,6 +359,7 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
                 sub.material.diffuse = Some(in_textures(iris));
             }
         }
+        Piece::Mouth => {}
         Piece::Hair | Piece::Beard => {
             if piece == Piece::Hair {
                 let hair = match actor.hair {
@@ -756,7 +778,7 @@ mod tests {
         ];
         let start = || SkinTints::new(keys.iter().map(String::as_str));
         let tints = start();
-        assert_eq!(tints.0.len(), 2);
+        assert_eq!(tints.colors.len(), 2);
         let calls = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..12 {

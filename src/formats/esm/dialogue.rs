@@ -203,8 +203,10 @@ pub struct Response {
     /// Un SOUN remplace la voix enregistrée, par exemple pour une chanson de radio.
     pub sound: u32,
     /// L'émotion jouée sur le visage : 0 neutre, 1 colère, 2 dégoût, 3 peur, 4 tristesse,
-    /// 5 joie, 6 surprise, 7 pitié.
+    /// 5 joie, 6 surprise, 7 douleur.
     pub emotion: u32,
+    /// Intensité de l'émotion, en pourcentage (TRDT, deuxième mot).
+    pub intensity: i32,
     pub text: String,
 }
 
@@ -270,7 +272,10 @@ pub fn parse_info(body: &[u8], topic: u32) -> Info {
             b"TRDT" if data.len() >= 13 => {
                 info.responses.extend(pending.take());
                 let sound = if data.len() >= 20 { u32_at(data, 16) } else { 0 };
-                pending = Some(Response { number: data[12], sound, emotion: u32_at(data, 0), text: String::new() });
+                pending = Some(Response {
+                    number: data[12], sound, emotion: u32_at(data, 0),
+                    intensity: u32_at(data, 4) as i32, text: String::new(),
+                });
             }
             b"NAM1" => {
                 if let Some(response) = pending.as_mut() {
@@ -365,6 +370,7 @@ mod tests {
         sub(&mut body, b"QSTI", &0x104c1cu32.to_le_bytes());
         let mut trdt = vec![0u8; 24];
         trdt[0] = 6;
+        trdt[4..8].copy_from_slice(&65i32.to_le_bytes());
         trdt[12] = 1;
         sub(&mut body, b"TRDT", &trdt);
         sub(&mut body, b"NAM1", b"Wouah, du calme.\0");
@@ -379,6 +385,7 @@ mod tests {
         assert_eq!(info.responses.len(), 1);
         assert_eq!(info.responses[0].text, "Wouah, du calme.");
         assert_eq!(info.responses[0].emotion, 6);
+        assert_eq!(info.responses[0].intensity, 65);
         assert_eq!(info.choices, vec![0x105583]);
         assert_eq!(info.begin, "set VCG01.bBeganTest to 1");
         assert_eq!(info.end, "SetStage VCG01 5");

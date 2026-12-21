@@ -190,7 +190,7 @@ pub fn mount(
             if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&path)) {
                 let on_head = on_head.contains(&path);
                 if people.wearers(&path).is_some() {
-                    rest = world::rest_shapes(rig, &model, on_head);
+                    rest = world::living_shapes(rig, &model, on_head, &tints.motion, &path);
                 }
                 match on_head {
                     true => rig.attach(&mut model, world::HEAD_BONE, rig.idle.start),
