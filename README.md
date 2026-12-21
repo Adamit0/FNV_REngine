@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Créer son personnage chez Doc
+
+[Préversion v0.3.0-creation.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-creation.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/ab792a61bc530d672a39c88ca2da1bb54e456644)
+
+Réglez le testeur à la souris, changez de coiffure ou marquez vos compétences. F5 garde les choix en cours et F9 les rétablit. Le réveil peut reprendre pendant la saisie du nom et devant le miroir. Le guide indique comment tester chaque écran en quelques minutes.
+
+- [Windows x64 · ZIP](v0.3.0-creation.1/REngine-Creation-Windows-x64.zip)
+- [Linux x64 · tar.gz](v0.3.0-creation.1/REngine-Creation-Linux-x64.tar.gz)
+- [Guide d’essai · PDF](v0.3.0-creation.1/Creation-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-creation.1/SHA256SUMS.txt)
+
+Huit changements à relire. [Compétences et traits](https://github.com/Adamit0/FNV_REngine/commit/841ce10d3ecb149f922d4576940c2e55e4663e6a) · [Sièges](https://github.com/Adamit0/FNV_REngine/commit/af4ce7c34afc6807923bc21c2afbd68c8810ffa2) · [Caméra](https://github.com/Adamit0/FNV_REngine/commit/f9a45086f626f3b56937d3a18ea43451ba04478d) · [Écrans 3D](https://github.com/Adamit0/FNV_REngine/commit/1a6017f80a600c67d00e563136bf5e59c56960fc) · [Portrait](https://github.com/Adamit0/FNV_REngine/commit/840d5fb0bec3cfceca1d18f71e0597c0731b2583) · [Souris](https://github.com/Adamit0/FNV_REngine/commit/1f30f73a37c699905ed61913d1ad3da607d78633) · [Questions](https://github.com/Adamit0/FNV_REngine/commit/80e1c03d6d09e79bc97f01d6e1bbaa4ff5cc8ffc) · [Réveil](https://github.com/Adamit0/FNV_REngine/commit/b16730c0bd1e2a5687b6d4db6276ea45a690863e)
+
+Pour le code, voir le dossier `Ensemble` et le LIRE-MOI. Prenez le fichier qui correspond à votre base, `04b51ee` ou `c56ac93`.
+
+Préversion non signée du fork, sans fichiers du jeu. Votre propre installation est nécessaire. Essais sur une installation française partielle avec Linux et Wine. Windows natif et les cartes graphiques physiques restent à vérifier.
+
 ## Reprendre en pleine conversation chez Doc
 
 [Préversion v0.3.0-chez-doc.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-chez-doc.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/c56ac93cacb78b17c66b5f98e50552944218d04c)
