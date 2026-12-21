@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T03:41:03Z",
+  "updated": "2026-12-21T04:03:55Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Animations du visage des PNJ",
-      "detail": "Lecture des déformations faciales, clignement propre à chaque habitant et synchronisation avec les répliques. Étude du raccord entre les visages personnalisés et le squelette.",
-      "stamp": "2026-12-21T03:41:03Z",
-      "ref": "7eb5a8bcfe1bf1cffbb20f203306f9e118143c70"
+      "task": "Expressions des personnages",
+      "detail": "Premier essai local des paupières sur le visage de Doc. Je vérifie les mouvements sur la dernière version du moteur, avec la radio, les cartes et les nouvelles textures.",
+      "stamp": "2026-12-21T04:03:55Z",
+      "ref": "17cfa715288e69483ff58f65cd879683559bed65"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T04:03:55Z",
+      "upstream",
+      "Pain a fusionné les cartes et la radio du Pip-Boy avec les cartes de normales. Son contrôle sur la version française a réussi, avec 510 tests.",
+      "17cfa715288e69483ff58f65cd879683559bed65",
+      "base"
+    ],
     [
       "2026-12-21T03:41:03Z",
       "release",
