@@ -49,7 +49,7 @@ pub const DONE: usize = 1_001;
 const ROW: f32 = 36.0;
 
 /// Ce qu'on choisit au Reflectron.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Category {
     Race,
     Sex,
@@ -241,6 +241,16 @@ pub struct Reflectron {
     pub quest: bool,
 }
 
+/// Le menu ne change que les cinq choix. Le visage de départ reste sur
+/// la fiche tant qu'on n'a pas validé. Une ligne peut changer de rang
+/// d'une langue à l'autre, d'où la valeur survolée.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Edit {
+    values: [u32; Category::ALL.len()],
+    category: Category,
+    focus: Option<u32>,
+}
+
 /// Ce qu'un geste a fait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -253,6 +263,36 @@ pub enum Outcome {
 }
 
 impl Reflectron {
+    pub(crate) fn edit(&self, esm: &EsmContents) -> Edit {
+        let category = self.category.unwrap_or_else(|| {
+            Category::ALL.get(self.cursor).copied().unwrap_or(Category::Race)
+        });
+        Edit {
+            values: Category::ALL.map(|c| current(&self.appearance, c)),
+            category,
+            focus: self.category.and_then(|c| {
+                options(esm, &self.appearance, c).get(self.cursor).map(|row| row.1)
+            }),
+        }
+    }
+
+    pub(crate) fn resume(&mut self, esm: &EsmContents, edit: Edit) {
+        // L'ethnie et le sexe précèdent les choix qui en dépendent.
+        for (kind, id) in Category::ALL.into_iter().zip(edit.values) {
+            if current(&self.appearance, kind) != id
+                && options(esm, &self.appearance, kind).iter().any(|row| row.1 == id)
+            {
+                apply(esm, &mut self.appearance, kind, id);
+            }
+        }
+        self.cursor = Category::ALL.iter().position(|&c| c == edit.category).unwrap_or(0);
+        if let Some(id) = edit.focus && self.press(esm, self.cursor) == Outcome::Opened
+            && let Some(row) = options(esm, &self.appearance, edit.category).iter().position(|o| o.1 == id)
+        {
+            self.cursor = row;
+        }
+    }
+
     pub fn new(appearance: Appearance, quest: bool) -> Self {
         Self { appearance, category: None, cursor: 0, top: 0, quest }
     }
@@ -497,6 +537,39 @@ mod tests {
         esm.head_parts.insert(BROWS[0], Feature { name: "EyebrowM".into(), ..Feature::default() });
         esm.actors.insert(PLAYER_BASE, Actor { race: 0x19, hair: 0x100, eyes: 0x200, head_parts: vec![BROWS[0]], ..Actor::default() });
         esm
+    }
+
+    #[test]
+    fn resuming_the_mirror_keeps_the_selection_and_the_cursor_separate() {
+        let esm = plugin();
+        let initial = Appearance::of_player(&esm).unwrap();
+        let mut before = Reflectron::new(initial.clone(), true);
+        before.press(&esm, 4);
+        before.press(&esm, 1);
+        before.move_cursor(&esm, -1);
+        let saved = serde_json::to_vec(&before.edit(&esm)).unwrap();
+        let mut after = Reflectron::new(initial, true);
+        after.resume(&esm, serde_json::from_slice(&saved).unwrap());
+        assert_eq!(after.category, Some(Category::Eyes));
+        assert_eq!(after.cursor, 0);
+        assert_eq!(after.appearance.eyes, 0x201);
+        after.back();
+        assert_eq!(after.cursor, 4);
+    }
+
+    #[test]
+    fn missing_feature_keeps_the_current_one() {
+        let mut esm = plugin();
+        let initial = Appearance::of_player(&esm).unwrap();
+        let mut before = Reflectron::new(initial.clone(), false);
+        before.press(&esm, 4);
+        before.press(&esm, 1);
+        let edit = before.edit(&esm);
+        esm.eye_features.remove(&0x201);
+        let mut after = Reflectron::new(initial, false);
+        after.resume(&esm, edit);
+        assert_eq!(after.appearance.eyes, 0x200);
+        assert_eq!(after.cursor, 0);
     }
 
     #[test]

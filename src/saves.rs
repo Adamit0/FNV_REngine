@@ -40,6 +40,8 @@ struct State {
     elapsed: u64,
     location: String,
     cell: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creation: Option<crate::play::CreationSave>,
     feet: [f32; 3],
     outdoor: Option<[f32; 3]>,
     yaw: f32,
@@ -417,6 +419,7 @@ mod tests {
             elapsed: 3661,
             location: "Abri".into(),
             cell: 0x123,
+            creation: None,
             feet: [-2., 4., 7.5],
             outdoor: Some([10., 11., 12.]),
             yaw: 123.,
@@ -608,6 +611,7 @@ impl App {
         self.saves.message = Some((text, Instant::now()));
     }
     fn capture_state(&mut self) -> Result<(State, RgbImage)> {
+        let view = self.creation_view();
         if !self.world_loaded
             || self.wake.is_some()
             || !matches!(self.opts.command, Command::Map)
@@ -621,10 +625,15 @@ impl App {
         }).collect();
         let renderer = self.renderer.as_mut().ok_or("rendu indisponible")?;
         let camera = renderer.camera();
+        let (eye, yaw, pitch) = view.unwrap_or((
+            camera.position,
+            camera.yaw.to_degrees(),
+            camera.pitch.to_degrees(),
+        ));
         let god = self.player.mode == Mode::God;
         let mut feet = self.player.feet;
         if god {
-            feet = camera.position;
+            feet = eye;
             feet[2] -= self.scene.movement.eye_height;
         }
         let location = self
@@ -642,8 +651,8 @@ impl App {
             feet,
             god,
             cell: self.scene.here,
-            yaw: camera.yaw.to_degrees(),
-            pitch: camera.pitch.to_degrees(),
+            yaw,
+            pitch,
             vertical: self.player.vertical_speed,
             grounded: self.player.on_ground,
             day: self.scene.sky.days().floor() as u32,
@@ -659,6 +668,9 @@ impl App {
             markers: Some(self.discoveries.known.clone()),
             radio: Some(self.menu.radio.tuned.unwrap_or(0)),
             outdoor: Some(self.outdoor_feet),
+            creation: crate::play::CreationSave::capture(
+                self.vigor.as_ref(), self.mirror.as_ref(), &self.scene.contents,
+            ),
             location,
             elapsed: self.saves.elapsed as u64,
             center: Some(self.opts.world.center_cell),
@@ -897,6 +909,9 @@ impl App {
         }
         self.restore_seat(s.seat);
         self.last_frame = Instant::now();
+        if let Some(menu) = s.creation {
+            menu.resume(self);
+        }
         println!(
             "[Sauvegarde] {} niv. {} • {} ({:08X}) • {:?} • {:.3} h • {} objets • {} quêtes",
             self.character.name,

@@ -522,6 +522,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         elapsed,
         location: info.location,
         cell: if place == MOJAVE { 0 } else { place },
+        creation: None,
         feet: [float(b, d + 3)?, float(b, d + 7)?, float(b, d + 11)?],
         outdoor: None,
         yaw: 90.0 - float(b, d + 23)?.to_degrees(),

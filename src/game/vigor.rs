@@ -88,7 +88,37 @@ pub struct Vigor {
     queued: Vec<Input>,
 }
 
+/// Revenir sur une page stable, sans rejouer l'animation ni les touches
+/// en attente : la dernière pourrait à elle seule refermer le testeur.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Edit {
+    values: [u8; 7],
+    page: usize,
+    index: usize,
+}
+
 impl Vigor {
+    pub(crate) fn edit(&self) -> Edit {
+        Edit {
+            values: self.values,
+            page: self.turning.map_or(self.page, |turn| turn.to),
+            index: self.index,
+        }
+    }
+
+    pub(crate) fn resume(initial: [u8; 7], edit: Edit) -> Self {
+        let mut state = Self::new(initial);
+        let total = |values: [u8; 7]| values.into_iter().map(u16::from).sum::<u16>();
+        if edit.values.iter().all(|v| (1..=10).contains(v))
+            && total(edit.values) <= total(state.values).max(u16::from(TOTAL))
+        {
+            state.values = edit.values;
+        }
+        state.page = edit.page.min(REVIEW);
+        state.index = edit.index.min(6);
+        state
+    }
+
     /// Ouvre le menu sur les valeurs actuelles du personnage.
     pub fn new(values: [u8; 7]) -> Self {
         Self {
@@ -232,6 +262,31 @@ mod tests {
         assert_eq!(vigor.values[1], 1);
         assert_eq!(vigor.input(Input::Decrease), Outcome::Refused, "plancher à 1");
         assert_eq!(vigor.remaining(), 4);
+    }
+
+    #[test]
+    fn resume_after_a_turn_does_not_replay_the_next_key() {
+        let mut before = Vigor::new([5; 7]);
+        before.page = 1;
+        before.input(Input::Increase);
+        before.input(Input::Next);
+        before.input(Input::Next);
+        let bytes = serde_json::to_vec(&before.edit()).unwrap();
+        let mut after = Vigor::resume([5; 7], serde_json::from_slice(&bytes).unwrap());
+        assert_eq!(after.page, 2);
+        assert_eq!(after.values[0], 6);
+        assert_eq!(after.remaining(), 4);
+        assert!(after.advance(10., |_| 0.).is_none());
+        assert_eq!(after.input(Input::Decrease), Outcome::Changed);
+        assert_eq!(after.values[1], 4);
+    }
+
+    #[test]
+    fn resume_respects_the_point_budget_and_the_review_bounds() {
+        let edit = Edit { values: [10; 7], page: usize::MAX, index: usize::MAX };
+        let after = Vigor::resume([5; 7], edit);
+        assert_eq!(after.values, [5; 7]);
+        assert_eq!(after.attribute(), Some(6));
     }
 
     #[test]
