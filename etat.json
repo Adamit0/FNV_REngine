@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T05:04:53Z",
+  "updated": "2026-12-21T05:20:24Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Lecture des notes et des holodisques du Pip-Boy",
-      "detail": "La première passe affiche 847 textes et atteint la fin des 555 qui dépassent une page. Je corrige le débordement de 14 textes et je vérifie les notes illustrées.",
-      "stamp": "2026-12-21T05:04:53Z",
+      "task": "Lecture des holodisques sur Windows et Linux",
+      "detail": "Le mixeur a lu 79 phrases sur neuf enregistrements. Je contrôle aussi le son à la sortie des deux programmes, le changement de note et la transcription sans carte son.",
+      "stamp": "2026-12-21T05:20:24Z",
       "ref": "9acfe742be4940063f22fc9dc0f7f001073047fd"
     },
     {
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T05:20:24Z",
+      "tests",
+      "Chaque texte tient en largeur. 558 notes dépassent une page, toutes se lisent jusqu’à la dernière ligne. Les mots très longs passent à la ligne au lieu d’être coupés.",
+      "9acfe742be4940063f22fc9dc0f7f001073047fd",
+      "base"
+    ],
+    [
+      "2026-12-21T05:20:24Z",
+      "tests",
+      "9 enregistrements assemblés dans l’ordre du plugin. Le mixeur a lu leurs 79 phrases jusqu’au bout, soit 5 min 24 s de voix.",
+      "9acfe742be4940063f22fc9dc0f7f001073047fd",
+      "base"
+    ],
     [
       "2026-12-21T05:04:53Z",
       "upstream",
