@@ -2,6 +2,7 @@
 mod browser;
 mod fos;
 
+use crate::game::talk::MessageView;
 use crate::{App, Character, Command, EsmContents, Mode, Screen, script, ui};
 use crate::game::chargen::{Choice, Chooser};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -20,6 +21,30 @@ const MAX_STATE: usize = 32 * 1024 * 1024;
 const THUMB: (u32, u32) = (384, 216);
 const QUICK: &str = "Rapide.reng";
 const AUTO: &str = "Auto.reng";
+
+/// Une question de script en attente. Seul le bouton validé doit alimenter
+/// GetButtonPressed. Charger la partie ne vaut pas réponse.
+#[derive(Serialize, Deserialize)]
+struct QuestionSave {
+    owner: u32,
+    message: u32,
+    selected: usize,
+    page: usize,
+}
+
+impl QuestionSave {
+    fn capture((owner, view): &(u32, MessageView)) -> Self {
+        Self { owner: *owner, message: view.form, selected: view.selected, page: view.page }
+    }
+
+    fn resume(self, contents: &EsmContents) -> Option<(u32, MessageView)> {
+        let mut view = MessageView::from_message(contents, self.message)?;
+        view.selected = self.selected.min(view.buttons.len().saturating_sub(1));
+        // Le menu recalcule les coupures selon la fenêtre et la traduction.
+        view.page = self.page.min(view.text.len());
+        Some((self.owner, view))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Info {
@@ -65,6 +90,8 @@ struct State {
     radio: Option<u32>,
     vertical: f32,
     grounded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question: Option<QuestionSave>,
     center: Option<(i32, i32)>,
     world: String,
     esm: String,
@@ -404,6 +431,31 @@ mod tests {
     }
 
     #[test]
+    fn pending_question_keeps_its_owner_without_copying_the_text() {
+        let mut esm = EsmContents::default();
+        let mut entry = crate::formats::esm::MessageBox {
+            title: "Question".into(), buttons: vec!["Non".into(), "Oui".into()],
+        };
+        esm.message_boxes.insert(7, entry.clone());
+        esm.messages.insert(7, "Texte initial".into());
+        let mut view = MessageView::from_message(&esm, 7).unwrap();
+        view.selected = 1;
+        view.page = 2;
+        let json = serde_json::to_string(&QuestionSave::capture(&(42, view))).unwrap();
+        assert!(!json.contains("Texte initial") && !json.contains("Oui"));
+        let saved = || serde_json::from_str::<QuestionSave>(&json).unwrap();
+        esm.messages.insert(7, "Autre langue".into());
+        let (owner, view) = saved().resume(&esm).unwrap();
+        assert_eq!((owner, view.form, view.selected, view.page), (42, 7, 1, 2));
+        assert_eq!(view.text, "Autre langue");
+        entry.buttons.clear();
+        esm.message_boxes.insert(7, entry);
+        assert_eq!(saved().resume(&esm).unwrap().1.selected, 0);
+        esm.message_boxes.clear();
+        assert!(saved().resume(&esm).is_none());
+    }
+
+    #[test]
     fn native_roundtrip_without_installed_game() {
         let esm = EsmContents::default();
         let mut machine = script::MachineSave::default();
@@ -434,6 +486,7 @@ mod tests {
             radio: Some(112),
             vertical: -1.,
             grounded: false,
+            question: Some(QuestionSave { owner: 3, message: 9, selected: 1, page: 0 }),
             center: Some((-1, 5)),
             world: "WastelandNV".into(),
             esm: "FalloutNV.esm".into(),
@@ -453,6 +506,7 @@ mod tests {
         let mut legacy = serde_json::to_value(&state).unwrap();
         legacy.as_object_mut().unwrap().remove("choice");
         legacy.as_object_mut().unwrap().remove("markers");
+        legacy.as_object_mut().unwrap().remove("question");
         legacy.as_object_mut().unwrap().remove("radio");
         legacy.as_object_mut().unwrap().remove("seat");
         let old = serde_json::from_value::<State>(legacy).unwrap();
@@ -463,6 +517,7 @@ mod tests {
         );
         assert!(old.choice.is_none());
         data.pop();
+        assert!(old.question.is_none());
         assert!(decode(data, &esm).is_err());
         state.feet[0] = f32::NAN;
         assert!(native(&state, &shot, None).is_err());
@@ -655,6 +710,7 @@ impl App {
             pitch,
             vertical: self.player.vertical_speed,
             grounded: self.player.on_ground,
+            question: self.message_box.as_ref().map(QuestionSave::capture),
             day: self.scene.sky.days().floor() as u32,
             hour: self.scene.sky.hour(),
             resident_seats,
@@ -897,6 +953,10 @@ impl App {
             }
         }
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
+        self.message_box = s.question.and_then(|q| q.resume(&self.scene.contents));
+        if self.message_box.is_some() {
+            self.set_mouse_capture(false);
+        }
         self.player.feet = s.feet;
         self.player.vertical_speed = s.vertical;
         self.player.on_ground = s.grounded;

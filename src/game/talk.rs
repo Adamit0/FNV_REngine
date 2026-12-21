@@ -26,6 +26,8 @@ pub struct DialogView {
 /// Ce que la boîte de message montre.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageView {
+    /// Le message qui a posé la question, pour la relire dans la langue de la partie.
+    pub form: u32,
     pub title: String,
     pub text: String,
     pub buttons: Vec<String>,
@@ -48,7 +50,7 @@ impl MessageView {
         } else {
             entry.buttons.clone()
         };
-        Some(Self { title, text, buttons, ..Self::default() })
+        Some(Self { form: id, title, text, buttons, ..Self::default() })
     }
 }
 
