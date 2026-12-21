@@ -280,6 +280,11 @@ impl PhysicsWorld {
             let near = distance2(self.bodies[index].position, walker.feet) <= reach2;
             if near {
                 self.shove(index, &walker);
+                // Relever les corps avant les sous-pas : celui qui se rendort pendant le
+                // dernier contact doit encore transmettre sa pose de repos au rendu.
+                if self.bodies[index].awake {
+                    self.moved.push(index as u32);
+                }
             } else if self.bodies[index].awake {
                 // Trop loin pour être vu : on l'endort là où il en est. Le laisser tourner
                 // reviendrait à simuler toute la Mojave pour un caillou que personne ne regarde.
@@ -291,16 +296,11 @@ impl PhysicsWorld {
         let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let h = (dt / steps as f32).min(SUBSTEP);
         for _ in 0..steps {
-            for index in 0..self.bodies.len() {
+            for i in 0..self.moved.len() {
+                let index = self.moved[i] as usize;
                 if self.bodies[index].awake {
                     self.integrate(index, h, solid, ground);
                 }
-            }
-        }
-
-        for index in 0..self.bodies.len() {
-            if self.bodies[index].awake {
-                self.moved.push(index as u32);
             }
         }
     }
@@ -677,6 +677,29 @@ mod tests {
         assert_eq!(world.model_matrix(body), before, "un corps endormi ne bouge pas d'un cheveu");
     }
 
+    #[test]
+    fn returning_from_a_fall_reports_the_restored_pose_once() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let body = crate_at(&mut world, 0.0, 1.0);
+        let start = world.model_matrix(body);
+        let ground = HeightField::default();
+        let walls = CollisionWorld::default();
+        world.step(1.0 / 60.0, walker_at([0.0; 3], [30.0, 0.0, 0.0]), &walls, &ground);
+        assert_ne!(world.model_matrix(body), start);
+
+        let away = walker_at([-150.0, 0.0, 0.0], [0.0; 3]);
+        for _ in 0..300 {
+            world.step(1.0 / 60.0, away, &walls, &ground);
+            if world.awake_count() == 0 {
+                break;
+            }
+        }
+        assert_eq!(world.model_matrix(body), start);
+        assert_eq!(world.moved(), &[body]);
+        world.step(1.0 / 60.0, away, &walls, &ground);
+        assert!(world.moved().is_empty());
+    }
+
     /// Une boîte réveillée en l'air tombe, puis s'arrête sur le relief et finit par s'endormir.
     #[test]
     fn a_woken_crate_falls_and_settles_on_the_ground() {
@@ -693,6 +716,10 @@ mod tests {
         let away = walker_at([0.0, 0.0, 0.0], [0.0; 3]);
         for _ in 0..600 {
             world.step(1.0 / 60.0, away, &CollisionWorld::default(), &ground);
+            if world.awake_count() == 0 {
+                assert_eq!(world.moved(), &[body], "le rendu doit recevoir la pose de repos");
+                break;
+            }
         }
 
         let height = world.bounding_sphere(body).0[2];
@@ -764,6 +791,7 @@ mod tests {
 
         world.step(1.0 / 60.0, walker_at([100_000.0, 0.0, 0.0], [0.0; 3]), &CollisionWorld::default(), &ground);
         assert_eq!(world.awake_count(), 0, "hors de portée, la simulation s'arrête");
+        assert_eq!(world.moved(), &[0]);
     }
 
     /// La rotation intégrée puis redressée reste une rotation : sans quoi les objets s'étirent.
