@@ -92,6 +92,10 @@ struct State {
     grounded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     question: Option<QuestionSave>,
+    #[serde(default)]
+    in_bed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_entry: Option<String>,
     center: Option<(i32, i32)>,
     world: String,
     esm: String,
@@ -431,6 +435,16 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_name_preserves_spaces_and_counts_characters() {
+        use crate::play::name_chars;
+        assert_eq!(name_chars(" É\tloïse \n", 0).collect::<String>(), " Éloïse ");
+        assert_eq!(name_chars(&"É".repeat(26), 0).count(), 24);
+        assert_eq!(name_chars("éa", 23).collect::<String>(), "é");
+        assert_eq!(name_chars("b", 25).count(), 0);
+        assert_eq!(name_chars("", 0).count(), 0);
+    }
+
+    #[test]
     fn pending_question_keeps_its_owner_without_copying_the_text() {
         let mut esm = EsmContents::default();
         let mut entry = crate::formats::esm::MessageBox {
@@ -487,6 +501,8 @@ mod tests {
             vertical: -1.,
             grounded: false,
             question: Some(QuestionSave { owner: 3, message: 9, selected: 1, page: 0 }),
+            in_bed: true,
+            name_entry: Some(String::new()),
             center: Some((-1, 5)),
             world: "WastelandNV".into(),
             esm: "FalloutNV.esm".into(),
@@ -507,6 +523,8 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("choice");
         legacy.as_object_mut().unwrap().remove("markers");
         legacy.as_object_mut().unwrap().remove("question");
+        legacy.as_object_mut().unwrap().remove("in_bed");
+        legacy.as_object_mut().unwrap().remove("name_entry");
         legacy.as_object_mut().unwrap().remove("radio");
         legacy.as_object_mut().unwrap().remove("seat");
         let old = serde_json::from_value::<State>(legacy).unwrap();
@@ -518,6 +536,7 @@ mod tests {
         assert!(old.choice.is_none());
         data.pop();
         assert!(old.question.is_none());
+        assert!(!old.in_bed && old.name_entry.is_none());
         assert!(decode(data, &esm).is_err());
         state.feet[0] = f32::NAN;
         assert!(native(&state, &shot, None).is_err());
@@ -667,8 +686,11 @@ impl App {
     }
     fn capture_state(&mut self) -> Result<(State, RgbImage)> {
         let view = self.creation_view();
+        // Au réveil, n'interrompre ni le fondu ni une réplique en cours.
+        // Seuls les écrans qui suspendent la quête et savent rouvrir sont sûrs.
+        let choosing = view.is_some() || self.name_entry.is_some() || self.message_box.is_some();
         if !self.world_loaded
-            || self.wake.is_some()
+            || self.wake.as_ref().is_some_and(|wake| !wake.risen() || !choosing)
             || !matches!(self.opts.command, Command::Map)
             || !matches!(self.menu.screen, Screen::Playing | Screen::Pause)
         {
@@ -711,6 +733,8 @@ impl App {
             vertical: self.player.vertical_speed,
             grounded: self.player.on_ground,
             question: self.message_box.as_ref().map(QuestionSave::capture),
+            in_bed: self.wake.is_some(),
+            name_entry: self.name_entry.clone(),
             day: self.scene.sky.days().floor() as u32,
             hour: self.scene.sky.hour(),
             resident_seats,
@@ -954,7 +978,8 @@ impl App {
         }
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
         self.message_box = s.question.and_then(|q| q.resume(&self.scene.contents));
-        if self.message_box.is_some() {
+        self.name_entry = s.name_entry.map(|draft| crate::play::name_chars(&draft, 0).collect());
+        if self.message_box.is_some() || self.name_entry.is_some() {
             self.set_mouse_capture(false);
         }
         self.player.feet = s.feet;
@@ -969,6 +994,15 @@ impl App {
         }
         self.restore_seat(s.seat);
         self.last_frame = Instant::now();
+        // Reprendre la caméra du lit avant de cadrer le miroir, sans réinitialiser
+        // la quête. Elle rendra elle-même les commandes en fin d'examen.
+        if s.in_bed && !self.controls_allowed
+            && let Some(stage) = crate::game::wake::Staging::find(&self.scene.contents)
+            && stage.cell == s.cell
+        {
+            self.wake = Some(crate::game::wake::Wake::resume(stage));
+            self.update_wake_camera();
+        }
         if let Some(menu) = s.creation {
             menu.resume(self);
         }
