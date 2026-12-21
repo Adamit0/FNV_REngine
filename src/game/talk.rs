@@ -30,6 +30,26 @@ pub struct MessageView {
     pub text: String,
     pub buttons: Vec<String>,
     pub selected: usize,
+    pub page: usize,
+}
+
+impl MessageView {
+    pub fn from_message(esm: &crate::formats::esm::EsmContents, id: u32) -> Option<Self> {
+        let entry = esm.message_boxes.get(&id)?;
+        // Le corps (DESC) et le titre (FULL) sont indépendants. Quand il n'y a
+        // qu'un titre, il tient lieu de question, comme pour le choix du sexe.
+        let (title, text) = match esm.messages.get(&id) {
+            Some(body) => (entry.title.clone(), body.clone()),
+            None => (String::new(), entry.title.clone()),
+        };
+        // Sans ITXT la boîte attend tout de même une réponse, de rang zéro.
+        let buttons = if entry.buttons.is_empty() {
+            vec![esm.text("sOK", "OK").to_owned()]
+        } else {
+            entry.buttons.clone()
+        };
+        Some(Self { title, text, buttons, ..Self::default() })
+    }
 }
 
 /// Le nombre de sujets visibles avant que la liste ne défile.
@@ -91,17 +111,31 @@ impl DialogScreen {
 
 pub struct MessageScreen {
     pub root: TileId,
+    pub pages: usize,
+    panel: Option<TileId>,
     title: Option<TileId>,
     text: Option<TileId>,
-    buttons: Option<List>,
+    buttons: Option<(TileId, List)>,
 }
 
 impl MessageScreen {
     pub fn build(tiles: &mut Tiles) -> Option<MessageScreen> {
         let root = tiles.load_menu("message_menu.xml")?;
-        let buttons = tiles.find(root, "MM_ButtonList").map(|list| List::new(tiles, list, "MM_ButtonTemplate"));
+        // Le XML centre le cadre et borne les dimensions, mais laisse la
+        // largeur du cadre et la taille de la liste au code.
+        let width = tiles.num(root, "_MaxMenuWidth");
+        let panel = tiles.find(root, "MM_MainRect");
+        if let Some(panel) = panel {
+            tiles.set(panel, "width", width);
+        }
+        let buttons = tiles.find(root, "MM_ButtonList").map(|id| {
+            tiles.set(id, "width", width - 2.0 * tiles.num(root, "_horbuf"));
+            (id, List::new(tiles, id, "MM_ButtonTemplate"))
+        });
         Some(MessageScreen {
             root,
+            pages: 1,
+            panel,
             title: tiles.find(root, "MM_Title"),
             text: tiles.find(root, "MM_MessageText"),
             buttons,
@@ -112,18 +146,50 @@ impl MessageScreen {
         tiles.set(self.root, "visible", true);
         if let Some(title) = self.title {
             tiles.set(title, "string", view.title.as_str());
+            tiles.set(title, "visible", !view.title.is_empty());
         }
         if let Some(text) = self.text {
             tiles.set(text, "string", view.text.as_str());
         }
-        if let Some(list) = self.buttons.as_mut() {
+        if let Some((id, list)) = self.buttons.as_mut() {
             let rows: Vec<Row> = view.buttons.iter().map(Row::new).collect();
             list.fill(tiles, &rows, view.selected);
+            let height: f32 = list.items.iter().map(|&item| tiles.num(item, "height")).sum();
+            // La limite du gabarit MM_ButtonList vaut 420 unités.
+            tiles.set(*id, "height", height.min(420.0));
+            list.fill(tiles, &rows, view.selected);
         }
+        self.pages = 1;
+        self.paginate(tiles, view.page);
+    }
+
+    /// Les explications les plus longues poussent les boutons hors de
+    /// l'écran. Réserver leur place et couper entre deux lignes de la police
+    /// du jeu. Changer de page ne répond jamais à la question du script.
+    fn paginate(&mut self, tiles: &mut Tiles, page: usize) {
+        let (Some(panel), Some(text)) = (self.panel, self.text) else { return };
+        let height = tiles.num(panel, "height");
+        let room = tiles.screen().height - 2.0 * (tiles.screen().crop[1] + tiles.num(self.root, "_verbuf"));
+        if height <= room {
+            return;
+        }
+        let Some(font) = tiles.library.font(tiles.font_index(text)) else { return };
+        let lines = tiles.text_lines(text, font);
+        let available = room - (height - tiles.num(text, "height"));
+        let count = ((available / font.line_height).floor() - 1.0).max(1.0) as usize;
+        if lines.len() <= count {
+            return;
+        }
+        self.pages = lines.len().div_ceil(count);
+        let page = page.min(self.pages - 1);
+        let start = page * count;
+        let body = lines[start..(start + count).min(lines.len())].join("\n");
+        let hint = format!("Page {} / {}   (gauche / droite)", page + 1, self.pages);
+        tiles.set(text, "string", format!("{body}\n{hint}"));
     }
 
     pub fn hot(&self, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
-        hot_rows(self.buttons.as_ref(), hot)
+        hot_rows(self.buttons.as_ref().map(|(_, list)| list), hot)
     }
 }
 
@@ -153,4 +219,77 @@ fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
     hot.iter()
         .filter_map(|spot| Some((spot.rect, list.items.iter().position(|&item| item == spot.tile)?)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::{self, EsmContents, MessageBox};
+
+    #[test]
+    fn a_notice_without_buttons_waits_for_the_local_confirmation() {
+        let mut esm = EsmContents::default();
+        esm.texts.insert("sok".into(), "Compris".into());
+        esm.messages.insert(7, "Texte complet".into());
+        esm.message_boxes.insert(7, MessageBox { title: "Conseil".into(), buttons: vec![] });
+        let view = MessageView::from_message(&esm, 7).unwrap();
+        assert_eq!((view.title.as_str(), view.text.as_str()), ("Conseil", "Texte complet"));
+        assert_eq!(view.buttons, ["Compris"]);
+        assert_eq!(view.selected, 0);
+        assert!(MessageView::from_message(&esm, 8).is_none());
+    }
+
+    #[test]
+    fn a_title_alone_keeps_the_question_and_button_numbers() {
+        let mut esm = EsmContents::default();
+        esm.message_boxes.insert(8, MessageBox {
+            title: "Partir ?".into(),
+            buttons: vec!["Attendre".into(), "Partir".into()],
+        });
+        let view = MessageView::from_message(&esm, 8).unwrap();
+        assert_eq!(view.text, "Partir ?");
+        assert!(view.title.is_empty());
+        assert_eq!(view.buttons, ["Attendre", "Partir"]);
+    }
+
+    #[test]
+    #[ignore = "demande les données du jeu"]
+    fn installed_message_buttons_can_be_clicked() {
+        use crate::game::tile::Library;
+        use crate::render::ui::DrawList;
+        use crate::vfs::VirtualFileSystem;
+
+        let vfs = std::sync::Arc::new(VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap());
+        let settings = crate::render::world::game_settings(&vfs);
+        let path = vfs.data_path().join(crate::DEFAULT_ESM);
+        let esm = esm::load_groups(&path, Some(&[b"GMST", b"MESG"])).unwrap();
+        let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
+        let mut screen = MessageScreen::build(&mut tiles).unwrap();
+        for (key, count) in [("cgtutorialrepair", 1), ("vcg01choosesexmessage", 2)] {
+            let view = MessageView::from_message(&esm, esm.forms_by_name[key]).unwrap();
+            screen.update(&mut tiles, &view);
+            let hits = tiles.draw(screen.root, &mut DrawList::default(), &Default::default(), Default::default());
+            let buttons = screen.hot(&hits);
+            assert_eq!(buttons.len(), count);
+            for (rect, i) in &buttons {
+                assert!(rect.width > 0.0 && rect.height > 0.0 && *i < count);
+                assert!(rect.x >= 0.0 && rect.right() <= 1280.0 && rect.y >= 0.0 && rect.bottom() <= 960.0);
+            }
+        }
+
+        let mut view = MessageView::from_message(&esm, esm.forms_by_name["cgtutorialrepair"]).unwrap();
+        view.text = "Un conseil. ".repeat(200);
+        screen.update(&mut tiles, &view);
+        assert!(screen.pages > 1);
+        let mut words = 0;
+        for page in 0..screen.pages {
+            view.page = page;
+            screen.update(&mut tiles, &view);
+            let text = tiles.get(screen.text.unwrap(), "string").text();
+            words += text.matches("conseil.").count();
+            let panel = screen.panel.unwrap();
+            assert!(tiles.num(panel, "height") <= tiles.screen().height);
+        }
+        assert_eq!(words, 200);
+    }
 }
