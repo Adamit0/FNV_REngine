@@ -67,12 +67,13 @@ pub struct Display {
     pub vsync: bool,
     pub limit: u32,
     pub scale: Scale,
-    mip_skip: u32,
+    texture_level: u32,
+    cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), mip_skip: 0 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512 }
     }
 }
 
@@ -91,16 +92,19 @@ impl Display {
     }
 
     pub fn mip_skip(self) -> u32 {
-        self.mip_skip
+        2u32.saturating_sub(self.texture_level)
     }
 
-    /// Vers la droite, la qualité augmente donc on saute moins de niveaux.
+    pub fn texture_level(self) -> u32 {
+        self.texture_level
+    }
+
+    pub fn upscale_mib(self) -> Option<u32> {
+        (self.texture_level == 3).then_some(self.cache_mib)
+    }
+
     pub fn adjust_textures(&mut self, direction: Option<i32>) {
-        self.mip_skip = match direction {
-            Some(n) if n < 0 => (self.mip_skip + 1).min(2),
-            None if self.mip_skip == 0 => 2,
-            _ => self.mip_skip.saturating_sub(1),
-        };
+        self.texture_level = step(&[0, 1, 2, 3], self.texture_level, direction);
     }
 }
 
@@ -119,8 +123,17 @@ impl Settings for Display {
         if let Some(n @ 50..=100) = ini.get(Self::SECTION, "iRenderScale").and_then(|s| s.parse().ok()) {
             value.scale.percent = n;
         }
-        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iTexMipMapSkip").and_then(|s| s.parse().ok()) {
-            value.mip_skip = n;
+        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iTexMipMapSkip").and_then(|s| s.parse::<u32>().ok()) {
+            value.texture_level = 2 - n;
+        }
+        // En cas de contradiction, Basse et Normale restent prioritaires.
+        match ini.get(Self::SECTION, "bTextureUpscale") {
+            Some("1") if value.mip_skip() == 0 => value.texture_level = 3,
+            Some("0") if value.texture_level == 3 => value.texture_level = 2,
+            _ => {}
+        }
+        if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
+            value.cache_mib = n;
         }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
@@ -139,7 +152,9 @@ impl Settings for Display {
             ("iFPSLimit", self.limit.to_string()),
             ("iRenderScale", self.scale.percent.to_string()),
             ("bFSR1", u8::from(self.scale.fsr).to_string()),
-            ("iTexMipMapSkip", self.mip_skip.to_string()),
+            ("iTexMipMapSkip", self.mip_skip().to_string()),
+            ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
+            ("iTextureCacheMiB", self.cache_mib.to_string()),
         ]
     }
 }
@@ -150,17 +165,23 @@ mod tests {
     use crate::preferences::{personal, updated};
 
     #[test]
-    fn texture_quality_uses_only_the_three_original_settings() {
+    fn texture_quality_preserves_the_three_original_settings_until_explicit_opt_in() {
         let mut d = Display::default();
         assert_eq!(d.mip_skip(), 0);
-        for skip in [2, 1, 0] {
+        assert_eq!(d.upscale_mib(), None);
+        for (skip, cache) in [(0, Some(512)), (2, None), (1, None), (0, None)] {
             d.adjust_textures(None);
             assert_eq!(d.mip_skip(), skip);
+            assert_eq!(d.upscale_mib(), cache);
             assert_eq!(personal(&updated("", d), Display::default()), d);
         }
         let ini = "[display]\nitexmipmapskip=1\niRenderScale=67\nbFSR1=1";
         let normal = personal(ini, d);
         assert_eq!(normal.mip_skip(), 1);
+        let extra = "[Display]\nbTextureUpscale=1\niTextureCacheMiB=64";
+        assert_eq!(personal(extra, normal).upscale_mib(), None);
+        assert_eq!(personal(extra, d).upscale_mib(), Some(64));
+        assert_eq!(personal(&extra.replace("64", "0"), d).upscale_mib(), Some(512));
         for bad in ["3", "-1", "1.5", ""] {
             assert_eq!(personal(&format!("[Display]\niTexMipMapSkip={bad}"), normal), normal);
         }

@@ -618,7 +618,7 @@ pub fn encode_bc1(pixels: &[u8], side: u32) -> Vec<u8> {
     out
 }
 
-fn encode_block(block: &[[f32; 3]; 16]) -> [u8; 8] {
+pub(super) fn encode_block(block: &[[f32; 3]; 16]) -> [u8; 8] {
     let mean = block.iter().fold([0.0f32; 3], |acc, t| std::array::from_fn(|i| acc[i] + t[i] / 16.0));
     let mut cov = [[0.0f32; 3]; 3];
     for texel in block {
@@ -685,7 +685,7 @@ fn to_565(c: [f32; 3]) -> u16 {
     (q(c[0], 31.0) << 11) | (q(c[1], 63.0) << 5) | q(c[2], 31.0)
 }
 
-fn from_565(c: u16) -> [f32; 3] {
+pub(super) fn from_565(c: u16) -> [f32; 3] {
     let r = ((c >> 11) & 31) as f32 * 255.0 / 31.0;
     let g = ((c >> 5) & 63) as f32 * 255.0 / 63.0;
     let b = (c & 31) as f32 * 255.0 / 31.0;

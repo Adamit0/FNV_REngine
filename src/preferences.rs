@@ -71,11 +71,13 @@ pub struct Profile<T> {
     path: Option<PathBuf>,
 }
 
+pub(crate) fn directory() -> Option<PathBuf> {
+    std::env::home_dir().filter(|p| p.is_absolute()).map(|p| p.join("Documents/My Games/FalloutNV/REngine"))
+}
+
 impl<T: Settings> Profile<T> {
     pub fn load(game: &Ini) -> Self {
-        let path = std::env::home_dir()
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("Documents/My Games/FalloutNV/REngine").join(format!("{}.ini", T::SECTION)));
+        let path = directory().map(|p| p.join(format!("{}.ini", T::SECTION)));
         Self::from_path(game, path)
     }
 

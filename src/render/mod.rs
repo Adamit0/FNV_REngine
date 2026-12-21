@@ -1558,6 +1558,7 @@ impl Renderer {
 
     /// Charge les polices et prépare le calque 2D. À appeler une fois le VFS monté.
     pub fn load_interface(&mut self, vfs: Arc<VirtualFileSystem>, settings: &Ini) {
+        self.textures.upscale.source = Some(vfs.clone());
         self.interface_assets =
             Some(UiAssets::load(vfs, settings, &self.device, &self.queue, &mut self.textures));
     }
@@ -1836,6 +1837,7 @@ impl Renderer {
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
         self.textures.next_mip_skip = display.mip_skip();
+        self.textures.upscale.next_mib = display.upscale_mib();
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
@@ -2403,6 +2405,14 @@ impl Renderer {
         self.groups.len()
     }
 
+    pub fn settle_textures(&mut self) {
+        self.update_textures(true);
+    }
+
+    fn update_textures(&mut self, wait: bool) {
+        self.textures.poll_upscale(&self.device, &self.queue, &mut self.groups, self.camera.position, self.here, wait);
+    }
+
     /// Nombre de grappes du premier étage de culling, tous lots confondus.
     pub fn cluster_count(&self) -> usize {
         self.groups.iter().map(|g| g.clusters.len()).sum()
@@ -2421,6 +2431,7 @@ impl Renderer {
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
     fn cull_and_upload_instances(&mut self) {
+        self.update_textures(false);
         let frustum = self.camera.frustum();
         let eye = self.camera.position;
         let shadows = self.fit_shadows();

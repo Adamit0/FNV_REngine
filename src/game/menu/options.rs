@@ -12,7 +12,7 @@ mod tests;
 
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
-const TEXTURE_QUALITY: [&str; 3] = ["Élevée", "Normale", "Basse"];
+const TEXTURE_QUALITY: [&str; 4] = ["Basse", "Normale", "Élevée", "Local x2"];
 
 use Page::{Categories, Closed, Edit};
 use Section::{Audio, Controls, Display};
@@ -479,9 +479,13 @@ impl Panel {
             for (i, &row) in self.list.items.iter().enumerate() {
                 let arrows = match section.rows()[i] {
                     Field::Textures => {
-                        let skip = state.display.current.mip_skip();
-                        tiles.set(row, "user0", TEXTURE_QUALITY[skip as usize]);
-                        skip as i32
+                        let level = state.display.current.texture_level();
+                        tiles.set(row, "user0", TEXTURE_QUALITY[level as usize]);
+                        match level {
+                            0 => 2,
+                            3 => 0,
+                            _ => 1,
+                        }
                     }
                     Field::Scale => {
                         let percent = state.display.current.scale.percent();

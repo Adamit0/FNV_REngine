@@ -94,9 +94,9 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     assert!(state.display.current.scale.fsr());
     assert_eq!(state.display.current.scale.percent(), 50);
     state.input(Input::Move(1));
-    for (direction, expected) in [(1, 0), (-1, 1), (-1, 2), (-1, 2), (1, 1)] {
+    for (direction, expected) in [(1, 3), (1, 3), (-1, 2), (-1, 1), (-1, 0), (-1, 0), (1, 1)] {
         state.input(Input::Adjust(direction));
-        assert_eq!(state.display.current.mip_skip(), expected);
+        assert_eq!(state.display.current.texture_level(), expected);
         assert_eq!(state.display.current.scale.percent(), 50);
         assert!(state.display.current.scale.fsr());
     }
@@ -241,10 +241,16 @@ fn installed_display_menu() {
             draw(&mut menu);
             click(&mut menu, Hit::Row(4));
             assert_eq!(menu.options.display.current.mip_skip(), 0);
+            assert_eq!(menu.options.display.current.upscale_mib(), None);
+            draw(&mut menu);
+            click(&mut menu, Hit::Arrow(4, 1));
+            assert_eq!(menu.options.display.current.upscale_mib(), Some(512));
+            draw(&mut menu);
             click(&mut menu, Hit::Row(4));
             assert_eq!(menu.options.display.current.mip_skip(), 2);
             click(&mut menu, Hit::Defaults);
             assert_eq!(menu.options.display.current.mip_skip(), 0);
+            assert_eq!(menu.options.display.current.upscale_mib(), None);
             assert!(menu.options.display.current.vsync);
             assert!(!menu.options.display.current.scale.fsr());
             assert_eq!(menu.options.display.current.scale.percent(), 100);
