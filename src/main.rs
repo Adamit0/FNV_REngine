@@ -2224,6 +2224,11 @@ impl App {
                 });
             }
 
+            Cmd::Effet(kind, ms) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.preview_effect(kind, f32::from(ms) / 1000.);
+            }
+
             Cmd::Ciel(mode) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.sky_mode = mode;

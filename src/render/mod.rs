@@ -1,6 +1,7 @@
 //! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
 
 pub mod camera;
+pub mod effects;
 mod eyes;
 pub mod face;
 mod indices;
@@ -1314,6 +1315,7 @@ pub struct Renderer {
 
     /// Le calque 2D, dessiné par-dessus la scène.
     interface: UiRenderer,
+    effects: effects::Effects,
     /// Polices et images de l'interface. `None` tant que le VFS n'est pas monté — le renderer
     /// s'initialise avant lui, et doit pouvoir dessiner une image sans interface.
     interface_assets: Option<UiAssets>,
@@ -1553,6 +1555,7 @@ impl Renderer {
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
         let interface = UiRenderer::new(&device, config.format, &textures);
+        let effects = effects::Effects::new(&device, &camera_bind_group_layout);
 
         Self {
             surface,
@@ -1563,6 +1566,7 @@ impl Renderer {
             adapter_name,
             textures,
             interface,
+            effects,
             interface_assets: None,
             streamed: HashMap::new(),
             debug_pipeline,
@@ -1892,6 +1896,7 @@ impl Renderer {
         uniform.update_camera(&self.camera, self.elapsed);
         uniform.update_sky(&self.atmosphere);
         uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
+        self.effects.bursts.light(&mut uniform);
         uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.light_count[2] = f32::from(self.reflections);
         uniform.light_count[3] = f32::from(self.skin_quality);
@@ -1950,6 +1955,7 @@ impl Renderer {
 
     pub fn clear_scene(&mut self) {
         self.groups.clear();
+        self.effects.bursts.clear();
         self.water = water::Levels::default();
         self.ground_patterns.clear();
         // Les numéros de corps ne valent que pour les lots qui viennent d'être jetés : les garder
@@ -2393,6 +2399,7 @@ impl Renderer {
         // Le temps de l'image sert aussi à faire dériver la poussière en suspension : il vit dans
         // l'uniforme, donc il faut le réécrire même quand ni la caméra ni le ciel n'ont bougé.
         self.elapsed += dt;
+        self.effects.bursts.advance(dt);
         self.write_camera_uniform();
 
         let (right, up) = self.camera.screen_axes();
@@ -2532,6 +2539,9 @@ impl Renderer {
     /// cessent simplement d'être soumis. C'est ce qui rend le retour instantané : ressortir du
     /// saloon ne recharge pas la Mojave, alors que la reconstruire coûterait dix secondes.
     pub fn enter(&mut self, location: u16) {
+        if location != self.here {
+            self.effects.bursts.clear();
+        }
         self.here = location;
     }
 
@@ -2571,6 +2581,7 @@ impl Renderer {
         self.shadow_frame = self.fit_shadows();
         let shadows = &self.shadow_frame;
         let lighting = self.write_camera_uniform();
+        self.effects.prepare(&self.camera, &self.queue);
         let dt = self.eyes.elapsed(self.elapsed);
         self.visible_scratch.clear();
 
@@ -3001,6 +3012,8 @@ impl Renderer {
             stats.triangles += (group.num_indices / 3) * group.ranges[0].len() as u32;
         }
 
+        // Les gerbes passent après les nappes pour ne pas se réfracter elles-mêmes.
+        self.effects.draw(&mut pass, &self.camera_bind_group, &mut stats);
         stats
     }
 
