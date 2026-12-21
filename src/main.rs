@@ -84,7 +84,7 @@ use game::character::Character;
 use game::collision::CollisionWorld;
 use game::physics::{PhysicsWorld, Walker};
 use game::console::{Cmd, Console};
-use game::hud::{HudState, Message, Prompt};
+use game::hud::{HudState, Message, Prompt, Reminders};
 use game::menu::{Action, Interface, Menu, Palette, Screen};
 use game::menu::options::{Input as OptionInput, Section};
 use game::tile::{Library, SystemColors, Tiles};
@@ -1516,6 +1516,7 @@ struct App {
     aimed: Option<Target>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
+    reminders: Reminders,
     /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
     hidden: HashSet<u32>,
     /// Lieux visités ou révélés par les quêtes, propres à cette partie.
@@ -1583,6 +1584,7 @@ impl App {
             movie_voice: None,
             aimed: None,
             notice: None,
+            reminders: Reminders::default(),
             hidden: HashSet::new(),
             discoveries: Default::default(),
             controls_allowed: true,
@@ -1675,6 +1677,7 @@ impl App {
             action_points: [self.character.action_points, self.character.action_points],
             heading: (90.0 - yaw).rem_euclid(360.0),
             message,
+            reminder: self.reminders.current(),
             subtitle,
             dialog,
             message_box,
@@ -1906,7 +1909,9 @@ impl App {
         if let Some(id) = self.voice.take() {
             self.audio.stop_voice(id);
         }
+        self.reminders = Reminders::default();
         if self.restore_save() {
+            self.reminders.restore(self.scene.machine.quests());
             return;
         }
         let new_game = std::mem::take(&mut self.new_game);
@@ -2004,6 +2009,8 @@ impl App {
                 println!("[Console] {line} : {answer}");
             }
         }
+        // Une capture par commande précède la première image de jeu.
+        self.reminders.update(&self.scene.contents, self.scene.machine.quests(), 0.0);
         if let Err(e) = self.cli_save() {
             eprintln!("[Sauvegarde] {e}");
             std::process::exit(1);
@@ -3262,6 +3269,10 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+        }
+        // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
+        if running && !self.talk_menu_open() {
+            self.reminders.update(&self.scene.contents, self.scene.machine.quests(), dt);
         }
 
         // Le son avance même quand le monde est en pause : un menu ouvert arrête le personnage,

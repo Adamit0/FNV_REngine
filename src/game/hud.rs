@@ -17,6 +17,10 @@ use crate::formats::esm::EsmContents;
 use super::talk::{DialogView, MessageView};
 use super::tile::{TileId, Tiles};
 
+mod reminder;
+pub use reminder::Reminders;
+use reminder::{Panel, Reminder};
+
 /// Ce que l'invite d'activation affiche sous le réticule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
@@ -46,6 +50,7 @@ pub struct HudState {
     /// Cap du regard, en degrés dans le sens des aiguilles d'une montre depuis le nord.
     pub heading: f32,
     pub message: Option<Message>,
+    pub reminder: Option<Reminder>,
     /// La phrase d'un `SayTo`, en sous-titre.
     pub subtitle: Option<String>,
     /// Le menu de dialogue, quand une conversation est ouverte.
@@ -84,6 +89,7 @@ pub struct Hud {
     reticle: Option<TileId>,
     info: Option<Info>,
     messages: Option<Messages>,
+    reminder: Option<Panel>,
     subtitles: Option<(TileId, Option<TileId>)>,
 }
 
@@ -124,10 +130,9 @@ const INFO_DROP: f32 = 44.0;
 const TICK_WIDTH: f32 = 8.0;
 
 /// Les blocs du HUD que le moteur laisse cachés : voir [`Hud::build`].
-const HIDDEN: [&str; 16] = [
+const HIDDEN: [&str; 15] = [
     "SneakMeter",
     "EnemyHealth",
-    "QuestReminder",
     "Hokeys",
     "Region_Location",
     "XPMeter",
@@ -242,7 +247,8 @@ impl Hud {
             (rect, text)
         });
 
-        Some(Hud { root, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, subtitles })
+        let reminder = Panel::build(tiles, root);
+        Some(Hud { root, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles })
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
@@ -319,6 +325,9 @@ impl Hud {
         }
         if let Some(messages) = &self.messages {
             Self::update_messages(tiles, messages, state.message.as_ref(), margin);
+        }
+        if let Some(panel) = &self.reminder {
+            panel.update(tiles, state.reminder.as_ref(), margin);
         }
         if let Some((rect, text)) = self.subtitles {
             tiles.set(rect, "x", (screen.width - SUBTITLE_WIDTH) * 0.5);
