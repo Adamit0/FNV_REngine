@@ -43,6 +43,9 @@ struct State {
     day: u32,
     hour: f32,
     hidden: HashSet<u32>,
+    // Absent des premières sauvegardes, qui n'enregistraient pas les découvertes.
+    #[serde(default)]
+    markers: Option<HashSet<u32>>,
     vertical: f32,
     grounded: bool,
     center: Option<(i32, i32)>,
@@ -296,6 +299,7 @@ mod tests {
             day: 2,
             hour: 13.75,
             hidden: HashSet::from([777]),
+            markers: Some(HashSet::from([445])),
             vertical: -1.,
             grounded: false,
             center: Some((-1, 5)),
@@ -308,6 +312,9 @@ mod tests {
         let loaded = decode(data.clone(), &esm).unwrap();
         assert!(loaded.base.is_none());
         assert_eq!(loaded.state.time(), "001.01.01");
+        let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy.as_object_mut().unwrap().remove("markers");
+        assert!(serde_json::from_value::<State>(legacy).unwrap().markers.is_none());
         assert_eq!(
             serde_json::to_value(&state).unwrap(),
             serde_json::to_value(&loaded.state).unwrap()
@@ -428,6 +435,7 @@ impl App {
             character: self.character.clone(),
             machine: self.scene.machine.snapshot(),
             hidden: self.hidden.clone(),
+            markers: Some(self.discoveries.known.clone()),
             outdoor: Some(self.outdoor_feet),
             location,
             elapsed: self.saves.elapsed as u64,
@@ -573,6 +581,11 @@ impl App {
         self.wake = None;
         self.saves.elapsed = s.elapsed as f64;
         self.hidden = s.hidden;
+        match s.markers {
+            Some(known) => self.discoveries.known = known,
+            None => self.discoveries.start(&self.scene.contents, &mut self.hidden),
+        }
+        self.menu.chart = None;
         self.aimed = None;
         self.notice = None;
         self.console.open = false;

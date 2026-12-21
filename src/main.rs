@@ -318,8 +318,13 @@ fn parse_args() -> Result<Options, String> {
                         opts.pipboy_tab = 1;
                         Screen::Pipboy
                     }
-                    "donnees" | "données" | "data" => {
+                    "donnees" | "données" | "data" | "monde" => {
                         opts.pipboy_tab = 2;
+                        opts.pipboy_sub = if name.eq_ignore_ascii_case("monde") {
+                            -(game::pipboy::QUESTS as i32)
+                        } else {
+                            0
+                        };
                         Screen::Pipboy
                     }
                     other => return Err(format!("--menu : écran inconnu '{other}'")),
@@ -469,6 +474,7 @@ OPTIONS
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
+  --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1495,11 +1501,13 @@ struct App {
     notice: Option<(String, Instant)>,
     /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
     hidden: HashSet<u32>,
+    /// Lieux visités ou révélés par les quêtes, propres à cette partie.
+    discoveries: game::pipboy::maps::Discoveries,
     /// Un script peut retirer les commandes au joueur, le temps d'une scène.
     controls_allowed: bool,
     /// Les natures d'effet déjà signalées comme non appliquées : une fois suffit.
     unapplied: HashSet<String>,
-    /// Où le joueur se tenait dehors avant d'entrer quelque part par la console.
+    /// Dernière position extérieure, pour la carte du monde et le retour par la console.
     ///
     /// Une porte sait où elle ramène ; la console, non — elle dépose dans la pièce sans y avoir
     /// laissé de chemin de retour. Sans cette mémoire, en ressortir mettrait le joueur aux
@@ -1557,6 +1565,7 @@ impl App {
             aimed: None,
             notice: None,
             hidden: HashSet::new(),
+            discoveries: Default::default(),
             controls_allowed: true,
             unapplied: HashSet::new(),
             outdoor_feet: [0.0; 3],
@@ -1658,6 +1667,18 @@ impl App {
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();
         let Some(renderer) = self.renderer.as_mut() else { return };
+        // La partie reste en pause pendant la consultation. On ne reprojette les lieux
+        // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
+        if self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().world_map() {
+            if self.menu.chart.is_none() {
+                let feet = if self.scene.here == 0 { self.player.feet } else { self.outdoor_feet };
+                self.menu.chart = self.discoveries.world_map(
+                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet,
+                );
+            }
+        } else {
+            self.menu.chart = None;
+        }
         let size = (renderer.size.width, renderer.size.height);
         // Le sac et le journal ne se lisent qu'une partie lancée : avant, la machine à scripts et
         // le plugin entier n'existent pas encore.
@@ -1831,6 +1852,7 @@ impl App {
             self.pressed.clear();
             self.console.open = false;
         }
+        self.discoveries.start(&self.scene.contents, &mut self.hidden);
         // Les cadrages explicites et les visites par console restent libres.
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         if let Some(name) = self.opts.cellule.clone() {
@@ -2299,8 +2321,13 @@ impl App {
             .copied()
             .filter(|cell| self.scene.contents.interiors.contains_key(cell))
             .unwrap_or(0);
+        let from_outside = self.scene.here == 0;
         if !self.go_to(destination) {
             return;
+        }
+        // Deux pièces reliées par une porte n'ont pas le même repère que le monde extérieur.
+        if from_outside && destination != 0 {
+            self.outdoor_feet = self.player.feet;
         }
 
         self.player.feet = teleport.position;
@@ -2671,6 +2698,9 @@ impl App {
                 game::script::Effect::Removed(form) => {
                     self.hidden.insert(form);
                 }
+                game::script::Effect::MapMarker(form) => {
+                    self.discoveries.reveal(&self.scene.contents, form);
+                }
                 game::script::Effect::PlayerControls(allowed) => {
                     self.controls_allowed = allowed;
                     // `EnablePlayerControls` de l'étape 55 : le joueur sort du lit.
@@ -2698,7 +2728,6 @@ impl App {
                 other => {
                     let label = match other {
                         game::script::Effect::Moved { .. } => "déplacer un objet",
-                        game::script::Effect::MapMarker(_) => "révéler un lieu sur la carte",
                         _ => "un effet",
                     };
                     if self.unapplied.insert(label.to_string()) {
@@ -2749,6 +2778,14 @@ impl App {
         }
         if self.menu.screen.wants_cursor() {
             match code {
+                KeyCode::Home if self.menu.chart.is_some() => {
+                    self.menu.move_selection(-(self.menu.selection() as i32), &self.game_data);
+                }
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    if let Some(chart) = &mut self.menu.chart {
+                        chart.zoom(if code == KeyCode::PageUp { 1.0 } else { -1.0 });
+                    }
+                }
                 KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS => {
                     let delta = if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) { -1 } else { 1 };
                     let before = self.menu.selection();
@@ -3071,6 +3108,14 @@ impl App {
         }
         self.aim_now();
         if let Some(frame) = script_frame {
+            if frame.here == 0 && !matches!(self.player.mode, Mode::God)
+                && let Some(form) = self.discoveries.visit(
+                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, frame.player,
+                )
+                && let Some(name) = self.scene.contents.names.get(&form)
+            {
+                self.notice = Some((name.clone(), Instant::now()));
+            }
             if self.wake.is_some() {
                 self.update_wake_camera();
             }
@@ -3294,7 +3339,12 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => self.menu.options.release(),
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
+                self.menu.options.release();
+                if let Some(chart) = &mut self.menu.chart {
+                    chart.dragging = false;
+                }
+            }
 
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -3306,7 +3356,15 @@ impl ApplicationHandler for App {
 
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
+                let before = self.cursor;
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                let row = self.menu.selection();
+                if !self.console.open && let Some(chart) = &mut self.menu.chart {
+                    let [w, h] = ui::canvas_size(renderer.size.width, renderer.size.height);
+                    let scale = game::pipboy::placement(w, h).scale;
+                    chart.drag(row, std::array::from_fn(|i| (self.cursor[i] - before[i]) / scale));
+                    return;
+                }
                 if self.menu.options.active() {
                     if !self.console.open && let Some(input) = self.menu.options.hover(self.cursor) {
                         self.option_input(input);
@@ -3333,6 +3391,12 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if let Some(chart) = &mut self.menu.chart {
+                    chart.dragging = state == ElementState::Pressed && !self.console.open;
+                    if chart.dragging {
+                        return;
+                    }
+                }
                 if state != ElementState::Pressed {
                     self.menu.options.release();
                     self.trigger(false);
@@ -3387,15 +3451,18 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                // La molette règle la vitesse de vol : elle n'a rien à faire dans un menu.
-                if self.menu.screen.wants_cursor() || self.wake.is_some() || self.talk_menu_open() {
-                    return;
-                }
-                let Some(renderer) = self.renderer.as_mut() else { return };
                 let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if !self.console.open && let Some(chart) = &mut self.menu.chart {
+                    chart.zoom(amount);
+                    return;
+                }
+                if self.menu.screen.wants_cursor() || self.wake.is_some() || self.talk_menu_open() {
+                    return;
+                }
+                let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.adjust_move_speed(amount);
             }
 

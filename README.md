@@ -21,6 +21,18 @@ Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom
 le Reflectron pour l'apparence, la machine Vit-o-Matic pour le S.P.E.C.I.A.L., puis les
 compétences de prédilection et les traits.
 
+## Carte du Pip-Boy
+
+Dans **Données**, ouvrez la carte du monde avec **Q/D** (A/D sur QWERTY). **↑/↓** parcourent
+les lieux connus, **Début** revient au joueur. Déplacez le fond au clic gauche maintenu,
+zoomez avec la molette ou **Page précédente / suivante**. Pour l'ouvrir au lancement,
+utilisez `--play --menu monde`.
+
+La carte utilise les limites et l'image du monde courant. Les lieux sont révélés par
+les quêtes (`ShowMap`) ou à proximité (rayon `XRDS`, à défaut une demi-cellule). Les parties
+`.reng` conservent les découvertes. Une ancienne partie ou un import `.fos` commence avec
+les lieux visibles du plugin. Pas encore de voyage rapide ni de gain d'XP à la découverte.
+
 ## Armes
 
 Une arme s'équipe depuis l'onglet **Objets** du Pip-Boy avec **Entrée**. Le **clic gauche**

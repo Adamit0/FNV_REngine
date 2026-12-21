@@ -18,6 +18,8 @@ use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState};
 use super::tile::{Placement, TileId, Tiles, Value};
 
+pub mod maps;
+
 /// FormID des capsules (`Caps001`), si le plugin ne les nomme pas.
 ///
 /// Elles ne figurent pas dans la liste « Divers » du Pip-Boy, où elles noieraient tout le reste
@@ -194,14 +196,9 @@ pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
     .to_uppercase()
 }
 
-/// Les rubriques de « Données » que le moteur sait remplir : quêtes et notes.
-///
-/// Le jeu en a cinq — carte locale, carte du monde, quêtes, divers, radio — et le fichier les
-/// désigne par leur rang dans cette liste : la liste des quêtes n'est visible que si
-/// `_CurrentTab` vaut 2, celle des notes que s'il vaut 3. Les cartes et la radio viendront
-/// quand le moteur saura les produire.
-pub const DATA_TABS: usize = 2;
-const DATA_TAB_INDEX: [usize; DATA_TABS] = [2, 3];
+/// Les indices de `_CurrentTab` appartiennent au XML, même en l'absence de certaines pages.
+const DATA_TAB_INDEX: [usize; 3] = [1, 2, 3];
+pub const QUESTS: usize = 1;
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
 /// aptitudes, général. Le menu les sélectionne par son trait `user0`.
@@ -212,7 +209,7 @@ pub fn sub_tab_count(tab: usize) -> usize {
     match tab {
         0 => STATS_PAGES,
         1 => ITEM_KINDS.len(),
-        _ => DATA_TABS,
+        _ => DATA_TAB_INDEX.len(),
     }
 }
 
@@ -222,6 +219,12 @@ pub struct View {
     pub tab: usize,
     pub sub: usize,
     pub row: usize,
+}
+
+impl View {
+    pub fn world_map(self) -> bool {
+        self.tab == 2 && self.sub == 0
+    }
 }
 
 /// Ce qui a été affiché : la racine à dessiner, et la sélection ramenée dans la liste.
@@ -269,6 +272,7 @@ impl PipboyScreens {
         esm: &EsmContents,
         character: &Character,
         carried: Option<&Carried>,
+        chart: Option<&maps::Chart>,
     ) -> Shown {
         let (root, rows) = match view.tab {
             0 => match self.stats.as_mut() {
@@ -280,7 +284,7 @@ impl PipboyScreens {
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             _ => match self.data.as_mut() {
-                Some(page) => (page.root, page.update(tiles, view, esm, carried)),
+                Some(page) => (page.root, page.update(tiles, view, esm, carried, chart)),
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
         };
@@ -717,9 +721,10 @@ impl ItemsPage {
     }
 }
 
-/// « Données » (`map_menu.xml`) : quêtes et notes.
+/// « Données » (`map_menu.xml`) : cartes, quêtes et notes.
 struct DataPage {
     root: TileId,
+    world: maps::Panel,
     tabs: Option<Tabline>,
     quests: Option<List>,
     notes: Option<List>,
@@ -741,6 +746,7 @@ impl DataPage {
         Some(Self {
             root,
             tabs: Tabline::find(tiles, root, "mm_tabline"),
+            world: maps::Panel::default(),
             quests: List::find(tiles, root, "mm_questslist", "MM_ListTemplate"),
             notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
             objectives,
@@ -749,11 +755,19 @@ impl DataPage {
         })
     }
 
-    fn update(&mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, carried: Option<&Carried>) -> usize {
+    fn update(
+        &mut self,
+        tiles: &mut Tiles,
+        view: View,
+        esm: &EsmContents,
+        carried: Option<&Carried>,
+        chart: Option<&maps::Chart>,
+    ) -> usize {
         let root = self.root;
-        let sub = view.sub.min(DATA_TABS - 1);
+        let sub = view.sub.min(DATA_TAB_INDEX.len() - 1);
         if let Some(tabs) = self.tabs.as_mut() {
             let labels = [
+                esm.text("sWorldMapTabText", "Monde").to_uppercase(),
                 esm.text("sQuestsTabText", "Quêtes").to_uppercase(),
                 esm.text("sMiscTabText", "Divers").to_uppercase(),
             ];
@@ -777,7 +791,9 @@ impl DataPage {
         }
 
         let mut item_type = 0.0;
-        let rows = if sub == 0 {
+        let rows = if view.world_map() {
+            self.world.update(tiles, root, chart, view.row)
+        } else if sub == QUESTS {
             let journal = carried.map(|c| c.journal()).unwrap_or_default();
             let rows: Vec<Row> = journal.iter().map(|q| Row::new(q.name.as_str())).collect();
             let selected = self.quests.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
@@ -969,12 +985,12 @@ mod tests {
     }
 
     /// Chaque onglet a ses rubriques : les cinq pages de « Stats », les cinq étagères du sac,
-    /// et les deux rubriques de « Données » que le moteur sait remplir.
+    /// et les rubriques de « Données » que le moteur sait remplir.
     #[test]
     fn every_tab_has_its_sections() {
         assert_eq!(sub_tab_count(0), 5);
         assert_eq!(sub_tab_count(1), ITEM_KINDS.len());
-        assert_eq!(sub_tab_count(2), 2);
+        assert_eq!(sub_tab_count(2), 3);
     }
 
     /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.

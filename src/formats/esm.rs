@@ -24,6 +24,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 pub mod dialogue;
+pub mod map;
 mod terrain;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -402,6 +403,8 @@ pub struct Worldspace {
     pub editor_id: String,
     /// FormID du `CLMT` qui règle le ciel de cette carte (`CNAM`), ou 0.
     pub climate: u32,
+    /// Fond et limites de la carte du Pip-Boy, quand la zone en possède une.
+    pub map: Option<map::WorldMap>,
 }
 
 // --- Ciel et météo ---------------------------------------------------------------------------
@@ -1325,6 +1328,8 @@ pub struct EsmContents {
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
     pub waters: Vec<WaterCell>,
     pub worldspaces: Vec<Worldspace>,
+    /// Les lieux de la carte, y compris ceux dont le joueur ne sait encore rien.
+    pub markers: Vec<map::Marker>,
     /// Textures de terrain (`LTEX`) : FormID -> chemin, relatif à `Textures\`.
     pub land_textures: HashMap<u32, String>,
     /// Herbes semées par chaque texture de terrain (`LTEX.GNAM`), dans l'ordre du fichier.
@@ -1833,6 +1838,11 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 // `NAME` ne désigne l'objet de base que sur une référence posée : ailleurs, il
                 // veut dire tout autre chose. D'où le garde sur la signature.
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
+                b"XMRK" if sig == b"REFR" => {
+                    if let Some(marker) = map::marker(body, form_id, worldspace, flags) {
+                        out.markers.push(marker);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1865,7 +1875,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"WRLD" => {
                 let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
                 let climate = u32_subrecord(body, b"CNAM").unwrap_or(0);
-                out.worldspaces.push(Worldspace { form_id, editor_id, climate });
+                let map = map::world_map(body);
+                out.worldspaces.push(Worldspace { form_id, editor_id, climate, map });
             }
 
             b"CELL" => {
@@ -4334,6 +4345,44 @@ mod tests {
         assert_eq!(esm.worldspace_by_editor_id("wastelandnv").unwrap().form_id, 0xDA726);
         assert_eq!(esm.references[0].worldspace, 0xDA726);
         assert_eq!(esm.references[1].worldspace, 0, "le worldspace est quitté à la fin du GRUP");
+    }
+
+    #[test]
+    fn map_markers_keep_world_scope_and_signed_cell_bounds() {
+        let mut world = Vec::new();
+        push_subrecord(&mut world, b"ICON", b"map.dds\0");
+        let mut dims = [800i32, 600].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
+        dims.extend([-3i16, 2, 5, -2].into_iter().flat_map(i16::to_le_bytes));
+        push_subrecord(&mut world, b"MNAM", &dims);
+        let mut body = refr_body(77, [0.0, -4096.0, 3.0], None);
+        let mut refs = Vec::new();
+        push_record(&mut refs, b"REFR", 8, 0, &body);
+        push_subrecord(&mut body, b"XMRK", &[]);
+        push_subrecord(&mut body, b"FNAM", &[1]);
+        push_subrecord(&mut body, b"XRDS", &900f32.to_le_bytes());
+        push_record(&mut refs, b"REFR", 9, INITIALLY_DISABLED, &body);
+        let mut file = Vec::new();
+        push_record(&mut file, b"WRLD", 7, 0, &world);
+        push_group(&mut file, GRUP_WORLD_CHILDREN, 7, &refs);
+        let esm = parse_groups(&file, None);
+        let [marker] = esm.markers.as_slice() else { panic!("un seul XMRK") };
+        assert_eq!((marker.form, marker.world, marker.radius), (9, 7, Some(900.0)));
+        assert!(marker.visible && marker.disabled);
+        let map = esm.worldspaces[0].map.as_ref().unwrap();
+        assert_eq!(map.size, [800.0, 600.0]);
+        assert_eq!(map.project(marker.position), Some([0.375, 0.75]));
+        assert_eq!(map.project([-5.0 * CELL_SIZE, 0.0]), Some([-0.25, 0.5]));
+        assert_eq!(map.project([f32::NAN, 0.0]), None);
+    }
+
+    #[test]
+    fn malformed_map_data_cannot_place_a_marker_at_the_origin() {
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"ICON", b"map.dds\0");
+        push_subrecord(&mut body, b"MNAM", &[0; 16]);
+        push_subrecord(&mut body, b"DATA", &[0; 8]);
+        assert!(map::world_map(&body).is_none());
+        assert!(map::marker(&body, 1, 1, 0).is_none());
     }
 
     #[test]

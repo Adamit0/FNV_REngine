@@ -208,6 +208,7 @@ pub struct Menu {
     /// Longueur de cette liste à la dernière image : de quoi borner la sélection au clavier sans
     /// avoir à reconstruire la liste.
     pipboy_rows: usize,
+    pub chart: Option<pipboy::maps::Chart>,
 
     /// Avancement du chargement, entre 0 et 1, et l'étape en cours.
     progress: f32,
@@ -232,7 +233,8 @@ impl Menu {
             hot: Vec::new(),
             talk_hot: Vec::new(),
             pipboy_tab: 0,
-            pipboy_sub: [0; PIPBOY_TABS],
+            pipboy_sub: [0, 0, pipboy::QUESTS],
+            chart: None,
             pipboy_row: 0,
             pipboy_rows: 0,
             progress: 0.0,
@@ -256,6 +258,7 @@ impl Menu {
 
     pub fn go_to(&mut self, screen: Screen) {
         self.options.close();
+        self.chart = None;
         self.screen = screen;
         self.hot.clear();
         // La sélection part de la première entrée active.
@@ -343,6 +346,9 @@ impl Menu {
         // Le Pip-Boy n'a pas d'entrées mais des listes, et elles ne bouclent pas : arrivé en bas
         // de quarante objets, on ne veut pas se retrouver en haut d'un coup.
         if self.screen == Screen::Pipboy {
+            if let Some(chart) = self.chart.as_mut() {
+                chart.follow();
+            }
             let last = self.pipboy_rows.saturating_sub(1) as i32;
             self.pipboy_row = (self.pipboy_row as i32 + delta).clamp(0, last.max(0)) as usize;
             return;
@@ -399,6 +405,7 @@ impl Menu {
     }
 
     pub fn next_pipboy_tab(&mut self, delta: i32) {
+        self.chart = None;
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
         self.pipboy_row = 0;
     }
@@ -410,6 +417,7 @@ impl Menu {
             return false;
         }
         let sub = &mut self.pipboy_sub[self.pipboy_tab];
+        self.chart = None;
         *sub = (*sub as i32 + delta).rem_euclid(count) as usize;
         self.pipboy_row = 0;
         true
@@ -554,7 +562,7 @@ impl Menu {
             Screen::Pipboy => {
                 list.rect(canvas, Color::BLACK);
                 if let Some(pipboy) = interface.pipboy.as_mut() {
-                    let shown = pipboy.update(tiles, pipboy_view, esm, character, carried);
+                    let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, self.chart.as_ref());
                     let placement = pipboy::placement(width, height);
                     tiles.draw(shown.root, list, &colors, placement);
                     // La liste a pu rétrécir depuis l'image précédente — un objet consommé, une
