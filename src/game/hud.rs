@@ -44,6 +44,40 @@ pub struct Message {
     pub alpha: f32,
 }
 
+/// Les conseils d'un script attendent leur tour derrière les messages immédiats.
+/// Le compteur ne tourne que pendant les images où le conseil peut se lire.
+#[derive(Default)]
+pub struct Notices(std::collections::VecDeque<(String, f32)>);
+
+impl Notices {
+    pub fn push(&mut self, text: String) {
+        if text.trim().is_empty() || self.0.iter().any(|(line, _)| *line == text) {
+            return;
+        }
+        // Un script peut écrire à chaque image. Garder le conseil en cours et
+        // les sept plus récents, le journal de la console garde le reste.
+        if self.0.len() == 8 {
+            self.0.remove(1);
+        }
+        let seconds = (text.chars().count() as f32 / 18.0 + 1.0).clamp(4.0, 14.0);
+        self.0.push_back((text, seconds));
+    }
+
+    pub fn advance(&mut self, dt: f32) {
+        if let Some((_, left)) = self.0.front_mut() {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    pub fn current(&self) -> Option<Message> {
+        let (text, left) = self.0.front()?;
+        Some(Message { text: text.clone(), alpha: left.min(1.0) })
+    }
+}
+
 /// L'état du jeu que le HUD montre.
 #[derive(Debug, Clone, Default)]
 pub struct HudState {
@@ -438,5 +472,32 @@ mod tests {
         assert_eq!(format_weight(1.0), "1");
         assert_eq!(format_weight(1.5), "1,5");
         assert_eq!(format_weight(0.25), "0,3");
+    }
+
+    #[test]
+    fn notices_keep_the_visible_line_and_fade_one_at_a_time() {
+        let mut hints = Notices::default();
+        hints.push("   ".into());
+        hints.push("Premier".into());
+        hints.advance(3.5);
+        hints.push("Premier".into());
+        for n in 1..=8 {
+            hints.push(n.to_string());
+        }
+        assert_eq!(hints.current().unwrap(), Message { text: "Premier".into(), alpha: 0.5 });
+        hints.advance(0.5);
+        assert_eq!(hints.current().unwrap().text, "2");
+        hints.advance(4.0);
+        assert_eq!(hints.current().unwrap().text, "3");
+    }
+
+    #[test]
+    fn longer_notices_have_time_to_be_read() {
+        let mut hints = Notices::default();
+        hints.push("é".repeat(90));
+        hints.advance(4.0);
+        assert_eq!(hints.current().unwrap().alpha, 1.0);
+        hints.advance(2.0);
+        assert!(hints.current().is_none());
     }
 }
