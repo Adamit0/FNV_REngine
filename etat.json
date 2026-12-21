@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T04:03:55Z",
+  "updated": "2026-12-21T04:29:38Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Expressions des personnages",
-      "detail": "Premier essai local des paupières sur le visage de Doc. Je vérifie les mouvements sur la dernière version du moteur, avec la radio, les cartes et les nouvelles textures.",
-      "stamp": "2026-12-21T04:03:55Z",
-      "ref": "17cfa715288e69483ff58f65cd879683559bed65"
+      "task": "Lecture des voix de dialogue et de radio",
+      "detail": "Le moteur coupe trop tôt certains noms de quête. Je vérifie la règle de nommage des voix avec le lecteur Rust, notamment sur les annonces de Radio New Vegas.",
+      "stamp": "2026-12-21T04:29:38Z",
+      "ref": "275005301a45ea468cc214507b83a75e7bcd0455"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T04:29:38Z",
+      "release",
+      "Les personnages clignent des yeux et suivent les répliques avec les lèvres, les sourcils et le regard. La préversion est disponible pour Windows et Linux.",
+      "v0.3.0-visages.1",
+      "Visages animés"
+    ],
+    [
+      "2026-12-21T04:29:38Z",
+      "tests",
+      "Les deux commits passent 521 tests Linux et 519 sous Wine, plus 16 vérifications avec des données par système. Sans halo, sur sept paires de captures, seuls les pixels du visage changent.",
+      "275005301a45ea468cc214507b83a75e7bcd0455",
+      "fork"
+    ],
     [
       "2026-12-21T04:03:55Z",
       "upstream",
@@ -602,6 +616,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-visages.1",
+      "2026-12-21T04:29:02Z",
+      "Visages animés",
+      "8e9f22c679fde5e45bae239f76eb3bd7dfa6e5dd",
+      [
+        "REngine-Visages-Windows-x64.zip",
+        "REngine-Visages-Linux-x64.tar.gz",
+        "Visages-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-radio.1",
       "2026-12-21T03:40:26Z",
