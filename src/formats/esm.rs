@@ -25,6 +25,7 @@ use std::path::Path;
 
 pub mod dialogue;
 pub mod map;
+pub mod radio;
 mod terrain;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -1427,6 +1428,8 @@ pub struct EsmContents {
     pub object_sounds: HashMap<u32, ObjectSounds>,
     /// Pistes de musique (`MUSC`), indexées par FormID.
     pub music: HashMap<u32, MusicTrack>,
+    /// Stations que le Pip-Boy peut capter, par nom dans la langue du plugin.
+    pub stations: Vec<radio::Station>,
     /// Variables globales (`GLOB`) numériques, par identifiant d'éditeur en minuscules.
     ///
     /// Une seule sert pour l'instant : `TimeScale`, le rapport entre le temps réel et l'heure du
@@ -1734,6 +1737,7 @@ struct OpenGroup {
 /// `groups` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
     let mut out = EsmContents::default();
+    let mut radio = radio::Index::default();
     let mut groups: Vec<OpenGroup> = Vec::new();
     let mut pos = 0usize;
 
@@ -1838,6 +1842,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 // `NAME` ne désigne l'objet de base que sur une référence posée : ailleurs, il
                 // veut dire tout autre chose. D'où le garde sur la signature.
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
+                b"XRDO" if sig == b"REFR" => radio.source(form_id, flags, data),
                 b"XMRK" if sig == b"REFR" => {
                     if let Some(marker) = map::marker(body, form_id, worldspace, flags) {
                         out.markers.push(marker);
@@ -2141,6 +2146,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
             }
 
+            b"TACT" => radio.activator(form_id, flags),
             b"MUSC" => {
                 if let Some(file) = string_subrecord(body, b"FNAM").filter(|s| !s.is_empty()) {
                     let decibels = f32_subrecord(body, b"ANAM").filter(|d| d.is_finite());
@@ -2361,6 +2367,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             out.door_cells.insert(reference.form_id, reference.cell_form);
         }
     }
+
+    out.stations = radio.finish(&out);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
     // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le
@@ -3448,6 +3456,45 @@ mod tests {
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&[0u8; 8]);
         out.extend_from_slice(contents);
+    }
+
+    #[test]
+    fn stations_follow_the_antenna_and_ignore_private_broadcasts() {
+        let mut file = Vec::new();
+        let mut antenna = Vec::new();
+        let mut xyz = [0; 24];
+        xyz[..4].copy_from_slice(&90f32.to_le_bytes());
+        push_subrecord(&mut antenna, b"DATA", &xyz);
+        push_subrecord(&mut antenna, b"NAME", &2u32.to_le_bytes());
+        let mut world = Vec::new();
+        push_record(&mut world, b"REFR", 19, 0, &antenna);
+        push_group(&mut file, GRUP_WORLD_CHILDREN, 7, &world);
+
+        let mut signal = [0; 16];
+        signal[..4].copy_from_slice(&5f32.to_le_bytes());
+        signal[12..].copy_from_slice(&19u32.to_le_bytes());
+        for (id, base) in [(20, 1u32), (21, 2), (22, 3)] {
+            let mut source = Vec::new();
+            push_subrecord(&mut source, b"NAME", &base.to_le_bytes());
+            push_subrecord(&mut source, b"DATA", &[0; 24]);
+            push_subrecord(&mut source, b"XRDO", &signal);
+            push_record(&mut file, b"REFR", id, INITIALLY_DISABLED, &source);
+        }
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"FULL", b"Ondes\0");
+        push_record(&mut file, b"TACT", 1, 0x4002_0000, &body);
+        push_record(&mut file, b"TACT", 2, 0x5002_0000, &body);
+        push_record(&mut file, b"TACT", 3, 0, &body);
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.stations.len(), 1);
+        let s = &esm.stations[0];
+        assert_eq!(s.form, 20);
+        assert!(s.disabled);
+        assert!(s.reaches(7, 0, [90., 3., 4.]));
+        assert!(!s.reaches(7, 0, [90., 4., 4.]));
+        assert!(!s.reaches(7, 0, [0.; 3]));
+        assert!(!s.reaches(8, 0, [90., 0., 0.]));
+        assert!(!s.reaches(7, 6, [90., 0., 0.]));
     }
 
     #[test]

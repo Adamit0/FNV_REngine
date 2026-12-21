@@ -197,8 +197,17 @@ pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
 }
 
 /// Les indices de `_CurrentTab` appartiennent au XML, même en l'absence de certaines pages.
-const DATA_TAB_INDEX: [usize; 4] = [0, 1, 2, 3];
+const DATA_TAB_INDEX: [usize; 5] = [0, 1, 2, 3, 4];
 pub const QUESTS: usize = 2;
+pub const RADIO: usize = 4;
+
+/// La carte demande une projection et la radio la position du joueur, toutes deux
+/// calculées dans le monde. La liste conserve les FormID dans l'ordre des lignes.
+#[derive(Default)]
+pub struct DataView<'a> {
+    pub chart: Option<&'a maps::Chart>,
+    pub stations: &'a [u32],
+}
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
 /// aptitudes, général. Le menu les sélectionne par son trait `user0`.
@@ -224,6 +233,10 @@ pub struct View {
 impl View {
     pub fn map(self) -> bool {
         self.tab == 2 && self.sub < QUESTS
+    }
+
+    pub fn radio(self) -> bool {
+        self.tab == 2 && self.sub == RADIO
     }
 }
 
@@ -272,7 +285,7 @@ impl PipboyScreens {
         esm: &EsmContents,
         character: &Character,
         carried: Option<&Carried>,
-        chart: Option<&maps::Chart>,
+        data: DataView<'_>,
     ) -> Shown {
         let (root, rows) = match view.tab {
             0 => match self.stats.as_mut() {
@@ -284,7 +297,7 @@ impl PipboyScreens {
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             _ => match self.data.as_mut() {
-                Some(page) => (page.root, page.update(tiles, view, esm, carried, chart)),
+                Some(page) => (page.root, page.update(tiles, view, esm, carried, data)),
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
         };
@@ -457,7 +470,18 @@ impl Tabline {
         tiles.set(self.rect, "_buttoncount", self.buttons.len());
         tiles.set(self.rect, "_currenttab", current);
         let width = tiles.num(self.rect, "width");
-        let widths: Vec<f32> = self.buttons.iter().map(|&b| tiles.num(b, "width")).collect();
+        let mut widths: Vec<f32> = self.buttons.iter().map(|&b| tiles.num(b, "width")).collect();
+        // Avec la cinquième rubrique et une police large, le dernier bouton peut dépasser.
+        // Répartir l'excédent sur les marges du gabarit garde les libellés entiers.
+        let excess = widths.iter().sum::<f32>() - width;
+        if width > 0.0 && excess > 0.0 && !widths.is_empty() {
+            let trim = (excess / widths.len() as f32).ceil();
+            for (&button, w) in self.buttons.iter().zip(&mut widths) {
+                let margin = tiles.num(button, "_horbuf");
+                tiles.set(button, "_horbuf", (margin - trim).max(0.0));
+                *w = tiles.num(button, "width");
+            }
+        }
         let gap = ((width - widths.iter().sum::<f32>()) / (self.buttons.len() + 1) as f32).max(0.0);
         tiles.set(self.rect, "_leftlinelength", gap.floor());
         let mut x = 0.0;
@@ -721,13 +745,14 @@ impl ItemsPage {
     }
 }
 
-/// « Données » (`map_menu.xml`) : cartes, quêtes et notes.
+/// « Données » (`map_menu.xml`) : cartes, quêtes, notes et radio.
 struct DataPage {
     root: TileId,
     maps: [maps::Panel; 2],
     tabs: Option<Tabline>,
     quests: Option<List>,
     notes: Option<List>,
+    radio: Option<List>,
     objectives: Option<List>,
     data: Option<TileId>,
     text: Option<TileId>,
@@ -749,6 +774,7 @@ impl DataPage {
             maps: [maps::Panel::local(), maps::Panel::default()],
             quests: List::find(tiles, root, "mm_questslist", "MM_ListTemplate"),
             notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
+            radio: List::find(tiles, root, "mm_radiostationlist", "MM_ListMarkerTemplate"),
             objectives,
             data: tiles.find(root, "mm_datarect"),
             text: tiles.find(root, "mm_datatext"),
@@ -761,8 +787,9 @@ impl DataPage {
         view: View,
         esm: &EsmContents,
         carried: Option<&Carried>,
-        chart: Option<&maps::Chart>,
+        data: DataView<'_>,
     ) -> usize {
+        let chart = data.chart;
         let root = self.root;
         let sub = view.sub.min(DATA_TAB_INDEX.len() - 1);
         if let Some(tabs) = self.tabs.as_mut() {
@@ -771,6 +798,7 @@ impl DataPage {
                 esm.text("sWorldMapTabText", "Monde").to_uppercase(),
                 esm.text("sQuestsTabText", "Quêtes").to_uppercase(),
                 esm.text("sMiscTabText", "Divers").to_uppercase(),
+                esm.text("sRadioTabText", "Radio").to_uppercase(),
             ];
             tabs.update(tiles, &labels, &DATA_TAB_INDEX, DATA_TAB_INDEX[sub]);
         }
@@ -831,6 +859,19 @@ impl DataPage {
                 }
             }
             journal.len()
+        } else if view.radio() {
+            let mut rows = Vec::new();
+            if let Some(c) = carried {
+                for id in data.stations {
+                    if let Some(s) = c.contents.stations.iter().find(|s| s.form == *id) {
+                        rows.push(Row::new(&s.name).with("_showemptymarker", true));
+                    }
+                }
+            }
+            if let Some(list) = self.radio.as_mut() {
+                list.fill(tiles, &rows, view.row);
+            }
+            rows.len()
         } else {
             let notes = carried.map(|c| c.notes()).unwrap_or_default();
             let rows: Vec<Row> = notes.iter().map(Row::new).collect();
@@ -885,6 +926,45 @@ fn weight(w: f32) -> String {
 mod tests {
     use super::*;
     use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    #[test]
+    #[ignore = "nécessite le plugin et les menus de Fallout New Vegas"]
+    fn installed_radio_menu() {
+        use crate::{formats::esm, game::tile::Library, vfs};
+        let data = std::env::var_os("FNV_DATA").map(std::path::PathBuf::from).unwrap_or_else(vfs::default_data_path);
+        let vfs = std::sync::Arc::new(vfs::VirtualFileSystem::mount(data).unwrap());
+        let esm = esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
+        let settings = crate::render::world::game_settings(&vfs);
+        let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
+        let mut page = DataPage::build(&mut tiles).unwrap();
+        let player = PlayerState::default();
+        let quests = HashMap::new();
+        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let world = esm.worldspace_by_editor_id("WastelandNV").unwrap().form_id;
+        let received = |at| esm.stations.iter()
+            .filter(|s| !s.disabled && s.reaches(world, 0, at))
+            .map(|s| s.form).collect::<Vec<_>>();
+        let goodsprings = received([-67584., 2048., 8384.]);
+        let guardian = received([94586., 70337., 6575.]);
+        assert!(!goodsprings.is_empty());
+        assert!(guardian.contains(&esm.forms_by_name["nvcgradioref"]));
+        assert!(!goodsprings.contains(&esm.forms_by_name["nvcgradioref"]));
+        let view = View { tab: 2, sub: RADIO, row: 1 };
+        for stations in [guardian.as_slice(), &goodsprings, &[]] {
+            let data = DataView { stations, ..Default::default() };
+            assert_eq!(page.update(&mut tiles, view, &esm, Some(&carried), data), stations.len());
+            let list = page.radio.as_ref().unwrap();
+            assert!(tiles.get(list.container, "visible").truthy());
+            assert_eq!(list.items.len(), stations.len());
+            let tabs = page.tabs.as_ref().unwrap();
+            let last = *tabs.buttons.last().unwrap();
+            assert_eq!(tiles.num(last, "listindex"), RADIO as f32);
+            assert!(tiles.num(last, "_x") + tiles.num(last, "width") <= tiles.num(tabs.rect, "width") + 1.);
+        }
+        let view = View { sub: QUESTS, ..view };
+        page.update(&mut tiles, view, &esm, Some(&carried), DataView::default());
+        assert!(!tiles.get(page.radio.unwrap().container, "visible").truthy());
+    }
 
     fn plugin() -> EsmContents {
         let mut esm = EsmContents::default();
@@ -1022,7 +1102,9 @@ mod tests {
     fn every_tab_has_its_sections() {
         assert_eq!(sub_tab_count(0), 5);
         assert_eq!(sub_tab_count(1), ITEM_KINDS.len());
-        assert_eq!(sub_tab_count(2), 4);
+        assert_eq!(sub_tab_count(2), 5);
+        assert!(View { tab: 2, sub: 4, row: 0 }.radio());
+        assert!(!View { tab: 1, sub: 4, row: 0 }.radio());
     }
 
     /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.

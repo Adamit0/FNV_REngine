@@ -318,11 +318,12 @@ fn parse_args() -> Result<Options, String> {
                         opts.pipboy_tab = 1;
                         Screen::Pipboy
                     }
-                    "donnees" | "données" | "data" | "monde" | "locale" => {
+                    "donnees" | "données" | "data" | "monde" | "locale" | "radio" => {
                         opts.pipboy_tab = 2;
                         let index = match name.to_lowercase().as_str() {
                             "locale" => 0,
                             "monde" => 1,
+                            "radio" => game::pipboy::RADIO,
                             _ => game::pipboy::QUESTS,
                         };
                         opts.pipboy_sub = index as i32 - game::pipboy::QUESTS as i32;
@@ -477,6 +478,7 @@ OPTIONS
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
+  --menu radio            avec --play, afficher les stations reçues par le Pip-Boy
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1697,6 +1699,20 @@ impl App {
         } else {
             self.menu.chart = None;
         }
+        self.menu.stations.clear();
+        if self.world_loaded && self.menu.screen == Screen::Pipboy && view.radio() {
+            let at = match self.player.mode {
+                Mode::God => renderer.camera().position,
+                Mode::FirstPerson => self.player.feet,
+            };
+            let esm = &self.scene.contents;
+            let world = esm.worldspace_by_editor_id(&self.opts.world.worldspace).map_or(0, |w| w.form_id);
+            for s in &esm.stations {
+                if !self.hidden.contains(&s.form) && s.reaches(world, self.scene.here, at) {
+                    self.menu.stations.push(s.form);
+                }
+            }
+        }
         let size = (renderer.size.width, renderer.size.height);
         // Le sac et le journal ne se lisent qu'une partie lancée : avant, la machine à scripts et
         // le plugin entier n'existent pas encore.
@@ -1871,6 +1887,7 @@ impl App {
             self.console.open = false;
         }
         self.discoveries.start(&self.scene.contents, &mut self.hidden);
+        self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
         // Les cadrages explicites et les visites par console restent libres.
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         if let Some(name) = self.opts.cellule.clone() {
