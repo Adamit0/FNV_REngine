@@ -87,6 +87,41 @@ pub(crate) struct VigorScreen {
     quest: bool,
 }
 
+/// Les choix de l'écran, sans le modèle ni sa caméra de présentation.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum CreationSave {
+    Vigor { quest: bool, edit: vigor::Edit },
+    Reflectron { quest: bool, edit: reflectron::Edit },
+}
+
+impl CreationSave {
+    pub(crate) fn capture(
+        vigor: Option<&VigorScreen>, mirror: Option<&Mirror>, esm: &esm::EsmContents,
+    ) -> Option<Self> {
+        if let Some(v) = vigor {
+            return Some(Self::Vigor { quest: v.quest, edit: v.state.edit() });
+        }
+        mirror.map(|m| Self::Reflectron { quest: m.state.quest, edit: m.state.edit(esm) })
+    }
+
+    pub(crate) fn resume(self, app: &mut App) {
+        // En l'absence du modèle, même repli qu'à l'ouverture ordinaire :
+        // la quête peut continuer avec la fiche inchangée.
+        let (opened, quest, menu) = match self {
+            Self::Vigor { quest, edit } => {
+                let state = Vigor::resume(app.character.special, edit);
+                (app.show_vigor(quest, state), quest, ScriptMenu::Special)
+            }
+            Self::Reflectron { quest, edit } => {
+                (app.show_reflectron(quest, Some(edit)), quest, ScriptMenu::Race)
+            }
+        };
+        if !opened && quest {
+            app.scene.machine.menu_closed(menu);
+        }
+    }
+}
+
 /// Où une quête a envoyé un personnage.
 pub(crate) struct Directed {
     package: u32,
@@ -229,6 +264,12 @@ impl App {
     /// Ouvre le testeur sur la page donnée. Rend `false` si la machine est illisible : le menu
     /// se referme alors comme avant, et la quête continue.
     pub(crate) fn open_vigor(&mut self, quest: bool, page: usize) -> bool {
+        let mut state = Vigor::new(self.character.special);
+        state.page = page.min(vigor::PAGES - 1);
+        self.show_vigor(quest, state)
+    }
+
+    fn show_vigor(&mut self, quest: bool, state: Vigor) -> bool {
         if self.vigor.is_some() {
             return true;
         }
@@ -250,15 +291,13 @@ impl App {
         let saved = (camera.position, camera.yaw.to_degrees(), camera.pitch.to_degrees(), camera.fovy.to_degrees());
         let mut origin = self.player.feet;
         origin[2] -= VIGOR_DEPTH;
-        let mut state = Vigor::new(self.character.special);
         let mut pose = machine.rest();
         // Arriver directement sur une page : rejouer jusqu'au bout les séquences qui y mènent.
-        for from in 0..page.min(vigor::PAGES - 1) {
+        for from in 0..state.page {
             if let Some(sequence) = machine.sequence(vigor::FORWARD[from]) {
                 machine.play(&mut pose, sequence, machine.sequences[sequence].stop);
             }
         }
-        state.page = page.min(vigor::PAGES - 1);
         renderer.set_field_of_view(VIGOR_FIELD);
         println!("[VIGUEUR] Testeur ouvert, {} points à placer.", state.remaining());
         self.vigor = Some(VigorScreen { state, machine, pose, origin, camera: saved, quest });
@@ -366,6 +405,10 @@ impl App {
     /// Ouvre le Reflectron. Rend `false` si le squelette ou le record du joueur manque : la
     /// quête reprend alors comme avant.
     pub(crate) fn open_reflectron(&mut self, quest: bool) -> bool {
+        self.show_reflectron(quest, None)
+    }
+
+    fn show_reflectron(&mut self, quest: bool, edit: Option<reflectron::Edit>) -> bool {
         if self.mirror.is_some() {
             return true;
         }
@@ -395,8 +438,12 @@ impl App {
         origin[2] -= VIGOR_DEPTH;
         origin[0] += 1_000.0;
         println!("[Reflectron] Ouvert.");
+        let mut state = Reflectron::new(appearance, quest);
+        if let Some(saved) = edit {
+            state.resume(&contents, saved);
+        }
         self.mirror = Some(Mirror {
-            state: Reflectron::new(appearance, quest),
+            state,
             bust: Bust::new(),
             rig,
             built: None,
