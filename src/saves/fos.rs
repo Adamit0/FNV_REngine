@@ -520,6 +520,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         dialogue: None,
         speaker_seat: None,
         elapsed,
+        notices: Default::default(),
         location: info.location,
         cell: if place == MOJAVE { 0 } else { place },
         creation: None,
