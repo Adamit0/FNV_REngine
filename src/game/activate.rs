@@ -19,6 +19,13 @@ use std::collections::HashMap;
 
 use crate::formats::esm::{self, CELL_SIZE};
 
+/// Rotation du seuil XTEL en radians, puis lacet et tangage de la caméra en degrés.
+/// Comme dans une sauvegarde du jeu, le cap part du nord vers l'est. La caméra
+/// part de l'est vers le nord et son tangage positif regarde vers le haut.
+pub fn arrival_angles([x, _, z]: [f32; 3]) -> (f32, f32) {
+    (90.0 - z.to_degrees(), -x.to_degrees())
+}
+
 /// Côté des cases de la grille de recherche, en unités du jeu.
 ///
 /// Le même quart de cellule que la grille des collisions, et pour la même raison : assez fin pour
@@ -384,6 +391,20 @@ fn ray_hits_sphere(origin: [f32; 3], direction: [f32; 3], centre: [f32; 3], radi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_door_uses_the_heading_and_pitch_of_its_destination() {
+        for (heading, east, north) in [
+            (0.0_f32, 0.0, 1.0), (90.0, 1.0, 0.0), (180.0, 0.0, -1.0), (-90.0, -1.0, 0.0),
+        ] {
+            let (yaw, pitch) = arrival_angles([0.0, 0.0, heading.to_radians()]);
+            let (y, x) = yaw.to_radians().sin_cos();
+            assert!((x - east).abs() < 1e-5 && (y - north).abs() < 1e-5);
+            assert_eq!(pitch, 0.0);
+        }
+        let (yaw, pitch) = arrival_angles([6.0_f32.to_radians(), 0.1, 73.0_f32.to_radians()]);
+        assert!((yaw - 17.0).abs() < 1e-4 && (pitch + 6.0).abs() < 1e-4);
+    }
 
     fn esm() -> esm::EsmContents {
         let mut esm = esm::EsmContents::default();
