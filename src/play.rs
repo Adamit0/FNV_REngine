@@ -9,6 +9,7 @@
 use winit::keyboard::KeyCode;
 
 use crate::formats::esm::{self, package};
+use crate::game::activate::{ResidentAction, resident_action};
 use crate::game::dialogue::{Cue, Dialogue};
 use crate::game::character::{SKILLS, SPECIAL};
 use crate::game::script::{Effect, Menu as ScriptMenu, actor_value_code};
@@ -1205,7 +1206,7 @@ impl App {
     /// Le personnage que vise le réticule, s'il est plus proche que l'objet visé.
     pub(crate) fn aim_resident(&mut self, eye: [f32; 3], forward: [f32; 3]) {
         let limit = self.aimed.as_ref().map_or(TALK_REACH, |t| t.distance.min(TALK_REACH));
-        let mut best: Option<(f32, u32)> = None;
+        let mut best: Option<(f32, u32, ResidentAction)> = None;
         for (reference, position) in self.residents() {
             if self.hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
                 continue;
@@ -1217,15 +1218,20 @@ impl App {
                 continue;
             }
             let off: f32 = (0..3).map(|a| (to[a] - forward[a] * along).powi(2)).sum::<f32>().sqrt();
-            if off < 45.0 && best.is_none_or(|(d, _)| along < d) {
-                best = Some((along, reference));
+            if off < 45.0 && best.is_none_or(|(d, ..)| along < d)
+                && let Some(action) = resident_action(&self.scene.machine, reference)
+            {
+                best = Some((along, reference, action));
             }
         }
-        let Some((distance, reference)) = best else { return };
+        let Some((distance, reference, action)) = best else { return };
         let contents = &self.scene.contents;
         let base = self.scene.machine.base_of(reference);
         let name = contents.names.get(&base).cloned().unwrap_or_default();
-        let verb = contents.text("sTalk", "Parler").to_string();
+        let verb = match action {
+            ResidentAction::Talk => contents.text("sTalk", "Parler"),
+            ResidentAction::Activate => contents.text("sActivate", "Activer"),
+        }.to_string();
         self.aimed = Some(crate::Target {
             form: reference,
             prompt: format!("{verb} {name}"),
@@ -1239,7 +1245,10 @@ impl App {
 
     /// E sur quelqu'un : il salue.
     pub(crate) fn talk_to(&mut self, reference: u32) -> bool {
-        if !self.scene.machine.can_target(reference) || !self.residents().iter().any(|&(r, _)| r == reference) {
+        if !self.scene.machine.can_target(reference)
+            || !self.residents().iter().any(|&(r, _)| r == reference)
+            || resident_action(&self.scene.machine, reference) != Some(ResidentAction::Talk)
+        {
             return false;
         }
         let player = self.scene.machine.player_form();

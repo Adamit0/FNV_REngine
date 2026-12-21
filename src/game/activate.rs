@@ -56,6 +56,21 @@ const SMALL_PICK_RADIUS: f32 = 14.0;
 const SCREEN_LIFT: f32 = 20.0;
 const SCREEN_RADIUS: f32 = 10.0;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResidentAction {
+    Talk,
+    Activate,
+}
+
+/// Seule la conversation commencée par le joueur dépend du drapeau ACBS.
+pub(crate) fn resident_action(machine: &crate::game::script::Machine, form: u32) -> Option<ResidentAction> {
+    if machine.facts_of(form).is_none_or(|actor| actor.can_talk) {
+        Some(ResidentAction::Talk)
+    } else {
+        machine.has_activation_handler(form).then_some(ResidentAction::Activate)
+    }
+}
+
 /// Portée de repli si le plugin ne dit rien, en unités.
 const DEFAULT_REACH: f32 = 152.0;
 
@@ -384,6 +399,7 @@ fn ray_hits_sphere(origin: [f32; 3], direction: [f32; 3], centre: [f32; 3], radi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::script::{Activation, Machine as Scripts};
 
     fn esm() -> esm::EsmContents {
         let mut esm = esm::EsmContents::default();
@@ -569,6 +585,40 @@ mod tests {
     }
 
     /// Le regard oblique manque ce qui est de côté, sinon on activerait ce qu'on ne regarde pas.
+    #[test]
+    fn only_a_speaking_creature_gets_the_talk_prompt() {
+        let mut data = esm::EsmContents::default();
+        for (id, creature, allow_pc_dialogue) in [(1, false, false), (2, true, false), (3, true, true)] {
+            data.actors.insert(id, esm::Actor { creature, allow_pc_dialogue, ..Default::default() });
+            data.bases.insert(id + 100, id);
+        }
+        let scripts = Scripts::load(&data);
+        assert_eq!(resident_action(&scripts, 101), Some(ResidentAction::Talk));
+        assert_eq!(resident_action(&scripts, 102), None);
+        assert_eq!(resident_action(&scripts, 103), Some(ResidentAction::Talk));
+    }
+
+    #[test]
+    fn a_silent_creature_can_still_handle_activation() {
+        let mut data = esm::EsmContents::default();
+        data.actors.insert(2, esm::Actor { creature: true, ..Default::default() });
+        data.scripts.insert(5, esm::Script {
+            editor_id: "S".into(), kind: esm::ScriptKind::Object,
+            source: "scn S\nbegin OnActivate\nDisable\nActivate\nend\n".into(),
+            variables: vec![], indices: vec![],
+        });
+        let mut scripts = Scripts::load(&data);
+        scripts.place(&esm::Reference {
+            form_id: 102, base_id: 2, position: [0.; 3], rotation: [0.; 3], scale: 1.,
+            worldspace: 0, cell: None, cell_form: 0, initially_disabled: false,
+            teleport: None, linked: 0, radius_delta: None, count: 1, primitive: None,
+        }, 5);
+        assert_eq!(resident_action(&scripts, 102), Some(ResidentAction::Activate));
+        assert!(scripts.is_present(102));
+        assert_eq!(scripts.activate(102, 0x14), Activation::HandledThenDefault);
+        assert!(!scripts.is_present(102));
+    }
+
     #[test]
     fn looking_away_hits_nothing() {
         let mut reachables = Reachables::new(&esm());
