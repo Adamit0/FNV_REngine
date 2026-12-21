@@ -3,6 +3,7 @@ mod browser;
 mod fos;
 
 use crate::{App, Character, Command, EsmContents, Mode, Screen, script, ui};
+use crate::game::chargen::{Choice, Chooser};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use image::RgbImage;
 use serde::{Deserialize, Serialize};
@@ -62,7 +63,48 @@ struct State {
     center: Option<(i32, i32)>,
     world: String,
     esm: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<ChoiceSave>,
 }
+
+/// Les cases ne passent sur la fiche qu'à la validation. La liste et les
+/// suggestions viennent du plugin et de la quête relue au chargement.
+#[derive(Serialize, Deserialize)]
+struct ChoiceSave {
+    chooser: Chooser,
+    chosen: Vec<u32>,
+    focus: Option<u32>,
+    quest: bool,
+}
+
+impl ChoiceSave {
+    fn capture(choice: &Choice) -> Self {
+        Self {
+            chooser: choice.chooser,
+            chosen: choice.chosen.clone(),
+            focus: choice.options.get(choice.cursor).copied(),
+            quest: choice.quest,
+        }
+    }
+
+    fn resume(self, choice: &mut Choice) {
+        // Un trait peut avoir disparu ou changé de ligne. Ne jamais garder
+        // non plus un indice de compétence hors de la liste courante.
+        choice.chosen.clear();
+        for id in self.chosen {
+            if choice.chosen.len() == choice.chooser.max() {
+                break;
+            }
+            if choice.options.contains(&id) && !choice.chosen.contains(&id) {
+                choice.chosen.push(id);
+            }
+        }
+        if let Some(row) = self.focus.and_then(|id| choice.options.iter().position(|&v| v == id)) {
+            choice.cursor = row;
+        }
+    }
+}
+
 impl State {
     fn time(&self) -> String {
         format!(
@@ -317,6 +359,46 @@ mod tests {
     }
 
     #[test]
+    fn pending_tags_stay_editable_without_applying_them() {
+        let mut app = App::new(crate::Options::default());
+        app.character.tags = vec![0, 2, 4];
+        app.open_choice(Chooser::TagSkills, true);
+        let menu = app.choice.as_mut().unwrap();
+        assert!(menu.toggle(2));
+        menu.move_cursor(1);
+        let save = ChoiceSave::capture(menu);
+        assert!(menu.toggle(1));
+        app.restore_choice(Some(save));
+        let menu = app.choice.as_mut().unwrap();
+        assert!(menu.quest && !menu.complete());
+        assert_eq!(menu.cursor, 3);
+        assert_eq!(menu.chosen, [0, 4]);
+        assert_eq!(app.character.tags, [0, 2, 4]);
+        assert!(app.scene.machine.drain_effects().is_empty());
+        menu.reset();
+        assert_eq!(menu.chosen, [0, 2, 4]);
+        app.restore_choice(None);
+        assert!(!app.talk_menu_open());
+    }
+
+    #[test]
+    fn pending_traits_follow_their_ids_and_ignore_invalid_choices() {
+        let rows = vec![22, 11, 33];
+        let mut menu = Choice::new(Chooser::Traits, rows, vec![], vec![], false);
+        let saved = ChoiceSave {
+            chooser: Chooser::Traits,
+            chosen: vec![44, 11, 11, 22, 33],
+            focus: Some(11),
+            quest: false,
+        };
+        saved.resume(&mut menu);
+        assert_eq!(menu.chosen, [11, 22]);
+        assert_eq!(menu.cursor, 1);
+        menu.reset();
+        assert!(menu.chosen.is_empty());
+    }
+
+    #[test]
     fn native_roundtrip_without_installed_game() {
         let esm = EsmContents::default();
         let mut machine = script::MachineSave::default();
@@ -348,6 +430,12 @@ mod tests {
             center: Some((-1, 5)),
             world: "WastelandNV".into(),
             esm: "FalloutNV.esm".into(),
+            choice: Some(ChoiceSave {
+                chooser: Chooser::TagSkills,
+                chosen: vec![3, 6],
+                focus: Some(4),
+                quest: true,
+            }),
         };
         state.character.health = 12.;
         let shot = RgbImage::new(THUMB.0, THUMB.1);
@@ -356,6 +444,7 @@ mod tests {
         assert!(loaded.base.is_none());
         assert_eq!(loaded.state.time(), "001.01.01");
         let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy.as_object_mut().unwrap().remove("choice");
         legacy.as_object_mut().unwrap().remove("markers");
         legacy.as_object_mut().unwrap().remove("radio");
         legacy.as_object_mut().unwrap().remove("seat");
@@ -365,6 +454,7 @@ mod tests {
             serde_json::to_value(&state).unwrap(),
             serde_json::to_value(&loaded.state).unwrap()
         );
+        assert!(old.choice.is_none());
         data.pop();
         assert!(decode(data, &esm).is_err());
         state.feet[0] = f32::NAN;
@@ -542,6 +632,7 @@ impl App {
             center: Some(self.opts.world.center_cell),
             world: self.opts.world.worldspace.clone(),
             esm: self.opts.esm.clone(),
+            choice: self.choice.as_ref().map(ChoiceSave::capture),
         };
         state.validate()?;
         renderer.set_interface(&ui::DrawList::default());
@@ -776,7 +867,18 @@ impl App {
             self.scene.machine.player().inventory.len(),
             self.scene.machine.quests().len()
         );
+        self.restore_choice(s.choice);
         true
+    }
+
+    fn restore_choice(&mut self, saved: Option<ChoiceSave>) {
+        self.choice = None;
+        if let Some(saved) = saved {
+            self.open_choice(saved.chooser, saved.quest);
+            if let Some(choice) = &mut self.choice {
+                saved.resume(choice);
+            }
+        }
     }
 
     pub(crate) fn hide_collected(&mut self) {
