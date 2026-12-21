@@ -791,6 +791,10 @@ pub struct Actor {
     pub aggression: u8,
     /// Nom affiché, dans la langue de l'installation.
     pub name: String,
+    /// Les pièces du corps d'une créature (`NIFZ`), chemins complets depuis `Meshes\` : le
+    /// squelette (`MODL`) ne porte aucune géométrie, le corps est rangé à côté de lui
+    /// (`creatures\NVGecko\skeleton.nif` et `NVGecko.NIF`).
+    pub parts: Vec<String>,
     /// FormID de la `RACE` (`RNAM`), ou 0 pour une créature qui porte son propre modèle.
     pub race: u32,
     /// FormID de la coiffure (`HNAM`), ou 0 : on prend alors celle de la race.
@@ -1612,6 +1616,10 @@ impl EsmContents {
             if resolved.model.is_empty() {
                 resolved.model.clone_from(&parent.model);
             }
+            // Le corps d'une créature va avec son squelette : on reprend les deux du même patron.
+            if resolved.parts.is_empty() && resolved.model.eq_ignore_ascii_case(&parent.model) {
+                resolved.parts.clone_from(&parent.parts);
+            }
             // Les paquets, eux, ne se devinent pas à ce que le champ est vide : c'est une case
             // cochée qui le dit, et il faut la reprendre du patron pour savoir si la chaîne
             // continue au-delà de lui.
@@ -1906,10 +1914,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // Une référence ordinaire et une référence d'acteur ont exactement le même corps —
             // `NAME` désigne quoi placer, `DATA` où — mais elles ne se résolvent pas pareil, d'où
             // les deux listes.
-            // Les cellules closes gardent leurs `ACRE` — Rex, ED-E et les bêtes de la Mojave sont
-            // des créatures pour le plugin — là où l'extérieur ne les résout pas encore : les
-            // placer dehors est un autre chantier, avec sa propre vérification.
-            b"REFR" | b"ACHR" | b"ACRE" if in_interior || sig != b"ACRE" => {
+            // Les `ACRE` — Rex, ED-E et les bêtes de la Mojave sont des créatures pour le plugin —
+            // rejoignent les habitants, dedans comme dehors.
+            b"REFR" | b"ACHR" | b"ACRE" => {
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
                 {
@@ -1926,7 +1933,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                                 cell.actors.push(reference);
                             }
                         }
-                        (false, b"ACHR") => out.actor_refs.push(reference),
+                        (false, b"ACHR" | b"ACRE") => out.actor_refs.push(reference),
                         (false, _) => out.references.push(reference),
                     }
                 }
@@ -2876,6 +2883,10 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             .filter(|m| !m.is_empty())
             .or_else(|| string_subrecord(body, b"NIFZ"))
             .unwrap_or_default(),
+        parts: match creature {
+            true => creature_parts(body),
+            false => Vec::new(),
+        },
         // `PKID` se répète, un par paquet, dans l'ordre de priorité décroissante.
         packages: subrecords(body)
             .filter(|&(sig, data)| sig == b"PKID" && data.len() >= 4)
@@ -2889,6 +2900,24 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             .collect(),
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
     }
+}
+
+/// Les pièces du corps d'une créature : la liste `NIFZ` (noms séparés par des zéros), rangés dans
+/// le dossier de son squelette `MODL`.
+fn creature_parts(body: &[u8]) -> Vec<String> {
+    let skeleton = string_subrecord(body, b"MODL").unwrap_or_default();
+    let folder = match skeleton.rfind(['\\', '/']) {
+        Some(end) => &skeleton[..=end],
+        None => "",
+    };
+    subrecord(body, b"NIFZ")
+        .map(|list| {
+            list.split(|&b| b == 0)
+                .filter(|name| !name.is_empty())
+                .map(|name| format!("{folder}{}", decode_string(name)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Décode un script (`SCPT`).

@@ -120,6 +120,7 @@ impl Avatar {
                 }
                 let texture = bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref());
                 parts.push(Part {
+                    rig: 0,
                     positions: shape.positions,
                     normals: shape.normals,
                     vertices: world::build_vertices_swaying(sub, world::Sway::None),
@@ -348,6 +349,7 @@ fn weapon_parts(
             continue;
         }
         parts.push(Part {
+            rig: 0,
             positions: sub.positions.clone(),
             normals: world::normals_or_computed(sub),
             vertices: world::build_vertices_swaying(sub, world::Sway::None),

@@ -475,6 +475,9 @@ fn add_water(
 }
 
 pub struct Rig {
+    /// Le squelette des humanoïdes, et non celui d'une créature : c'est lui seul qui a des
+    /// démarches par morphologie et une tête qui suit le joueur du regard.
+    pub human: bool,
     pub skeleton: nif::Skeleton,
     pub idle: nif::Animation,
     /// Les déplacements mains vides : repos, pivots, pas et course dans les quatre directions,
@@ -488,6 +491,56 @@ pub struct Rig {
     /// que le regard entraîne, et ils sont recensés une fois pour ne pas reparcourir le squelette
     /// à chaque habitant et à chaque image.
     head: Vec<usize>,
+}
+
+/// Les squelettes d'une scène : celui des humanoïdes, au rang 0, puis un par sorte de créature.
+pub struct Rigs {
+    pub list: Vec<Arc<Rig>>,
+    /// Le squelette de chaque pièce de créature, par chemin de modèle ; `None` quand il n'a pas
+    /// pu être lu. Un modèle absent d'ici est porté par un humanoïde.
+    of_model: HashMap<String, Option<usize>>,
+}
+
+impl Rigs {
+    /// Le squelette des humanoïdes, et ceux des créatures dont `skeletons` donne les pièces.
+    pub(super) fn load(human: Arc<Rig>, vfs: &VirtualFileSystem, skeletons: &HashMap<String, String>) -> Rigs {
+        let started = std::time::Instant::now();
+        let mut list = vec![human];
+        let mut by_skeleton: HashMap<String, Option<usize>> = HashMap::new();
+        let mut of_model = HashMap::new();
+        for (model, skeleton) in skeletons {
+            let rank = *by_skeleton.entry(skeleton.to_lowercase()).or_insert_with(|| {
+                Rig::creature(vfs, skeleton).map(|rig| {
+                    list.push(Arc::new(rig));
+                    list.len() - 1
+                })
+            });
+            of_model.insert(model.clone(), rank);
+        }
+        if list.len() > 1 {
+            println!(
+                "[World] {} squelette(s) de créature lu(s) en {:.0?}, pour {} pièce(s) de corps.",
+                list.len() - 1,
+                started.elapsed(),
+                of_model.len()
+            );
+        }
+        Rigs { list, of_model }
+    }
+
+    /// Le rang du squelette qui porte ce modèle, ou `None` pour une créature sans squelette lisible.
+    pub fn rank_of(&self, model: &str) -> Option<usize> {
+        self.of_model.get(model).copied().unwrap_or(Some(0))
+    }
+
+    /// Le squelette qui porte ce modèle.
+    pub fn for_model(&self, model: &str) -> Option<&Arc<Rig>> {
+        self.rank_of(model).map(|rank| &self.list[rank])
+    }
+
+    pub fn human(&self) -> &Arc<Rig> {
+        &self.list[0]
+    }
 }
 
 impl Rig {
@@ -518,7 +571,27 @@ impl Rig {
             eprintln!("[World] Cycle de marche introuvable : les habitants tiendront leur marque.");
         }
 
-        Some(Rig { rest: skeleton.rest_pose(), head, skeleton, idle, moves })
+        Some(Rig { human: true, rest: skeleton.rest_pose(), head, skeleton, idle, moves })
+    }
+
+    /// Le squelette d'une créature (`CREA` `MODL`, chemin depuis `Meshes\`), et ses séquences,
+    /// rangées à côté de lui. `None` si le squelette ou la séquence de repos manque.
+    pub fn creature(vfs: &VirtualFileSystem, skeleton_path: &str) -> Option<Rig> {
+        let bones = vfs.read_mesh(skeleton_path).ok()?;
+        let skeleton = nif::parse_skeleton(&bones)
+            .inspect_err(|e| eprintln!("[World] Squelette de créature illisible ({skeleton_path}) : {e}"))
+            .ok()?;
+        let folder = match skeleton_path.rfind(['\\', '/']) {
+            Some(end) => format!(r"meshes\{}", &skeleton_path[..end]),
+            None => "meshes".to_string(),
+        };
+        let moves = animator::Moves::load_creature(vfs, &skeleton, &folder);
+        let Some(idle) = moves.get(animator::Build::Male, animator::Group::Idle).map(|c| c.animation.clone()) else {
+            eprintln!("[World] Créature sans séquence de repos : {folder}");
+            return None;
+        };
+        let head = skeleton.descendants(HEAD_BONE);
+        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -661,6 +734,8 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Ve
 
 /// Un morceau de corps prêt à être déformé : sa géométrie de repos et son matériau.
 pub(super) struct Part {
+    /// Rang dans [`Rigs::list`] du squelette qui le porte.
+    pub(super) rig: usize,
     pub(super) positions: Vec<[f32; 3]>,
     pub(super) normals: Vec<[f32; 3]>,
     /// Sommets complets au repos. La déformation n'en réécrit que position et normale — l'UV et
@@ -678,6 +753,8 @@ pub(super) struct Part {
 
 /// Une tenue : les morceaux qui la composent, et de quoi la borner.
 struct Outfit {
+    /// Rang dans [`Rigs::list`] de son squelette.
+    rig: usize,
     /// Rangs dans `Cast::parts`. Plusieurs tenues partagent les mêmes morceaux — deux gardes en
     /// uniforme portent le même manteau —, donc rien n'est dupliqué ici.
     parts: Vec<usize>,
@@ -698,6 +775,12 @@ struct Outfit {
 pub struct Cast {
     /// Partagé avec les cellules closes : chacune a sa propre scène, mais un seul squelette.
     rig: Arc<Rig>,
+    /// Le même, et ceux des créatures de la scène.
+    rigs: Rigs,
+    /// La distribution est à refaire : un habitant a disparu, est revenu, ou est mort.
+    dirty: bool,
+    /// [`Cast::sync`] est déjà passé une fois.
+    synced: bool,
     /// Tous les morceaux de corps rencontrés, sans doublon.
     parts: Vec<Part>,
     outfits: Vec<Outfit>,
@@ -740,6 +823,37 @@ fn build_of(who: &people::Person) -> animator::Build {
         true => animator::Build::Female,
         false => animator::Build::Male,
     }
+}
+
+/// Combien de temps met un mort pour s'effondrer, en secondes.
+const FALL: f32 = 0.6;
+
+/// Ce qu'un mort a fait de sa chute, de 0 (debout) à 1 (au sol).
+fn fallen(presence: people::Presence) -> Option<f32> {
+    match presence {
+        people::Presence::Fallen(since) => Some((since / FALL).clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
+
+/// Couche un corps sur le flanc : une rotation d'un quart de tour autour de l'axe du regard (le
+/// +Y du modèle), au ras des pieds, relevée de `lift` pour que le flanc repose sur le sol au lieu
+/// de s'y enfoncer. `progress` va de 0 (debout) à 1 (couché). Le moteur d'origine confie la chute
+/// à la physique ; en attendant un ragdoll, le corps bascule d'un bloc, dans la pose où il était.
+fn topple(matrix: [[f32; 4]; 4], progress: f32, lift: f32) -> [[f32; 4]; 4] {
+    // Une chute accélère : lente au départ, rapide à l'arrivée.
+    let eased = progress * progress;
+    let angle = eased * std::f32::consts::FRAC_PI_2;
+    let (sin, cos) = angle.sin_cos();
+    // Dans le repère du modèle, colonne par colonne : x' = (cos, 0, -sin), z' = (sin, 0, cos),
+    // puis la levée le long du +Z du monde, ramenée dans le repère du modèle.
+    let local: [[f32; 4]; 4] = [
+        [cos, 0.0, -sin, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [sin, 0.0, cos, 0.0],
+        [0.0, 0.0, lift * eased, 1.0],
+    ];
+    std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| matrix[k][r] * local[c][k]).sum()))
 }
 
 /// Une rotation pure d'angle `angle` autour d'un axe unitaire.
@@ -835,7 +949,12 @@ impl Cast {
 
     /// Chaque habitant par sa référence, et où il se tient.
     pub fn residents(&self) -> Vec<(u32, [f32; 3])> {
-        self.crowd.people().iter().map(|who| (who.reference, who.position)).collect()
+        self.crowd
+            .people()
+            .iter()
+            .filter(|who| who.presence != people::Presence::Absent)
+            .map(|who| (who.reference, who.position))
+            .collect()
     }
 
     /// Envoie un habitant vers un but, ou le fixe sur place : voir [`Crowd::direct`].
@@ -862,7 +981,7 @@ impl Cast {
         // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
         // et non sur celles de l'image précédente.
         self.crowd.stir(&self.navigation, eye, hour, self.rig.pace(), dt);
-        if self.crowd.restage(eye) {
+        if self.crowd.restage(eye) || std::mem::take(&mut self.dirty) {
             self.recast(renderer, eye);
         }
         // Ceux qui marchent hors de la scène n'ont que leur statue : il faut la déplacer avec eux,
@@ -877,13 +996,13 @@ impl Cast {
 
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
         // sommets par image sont le poste dominant du coût de la scène animée.
-        let Cast { parts, rig, filled, skinned, .. } = self;
+        let Cast { parts, rigs, filled, skinned, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
             .for_each(|(out, filled)| {
                 let Some((rank, part)) = *filled else { return };
-                skin_part(&parts[part], rig, &poses[rank], out);
+                skin_part(&parts[part], &rigs.list[parts[part].rig], &poses[rank], out);
             });
 
         // Le téléversement, lui, reste en série : il passe par la file du GPU. La matrice suit les
@@ -908,7 +1027,9 @@ impl Cast {
     /// recalcul de la sphère de la grappe qui l'héberge — et la Mojave en compte sept cents.
     fn follow(&mut self, renderer: &mut Renderer) {
         for person in 0..self.crowd.people().len() {
-            if !self.crowd.people()[person].is_walking() || self.hidden.contains(&person) {
+            let who = &self.crowd.people()[person];
+            let falling = fallen(who.presence).is_some_and(|p| p < 1.0);
+            if !(who.is_walking() || falling) || self.hidden.contains(&person) {
                 continue;
             }
             let (matrix, sphere) = self.statue(person);
@@ -929,12 +1050,16 @@ impl Cast {
             .map(|person| {
                 self.spheres.push(self.statue(person).1);
                 let who = &self.crowd.people()[person];
+                let rig = self.rig_of(person);
                 let pose = match self.animators.get(person) {
-                    Some((animator, _)) => animator.pose(&self.rig.moves, build_of(who), &self.rig.skeleton),
-                    None => animation::local_pose(&self.rig.skeleton, &self.rig.idle, self.rig.idle.start),
+                    Some((animator, _)) => animator.pose(&rig.moves, self.build(person), &rig.skeleton),
+                    None => animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start),
                 };
-                let mut world = self.rig.skeleton.to_world(&pose);
-                self.glance(&mut world, person, eye);
+                let mut world = rig.skeleton.to_world(&pose);
+                // Un mort ne suit plus personne du regard.
+                if rig.human && who.presence == people::Presence::Here {
+                    self.glance(&mut world, person, eye);
+                }
                 world
             })
             .collect()
@@ -961,16 +1086,25 @@ impl Cast {
             return;
         }
         for &person in self.crowd.on_stage() {
+            let rig = &self.rigs.list[self.outfits[self.crowd.people()[person].body].rig];
+            let build = match rig.human {
+                true => build_of(&self.crowd.people()[person]),
+                false => animator::Build::Male,
+            };
             let (Some(who), Some((animator, last))) =
                 (self.crowd.people().get(person), self.animators.get_mut(person))
             else {
                 continue;
             };
+            // Un mort reste dans la pose où il est tombé.
+            if who.presence != people::Presence::Here {
+                continue;
+            }
             let turned = (who.yaw - *last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             *last = who.yaw;
             let motion = animator::Motion { speed: who.speed, heading: 0.0, turn: -turned / dt };
-            animator.step(&self.rig.moves, build_of(who), motion, dt);
+            animator.step(&rig.moves, build, motion, dt);
         }
     }
 
@@ -1060,11 +1194,12 @@ impl Cast {
                 continue;
             }
             let who = self.crowd.people()[person].clone();
+            let placed = self.statue(person).0;
             for index in 0..parts {
                 let part = self.outfits[outfit].parts[index];
-                let Cast { parts: catalogue, rig, skinned, .. } = self;
+                let Cast { parts: catalogue, rigs, skinned, .. } = self;
                 let source = &catalogue[part];
-                skin_part(source, rig, &poses[rank], &mut skinned[slot]);
+                skin_part(source, &rigs.list[source.rig], &poses[rank], &mut skinned[slot]);
 
                 let mut instance = shaders::create_instance_raw(
                     who.position,
@@ -1073,6 +1208,7 @@ impl Cast {
                     source.alpha_threshold,
                     source.flags,
                 );
+                instance.model_matrix = placed;
                 instance.tint[3] = source.opacity;
                 instance.emissive = source.emissive;
                 renderer.fill_cast_slot(
@@ -1116,7 +1252,7 @@ impl Cast {
     /// repos ; `fade` la distance de disparition et la largeur du fondu d'une tenue de ce rayon.
     /// Les emplacements de rendu ne sont pas encore réservés : c'est le rôle de [`Cast::reserve`].
     pub(super) fn assemble<'a>(
-        rig: Arc<Rig>,
+        rigs: Rigs,
         models: impl IntoIterator<Item = (&'a str, &'a [NifSubMesh], &'a [RestShape])>,
         texture_of: &dyn Fn(&str) -> Option<Arc<wgpu::BindGroup>>,
         without_alpha: &HashSet<String>,
@@ -1134,6 +1270,9 @@ impl Cast {
 
         for (path, submeshes, rest) in models {
             let mut mine = Vec::new();
+            // Une créature dont le squelette n'a pas pu être lu ne monte pas en scène : sa peau ne
+            // saurait à quels os se tenir.
+            let Some(rig) = rigs.rank_of(path) else { continue };
             for shape in rest {
                 let sub = &submeshes[shape.sub];
                 let Some(texture) = sub.material.diffuse.as_deref().and_then(texture_of) else {
@@ -1150,6 +1289,7 @@ impl Cast {
                 // rangée autour de l'origine, à mille unités de la tête qui la porte.
                 bounds.push(submesh_bounds(sub));
                 parts.push(Part {
+                    rig,
                     positions: shape.positions.clone(),
                     normals: shape.normals.clone(),
                     vertices: build_vertices_swaying(sub, Sway::None),
@@ -1188,6 +1328,7 @@ impl Cast {
             );
         }
 
+        let catalogue_rig: Vec<usize> = parts.iter().map(|part| part.rig).collect();
         let outfits: Vec<Outfit> = people
             .wardrobe
             .iter()
@@ -1216,7 +1357,8 @@ impl Cast {
                     * 1.25;
                 let radius = radius.max(1.0);
                 let (fade_to, fade_band) = fade(radius);
-                Outfit { parts, center, radius, fade_to, fade_band }
+                let rig = parts.first().map_or(0, |&part| catalogue_rig[part]);
+                Outfit { rig, parts, center, radius, fade_to, fade_band }
             })
             .collect();
 
@@ -1228,10 +1370,17 @@ impl Cast {
         let animators = crowd
             .people()
             .iter()
-            .map(|who| (animator::Animator::new(&rig.moves, build_of(who), who.phase), who.yaw))
+            .map(|who| {
+                let rig = &rigs.list[outfits.get(who.body).map_or(0, |o| o.rig)];
+                let build = if rig.human { build_of(who) } else { animator::Build::Male };
+                (animator::Animator::new(&rig.moves, build, who.phase), who.yaw)
+            })
             .collect();
         Cast {
-            rig,
+            rig: rigs.human().clone(),
+            rigs,
+            dirty: true,
+            synced: false,
             parts,
             outfits,
             animators,
@@ -1254,18 +1403,78 @@ impl Cast {
     }
 
     /// La matrice et la sphère qu'un habitant a quand il n'est pas en scène.
+    ///
+    /// Un absent est écrasé sur place, un mort couché sur le flanc.
     fn statue(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
         let who = &self.crowd.people()[person];
         let instance =
             shaders::create_instance_raw(who.position, [0.0, 0.0, who.yaw], who.scale, 0.0, 0);
         let outfit = &self.outfits[who.body];
-        (
-            instance.model_matrix,
-            (
-                transform_point(&instance.model_matrix, outfit.center),
-                outfit.radius * who.scale.abs().max(1e-3),
-            ),
-        )
+        let sphere = (
+            transform_point(&instance.model_matrix, outfit.center),
+            outfit.radius * who.scale.abs().max(1e-3),
+        );
+        let matrix = match (who.presence, fallen(who.presence)) {
+            (people::Presence::Absent, _) => crushed(who.position),
+            // La levée : de quoi poser le flanc sur le sol, un sixième de la hauteur du corps.
+            (_, Some(progress)) => topple(instance.model_matrix, progress, outfit.center[2] / 3.0),
+            _ => instance.model_matrix,
+        };
+        // Couché, le corps s'étend sur le côté : la sphère grandit d'autant.
+        let sphere = match who.presence {
+            people::Presence::Fallen(_) => (sphere.0, sphere.1 * 1.5),
+            _ => sphere,
+        };
+        (matrix, sphere)
+    }
+
+    /// Le squelette de cet habitant : celui des humanoïdes, ou celui de sa créature.
+    fn rig_of(&self, person: usize) -> &Rig {
+        &self.rigs.list[self.outfits[self.crowd.people()[person].body].rig]
+    }
+
+    /// La morphologie dont cet habitant prend les pas. Une créature n'en a qu'une.
+    fn build(&self, person: usize) -> animator::Build {
+        match self.rig_of(person).human {
+            true => build_of(&self.crowd.people()[person]),
+            false => animator::Build::Male,
+        }
+    }
+
+    /// Met chaque habitant dans l'état que les scripts lui donnent : là ou absent (`Enable`,
+    /// `Disable`, et ceux qui sont désactivés au départ), vivant ou mort. Rend combien ont changé.
+    ///
+    /// Une statue suit aussitôt ; la scène animée se redistribue à l'image suivante.
+    pub fn sync(
+        &mut self,
+        renderer: &mut Renderer,
+        present: impl Fn(u32) -> bool,
+        dead: impl Fn(u32) -> bool,
+    ) -> usize {
+        let mut changed = 0;
+        // La première fois, chaque statue qui n'est pas debout est remise à sa place : celles des
+        // désactivés au départ ont été posées au chargement comme les autres.
+        let first = !std::mem::replace(&mut self.synced, true);
+        for person in 0..self.crowd.people().len() {
+            let reference = self.crowd.people()[person].reference;
+            if reference == 0 {
+                continue;
+            }
+            let moved = self.crowd.set_presence(person, present(reference), dead(reference));
+            let standing = self.crowd.people()[person].presence == people::Presence::Here;
+            if !moved && !(first && !standing) {
+                continue;
+            }
+            changed += 1;
+            if !self.hidden.contains(&person) {
+                let (matrix, sphere) = self.statue(person);
+                renderer.move_body(self.handle_base + person as u32, matrix, sphere);
+            }
+        }
+        if changed > 0 {
+            self.dirty = true;
+        }
+        changed
     }
 }
 
@@ -1301,6 +1510,8 @@ pub(super) struct PeopleStats {
     /// C'est le seul lien entre un habitant et sa statue, et il permet de l'escamoter le temps
     /// qu'il est animé — faute de quoi on le verrait deux fois, immobile et vivant.
     wearers: HashMap<String, Vec<usize>>,
+    /// Le squelette de chaque pièce de créature, par chemin de modèle.
+    pub(super) skeletons: HashMap<String, String>,
 }
 
 impl PeopleStats {
@@ -1359,6 +1570,8 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
 #[derive(Default, Clone)]
 pub(super) struct Dressed {
     pub models: Vec<String>,
+    /// Le squelette d'une créature (`MODL`), qui porte ses pièces ; `None` pour un humanoïde.
+    pub skeleton: Option<String>,
     pub clothed: bool,
     pub creature: bool,
     /// Nom affiché du personnage, pour dire qui peuple la zone.
@@ -1401,8 +1614,15 @@ pub(super) fn dress_actor(
 
     // Une créature porte son maillage entier : ni race ni vêtements à composer.
     let Some(race) = contents.races.get(&actor.race) else {
+        // Le squelette ne porte aucune géométrie : ce sont les pièces de `NIFZ` qu'on dessine.
+        // Sans elles, le modèle tel quel, comme avant qu'on sache les lire.
+        let models = match actor.parts.is_empty() {
+            false => actor.parts.clone(),
+            true => Vec::from_iter((!actor.model.is_empty()).then(|| actor.model.clone())),
+        };
         return Dressed {
-            models: Vec::from_iter((!actor.model.is_empty()).then(|| actor.model.clone())),
+            skeleton: (!actor.parts.is_empty()).then(|| actor.model.clone()),
+            models,
             creature: !actor.model.is_empty(),
             clothed: false,
             name: actor.name.clone(),
@@ -1489,6 +1709,7 @@ pub(super) fn dress_actor(
     }
     Dressed {
         models,
+        skeleton: None,
         clothed,
         creature: false,
         name: actor.name.clone(),
@@ -1533,7 +1754,16 @@ pub(super) fn enlist(
     );
     who.female = dressed.female;
     who.reference = actor_ref.form_id;
+    // Désactivé au départ : absent jusqu'à ce qu'un script le fasse paraître.
+    if actor_ref.initially_disabled {
+        who.presence = people::Presence::Absent;
+    }
     people.crowd.push(who);
+    if let Some(skeleton) = &dressed.skeleton {
+        for model in &dressed.models {
+            people.skeletons.insert(model.clone(), skeleton.clone());
+        }
+    }
 
     for model in &dressed.models {
         by_model
@@ -1587,9 +1817,10 @@ fn place_actors(
         if actor_ref.worldspace != worldspace_id || !in_region(&actor_ref.position) {
             continue;
         }
-        if actor_ref.initially_disabled && !config.include_disabled {
-            continue;
-        }
+        // Les désactivés au départ montent aussi : un script les fera paraître (les geckos du
+        // tutoriel de Sunny Smiles, que l'étape 25 de VCG02 active). C'est la machine qui dit
+        // ensuite qui est là — voir `Cast::sync`.
+        let _ = config.include_disabled;
 
         let outfit = outfits
             .entry(actor_ref.base_id)
@@ -1626,7 +1857,16 @@ fn place_actors(
         who.female = outfit.female;
         who.reference = actor_ref.form_id;
         who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks);
+        // Absent jusqu'à ce que la machine dise le contraire.
+        if actor_ref.initially_disabled {
+            who.presence = people::Presence::Absent;
+        }
         stats.crowd.push(who);
+        if let Some(skeleton) = &outfit.skeleton {
+            for model in &outfit.models {
+                stats.skeletons.insert(model.clone(), skeleton.clone());
+            }
+        }
 
         for model in &outfit.models {
             by_model
@@ -2335,7 +2575,9 @@ pub fn load_world(
     // Le squelette et l'animation de repos se lisent une fois pour toute la carte, puis servent à
     // chaque corps rencontré. Les mettre en pose ici, dans le travail parallèle, coûte quelques
     // millisecondes ; le faire à chaque image en coûterait autant par personnage.
-    let rig = Rig::load(vfs);
+    // Le squelette des humanoïdes, et celui de chaque sorte de créature de la zone : une pièce de
+    // gecko se pose sur le squelette du gecko.
+    let rigs = Rig::load(vfs).map(|rig| Rigs::load(Arc::new(rig), vfs, &people.skeletons));
     let posed = std::sync::atomic::AtomicUsize::new(0);
     let tints = face::SkinTints::new(by_model.keys().map(String::as_str));
     let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
@@ -2351,7 +2593,7 @@ pub fn load_world(
                 Err(reason) => return Err((model_path, reason)),
             };
             let mut rest = Vec::new();
-            if let Some(rig) = &rig {
+            if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&model_path)) {
                 let on_head = on_head.contains(&model_path);
                 // La posture d'origine est mise de côté **avant** la pose, qui l'écrase : c'est
                 // elle, et elle seule, que les matrices de la peau savent défaire.
@@ -2393,7 +2635,7 @@ pub fn load_world(
     if unreadable.len() > 10 {
         eprintln!("[World]   ... et {} autre(s).", unreadable.len() - 10);
     }
-    match (rig.as_ref(), posed.into_inner()) {
+    match (rigs.as_ref().map(Rigs::human), posed.into_inner()) {
         (Some(rig), posed) if posed > 0 => println!(
             "[World] Squelette : {} os, {posed} forme(s) mise(s) dans la pose '{}'.",
             rig.skeleton.bones.len(),
@@ -3130,9 +3372,9 @@ pub fn load_world(
 
     // Le petit théâtre des habitants proches. Ses emplacements se réservent avant le tri des lots,
     // qui est aussi ce qui construit leur index — après, ils seraient introuvables.
-    let cast = rig.map(|rig| {
+    let cast = rigs.map(|rigs| {
         let mut cast = Cast::assemble(
-            Arc::new(rig),
+            rigs,
             prepared.iter().map(|m| (m.path.as_str(), &m.submeshes[..], &m.rest[..])),
             &|path| texture_groups.get(path).cloned(),
             &textures_without_alpha,
@@ -5197,3 +5439,4 @@ mod tests {
         }
     }
 }
+

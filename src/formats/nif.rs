@@ -657,8 +657,11 @@ struct SplineInterpolator {
     channels: [(u32, f32, f32); 3],
 }
 
-/// Rang qui signifie « ce canal n'a pas de points de contrôle ».
-const NO_CONTROL_POINTS: u32 = u32::MAX;
+/// Rangs qui signifient « ce canal n'a pas de points de contrôle ». `nif.xml` donne `0xFFFF` comme
+/// valeur par défaut de ces poignées, et les séquences des créatures l'emploient : la queue du gecko
+/// (`mtidle.kf`) n'a pas de translation, et aucun os de ses séquences n'a d'échelle. Les
+/// séquences humaines écrivent `u32::MAX`.
+const NO_CONTROL_POINTS: [u32; 2] = [u32::MAX, 0xFFFF];
 
 /// Décode un `NiBSplineCompTransformInterpolator`.
 ///
@@ -737,7 +740,10 @@ fn spline_channel<const N: usize>(
     points: usize,
     still: &[[f32; N]],
 ) -> Curve<N> {
-    if offset == NO_CONTROL_POINTS || points <= SPLINE_DEGREE {
+    // Un coefficient qui n'est pas un nombre — `-FLT_MAX` ou pire — dit lui aussi que le canal est
+    // vide : le lire donnerait un os envoyé à l'infini.
+    let sane = bias.is_finite() && multiplier.is_finite() && bias.abs() < 1e30 && multiplier.abs() < 1e30;
+    if NO_CONTROL_POINTS.contains(&offset) || points <= SPLINE_DEGREE || !sane {
         return match still.first() {
             Some(&value) => Curve::Fixed(value),
             None => Curve::Silent,

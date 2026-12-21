@@ -90,9 +90,23 @@ impl Duty {
     }
 }
 
+/// Si un habitant est là, et en quel état : c'est ce que les scripts en ont décidé.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Presence {
+    #[default]
+    Here,
+    /// Désactivé (`Disable`, ou désactivé au départ comme les geckos du tutoriel de Sunny
+    /// Smiles) : ni dessiné, ni visé, ni mené.
+    Absent,
+    /// Mort, depuis tant de secondes : il ne bouge plus et s'effondre, puis reste au sol.
+    Fallen(f32),
+}
+
 /// Un habitant, tel que le moteur le fait vivre.
 #[derive(Debug, Clone)]
 pub struct Person {
+    /// Là, absent, ou mort. Voir [`Presence`].
+    pub presence: Presence,
     /// Où il se tient, en coordonnées monde.
     pub position: [f32; 3],
     /// Vers où il regarde, en radians, comme la référence `ACHR` le donne.
@@ -138,6 +152,7 @@ impl Person {
             .iter()
             .fold(identity, |acc, v| acc.wrapping_mul(2_654_435_761).wrapping_add(v.to_bits()));
         Person {
+            presence: Presence::Here,
             position,
             yaw,
             scale,
@@ -382,6 +397,33 @@ impl Crowd {
     /// Fait avancer l'horloge commune.
     pub fn advance(&mut self, dt: f32) {
         self.clock += dt;
+        for person in self.people.iter_mut() {
+            if let Presence::Fallen(since) = &mut person.presence {
+                *since += dt;
+            }
+        }
+    }
+
+    /// Dit si l'habitant de ce rang est là et vivant, et rend `true` si son état a changé. Un mort
+    /// garde son compte de secondes ; un absent qui revient repart vivant, ou déjà au sol s'il
+    /// était mort.
+    pub fn set_presence(&mut self, number: usize, present: bool, dead: bool) -> bool {
+        let Some(person) = self.people.get_mut(number) else { return false };
+        let next = match (present, dead, person.presence) {
+            (false, _, _) => Presence::Absent,
+            (true, true, Presence::Fallen(since)) => Presence::Fallen(since),
+            // Mort sans qu'on l'ait vu tomber — tué ailleurs, ou à l'arrivée d'une partie : il
+            // est déjà au sol.
+            (true, true, Presence::Absent) => Presence::Fallen(f32::INFINITY),
+            (true, true, Presence::Here) => Presence::Fallen(0.0),
+            (true, false, _) => Presence::Here,
+        };
+        let changed = next != person.presence;
+        if changed && next != Presence::Here {
+            person.speed = 0.0;
+        }
+        person.presence = next;
+        changed
     }
 
     /// Fait vaquer à leurs occupations les habitants assez proches, et dit combien marchent.
@@ -400,7 +442,7 @@ impl Crowd {
         let mut walking = 0;
         for person in self.people.iter_mut() {
             let squared: f32 = (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
-            if squared > LIVE_RADIUS * LIVE_RADIUS {
+            if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here {
                 person.speed = 0.0;
                 continue;
             }
@@ -418,6 +460,9 @@ impl Crowd {
     pub fn restage(&mut self, eye: [f32; 3]) -> bool {
         self.ranked.clear();
         for (number, person) in self.people.iter().enumerate() {
+            if person.presence == Presence::Absent {
+                continue;
+            }
             let squared: f32 =
                 (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
             // Déjà en scène : on le garde un peu au-delà du rayon d'entrée.

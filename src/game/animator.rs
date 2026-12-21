@@ -329,6 +329,23 @@ impl Moves {
         Moves { clips, armed, actions, upper: upper_body(skeleton) }
     }
 
+    /// Les séquences d'une créature, rangées dans le dossier de son squelette : repos et pivots à la
+    /// racine (`mtidle.kf`, `mtturnleft.kf`), pas dans `locomotion` (`mtforward.kf`,
+    /// `mtfastforward.kf` pour le gecko). Une seule morphologie, rangée sous [`Build::Male`].
+    pub fn load_creature(vfs: &VirtualFileSystem, skeleton: &Skeleton, folder: &str) -> Moves {
+        let mut clips = HashMap::new();
+        for group in Group::ALL {
+            let path = match group.moves() {
+                true => format!(r"{folder}\locomotion\mt{}.kf", group.stem()),
+                false => format!(r"{folder}\mt{}.kf", group.stem()),
+            };
+            if let Some(clip) = read_clip(vfs, skeleton, &path) {
+                clips.insert((Build::Male, group), clip);
+            }
+        }
+        Moves { clips, upper: upper_body(skeleton), ..Moves::default() }
+    }
+
     /// Combien de séquences d'arme ont été lues : pas, pivots, et actions.
     pub fn armed_len(&self) -> usize {
         self.armed.len() + self.actions.len()

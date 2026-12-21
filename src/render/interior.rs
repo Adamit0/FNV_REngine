@@ -144,15 +144,20 @@ pub fn mount(
     // vêtements portés remplacent ce qu'ils couvrent — puis rejoint `by_model` comme un meuble :
     // c'est sa statue, qu'il garde tant qu'il n'est pas en scène.
     for actor_ref in &interior.actors {
-        if actor_ref.initially_disabled {
-            continue;
+        // Un désactivé au départ rejoint la foule, absent : c'est la machine qui dira quand il
+        // paraît. Il n'est rien d'autre ici tant qu'il n'a pas paru.
+        if !actor_ref.initially_disabled {
+            stats.references += 1;
+            collect(contents, machine, actor_ref, &mut reachables, &mut lights, &mut emitters, &mut stats);
         }
-        stats.references += 1;
-        collect(contents, machine, actor_ref, &mut reachables, &mut lights, &mut emitters, &mut stats);
         world::enlist(contents, actor_ref, &mut by_model, &mut on_head, &mut people);
     }
     stats.actors = people.population();
     stats.actors_without_body = people.without_body();
+
+    // Les squelettes : celui des humanoïdes, et celui de chaque sorte de créature de la pièce
+    // (Rex, chez le King).
+    let rigs = rig.map(|rig| world::Rigs::load(rig.clone(), vfs, &people.skeletons));
 
     // --- Maillages, en parallèle ---
     let tints = super::face::SkinTints::new(by_model.keys().map(String::as_str));
@@ -175,7 +180,7 @@ pub fn mount(
             // La posture d'origine d'un corps est mise de côté avant la pose, qui l'écrase : c'est
             // d'elle que la scène animée repart à chaque image.
             let mut rest = Vec::new();
-            if let Some(rig) = rig {
+            if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&path)) {
                 let on_head = on_head.contains(&path);
                 if people.wearers(&path).is_some() {
                     rest = world::rest_shapes(rig, &model, on_head);
@@ -344,11 +349,11 @@ pub fn mount(
     // La scène animée, dont les emplacements se réservent avant le tri des lots, qui est aussi ce
     // qui construit leur index. Pas de plan de marche : les maillages de navigation des pièces ne
     // sont pas lus, et leurs habitants respirent à leur place en suivant le joueur du regard.
-    let cast = match rig {
-        Some(rig) if people.population() > 0 => {
+    let cast = match rigs {
+        Some(rigs) if people.population() > 0 => {
             let textures = &renderer.textures;
             let mut cast = Cast::assemble(
-                rig.clone(),
+                rigs,
                 prepared.iter().map(|m| (m.path.as_str(), &m.submeshes[..], &m.rest[..])),
                 &|path| textures.get(path),
                 &opaque_textures,
