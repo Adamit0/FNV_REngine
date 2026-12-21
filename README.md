@@ -73,6 +73,23 @@ et 256 × 256. Les images à un seul niveau, les menus et les polices gardent
 leur taille. Dans `[Display]`, `iTexMipMapSkip` vaut 0 pour **Élevée**, 1 pour
 **Normale** et 2 pour **Basse**.
 
+**Local x2** (expérimental) ajoute un niveau de détail aux textures de couleur
+BC1 opaques des objets proches. Le moteur affiche d’abord les originaux. Un fil
+de calcul compare ensuite le filtre au bilinéaire sur trois niveaux connus de
+chaque DDS. En cas de doute, le moteur garde l’original. Les normales, la
+transparence et les menus restent inchangés. Le filtre traite les dimensions
+multiples de 32 entre 32 et 1024, avec au moins quatre niveaux. La scène accepte
+au plus 128 Mio de blocs BC1 supplémentaires.
+
+Pour l’activer dans `Display.ini`, réglez `iTexMipMapSkip=0` et
+`bTextureUpscale=1` dans `[Display]`. Le cache `Textures/x2` du profil
+REngine garde les résultats récents sur disque (512 Mio par défaut,
+`iTextureCacheMiB` de 16 à 8192). Vous pouvez effacer ce cache moteur fermé.
+Les fichiers du jeu restent intacts. Pour comparer avec **Élevée**, repassez
+à `bTextureUpscale=0` et rechargez la scène. `--screenshot` et `--bench`
+attendent le traitement jusqu’à 60 secondes avant la capture ou la mesure.
+En jeu, même avec F2, le rendu continue pendant le calcul.
+
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
 enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous
 `Documents/My Games/FalloutNV/REngine` du profil courant. Les réglages de départ

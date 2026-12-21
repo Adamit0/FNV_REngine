@@ -3214,6 +3214,9 @@ impl ApplicationHandler for App {
                 event_loop.exit();
                 return;
             };
+            // Après le chargement seulement, hors chronométrage. En jeu,
+            // y compris pour F2, attendre ici figerait la fenêtre.
+            renderer.settle_textures();
             if let Some(path) = self.opts.screenshot.clone() {
                 if self.wake.is_none() && !talking {
                     let hour = self.scene.sky.hour();

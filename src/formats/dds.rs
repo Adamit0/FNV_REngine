@@ -162,7 +162,7 @@ fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
 /// Les seize codes tiennent dans un `u32`, deux bits chacun. `bits & (bits >> 1)` met à 1 le bit
 /// de poids faible de chaque paire dont les deux bits valent 1 — c'est-à-dire du code 3 ; le
 /// masque ne garde ensuite que les positions paires, celles des poids faibles.
-fn bc1_punches_a_hole(level: &[u8]) -> bool {
+pub(crate) fn bc1_punches_a_hole(level: &[u8]) -> bool {
     const BLOCK: usize = 8;
     const LOW_BITS: u32 = 0x5555_5555;
 

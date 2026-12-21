@@ -18,6 +18,10 @@ use std::sync::Arc;
 
 use crate::formats::dds::{self, DdsFormat};
 
+mod cache;
+mod filter;
+mod upscale;
+
 // Une image de menu peut aussi servir au décor, avec une autre résolution.
 pub(super) const UI_PREFIX: &str = "ui:";
 
@@ -90,6 +94,7 @@ pub struct TextureManager {
     // deux objets chargés dans la même pièce pourraient avoir des qualités différentes.
     mip_skip: u32,
     pub(super) next_mip_skip: u32,
+    pub(super) upscale: upscale::Loader,
 }
 
 impl TextureManager {
@@ -141,6 +146,7 @@ impl TextureManager {
             uploaded_bytes: 0,
             mip_skip: 0,
             next_mip_skip: 0,
+            upscale: upscale::Loader::default(),
         }
     }
 
@@ -204,21 +210,34 @@ impl TextureManager {
             return existing.clone();
         }
 
-        let Some(view) = self.upload(device, queue, key, prepared) else {
+        let Some(bind_group) = self.bind(device, queue, key, &prepared, None) else {
             return self.default.clone();
         };
 
-        let bind_group = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        if let PreparedTexture::Dds(image) = &prepared {
+            self.upscale.offer(key, image);
+        }
+        self.cache.insert(key.to_string(), bind_group.clone());
+        bind_group
+    }
+
+    fn bind(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        prepared: &PreparedTexture,
+        extra: Option<&[u8]>,
+    ) -> Option<Arc<wgpu::BindGroup>> {
+        let view = self.upload_levels(device, queue, key, prepared, extra)?;
+        Some(Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(key),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
-        }));
-
-        self.cache.insert(key.to_string(), bind_group.clone());
-        bind_group
+        })))
     }
 
     /// Uploade une texture et rend sa vue, sans bind group ni cache.
@@ -233,9 +252,20 @@ impl TextureManager {
         key: &str,
         prepared: PreparedTexture,
     ) -> Option<wgpu::TextureView> {
+        self.upload_levels(device, queue, key, &prepared, None)
+    }
+
+    fn upload_levels(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        prepared: &PreparedTexture,
+        extra: Option<&[u8]>,
+    ) -> Option<wgpu::TextureView> {
         // Le tri des transparences a déjà vu l'alpha du niveau d'origine.
         // La réduction ne change que la texture créée, sans recopier ses pixels.
-        let (format, width, height, levels) = match &prepared {
+        let (format, width, height, levels) = match prepared {
             PreparedTexture::Dds(img) => {
                 let levels = mip_levels(img, key, self.mip_skip)?;
                 let (w, h, _) = img.mip(levels.start as usize)?;
@@ -245,14 +275,16 @@ impl TextureManager {
                 (wgpu::TextureFormat::Rgba8UnormSrgb, *width, *height, 0..1)
             }
         };
-        if width == 0 || height == 0 {
+        let offset = u32::from(extra.is_some());
+        let (width, height) = (width.checked_mul(1 + offset)?, height.checked_mul(1 + offset)?);
+        if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d {
             return None;
         }
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(key),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: levels.len() as u32,
+            mip_level_count: levels.len() as u32 + offset,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -260,11 +292,15 @@ impl TextureManager {
             view_formats: &[],
         });
 
-        match &prepared {
+        if let Some(level) = extra {
+            write_level(queue, &texture, 0, width, height, level, DdsFormat::Bc1);
+            self.uploaded_bytes += level.len() as u64;
+        }
+        match prepared {
             PreparedTexture::Dds(img) => {
                 for (target, source) in levels.enumerate() {
                     let (w, h, data) = img.mip(source as usize)?;
-                    write_level(queue, &texture, target as u32, w, h, data, img.format);
+                    write_level(queue, &texture, target as u32 + offset, w, h, data, img.format);
                     self.uploaded_bytes += data.len() as u64;
                 }
             }
@@ -283,6 +319,7 @@ impl TextureManager {
         self.cache.clear();
         self.uploaded_bytes = 0;
         self.mip_skip = self.next_mip_skip;
+        self.upscale.clear(self.supports_bc && self.mip_skip == 0);
     }
 }
 
