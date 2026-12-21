@@ -146,6 +146,37 @@ impl Vigor {
         }
     }
 
+    /// Les boutons des autres pages restent dans le modèle, retournés ou derrière la page
+    /// visible. Un clic sur eux ou pendant une transition ne commande pas la page suivante.
+    pub fn click(&mut self, button: &str) -> Outcome {
+        if self.turning.is_some() {
+            return Outcome::Nothing;
+        }
+        let input = match button {
+            "LookInside_Btn" if self.page == 0 => Input::Next,
+            "P1_LT_Btn" if self.page > 0 => Input::Previous,
+            "P1_RT_Btn" if self.page > 0 => Input::Next,
+            "P1_Increase_Btn" if self.page > 0 => Input::Increase,
+            "P1_Decrease_Btn" if self.page > 0 => Input::Decrease,
+            "AllDone_Btn" if self.page == REVIEW => Input::Done,
+            _ if self.page == REVIEW => {
+                let Some(name) = button.strip_prefix("Index_") else { return Outcome::Nothing };
+                let (attribute, input) = if let Some(a) = name.strip_suffix("Increase_Btn") {
+                    (a, Input::Increase)
+                } else if let Some(a) = name.strip_suffix("Decrease_Btn") {
+                    (a, Input::Decrease)
+                } else {
+                    return Outcome::Nothing;
+                };
+                let Some(index) = NODE_NAMES.iter().position(|&n| n == attribute) else { return Outcome::Nothing };
+                self.index = index;
+                input
+            }
+            _ => return Outcome::Nothing,
+        };
+        self.input(input)
+    }
+
     /// Applique un geste.
     pub fn input(&mut self, input: Input) -> Outcome {
         if self.turning.is_some() {
@@ -308,6 +339,43 @@ mod tests {
         assert_eq!(vigor.turning.map(|t| t.sequence), Some("Holster"));
         vigor.advance(2.0, |_| 1.3);
         assert_eq!(vigor.page, 2);
+    }
+
+    #[test]
+    fn clicks_only_act_on_the_page_in_view() {
+        let mut v = Vigor::new([5; 7]);
+        assert_eq!(v.click("P1_Increase_Btn"), Outcome::Nothing);
+        assert_eq!(v.click("LookInside_Btn"), Outcome::Turned);
+        assert_eq!(v.click("P1_RT_Btn"), Outcome::Nothing);
+        v.advance(1.0, |_| 0.5);
+        assert_eq!(v.page, 1);
+        assert!(v.turning.is_none());
+        assert_eq!(v.click("Index_LuckIncrease_Btn"), Outcome::Nothing);
+        assert_eq!(v.click("AllDone_Btn"), Outcome::Nothing);
+        assert_eq!(v.click("P1_Increase_Btn"), Outcome::Changed);
+        assert_eq!(v.values, [6, 5, 5, 5, 5, 5, 5]);
+        assert_eq!(v.click("P1_LT_Btn"), Outcome::Turned);
+        assert_eq!(v.turning.unwrap().to, 0);
+    }
+
+    #[test]
+    fn review_buttons_select_the_right_attribute_and_share_the_budget() {
+        let mut v = Vigor::new([5; 7]);
+        v.page = REVIEW;
+        for (i, name) in NODE_NAMES.iter().enumerate() {
+            assert_eq!(v.click(&format!("Index_{name}Decrease_Btn")), Outcome::Changed);
+            assert_eq!((v.index, v.values[i]), (i, 4));
+            assert_eq!(v.click(&format!("Index_{name}Increase_Btn")), Outcome::Changed);
+        }
+        for _ in 0..5 {
+            v.input(Input::Increase);
+        }
+        assert_eq!(v.click("Index_StrengthIncrease_Btn"), Outcome::Refused);
+        assert_eq!(v.values, [5, 5, 5, 5, 5, 5, 10]);
+        assert_eq!(v.click("P1_Decrease_Btn"), Outcome::Changed);
+        assert_eq!(v.values[0], 4);
+        assert_eq!(v.click("Index_XIncrease_Btn"), Outcome::Nothing);
+        assert_eq!(v.click("P1_RT_Btn"), Outcome::Done);
     }
 
     #[test]

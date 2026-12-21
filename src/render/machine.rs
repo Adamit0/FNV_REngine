@@ -150,6 +150,32 @@ impl Machine {
         shown
     }
 
+    /// Premier bouton que le rayon rencontre, dans le repère de la machine. On reprend les
+    /// triangles de la dernière image : une pièce rangée n'a plus d'aire et les inscriptions
+    /// transparentes posées sur un bouton ne font pas écran.
+    pub fn button(&self, eye: [f32; 3], direction: [f32; 3]) -> Option<&str> {
+        let mut nearest = f32::INFINITY;
+        let mut hit = None;
+        for (piece, vertices) in self.pieces.iter().zip(&self.skinned) {
+            let name = &self.skeleton.bones[piece.bone].name;
+            if !name.ends_with("_Btn") {
+                continue;
+            }
+            for face in piece.indices.as_chunks::<3>().0 {
+                let [Some(a), Some(b), Some(c)] = face.map(|i| vertices.get(i as usize)) else {
+                    continue;
+                };
+                if let Some(t) = crate::game::collision::ray_triangle(eye, direction, a.position, b.position, c.position)
+                    && t < nearest
+                {
+                    nearest = t;
+                    hit = Some(name.as_str());
+                }
+            }
+        }
+        hit
+    }
+
     /// Pose une texture sur les pièces d'un nœud, à la place de celle du fichier.
     ///
     /// C'est ainsi que le moteur d'origine écrit sur la machine : les chiffres des valeurs et
@@ -166,16 +192,7 @@ impl Machine {
         }
     }
 
-    /// Montre la machine dans la pose locale `pose`, posée en `position` avec le lacet `yaw`.
-    pub fn show(
-        &mut self,
-        renderer: &mut Renderer,
-        vfs: &VirtualFileSystem,
-        pose: &[NifTransform],
-        shown: &[bool],
-        position: [f32; 3],
-        yaw: f32,
-    ) {
+    fn deform(&mut self, pose: &[NifTransform], shown: &[bool]) {
         let world = self.skeleton.to_world(pose);
         for (number, piece) in self.pieces.iter().enumerate() {
             let out = &mut self.skinned[number];
@@ -196,7 +213,19 @@ impl Machine {
                 }
             });
         }
+    }
 
+    /// Montre la machine dans la pose locale `pose`, posée en `position` avec le lacet `yaw`.
+    pub fn show(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        pose: &[NifTransform],
+        shown: &[bool],
+        position: [f32; 3],
+        yaw: f32,
+    ) {
+        self.deform(pose, shown);
         let sphere = (position, self.bounds.1 * 2.0 + 1.0);
         let epoch = renderer.scene_epoch();
         match self.slots {
@@ -321,6 +350,32 @@ pub fn bake(articulated: &mut Articulated, pose: &[NifTransform], shown: &[bool]
 mod tests {
     use crate::formats::nif;
     use crate::vfs::VirtualFileSystem;
+
+    /// À la même place, le bouton pour ouvrir la machine fait place à celui de la page suivante.
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_vigor_buttons_follow_the_cards() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let path = r"meshes\architecture\goodsprings\nv_vitomaticvigortester_activate.nif";
+        let mut machine = super::Machine::load(&vfs, path, None).unwrap();
+        let mut pose = machine.rest();
+        let shown = machine.shown(&|_| false);
+        machine.deform(&pose, &shown);
+        let button = machine.skeleton.find("LookInside_Btn").unwrap();
+        let slot = machine.pieces.iter().position(|p| p.bone == button).unwrap();
+        let vertices = &machine.skinned[slot];
+        let center = |i: usize| vertices.iter().map(|v| v.position[i]).sum::<f32>() / vertices.len() as f32;
+        let eye = [center(0), 230.0, center(2)];
+        let ray = [0.0, -1.0, 0.0];
+        assert_eq!(machine.button(eye, ray), Some("LookInside_Btn"));
+        let next = machine.sequence(crate::game::vigor::FORWARD[0]).unwrap();
+        machine.play(&mut pose, next, machine.sequences[next].stop);
+        machine.deform(&pose, &shown);
+        assert_eq!(machine.button(eye, ray), Some("P1_RT_Btn"));
+        let hidden = machine.shown(&|n| n.ends_with("_Btn"));
+        machine.deform(&pose, &hidden);
+        assert_eq!(machine.button(eye, ray), None);
+    }
 
     /// Inventaire des pièces du testeur : nœud, texture, étendue des coordonnées de texture.
     #[test]
