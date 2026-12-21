@@ -1038,8 +1038,10 @@ impl App {
         let furniture = self.base_kind(target) == Some(*b"FURN");
         println!("[IA] 0x{actor:08X} suit le paquet 0x{chosen:08X} ({}).", pack.kind_str());
 
-        // Il quitte son siège s'il en avait un.
-        if self.scene.machine.furniture_of(actor) != 0 {
+        // À la reprise, la consigne peut encore viser le siège qu'il occupe.
+        let seat = self.scene.machine.furniture_of(actor);
+        let seated = seat != 0 && furniture && target == seat;
+        if seat != 0 && !seated {
             self.scene.machine.sit(actor, 0);
         }
         self.scene.machine.set_package(actor, chosen);
@@ -1052,7 +1054,7 @@ impl App {
             target,
             furniture,
             talk: pack.kind == package::DIALOGUE,
-            arrived: goal.is_none(),
+            arrived: seated || goal.is_none(),
         });
     }
 
