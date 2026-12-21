@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-20T23:57:04Z",
+  "updated": "2026-12-21T00:16:06Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Essai du cache et du rendu des textures en double définition",
-      "detail": "Le premier calcul et la relecture du cache donnent le même rendu sur une mire sous Linux. J’essaie maintenant le changement de scène et Windows.",
-      "stamp": "2026-12-20T23:57:04Z",
+      "task": "Contrôle des changements de scène et du cache ×2",
+      "detail": "L’essai garde les fichiers d’origine et traite d’abord les objets proches. Une texture de contrôle a révélé un compromis entre fidélité des couleurs et netteté.",
+      "stamp": "2026-12-21T00:16:06Z",
       "ref": "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T00:16:06Z",
+      "tests",
+      "Essai sur des motifs de test. Les 64 changements de scène et les 1 040 substitutions ont respecté la scène active et le plafond de 16 Mio sur disque.",
+      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+      "Base de travail"
+    ],
     [
       "2026-12-20T23:57:04Z",
       "tests",
