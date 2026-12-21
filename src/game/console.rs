@@ -64,6 +64,8 @@ pub enum Cmd {
     Reflets(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
+    Yeux(bool),
+    Pupilles(Option<u8>),
     /// Aperçu du taux de perfusion, sans modifier la santé.
     Sang(Option<u8>),
     Models(Option<u8>),
@@ -266,6 +268,19 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "yeux" => match args.as_slice() {
+            [v] if v.eq_ignore_ascii_case("on") => Ok(Cmd::Yeux(true)),
+            [v] if v.eq_ignore_ascii_case("off") => Ok(Cmd::Yeux(false)),
+            _ => Err("Utilisez yeux on ou yeux off.".into()),
+        },
+
+        "pupilles" => match args.as_slice() {
+            [v] if v.eq_ignore_ascii_case("auto") => Ok(Cmd::Pupilles(None)),
+            [v] => v.parse::<u8>().ok().filter(|p| *p <= 100)
+                .map(|p| Cmd::Pupilles(Some(p))).ok_or_else(|| "Ouverture attendue entre 0 et 100.".to_string()),
+            _ => Err("Utilisez pupilles auto ou pupilles 0..100.".into()),
+        },
+
         "peau" => match args.as_slice() {
             [quality] => match quality.to_lowercase().as_str() {
                 "off" => Ok(Cmd::Peau(0)),
@@ -364,6 +379,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("yeux on|off", "cornée, film lacrymal et iris réactif"),
+    ("pupilles auto|0..100", "ouverture automatique ou aperçu du minimum au maximum"),
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des matériaux métalliques et des vitres"),
@@ -637,6 +654,18 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn eyes_and_pupil_preview_require_a_single_argument() {
+        assert_eq!(parse("yeux On"), Ok(Cmd::Yeux(true)));
+        assert_eq!(parse("yeux off"), Ok(Cmd::Yeux(false)));
+        assert_eq!(parse("pupilles auto"), Ok(Cmd::Pupilles(None)));
+        assert_eq!(parse("pupilles 0"), Ok(Cmd::Pupilles(Some(0))));
+        assert_eq!(parse("pupilles 100"), Ok(Cmd::Pupilles(Some(100))));
+        for cmd in ["yeux", "yeux off on", "pupilles", "pupilles -1", "pupilles 101", "pupilles 1 2"] {
+            assert!(parse(cmd).is_err());
+        }
     }
 
     #[test]

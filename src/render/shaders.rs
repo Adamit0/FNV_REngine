@@ -218,7 +218,7 @@ pub struct InstanceRaw {
     /// Translation des coordonnées de texture. C'est elle qui fait défiler la fumée, la brume et
     /// la poussière : leur géométrie ne bouge pas, seule leur texture glisse dessus.
     pub uv_offset: [f32; 2],
-    /// Intensité de l'auto-illumination (`NiMaterialProperty.Emissive Mult`). 0 = aucune.
+    /// Intensité d'auto-illumination. Pour les yeux sans émission, diamètre de pupille.
     pub emissive: f32,
     /// Fondu de niveau de détail, appliqué par tramage dans le fragment shader.
     ///
@@ -402,6 +402,7 @@ struct Frame {
     sun_disc: vec4<f32>,
     fog_color: vec4<f32>,
     sunlight: vec4<f32>,
+    // rgb = ambiance, w = pupilles (-1 arrêt, 0 auto, sinon diamètre relatif)
     ambient: vec4<f32>,
     // x = début du brouillard, y = fin, z = intensité, w = hauteur de décroissance
     fog_params: vec4<f32>,
@@ -1189,7 +1190,7 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     if ((in.flags & FLAG_TINTED) != 0u) {
         vertex_color = vec4<f32>(vertex_color.rgb * 2.0, vertex_color.a);
     }
-    let base = tex_color * vertex_color;
+    var base = tex_color * vertex_color;
 
     // Test alpha : feuillages, grillages, panneaux ajourés. Le rejet doit venir avant tout
     // calcul d'éclairage pour ne pas payer inutilement.
@@ -1249,6 +1250,13 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
             // du tissu viraient au blanc malgré le masque de brillance.
             gloss = surface.w * 0.035;
         }
+        var cornea: Cornea;
+        if (eye_enabled(in.flags)) {
+            let view = normalize(frame.camera_pos.xyz - in.world_position);
+            cornea = human_eye(in.uv, ddx, ddy, geometric, view, tex_color.rgb, in.emissive);
+            base = vec4<f32>(cornea.color * vertex_color.rgb, base.a);
+            gloss = 0.0;
+        }
         surface_normal = n;
 
         // Le soleil et l'ambiance viennent de la météo du plugin, qui les donne heure par heure :
@@ -1301,6 +1309,10 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         } else if (gloss > 0.0) {
             let reflection = highlight(n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
             lit += lamps.specular + frame.sunlight.rgb * (reflection * shade * SUN_GAIN * gloss);
+        }
+        if (cornea.wet > 0.0) {
+            let pixel = max(length(ddx), length(ddy)) / IRIS_RADIUS;
+            lit += tear_film(cornea, in.world_position, eye, shade, pixel);
         }
         // Un cube noir de 1×1 distingue les matériaux sans environnement.
         if (frame.light_count.z > 0.0 && textureDimensions(t_environment, 0).x > 1u) {
@@ -1437,10 +1449,11 @@ pub const SUN_GAIN: f32 = 2.6;
 /// Source complète du shader des modèles : le bloc d'uniformes partagé, puis le corps.
 pub fn model_shader() -> String {
     let skin = include_str!("skin.wgsl");
+    let eyes = include_str!("eyes.wgsl");
     format!(
         "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
          const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}",
         frame_uniform(),
     )
 }

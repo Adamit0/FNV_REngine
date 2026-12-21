@@ -2197,6 +2197,21 @@ impl App {
                 });
             }
 
+            Cmd::Yeux(enabled) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.eyes.enabled = enabled;
+                self.console.print(if enabled { "Yeux réactifs." } else { "Yeux d’origine." });
+            }
+
+            Cmd::Pupilles(value) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.eyes.preview = value;
+                self.console.print(match value {
+                    Some(p) => format!("Ouverture des pupilles à {p} %. Retour avec pupilles auto."),
+                    None => "Adaptation à la lumière rétablie.".to_string(),
+                });
+            }
+
             Cmd::Peau(quality) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.skin_quality = quality;

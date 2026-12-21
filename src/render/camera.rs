@@ -157,7 +157,7 @@ pub struct FrameUniform {
     pub fog_color: [f32; 4],
     /// Couleur de la directionnelle, w inutilisé.
     pub sunlight: [f32; 4],
-    /// Couleur d'ambiance, w inutilisé.
+    /// Couleur d'ambiance, w = pupilles (−1 arrêt, 0 auto, sinon diamètre relatif).
     pub ambient: [f32; 4],
     /// x = début du brouillard, y = fin, z = intensité (0 = désactivé),
     /// w = hauteur caractéristique de décroissance de la densité.

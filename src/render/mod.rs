@@ -1,6 +1,7 @@
 //! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
 
 pub mod camera;
+mod eyes;
 pub mod face;
 mod indices;
 pub mod interior;
@@ -274,6 +275,7 @@ struct DrawGroup {
     alpha_tested: bool,
     /// Le matériau ne reçoit pas la lumière : sa texture *est* le résultat. Voir `casts_shadow`.
     unlit: bool,
+    eye_point: Option<[f32; 3]>,
     two_sided: bool,
     /// Instances gardées côté CPU : le culling reconstruit chaque frame la liste de celles
     /// qui sont réellement visibles. Elles sont rangées par voisinage (cf. `build_clusters`).
@@ -1280,6 +1282,7 @@ pub struct Renderer {
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
+    pub(crate) eyes: eyes::Eyes,
     pub(crate) skin_quality: u8,
     pub(crate) preview_blood: Option<u8>,
     pub(crate) player_skin: skin::Complexion,
@@ -1563,6 +1566,7 @@ impl Renderer {
             wind_scale: 1.0,
             normal_maps: true,
             reflections: true,
+            eyes: eyes::Eyes::default(),
             skin_quality: 2,
             preview_blood: None,
             player_skin: skin::Complexion::healthy(),
@@ -1845,7 +1849,7 @@ impl Renderer {
     }
 
 
-    fn write_camera_uniform(&self) {
+    fn write_camera_uniform(&self) -> FrameUniform {
         let mut uniform = FrameUniform::new();
         uniform.update_camera(&self.camera, self.elapsed);
         uniform.update_sky(&self.atmosphere);
@@ -1853,6 +1857,7 @@ impl Renderer {
         uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.light_count[2] = f32::from(self.reflections);
         uniform.light_count[3] = f32::from(self.skin_quality);
+        uniform.ambient[3] = self.eyes.setting();
         uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);
         uniform.view_params[3] = f32::from(self.ao_debug);
@@ -1863,7 +1868,8 @@ impl Renderer {
         if let Some(frame) = self.shadow_frame.as_ref() {
             frame.cascades.write(&mut uniform, frame.light, frame.strength);
         }
-        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[uniform]));
+        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        uniform
     }
 
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
@@ -2020,6 +2026,7 @@ impl Renderer {
             // les instances d'un lot portent le même. La première suffit donc à le connaître.
             alpha_tested: instances[0].alpha_threshold > 0.0,
             unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
+            eye_point: None,
             two_sided: upload.two_sided,
             instances,
             instance_spheres,
@@ -2087,6 +2094,7 @@ impl Renderer {
                 layer: Layer::Cutout,
                 alpha_tested: true,
                 unlit: false,
+                eye_point: None,
                 two_sided: false,
                 instances: vec![shaders::identity_instance(0.0, 0)],
                 instance_spheres: vec![([0.0; 3], 0.0)],
@@ -2173,6 +2181,7 @@ impl Renderer {
         group.visible_to = part.visible_to;
         group.fade_band = part.fade_band;
         group.active = 1;
+        group.eye_point = eyes::sample_point(part.instance.flags, part.vertices);
         group.instance_spheres[0] = part.sphere;
         group.clusters[0] = Cluster {
             center: part.sphere.0,
@@ -2204,6 +2213,7 @@ impl Renderer {
         if let Some(model) = model {
             group.instances[0].model_matrix = model;
         }
+        group.eye_point = eyes::sample_point(group.instances[0].flags, vertices);
         group.instance_spheres[0] = sphere;
         group.clusters[0].center = sphere.0;
         group.clusters[0].radius = sphere.1;
@@ -2493,7 +2503,10 @@ impl Renderer {
         self.update_textures(false);
         let frustum = self.camera.frustum();
         let eye = self.camera.position;
-        let shadows = self.fit_shadows();
+        self.shadow_frame = self.fit_shadows();
+        let shadows = &self.shadow_frame;
+        let lighting = self.write_camera_uniform();
+        let dt = self.eyes.elapsed(self.elapsed);
         self.visible_scratch.clear();
 
         let mut drawn = 0u32;
@@ -2508,6 +2521,8 @@ impl Renderer {
                 group.ranges = std::array::from_fn(|_| 0..0);
                 continue;
             }
+
+            eyes::update(&lighting, dt, group.eye_point, &mut group.instances[..group.active], &group.instance_spheres);
 
             if self.culling_enabled {
                 // Borne supérieure de la distance acceptée : sur la carte entière, la très grande
@@ -2669,8 +2684,7 @@ impl Renderer {
         }
         self.stats.instances_drawn = drawn;
 
-        // Les matrices des cascades, puis l'uniforme de l'image qui les référence. C'est ici et
-        // pas ailleurs : les cascades sont recadrées à chaque image sur la caméra du moment.
+        // Les cascades recadrées pour cette image ont déjà alimenté l’uniforme de la scène.
         if let Some(frame) = shadows.as_ref() {
             let wind = self.wind_uniform();
             for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
@@ -2682,8 +2696,6 @@ impl Renderer {
                 );
             }
         }
-        self.shadow_frame = shadows;
-        self.write_camera_uniform();
     }
 
     /// L'astre qui porte les ombres de cette image, et les cascades cadrées sur lui.

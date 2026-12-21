@@ -159,6 +159,8 @@ pub struct NifMaterial {
     /// Identification par les pièces de la race après résolution de l’acteur.
     pub skin: bool,
     pub face: bool,
+    /// Œil humain identifié par sa pièce de race et la texture d’iris résolue.
+    pub eye: bool,
     /// Teinte imposée par le personnage qui porte le maillage, à la moitié de sa valeur : la
     /// couleur `HCLR` d'une chevelure, ou la couleur de peau d'une main.
     ///
@@ -198,6 +200,7 @@ impl Default for NifMaterial {
             hair: false,
             skin: false,
             face: false,
+            eye: false,
             tint: None,
             alpha: 1.0,
             glow: None,

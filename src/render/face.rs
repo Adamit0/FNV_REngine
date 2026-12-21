@@ -418,6 +418,7 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
         Piece::Eye => {
             if let Some(iris) = contents.eyes.get(&actor.eyes) {
                 sub.material.diffuse = Some(in_textures(iris));
+                sub.material.eye = super::eyes::standard_iris(iris);
             }
         }
         Piece::Mouth => {}
@@ -942,8 +943,15 @@ mod tests {
             }
             assert!(model.submeshes.iter().any(|s| s.material.skin && !s.material.face));
         }
-        for path in body.eyes.iter().chain(&body.mouth).flatten() {
-            assert!(load(path).submeshes.iter().all(|s| !s.material.skin));
+        for path in body.eyes.iter().flatten() {
+            let model = load(path);
+            assert!(model.submeshes.iter().all(|s| !s.material.skin));
+            assert!(model.submeshes.iter().any(|s| super::super::eyes::marked(
+                super::super::world::material_flags(&s.material)
+            )));
+        }
+        for path in body.mouth.iter().flatten() {
+            assert!(load(path).submeshes.iter().all(|s| !s.material.skin && !s.material.eye));
         }
     }
 

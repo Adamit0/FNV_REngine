@@ -4260,6 +4260,11 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     if material.glow.is_some() {
         flags |= shaders::MATERIAL_GLOW;
     }
+    if material.eye && !material.skin && material.glow.is_none() && !material.unlit
+        && material.blend == nif::BlendMode::Opaque
+    {
+        flags |= super::eyes::EYE;
+    }
     if material.skin && material.blend == nif::BlendMode::Opaque && !material.unlit {
         flags |= super::skin::SKIN;
         if material.face && material.alpha_threshold.is_none() {
