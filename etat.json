@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T05:20:24Z",
+  "updated": "2026-12-21T05:39:21Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Lecture des holodisques sur Windows et Linux",
-      "detail": "Le mixeur a lu 79 phrases sur neuf enregistrements. Je contrôle aussi le son à la sortie des deux programmes, le changement de note et la transcription sans carte son.",
-      "stamp": "2026-12-21T05:20:24Z",
+      "task": "Contrôle des voix absentes et de l’introduction",
+      "detail": "Les 9 bandes vont au bout sous Linux et sous Wine. Je contrôle le repli vers le texte si une phrase manque et je vérifie une alerte de la sortie virtuelle Linux.",
+      "stamp": "2026-12-21T05:39:21Z",
       "ref": "9acfe742be4940063f22fc9dc0f7f001073047fd"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T05:39:21Z",
+      "tests",
+      "Les 9 écrans de sélection sont identiques pixel par pixel sous Linux et sous Wine, hors bordures. Changer de note arrête bien la voix sur les deux systèmes.",
+      "9acfe742be4940063f22fc9dc0f7f001073047fd",
+      "base"
+    ],
     [
       "2026-12-21T05:20:24Z",
       "tests",
