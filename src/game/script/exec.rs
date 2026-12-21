@@ -640,6 +640,13 @@ impl Machine {
         ran
     }
 
+    /// Consulter la routine liée sans exécuter le script sous le réticule.
+    pub fn has_activation_handler(&self, form: u32) -> bool {
+        self.script_of(form)
+            .and_then(|id| self.routines.get(&id))
+            .is_some_and(|r| r.handler(&Event::OnActivate).is_some())
+    }
+
     /// Le joueur active une référence.
     pub fn activate(&mut self, form: u32, by: u32) -> Activation {
         let before = self.activations;
@@ -1754,6 +1761,7 @@ mod tests {
         let silent = plugin("scn S\nbegin OnActivate\nend\n", &[]);
         let mut machine = Machine::load(&silent);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert!(machine.has_activation_handler(0x100));
         assert_eq!(machine.activate(0x100, 0x14), Activation::Handled);
 
         let relaying = plugin("scn S\nbegin OnActivate\nActivate\nend\n", &[]);
@@ -1765,6 +1773,7 @@ mod tests {
         let mute = plugin("scn S\nbegin GameMode\nend\n", &[]);
         let mut machine = Machine::load(&mute);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert!(!machine.has_activation_handler(0x100));
         assert_eq!(machine.activate(0x100, 0x14), Activation::Default);
     }
 
