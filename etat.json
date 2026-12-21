@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T13:49:33Z",
+  "updated": "2026-12-21T13:56:12Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier les exécutables et les correctifs pour Pain",
-      "detail": "J’ai sauvegardé le nom avant de le valider, puis repris une seconde fois devant le miroir. La quête a libéré le joueur au pied du lit. Les deux variantes du lot s’appliquent sur une copie propre de leur base.",
-      "stamp": "2026-12-21T13:49:33Z",
-      "ref": "b16730c0bd1e2a5687b6d4db6276ea45a690863e"
+      "task": "Vérifier la validation du nom à la souris",
+      "detail": "Je teste le bouton du menu d’origine et les clics à côté du champ sur plusieurs formats d’écran. La préversion est disponible avec son guide et ses deux variantes pour la revue du code.",
+      "stamp": "2026-12-21T13:56:12Z",
+      "ref": "ab792a61bc530d672a39c88ca2da1bb54e456644"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T13:56:12Z",
+      "tests",
+      "Le programme Windows sous Wine a relu puis réenregistré quatre sauvegardes Linux. Les choix du nom, du portrait, du testeur et de la question sont conservés.",
+      "ab792a61bc530d672a39c88ca2da1bb54e456644",
+      "fork"
+    ],
+    [
+      "2026-12-21T13:56:12Z",
+      "tests",
+      "La préversion passe 599 tests sous Linux et 597 sous Wine. Les 28 essais avec les données installées passent de chaque côté.",
+      "ab792a61bc530d672a39c88ca2da1bb54e456644",
+      "fork"
+    ],
     [
       "2026-12-21T13:49:33Z",
       "tests",
@@ -1036,6 +1050,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-creation.1",
+      "2026-12-21T13:55:42Z",
+      "Créer son personnage chez Doc",
+      "d148e0cb512f5d711d24efe4fd8661f70460a7e7",
+      [
+        "REngine-Creation-Windows-x64.zip",
+        "REngine-Creation-Linux-x64.tar.gz",
+        "Creation-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-chez-doc.1",
       "2026-12-21T12:44:35Z",
