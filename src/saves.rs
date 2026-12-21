@@ -377,6 +377,18 @@ mod tests {
         assert!(count > 0);
     }
     #[test]
+    fn loading_discards_an_unconfirmed_selection() {
+        use crate::game::chargen::{Choice, Chooser};
+        let mut app = App::new(crate::Options::default());
+        let before = app.character.traits.clone();
+        app.choice = Some(Choice::new(Chooser::Traits, vec![12], vec![12], vec![], true));
+        assert!(app.talk_menu_open());
+        app.begin_restore();
+        assert!(!app.talk_menu_open());
+        assert_eq!(app.character.traits, before);
+        assert!(app.scene.machine.drain_effects().is_empty());
+    }
+    #[test]
     fn rejects_truncated_data() {
         for magic in [MAGIC.as_slice(), fos::MAGIC] {
             let mut data = magic.to_vec();
@@ -565,6 +577,7 @@ impl App {
             .saves
             .initial_center
             .get_or_insert(self.opts.world.center_cell);
+        self.cancel_creation();
         if let Some(load) = &self.saves.pending {
             let s = &load.state;
             if s.cell == 0 {
