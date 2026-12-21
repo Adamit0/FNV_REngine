@@ -2080,6 +2080,9 @@ impl App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let eye = renderer.camera().position;
                 let changed = self.player.set_mode(mode, eye, &self.scene.movement);
+                if changed {
+                    self.stand_up();
+                }
                 self.console.print(match changed {
                     true => format!("Mode : {}.", mode.label()),
                     false => format!("Déjà en {}.", mode.label()),
@@ -2087,19 +2090,11 @@ impl App {
             }
 
             Cmd::Teleport(position) => {
-                self.player.feet = position;
-                self.player.vertical_speed = 0.0;
-                self.player.on_ground = false;
-                // À pied, on dégage le personnage du décor : se poser dans un mur au chiffre
-                // près est la façon normale de rater une téléportation.
+                self.relocate(position);
                 let eye = match self.player.mode {
                     Mode::God => position,
-                    Mode::FirstPerson => {
-                        self.player.settle(&self.scene.collision);
-                        self.player.eye(&self.scene.movement)
-                    }
+                    Mode::FirstPerson => self.player.eye(&self.scene.movement),
                 };
-                self.last_feet = self.player.feet;
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_camera_position(eye);
                 }
@@ -2429,19 +2424,10 @@ impl App {
             self.outdoor_feet = self.player.feet;
         }
 
-        self.player.feet = teleport.position;
-        self.player.vertical_speed = 0.0;
-        self.player.on_ground = false;
+        self.relocate(teleport.position);
         // Le `XTEL` donne la position des **pieds**. En vol libre, la prendre telle quelle collait
         // la caméra au plancher, et l'on ressortait de chaque porte le nez dans le parquet.
-        let eye = match self.player.mode {
-            Mode::God => self.player.eye(&self.scene.movement),
-            Mode::FirstPerson => {
-                self.player.settle(self.scene.solid());
-                self.player.eye(&self.scene.movement)
-            }
-        };
-        self.last_feet = self.player.feet;
+        let eye = self.player.eye(&self.scene.movement);
         if let Some(renderer) = self.renderer.as_mut() {
             // Le `XTEL` porte l'orientation d'arrivée : on ressort face à ce que la porte
             // regarde, et non dans la direction où l'on marchait.
@@ -2567,25 +2553,30 @@ impl App {
         }
     }
 
+    /// Une porte ou une téléportation réussie quitte le siège, comme un pas.
+    /// C'est le décor du lieu d'arrivée qui porte désormais le joueur.
+    fn relocate(&mut self, feet: [f32; 3]) {
+        self.stand_up();
+        self.player.feet = feet;
+        self.player.vertical_speed = 0.0;
+        self.player.on_ground = false;
+        if self.player.mode == Mode::FirstPerson {
+            self.player.settle(self.scene.solid());
+        }
+        self.last_feet = self.player.feet;
+    }
+
     /// Pose le joueur à un endroit, le dégage du décor, et y amène la caméra.
     ///
     /// Un point de vue imposé en ligne de commande l'emporte : `--camera` sert justement à cadrer
     /// une capture, et se laisser recentrer sur un seuil la rendrait inutilisable.
     fn place_player_at(&mut self, feet: [f32; 3]) {
         if self.opts.camera_pos.is_some() {
+            self.stand_up();
             return;
         }
-        self.player.feet = feet;
-        self.player.vertical_speed = 0.0;
-        self.player.on_ground = false;
-        let eye = match self.player.mode {
-            Mode::God => self.player.eye(&self.scene.movement),
-            Mode::FirstPerson => {
-                self.player.settle(self.scene.solid());
-                self.player.eye(&self.scene.movement)
-            }
-        };
-        self.last_feet = self.player.feet;
+        self.relocate(feet);
+        let eye = self.player.eye(&self.scene.movement);
         if let Some(renderer) = self.renderer.as_mut() {
             let camera = renderer.camera();
             let (yaw, pitch) = (camera.yaw.to_degrees(), camera.pitch.to_degrees());
@@ -3857,6 +3848,21 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn changing_places_leaves_the_seat_only_on_success() {
+        let mut app = App::new(Options::default());
+        let player = app.scene.machine.player_form();
+        app.sit_on(42, [1., 2., 3.]);
+        app.enter_command(Some("lieu_absent"));
+        assert_eq!(app.scene.machine.furniture_of(player), 42);
+        app.player.vertical_speed = -12.;
+        app.relocate([4., 5., 6.]);
+        assert_eq!(app.scene.machine.furniture_of(player), 0);
+        assert!(app.seated.is_none());
+        assert_eq!(app.player.vertical_speed, 0.);
+        assert_eq!(app.last_feet, [4., 5., 6.]);
+    }
 
     #[test]
     fn a_script_can_stop_the_station_and_restore_its_signal() {
