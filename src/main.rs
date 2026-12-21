@@ -146,6 +146,7 @@ struct Options {
     ao_debug: bool,
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     shadows: u32,
+    models: Option<u8>,
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
     expo: f32,
     /// Force du bloom. `0` l'éteint.
@@ -216,6 +217,7 @@ impl Default for Options {
             ao: 1.0,
             ao_debug: false,
             shadows: render::SHADOW_RESOLUTION,
+            models: None,
             expo: 1.0,
             bloom: 1.0,
             vent: 1.0,
@@ -341,6 +343,12 @@ fn parse_args() -> Result<Options, String> {
             }
             "--ao" => opts.ao = parse_f32(next("--ao")?, "--ao")?.clamp(0.0, 4.0),
             "--ao-debug" => opts.ao_debug = true,
+            "--modeles" | "--models" => {
+                opts.models = match next("--modeles")?.parse::<u8>() {
+                    Ok(n @ 0..=2) => Some(n),
+                    _ => return Err("--modeles attend 0, 1 ou 2".into()),
+                };
+            }
             "--ombres" | "--shadows" => {
                 opts.shadows = parse_i32(next("--ombres")?, "--ombres")?.clamp(0, 8192) as u32;
             }
@@ -490,6 +498,7 @@ OPTIONS
   --ao <force>             occlusion ambiante : 0 l'éteint, 1 laisse le résultat
                            physique, au-delà creuse les recoins (défaut : 1)
   --ao-debug               affiche l'occlusion seule, en niveaux de gris
+  --modeles <0|1|2>        lissage des modèles pour cette partie (non, moyen, élevé)
   --ombres <texels>        finesse des ombres portées, par cascade : de 128 à 8192
                            (défaut : 2048 ; 0 les éteint)
   --expo <facteur>         corrige la luminosité, en multiple de l'exposition que
@@ -1855,6 +1864,9 @@ impl App {
     /// `&mut self` d'un seul tenant serait refusé.
     fn load_world_now(&mut self, visible: bool) {
         self.begin_restore();
+        let level = self.opts.models.unwrap_or(self.menu.options.display.current.models);
+        render::face::set_detail(level);
+        println!("[Modèles] Niveau de lissage : {level}.");
         let Some(vfs) = self.vfs.clone() else {
             eprintln!("[Main] Rien à charger : aucune archive montée.");
             return;
@@ -2173,6 +2185,18 @@ impl App {
                 });
             }
 
+            Cmd::Models(level) => {
+                let display = &mut self.menu.options.display;
+                if let Some(next) = level {
+                    self.opts.models = None;
+                    display.current.models = next;
+                    if let Err(e) = display.save() {
+                        self.console.print(format!("Réglage non enregistré : {e}"));
+                    }
+                }
+                let next = self.opts.models.unwrap_or(display.current.models);
+                self.console.print(format!("Modèles : niveau {}, prochaine partie : {next}.", render::face::detail()));
+            }
             Cmd::Reflets(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.reflections = enabled;

@@ -45,6 +45,21 @@ use std::sync::{Mutex, OnceLock};
 
 pub(super) mod motion;
 
+// Chaque lot prend la qualité de sa scène AVANT sa répartition entre les
+// tâches Rayon. Les cellules déjà montées, l'avatar et le Reflectron restent
+// ainsi sur le même réglage jusqu'au prochain chargement de partie.
+thread_local! {
+    static DETAIL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+pub fn set_detail(level: u8) {
+    DETAIL.set(level.min(2));
+}
+
+pub fn detail() -> u8 {
+    DETAIL.get()
+}
+
 const MODEL_PREFIX: &str = "pnj:";
 pub const TEXTURE_PREFIX: &str = "visage:";
 
@@ -132,6 +147,7 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 pub struct SkinTints {
     colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
     pub(super) motion: motion::Library,
+    detail: u8,
 }
 
 impl SkinTints {
@@ -144,7 +160,7 @@ impl SkinTints {
                 motion.reserve(key);
             }
         }
-        Self { colors, motion }
+        Self { colors, motion, detail: detail() }
     }
 
     fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
@@ -175,7 +191,11 @@ pub fn read_model(
             }
             model
         }
-        None => parse(key)?,
+        None => {
+            let mut model = parse(key)?;
+            nif::refine::model(&mut model, key, tints.detail);
+            model
+        }
     };
     // Une tenue peut comporter un bras découvert. Réciproquement, UpperBody.nif
     // contient le maillot, la peau et les sections de démembrement. Seule la
@@ -257,6 +277,7 @@ fn wear(
 ) {
     let Some(piece) = piece(contents, actor, key.path) else { return };
     if piece == Piece::Skin {
+        nif::refine::model(model, key.path, tints.detail);
         let color = tints.get(key.owner, || {
             let egt = contents.races.get(&actor.race)?.body(actor.female).body_tint.as_deref()?;
             let face = features(contents, actor)?;
@@ -295,8 +316,15 @@ fn wear(
         if let Some((face, bytes)) = &egm {
             apply_egm(bytes, face, &mut sub.positions);
         }
+        // Le .egm doit voir exactement les sommets du NIF. Le .tri, lui,
+        // donnera aussi un déplacement à chaque nouveau milieu.
+        let count = sub.positions.len();
+        let parents = match piece {
+            Piece::Head | Piece::Hair => nif::refine::refine(sub, tints.detail),
+            _ => Vec::new(),
+        };
         if piece != Piece::Hair {
-            tints.motion.prepare(vfs, key, index, sub.positions.len(), frame, |vertices| {
+            tints.motion.prepare(vfs, key, index, (count, &parents), frame, |vertices| {
                 if let Some((face, bytes)) = &egm {
                     apply_egm(bytes, face, vertices);
                 }

@@ -31,6 +31,8 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
+pub mod refine;
+
 /// Version NIF attendue : 20.2.0.7, encodée « un octet par nombre de version ».
 const NIF_VERSION_FO_NV: u32 = 0x1402_0007;
 /// User Version Bethesda pour Fallout 3 / New Vegas (Oblivion et Skyrim en utilisent d'autres).

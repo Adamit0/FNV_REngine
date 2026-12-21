@@ -51,6 +51,27 @@ impl Target {
         Some(Self { driver, deltas })
     }
 
+    /// Un .tri est clairsemé. Un parent absent apporte zéro, et le
+    /// déplacement du milieu reste relatif à sa nouvelle position de repos.
+    fn extend(&mut self, count: usize, parents: &[[u32; 2]]) {
+        if parents.is_empty() {
+            return;
+        }
+        let mut all = vec![[0.0; 3]; count + parents.len()];
+        let mut deltas = self.deltas.to_vec();
+        for &(i, delta) in &deltas {
+            all[i as usize] = delta;
+        }
+        for (i, &[a, b]) in parents.iter().enumerate() {
+            let delta = std::array::from_fn(|k| 0.5 * (all[a as usize][k] + all[b as usize][k]));
+            if delta != [0.0; 3] {
+                all[count + i] = delta;
+                deltas.push(((count + i) as u32, delta));
+            }
+        }
+        self.deltas = deltas.into();
+    }
+
     fn weight(&self, pose: &Expression) -> f32 {
         match self.driver {
             Driver::Voice(i) => pose.voice.as_ref().map_or(0., |w| w[i]),
@@ -84,7 +105,7 @@ impl Library {
         vfs: &VirtualFileSystem,
         key: Key,
         sub: usize,
-        count: usize,
+        (count, parents): (usize, &[[u32; 2]]),
         frame: Option<NifTransform>,
         fit: impl FnOnce(&mut [Point]),
     ) {
@@ -95,7 +116,10 @@ impl Library {
             return;
         };
         let Some(morphs) = tri.fit(count, fit) else { return };
-        let shapes: Vec<_> = morphs.into_iter().filter_map(|m| Target::new(m, frame)).collect();
+        let mut shapes: Vec<_> = morphs.into_iter().filter_map(|m| Target::new(m, frame)).collect();
+        for target in &mut shapes {
+            target.extend(count, parents);
+        }
         if !shapes.is_empty() {
             let _ = slot.set((sub, shapes.into()));
         }
@@ -193,6 +217,25 @@ impl Stage {
 mod tests {
     use super::*;
     use crate::game::people::Person;
+
+    #[test]
+    fn new_vertices_follow_sparse_morphs_without_moving_at_rest() {
+        let mut shape = Target { driver: Driver::Voice(16), deltas: Arc::from([(0, [0., 0., -2.])]) };
+        shape.extend(2, &[[0, 1], [1, 2]]);
+        let mut stage = Stage::default();
+        stage.parts.push(Some(Arc::from([shape])));
+        stage.weights.push(Expression::default());
+        let rest = [[0., 0., 2.], [2., 0., 2.], [1., 0., 2.1], [1.5, 0., 2.05]];
+        let mut scratch = Vec::new();
+        assert_eq!(stage.positions(0, 0, &rest, &mut scratch), rest);
+        stage.weights[0].voice = Some(eyelids(1.));
+        let closed = stage.positions(0, 0, &rest, &mut scratch);
+        for (p, z) in closed.iter().zip([0., 2., 1.1, 1.55]) {
+            assert!((p[2] - z).abs() < 1e-6);
+        }
+        stage.weights[0] = Expression::default();
+        assert_eq!(stage.positions(0, 0, &rest, &mut scratch), rest);
+    }
 
     #[test]
     fn blinking_is_reproducible_but_not_in_unison() {
@@ -330,6 +373,20 @@ mod tests {
         let moved = rest.iter().zip(closed).filter(|(a, b)| a != b).count();
         assert_eq!(moved, 40, "vingt sommets par paupière");
         assert!(closed.iter().flatten().all(|x| x.is_finite()));
+
+        let mut fine = super::super::SkinTints::new(std::iter::once(key.as_str()));
+        fine.detail = 2;
+        let model = super::super::read_model(&vfs, &esm, &key, &fine).unwrap();
+        let dense = &model.submeshes[0].positions;
+        assert!(dense.len() > rest.len());
+        assert_eq!(&dense[..rest.len()], rest);
+        stage.parts[0] = fine.motion.get(&key, 0);
+        let mut work = Vec::new();
+        let moved = stage.positions(0, 0, dense, &mut work);
+        assert_eq!(&moved[..closed.len()], closed);
+        assert_ne!(&moved[rest.len()..], &dense[rest.len()..]);
+        stage.weights[0] = Expression::default();
+        assert_eq!(stage.positions(0, 0, dense, &mut work), dense);
     }
 
     #[test]

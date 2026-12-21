@@ -13,6 +13,7 @@ mod tests;
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
 const TEXTURE_QUALITY: [&str; 4] = ["Basse", "Normale", "Élevée", "Local x2"];
+const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
 
 use Page::{Categories, Closed, Edit};
 use Section::{Audio, Controls, Display};
@@ -46,7 +47,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit, Scale, Fsr, Textures],
+            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models],
         }
     }
 }
@@ -62,6 +63,7 @@ enum Field {
     Scale,
     Fsr,
     Textures,
+    Models,
 }
 
 impl Field {
@@ -83,6 +85,7 @@ impl Field {
             Self::Scale => ("sRenderScale", "Échelle 3D"),
             Self::Fsr => ("sFSR1", "FSR 1"),
             Self::Textures => ("sTextureSize", "Textures"),
+            Self::Models => ("sModelDetail", "Qualité des modèles"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -183,6 +186,7 @@ impl Options {
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(Field::Textures) => self.display.current.adjust_textures(step),
+            Some(Field::Models) => self.display.current.adjust_models(step),
             Some(Field::Fsr) => {
                 let scale = &mut self.display.current.scale;
                 scale.set_fsr(toggle(scale.fsr()));
@@ -397,6 +401,7 @@ impl Panel {
                     Field::Limit => &[UNLIMITED, "360"],
                     Field::Scale => &["100 %", "85 %"],
                     Field::Textures => &TEXTURE_QUALITY,
+                    Field::Models => &MODEL_QUALITY,
                     _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
@@ -478,6 +483,11 @@ impl Panel {
             self.show(tiles, section, state.selected);
             for (i, &row) in self.list.items.iter().enumerate() {
                 let arrows = match section.rows()[i] {
+                    Field::Models => {
+                        let level = state.display.current.models;
+                        tiles.set(row, "user0", MODEL_QUALITY[level as usize]);
+                        2 - i32::from(level)
+                    }
                     Field::Textures => {
                         let level = state.display.current.texture_level();
                         tiles.set(row, "user0", TEXTURE_QUALITY[level as usize]);
