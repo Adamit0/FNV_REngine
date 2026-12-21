@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T07:56:56Z",
+  "updated": "2026-12-21T08:16:49Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Rejouer les scènes après les nouvelles poses",
-      "detail": "Le lissage est réglable dans Affichage. Les deux branches sont testées ensemble avec les bras en vue subjective.",
-      "stamp": "2026-12-21T07:56:56Z",
-      "ref": "6f2d0bd8f280b635e6a7b7783048435db0e027ad"
+      "task": "Vérifier la teinte des mains et préparer les terminaux",
+      "detail": "Les programmes Windows et Linux sont disponibles avec les vues subjectives de la nouvelle base. Le guide détaille la géométrie et les temps par image.",
+      "stamp": "2026-12-21T08:16:49Z",
+      "ref": "9f6010c86027372108660b4d0c5937cacb9b1110"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T08:16:49Z",
+      "release",
+      "Modèles et coiffures est disponible. Les quatre téléchargements ont été vérifiés. Le menu, Doc et Sunny donnent les mêmes images sous Linux et sous Wine.",
+      "v0.3.0-modeles.1",
+      "fork"
+    ],
+    [
+      "2026-12-21T08:16:49Z",
+      "tests",
+      "Les mesures couvrent six lancements par réglage et par scène, après deux lancements de chauffe. La nouvelle base passe 561 tests Linux et 559 sous Wine avec les deux branches.",
+      "9f6010c86027372108660b4d0c5937cacb9b1110",
+      "fork"
+    ],
     [
       "2026-12-21T07:56:56Z",
       "tests",
@@ -756,6 +770,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-modeles.1",
+      "2026-12-21T08:15:45Z",
+      "Modèles et coiffures",
+      "a6f8aaf3293bc530bcc73a1ae612a81938779033",
+      [
+        "REngine-Modeles-Windows-x64.zip",
+        "REngine-Modeles-Linux-x64.tar.gz",
+        "Modeles-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-reveil.1",
       "2026-12-21T07:22:58Z",
