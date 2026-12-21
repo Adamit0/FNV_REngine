@@ -150,6 +150,31 @@ impl Layer {
     }
 }
 
+/// L'adresse reconnaît une texture déjà vue, mais varie à chaque lancement.
+/// Regrouper les lots par première apparition pour que deux surfaces de
+/// même profondeur se départagent toujours dans le même ordre.
+fn texture_order<'a, T: 'a>(textures: impl Iterator<Item = &'a Arc<T>>) -> HashMap<*const T, usize> {
+    let mut order = HashMap::new();
+    for texture in textures {
+        let next = order.len();
+        order.entry(Arc::as_ptr(texture)).or_insert(next);
+    }
+    order
+}
+
+#[test]
+fn textures_are_grouped_by_first_use_not_by_address() {
+    let a = Arc::new(0);
+    let b = Arc::new(0);
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let again = Arc::clone(first);
+        let order = texture_order([first, second, &again].into_iter());
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[&Arc::as_ptr(&again)], 0);
+        assert_eq!(order[&Arc::as_ptr(second)], 1);
+    }
+}
+
 /// Un lot de géométrie prêt à être envoyé au GPU, tel que le construit `render::world`.
 pub struct GroupUpload {
     pub vertices: Vec<ModelVertex>,
@@ -2490,14 +2515,15 @@ impl Renderer {
         // partagent la leur n'en demandent qu'un seul. Les translucides, eux, gardent l'ordre du
         // chargement — c'est lui qui décide quelle couche se peint par-dessus quelle autre, et le
         // tri est stable pour le préserver.
-        self.groups.sort_by_key(|g| {
+        let order = texture_order(self.groups.iter().filter(|g| g.layer.writes_depth()).map(|g| &g.texture));
+        self.groups.sort_by_cached_key(|g| {
             let blend = match g.blend {
                 BlendMode::Opaque => 0u8,
                 BlendMode::Alpha => 1,
                 BlendMode::Additive => 2,
             };
             let texture = match g.layer.writes_depth() {
-                true => Arc::as_ptr(&g.texture) as usize,
+                true => order[&Arc::as_ptr(&g.texture)],
                 false => 0,
             };
             (g.layer, blend, texture)
