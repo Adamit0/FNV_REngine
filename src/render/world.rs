@@ -43,7 +43,7 @@ use crate::render::particles;
 use crate::render::texture::{self, PreparedTexture};
 use crate::vfs::VirtualFileSystem;
 
-use super::face;
+use super::{face, rocks};
 use super::shaders::{self, ModelVertex};
 use super::{GroupUpload, Renderer};
 
@@ -3116,11 +3116,14 @@ pub fn load_world(
             .insert(number, wearers.iter().map(|&who| handle_base + who as u32).collect());
     }
 
+    let mut rocky = Vec::new();
     for (number, model) in prepared.iter().enumerate() {
         // Les numéros de corps du modèle, s'il est libre de bouger : les mêmes pour tous ses
         // sous-maillages, faute de quoi une moto poussée laisserait son guidon sur place. Les
         // habitants en reçoivent aussi, pour la même raison — un corps escamoté à moitié.
         let bodies = mobile_bodies.get(&number).or_else(|| actor_bodies.get(&number));
+
+        let rock = bodies.is_none() && rocks::is_rock(&model.path);
 
         // Hauteur du modèle entier, dont se déduit la prise au vent de chacun de ses sommets.
         // Calculée ici et non par sous-maillage : voir `Sway::FromHeight`.
@@ -3194,6 +3197,12 @@ pub fn load_world(
                 (false, _) => Sway::None,
             };
             let mut flags = material_flags(&sub.material);
+            let stone = rock && rocks::is_stone(&sub.material) && flags == 0 && sub.animation.is_empty()
+                && blend == nif::BlendMode::Opaque && alpha_threshold == 0.;
+            if stone {
+                flags |= rocks::ROCK;
+                rocky.push((sub, &model.placements[..], texture.clone()));
+            }
             if !matches!(sway, Sway::None) {
                 flags |= shaders::MATERIAL_SWAY;
                 stats.swaying_submeshes += 1;
@@ -3209,6 +3218,10 @@ pub fn load_world(
                 let mut raw = shaders::create_instance_raw(pos, rot, scale, alpha_threshold, flags);
                 raw.tint[3] = opacity;
                 raw.emissive = emissive;
+                if stone {
+                    // Les roches opaques sans émission utilisent cette voie pour la variation minérale.
+                    raw.emissive = hash_position(pos);
+                }
                 // Chaque touffe s'assombrit d'une fraction tirée de sa position : le plugin donne
                 // l'amplitude, et sans elle un champ entier a exactement la même couleur, ce qui
                 // se voit tout de suite comme un motif répété.
@@ -3234,12 +3247,13 @@ pub fn load_world(
                 }
 
                 instances.push(raw);
-                spheres.push((center, radius));
+                let margin = if stone { 3.4 * scale.abs() } else { 0. };
+                spheres.push((center, radius + margin));
             }
 
             stats.triangles += sub.triangle_count() * instances.len();
 
-            renderer.add_group(GroupUpload {
+            let mut group = GroupUpload {
                 vertices: build_vertices_swaying(sub, sway),
                 indices: sub.indices.clone(),
                 texture,
@@ -3259,7 +3273,11 @@ pub fn load_world(
                 // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
                 // qu'on n'est entré nulle part.
                 location: 0,
-            });
+            };
+            if stone {
+                rocks::split(renderer, &mut group);
+            }
+            renderer.add_group(group);
         }
 
         // Systèmes de particules : un lot par système et par référence. Contrairement à la
@@ -3508,6 +3526,8 @@ pub fn load_world(
             });
         }
     }
+
+    rocks::Footprints::gather(&heights, &rocky).mount(renderer, heights.clone());
 
     stats.water_cells = super::water::mount_world(renderer, vfs, &contents, worldspace_id, [min_x, max_x, min_y, max_y]);
 

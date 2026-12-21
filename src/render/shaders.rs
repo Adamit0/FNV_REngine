@@ -220,7 +220,7 @@ pub struct InstanceRaw {
     /// Translation des coordonnées de texture. C'est elle qui fait défiler la fumée, la brume et
     /// la poussière : leur géométrie ne bouge pas, seule leur texture glisse dessus.
     pub uv_offset: [f32; 2],
-    /// Intensité d'auto-illumination. Pour les yeux sans émission, diamètre de pupille.
+    /// Intensité d'auto-illumination, diamètre de pupille ou variation minérale des rochers.
     pub emissive: f32,
     /// Fondu de niveau de détail, appliqué par tramage dans le fragment shader.
     ///
@@ -1198,6 +1198,18 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // du tissu viraient au blanc malgré le masque de brillance.
             gloss = surface.w * 0.035;
         }
+        var rock_ao = 1.0;
+        let dist = distance(frame.camera_pos.xyz, in.world_position);
+        if (in.flags == 1024u) {
+            let stone = stone_surface(in.world_position, geometric, n, base.rgb,
+                                      px, py, in.emissive, has_normal, dist);
+            base = vec4<f32>(stone.color, base.a);
+            n = stone.normal;
+            rock_ao = stone.ambient;
+        } else if (is_ground && dist < 700.0) {
+            let contact = textureSampleLevel(t_rock_contact, s_diffuse, rock_patch(in.world_position.xy) / 2048.0, 0.0).r;
+            rock_ao = 1.0 - 0.86 * contact * (1.0 - smoothstep(430.0, 700.0, dist));
+        }
         var cornea: Cornea;
         if (eye_enabled(in.flags)) {
             let view = normalize(frame.camera_pos.xyz - in.world_position);
@@ -1235,7 +1247,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
         let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
         let lamps = local_lights(in.world_position, n, eye, gloss, skin);
-        ambient_term = skin.albedo * bounce;
+        ambient_term = skin.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
         if (skin.quality > 0.0) {
             let d = frame.sun_direction.xyz;
@@ -1394,9 +1406,10 @@ pub fn model_shader() -> String {
     let eyes = include_str!("eyes.wgsl");
     let water = include_str!("water.wgsl");
     let ground = include_str!("ground.wgsl");
+    let rocks = include_str!("rocks.wgsl");
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}",
         frame_uniform(),
     )
 }

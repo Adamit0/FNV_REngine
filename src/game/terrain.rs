@@ -9,7 +9,7 @@
 //! cellules) une soixantaine de mégaoctets. C'est le prix d'un sol partout praticable sans
 //! rechargement, et il reste sous celui des textures résidentes.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::formats::esm::{CELL_SIZE, LAND_GRID};
 use super::collision::{SurfaceHit, face_normal, ray_triangle};
@@ -18,9 +18,10 @@ use super::collision::{SurfaceHit, face_normal, ray_triangle};
 const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
 
 /// Les hauteurs de terrain des cellules chargées, et ce dont ce sol est fait.
-#[derive(Default)]
+/// Le rendu des pierres partage la grille avec la simulation après chargement.
+#[derive(Clone, Default)]
 pub struct HeightField {
-    cells: HashMap<(i32, i32), Vec<f32>>,
+    cells: Arc<HashMap<(i32, i32), Vec<f32>>>,
     /// Matière Havok des quatre quadrants de chaque cellule : 0 = sud-ouest, 1 = sud-est,
     /// 2 = nord-ouest, 3 = nord-est, comme `esm::Land::base_textures`.
     ///
@@ -28,18 +29,18 @@ pub struct HeightField {
     /// une trentaine de mètres — parce que c'est celle de la texture *de base* du terrain. Les
     /// couches peintes par-dessus, dont les routes, sont plus fines et ne sont pas prises en
     /// compte : traverser du bitume s'entend donc encore comme de la terre battue.
-    materials: HashMap<(i32, i32), [u8; 4]>,
+    materials: Arc<HashMap<(i32, i32), [u8; 4]>>,
 }
 
 impl HeightField {
     /// Enregistre le relief d'une cellule, en ligne d'abord (`heights[ligne][colonne]`).
     pub fn insert(&mut self, grid: (i32, i32), heights: &[[f32; LAND_GRID]; LAND_GRID]) {
-        self.cells.insert(grid, heights.iter().flatten().copied().collect());
+        Arc::make_mut(&mut self.cells).insert(grid, heights.iter().flatten().copied().collect());
     }
 
     /// Enregistre la matière des quatre quadrants d'une cellule.
     pub fn set_materials(&mut self, grid: (i32, i32), materials: [u8; 4]) {
-        self.materials.insert(grid, materials);
+        Arc::make_mut(&mut self.materials).insert(grid, materials);
     }
 
     /// Matière du sol sous `(x, y)`, ou `None` si la cellule n'en déclare pas.
@@ -128,10 +129,16 @@ impl HeightField {
     /// une montée continue, là où prendre le point le plus proche ferait monter le personnage par
     /// marches d'escalier bien visibles.
     pub fn height_at(&self, x: f32, y: f32) -> Option<f32> {
-        let grid = (
-            (x / CELL_SIZE).floor() as i32,
-            (y / CELL_SIZE).floor() as i32,
-        );
+        self.interpolate(x, y, false)
+    }
+
+    /// Hauteur du triangle dessiné, notamment pour le contact des pierres.
+    pub fn surface_at(&self, x: f32, y: f32) -> Option<f32> {
+        self.interpolate(x, y, true)
+    }
+
+    fn interpolate(&self, x: f32, y: f32, triangles: bool) -> Option<f32> {
+        let grid = ((x / CELL_SIZE).floor() as i32, (y / CELL_SIZE).floor() as i32);
         let heights = self.cells.get(&grid)?;
 
         // Position dans la cellule, exprimée en carreaux : 0 au bord ouest/sud, 32 au bord
@@ -146,6 +153,17 @@ impl HeightField {
         let (row, ty) = local(y, grid.1);
 
         let at = |r: usize, c: usize| heights[r * LAND_GRID + c];
+        if triangles {
+            let se = at(row, col + 1);
+            let nw = at(row + 1, col);
+            return Some(if tx + ty <= 1.0 {
+                let sw = at(row, col);
+                sw + (se - sw) * tx + (nw - sw) * ty
+            } else {
+                let ne = at(row + 1, col + 1);
+                ne + (nw - ne) * (1.0 - tx) + (se - ne) * (1.0 - ty)
+            });
+        }
         let south = at(row, col) + (at(row, col + 1) - at(row, col)) * tx;
         let north = at(row + 1, col) + (at(row + 1, col + 1) - at(row + 1, col)) * tx;
         Some(south + (north - south) * ty)
@@ -182,6 +200,7 @@ mod tests {
             assert_eq!((d, m), (distance, Some(5)));
             assert!(n[2] > 0.);
             assert_ne!(STEP - field.height_at(p, p).unwrap(), d);
+            assert_eq!(field.surface_at(p, p), Some(STEP - d));
         }
     }
 

@@ -6,6 +6,7 @@ mod eyes;
 pub mod face;
 mod indices;
 mod night;
+mod rocks;
 pub mod interior;
 pub mod avatar;
 pub mod viewmodel;
@@ -495,6 +496,16 @@ fn spread_bits(value: u32) -> u32 {
 pub const LOD_FADE_BAND: f32 = 4096.0;
 
 impl DrawGroup {
+    // Seuls les rochers ont deux relais successifs. Le premier, vers le maillage
+    // d'origine, est beaucoup plus court que celui du LOD à l'horizon.
+    fn entry_band(&self) -> f32 {
+        if self.visible_from > 0. && self.visible_to.is_finite() {
+            rocks::DETAIL_BAND
+        } else {
+            self.fade_band.max(1.)
+        }
+    }
+
     /// Fraction du lot à dessiner à cette distance, dans l'encodage attendu par le shader :
     /// `1` = tout, `0..1` = version lointaine en cours d'apparition, négatif = version fine en
     /// cours de disparition.
@@ -511,7 +522,7 @@ impl DrawGroup {
             }
         }
         if self.visible_from > 0.0 {
-            let progress = (distance - self.visible_from) / band;
+            let progress = (distance - self.visible_from) / self.entry_band();
             if progress < 1.0 {
                 return progress.clamp(0.0, 1.0);
             }
@@ -548,7 +559,7 @@ impl DrawGroup {
     fn casts_at(&self, distance: f32) -> bool {
         let half = self.fade_band * 0.5;
         let from = match self.visible_from > 0.0 {
-            true => self.visible_from + half,
+            true => self.visible_from + self.entry_band() * 0.5,
             false => f32::NEG_INFINITY,
         };
         let to = match self.visible_to.is_finite() {
@@ -1249,6 +1260,7 @@ pub struct Renderer {
     lights: Vec<SceneLight>,
     /// Temps écoulé depuis le lancement, en secondes : c'est lui qui fait dériver la poussière.
     elapsed: f32,
+    rocks: rocks::Field,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
 
@@ -1422,8 +1434,9 @@ impl Renderer {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 },
                 count: None,
-            }],
+            }, rocks::binding(2, false), rocks::binding(3, true)],
         });
+        let rocks = rocks::Field::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
 
         let aspect = config.width as f32 / config.height as f32;
@@ -1444,6 +1457,8 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&skin_lut) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&rocks.height_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&rocks.contact_view) },
             ],
         });
 
@@ -1590,6 +1605,7 @@ impl Renderer {
             atmosphere,
             lights: Vec::new(),
             elapsed: 0.0,
+            rocks,
             camera_buffer,
             camera_bind_group,
             groups: Vec::new(),
@@ -1937,6 +1953,7 @@ impl Renderer {
 
     pub fn clear_scene(&mut self) {
         self.groups.clear();
+        self.rocks.clear();
         self.effects.bursts.clear();
         self.water = water::Levels::default();
         self.ground_patterns.clear();
@@ -2558,6 +2575,9 @@ impl Renderer {
     /// temps processeur par image.
     fn cull_and_upload_instances(&mut self) {
         self.update_textures(false);
+        if self.here == 0 {
+            self.rocks.update(&self.queue, self.camera.position);
+        }
         let frustum = self.camera.frustum();
         let eye = self.camera.position;
         self.shadow_frame = self.fit_shadows();
