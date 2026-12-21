@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T13:28:45Z",
+  "updated": "2026-12-21T13:49:33Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Compiler la préversion de création du personnage",
-      "detail": "Je rassemble les six changements. J’ai appliqué les fichiers de revue sur la base de Pain et sur Chez Doc, puis comparé le résultat avec le code de la préversion.",
-      "stamp": "2026-12-21T13:28:45Z",
-      "ref": "1f30f73a37c699905ed61913d1ad3da607d78633"
+      "task": "Vérifier les exécutables et les correctifs pour Pain",
+      "detail": "J’ai sauvegardé le nom avant de le valider, puis repris une seconde fois devant le miroir. La quête a libéré le joueur au pied du lit. Les deux variantes du lot s’appliquent sur une copie propre de leur base.",
+      "stamp": "2026-12-21T13:49:33Z",
+      "ref": "b16730c0bd1e2a5687b6d4db6276ea45a690863e"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T13:49:33Z",
+      "tests",
+      "Après deux reprises, le joueur quitte le lit à l’étape 55. Les commandes sont rétablies et le nom retenu figure sur la fiche.",
+      "b16730c0bd1e2a5687b6d4db6276ea45a690863e",
+      "fork"
+    ],
+    [
+      "2026-12-21T13:49:33Z",
+      "tests",
+      "La question posée en fin d’entretien attend toujours le choix du joueur après F9. Le bouton sélectionné est conservé.",
+      "80e1c03d6d09e79bc97f01d6e1bbaa4ff5cc8ffc",
+      "fork"
+    ],
     [
       "2026-12-21T13:28:45Z",
       "tests",
