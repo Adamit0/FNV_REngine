@@ -22,6 +22,9 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+#[path = "ground.rs"]
+mod ground;
+
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
 use crate::formats::ini;
@@ -2929,21 +2932,20 @@ pub fn load_world(
 
     // Repli quand une cellule ne déclare pas de texture pour un quadrant.
     let fallback_terrain = fallback_terrain_texture(vfs, &settings);
-    if let Some(path) = &fallback_terrain {
-        wanted.insert(path.clone());
-    }
+    let ground_keys = ground::materials(&contents);
+    let ground_map = ground::Map::new(&lands_in_region, &ground_keys, fallback_terrain.as_deref());
 
     // Atlas de LOD retenu pour chaque cellule, avec son côté en cellules : il faut le même des
     // deux côtés, à la collecte des textures et à la construction du maillage.
     let mut lod_atlases: HashMap<(i32, i32), (String, i32)> = HashMap::new();
 
     for land in &lands_in_region {
-        for path in land_quadrant_textures(land, &contents.land_textures).into_iter().flatten() {
-            wanted.insert(path);
+        for path in ground_map.paths(land.grid).iter().flatten() {
+            wanted.insert(path.clone());
         }
         // Les textures des couches peintes : c'est là que se trouvent les routes.
         for layer in &land.layers {
-            if let Some(path) = contents.land_textures.get(&layer.texture) {
+            if let Some(path) = ground_keys.get(&layer.texture) {
                 wanted.insert(path.clone());
             }
         }
@@ -2988,12 +2990,12 @@ pub fn load_world(
         .filter(|s| !s.dismember_cap)
         .filter_map(|s| s.material.diffuse.as_deref())
         .collect();
-    let normals: HashSet<&str> = materials.iter()
-        .filter_map(|key| texture::material_paths(key).1)
+    let normal_paths: HashSet<String> = wanted.iter()
+        .filter_map(|key| texture::material_paths(key).1.map(str::to_owned))
         .collect();
-    stats.textures_unique = wanted.len() + normals.len();
+    stats.textures_unique = wanted.len() + normal_paths.len();
     let supports_bc = renderer.textures.supports_bc();
-    let normals: Vec<_> = normals.into_par_iter().map(|path| {
+    let normals: Vec<_> = normal_paths.par_iter().map(|path| {
         let image = vfs.read_texture(path).ok().and_then(|bytes| texture::prepare(bytes, supports_bc));
         (path, image)
     }).collect();
@@ -3344,12 +3346,14 @@ pub fn load_world(
 
         // Un maillage par texture, pour chacun des trois étages du bloc.
         let mut base: HashMap<Option<String>, TerrainMesh> = HashMap::new();
+        let mut strips = ground::Strips::new();
         let mut painted: Vec<(u32, TerrainMesh)> = Vec::new();
         let mut distant: HashMap<String, TerrainMesh> = HashMap::new();
 
         for land in lands {
-            let paths = land_quadrant_textures(land, &contents.land_textures);
-            let grid = TerrainGrid::new(land, tile_size);
+            let paths = ground_map.paths(land.grid);
+            let grid = ground_map.grid(land, tile_size);
+            ground_map.strips(land.grid, &grid, &mut strips);
             // Le relief part au GPU sous forme de triangles, d'où on ne peut plus l'interroger.
             // On en garde donc ici la seule copie qui serve à la marche.
             heights.insert(land.grid, &grid.heights);
@@ -3370,8 +3374,8 @@ pub fn load_world(
 
             // Une cellule se découpe en quadrants, chacun avec sa propre texture de base — sauf
             // quand ils la partagent tous, auquel cas elle ne fait qu'un seul morceau.
-            for (quadrant, mesh) in build_terrain_base(&grid, &paths) {
-                let key = paths[quadrant].clone().or_else(|| fallback_terrain.clone());
+            for (quadrant, mesh) in build_terrain_base(&grid, paths) {
+                let key = paths[quadrant].clone();
                 append_mesh(base.entry(key).or_default(), mesh);
             }
 
@@ -3379,9 +3383,7 @@ pub fn load_world(
             // bitume n'est pas un maillage posé dessus mais une texture peinte, avec une opacité
             // par sommet qui s'estompe sur les bas-côtés.
             for layer in build_terrain_layers(land, &grid) {
-                let resolved = contents
-                    .land_textures
-                    .get(&layer.texture)
+                let resolved = ground_keys.get(&layer.texture)
                     .is_some_and(|path| texture_groups.contains_key(path));
                 if !resolved {
                     stats.terrain_layers_missing += 1;
@@ -3443,13 +3445,13 @@ pub fn load_world(
             });
         }
 
-        // Puis les couches peintes par-dessus, dans l'ordre où le plugin les déclare.
-        for (formid, mesh) in painted {
-            let Some(texture) = contents
-                .land_textures
-                .get(&formid)
-                .and_then(|path| texture_groups.get(path).cloned())
-            else {
+        // Bandes BTXT sous les peintures ATXT, sur la même grille et avec le même fondu de LOD.
+        let borders = strips.into_iter().map(|(key, mesh)| (key, mesh, shaders::MATERIAL_BORDER));
+        let paint = painted.into_iter().filter_map(|(id, mesh)| {
+            Some((ground_keys.get(&id)?.as_str(), mesh, 0))
+        });
+        for (path, mesh, flags) in borders.chain(paint) {
+            let Some(texture) = texture_groups.get(path).cloned() else {
                 continue;
             };
             stats.triangles += mesh.indices.len() / 3;
@@ -3460,7 +3462,7 @@ pub fn load_world(
                 blend: nif::BlendMode::Alpha,
                 layer: super::Layer::GroundDecal,
                 two_sided: false,
-                instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_GROUND)],
+                instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_GROUND | flags)],
                 instance_spheres: vec![sphere],
                 mobile: Vec::new(),
                 particles: None,
@@ -4503,6 +4505,7 @@ pub fn game_settings(vfs: &VirtualFileSystem) -> ini::Ini {
 /// chaque couche peinte : toutes doivent tomber exactement sur les mêmes sommets, sinon elles
 /// se battent en profondeur au lieu de se superposer proprement.
 struct TerrainGrid {
+    border: ground::Border,
     heights: [[f32; LAND_GRID]; LAND_GRID],
     origin: [f32; 2],
     spacing: f32,
@@ -4540,6 +4543,7 @@ impl TerrainGrid {
 
         Self {
             heights,
+            border: ground::Border::default(),
             origin: [land.grid.0 as f32 * CELL_SIZE, land.grid.1 as f32 * CELL_SIZE],
             spacing: HEIGHTMAP_STEP,
             tile,
@@ -4611,6 +4615,7 @@ impl TerrainGrid {
             / ((col_right - col_left) as f32 * self.spacing);
         let dz_dy = (self.heights[row_up][col] - self.heights[row_down][col])
             / ((row_up - row_down) as f32 * self.spacing);
+        let (dz_dx, dz_dy) = self.border.centered(row, col, dz_dx, dz_dy);
         let len = (dz_dx * dz_dx + dz_dy * dz_dy + 1.0).sqrt();
         [-dz_dx / len, -dz_dy / len, 1.0 / len]
     }

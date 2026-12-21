@@ -178,6 +178,8 @@ pub const MATERIAL_ADDITIVE: u32 = 0x2;
 /// Sol : la texture est échantillonnée en cassant sa répétition (voir `sample_ground` dans le
 /// shader). Réservé au terrain, où la même image se répète des centaines de fois de suite.
 pub const MATERIAL_GROUND: u32 = 0x4;
+/// Bande de transition entre les bases BTXT, avant les couches peintes.
+pub const MATERIAL_BORDER: u32 = 0x10;
 /// Le matériau porte une carte de halo : le canal alpha de sa diffuse est le masque des zones
 /// qui s'éclairent d'elles-mêmes. Voir `NifMaterial::glow`.
 pub const MATERIAL_GLOW: u32 = 0x8;
@@ -714,21 +716,12 @@ pub const MODEL_SHADER_BODY: &str = r#"
 const FLAG_UNLIT: u32 = 1u;
 const FLAG_ADDITIVE: u32 = 2u;
 const FLAG_GROUND: u32 = 4u;
+const FLAG_BORDER: u32 = 16u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
 
-// --- Cassage de la répétition du sol ------------------------------------------------------
-//
-// Une texture de sable de 512 pixels étirée sur une cellule de 4096 unités n'est qu'un aplat :
-// il faut donc la répéter, et la répétition se voit — un quadrillage régulier apparaît dès
-// qu'on regarde le sol de loin, avec les mêmes cailloux aux mêmes endroits.
-//
-// La parade : ne pas échantillonner la texture une fois mais deux, à deux décalages différents
-// tirés au sort par un bruit basse fréquence, puis fondre entre les deux. Chaque zone du sol
-// tombe ainsi sur une « variante virtuelle » différente de la même image, et le quadrillage
-// disparaît sans coûter la moindre texture supplémentaire en mémoire.
-
+// Bruit commun au brouillard et au terrain (ground.wgsl).
 fn hash21(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
@@ -744,48 +737,6 @@ fn value_noise(p: vec2<f32>) -> f32 {
     let d = hash21(cell + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
-
-/// Échantillonne la diffuse du sol en cassant sa répétition.
-///
-/// Les dérivées sont passées en argument et calculées en amont : `textureSample` choisit son
-/// niveau de mipmap tout seul, mais seulement dans un flux d'exécution uniforme, ce qui n'est
-/// pas le cas ici puisque le branchement dépend d'un drapeau par instance.
-fn sample_ground(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
-    // Une variante tous les huit motifs environ : assez large pour ne pas se remarquer, assez
-    // serré pour casser les grandes surfaces.
-    let choice = value_noise(uv * 0.125) * 8.0;
-    let index = floor(choice);
-    let blend = fract(choice);
-
-    // N'importe quelle fonction rapidement décorrélée fait l'affaire pour tirer les décalages.
-    let offset_a = sin(vec2<f32>(3.0, 7.0) * index);
-    let offset_b = sin(vec2<f32>(3.0, 7.0) * (index + 1.0));
-
-    let a = textureSampleGrad(t_diffuse, s_diffuse, uv + offset_a, ddx, ddy);
-    let b = textureSampleGrad(t_diffuse, s_diffuse, uv + offset_b, ddx, ddy);
-
-    // Le terme correctif fait passer la transition par les endroits où les deux variantes se
-    // ressemblent déjà : sans lui, le fondu laisse un flou visible à mi-chemin.
-    let difference = dot(a.rgb - b.rgb, vec3<f32>(1.0));
-    let mixed = mix(a, b, smoothstep(0.2, 0.8, blend - 0.1 * difference));
-
-    // Une dernière modulation, très basse fréquence, pour que les grandes étendues plates ne
-    // soient pas d'une luminosité parfaitement uniforme.
-    return vec4<f32>(mixed.rgb * mix(0.86, 1.14, value_noise(uv * 0.021)), mixed.a);
-}
-
-// --- L'eau ---------------------------------------------------------------------------------
-//
-// Le plugin ne donne qu'une cote par cellule : la surface est un plan, et tout ce qui la fait
-// lire comme de l'eau doit être calculé ici.
-//
-// Trois choses y suffisent, et une seule est indispensable. La **réflexion du ciel**, dosée par
-// la loi de Fresnel : à la verticale on voit le fond, de biais on ne voit plus que le ciel, et
-// c'est ce basculement le long du regard qui distingue une nappe d'eau d'un aplat bleu. Les
-// **rides**, deux nappes de bruit qui dérivent à des vitesses différentes, dont on ne garde que
-// la pente — la surface reste géométriquement plate, seule sa normale bouge. Et le **glaçage du
-// soleil**, une tache spéculaire très serrée : c'est elle qui déborde par le bloom, et c'est à
-// son scintillement qu'on reconnaît de l'eau du premier coup d'œil.
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -1122,8 +1073,22 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     }
 
     var tex_color: vec4<f32>;
-    if ((in.flags & FLAG_GROUND) != 0u) {
-        tex_color = sample_ground(in.uv, ddx, ddy);
+    var ground_slope = vec3<f32>(0.0, 0.0, 1.0);
+    var vertex_color = in.color;
+    let has_normal = frame.light_count.y > 0.0 && any(textureDimensions(t_normal, 0) > vec2<u32>(1u));
+    let is_ground = (in.flags & FLAG_GROUND) != 0u;
+    let relief = 1.0 - smoothstep(1100.0, 3700.0, length(frame.camera_pos.xyz - in.world_position));
+    if (is_ground) {
+        let border = (in.flags & FLAG_BORDER) != 0u;
+        if (border) {
+            let weight = ground_weight(in.world_position.xy, in.color.rg);
+            vertex_color = vec4<f32>(1.0, 1.0, 1.0, weight);
+        }
+        if (vertex_color.a <= 0.0) { discard; }
+        let ground = sample_ground(in.uv, ddx, ddy, has_normal && relief > 0.0);
+        tex_color = ground.color;
+        if (border) { tex_color.a = 1.0; }
+        ground_slope = ground.slope;
     } else {
         // Après le rejet de certains fragments, réutiliser les dérivées
         // du bloc complet. Sinon le bloom étale des taches noires sous llvmpipe.
@@ -1136,7 +1101,6 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     // laisser passer effacerait le pied de chaque touffe d'herbe, puis la touffe entière une
     // fois le test alpha appliqué — c'est très exactement le défaut que `FLAG_SWAY` hérite de
     // `TallGrassShaderProperty`, sauf qu'il vaut désormais aussi pour le feuillage.
-    var vertex_color = in.color;
     if ((in.flags & FLAG_SWAY) != 0u) {
         vertex_color.a = 1.0;
     }
@@ -1168,8 +1132,11 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         var gloss = 0.0;
         var normal_alpha = 0.0;
         // La normale de repli 1×1 reprend exactement le rendu sans carte.
-        if (frame.light_count.y > 0.0 && (in.flags & FLAG_GROUND) == 0u
-            && any(textureDimensions(t_normal, 0) > vec2<u32>(1u))) {
+        if (has_normal && is_ground && relief > 0.0) {
+            let sample = vec4<f32>(ground_slope * 0.5 + 0.5, 0.0);
+            let surface = mapped_surface(geometric, px, py, ddx, ddy, sample);
+            n = normalize(mix(geometric, surface.xyz, 0.55 * relief));
+        } else if (has_normal && !is_ground) {
             let texel = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy);
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
             n = surface.xyz;
@@ -1379,10 +1346,11 @@ pub fn model_shader() -> String {
     let skin = include_str!("skin.wgsl");
     let eyes = include_str!("eyes.wgsl");
     let water = include_str!("water.wgsl");
+    let ground = include_str!("ground.wgsl");
     format!(
         "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
          const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}",
         frame_uniform(),
     )
 }

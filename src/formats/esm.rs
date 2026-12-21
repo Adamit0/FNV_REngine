@@ -1383,6 +1383,8 @@ pub struct EsmContents {
     pub markers: Vec<map::Marker>,
     /// Textures de terrain (`LTEX`) : FormID -> chemin, relatif à `Textures\`.
     pub land_textures: HashMap<u32, String>,
+    /// Carte de normales TXST.TX01 par LTEX, si le jeu en fournit une.
+    pub land_normals: HashMap<u32, String>,
     /// Herbes semées par chaque texture de terrain (`LTEX.GNAM`), dans l'ordre du fichier.
     ///
     /// Vingt des quatre-vingt-neuf `LTEX` du jeu en portent, presque toujours trois.
@@ -1838,7 +1840,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     // Résolution `LTEX -> TXST -> chemin` : les deux records peuvent apparaître dans n'importe
     // quel ordre, donc on relie les deux tables une fois le fichier entièrement parcouru.
     let mut ltex_to_txst: HashMap<u32, u32> = HashMap::new();
-    let mut txst_diffuse: HashMap<u32, String> = HashMap::new();
+    let mut txst_images = HashMap::new();
 
     // Modèles d'éclairage (`LGTM`) et ce que chaque cellule leur emprunte (`LTMP` + `LNAM`). Le
     // record peut venir après les cellules qui s'en réclament, d'où la résolution différée : 273
@@ -2276,7 +2278,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
 
             b"TXST" => {
                 if let Some(path) = string_subrecord(body, b"TX00").filter(|s| !s.is_empty()) {
-                    txst_diffuse.insert(form_id, path);
+                    let normal = string_subrecord(body, b"TX01").filter(|s| !s.is_empty());
+                    txst_images.insert(form_id, (path, normal));
                 }
             }
 
@@ -2453,8 +2456,11 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
 
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
     for (ltex_id, txst_id) in ltex_to_txst {
-        if let Some(path) = txst_diffuse.get(&txst_id) {
+        if let Some((path, normal)) = txst_images.get(&txst_id) {
             out.land_textures.insert(ltex_id, path.clone());
+            if let Some(normal) = normal {
+                out.land_normals.insert(ltex_id, normal.clone());
+            }
         }
     }
 
