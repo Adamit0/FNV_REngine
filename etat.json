@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T16:51:22Z",
+  "updated": "2026-12-21T16:56:40Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
-      "status": "active",
-      "task": "Vérifier la préversion sur Windows sous Wine et Linux",
-      "detail": "Les deux branches fusionnent sans conflit sur 52873b1. Les 618 tests Linux et 29 essais sur données passent ensemble. Je vérifie les vues du guide sur les exécutables.",
-      "stamp": "2026-12-21T16:51:22Z",
-      "ref": "3b861ed45978a41814bcd778773fdd5bf0dcdaf9"
+      "status": "done",
+      "task": "Préversion du ciel et du décor publiée",
+      "detail": "Les quatre vues du guide démarrent depuis les deux archives. Les 29 essais sur données passent aussi avec 8 tests simultanés et 12 fils Rayon sous Linux et Wine. Windows natif reste à vérifier.",
+      "stamp": "2026-12-21T16:56:40Z",
+      "ref": "df87cd0f054291c7f26ee870a3daaecc2b4d048e"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T16:56:40Z",
+      "tests",
+      "629 tests Linux, 627 sous Wine et 29 essais sur données de chaque côté. Les quatre fichiers de la préversion téléchargés depuis GitHub sont conformes.",
+      "df87cd0f054291c7f26ee870a3daaecc2b4d048e",
+      "fork"
+    ],
     [
       "2026-12-21T16:51:22Z",
       "tests",
@@ -1092,6 +1099,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-goodsprings.2",
+      "2026-12-21T16:56:20Z",
+      "Le ciel et le décor de Goodsprings",
+      "980983236fba55ccce7fb4c75ff3ab0a219094dc",
+      [
+        "REngine-Mojave-Windows-x64.zip",
+        "REngine-Mojave-Linux-x64.tar.gz",
+        "Mojave-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-goodsprings.1",
       "2026-12-21T16:06:07Z",
