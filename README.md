@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Visée et rotations
+
+[Préversion v0.3.0-visee.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visee.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/5fcdf9fb6cdd7213cf6a40564a1d4588ed614975)
+
+Le moteur évite de revoir les mêmes objets pendant la recherche d’une cible. Le guide permet de reproduire les quatre tirs sur trois bouteilles et de vérifier quand le tutoriel valide l’objectif. Le test de rotation fixe distingue désormais les axes et passe Clippy.
+
+- [Windows x64, ZIP](v0.3.0-visee.2/REngine-Visee-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-visee.2/REngine-Visee-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-visee.2/Visee-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-visee.2/SHA256SUMS.txt)
+
+Le test NIF part de 04b51ee. La grille se récupère après 0834f40. [Test NIF](https://github.com/Adamit0/FNV_REngine/commit/0aaf7060c320cbe5022359dd31183d81b1a36353) · [Visée](https://github.com/Adamit0/FNV_REngine/commit/8de5f6ccf096599f6ee4311cdf59f191aad90dc8).
+
+Préversion non signée du fork, sans fichiers du jeu. Utilisez votre propre installation. Tests sur une sélection française sous Linux et Wine. Windows natif reste à vérifier. Sur Vulkan logiciel, une capture à froid peut échouer sous charge, y compris sur la base de départ.
+
 ## Ramassage et physique
 
 [Préversion v0.3.0-objets.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-objets.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/3f3c1593317d79e9338dffc99893b3e207de4d0f)
