@@ -2571,6 +2571,9 @@ pub fn load_world(
     // rocher répété 400 fois serait parsé et uploadé 400 fois.
     let t_group = Instant::now();
     let mut by_model: ModelPlacements = HashMap::new();
+    // Le chargement parallèle réordonne les modèles, mais pas les poses d'un même modèle.
+    // Leur rang identifie la bonne référence même si deux objets sont au même endroit.
+    let mut portables = HashMap::new();
     // Modèles dont au moins un objet de base porte le bit « visible de loin » : ceux-là gardent
     // toute la portée du décor fin, les autres s'effacent selon leur taille.
     let mut distant_models: HashSet<String> = HashSet::new();
@@ -2637,10 +2640,11 @@ pub fn load_world(
                     if base.visible_when_distant {
                         distant_models.insert(base.model.clone());
                     }
-                    by_model
-                        .entry(base.model.clone())
-                        .or_default()
-                        .push((r.position, r.rotation, r.scale));
+                    let placements = by_model.entry(base.model.clone()).or_default();
+                    if contents.items.contains_key(&r.base_id) {
+                        portables.insert((base.model.as_str(), placements.len()), r.form_id);
+                    }
+                    placements.push((r.position, r.rotation, r.scale));
                 }
             },
             // Référence pointant sur un objet sans modèle (son, marqueur, activateur nu...).
@@ -2875,9 +2879,14 @@ pub fn load_world(
                     model
                         .placements
                         .iter()
-                        .map(|&(position, rotation, scale)| {
+                        .enumerate()
+                        .map(|(slot, &(position, rotation, scale))| {
                             let rotation = shaders::placement_rotation(rotation);
-                            physics.add(&motion, bounds, position, rotation, scale)
+                            let body = physics.add(&motion, bounds, position, rotation, scale);
+                            if let Some(&form) = portables.get(&(model.path.as_str(), slot)) {
+                                reachables.bind_body(body, form);
+                            }
+                            body
                         })
                         .collect(),
                 );

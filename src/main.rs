@@ -3177,7 +3177,9 @@ impl App {
                 self.scene.physics.step(dt, walker, &self.scene.collision, &self.scene.heights);
                 for &body in self.scene.physics.moved() {
                     let pose = self.scene.physics.model_matrix(body);
-                    renderer.move_body(body, pose, self.scene.physics.bounding_sphere(body));
+                    let bounds = self.scene.physics.bounding_sphere(body);
+                    self.scene.reachables.move_body(body, bounds.0);
+                    renderer.move_body(body, pose, bounds);
                 }
 
                 // Les habitants proches respirent et vaquent, comme la physique ne réveille que

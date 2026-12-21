@@ -660,6 +660,48 @@ mod tests {
         ground
     }
 
+    #[test]
+    fn a_displaced_item_is_collected_at_its_visible_position() {
+        use crate::game::activate::{Activatable, Reachables};
+        let mut targets = Reachables::new(&crate::formats::esm::EsmContents::default());
+        targets.add(Activatable {
+            form: 7,
+            position: [0.0, 0.0, 5.0],
+            name: "Boîte".into(),
+            kind: *b"MISC",
+            teleport: None,
+            open_sound: 0,
+            item: 9,
+            count: 1,
+        });
+        let mut physics = PhysicsWorld::new(GRAVITY);
+        let body = crate_at(&mut physics, 5.0, 1.0);
+        targets.bind_body(body, 7);
+        let ground = flat_ground();
+        let walls = CollisionWorld::default();
+        for tick in 0..240 {
+            let walker = if tick == 0 {
+                walker_at([0.0, 0.0, 0.0], [240.0, 0.0, 0.0])
+            } else {
+                walker_at([-125.0, 0.0, 0.0], [0.0; 3])
+            };
+            physics.step(1.0 / 60.0, walker, &walls, &ground);
+            for &id in physics.moved() {
+                targets.move_body(id, physics.bounding_sphere(id).0);
+            }
+        }
+        let [x, y, z] = physics.bounding_sphere(body).0;
+        let under = |x, y| {
+            targets.aim([x, y, z + 75.0], [0.0, 0.0, -1.0], &|_| false).map(|t| t.form)
+        };
+        assert!(x.hypot(y) > 14.0);
+        assert_eq!(under(x, y), Some(7));
+        assert_eq!(under(0.0, 0.0), None);
+        let origin = targets.get(7).unwrap().position;
+        assert_eq!(physics.retire_at(origin), Some(body));
+        assert_eq!(physics.retire_at(origin), None);
+    }
+
     /// Rien ne bouge tant que personne n'y touche : c'est la propriété qui garantit qu'une carte
     /// fraîchement chargée est celle que les décorateurs du jeu ont composée.
     #[test]
