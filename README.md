@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Réveil et messages
+
+[Préversion v0.3.0-reveil.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-reveil.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/40d1b788f79195057071b331f9316273cdf2fb9d)
+
+Au réveil, le regard rejoint le visage de Doc assis. La souris reprend la main après le fondu. Les questions des scripts gardent leurs boutons visibles, même quand le texte occupe plusieurs pages.
+
+- [Windows x64, ZIP](v0.3.0-reveil.1/REngine-Reveil-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-reveil.1/REngine-Reveil-Linux-x64.tar.gz)
+- [Guide de démarrage, PDF](v0.3.0-reveil.1/Reveil-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-reveil.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part et lancez le programme avec `--menu intro --radius 1 --save-dir Essai`. Échap passe la vidéo. Si besoin, ajoutez `--data` et le chemin de Data entre guillemets.
+
+Les deux correctifs s’appliquent indépendamment sur [46c8dca](https://github.com/PainDe0Mie/FNV_REngine/commit/46c8dca884d79a203849d7f8af5a4ff548ccbc17). [Le premier](https://github.com/Adamit0/FNV_REngine/commit/f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954) rétablit le texte et les boutons des messages. [Le second](https://github.com/Adamit0/FNV_REngine/commit/fdd6dee9b251beeb692e7dec70336eedddbb5df5) vise la tête animée pendant le redressement. Les programmes intègrent les deux.
+
+Préversion non signée, sans données du jeu. Il faut votre propre installation. Essais sur copie française partielle sous Linux et sous Wine. Windows natif reste à vérifier.
+
 ## Bibliothèques Steam
 
 [Préversion v0.3.0-steam.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-steam.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/572d86bca2f1cc2a12270d1f288d69c8aa6a138b)

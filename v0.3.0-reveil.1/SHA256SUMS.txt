@@ -1,0 +1,3 @@
+5e03b0b20d8816cdf270e3c8c9ea35d217ca71905f4f5025781a7e02043ecdf4  REngine-Reveil-Windows-x64.zip
+52eb85e7cf090ad744d7c120d7efd586df819310249e9ec0e36d36ac38dc8f27  REngine-Reveil-Linux-x64.tar.gz
+ca0f12960ce480f70e565538ca8c57486386ba3700c362b002871dc3f67741ae  Reveil-REngine.pdf
