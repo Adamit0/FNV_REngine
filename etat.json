@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T08:16:49Z",
+  "updated": "2026-12-21T08:35:07Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier la teinte des mains et préparer les terminaux",
-      "detail": "Les programmes Windows et Linux sont disponibles avec les vues subjectives de la nouvelle base. Le guide détaille la géométrie et les temps par image.",
-      "stamp": "2026-12-21T08:16:49Z",
-      "ref": "9f6010c86027372108660b4d0c5937cacb9b1110"
+      "task": "Brancher les terminaux sur le moteur",
+      "detail": "Je vérifie les notes, les sous-menus et les refus de lecture dans les fichiers d’origine.",
+      "stamp": "2026-12-21T08:35:07Z",
+      "ref": "1e7609414f87783ddd04adc0f324cf312eecc3c0"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T08:35:07Z",
+      "code",
+      "La main nue retrouve la teinte du personnage en vue subjective.",
+      "1e7609414f87783ddd04adc0f324cf312eecc3c0",
+      "fork"
+    ],
+    [
+      "2026-12-21T08:35:07Z",
+      "tests",
+      "Fusil vérifié en mouvement, 554 tests Linux et 552 Windows sous Wine.",
+      "1e7609414f87783ddd04adc0f324cf312eecc3c0",
+      "fork"
+    ],
     [
       "2026-12-21T08:16:49Z",
       "release",
