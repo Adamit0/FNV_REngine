@@ -1174,7 +1174,9 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     if ((in.flags & FLAG_GROUND) != 0u) {
         tex_color = sample_ground(in.uv, ddx, ddy);
     } else {
-        tex_color = textureSample(t_diffuse, s_diffuse, in.uv);
+        // Après le rejet de certains fragments, réutiliser les dérivées
+        // du bloc complet. Sinon le bloom étale des taches noires sous llvmpipe.
+        tex_color = textureSampleGrad(t_diffuse, s_diffuse, in.uv, ddx, ddy);
     }
     // La couleur par sommet module la diffuse : occlusion pré-calculée sur les modèles, et
     // opacité des couches de terrain (routes fondues dans la terre).

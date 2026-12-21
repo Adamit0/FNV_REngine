@@ -69,6 +69,7 @@ pub struct ParticleSystem {
     origin: [f32; 3],
     /// Position de l'émetteur au repos, avant que son animation ne le déplace.
     origin_rest: [f32; 3],
+    origin_local: [f32; 3],
     /// Nœuds animés qui portent l'émetteur, et la partie linéaire de la matrice de la référence
     /// (ses trois colonnes) qui ramène leur déplacement en coordonnées monde.
     motion: Vec<NodeMotion>,
@@ -158,6 +159,7 @@ impl ParticleSystem {
         Self {
             origin,
             origin_rest: origin,
+            origin_local: system.origin,
             motion: system.motion.clone(),
             motion_basis: std::array::from_fn(|axis| {
                 let column = model_matrix[axis];
@@ -234,7 +236,7 @@ impl ParticleSystem {
         // Le parcours de l'émetteur compte au même titre que celui des particules : sans lui,
         // le tourbillon sortirait de sa propre sphère au bout de deux secondes de chemin.
         let scale = length([self.motion_basis[0][0], self.motion_basis[0][1], self.motion_basis[0][2]]);
-        let wander = nif::motion_reach(&self.motion, emitter_extent) * scale.max(1e-3);
+        let wander = nif::motion_reach(&self.motion, self.origin_local, 0.0) * scale.max(1e-3);
         (self.origin_rest, emitter_extent + travel + particle_extent + wander)
     }
 
@@ -245,7 +247,9 @@ impl ParticleSystem {
         // L'émetteur suit le nœud qui le porte quand celui-ci est animé. Seules les naissances
         // en dépendent : les particules déjà vivantes gardent leur trajectoire propre, et c'est
         // ce décalage qui fait la traînée d'un tourbillon de poussière.
-        if let Some((_, offset)) = nif::compose_motion(&self.motion, self.elapsed) {
+        if let Some(pose) = nif::compose_motion(&self.motion, self.elapsed) {
+            let moved = pose.apply_point(self.origin_local);
+            let offset: [f32; 3] = std::array::from_fn(|a| moved[a] - self.origin_local[a]);
             self.origin = std::array::from_fn(|axis| {
                 self.origin_rest[axis]
                     + self.motion_basis[0][axis] * offset[0]

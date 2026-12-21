@@ -30,6 +30,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 pub mod refine;
 
@@ -353,7 +354,7 @@ impl MotionTrack {
 /// une nappe de fumée est un simple plan dont la texture défile, une bourrasque de sable un
 /// éventail de bandes dont l'opacité monte et redescend. Sans jouer ces contrôleurs, on
 /// n'obtient pas « un effet un peu figé » mais un panneau blanc opaque planté dans le décor.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct SubMeshAnimation {
     /// Translation des coordonnées de texture, en U puis en V
     /// (`NiTextureTransformController`, opérations 0 et 1).
@@ -376,57 +377,99 @@ pub struct SubMeshAnimation {
     /// chaque nappe d'un facteur 3,7. Ne retenir que le plus proche laisse la bourrasque sur
     /// place ; ne retenir que le plus lointain la laisse au quart de sa taille.
     pub motion: Vec<NodeMotion>,
+    /// Une pièce souple suit plusieurs nœuds. La matrice du lot ne suffit plus.
+    pub fabric: Option<Arc<Fabric>>,
 }
 
-/// Le déplacement d'un nœud du fichier, exprimé dans l'espace du fichier.
+/// Pose de référence du tissu et mouvements relatifs de ses os.
+#[derive(Debug)]
+pub struct Fabric {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub skin: SkinBinding,
+    bones: Vec<(NifTransform, Vec<NodeMotion>)>,
+}
+
+impl Fabric {
+    pub fn palette(&self, time: f32, out: &mut Vec<NifTransform>) {
+        out.clear();
+        out.extend(self.bones.iter().map(|(base, chain)| {
+            compose_motion(chain, time).map_or(*base, |pose| NifTransform::combine(&pose, base))
+        }));
+    }
+
+    fn reach(&self, center: [f32; 3], radius: f32) -> f32 {
+        // Les poids sont positifs et de somme un. La sphère qui couvre chaque
+        // os séparément contient aussi tous les mélanges entre eux.
+        self.bones.iter().map(|(base, chain)| {
+            let at = base.apply_point(center);
+            let size = radius * base.scale.abs();
+            let shift = (0..3).map(|i| (at[i] - center[i]).powi(2)).sum::<f32>().sqrt();
+            shift + size - radius + motion_reach(chain, at, size)
+        }).fold(0.0, f32::max)
+    }
+}
+
+/// Transformation d'un nœud par rapport à la géométrie déjà figée.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeMotion {
-    /// Écart à la position où la géométrie a été figée.
     pub translate: MotionTrack,
-    /// Grossissement autour de `pivot`, relatif à l'échelle déjà cuite dans les sommets.
     pub scale: FloatTrack,
-    /// Origine du nœud dans l'espace du fichier : centre du grossissement.
+    /// Origine commune du grossissement et de la rotation, dans le repère du fichier.
     pub pivot: [f32; 3],
+    rotation: Option<Arc<RotationTrack>>,
 }
 
-/// Compose une chaîne de nœuds animés à l'instant `time` et renvoie la similitude qui en
-/// résulte : `(grossissement, translation)`, telle qu'un point `p` du maillage figé aille en
-/// `grossissement * p + translation`.
-///
-/// Les étages s'appliquent du plus proche du maillage au plus lointain, comme les
-/// transformations de la hiérarchie qu'ils remplacent.
-pub fn compose_motion(stages: &[NodeMotion], time: f32) -> Option<(f32, [f32; 3])> {
-    if stages.is_empty() {
-        return None;
-    }
-    let (mut scale, mut translate) = (1.0f32, [0.0f32; 3]);
-    for stage in stages {
-        let step = sample_or(&stage.scale, time, 1.0);
-        let offset = stage.translate.sample(time);
-        scale *= step;
-        translate = std::array::from_fn(|a| {
-            step * translate[a] + offset[a] + stage.pivot[a] * (1.0 - step)
-        });
-    }
-    Some((scale, translate))
+/// Toutes les pièces sous le même nœud partagent les clés. Certaines pistes
+/// dépassent mille poses, même sur un petit modèle comme le drapeau.
+#[derive(Debug, PartialEq)]
+struct RotationTrack {
+    keys: Vec<(f32, [f32; 4])>,
+    start: f32,
+    duration: f32,
 }
 
-/// Distance maximale dont une chaîne de nœuds animés peut écarter un point situé à `radius` de
-/// l'origine du fichier.
-///
-/// Sert à élargir une sphère englobante. Sans cette marge, un tourbillon de poussière
-/// disparaîtrait dès que sa position de départ sort du champ, alors qu'il en a parcouru quinze
-/// cents unités — et il réapparaîtrait d'un bloc en se retournant.
-pub fn motion_reach(stages: &[NodeMotion], radius: f32) -> f32 {
-    stages
-        .iter()
-        .map(|stage| {
-            let pivot = stage.pivot.iter().map(|v| v * v).sum::<f32>().sqrt();
-            let growth =
-                stage.scale.keys.iter().map(|&(_, v)| (v - 1.0).abs()).fold(0.0f32, f32::max);
-            stage.translate.reach() + growth * (radius + pivot)
-        })
-        .sum()
+impl NodeMotion {
+    pub fn rotation_duration(&self) -> Option<f32> {
+        self.rotation.as_ref().map(|r| r.duration)
+    }
+
+    fn pose(&self, time: f32) -> NifTransform {
+        let mut step = NifTransform::identity();
+        if let Some(turn) = &self.rotation {
+            // Les clés peuvent finir avant la séquence. Garder alors la dernière pose.
+            let t = turn.start + time.rem_euclid(turn.duration);
+            let i = turn.keys.partition_point(|&(at, _)| at < t);
+            let pair = &turn.keys[i.saturating_sub(1)..(i + 1).min(turn.keys.len())];
+            step = NifTransform::from_quaternion(sample_keys(pair, t), [0.0; 3], 1.0);
+        }
+        step.scale = sample_or(&self.scale, time, 1.0);
+        let offset = self.translate.sample(time);
+        // Le pivot doit rester fixe même si le nœud possède déjà une rotation au repos.
+        let rotated = step.apply_point(self.pivot);
+        step.translation = std::array::from_fn(|i| offset[i] + (self.pivot[i] - rotated[i]));
+        step
+    }
+}
+
+/// Les étages vont de l'enfant au parent. Le mouvement d'une pale, par exemple,
+/// s'applique avant le mouvement de la tête de l'éolienne.
+pub fn compose_motion(stages: &[NodeMotion], time: f32) -> Option<NifTransform> {
+    let (first, parents) = stages.split_first()?;
+    Some(parents.iter().fold(first.pose(time), |child, parent| {
+        NifTransform::combine(&parent.pose(time), &child)
+    }))
+}
+
+/// Marge autour de la sphère au repos. Une rotation peut décaler le centre
+/// de deux fois sa distance à l'axe, sans agrandir la sphère elle-même.
+pub fn motion_reach(stages: &[NodeMotion], center: [f32; 3], radius: f32) -> f32 {
+    stages.iter().fold(0.0, |reach, stage| {
+        let distance = (0..3).map(|i| (center[i] - stage.pivot[i]).powi(2)).sum::<f32>().sqrt();
+        let growth = stage.scale.keys.iter().map(|&(_, v)| (v - 1.0).abs()).fold(0.0f32, f32::max);
+        let turn = if stage.rotation.is_none() { 0.0 } else { 2.0 * distance };
+        stage.translate.reach() + turn + reach + growth * (distance + radius + reach)
+    })
 }
 
 /// Centre autour duquel s'appliquent la rotation et la mise à l'échelle des UV.
@@ -439,7 +482,7 @@ const UV_TRANSFORM_CENTER: [f32; 2] = [0.5, 0.5];
 
 impl SubMeshAnimation {
     pub fn is_empty(&self) -> bool {
-        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty()
+        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty() && self.fabric.is_none()
     }
 
     fn tracks(&self) -> impl Iterator<Item = &FloatTrack> {
@@ -452,10 +495,9 @@ impl SubMeshAnimation {
 
     /// Durée du cycle le plus long : sert à amorcer la simulation à un instant quelconque.
     pub fn duration(&self) -> f32 {
-        let motion = self
-            .motion
-            .iter()
-            .map(|m| m.translate.duration().max(m.scale.duration()))
+        let bones = self.fabric.iter().flat_map(|f| f.bones.iter().flat_map(|(_, chain)| chain));
+        let motion = self.motion.iter().chain(bones)
+            .map(|m| m.translate.duration().max(m.scale.duration()).max(m.rotation_duration().unwrap_or(0.0)))
             .fold(0.0, f32::max);
         self.tracks().map(FloatTrack::duration).fold(motion, f32::max)
     }
@@ -464,13 +506,16 @@ impl SubMeshAnimation {
     ///
     /// `None` quand rien ne bouge, ce qui est le cas de l'écrasante majorité des lots : la
     /// vérification doit rester en tête de la boucle d'animation.
-    pub fn node_motion(&self, time: f32) -> Option<(f32, [f32; 3])> {
+    pub fn node_motion(&self, time: f32) -> Option<NifTransform> {
         compose_motion(&self.motion, time)
     }
 
-    /// De combien l'animation peut écarter un point situé à `radius` de l'origine du fichier.
-    pub fn motion_reach(&self, radius: f32) -> f32 {
-        motion_reach(&self.motion, radius)
+    /// Marge de visibilité autour de la sphère du sous-maillage au repos.
+    pub fn motion_reach(&self, center: [f32; 3], radius: f32) -> f32 {
+        match &self.fabric {
+            Some(fabric) => fabric.reach(center, radius),
+            None => motion_reach(&self.motion, center, radius),
+        }
     }
 
     /// Transformation des coordonnées de texture à l'instant `time`, sous la forme
@@ -561,7 +606,7 @@ const SPLINE_DEGREE: usize = 3;
 /// Les deux cohabitent dans un même fichier : `mtidle.kf` range huit os en clés explicites et
 /// cinquante-deux en B-splines compressées. Il n'y a pas de règle apparente — c'est l'outil
 /// d'export qui a tranché, piste par piste.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Curve<const N: usize> {
     /// Rien à dire : l'os garde sa pose de repos.
     Silent,
@@ -2019,8 +2064,8 @@ struct BlockIndex {
     sequences: Vec<Sequence>,
     /// `NiTextKeyExtraData` : index -> repères `(instant, texte)`.
     text_keys: HashMap<usize, Vec<(f32, String)>>,
-    /// Résultat de `resolve_node_motion` : nœud -> (déplacement, échelle) dans son repère parent.
-    node_motion: HashMap<usize, (MotionTrack, FloatTrack)>,
+    /// Mouvements des nœuds déjà rapportés à leur pose de repos dans le fichier.
+    node_motion: HashMap<usize, NodeMotion>,
 
     // --- Collision ---
     /// Nœuds qui portent un objet de collision : (nœud, référence de l'objet).
@@ -2492,17 +2537,9 @@ fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
 ///
 /// - un `NiTransformController` **autonome** — il porte son propre interpolateur, personne ne le
 ///   déclenche, il tourne en permanence — à condition que ses drapeaux disent qu'il boucle ;
-/// - la séquence que le jeu nomme `Idle`, quand c'est la **seule** du fichier et qu'elle est
-///   cyclique. Un maillage qui en a d'autres (`Open`, `Forward`, `Backward`...) attend
-///   forcément un script pour choisir laquelle jouer.
-///
-/// Mesuré sur les 834 maillages animés du jeu, dont 366 posés dans le monde : la règle retient
-/// les tourbillons de poussière, les bourrasques de sable, les poissons du lac Mead et les
-/// drapeaux, et écarte les portes, les pièges, les terminaux, les miroirs d'Helios One, le
-/// monorail et les vertibirds.
+/// - une séquence `Idle` ou `SpecialIdle` seule et cyclique. C'est le cas de l'enseigne
+///   du saloon, mais les portes avec `Open` et `Close` attendent une activation.
 fn resolve_node_motion(idx: &mut BlockIndex, header: &NifHeader) {
-    /// Nom de la séquence que le jeu joue en fond, sans qu'un script la demande.
-    const AMBIENT_SEQUENCE: &str = "Idle";
     /// Valeur de `Cycle Type` qui fait recommencer la séquence indéfiniment.
     const CYCLE_LOOP: u32 = 0;
 
@@ -2510,7 +2547,7 @@ fn resolve_node_motion(idx: &mut BlockIndex, header: &NifHeader) {
         [only] if only.cycle == CYCLE_LOOP => usize::try_from(only.name)
             .ok()
             .and_then(|n| header.strings.get(n))
-            .filter(|name| *name == AMBIENT_SEQUENCE)
+            .filter(|name| name.eq_ignore_ascii_case("Idle") || name.eq_ignore_ascii_case("SpecialIdle"))
             .map(|_| only),
         _ => None,
     };
@@ -2542,7 +2579,7 @@ fn resolve_node_motion(idx: &mut BlockIndex, header: &NifHeader) {
     for (node, interpolator, start, stop) in bound {
         let Ok(interpolator) = usize::try_from(interpolator) else { continue };
 
-        let motion = if let Some(&data) = idx.transform_interpolators.get(&interpolator) {
+        let (translation, scale, rotation) = if let Some(&data) = idx.transform_interpolators.get(&interpolator) {
             let Some(data) = usize::try_from(data).ok().and_then(|d| idx.transform_data.get(&d))
             else {
                 continue;
@@ -2550,6 +2587,7 @@ fn resolve_node_motion(idx: &mut BlockIndex, header: &NifHeader) {
             (
                 MotionTrack::new(data.translation.clone(), FloatTrack::default()),
                 data.scale.clone(),
+                data.rotation.as_slice(),
             )
         } else if let Some(&(path, percent)) = idx.path_interpolators.get(&interpolator) {
             let Some(keys) = usize::try_from(path).ok().and_then(|p| idx.pos_data.get(&p)) else {
@@ -2567,14 +2605,14 @@ fn resolve_node_motion(idx: &mut BlockIndex, header: &NifHeader) {
                 .cloned()
                 .or(fallback);
             match curve.filter(|c| c.duration() > 0.0) {
-                Some(curve) => (MotionTrack::new(keys.clone(), curve), FloatTrack::default()),
+                Some(curve) => (MotionTrack::new(keys.clone(), curve), FloatTrack::default(), &[][..]),
                 None => continue,
             }
         } else {
             continue;
         };
 
-        if !motion.0.is_empty() || !motion.1.is_empty() {
+        if let Some(motion) = file_motion(idx, node, translation, scale, rotation, (start, stop)) {
             idx.node_motion.insert(node, motion);
         }
     }
@@ -3339,9 +3377,7 @@ fn read_key_group<const N: usize>(c: &mut Cursor) -> Option<Vec<(f32, [f32; N])>
 #[derive(Debug, Clone, Default)]
 struct TransformKeys {
     translation: Vec<(f32, [f32; 3])>,
-    /// Quaternions `(w, x, y, z)`. Vide pour les effets d'ambiance, qui glissent sans tourner ;
-    /// c'est en revanche **tout** ce que porte l'animation d'un personnage, dont les os ne font
-    /// jamais que pivoter autour de leur attache.
+    /// Quaternions `(w, x, y, z)` des os ou des éléments mobiles d'un décor.
     rotation: Vec<(f32, [f32; 4])>,
     scale: FloatTrack,
 }
@@ -4168,6 +4204,43 @@ fn resolve_animation(idx: &BlockIndex, properties: &[i32]) -> SubMeshAnimation {
     animation
 }
 
+/// L'exporteur a figé les sommets dans la pose de repos du fichier. Une clé
+/// décrit l'orientation absolue dans le repère parent. On ne garde que l'écart
+/// dans le repère du fichier, une seule fois à la lecture.
+fn ambient_rotation(
+    keys: &[(f32, [f32; 4])],
+    parent: &NifTransform,
+    rest: &NifTransform,
+    start: f32,
+    stop: f32,
+) -> Option<Arc<RotationTrack>> {
+    if keys.len() < 2 {
+        return None;
+    }
+    let back = NifTransform::combine(parent, rest).inverse().rotation;
+    let mut relative: Vec<_> = keys.iter().map(|&(t, q)| {
+        let local = NifTransform::from_quaternion(q, [0.0; 3], 1.0);
+        let rotation = mat3_mul(&mat3_mul(&parent.rotation, &local.rotation), &back);
+        (t, NifTransform { rotation, ..NifTransform::identity() }.to_quaternion())
+    }).collect();
+    if relative.iter().all(|(_, q)| q[1..].iter().all(|v| v.abs() < 1e-5)) {
+        return None;
+    }
+    relative.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (start, stop) = if stop > start && (stop - start).is_finite() {
+        (start, stop)
+    } else {
+        (relative[0].0, relative[relative.len() - 1].0)
+    };
+    if stop <= start || !(stop - start).is_finite() {
+        return None;
+    }
+    let mut curve = Curve::Keys(relative);
+    align_quaternions(&mut curve);
+    let Curve::Keys(keys) = curve else { return None };
+    Some(Arc::new(RotationTrack { keys, start, duration: stop - start }))
+}
+
 /// Rassemble, pour une forme ou un système de particules, la chaîne des nœuds animés qui le
 /// portent — du plus proche au plus lointain.
 ///
@@ -4186,45 +4259,61 @@ fn node_motion_chain(idx: &BlockIndex, from: usize) -> Vec<NodeMotion> {
         let Some(current) = node else { break };
         node = idx.parents.get(&current).copied();
 
-        let Some((translate, scale)) = idx.node_motion.get(&current) else { continue };
-        let rest = idx.transforms.get(&current).copied().unwrap_or_else(NifTransform::identity);
-        let parent = idx
-            .parents
-            .get(&current)
-            .map_or_else(NifTransform::identity, |&p| world_transform(idx, p));
-
-        let keys = translate
-            .keys
-            .iter()
-            .map(|&(t, v)| {
-                let local: [f32; 3] =
-                    std::array::from_fn(|a| (v[a] - rest.translation[a]) * parent.scale);
-                (t, parent.apply_normal_unscaled(local))
-            })
-            .collect();
-
-        // L'échelle du fichier est déjà cuite dans les sommets : seule compte la proportion entre
-        // l'échelle animée et celle qui a servi à les cuire. Une piste qui vaut 1 partout ne
-        // ferait que du travail pour rien à chaque image.
-        let ratio: Vec<(f32, f32)> = match rest.scale.abs() > 1e-6 {
-            true => scale.keys.iter().map(|&(t, v)| (t, v / rest.scale)).collect(),
-            false => Vec::new(),
-        };
-        let scale = match ratio.iter().any(|&(_, v)| (v - 1.0).abs() > 1e-3) {
-            true => FloatTrack::from_keys(ratio),
-            false => FloatTrack::default(),
-        };
-
-        let translate = MotionTrack::new(keys, translate.parameter.clone());
-        if !translate.is_empty() || !scale.is_empty() {
-            chain.push(NodeMotion {
-                translate,
-                scale,
-                pivot: world_transform(idx, current).translation,
-            });
+        if let Some(motion) = idx.node_motion.get(&current) {
+            chain.push(motion.clone());
         }
     }
     chain
+}
+
+/// Ramène les clés dans le même repère que les sommets déjà chargés.
+fn file_motion(
+    idx: &BlockIndex,
+    current: usize,
+    translate: MotionTrack,
+    scale: FloatTrack,
+    turns: &[(f32, [f32; 4])],
+    (start, stop): (f32, f32),
+) -> Option<NodeMotion> {
+    let rest = idx.transforms.get(&current).copied().unwrap_or_else(NifTransform::identity);
+    let parent = idx
+        .parents
+        .get(&current)
+        .map_or_else(NifTransform::identity, |&p| world_transform(idx, p));
+
+    let keys = translate
+        .keys
+        .iter()
+        .map(|&(t, v)| {
+            let local: [f32; 3] =
+                std::array::from_fn(|a| (v[a] - rest.translation[a]) * parent.scale);
+            (t, parent.apply_normal_unscaled(local))
+        })
+        .collect();
+
+    // L'échelle du fichier est déjà cuite dans les sommets : seule compte la proportion entre
+    // l'échelle animée et celle qui a servi à les cuire. Une piste qui vaut 1 partout ne
+    // ferait que du travail pour rien à chaque image.
+    let ratio: Vec<(f32, f32)> = match rest.scale.abs() > 1e-6 {
+        true => scale.keys.iter().map(|&(t, v)| (t, v / rest.scale)).collect(),
+        false => Vec::new(),
+    };
+    let scale = match ratio.iter().any(|&(_, v)| (v - 1.0).abs() > 1e-3) {
+        true => FloatTrack::from_keys(ratio),
+        false => FloatTrack::default(),
+    };
+
+    let translate = MotionTrack::new(keys, translate.parameter);
+    let rotation = ambient_rotation(turns, &parent, &rest, start, stop);
+    if translate.is_empty() && scale.is_empty() && rotation.is_none() {
+        return None;
+    }
+    Some(NodeMotion {
+        translate,
+        scale,
+        rotation,
+        pivot: parent.apply_point(rest.translation),
+    })
 }
 
 /// Suit un contrôleur jusqu'à ses clés, en passant par la séquence d'animation si son
@@ -4265,6 +4354,31 @@ pub fn block_type_summary(bytes: &[u8]) -> Result<Vec<(String, usize)>, NifError
 /// Parse un fichier NIF et renvoie sa géométrie affichable, découpée par matériau.
 pub fn parse(bytes: &[u8]) -> Result<NifModel, NifError> {
     parse_indexed(bytes).map(|(model, ..)| model)
+}
+
+/// Les pièces pondérées d'un décor animé utilisent le squelette de ce
+/// fichier. Laisser les corps et vêtements au squelette des personnages.
+fn fabric(idx: &BlockIndex, shape: &ShapeRef, sub: &NifSubMesh) -> Option<Arc<Fabric>> {
+    let skin = sub.skin.as_ref()?;
+    if idx.node_motion.is_empty() {
+        return None;
+    }
+    let blocks = &idx.skins.get(&usize::try_from(shape.skin_ref).ok()?)?.bones;
+    let mut bones = Vec::with_capacity(blocks.len());
+    for (&block, inverse) in blocks.iter().zip(&skin.inverse_bind) {
+        let node = usize::try_from(block).ok()?;
+        let base = NifTransform::combine(&world_transform(idx, node), inverse);
+        bones.push((base, node_motion_chain(idx, node)));
+    }
+    if bones.iter().all(|(_, chain)| chain.is_empty()) {
+        return None;
+    }
+    Some(Arc::new(Fabric {
+        positions: sub.positions.clone(),
+        normals: sub.normals.clone(),
+        skin: skin.clone(),
+        bones,
+    }))
 }
 
 /// Comme [`parse`], en gardant pour chaque sous-maillage le bloc de la forme d'où il vient, avec
@@ -4347,6 +4461,10 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
             .is_ok_and(|skin| idx.dismember_caps.contains(&skin));
         sub.skin =
             resolve_skin(&mut c, &idx, &header, shape.skin_ref, sub.positions.len(), &transform);
+        if let Some(fabric) = fabric(&idx, shape, &sub) {
+            sub.animation.motion.clear();
+            sub.animation.fabric = Some(fabric);
+        }
         model.submeshes.push(sub);
         owners.push(shape.index);
     }
@@ -4358,6 +4476,29 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
         if let Some(built) = build_particle_system(&mut c, &idx, &header, system) {
             model.particle_systems.push(built);
         }
+    }
+
+    // Avec le drapeau, l'exporteur livre aussi les boîtes des os. Une
+    // boîte sans shader sous un os sert à l'édition, jamais de tissu.
+    if model.submeshes.iter().any(|s| s.animation.fabric.is_some()) {
+        let mut joints = HashSet::new();
+        for &bone in idx.skins.values().flat_map(|s| &s.bones) {
+            let mut at = usize::try_from(bone).ok();
+            while let Some(b) = at {
+                if !joints.insert(b) {
+                    break;
+                }
+                at = idx.parents.get(&b).copied();
+            }
+        }
+        let helpers: HashSet<_> = idx.shapes.iter().filter(|s| {
+            s.skin_ref < 0 && idx.parents.get(&s.index).is_some_and(|p| joints.contains(p))
+                && matches!(inherited_properties(&idx, s).as_slice(),
+                    &[id] if id >= 0 && header.block_type(id as usize) == "NiMaterialProperty")
+        }).map(|s| s.index).collect();
+        (model.submeshes, owners) = model.submeshes.into_iter().zip(owners)
+            .filter(|(s, id)| !(helpers.contains(id) && s.indices.len() == 36 && s.positions.len() == 24))
+            .unzip();
     }
 
     trim_stray_collision(&mut model);
@@ -4981,10 +5122,10 @@ mod tests {
 
         let model = parse(&nif).expect("doit parser");
         let animation = &model.submeshes[0].animation;
-        let (scale, offset) = animation.node_motion(1.0).expect("le nœud doit être animé");
+        let NifTransform { scale, translation: offset, .. } = animation.node_motion(1.0).expect("le nœud doit être animé");
         assert!((scale - 1.0).abs() < 1e-6, "aucune clé d'échelle : le facteur reste neutre");
         assert!((offset[0] - 50.0).abs() < 1e-3, "à mi-parcours, la moitié du chemin : {offset:?}");
-        assert!((animation.motion_reach(0.0) - 100.0).abs() < 1e-3);
+        assert!((animation.motion_reach([0.0; 3], 0.0) - 100.0).abs() < 1e-3);
     }
 
     /// Le même fichier, mais dont le contrôleur ne joue qu'une fois : c'est une animation que le
@@ -5033,7 +5174,7 @@ mod tests {
         );
 
         let model = parse(&nif).expect("doit parser");
-        let (_, offset) = model.submeshes[0]
+        let NifTransform { translation: offset, .. } = model.submeshes[0]
             .animation
             .node_motion(1.0)
             .expect("la séquence d'ambiance doit animer le nœud");
@@ -5067,6 +5208,79 @@ mod tests {
         assert!(model.submeshes[0].animation.node_motion(1.0).is_none());
     }
 
+    /// Un demi-tour en deux secondes, puis deux secondes sans nouvelle clé.
+    fn turning_sign(name: &str, cycle: u32) -> SubMeshAnimation {
+        let mut keys = Vec::new();
+        keys.extend_from_slice(&2u32.to_le_bytes());
+        keys.extend_from_slice(&1u32.to_le_bytes()); // linéaire
+        for value in [0.0f32, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0] {
+            keys.extend_from_slice(&value.to_le_bytes());
+        }
+        keys.extend_from_slice(&[0; 8]); // ni translation ni échelle
+        let nif = build_nif(
+            &[
+                ("NiNode", build_node(&[1])),
+                ("NiNode", build_named_node(1, &[2])),
+                ("NiTriShape", build_trishape(3, &[])),
+                ("NiTriShapeData", build_trishape_data()),
+                ("NiMultiTargetTransformController", build_multi_target_controller(&[1])),
+                ("NiControllerSequence", build_sequence(0, cycle, &[(6, 4, 1)])),
+                ("NiTransformInterpolator", build_transform_interpolator(7)),
+                ("NiTransformData", keys),
+            ],
+            &[name, "Sign"],
+        );
+        parse(&nif).unwrap().submeshes.remove(0).animation
+    }
+
+    #[test]
+    fn special_idle_holds_the_last_rotation_until_the_loop_ends() {
+        let anim = turning_sign("specialIDLE", 0);
+        let point = [3.0, 0.0, 0.0];
+        let at = |time| anim.node_motion(time).unwrap().apply_point(point);
+        assert!((at(1.0)[1] - 3.0).abs() < 1e-5);
+        assert!((at(3.0)[0] + 3.0).abs() < 1e-5);
+        assert_eq!(at(4.0), point);
+        assert!(anim.motion_reach(point, 1.0) >= 6.0);
+        for (name, cycle) in [("Open", 0), ("Close", 0), ("SpecialIdle", 2)] {
+            assert!(turning_sign(name, cycle).node_motion(1.0).is_none());
+        }
+    }
+
+    #[test]
+    fn turning_a_child_keeps_its_pivot_in_the_parent_frame() {
+        let parent = NifTransform::from_quaternion([1.0, 1.0, 0.0, 0.0], [2.0, 7.0, 6.0], 2.0);
+        let rest = NifTransform::from_quaternion([1.0, 0.0, 0.0, 1.0], [5.0, 0.0, 3.0], 1.0);
+        let keys = [(1.0, rest.to_quaternion()), (2.0, [0.0, 0.0, 0.0, -1.0])];
+        let rotation = ambient_rotation(&keys, &parent, &rest, 1.0, 3.0);
+        let pivot = parent.apply_point(rest.translation);
+        let turn = NodeMotion { rotation, pivot, ..Default::default() };
+        let point = parent.apply_point(rest.apply_point([1.0, 0.0, 0.0]));
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4);
+        assert!(near(turn.pose(0.0).apply_point(point), point));
+        assert!(near(turn.pose(0.5).apply_point(pivot), pivot));
+        assert!(near(turn.pose(1.5).apply_point(point), [pivot[0] - 2.0, pivot[1], pivot[2]]));
+    }
+
+    #[test]
+    fn fabric_combines_motion_with_the_bind_pose() {
+        let mut base = NifTransform::identity();
+        base.translation = [0.0, 3.0, 0.0];
+        let turn = turning_sign("Idle", 0);
+        let fabric = Fabric {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            skin: SkinBinding::default(),
+            bones: vec![(base, turn.motion), (base, Vec::new())],
+        };
+        let mut palette = vec![base; 4];
+        fabric.palette(1.0, &mut palette);
+        assert_eq!(palette.len(), 2);
+        assert!((palette[0].translation[0] + 3.0).abs() < 1e-5);
+        assert_eq!(palette[1].translation, base.translation);
+        assert!(fabric.reach([0.0; 3], 1.0) >= 3.0);
+    }
+
     /// Deux nœuds animés l'un sous l'autre — un qui glisse, un qui gonfle — se composent, comme
     /// dans `SandDust02`.
     #[test]
@@ -5093,7 +5307,7 @@ mod tests {
         // À mi-cycle : le nœud interne est à mi-chemin de son grossissement, l'externe à
         // mi-chemin de sa glissade. Les deux se composent au lieu de s'exclure.
         let model = parse(&nif).expect("doit parser");
-        let (scale, offset) = model.submeshes[0]
+        let NifTransform { scale, translation: offset, .. } = model.submeshes[0]
             .animation
             .node_motion(1.0)
             .expect("les deux étages doivent être retenus");

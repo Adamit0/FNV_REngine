@@ -323,8 +323,7 @@ pub fn mount(
                 raw.tint[3] = opacity;
                 raw.emissive = emissive;
                 let center = transform_point(&raw.model_matrix, local_center);
-                let radius = (local_radius + sub.animation.motion_reach(local_radius))
-                    * scale.abs().max(1e-3);
+                let radius = local_radius * scale.abs().max(1e-3);
                 instances.push(raw);
                 spheres.push((center, radius));
             }
