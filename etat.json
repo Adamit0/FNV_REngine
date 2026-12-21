@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T13:06:07Z",
+  "updated": "2026-12-21T13:17:52Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Retrouver le visage du Reflectron",
-      "detail": "Le testeur rouvre la bonne page. Dans le miroir, la sélection revient mais la tête est invisible. Je mesure où le moteur place ses pièces et sa caméra.",
-      "stamp": "2026-12-21T13:06:07Z",
-      "ref": "841ce10d3ecb149f922d4576940c2e55e4663e6a"
+      "task": "Tester le fond du miroir et les boutons du testeur",
+      "detail": "Les quatre coins du panneau recevaient la même coordonnée de texture. En leur donnant des coordonnées distinctes, le portrait réapparaît sous Vulkan logiciel. Je contrôle le rendu sur plusieurs formats.",
+      "stamp": "2026-12-21T13:17:52Z",
+      "ref": "1a6017f80a600c67d00e563136bf5e59c56960fc"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T13:17:52Z",
+      "tests",
+      "Dans le Reflectron et le testeur, F9 rétablit les valeurs provisoires sans les valider. Les deux branches réunies passent 559 tests Linux et 557 sous Wine, plus 21 sur chaque installation.",
+      "1a6017f80a600c67d00e563136bf5e59c56960fc",
+      "fork"
+    ],
+    [
+      "2026-12-21T13:17:52Z",
+      "tests",
+      "Une sauvegarde dans un menu 3D conserve le regard du joueur et évite de le placer sous la cellule en quittant le menu.",
+      "f9a45086f626f3b56937d3a18ea43451ba04478d",
+      "fork"
+    ],
     [
       "2026-12-21T13:06:07Z",
       "tests",
