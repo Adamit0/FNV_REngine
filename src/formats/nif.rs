@@ -3711,6 +3711,47 @@ fn parse_tri_strips_data(c: &mut Cursor, bs_version: u32) -> Result<NifSubMesh, 
 /// rien que cette hiérarchie de repères. C'est elle qui sert de référence commune à toutes les
 /// pièces d'un personnage — corps, tête, mains, vêtements viennent de fichiers distincts et ne se
 /// connaissent que par les noms d'os qu'ils citent.
+/// Une place d'un meuble (`BSFurnitureMarker`) : où se met celui qui s'en sert, et tourné vers où.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FurnitureSpot {
+    /// Position dans le repère du modèle.
+    pub offset: [f32; 3],
+    /// Vers où regarde celui qui s'y assoit, en radians, dans le repère du modèle.
+    pub heading: f32,
+    /// Les deux octets que la version Fallout 3 du format met à la place du type d'animation de
+    /// Skyrim. Gardés bruts : leur sens se lit sur les meubles du jeu.
+    pub refs: [u8; 2],
+}
+
+/// Les places d'un meuble : chaises, tabourets, lits. Vide pour un modèle qui n'en a pas.
+///
+/// Le bloc, de la version 20.2.0.7 : le nom (rang de chaîne), le nombre de places, puis pour
+/// chacune la position (trois flottants), l'orientation (un entier court, en millièmes de
+/// radian selon `nif.xml`) et deux octets.
+pub fn furniture_spots(bytes: &[u8]) -> Vec<FurnitureSpot> {
+    let mut c = Cursor::new(bytes);
+    let Ok(header) = parse_header(&mut c) else { return Vec::new() };
+    let mut spots = Vec::new();
+    for i in 0..header.block_count() {
+        if header.block_type(i) != "BSFurnitureMarker" || c.seek(header.block_offsets[i]).is_err() {
+            continue;
+        }
+        let read = |c: &mut Cursor| -> Result<Vec<FurnitureSpot>, NifError> {
+            c.read_i32()?;
+            let count = c.read_u32()?.min(64);
+            (0..count)
+                .map(|_| {
+                    let offset = c.read_vec3()?;
+                    let heading = c.read_u16()? as f32 / 1_000.0;
+                    Ok(FurnitureSpot { offset, heading, refs: [c.read_u8()?, c.read_u8()?] })
+                })
+                .collect()
+        };
+        spots.extend(read(&mut c).unwrap_or_default());
+    }
+    spots
+}
+
 pub fn parse_skeleton(bytes: &[u8]) -> Result<Skeleton, NifError> {
     let mut c = Cursor::new(bytes);
     let header = parse_header(&mut c)?;

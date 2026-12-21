@@ -143,6 +143,13 @@ pub fn mount(
     // Les habitants. Leur corps s'assemble comme dehors — la race donne le torse et les mains, les
     // vêtements portés remplacent ce qu'ils couvrent — puis rejoint `by_model` comme un meuble :
     // c'est sa statue, qu'il garde tant qu'il n'est pas en scène.
+    // Les repères de la pièce, pour les paquets d'IA qui en désignent un.
+    let landmarks: HashMap<u32, ([f32; 3], u32)> = interior
+        .references
+        .iter()
+        .chain(&interior.actors)
+        .map(|reference| (reference.form_id, (reference.position, reference.linked)))
+        .collect();
     for actor_ref in &interior.actors {
         // Un désactivé au départ rejoint la foule, absent : c'est la machine qui dira quand il
         // paraît. Il n'est rien d'autre ici tant qu'il n'a pas paru.
@@ -150,7 +157,7 @@ pub fn mount(
             stats.references += 1;
             collect(contents, machine, actor_ref, &mut reachables, &mut lights, &mut emitters, &mut stats);
         }
-        world::enlist(contents, actor_ref, &mut by_model, &mut on_head, &mut people);
+        world::enlist(contents, cell, actor_ref, &landmarks, &mut by_model, &mut on_head, &mut people);
     }
     stats.actors = people.population();
     stats.actors_without_body = people.without_body();
@@ -363,6 +370,7 @@ pub fn mount(
                 &|_| (f32::INFINITY, super::LOD_FADE_BAND),
                 Arc::new(Navigation::build(&[])),
             );
+            cast.set_seats(world::seats_of(vfs, contents, &interior.references));
             cast.reserve(renderer, location);
             Some(cast)
         }

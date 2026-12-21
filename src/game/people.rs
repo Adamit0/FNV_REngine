@@ -13,6 +13,8 @@
 //! une fois traduits en occupations, font marcher les gens sur le plan de marche du module
 //! [`crate::game::navigation`].
 
+use std::collections::HashMap;
+
 use crate::game::navigation::Navigation;
 
 /// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
@@ -45,6 +47,15 @@ pub const LIVE_RADIUS: f32 = 8192.0;
 
 /// Distance en deçà de laquelle on considère un point du chemin atteint, en unités.
 const ARRIVED: f32 = 24.0;
+
+/// Jusqu'où, en pas de [`ARRIVED`], chercher le plan de marche autour d'une place : le maillage
+/// du jeu contourne les meubles de loin — 120 unités pour la chaise de la tente au sud de
+/// Goodsprings.
+const FOOTHOLD_STEPS: usize = 8;
+
+/// Jusqu'où une place peut être de quelqu'un qui vaque pour qu'on le trouve assis dessus en
+/// arrivant, en unités : une dizaine de mètres, la salle d'un saloon.
+const SEATED_REACH: f32 = 700.0;
 
 /// Vitesse de rotation sur place, en radians par seconde.
 ///
@@ -90,6 +101,80 @@ impl Duty {
     }
 }
 
+/// Une place où s'asseoir, d'après le repère du meuble (`BSFurnitureMarker`).
+///
+/// Le repère n'est pas le siège : c'est l'endroit où l'on se tient avant de s'asseoir, tourné
+/// vers le siège. La séquence d'entrée fait le reste — mesuré sur `chair_forwardenter.kf`, la
+/// racine avance de 54 unités pendant que le bassin descend de 67 à 37 et que le corps fait
+/// demi-tour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seat {
+    /// Le meuble (sa référence), pour les scripts qui y font asseoir quelqu'un.
+    pub furniture: u32,
+    /// Où se tenir, en coordonnées monde.
+    pub entry: [f32; 3],
+    /// Vers où regarder en s'y tenant, dans la convention de [`Person::yaw`].
+    pub yaw: f32,
+    pub kind: SeatKind,
+    /// Quelqu'un l'occupe, ou y va.
+    pub taken: bool,
+}
+
+/// Par où l'on entre dans une place, ce qui choisit la séquence d'entrée.
+///
+/// Le numéro du repère (`furnituremarker11.nif` à `15`) le dit : sur la banquette du Prospector
+/// Saloon (`DinerBooth02.nif`), le 11 est à son bout gauche et regarde vers la droite, le 12 au
+/// bout droit et regarde vers la gauche, le 14 devant elle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SeatKind {
+    Left,
+    Right,
+    Back,
+    Forward,
+    Stool,
+}
+
+impl SeatKind {
+    pub const ALL: [SeatKind; 5] = [SeatKind::Left, SeatKind::Right, SeatKind::Back, SeatKind::Forward, SeatKind::Stool];
+
+    /// D'après le numéro du repère. Les autres (lits, comptoir du barman, murs où s'adosser) ne
+    /// sont pas des sièges.
+    pub fn of_marker(marker: u8) -> Option<SeatKind> {
+        match marker {
+            11 => Some(SeatKind::Left),
+            12 => Some(SeatKind::Right),
+            13 => Some(SeatKind::Back),
+            14 => Some(SeatKind::Forward),
+            15 => Some(SeatKind::Stool),
+            _ => None,
+        }
+    }
+}
+
+/// Où en est quelqu'un qui s'assoit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SitStage {
+    /// Il s'assoit : la séquence d'entrée se joue.
+    Entering,
+    /// Assis.
+    Seated,
+    /// Il se lève : la séquence de sortie se joue.
+    Leaving,
+}
+
+/// Un habitant sur un siège.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sitting {
+    /// Rang de la place dans [`Crowd`].
+    pub seat: usize,
+    pub stage: SitStage,
+    /// Temps passé dans cette étape, en secondes.
+    pub time: f32,
+    /// Combien de temps rester assis : un tirage pour qui s'assoit de lui-même, l'infini pour
+    /// qui y est mis par un script, jusqu'à ce que le script l'en fasse lever.
+    pub stay: f32,
+}
+
 /// Si un habitant est là, et en quel état : c'est ce que les scripts en ont décidé.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Presence {
@@ -107,6 +192,12 @@ pub enum Presence {
 pub struct Person {
     /// Là, absent, ou mort. Voir [`Presence`].
     pub presence: Presence,
+    /// Le siège qu'il occupe, s'il est assis.
+    pub sitting: Option<Sitting>,
+    /// La place vers laquelle il marche pour s'y asseoir.
+    heading_to: Option<usize>,
+    /// Le point du plan de marche qu'il regagne à pied, hors plan, après s'être levé.
+    rejoin: Option<[f32; 3]>,
     /// Où il se tient, en coordonnées monde.
     pub position: [f32; 3],
     /// Vers où il regarde, en radians, comme la référence `ACHR` le donne.
@@ -153,6 +244,9 @@ impl Person {
             .fold(identity, |acc, v| acc.wrapping_mul(2_654_435_761).wrapping_add(v.to_bits()));
         Person {
             presence: Presence::Here,
+            sitting: None,
+            heading_to: None,
+            rejoin: None,
             position,
             yaw,
             scale,
@@ -175,6 +269,11 @@ impl Person {
     /// Il est en train de marcher.
     pub fn is_walking(&self) -> bool {
         self.speed > 0.0
+    }
+
+    /// Il s'assoit ou se lève : son corps bouge sans qu'il marche.
+    pub fn is_settling(&self) -> bool {
+        self.sitting.is_some_and(|s| s.stage != SitStage::Seated)
     }
 
     /// Lui donne une seule occupation, sur-le-champ : c'est ce que fait un paquet d'IA choisi
@@ -338,6 +437,9 @@ pub struct Crowd {
     clock: f32,
     /// Tampon du tri par distance, réutilisé d'une image à l'autre.
     ranked: Vec<(f32, usize)>,
+    /// Les places où s'asseoir, et la durée des séquences d'entrée et de sortie de chaque sorte.
+    seats: Vec<Seat>,
+    settle: HashMap<SeatKind, (f32, f32)>,
     /// Heure de jeu à laquelle les occupations ont été distribuées la dernière fois.
     ///
     /// Les paquets d'un habitant ont des horaires : il dort la nuit, mange à midi, patrouille le
@@ -348,7 +450,235 @@ pub struct Crowd {
 
 impl Crowd {
     pub fn new(people: Vec<Person>) -> Crowd {
-        Crowd { people, on_stage: Vec::new(), clock: 0.0, ranked: Vec::new(), hour: f32::NAN }
+        Crowd {
+            people,
+            on_stage: Vec::new(),
+            clock: 0.0,
+            ranked: Vec::new(),
+            seats: Vec::new(),
+            settle: HashMap::new(),
+            hour: f32::NAN,
+        }
+    }
+
+    /// Donne les places de la zone, et la durée des séquences pour s'y asseoir et s'en lever. Une
+    /// sorte de place dont les séquences manquent n'est jamais choisie.
+    pub fn set_seats(&mut self, seats: Vec<Seat>, settle: HashMap<SeatKind, (f32, f32)>) {
+        self.seats = seats.into_iter().filter(|seat| settle.contains_key(&seat.kind)).collect();
+        self.settle = settle;
+    }
+
+    pub fn seats(&self) -> &[Seat] {
+        &self.seats
+    }
+
+    /// Fait asseoir l'habitant de ce rang sur une place libre de ce meuble, ou le fait se lever
+    /// avec `furniture` à zéro : ce que les scripts décident (`machine.sit`). Rend `true` si
+    /// quelque chose a changé.
+    pub fn seat(&mut self, number: usize, furniture: u32) -> bool {
+        let Some(person) = self.people.get(number) else { return false };
+        match (furniture, person.sitting) {
+            (0, Some(sitting)) if sitting.stage != SitStage::Leaving => {
+                let person = &mut self.people[number];
+                person.sitting = Some(Sitting { stage: SitStage::Leaving, time: 0.0, ..sitting });
+                true
+            }
+            (0, _) => false,
+            (furniture, Some(sitting)) if self.seats[sitting.seat].furniture == furniture => false,
+            (furniture, _) => {
+                let position = person.position;
+                let Some(seat) = self
+                    .seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.furniture == furniture && !s.taken)
+                    .min_by(|a, b| distance(a.1.entry, position).total_cmp(&distance(b.1.entry, position)))
+                    .map(|(rank, _)| rank)
+                else {
+                    return false;
+                };
+                self.release(number);
+                self.sit_down(number, seat, f32::INFINITY);
+                true
+            }
+        }
+    }
+
+    /// Libère la place qu'il occupe ou vers laquelle il va.
+    fn release(&mut self, number: usize) {
+        let person = &mut self.people[number];
+        for rank in [person.sitting.map(|s| s.seat), person.heading_to.take()].into_iter().flatten() {
+            if let Some(seat) = self.seats.get_mut(rank) {
+                seat.taken = false;
+            }
+        }
+        person.sitting = None;
+    }
+
+    /// L'installe au repère de la place, tourné vers elle, et lance la séquence d'entrée.
+    fn sit_down(&mut self, number: usize, seat: usize, stay: f32) {
+        let place = &mut self.seats[seat];
+        place.taken = true;
+        let person = &mut self.people[number];
+        person.position = place.entry;
+        person.yaw = place.yaw;
+        person.ground = None;
+        person.path.clear();
+        person.at = 0;
+        person.speed = 0.0;
+        person.heading_to = None;
+        person.sitting = Some(Sitting { seat, stage: SitStage::Entering, time: 0.0, stay });
+    }
+
+    /// Fait avancer l'assise : entrer, rester, se lever. Rend `true` tant qu'il est occupé à
+    /// cela, et qu'il ne doit donc pas marcher.
+    fn settle(&mut self, number: usize, dt: f32) -> bool {
+        let Some(mut sitting) = self.people[number].sitting else { return false };
+        let kind = self.seats[sitting.seat].kind;
+        let (enter, exit) = self.settle.get(&kind).copied().unwrap_or((0.0, 0.0));
+        sitting.time += dt;
+        match sitting.stage {
+            SitStage::Entering if sitting.time >= enter => {
+                sitting = Sitting { stage: SitStage::Seated, time: 0.0, ..sitting };
+            }
+            SitStage::Seated if sitting.time >= sitting.stay => {
+                sitting = Sitting { stage: SitStage::Leaving, time: 0.0, ..sitting };
+            }
+            SitStage::Leaving if sitting.time >= exit => {
+                self.release(number);
+                let person = &mut self.people[number];
+                // Debout, il souffle avant de reprendre sa ronde.
+                person.wait = 1.0 + person.phase * 2.0;
+                return true;
+            }
+            _ => {}
+        }
+        self.people[number].sitting = Some(sitting);
+        true
+    }
+
+    /// À l'arrivée dans la zone, ceux qui vaquent librement sont déjà assis s'il y a une place
+    /// libre à moins de [`SEATED_REACH`] de lui et dans son rayon. Le jeu
+    /// fait de même — on entre au Prospector Saloon et des clients sont attablés —, et c'est la
+    /// seule façon d'asseoir quelqu'un dans une cellule close, qui n'a pas encore de plan de
+    /// marche pour l'y mener.
+    fn settle_in(&mut self) {
+        for number in 0..self.people.len() {
+            let person = &self.people[number];
+            let Errand::Sandbox { home, radius } = person.errand else { continue };
+            if person.presence != Presence::Here || person.sitting.is_some() {
+                continue;
+            }
+            let position = person.position;
+            let nearest = (0..self.seats.len())
+                .filter(|&rank| {
+                    let seat = &self.seats[rank];
+                    !seat.taken && distance(seat.entry, home) <= radius && distance(seat.entry, position) <= SEATED_REACH
+                })
+                .min_by(|&a, &b| distance(self.seats[a].entry, position).total_cmp(&distance(self.seats[b].entry, position)));
+            let Some(seat) = nearest else { continue };
+            let stay = 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0;
+            self.sit_down(number, seat, stay);
+            // Déjà assis, et depuis un moment : pas de séquence d'entrée sous les yeux du joueur.
+            if let Some(sitting) = &mut self.people[number].sitting {
+                sitting.stage = SitStage::Seated;
+                sitting.time = (shuffle(sitting.seat as u32 ^ 0xA11) % 1000) as f32 / 100.0;
+            }
+        }
+    }
+
+    /// Un habitant en ronde libre (`Sandbox`) qui cherche un nouveau but : une fois sur deux, une
+    /// place libre dans son rayon, comme les habitants du jeu qui s'attablent d'eux-mêmes. Rend le
+    /// chemin vers son repère.
+    fn choose_seat(&mut self, number: usize, nav: &Navigation) -> bool {
+        let person = &self.people[number];
+        let Errand::Sandbox { home, radius } = person.errand else { return false };
+        if person.heading_to.is_some() || person.sitting.is_some() || person.at < person.path.len() || person.wait > 0.0 {
+            return false;
+        }
+        let roll = shuffle(person.seed ^ 0x5EA7);
+        if roll % 2 == 0 {
+            return false;
+        }
+        let candidates: Vec<usize> = (0..self.seats.len())
+            .filter(|&rank| !self.seats[rank].taken && distance(self.seats[rank].entry, home) <= radius)
+            .collect();
+        let Some(&seat) = candidates.get((roll >> 8) as usize % candidates.len().max(1)) else { return false };
+        // Le plan de marche du jeu s'écarte des meubles : le repère tombe dans le trou qu'il laisse
+        // autour d'une table. On marche jusqu'au bord praticable le plus proche, puis on fait les
+        // derniers pas hors du plan — voir [`Crowd::stride`].
+        let place = &self.seats[seat];
+        let Some(goal) = foothold(nav, place.entry, place.yaw) else { return false };
+        let Some(path) = nav.route(person.position, goal) else { return false };
+        let person = &mut self.people[number];
+        person.seed = shuffle(person.seed);
+        person.path = path;
+        person.at = 0;
+        person.heading_to = Some(seat);
+        self.seats[seat].taken = true;
+        true
+    }
+
+    /// Les quelques pas faits hors du plan de marche : du bord praticable jusqu'à la place qu'il
+    /// vise, où il s'assoit, ou de sa place, une fois levé, jusqu'au bord. Rend `true` tant qu'il
+    /// est occupé à cela, et qu'il ne doit donc pas suivre son chemin ordinaire.
+    fn stride(&mut self, number: usize, nav: &Navigation, pace: f32, dt: f32) -> bool {
+        let person = &mut self.people[number];
+        // Il vient de se lever, au bord du plan de marche ou hors de lui : on cherche une fois par
+        // où le regagner franchement, sans quoi son premier pas retomberait dans le trou.
+        if person.sitting.is_none() && person.heading_to.is_none() && person.ground.is_none() && person.rejoin.is_none() {
+            person.rejoin = foothold(nav, person.position, person.yaw);
+        }
+        let target = match (person.heading_to, person.rejoin) {
+            (Some(seat), _) if person.at >= person.path.len() => self.seats[seat].entry,
+            (None, Some(point)) => point,
+            _ => return false,
+        };
+        let person = &mut self.people[number];
+        let to = [target[0] - person.position[0], target[1] - person.position[1]];
+        let far = (to[0] * to[0] + to[1] * to[1]).sqrt();
+
+        if far <= ARRIVED {
+            match person.heading_to {
+                Some(seat) => {
+                    // Assis de vingt secondes à une minute, selon l'habitant.
+                    let stay = 20.0 + (shuffle(person.seed) % 4000) as f32 / 100.0;
+                    self.sit_down(number, seat, stay);
+                }
+                None => {
+                    person.rejoin = None;
+                    person.ground = nav.locate(target);
+                    person.position[2] = target[2];
+                    person.speed = 0.0;
+                    person.wait = 1.0 + person.phase * 2.0;
+                }
+            }
+            return true;
+        }
+        // Trop loin pour quelques pas hors du plan : on renonce plutôt que de traverser un mur.
+        if far > ARRIVED * (FOOTHOLD_STEPS as f32 + 3.0) {
+            person.rejoin = None;
+            self.release(number);
+            return false;
+        }
+
+        let want = to[0].atan2(to[1]);
+        let turn = (want - person.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        person.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
+        person.wait = 0.0;
+        if turn.abs() > FACING {
+            person.speed = 0.0;
+            return true;
+        }
+        person.speed = pace;
+        let step = (pace * dt).min(far);
+        let (sin, cos) = person.yaw.sin_cos();
+        person.position = [
+            person.position[0] + sin * step,
+            person.position[1] + cos * step,
+            person.position[2] + (target[2] - person.position[2]) * step / far,
+        ];
+        true
     }
 
     pub fn people(&self) -> &[Person] {
@@ -361,9 +691,12 @@ impl Crowd {
     /// maillage —, il y est posé directement : mieux vaut un pas de côté qu'un personnage qui
     /// reste planté et bloque la scène qui l'attend.
     pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>, nav: &Navigation) -> bool {
-        let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else {
+        let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) else {
             return false;
         };
+        // Envoyé ailleurs : il quitte sa place, s'il en avait une.
+        self.release(number);
+        let who = &mut self.people[number];
         let Some(goal) = goal else {
             who.direct(Errand::Still);
             return true;
@@ -433,19 +766,33 @@ impl Crowd {
     pub fn stir(&mut self, nav: &Navigation, eye: [f32; 3], hour: f32, pace: f32, dt: f32) -> usize {
         // Une nouvelle heure sonne : chacun reprend l'occupation qui lui revient.
         if self.hour.is_nan() || self.hour.floor() != hour.floor() {
+            let first = self.hour.is_nan();
             self.hour = hour;
             for person in self.people.iter_mut() {
                 person.reconsider(hour);
             }
+            if first {
+                self.settle_in();
+            }
         }
 
         let mut walking = 0;
-        for person in self.people.iter_mut() {
+        for number in 0..self.people.len() {
+            let person = &mut self.people[number];
             let squared: f32 = (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
             if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here {
                 person.speed = 0.0;
                 continue;
             }
+            if self.settle(number, dt) {
+                continue;
+            }
+            if self.stride(number, nav, pace, dt) {
+                walking += self.people[number].is_walking() as usize;
+                continue;
+            }
+            self.choose_seat(number, nav);
+            let person = &mut self.people[number];
             person.walk(nav, pace, dt);
             walking += person.is_walking() as usize;
         }
@@ -501,6 +848,30 @@ impl Crowd {
 ///
 /// Sert à enchaîner les tirages d'un même habitant : la graine du prochain but est le brassage de
 /// celle du précédent, donc la promenade est la même à chaque exécution.
+/// La distance au sol entre deux points.
+/// Un point franchement praticable près de `around` : on cherche d'abord derrière (à l'opposé de
+/// `yaw`, le dos au siège), puis sur les côtés, puis devant, de plus en plus loin, et l'on retient
+/// le point situé un pas au-delà du bord trouvé — un point sur le bord même laisserait le premier
+/// pas du chemin retomber dans le trou autour du meuble.
+fn foothold(nav: &Navigation, around: [f32; 3], yaw: f32) -> Option<[f32; 3]> {
+    let (sin, cos) = yaw.sin_cos();
+    let ground = |point: [f32; 3]| {
+        let triangle = nav.locate(point)?;
+        nav.step(triangle, point).map(|(_, height)| [point[0], point[1], height])
+    };
+    (0..=FOOTHOLD_STEPS).find_map(|step| {
+        [(-sin, -cos), (cos, -sin), (-cos, sin), (sin, cos)].into_iter().find_map(|(dx, dy)| {
+            let at = |reach: f32| [around[0] + dx * reach, around[1] + dy * reach, around[2]];
+            ground(at(step as f32 * ARRIVED))?;
+            ground(at((step + 1) as f32 * ARRIVED))
+        })
+    })
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
 fn shuffle(seed: u32) -> u32 {
     let mut mixed = seed;
     mixed ^= mixed >> 16;

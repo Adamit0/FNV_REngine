@@ -483,6 +483,8 @@ pub struct Rig {
     /// Les déplacements mains vides : repos, pivots, pas et course dans les quatre directions,
     /// par morphologie. Voir [`animator`].
     pub moves: animator::Moves,
+    /// S'asseoir, rester assis, se lever : vide pour une créature.
+    pub sits: animator::Sits,
     /// La pose de repos en coordonnées monde, calculée une fois. Elle est relue à chaque coiffure
     /// de chaque habitant et de chaque image : la recalculer y ferait soixante-six compositions
     /// de matrices et une allocation pour rien.
@@ -571,7 +573,11 @@ impl Rig {
             eprintln!("[World] Cycle de marche introuvable : les habitants tiendront leur marque.");
         }
 
-        Some(Rig { human: true, rest: skeleton.rest_pose(), head, skeleton, idle, moves })
+        let sits = animator::Sits::load(vfs, &skeleton);
+        if sits.len() < people::SeatKind::ALL.len() {
+            eprintln!("[World] {} sorte(s) de place sur {} ont leurs séquences d'assise.", sits.len(), people::SeatKind::ALL.len());
+        }
+        Some(Rig { human: true, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits })
     }
 
     /// Le squelette d'une créature (`CREA` `MODL`, chemin depuis `Meshes\`), et ses séquences,
@@ -591,7 +597,7 @@ impl Rig {
             return None;
         };
         let head = skeleton.descendants(HEAD_BONE);
-        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves })
+        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: animator::Sits::default() })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -825,6 +831,48 @@ fn build_of(who: &people::Person) -> animator::Build {
     }
 }
 
+/// Le temps de quitter la pose debout pour celle de la séquence d'entrée, en secondes.
+const SETTLE_FADE: f32 = 0.25;
+
+/// Les places où s'asseoir que portent ces références : chaises, banquettes, tabourets.
+///
+/// Elles viennent des repères (`BSFurnitureMarker`) du modèle de chaque meuble, posés à la place
+/// de la référence. Un repère regarde vers le siège : son cap est en millièmes de radian — 1 571
+/// pour le bout gauche d'une banquette, qui regarde vers la droite.
+pub(super) fn seats_of<'a>(
+    vfs: &VirtualFileSystem,
+    contents: &esm::EsmContents,
+    references: impl IntoIterator<Item = &'a esm::Reference>,
+) -> Vec<people::Seat> {
+    let mut spots: HashMap<String, Vec<nif::FurnitureSpot>> = HashMap::new();
+    let mut seats = Vec::new();
+    for reference in references {
+        let Some(base) = contents.base_objects.get(&reference.base_id) else { continue };
+        if &base.kind != b"FURN" || reference.initially_disabled {
+            continue;
+        }
+        let list = spots.entry(base.model.to_lowercase()).or_insert_with(|| {
+            vfs.read_mesh(&base.model).map(|bytes| nif::furniture_spots(&bytes)).unwrap_or_default()
+        });
+        let matrix =
+            shaders::create_instance_raw(reference.position, reference.rotation, reference.scale, 0.0, 0).model_matrix;
+        for spot in list.iter() {
+            let Some(kind) = people::SeatKind::of_marker(spot.refs[0]) else { continue };
+            let entry = transform_point(&matrix, spot.offset);
+            let (sin, cos) = spot.heading.sin_cos();
+            let ahead = transform_point(&matrix, [spot.offset[0] + sin, spot.offset[1] + cos, spot.offset[2]]);
+            seats.push(people::Seat {
+                furniture: reference.form_id,
+                entry,
+                yaw: (ahead[0] - entry[0]).atan2(ahead[1] - entry[1]),
+                kind,
+                taken: false,
+            });
+        }
+    }
+    seats
+}
+
 /// Combien de temps met un mort pour s'effondrer, en secondes.
 const FALL: f32 = 0.6;
 
@@ -1029,7 +1077,7 @@ impl Cast {
         for person in 0..self.crowd.people().len() {
             let who = &self.crowd.people()[person];
             let falling = fallen(who.presence).is_some_and(|p| p < 1.0);
-            if !(who.is_walking() || falling) || self.hidden.contains(&person) {
+            if !(who.is_walking() || who.is_settling() || falling) || self.hidden.contains(&person) {
                 continue;
             }
             let (matrix, sphere) = self.statue(person);
@@ -1051,13 +1099,25 @@ impl Cast {
                 self.spheres.push(self.statue(person).1);
                 let who = &self.crowd.people()[person];
                 let rig = self.rig_of(person);
-                let pose = match self.animators.get(person) {
+                let standing = || match self.animators.get(person) {
                     Some((animator, _)) => animator.pose(&rig.moves, self.build(person), &rig.skeleton),
                     None => animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start),
                 };
+                let seat = who.sitting.and_then(|s| Some((s, self.crowd.seats().get(s.seat)?.kind)));
+                let pose = match seat.and_then(|(s, kind)| Some((s, rig.sits.pose(kind, s.stage, s.time, &rig.skeleton)?))) {
+                    // Il quitte la pose debout en s'asseyant, et la retrouve en se levant.
+                    Some((sitting, seated)) => match sitting.stage {
+                        people::SitStage::Entering if sitting.time < SETTLE_FADE => {
+                            animation::blend(&standing(), &seated, sitting.time / SETTLE_FADE)
+                        }
+                        _ => seated,
+                    },
+                    None => standing(),
+                };
                 let mut world = rig.skeleton.to_world(&pose);
-                // Un mort ne suit plus personne du regard.
-                if rig.human && who.presence == people::Presence::Here {
+                // Un mort ne suit plus personne du regard, ni quelqu'un d'assis : son corps a fait
+                // demi-tour, et le regard se calcule sur le cap de ses pieds.
+                if rig.human && who.presence == people::Presence::Here && who.sitting.is_none() {
                     self.glance(&mut world, person, eye);
                 }
                 world
@@ -1408,7 +1468,7 @@ impl Cast {
     fn statue(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
         let who = &self.crowd.people()[person];
         let instance =
-            shaders::create_instance_raw(who.position, [0.0, 0.0, who.yaw], who.scale, 0.0, 0);
+            shaders::create_instance_raw(self.placed(person), [0.0, 0.0, who.yaw], who.scale, 0.0, 0);
         let outfit = &self.outfits[who.body];
         let sphere = (
             transform_point(&instance.model_matrix, outfit.center),
@@ -1428,6 +1488,31 @@ impl Cast {
         (matrix, sphere)
     }
 
+    /// Où se tient sa racine : sa position, sauf quand il s'assoit, où la séquence l'emmène du
+    /// repère du meuble jusqu'au siège.
+    fn placed(&self, person: usize) -> [f32; 3] {
+        let who = &self.crowd.people()[person];
+        let Some(sitting) = who.sitting else { return who.position };
+        let Some(seat) = self.crowd.seats().get(sitting.seat) else { return who.position };
+        let [right, ahead] = self.rig_of(person).sits.offset(seat.kind, sitting.stage, sitting.time);
+        let (sin, cos) = who.yaw.sin_cos();
+        let scale = who.scale;
+        [
+            who.position[0] + (right * cos + ahead * sin) * scale,
+            who.position[1] + (-right * sin + ahead * cos) * scale,
+            who.position[2],
+        ]
+    }
+
+    /// Donne à la scène les places où s'asseoir de sa zone : voir [`seats_of`].
+    pub(super) fn set_seats(&mut self, seats: Vec<people::Seat>) {
+        let settle = self.rig.sits.durations();
+        self.crowd.set_seats(seats, settle);
+        if !self.crowd.seats().is_empty() {
+            println!("[World] {} place(s) où s'asseoir.", self.crowd.seats().len());
+        }
+    }
+
     /// Le squelette de cet habitant : celui des humanoïdes, ou celui de sa créature.
     fn rig_of(&self, person: usize) -> &Rig {
         &self.rigs.list[self.outfits[self.crowd.people()[person].body].rig]
@@ -1445,12 +1530,28 @@ impl Cast {
     /// `Disable`, et ceux qui sont désactivés au départ), vivant ou mort. Rend combien ont changé.
     ///
     /// Une statue suit aussitôt ; la scène animée se redistribue à l'image suivante.
+    ///
+    /// `seated` donne le meuble où les scripts l'ont fait asseoir (`machine.sit`), ou zéro.
     pub fn sync(
         &mut self,
         renderer: &mut Renderer,
         present: impl Fn(u32) -> bool,
         dead: impl Fn(u32) -> bool,
+        seated: impl Fn(u32) -> u32,
     ) -> usize {
+        // Assis ou debout selon les scripts. Ceux qui s'assoient d'eux-mêmes ne sont pas concernés :
+        // les scripts ne les ont assis sur rien, et un zéro ne les fait pas lever.
+        for person in 0..self.crowd.people().len() {
+            let who = &self.crowd.people()[person];
+            if who.reference == 0 {
+                continue;
+            }
+            let furniture = seated(who.reference);
+            let scripted = who.sitting.is_some_and(|s| s.stay.is_infinite());
+            if furniture != 0 || scripted {
+                self.crowd.seat(person, furniture);
+            }
+        }
         let mut changed = 0;
         // La première fois, chaque statue qui n'est pas debout est remise à sa place : celles des
         // désactivés au départ ont été posées au chargement comme les autres.
@@ -1726,7 +1827,9 @@ pub(super) fn dress_actor(
 /// qui permet de la lui retirer pendant qu'il est animé.
 pub(super) fn enlist(
     contents: &esm::EsmContents,
+    room: u32,
     actor_ref: &esm::Reference,
+    landmarks: &HashMap<u32, ([f32; 3], u32)>,
     by_model: &mut ModelPlacements,
     on_head: &mut HashSet<String>,
     people: &mut PeopleStats,
@@ -1754,6 +1857,7 @@ pub(super) fn enlist(
     );
     who.female = dressed.female;
     who.reference = actor_ref.form_id;
+    who.duties = day_of(contents, actor_ref, &dressed.packages, landmarks, Some(room));
     // Désactivé au départ : absent jusqu'à ce qu'un script le fasse paraître.
     if actor_ref.initially_disabled {
         who.presence = people::Presence::Absent;
@@ -1856,7 +1960,7 @@ fn place_actors(
         );
         who.female = outfit.female;
         who.reference = actor_ref.form_id;
-        who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks);
+        who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks, None);
         // Absent jusqu'à ce que la machine dise le contraire.
         if actor_ref.initially_disabled {
             who.presence = people::Presence::Absent;
@@ -2117,11 +2221,16 @@ const TRAVEL_REACH: f32 = 4096.0;
 /// Les conditions (`CTDA`) des paquets ne sont pas lues : ce sont des expressions du langage de
 /// script du jeu, qui interrogent l'état d'une partie — quêtes, factions, inventaire — dont ce
 /// moteur n'a rien. On ne garde donc que l'horaire, qui, lui, se lit tel quel.
+///
+/// `room` est la cellule close où il se tient, s'il est dedans : un paquet qui l'envoie dans sa
+/// propre pièce (`Cell`) le laisse alors vaquer là où il est — Trudy et Joe Cobb au Prospector
+/// Saloon.
 fn day_of(
     contents: &esm::EsmContents,
     actor_ref: &esm::Reference,
     packages: &[u32],
     landmarks: &HashMap<u32, ([f32; 3], u32)>,
+    room: Option<u32>,
 ) -> Vec<people::Duty> {
     use esm::package;
     use people::{Duty, Errand};
@@ -2141,6 +2250,7 @@ fn day_of(
             esm::Place::Mark | esm::Place::Current => Some(actor_ref.position),
             esm::Place::Reference(target) => at(target),
             esm::Place::Linked => at(actor_ref.linked),
+            esm::Place::Cell(cell) if Some(cell) == room => Some(actor_ref.position),
             esm::Place::Cell(_) | esm::Place::Nearest(_) | esm::Place::Anywhere => None,
         };
 
@@ -3408,6 +3518,11 @@ pub fn load_world(
             &|radius| object_fade.range(radius, fine_until),
             navigation.clone(),
         );
+        cast.set_seats(seats_of(
+            vfs,
+            &contents,
+            contents.references.iter().filter(|r| r.worldspace == worldspace_id && in_region(&r.position)),
+        ));
         cast.reserve(renderer, 0);
         println!(
             "[World] Scène animée : {} habitant(s), {} tenue(s), {} morceau(x) de corps, \
@@ -5465,4 +5580,3 @@ mod tests {
         }
     }
 }
-

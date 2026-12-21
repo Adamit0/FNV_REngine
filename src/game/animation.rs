@@ -113,7 +113,7 @@ pub fn overlay(pose: &mut [NifTransform], skeleton: &Skeleton, animation: &Anima
 /// C'est là que le moteur d'origine écrit la progression du personnage dans le monde. Le
 /// reconnaître à son enfant plutôt qu'à son nom évite de coder en dur « Bip01 », qui n'est la
 /// convention que des humanoïdes.
-fn accumulation_node(skeleton: &Skeleton) -> Option<usize> {
+pub fn accumulation_node(skeleton: &Skeleton) -> Option<usize> {
     skeleton
         .bones
         .iter()

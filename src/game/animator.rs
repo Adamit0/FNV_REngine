@@ -21,6 +21,7 @@ use std::collections::HashMap;
 
 use crate::formats::nif::{self, Animation, NifTransform, Skeleton};
 use crate::game::animation;
+use crate::game::people::{SeatKind, SitStage};
 use crate::vfs::VirtualFileSystem;
 
 /// Dossier des séquences de déplacement des humanoïdes.
@@ -385,6 +386,87 @@ impl Moves {
         match run > walk {
             true => (walk + run) / 2.0,
             false => f32::INFINITY,
+        }
+    }
+}
+
+/// Les séquences pour s'asseoir, rester assis et se lever, par sorte de place.
+///
+/// Assis, le corps tient la dernière pose de l'entrée — bassin à 37 unités du sol, demi-tour
+/// fait —, et la boucle (`dynamicidle_chairsit.kf`) ne fait bouger que le haut du corps : elle
+/// ne contient aucune piste pour la racine ni le bassin. C'est la même règle que pour l'arme
+/// dégainée : un os qu'aucune séquence ne pilote garde la dernière valeur qu'on lui a donnée.
+#[derive(Default)]
+pub struct Sits {
+    clips: HashMap<SeatKind, (Clip, Clip, Clip)>,
+    /// Le nœud d'accumulation, dont la piste dit de combien la racine avance pour atteindre le
+    /// siège : 54 unités pour une chaise abordée de face.
+    root: Option<String>,
+}
+
+impl Sits {
+    pub fn load(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Sits {
+        let idle = r"meshes\characters\_male\idleanims";
+        let mut clips = HashMap::new();
+        for kind in SeatKind::ALL {
+            let (enter, exit, sit) = match kind {
+                SeatKind::Left => ("chair_leftenter", "chair_leftexit", "dynamicidle_chairsit"),
+                SeatKind::Right => ("chair_rightenter", "chair_rightexit", "dynamicidle_chairsit"),
+                SeatKind::Back => ("chair_backenter", "chair_backexit", "dynamicidle_chairsit"),
+                SeatKind::Forward => ("chair_forwardenter", "chair_forwardexit", "dynamicidle_chairsit"),
+                SeatKind::Stool => ("stoolenter", "stoolexit", "dynamicidle_sitstool"),
+            };
+            let read = |stem: &str| read_clip(vfs, skeleton, &format!(r"{idle}\{stem}.kf"));
+            if let (Some(enter), Some(exit), Some(sit)) = (read(enter), read(exit), read(sit)) {
+                clips.insert(kind, (enter, exit, sit));
+            }
+        }
+        let root = animation::accumulation_node(skeleton).map(|bone| skeleton.bones[bone].name.clone());
+        Sits { clips, root }
+    }
+
+    pub fn len(&self) -> usize {
+        self.clips.len()
+    }
+
+    /// La durée de l'entrée et de la sortie de chaque sorte de place.
+    pub fn durations(&self) -> HashMap<SeatKind, (f32, f32)> {
+        self.clips
+            .iter()
+            .map(|(&kind, (enter, exit, _))| (kind, (enter.animation.duration(), exit.animation.duration())))
+            .collect()
+    }
+
+    /// La pose locale du squelette, à ce moment de l'assise.
+    pub fn pose(&self, kind: SeatKind, stage: SitStage, time: f32, skeleton: &Skeleton) -> Option<Vec<NifTransform>> {
+        let (enter, exit, sit) = self.clips.get(&kind)?;
+        Some(match stage {
+            SitStage::Entering => enter.sample(skeleton, time.min(enter.animation.duration())),
+            SitStage::Seated => {
+                let mut pose = enter.sample(skeleton, enter.animation.duration());
+                overlay(&mut pose, &sit.sample(skeleton, looped(sit, time)), &sit.bones);
+                pose
+            }
+            SitStage::Leaving => exit.sample(skeleton, time.min(exit.animation.duration())),
+        })
+    }
+
+    /// De combien la racine s'est écartée du repère de la place, dans le repère du personnage
+    /// tel qu'il s'y tenait (x à droite, y devant). L'entrée part du repère ; la sortie y ramène.
+    pub fn offset(&self, kind: SeatKind, stage: SitStage, time: f32) -> [f32; 2] {
+        let Some((enter, exit, _)) = self.clips.get(&kind) else { return [0.0; 2] };
+        let root = |clip: &Clip, at: f32| -> [f32; 2] {
+            let track = self.root.as_deref().and_then(|name| {
+                clip.animation.tracks.iter().find(|t| t.bone.eq_ignore_ascii_case(name))
+            });
+            let at = clip.animation.start + at.clamp(0.0, clip.animation.duration());
+            track.and_then(|t| t.translation.sample(at)).map_or([0.0; 2], |p| [p[0], p[1]])
+        };
+        let minus = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
+        match stage {
+            SitStage::Entering => minus(root(enter, time), root(enter, 0.0)),
+            SitStage::Seated => minus(root(enter, enter.animation.duration()), root(enter, 0.0)),
+            SitStage::Leaving => minus(root(exit, time), root(exit, exit.animation.duration())),
         }
     }
 }

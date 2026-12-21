@@ -626,7 +626,12 @@ impl Scene {
             cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
         };
         if let Some(cast) = cast {
-            cast.sync(renderer, |reference| machine.is_present(reference), |reference| machine.is_dead(reference));
+            cast.sync(
+                renderer,
+                |reference| machine.is_present(reference),
+                |reference| machine.is_dead(reference),
+                |reference| machine.furniture_of(reference),
+            );
         }
     }
 
