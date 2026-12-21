@@ -1170,7 +1170,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // soleil couché éclairait encore la vapeur de Helios One en pleine nuit.
         let sun_seen = clamp(frame.sun_direction.z * 5.0 + 0.5, 0.0, 1.0);
         let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
-        let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.moon.w * MOONLIGHT * moon_seen;
+        let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.sunlight.w * moon_seen;
         let lamps = local_lights(in.world_position, -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0));
         ambient_term = base.rgb * frame.ambient.rgb;
         lit = ambient_term + base.rgb * (frame.sunlight.rgb * direct * SUN_GAIN + lamps.diffuse);
