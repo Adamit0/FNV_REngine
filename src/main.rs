@@ -1663,6 +1663,19 @@ impl App {
         // Le cap de la boussole compte depuis le nord, dans le sens des aiguilles d'une montre ;
         // le lacet de la caméra, depuis l'est (+X) vers le nord (+Y).
         let yaw = self.renderer.as_ref().map_or(0.0, |r| r.camera().yaw.to_degrees());
+        // En vol, se repérer depuis la caméra. À la troisième personne, garder
+        // les pieds du joueur, même si un mur rapproche la caméra de son dos.
+        let landmarks = if self.scene.here == 0 && self.world_loaded && self.menu.screen.world_runs() {
+            let at = match (self.player.mode, &self.renderer) {
+                (Mode::God, Some(r)) => r.camera().position,
+                _ => self.player.feet,
+            };
+            game::hud::Landmarks::nearby(
+                &self.scene.contents, &self.opts.world.worldspace, at, &self.hidden, &self.discoveries.known,
+            )
+        } else {
+            Default::default()
+        };
         let prompt = self.aimed.as_ref().map(|target| Prompt {
             verb: target.verb.clone(),
             name: target.name.clone(),
@@ -1681,6 +1694,7 @@ impl App {
                 .then(|| radio.caption.clone())
         });
         HudState {
+            landmarks,
             prompt,
             health: [self.character.health, self.character.max_health],
             action_points: [self.character.action_points, self.character.action_points],

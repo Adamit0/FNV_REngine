@@ -12,6 +12,10 @@
 //! la jauge des points de vie va donc au-dessus de la ligne, la boussole en dessous, exactement
 //! comme dans le jeu.
 
+mod compass;
+use compass::Compass;
+pub use compass::Landmarks;
+
 use crate::formats::esm::EsmContents;
 
 use super::talk::{DialogView, MessageView};
@@ -43,6 +47,7 @@ pub struct Message {
 /// L'état du jeu que le HUD montre.
 #[derive(Debug, Clone, Default)]
 pub struct HudState {
+    pub landmarks: Landmarks,
     pub prompt: Option<Prompt>,
     /// Valeur courante et maximale.
     pub health: [f32; 2],
@@ -84,7 +89,7 @@ pub struct Hud {
     action_points: Option<Gauge>,
     /// Le compteur de munitions, sous la ligne du crochet des points d'action.
     ammo: Option<TileId>,
-    compass: Option<TileId>,
+    compass: Option<Compass>,
     reticle_rect: Option<TileId>,
     reticle: Option<TileId>,
     info: Option<Info>,
@@ -188,10 +193,7 @@ impl Hud {
 
         // La boussole se loge sous la ligne du crochet des points de vie. La bande fait le tour
         // complet de l'horizon : elle doit boucler, d'où la répétition.
-        let compass = health.as_ref().and_then(|g| tiles.instantiate(g.rect, "template_compass_window"));
-        if let Some(compass) = compass {
-            tiles.set(compass, "tile", true);
-        }
+        let compass = health.as_ref().and_then(|g| Compass::build(tiles, g.rect));
 
         let reticle_rect = tiles.find(root, "ReticleCenter");
         let reticle = reticle_rect.and_then(|r| tiles.instantiate(r, "template_reticle_center"));
@@ -299,12 +301,8 @@ impl Hud {
             tiles.set(ammo, "string", state.ammo.clone().unwrap_or_default());
         }
 
-        if let Some(compass) = self.compass {
-            let strip = tiles.num(compass, "filewidth").max(1.0);
-            let window = tiles.num(compass, "width");
-            // Le nord est au bord gauche de la bande, qui fait le tour de l'horizon.
-            let centre = state.heading.rem_euclid(360.0) / 360.0 * strip;
-            tiles.set(compass, "cropoffsetx", (centre - window * 0.5).rem_euclid(strip));
+        if let Some(compass) = &self.compass {
+            compass.update(tiles, state.heading, &state.landmarks);
         }
 
         if let Some(rect) = self.reticle_rect {
