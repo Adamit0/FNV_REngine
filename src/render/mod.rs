@@ -2950,7 +2950,14 @@ impl Renderer {
 
         let mut current_pipeline = usize::MAX;
         let mut current_texture = None;
-        for group in &self.groups {
+        // L'eau reprend la passe avec une profondeur en lecture seule : tout ce qui l'écrit doit
+        // être passé avant. Le tri par `Layer` ne suffit pas à le garantir, car les emplacements
+        // des personnages (`reserve_cast`) s'ajoutent après lui, en fin de liste. Chez Doc, une
+        // nappe posée précédait ainsi le corps de Doc, et la partie plantait au réveil. D'où deux
+        // tours : ce qui précède l'eau, puis l'eau et les translucides, chacun dans son ordre.
+        let before_water = self.groups.iter().filter(|group| group.layer < Layer::Water);
+        let from_water = self.groups.iter().filter(|group| group.layer >= Layer::Water);
+        for group in before_water.chain(from_water) {
             if group.ranges[0].is_empty() {
                 continue;
             }
