@@ -246,6 +246,9 @@ pub struct Clip {
     /// Les os du squelette que la séquence anime, par rang. Les autres restent à ce que la couche
     /// du dessous leur donne.
     pub bones: Vec<bool>,
+    /// Les instants où un pied touche le sol, depuis le début de la séquence, et lequel (`true`
+    /// pour le gauche). Voir [`footfalls`].
+    pub feet: Vec<(f32, bool)>,
 }
 
 impl Clip {
@@ -261,12 +264,36 @@ impl Clip {
                 bones[bone] = true;
             }
         }
-        Clip { animation, pace, bones }
+        let feet = footfalls(&animation);
+        Clip { animation, pace, bones, feet }
     }
 
     fn sample(&self, skeleton: &Skeleton, time: f32) -> Vec<NifTransform> {
         animation::local_pose(skeleton, &self.animation, self.animation.start + time)
     }
+}
+
+/// Les pas d'une séquence, lus sur ses repères datés.
+///
+/// Les séquences de marche du jeu portent `Enum: Left` et `Enum: Right` à l'image où le talon
+/// touche le sol — 0,37 s et 1,03 s sur les 1,2 s de `mtforward.kf`, 0,17 s et 0,57 s sur les
+/// 0,8 s de `mtfastforward.kf` —, entre d'autres repères (`Enum: ArmorWalk`, `Enum: FoleyWalk`,
+/// `Blend:6`) qui commandent le froissement de l'armure ou le fondu. Les textes traînent parfois
+/// un retour à la ligne.
+fn footfalls(animation: &Animation) -> Vec<(f32, bool)> {
+    animation
+        .text_keys
+        .iter()
+        .filter_map(|(time, text)| {
+            let what = text.trim().strip_prefix("Enum:")?.trim();
+            let left = match what.to_ascii_lowercase().as_str() {
+                "left" => true,
+                "right" => false,
+                _ => return None,
+            };
+            Some((time - animation.start, left))
+        })
+        .collect()
 }
 
 fn read_clip(vfs: &VirtualFileSystem, skeleton: &Skeleton, path: &str) -> Option<Clip> {
@@ -482,6 +509,15 @@ fn upper_body(skeleton: &Skeleton) -> Vec<bool> {
     upper
 }
 
+/// Un pied qui touche le sol, à faire entendre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Footfall {
+    /// Le pied gauche, ou le droit.
+    pub left: bool,
+    /// Au pas de course : le jeu a d'autres bruits de pas pour la course.
+    pub running: bool,
+}
+
 /// Ce que fait le corps, dans le repère du personnage.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Motion {
@@ -582,8 +618,9 @@ impl Animator {
     }
 
     /// Avance d'un pas de temps : change de séquence si le corps a changé d'allure, et fait
-    /// progresser la lecture à la cadence qui empêche les pieds de patiner.
-    pub fn step(&mut self, moves: &Moves, build: Build, motion: Motion, dt: f32) {
+    /// progresser la lecture à la cadence qui empêche les pieds de patiner. Rend le pied qui
+    /// vient de toucher le sol, s'il y en a un.
+    pub fn step(&mut self, moves: &Moves, build: Build, motion: Motion, dt: f32) -> Option<Footfall> {
         let group = self.forced.unwrap_or_else(|| Self::choose(moves, build, motion));
         if group != self.current.group {
             // D'un pas à un autre, on garde l'avancée dans le cycle : le pied qui était devant le
@@ -613,7 +650,25 @@ impl Animator {
         }
 
         let current_rate = rate(self.current);
+        let before = self.current.time;
         advance(moves, build, &mut self.current, dt * current_rate);
+        let after = self.current.time;
+        // Le pas se lit sur la séquence qui mène, et seulement en marchant : un pivot sur place
+        // n'en porte pas, et la séquence qu'on quitte en fondu se tait.
+        let footfall = match self.current.group.moves() {
+            true => moves.get(build, self.current.group).and_then(|clip| {
+                let crossed = |t: f32| match after >= before {
+                    true => t > before && t <= after,
+                    // La boucle est repassée par zéro pendant ce pas de temps.
+                    false => t > before || t <= after,
+                };
+                clip.feet.iter().find(|&&(t, _)| crossed(t)).map(|&(_, left)| Footfall {
+                    left,
+                    running: motion.speed > moves.running_from(build),
+                })
+            }),
+            false => None,
+        };
         if let Some((leaving, fade)) = &mut self.leaving {
             let leaving_rate = rate(*leaving);
             advance(moves, build, leaving, dt * leaving_rate);
@@ -622,6 +677,7 @@ impl Animator {
                 self.leaving = None;
             }
         }
+        footfall
     }
 
     /// La pose locale du squelette en ce moment, fondu compris.
@@ -737,7 +793,7 @@ mod tests {
 
     /// Un clip vide d'une durée donnée, qui impose une allure donnée.
     fn clip(duration: f32, pace: f32) -> Clip {
-        Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new() }, pace, bones: Vec::new() }
+        Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new(), text_keys: Vec::new() }, pace, bones: Vec::new(), feet: Vec::new() }
     }
 
     fn moves() -> Moves {
@@ -753,6 +809,43 @@ mod tests {
 
     fn walking(speed: f32, heading: f32) -> Motion {
         Motion { speed, heading, turn: 0.0 }
+    }
+
+    #[test]
+    fn footfalls_come_from_the_foot_keys_only() {
+        let keys = [
+            (0.0, "start"),
+            (0.033, "Blend:6\r\n"),
+            (0.366, "Enum: ArmorWalk\r\n"),
+            (0.367, "Enum: Left\r\n"),
+            (1.033, "Enum: Right"),
+            (1.2, "end"),
+        ];
+        let animation = Animation {
+            name: String::new(),
+            start: 0.0,
+            stop: 1.2,
+            tracks: Vec::new(),
+            text_keys: keys.iter().map(|&(t, k)| (t, k.to_owned())).collect(),
+        };
+        assert_eq!(footfalls(&animation), vec![(0.367, true), (1.033, false)]);
+    }
+
+    #[test]
+    fn each_foot_sounds_once_per_cycle_even_across_the_loop() {
+        let mut forward = clip(1.2, 85.0);
+        forward.feet = vec![(0.367, true), (1.033, false)];
+        let m = Moves::from_clips([((Build::Male, Group::Idle), clip(4.0, 0.0)), ((Build::Male, Group::Forward), forward)]);
+        let mut animator = Animator::new(&m, Build::Male, 0.0);
+        let mut heard = Vec::new();
+        // Trois cycles à l'allure exacte de la séquence, par pas de 1/60 s.
+        for _ in 0..(3.6 * 60.0) as usize {
+            if let Some(footfall) = animator.step(&m, Build::Male, walking(85.0, 0.0), 1.0 / 60.0) {
+                heard.push(footfall.left);
+            }
+        }
+        assert_eq!(heard.len(), 6, "{heard:?}");
+        assert!(heard.windows(2).all(|pair| pair[0] != pair[1]), "les pieds alternent : {heard:?}");
     }
 
     #[test]

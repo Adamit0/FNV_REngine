@@ -785,6 +785,8 @@ pub struct Cast {
     rigs: Rigs,
     /// La distribution est à refaire : un habitant a disparu, est revenu, ou est mort.
     dirty: bool,
+    /// Les pas entendus depuis la dernière relève : où, et lequel. Voir [`Cast::take_footfalls`].
+    footfalls: Vec<([f32; 3], animator::Footfall)>,
     /// [`Cast::sync`] est déjà passé une fois.
     synced: bool,
     /// Tous les morceaux de corps rencontrés, sans doublon.
@@ -832,6 +834,11 @@ fn build_of(who: &people::Person) -> animator::Build {
 }
 
 /// Le temps de quitter la pose debout pour celle de la séquence d'entrée, en secondes.
+/// Jusqu'où l'on entend le pas d'un habitant : 1 500 unités, une vingtaine de mètres. Le son
+/// s'atténue de toute façon avec la distance ; la borne évite seulement de lancer des voix qu'on
+/// n'entendrait pas.
+const HEARING: f32 = 1500.0;
+
 const SETTLE_FADE: f32 = 0.25;
 
 /// Les places où s'asseoir que portent ces références : chaises, banquettes, tabourets.
@@ -1015,6 +1022,11 @@ impl Cast {
     /// Deux régimes : la **distribution**, qui réinstalle les géométries et ne se produit que
     /// lorsque le joueur s'est assez déplacé pour changer de voisins, et la **déformation**, qui
     /// a lieu à chaque image et ne réécrit que des sommets.
+    /// Les pas entendus depuis le dernier appel, à faire jouer par le son.
+    pub fn take_footfalls(&mut self) -> Vec<([f32; 3], animator::Footfall)> {
+        std::mem::take(&mut self.footfalls)
+    }
+
     pub fn animate(
         &mut self,
         renderer: &mut Renderer,
@@ -1022,6 +1034,9 @@ impl Cast {
         hour: f32,
         dt: f32,
     ) -> usize {
+        // Relevés image par image ; ceux d'une image que personne n'a relevée sont perdus, ce qui
+        // borne la liste quand le son ne tourne pas — les captures, par exemple.
+        self.footfalls.clear();
         if self.crowd.is_empty() {
             return 0;
         }
@@ -1039,7 +1054,7 @@ impl Cast {
         // La pose du squelette se calcule une fois par habitant et non une fois par morceau : un
         // corps en compte une quinzaine, et la recalculer pour chacun d'eux coûtait à elle seule
         // les trois quarts du temps de la scène.
-        self.step_animators(dt);
+        self.step_animators(eye, dt);
         let poses = self.poses(eye);
 
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
@@ -1141,7 +1156,7 @@ impl Cast {
     /// point avant de les faire avancer —, donc le cap du pas est nul. Le pivot se lit sur la
     /// variation du lacet d'une image à l'autre. Le lacet des références tourne dans le sens des
     /// aiguilles d'une montre vu d'en haut : un lacet qui croît est un tour vers la droite.
-    fn step_animators(&mut self, dt: f32) {
+    fn step_animators(&mut self, eye: [f32; 3], dt: f32) {
         if dt <= 0.0 {
             return;
         }
@@ -1164,7 +1179,13 @@ impl Cast {
                 - std::f32::consts::PI;
             *last = who.yaw;
             let motion = animator::Motion { speed: who.speed, heading: 0.0, turn: -turned / dt };
-            animator.step(&rig.moves, build, motion, dt);
+            let footfall = animator.step(&rig.moves, build, motion, dt);
+            let near: f32 = (0..3).map(|a| (who.position[a] - eye[a]).powi(2)).sum();
+            if let Some(footfall) = footfall
+                && near <= HEARING * HEARING
+            {
+                self.footfalls.push((who.position, footfall));
+            }
         }
     }
 
@@ -1440,6 +1461,7 @@ impl Cast {
             rig: rigs.human().clone(),
             rigs,
             dirty: true,
+            footfalls: Vec::new(),
             synced: false,
             parts,
             outfits,

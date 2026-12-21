@@ -3227,6 +3227,17 @@ impl App {
                 sneaking: walk,
                 material: self.scene.heights.material_at(feet[0], feet[1]),
             };
+            // Les pas des habitants, posés par leurs séquences de marche pendant l'image.
+            let footfalls = self.scene.cast_here().map(|cast| cast.take_footfalls()).unwrap_or_default();
+            for (position, footfall) in footfalls {
+                // Sous un toit, le relief du dehors ne dit rien du plancher.
+                let material = match self.scene.here {
+                    0 => self.scene.heights.material_at(position[0], position[1]),
+                    _ => None,
+                };
+                let gait = if footfall.running { "Run" } else { "Walk" };
+                self.audio.footstep(position, material, gait, footfall.left);
+            }
             let camera = renderer.camera();
             self.audio.set_hour(self.scene.sky.hour());
             self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);

@@ -330,6 +330,7 @@ mod tests {
             name: "essai".into(),
             start: 0.0,
             stop: 1.0,
+            text_keys: Vec::new(),
             tracks: vec![BoneTrack {
                 bone: "bras".into(),
                 rotation: Curve::Fixed([quarter.1, quarter.0, 0.0, 0.0]),
@@ -356,6 +357,7 @@ mod tests {
             name: "vide".into(),
             start: 0.0,
             stop: 1.0,
+            text_keys: Vec::new(),
             tracks: vec![BoneTrack { bone: "inconnu".into(), ..Default::default() }],
         };
 
@@ -391,6 +393,7 @@ mod tests {
             name: "Forward".into(),
             start: 0.0,
             stop: duration,
+            text_keys: Vec::new(),
             tracks: vec![BoneTrack {
                 bone: "Bip01".into(),
                 translation: Curve::Keys(vec![(0.0, [0.0; 3]), (duration, [0.0, distance, 0.0])]),
@@ -407,7 +410,7 @@ mod tests {
         assert_eq!(stride(&skeleton, &forward_clip(102.3, 1.2)), 102.3);
 
         // Une séquence sur place — le repos — n'avance de rien.
-        let idle = Animation { name: "Idle".into(), start: 0.0, stop: 4.0, tracks: Vec::new() };
+        let idle = Animation { name: "Idle".into(), start: 0.0, stop: 4.0, tracks: Vec::new(), ..Default::default() };
         assert_eq!(stride(&skeleton, &idle), 0.0);
     }
 

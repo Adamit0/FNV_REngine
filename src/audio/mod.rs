@@ -489,8 +489,14 @@ impl Audio {
         } else {
             "Walk"
         };
-        let material = havok_material::name(walk.material.unwrap_or(2));
-        let foot = if self.left_foot { "L" } else { "R" };
+        self.footstep(position, walk.material, gait, self.left_foot);
+    }
+
+    /// Fait entendre un pas à l'endroit donné : celui du joueur, ou d'un habitant dont la
+    /// séquence de marche vient de poser le pied. `gait` vaut `Walk`, `Run` ou `Sneak`.
+    pub fn footstep(&mut self, position: [f32; 3], material: Option<u8>, gait: &str, left: bool) {
+        let material = havok_material::name(material.unwrap_or(2));
+        let foot = if left { "L" } else { "R" };
 
         // `FSTDirtWalkL`, `FSTConcSolidRunR`… Le plugin ne relie nulle part une matière à son
         // bruit : il nomme ses records ainsi, et c'est cette convention qui fait la table.

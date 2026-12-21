@@ -636,6 +636,10 @@ pub struct Animation {
     pub start: f32,
     pub stop: f32,
     pub tracks: Vec<BoneTrack>,
+    /// Repères datés de la séquence (`NiTextKeyExtraData`), dans l'ordre du fichier : `start`,
+    /// `end`, et ce que le moteur doit faire à cet instant — dans les séquences de marche,
+    /// `FootLeft` et `FootRight` à chaque pas.
+    pub text_keys: Vec<(f32, String)>,
 }
 
 impl Animation {
@@ -789,6 +793,11 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
         start: sequence.start,
         stop: sequence.stop,
         tracks: Vec::new(),
+        text_keys: usize::try_from(sequence.text_keys)
+            .ok()
+            .and_then(|block| idx.text_keys.get(&block))
+            .cloned()
+            .unwrap_or_default(),
     };
 
     for &(_, interpolator, name) in &sequence.controlled {
@@ -1856,6 +1865,8 @@ struct Sequence {
     /// Blocs animés : `(contrôleur, interpolateur, nom du nœud visé)`. Le contrôleur vaut `-1`
     /// dans les fichiers d'animation, qui n'en contiennent aucun.
     controlled: Vec<(i32, i32, i32)>,
+    /// Le bloc `NiTextKeyExtraData` de ses repères datés, ou `-1`.
+    text_keys: i32,
 }
 
 /// Un `NiTimeController` à valeur scalaire, réduit à ce qui nous sert.
@@ -1963,6 +1974,8 @@ struct BlockIndex {
     pos_data: HashMap<usize, Vec<(f32, [f32; 3])>>,
     /// Animations nommées du fichier, dans l'ordre où elles y figurent.
     sequences: Vec<Sequence>,
+    /// `NiTextKeyExtraData` : index -> repères `(instant, texte)`.
+    text_keys: HashMap<usize, Vec<(f32, String)>>,
     /// Résultat de `resolve_node_motion` : nœud -> (déplacement, échelle) dans son repère parent.
     node_motion: HashMap<usize, (MotionTrack, FloatTrack)>,
 
@@ -2279,6 +2292,10 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         } else if type_name == "NiFloatData" {
             if let Some(track) = parse_float_data(c) {
                 idx.float_data.insert(i, track);
+            }
+        } else if type_name == "NiTextKeyExtraData" {
+            if let Some(keys) = parse_text_keys(c, header) {
+                idx.text_keys.insert(i, keys);
             }
         } else if type_name == "NiControllerSequence" {
             if let Some(sequence) = parse_controller_sequence(c, header) {
@@ -3431,6 +3448,25 @@ fn parse_float_data(c: &mut Cursor) -> Option<FloatTrack> {
     Some(FloatTrack::from_keys(keys))
 }
 
+/// Décode un `NiTextKeyExtraData` : le nom (`NiExtraData`), puis des couples instant / texte, le
+/// texte étant un index dans la table de chaînes de l'en-tête.
+fn parse_text_keys(c: &mut Cursor, header: &NifHeader) -> Option<Vec<(f32, String)>> {
+    const MAX_KEYS: u32 = 1024;
+    let _name = c.read_i32().ok()?;
+    let count = c.read_u32().ok()?;
+    if count > MAX_KEYS {
+        return None;
+    }
+    let mut keys = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let time = c.read_f32().ok()?;
+        let text = c.read_i32().ok()?;
+        let text = usize::try_from(text).ok().and_then(|s| header.strings.get(s)).cloned().unwrap_or_default();
+        keys.push((time, text));
+    }
+    Some(keys)
+}
+
 /// Décode une `NiControllerSequence` : son nom, son mode de bouclage, et les blocs qu'elle anime.
 ///
 /// La référence du contrôleur suffit à retrouver une piste scalaire — chaque bloc contrôlé la
@@ -3472,13 +3508,13 @@ fn parse_controller_sequence(c: &mut Cursor, header: &NifHeader) -> Option<Seque
     }
 
     let _weight = c.read_f32().ok()?;
-    let _text_keys = c.read_i32().ok()?;
+    let text_keys = c.read_i32().ok()?;
     let cycle = c.read_u32().ok()?;
     let _frequency = c.read_f32().ok()?;
     let start = c.read_f32().ok()?;
     let stop = c.read_f32().ok()?;
 
-    Some(Sequence { name, cycle, start, stop, controlled })
+    Some(Sequence { name, cycle, start, stop, controlled, text_keys })
 }
 
 /// Champs communs à toutes les `BSShaderProperty`, entre l'en-tête `NiObjectNET` et les champs
