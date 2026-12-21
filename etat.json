@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T13:56:12Z",
+  "updated": "2026-12-21T16:06:29Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier la validation du nom à la souris",
-      "detail": "Je teste le bouton du menu d’origine et les clics à côté du champ sur plusieurs formats d’écran. La préversion est disponible avec son guide et ses deux variantes pour la revue du code.",
-      "stamp": "2026-12-21T13:56:12Z",
-      "ref": "ab792a61bc530d672a39c88ca2da1bb54e456644"
+      "task": "Vérifier les animations en boucle de l’enseigne du saloon",
+      "detail": "Les quatre parcours du guide Goodsprings ont été relus dans les archives extraites. Je distingue maintenant les mouvements répétés de l’enseigne des animations déclenchées par une interaction.",
+      "stamp": "2026-12-21T16:06:29Z",
+      "ref": "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T16:06:29Z",
+      "tests",
+      "Le réveil, l’entrée du saloon, le rechargement dans la salle et la visée du gecko démarrent depuis les deux archives publiées sous Linux et Wine.",
+      "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
+      "fork"
+    ],
+    [
+      "2026-12-21T16:06:29Z",
+      "tests",
+      "612 tests Linux et 610 tests Windows sous Wine, plus 28 essais sur données de chaque côté. L’ensemble sur efc2967 passe 624 tests Linux et 28 sur données.",
+      "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
+      "fork"
+    ],
     [
       "2026-12-21T13:56:12Z",
       "tests",
@@ -1050,6 +1064,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-goodsprings.1",
+      "2026-12-21T16:06:07Z",
+      "Du réveil au saloon de Goodsprings",
+      "1361e019554071e1f0d4a7a059f68c071c830096",
+      [
+        "REngine-Goodsprings-Windows-x64.zip",
+        "REngine-Goodsprings-Linux-x64.tar.gz",
+        "Goodsprings-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-creation.1",
       "2026-12-21T13:55:42Z",
