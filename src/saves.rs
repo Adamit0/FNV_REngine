@@ -43,6 +43,9 @@ struct State {
     day: u32,
     hour: f32,
     hidden: HashSet<u32>,
+    /// Référence du siège, absente des anciennes parties et des imports FOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seat: Option<u32>,
     // Absent des premières sauvegardes, qui n'enregistraient pas les découvertes.
     #[serde(default)]
     markers: Option<HashSet<u32>>,
@@ -303,6 +306,7 @@ mod tests {
             day: 2,
             hour: 13.75,
             hidden: HashSet::from([777]),
+            seat: Some(101),
             markers: Some(HashSet::from([445])),
             radio: Some(112),
             vertical: -1.,
@@ -320,8 +324,9 @@ mod tests {
         let mut legacy = serde_json::to_value(&state).unwrap();
         legacy.as_object_mut().unwrap().remove("markers");
         legacy.as_object_mut().unwrap().remove("radio");
+        legacy.as_object_mut().unwrap().remove("seat");
         let old = serde_json::from_value::<State>(legacy).unwrap();
-        assert!(old.markers.is_none() && old.radio.is_none());
+        assert!(old.markers.is_none() && old.radio.is_none() && old.seat.is_none());
         assert_eq!(
             serde_json::to_value(&state).unwrap(),
             serde_json::to_value(&loaded.state).unwrap()
@@ -387,6 +392,43 @@ mod tests {
         }
     }
     #[test]
+    fn a_saved_seat_must_still_be_here_and_visible() {
+        let mut app = App::new(crate::Options::default());
+        let player = app.scene.machine.player_form();
+        let pos = [8., 9., 10.];
+        app.player.mode = Mode::FirstPerson;
+        app.player.feet = pos;
+        for (form, kind) in [(42, *b"FURN"), (43, *b"CONT")] {
+            app.scene.reachables.add(crate::game::activate::Activatable {
+                form, kind, position: pos, name: String::new(), open_sound: 0,
+                teleport: None, item: 0, count: 1,
+            });
+        }
+        app.restore_seat(None);
+        app.restore_seat(Some(41));
+        app.restore_seat(Some(43));
+        app.hidden.insert(42);
+        app.restore_seat(Some(42));
+        app.hidden.clear();
+        app.player.feet[0] += 1.;
+        app.restore_seat(Some(42));
+        assert!(app.seated.is_none());
+        assert_eq!(app.scene.machine.furniture_of(player), 0);
+        app.player.feet = pos;
+        app.restore_seat(Some(42));
+        assert_eq!(app.seated, Some((42, pos)));
+        assert_eq!(app.scene.machine.furniture_of(player), 42);
+        app.stand_up();
+        app.player.mode = Mode::God;
+        app.restore_seat(Some(42));
+        app.player.mode = Mode::FirstPerson;
+        app.scene.machine.register_object(42, false);
+        app.restore_seat(Some(42));
+        assert!(app.seated.is_none());
+        assert_eq!(app.scene.machine.furniture_of(player), 0);
+    }
+
+    #[test]
     fn new_files_never_replace_originals() {
         let path = std::env::temp_dir().join(format!("rengine-{}.fos", stamp()));
         publish(&path, b"first", false).unwrap();
@@ -442,6 +484,7 @@ impl App {
             character: self.character.clone(),
             machine: self.scene.machine.snapshot(),
             hidden: self.hidden.clone(),
+            seat: self.seated.filter(|&(_, pos)| !god && pos == feet).map(|(form, _)| form),
             markers: Some(self.discoveries.known.clone()),
             radio: Some(self.menu.radio.tuned.unwrap_or(0)),
             outdoor: Some(self.outdoor_feet),
@@ -582,6 +625,20 @@ impl App {
         }
     }
 
+    fn restore_seat(&mut self, seat: Option<u32>) {
+        // La référence doit encore désigner le même meuble dans cette pièce.
+        // Un changement de plugin ne doit pas déplacer le joueur à la reprise.
+        if let Some(form) = seat
+            && self.player.mode == Mode::FirstPerson
+            && !self.hidden.contains(&form)
+            && self.scene.machine.is_present(form)
+            && let Some(item) = self.scene.reachables().get(form)
+            && &item.kind == b"FURN" && item.position == self.player.feet
+        {
+            self.sit_on(form, item.position);
+        }
+    }
+
     pub(crate) fn restore_save(&mut self) -> bool {
         let Some(Loaded { state: s, base }) = self.saves.pending.take() else {
             return false;
@@ -632,6 +689,7 @@ impl App {
         if let Some(r) = &mut self.renderer {
             r.set_camera_pose(self.player.eye(&self.scene.movement), s.yaw, s.pitch);
         }
+        self.restore_seat(s.seat);
         self.last_frame = Instant::now();
         println!(
             "[Sauvegarde] {} niv. {} • {} ({:08X}) • {:?} • {:.3} h • {} objets • {} quêtes",
