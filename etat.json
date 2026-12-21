@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T01:32:04Z",
+  "updated": "2026-12-21T01:43:32Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Étudier les cartes du Pip-Boy",
-      "detail": "Le XML du jeu contient les cadres des cartes locale et du monde. Travail sur la position du joueur et les marqueurs décrits par le plugin. La radio suivra.",
-      "stamp": "2026-12-21T01:32:04Z",
-      "ref": "545bc1e31dfc0930add6119f9d5f225d1774889a"
+      "task": "Cartes du Pip-Boy",
+      "detail": "Lecture des repères du monde et des distances de découverte. Vérification des limites de la carte, puis des transitions entre jeu et sauvegarde.",
+      "stamp": "2026-12-21T01:43:32Z",
+      "ref": "f14190d192ed14c9e330efb83dace22d24a19442"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T01:43:32Z",
+      "upstream",
+      "Pain a fusionné la décompression parallèle du terrain et le partage des indices au sol avec son travail sur les créatures.",
+      "f14190d192ed14c9e330efb83dace22d24a19442",
+      "base"
+    ],
     [
       "2026-12-21T01:32:04Z",
       "release",
