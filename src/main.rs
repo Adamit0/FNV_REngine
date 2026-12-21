@@ -3879,7 +3879,7 @@ mod opening_tests {
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_intro_and_wake() {
-        let mut app = App::new(Options { data_path: vfs::default_data_path(), ..Options::default() });
+        let mut app = App::new(Options { data_path: vfs::installed_data(), ..Options::default() });
         app.movie = Some(Movie::open(&app.opts.data_path, movie::INTRO).unwrap());
         app.end_movie();
         assert!(app.movie.is_none() && app.load_pending);

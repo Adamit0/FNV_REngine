@@ -572,7 +572,7 @@ mod tests {
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_wake_up_scene_follows_the_quest() {
         use crate::game::script::{Effect, Frame, Menu};
-        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let data = crate::vfs::installed_data();
         let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
         let vfs = VirtualFileSystem::mount(data).unwrap();
         let mut machine = Machine::load(&contents);
@@ -622,7 +622,7 @@ mod tests {
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_doc_mitchell_scene_runs_to_its_end() {
         use crate::game::script::{Effect, Frame};
-        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
+        let data = crate::vfs::installed_data();
         let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
         let vfs = VirtualFileSystem::mount(data).unwrap();
         let mut machine = Machine::load(&contents);
