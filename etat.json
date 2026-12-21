@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T12:45:06Z",
+  "updated": "2026-12-21T13:06:07Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Reprendre le choix des compétences",
-      "detail": "Je vérifie que F9 retrouve les cases cochées et le curseur, sans sauter de l’étape 90 à 95 tant que le joueur n’a pas validé.",
-      "stamp": "2026-12-21T12:45:06Z",
-      "ref": "c56ac93cacb78b17c66b5f98e50552944218d04c"
+      "task": "Retrouver le visage du Reflectron",
+      "detail": "Le testeur rouvre la bonne page. Dans le miroir, la sélection revient mais la tête est invisible. Je mesure où le moteur place ses pièces et sa caméra.",
+      "stamp": "2026-12-21T13:06:07Z",
+      "ref": "841ce10d3ecb149f922d4576940c2e55e4663e6a"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T13:06:07Z",
+      "tests",
+      "Les sauvegardes des compétences et des traits restent aux étapes 90 et 102 avant validation, puis passent à 95 et 105.",
+      "841ce10d3ecb149f922d4576940c2e55e4663e6a",
+      "fork"
+    ],
+    [
+      "2026-12-21T13:06:07Z",
+      "tests",
+      "En rechargeant depuis le menu des compétences, le siège du joueur et celui de Doc sont conservés.",
+      "af4ce7c34afc6807923bc21c2afbd68c8810ffa2",
+      "fork"
+    ],
     [
       "2026-12-21T12:45:06Z",
       "tests",
