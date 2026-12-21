@@ -527,6 +527,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         god: false,
         day: days.floor() as u32,
         hour,
+        resident_seats: Default::default(),
         hidden: Default::default(),
         radio: None,
         markers: None,

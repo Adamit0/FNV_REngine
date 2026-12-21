@@ -6,7 +6,7 @@ use crate::{App, Character, Command, EsmContents, Mode, Screen, script, ui};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use image::RgbImage;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,9 @@ struct State {
     god: bool,
     day: u32,
     hour: f32,
+    /// Seuls les sièges attribués par les scripts sont lus par les conditions.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    resident_seats: HashMap<u32, u32>,
     hidden: HashSet<u32>,
     // Absent des premières sauvegardes, qui n'enregistraient pas les découvertes.
     #[serde(default)]
@@ -302,6 +305,7 @@ mod tests {
             god: false,
             day: 2,
             hour: 13.75,
+            resident_seats: HashMap::from([(14, 802)]),
             hidden: HashSet::from([777]),
             markers: Some(HashSet::from([445])),
             radio: Some(112),
@@ -394,6 +398,29 @@ mod tests {
         assert_eq!(bytes(&path).unwrap(), b"first");
         fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn a_resident_only_resumes_a_visible_seat() {
+        let mut app = App::new(crate::Options::default());
+        let actor = 200;
+        for (form, kind) in [(48, *b"FURN"), (49, *b"CONT")] {
+            app.scene.reachables.add(crate::game::activate::Activatable {
+                form, kind, position: [0.; 3], name: String::new(), open_sound: 0,
+                teleport: None, item: 0, count: 1,
+            });
+        }
+        app.restore_resident_seat(actor, 47);
+        app.restore_resident_seat(actor, 49);
+        app.hidden.insert(48);
+        app.restore_resident_seat(actor, 48);
+        app.hidden.clear();
+        assert_eq!(app.scene.machine.furniture_of(actor), 0);
+        app.restore_resident_seat(actor, 48);
+        assert_eq!(app.scene.machine.furniture_of(actor), 48);
+        app.scene.machine.register_object(48, false);
+        app.restore_resident_seat(201, 48);
+        assert_eq!(app.scene.machine.furniture_of(201), 0);
+    }
 }
 
 impl App {
@@ -410,6 +437,10 @@ impl App {
         {
             return Err("sauvegarde indisponible sur cet écran".into());
         }
+        let resident_seats = self.residents().into_iter().filter_map(|(actor, _)| {
+            let seat = self.scene.machine.furniture_of(actor);
+            (seat != 0).then_some((actor, seat))
+        }).collect();
         let renderer = self.renderer.as_mut().ok_or("rendu indisponible")?;
         let camera = renderer.camera();
         let god = self.player.mode == Mode::God;
@@ -439,6 +470,7 @@ impl App {
             grounded: self.player.on_ground,
             day: self.scene.sky.days().floor() as u32,
             hour: self.scene.sky.hour(),
+            resident_seats,
             character: self.character.clone(),
             machine: self.scene.machine.snapshot(),
             hidden: self.hidden.clone(),
@@ -623,6 +655,15 @@ impl App {
         {
             self.menu.radio.tune(&mut self.audio, Some(form));
         }
+        // Même sans dialogue, un menu peut immobiliser la scène avant que
+        // les habitants aient eu le temps de rejoindre leur place.
+        if !s.resident_seats.is_empty() {
+            for (actor, _) in self.residents() {
+                if let Some(&seat) = s.resident_seats.get(&actor) {
+                    self.restore_resident_seat(actor, seat);
+                }
+            }
+        }
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
         self.player.feet = s.feet;
@@ -669,6 +710,17 @@ impl App {
             }
         }
     }
+    fn restore_resident_seat(&mut self, actor: u32, seat: u32) {
+        let machine = &self.scene.machine;
+        if actor != 0 && actor != machine.player_form() && !machine.is_dead(actor)
+            && !self.hidden.contains(&actor) && machine.is_present(actor)
+            && !self.hidden.contains(&seat) && machine.is_present(seat)
+            && self.scene.reachables().get(seat).is_some_and(|item| &item.kind == b"FURN")
+        {
+            self.scene.machine.sit(actor, seat);
+        }
+    }
+
     pub(crate) fn cli_save(&mut self) -> Result<()> {
         if let Some(p) = self.opts.saves.save.take() {
             self.write_game(&p, false)?;
