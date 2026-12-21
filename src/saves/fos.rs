@@ -535,6 +535,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         center: None,
         world: "WastelandNV".into(),
         esm: "FalloutNV.esm".into(),
+        choice: None,
     };
     state.validate()?;
     Ok(state)
