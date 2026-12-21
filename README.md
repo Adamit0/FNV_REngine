@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Les visages des personnages
+
+[Préversion v0.3.0-visages.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visages.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/275005301a45ea468cc214507b83a75e7bcd0455)
+
+Le moteur anime les visages en reprenant les formes et les voix de votre installation. Chaque habitant cligne des yeux à son rythme. Quand il parle, ses lèvres, son regard et ses sourcils suivent la réplique. Le plugin fournit l’émotion et son intensité. Cette version part de [17cfa71](https://github.com/PainDe0Mie/FNV_REngine/commit/17cfa715288e69483ff58f65cd879683559bed65) et comprend les cartes et la radio du Pip-Boy.
+
+- [Windows x64, ZIP](v0.3.0-visages.1/REngine-Visages-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-visages.1/REngine-Visages-Linux-x64.tar.gz)
+- [Guide des visages, PDF](v0.3.0-visages.1/Visages-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-visages.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part, puis lancez le moteur avec `--play --sans-intro --save-dir Essai`. Sur le doublage français testé, deux captures avec `--avance 11.9333 --screenshot yeux.png` puis `--avance 12 --screenshot parole.png` montrent le clignement de Doc au milieu d’une phrase. Les repères peuvent varier selon le doublage. Une voix manquante laisse place au sous-titre.
+
+Préversion non signée. Linux et Windows via Wine, sur une installation partielle. Les vérifications du rendu ont eu lieu sous Linux. Aucune donnée du jeu incluse.
+
 ## La radio du Pip-Boy
 
 [Préversion v0.3.0-radio.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-radio.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/7eb5a8bcfe1bf1cffbb20f203306f9e118143c70)
