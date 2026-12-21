@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Les cartes du Pip-Boy
+
+[Préversion v0.3.0-cartes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-cartes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/a8b88f6312258249b8f75ad5b4ac68dbd8948962)
+
+Depuis la [base f14190d de Pain](https://github.com/PainDe0Mie/FNV_REngine/commit/f14190d192ed14c9e330efb83dace22d24a19442), les lieux découverts à pied ou révélés par les quêtes apparaissent sur la carte du monde. Le plan local montre le sol praticable et les portes. La flèche suit le regard.
+
+- [Windows x64, ZIP](v0.3.0-cartes.1/REngine-Cartes-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-cartes.1/REngine-Cartes-Linux-x64.tar.gz)
+- [Guide des cartes, PDF](v0.3.0-cartes.1/Cartes-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-cartes.1/SHA256SUMS.txt)
+
+Décompressez le paquet hors du jeu et ouvrez un terminal dans le dossier extrait. Sous Windows, lancez `.\fnv_rengine.exe --play --menu locale --save-dir Essai`. Sous Linux, lancez `./fnv_rengine --play --menu locale --save-dir Essai`. Remplacez `locale` par `monde` pour ouvrir la carte du monde.
+
+Les exécutables sont non signés. Utilisez votre propre installation. Tests sous Linux et sous Wine avec des archives partielles. Le calage du fond sur la texture d’origine reste à confirmer. Le voyage rapide et l’XP de découverte restent à implémenter.
+
 ## Chargement des scènes
 
 [Préversion v0.3.0-scenes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-scenes.1) · [Sources de la version réunie](https://github.com/Adamit0/FNV_REngine/tree/545bc1e31dfc0930add6119f9d5f225d1774889a)
