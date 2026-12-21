@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T07:23:24Z",
+  "updated": "2026-12-21T07:41:42Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Replacer les coiffures et vérifier le lissage",
-      "detail": "Le cadrage et les messages sont dans la préversion. Je vérifie les coiffures avec et sans chapeau sur les modèles qui ont leur propre rotation.",
-      "stamp": "2026-12-21T07:23:24Z",
-      "ref": "40d1b788f79195057071b331f9316273cdf2fb9d"
+      "task": "Comparer les niveaux de lissage",
+      "detail": "Les coiffures sont contrôlées avec et sans chapeau. Les essais de lissage portent sur les contours, les raccords et le temps de rendu.",
+      "stamp": "2026-12-21T07:41:42Z",
+      "ref": "8c0336c8ea9f67c4846cd684876556b27353d552"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T07:41:42Z",
+      "tests",
+      "Sur le tonneau, le bois reste derrière les cerclages aux 69 120 points testés par niveau. Le correctif de coiffure est disponible sur le fork.",
+      "8c0336c8ea9f67c4846cd684876556b27353d552",
+      "fork"
+    ],
     [
       "2026-12-21T07:23:24Z",
       "release",
