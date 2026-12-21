@@ -198,6 +198,14 @@ impl App {
         self.scene.machine.menu_closed(menu);
     }
 
+    /// Le testeur et le visage sont filmés sous le sol. Une sauvegarde doit
+    /// garder le regard auquel on reviendra en refermant l'écran.
+    pub(crate) fn creation_view(&self) -> Option<([f32; 3], f32, f32)> {
+        let (eye, yaw, pitch, _) = self.vigor.as_ref().map(|v| v.camera)
+            .or_else(|| self.mirror.as_ref().map(|m| m.camera))?;
+        Some((eye, yaw, pitch))
+    }
+
     // --- Le testeur de VIGUEUR ------------------------------------------------------------
 
     /// Ouvre le testeur sur la page donnée. Rend `false` si la machine est illisible : le menu

@@ -403,6 +403,7 @@ impl App {
         self.saves.message = Some((text, Instant::now()));
     }
     fn capture_state(&mut self) -> Result<(State, RgbImage)> {
+        let view = self.creation_view();
         if !self.world_loaded
             || self.wake.is_some()
             || !matches!(self.opts.command, Command::Map)
@@ -412,10 +413,15 @@ impl App {
         }
         let renderer = self.renderer.as_mut().ok_or("rendu indisponible")?;
         let camera = renderer.camera();
+        let (eye, yaw, pitch) = view.unwrap_or((
+            camera.position,
+            camera.yaw.to_degrees(),
+            camera.pitch.to_degrees(),
+        ));
         let god = self.player.mode == Mode::God;
         let mut feet = self.player.feet;
         if god {
-            feet = camera.position;
+            feet = eye;
             feet[2] -= self.scene.movement.eye_height;
         }
         let location = self
@@ -433,8 +439,8 @@ impl App {
             feet,
             god,
             cell: self.scene.here,
-            yaw: camera.yaw.to_degrees(),
-            pitch: camera.pitch.to_degrees(),
+            yaw,
+            pitch,
             vertical: self.player.vertical_speed,
             grounded: self.player.on_ground,
             day: self.scene.sky.days().floor() as u32,
