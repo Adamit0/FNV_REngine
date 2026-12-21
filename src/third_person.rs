@@ -91,7 +91,10 @@ impl App {
         let (sin_pitch, cos_pitch) = pitch.sin_cos();
         let back = [-cos_yaw * cos_pitch, -sin_yaw * cos_pitch, -sin_pitch];
         let right = [sin_yaw, -cos_yaw, 0.0];
-        let wanted: [f32; 3] = std::array::from_fn(|a| back[a] * DISTANCE + right[a] * SHOULDER);
+        // Mort, le joueur est au sol, un mètre plus bas que la nuque : la caméra recule pour le garder
+        // entier dans l'image.
+        let distance = if self.death.is_some() { DISTANCE * 2.0 } else { DISTANCE };
+        let wanted: [f32; 3] = std::array::from_fn(|a| back[a] * distance + right[a] * SHOULDER);
         let length = wanted.iter().map(|v| v * v).sum::<f32>().sqrt();
         let direction: [f32; 3] = std::array::from_fn(|a| wanted[a] / length);
         let reach = match self.scene.solid().ray(pivot, direction, length) {

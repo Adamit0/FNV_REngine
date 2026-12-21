@@ -46,6 +46,8 @@ pub struct Avatar {
     last_yaw: Option<f32>,
     /// La hauteur de la tête au repos, au-dessus des pieds.
     pub head_height: f32,
+    /// Où en est la chute du joueur mort, de 0 (debout) à 1 (au sol). Voir `death`.
+    fall: f32,
     /// Un groupe imposé par la console, gardé d'un assemblage à l'autre.
     forced: Option<crate::game::animator::Group>,
     /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
@@ -56,6 +58,7 @@ pub struct Avatar {
 impl Avatar {
     pub fn new() -> Self {
         Self {
+            fall: 0.0,
             rig: None,
             parts: Vec::new(),
             skinned: Vec::new(),
@@ -213,6 +216,11 @@ impl Avatar {
 
     /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
     /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
+    /// Couche le corps : `progress` va de 0 (debout) à 1 (au sol), comme pour un habitant mort.
+    pub fn fall(&mut self, progress: f32) {
+        self.fall = progress.clamp(0.0, 1.0);
+    }
+
     pub fn step(&mut self, velocity: [f32; 3], yaw: f32, dt: f32) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_mut()) else { return };
         if dt <= 0.0 {
@@ -270,6 +278,10 @@ impl Avatar {
             }
             let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
             renderer.player_skin.apply(&mut instance);
+            if self.fall > 0.0 {
+                // Relevé d'un sixième de la taille, comme les habitants : le flanc pose sur le sol.
+                instance.model_matrix = world::topple(instance.model_matrix, self.fall, self.head_height / 6.0);
+            }
             match self.shown {
                 true => {
                     renderer.cast_skin(base + number, renderer.player_skin);

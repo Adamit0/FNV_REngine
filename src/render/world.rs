@@ -844,7 +844,7 @@ fn fallen(presence: people::Presence) -> Option<f32> {
 /// +Y du modèle), au ras des pieds, relevée de `lift` pour que le flanc repose sur le sol au lieu
 /// de s'y enfoncer. `progress` va de 0 (debout) à 1 (couché). Le moteur d'origine confie la chute
 /// à la physique ; en attendant un ragdoll, le corps bascule d'un bloc, dans la pose où il était.
-fn topple(matrix: [[f32; 4]; 4], progress: f32, lift: f32) -> [[f32; 4]; 4] {
+pub(crate) fn topple(matrix: [[f32; 4]; 4], progress: f32, lift: f32) -> [[f32; 4]; 4] {
     // Une chute accélère : lente au départ, rapide à l'arrivée.
     let eased = progress * progress;
     let angle = eased * std::f32::consts::FRAC_PI_2;
@@ -1756,18 +1756,9 @@ pub(super) fn dress_actor(
     // propre au personnage : chacun a sa forme et sa teinte. Voir `face`.
     let owner = face::face_owner(actor, base_id);
 
-    // L'inventaire ne cite qu'exceptionnellement un vêtement : il cite des listes de
-    // niveau, qu'il faut dérouler jusqu'aux `ARMO` qu'elles finissent par contenir.
-    let seed = base_id;
-    let worn = actor.inventory.iter().flat_map(|&item| contents.unroll_item(item, seed));
-    for item in worn {
+    // Les vêtements portés, la tenue d'abord : voir `EsmContents::worn`.
+    for item in contents.worn(actor, base_id) {
         let Some(armor) = contents.armors.get(&item) else { continue };
-        // Ce que ce vêtement apporterait de neuf. Un personnage porte souvent plusieurs
-        // pièces qui se recouvrent — une tenue *et* un chapeau *et* des lunettes — et
-        // seule la première à réclamer un emplacement doit le remplir.
-        if armor.slots & !covered == 0 {
-            continue;
-        }
         if let Some(model) = armor.model(actor.female) {
             models.push(model.to_string());
             covered |= armor.slots;

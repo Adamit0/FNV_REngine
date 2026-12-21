@@ -11,6 +11,8 @@ pub(super) struct Combat {
     reactions: HashMap<(u32, u32), u32>,
     endurance_mult: f32,
     level_mult: f32,
+    /// La part d'un coup que l'armure laisse toujours passer (`fMinDamMultiplier`, 0,2).
+    min_damage: f32,
     deaths: VecDeque<(u32, u32, bool)>,
     executing: bool,
     /// Qui se bat contre qui : l'acteur, et sa cible. Le joueur n'y figure jamais comme
@@ -28,11 +30,19 @@ impl Combat {
             reactions: esm.faction_reactions.clone(),
             endurance_mult: esm.setting("fAVDNPCHealthEnduranceMult", 5.),
             level_mult: esm.setting("fAVDNPCHealthLevelMult", 5.),
+            min_damage: esm.setting("fMinDamMultiplier", 0.2),
             deaths: VecDeque::new(),
             executing: false,
             fighting: HashMap::new(),
         }
     }
+}
+
+/// Ce qu'un projectile laisse après l'armure : le seuil s'en retranche, sans jamais descendre
+/// sous la part minimale. Dans `FalloutNV.esm`, `fMinDamMultiplier` vaut 0,2 : une balle de
+/// fusil à vermines (18) contre une armure de combat (seuil 15) passe pour 3,6 et non pour 3.
+fn through_armor(damage: f32, threshold: f32, floor: f32) -> f32 {
+    (damage - threshold).max(damage * floor)
 }
 
 impl Machine {
@@ -133,7 +143,7 @@ impl Machine {
     }
 
     pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) {
-        // App::fire appelle hit par projectile. TODO : localisation, DT et DR.
+        // App::fire appelle hit par projectile. TODO : localisation.
         let damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
         self.apply_damage(target, attacker, damage);
     }
@@ -157,6 +167,8 @@ impl Machine {
         if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
             return;
         }
+        let threshold = self.facts_of(target).map_or(0., |f| f.threshold);
+        let damage = through_armor(damage, threshold, self.combat.min_damage);
         let hp = self.health_value(target, false);
         if hp <= 0. {
             return;
@@ -431,6 +443,34 @@ mod tests {
             m.is_dead(TARGET),
             "l'attribut essentiel n'est pas hérité avec les stats"
         );
+    }
+
+    #[test]
+    fn armor_holds_back_its_threshold_but_never_everything() {
+        assert_eq!(through_armor(18., 0., 0.2), 18.);
+        assert_eq!(through_armor(18., 6., 0.2), 12.);
+        // Armure de combat contre fusil à vermines : la part minimale l'emporte.
+        assert!((through_armor(18., 15., 0.2) - 3.6).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_resident_in_armor_loses_less() {
+        const VEST: u32 = 0xddd;
+        let mut esm = EsmContents::default();
+        esm.bases.insert(TARGET, BASE);
+        esm.armors.insert(
+            VEST,
+            crate::formats::esm::Armor {
+                slots: crate::formats::esm::biped::UPPER_BODY,
+                male_model: "armor\\vest.nif".into(),
+                threshold: 3.,
+                ..Default::default()
+            },
+        );
+        esm.actors.insert(BASE, Actor { inventory: vec![VEST], ..npc() });
+        let mut m = Machine::load(&esm);
+        m.strike(TARGET, m.player_form(), 0, 5.);
+        assert_eq!(m.health_value(TARGET, false), 6., "8 PV, 5 de dégâts moins 3 de seuil");
     }
 
     #[test]

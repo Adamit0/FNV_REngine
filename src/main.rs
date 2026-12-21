@@ -54,6 +54,7 @@
 //! ```
 
 mod arms;
+mod death;
 mod hostiles;
 mod third_person;
 mod audio;
@@ -1512,6 +1513,8 @@ struct App {
     trigger: arms::Trigger,
     /// Les habitants qui se battent : leur arme, leur cadence, leur poursuite.
     hostiles: hostiles::Hostiles,
+    /// Le joueur est mort : sa chute, la caméra qui tourne, puis le rechargement.
+    death: Option<death::Death>,
     /// Vue à la troisième personne (touche F, console `vue`).
     third_person: bool,
     /// Rotation de la caméra autour du joueur dans cette vue, en radians (console `vue <angle>`).
@@ -1570,6 +1573,7 @@ impl App {
             mirror: None,
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
+            death: None,
             third_person: false,
             orbit: 0.0,
             avatar: render::avatar::Avatar::new(),
@@ -1834,16 +1838,19 @@ impl App {
             Action::Load => self.browse(),
             Action::Save => self.manual_save(),
             Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
-            Action::MainMenu => {
-                self.menu.radio.tune(&mut self.audio, None);
-                self.set_mouse_capture(false);
-                self.check_saves();
-                self.menu.go_to(Screen::Main);
-                self.audio.silence();
-                self.audio.play_title_theme();
-            }
+            Action::MainMenu => self.main_menu(),
             Action::Quit => event_loop.exit(),
         }
+    }
+
+    /// Retour au menu principal, la radio coupée et le thème du titre lancé.
+    pub(crate) fn main_menu(&mut self) {
+        self.menu.radio.tune(&mut self.audio, None);
+        self.set_mouse_capture(false);
+        self.check_saves();
+        self.menu.go_to(Screen::Main);
+        self.audio.silence();
+        self.audio.play_title_theme();
     }
 
     /// Lance le chargement de la zone, écran d'attente à l'appui.
@@ -2375,6 +2382,13 @@ impl App {
                 }
                 self.console.print(format!("{seconds} s de jeu écoulées."));
             }
+            Cmd::Pv(health) => {
+                let character = &mut self.character;
+                character.health = health.min(character.max_health);
+                let (level, health, max) = (character.level, character.health, character.max_health);
+                self.scene.machine.sync_health(level, health, max);
+                self.console.print(format!("PV : {health}/{max}."));
+            }
             Cmd::Vue(None) => {
                 let message = match self.toggle_view() {
                     true => "Vue à la troisième personne.",
@@ -2789,7 +2803,7 @@ impl App {
         self.aim_resident(eye, forward);
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
         // n'affiche alors aucune invite.
-        if self.wake.is_some() || !self.controls_allowed {
+        if !self.in_control() {
             self.aimed = None;
         }
     }
@@ -3076,9 +3090,9 @@ impl App {
             // La touche du jeu d'origine, et celle qu'on cherche instinctivement.
             KeyCode::KeyE => self.use_what_is_aimed_at(),
             // R comme dans le jeu : sortir l'arme, ou recharger.
-            KeyCode::KeyR if self.controls_allowed && self.wake.is_none() => self.ready_or_reload(),
+            KeyCode::KeyR if self.in_control() => self.ready_or_reload(),
             // F comme dans le jeu : changer de point de vue.
-            KeyCode::KeyF if self.controls_allowed && self.wake.is_none() => {
+            KeyCode::KeyF if self.in_control() => {
                 self.toggle_view();
             }
             KeyCode::F2 => self.screenshot(),
@@ -3196,7 +3210,7 @@ impl App {
         if running && self.notice.as_ref().is_none_or(|(_, since)| since.elapsed().as_secs() >= 4) {
             self.script_notices.advance(dt);
         }
-        let moves = running && self.controls_allowed && self.wake.is_none();
+        let moves = running && self.in_control();
         if moves {
             self.saves.tick(dt);
         }
@@ -3343,6 +3357,7 @@ impl App {
         // La vue à la troisième personne replace la caméra derrière le joueur, après son pas et
         // avant ce qui vise depuis la caméra.
         if running {
+            self.tick_death(dt);
             self.tick_third_person(dt);
         }
         self.aim_now();
@@ -3695,8 +3710,7 @@ impl ApplicationHandler for App {
                 } else if !self.mouse_captured && !self.console.open {
                     self.set_mouse_capture(true);
                 } else if self.menu.screen == Screen::Playing
-                    && self.controls_allowed
-                    && self.wake.is_none()
+                    && self.in_control()
                     && !self.talk_menu_open()
                 {
                     self.trigger(true);

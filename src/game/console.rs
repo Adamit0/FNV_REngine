@@ -107,6 +107,8 @@ pub enum Cmd {
     /// `attendre <secondes>` : laisser passer le temps de jeu, image par image. Entre deux
     /// `--commande`, c'est ce qui laisse l'arme se réarmer et un mort tomber.
     Attendre(f32),
+    /// `pv <n>` : les points de vie du joueur, bornés à son maximum. À zéro, il meurt.
+    Pv(f32),
     /// `playgroup <groupe>` : faire jouer un groupe d'animation (`forward`, `fastleft`…) à tous les
     /// habitants de la scène, sur place ; seul, les rendre à leur allure.
     JouerGroupe(Option<String>),
@@ -243,6 +245,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "equipitem" | "equiper" | "equip" => Ok(Cmd::Equiper(args.first().map(|n| n.to_string()))),
         "tirer" | "fire" => Ok(Cmd::Tirer),
         "attendre" | "wait" => Ok(Cmd::Attendre(number(0, "la durée")?.clamp(0.0, 60.0))),
+        "pv" | "hp" => Ok(Cmd::Pv(number(0, "les points de vie")?.max(0.0))),
         "playgroup" | "animer" => Ok(Cmd::JouerGroupe(args.first().map(|n| n.to_string()))),
         "vue" | "pov" => match args.first() {
             None => Ok(Cmd::Vue(None)),
@@ -403,6 +406,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("equipitem [arme]", "prendre une arme du sac en main ; seul, la ranger"),
     ("tirer", "un coup de détente, comme un clic gauche"),
     ("attendre <s>", "laisser passer le temps de jeu, jusqu'à 60 secondes"),
+    ("pv <n>", "régler les points de vie du joueur (0 le tue)"),
     ("vue [angle]", "passer à la troisième personne, ou revenir à la vue subjective (F) ; l'angle fait tourner la caméra autour du joueur"),
     ("playgroup [groupe]", "faire jouer un groupe (forward, fastleft, turnright…) aux habitants ici"),
     ("capture", "enregistrer screenshot.png"),
@@ -758,6 +762,8 @@ mod tests {
         assert_eq!(parse("tirer"), Ok(Cmd::Tirer));
         assert_eq!(parse("attendre 1.5"), Ok(Cmd::Attendre(1.5)));
         assert_eq!(parse("attendre 600"), Ok(Cmd::Attendre(60.0)));
+        assert_eq!(parse("pv 12"), Ok(Cmd::Pv(12.0)));
+        assert_eq!(parse("pv -3"), Ok(Cmd::Pv(0.0)));
         assert!(parse("attendre").is_err());
         assert_eq!(parse("playgroup Forward"), Ok(Cmd::JouerGroupe(Some("Forward".into()))));
         assert_eq!(parse("playgroup"), Ok(Cmd::JouerGroupe(None)));

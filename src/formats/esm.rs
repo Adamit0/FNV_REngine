@@ -870,6 +870,11 @@ pub struct Armor {
     /// Modèle porté, par sexe : `MODL` pour les hommes, `MOD3` pour les femmes.
     pub male_model: String,
     pub female_model: String,
+    /// Seuil de dégâts (`DNAM`, flottant à l'octet 4) : ce que chaque coup perd en traversant la
+    /// pièce. 6 pour l'armure de cuir, 12 pour l'armure de métal, 15 pour l'armure de combat,
+    /// 0 pour la combinaison de l'abri 21 et les tenues de la Mojave. L'entier de l'octet 0,
+    /// la résistance de Fallout 3, vaut 0 sur toutes celles qu'on a relevées.
+    pub threshold: f32,
 }
 
 impl Armor {
@@ -1705,6 +1710,33 @@ impl EsmContents {
     /// entrées de même niveau, `seed` tranche — le FormID du personnage, ce qui fait que deux
     /// figurants différents ne portent pas la même tenue tout en gardant un monde reproductible
     /// d'une exécution à l'autre.
+    /// Les vêtements que ce personnage porte vraiment, par FormID d'`ARMO`.
+    ///
+    /// L'inventaire ne cite qu'exceptionnellement un vêtement : il cite des listes de niveau, à
+    /// dérouler jusqu'aux `ARMO` qu'elles finissent par contenir. Un personnage porte souvent
+    /// plusieurs pièces qui se recouvrent — une tenue *et* un chapeau *et* des lunettes — et
+    /// seule la première à réclamer un emplacement le remplit ; une pièce sans modèle pour son
+    /// sexe ne se porte pas. C'est la règle qui l'habille à l'écran, et celle qui compte son
+    /// armure : ce qu'on voit sur lui est ce qui le protège.
+    pub fn worn(&self, actor: &Actor, seed: u32) -> Vec<u32> {
+        let mut covered = 0u32;
+        let mut worn = Vec::new();
+        for item in actor.inventory.iter().flat_map(|&item| self.unroll_item(item, seed)) {
+            let Some(armor) = self.armors.get(&item) else { continue };
+            if armor.slots & !covered == 0 || armor.model(actor.female).is_none() {
+                continue;
+            }
+            covered |= armor.slots;
+            worn.push(item);
+        }
+        worn
+    }
+
+    /// Le seuil de dégâts de ce que porte ce personnage : la somme de ses pièces.
+    pub fn worn_threshold(&self, actor: &Actor, seed: u32) -> f32 {
+        self.worn(actor, seed).iter().filter_map(|id| self.armors.get(id)).map(|a| a.threshold).sum()
+    }
+
     pub fn unroll_item(&self, item: u32, seed: u32) -> Vec<u32> {
         let mut found = Vec::new();
         self.unroll_into(item, seed, 0, &mut found);
@@ -3278,6 +3310,9 @@ fn parse_armor(body: &[u8]) -> Armor {
             .map_or(0, |d| u32_at(d, 0)),
         male_model: string_subrecord(body, b"MODL").unwrap_or_default(),
         female_model: string_subrecord(body, b"MOD3").unwrap_or_default(),
+        threshold: subrecord(body, b"DNAM")
+            .filter(|d| d.len() >= 8)
+            .map_or(0.0, |d| f32::from_le_bytes([d[4], d[5], d[6], d[7]])),
     }
 }
 
@@ -5019,5 +5054,24 @@ mod tests {
 
         let esm = parse_groups(&f, None);
         assert_eq!(esm.base_objects.len(), 1, "le record complet reste lisible");
+    }
+}
+
+#[cfg(test)]
+mod armor_on_data {
+    /// Sunny Smiles porte son armure de cuir, seuil 6 ; Doc Mitchell, sa tenue de médecin.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_residents_are_protected_by_what_they_wear() {
+        let data = crate::vfs::installed_data();
+        let contents = super::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let threshold = |name: &str| {
+            contents.actors.keys().find_map(|&base| {
+                let actor = contents.resolved_actor(base).filter(|a| a.name == name)?;
+                Some(contents.worn_threshold(&actor, base))
+            })
+        };
+        assert_eq!(threshold("Sunny Smiles"), Some(6.0));
+        assert_eq!(threshold("Doc Mitchell"), Some(2.0));
     }
 }

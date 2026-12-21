@@ -70,6 +70,8 @@ pub struct ActorFacts {
     pub factions: Vec<(u32, i8)>,
     pub race: u32,
     pub class: u32,
+    /// Le seuil de dégâts de ce qu'il porte, voir `EsmContents::worn_threshold`.
+    pub(super) threshold: f32,
 }
 
 /// L'état propre au dialogue et aux personnages.
@@ -121,6 +123,7 @@ impl Talk {
             .keys()
             .filter_map(|&base| {
                 let actor = esm.resolved_actor(base)?;
+                let threshold = esm.worn_threshold(&actor, base);
                 Some((
                     base,
                     ActorFacts {
@@ -134,6 +137,7 @@ impl Talk {
                         factions: actor.factions,
                         race: actor.race,
                         class: actor.class,
+                        threshold,
                     },
                 ))
             })

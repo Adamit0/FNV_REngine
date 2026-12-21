@@ -163,7 +163,7 @@ impl App {
     }
 
     /// Un habitant qui cesse le combat s'arrête là où il est.
-    fn calm(&mut self, actor: u32) {
+    pub(crate) fn calm(&mut self, actor: u32) {
         if self.hostiles.chasing.remove(&actor)
             && let Some(cast) = self.scene.cast_here()
         {
@@ -198,7 +198,11 @@ impl App {
             return;
         }
         if target != player {
-            self.scene.machine.strike(target, actor, attack.weapon, damage);
+            // Projectile par projectile : l'armure de la cible retient sa part de chacun, et une
+            // décharge de chevrotine ne se résume pas à une seule grosse balle.
+            for _ in 0..landed as u32 {
+                self.scene.machine.strike(target, actor, attack.weapon, attack.damage);
+            }
             return;
         }
         let character = &mut self.character;
@@ -208,15 +212,7 @@ impl App {
             attack.name, character.health, character.max_health
         );
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
-        if self.character.health <= 0.0 {
-            println!("[Combat] Vous êtes mort.");
-            for (fighter, aimed) in self.scene.machine.fighters() {
-                if aimed == player {
-                    self.scene.machine.stop_combat(fighter);
-                    self.calm(fighter);
-                }
-            }
-        }
+        // À zéro, c'est `death` qui prend la suite, à l'image suivante.
     }
 }
 
