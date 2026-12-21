@@ -198,7 +198,9 @@ fn backdrop() -> Piece {
     let corner = |x: f32, z: f32| ModelVertex {
         position: [x, BEHIND, z],
         normal: [0.0, 1.0, 0.0],
-        uv: [0.0, 0.0],
+        // Même la texture blanche est filtrée. Avec des UV constants, le filtrage anisotrope
+        // peut noircir le portrait entier sous Vulkan (lavapipe).
+        uv: [(x + SIDE) / (2.0 * SIDE), (z + SIDE) / (3.0 * SIDE)],
         color: [0, 0, 0, 255],
     };
     Piece {
@@ -208,6 +210,16 @@ fn backdrop() -> Piece {
         two_sided: true,
         alpha_threshold: 0.0,
         flags: super::shaders::MATERIAL_UNLIT,
+    }
+}
+
+#[test]
+fn backdrop_has_non_degenerate_texture_coordinates() {
+    let panel = backdrop();
+    for triangle in panel.indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| panel.vertices[i as usize].uv);
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        assert!(area.abs() > f32::EPSILON);
     }
 }
 
