@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T09:36:24Z",
+  "updated": "2026-12-21T09:51:07Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôler les deux correctifs ensemble et examiner les captures à froid",
-      "detail": "Les deux branches sont relisibles séparément. Un plantage intermittent de capture se reproduit sur la base et la correction sous Linux avec Vulkan logiciel. Je mesure le temps réel de rendu.",
-      "stamp": "2026-12-21T09:36:24Z",
-      "ref": "7ea609a07fe4dc7609927abe31ab72dec7490896"
+      "task": "Vérifier le délai des captures sur Vulkan logiciel",
+      "detail": "Les deux exécutables sont en ligne avec leur guide. Sur une copie isolée, je vérifie pourquoi le tout premier rendu sous charge peut dépasser le délai interne de la bibliothèque.",
+      "stamp": "2026-12-21T09:51:07Z",
+      "ref": "fa4b3cad8fa02845ac3003f89e38798162fb5257"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T09:51:07Z",
+      "release",
+      "Visée et texte des menus est disponible. Les quatre fichiers publics ont été retéléchargés et vérifiés.",
+      "v0.3.0-visee.1",
+      "fork"
+    ],
+    [
+      "2026-12-21T09:51:07Z",
+      "tests",
+      "570 tests Linux et 568 sous Wine, plus 24 sur installation de chaque côté. Les deux programmes extraits donnent les mêmes images sur quatre menus et deux angles.",
+      "fa4b3cad8fa02845ac3003f89e38798162fb5257",
+      "fork"
+    ],
     [
       "2026-12-21T09:36:24Z",
       "code",
@@ -833,6 +847,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-visee.1",
+      "2026-12-21T09:50:48Z",
+      "Visée et texte des menus",
+      "3260a796b224e1a60b3e50485975bcad5bffaaa4",
+      [
+        "REngine-Visee-Windows-x64.zip",
+        "REngine-Visee-Linux-x64.tar.gz",
+        "Visee-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-terminaux.1",
       "2026-12-21T09:10:25Z",
