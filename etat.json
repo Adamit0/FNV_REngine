@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T00:43:54Z",
+  "updated": "2026-12-21T01:00:38Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Mesurer le chargement des scènes et les passages de porte",
-      "detail": "Pain a proposé de chronométrer l’arrivée à Goodsprings, la première entrée en intérieur et le retour dehors. Les essais locaux distingueront les archives disponibles de l’installation complète.",
-      "stamp": "2026-12-21T00:43:54Z",
-      "ref": "c3d822e35244818854139767a455c365a406c362"
+      "task": "Accélérer la préparation du terrain",
+      "detail": "Sur le terrain extérieur, plusieurs centaines de Mio d’indices de triangles se répètent. Essais sur la lecture des reliefs et la réutilisation de ces indices. Les mesures des intérieurs restent partielles.",
+      "stamp": "2026-12-21T01:00:38Z",
+      "ref": "1954146c2827465199bb461d4a1d50dbb8fe4b8e"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T01:00:38Z",
+      "upstream",
+      "Pain a intégré l’option ×2 locale. Elle reste désactivée par défaut. Les essais de chargement reprennent sur cette version avec le dernier travail sur les points de vie.",
+      "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
+      "base"
+    ],
     [
       "2026-12-21T00:43:54Z",
       "release",
