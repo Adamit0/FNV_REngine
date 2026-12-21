@@ -126,6 +126,24 @@ impl App {
             || self.dialogue.as_ref().is_some_and(Dialogue::menu_open)
     }
 
+    /// F9 peut arriver en plein choix. Ranger les modèles et rendre le champ
+    /// de vision sans valider le personnage ni relancer les scripts du menu.
+    pub(crate) fn cancel_creation(&mut self) {
+        self.wake = None;
+        self.choice = None;
+        if let Some(mut mirror) = self.mirror.take() && let Some(r) = &mut self.renderer {
+            mirror.bust.hide(r);
+            r.set_field_of_view(mirror.camera.3);
+        }
+        if let Some(mut screen) = self.vigor.take() {
+            if let Some(r) = &mut self.renderer {
+                screen.machine.hide(r);
+                r.set_field_of_view(screen.camera.3);
+            }
+            self.vigor_machine = Some(screen.machine);
+        }
+    }
+
     /// Ce que le HUD doit montrer de la parole : (sous-titre, dialogue, message, nom).
     pub(crate) fn talk_views(&self) -> (Option<String>, Option<DialogView>, Option<MessageView>, Option<String>) {
         let subtitle = self.dialogue.as_ref().and_then(|d| d.subtitle()).map(|(_, text)| text.to_string());
