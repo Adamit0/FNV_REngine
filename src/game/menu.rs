@@ -408,6 +408,10 @@ impl Menu {
         self.talk_hot.iter().find(|(rect, _)| rect.contains(position)).map(|&(_, i)| i)
     }
 
+    pub fn message_pages(&self) -> usize {
+        self.interface.as_ref().and_then(|ui| ui.message.as_ref()).map_or(1, |m| m.pages)
+    }
+
     /// L'onglet, le sous-onglet et la ligne choisis dans le Pip-Boy.
     pub fn pipboy_view(&self) -> pipboy::View {
         pipboy::View { tab: self.pipboy_tab, sub: self.pipboy_sub[self.pipboy_tab], row: self.pipboy_row }

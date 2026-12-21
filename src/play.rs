@@ -152,7 +152,7 @@ impl App {
             Effect::Reconsider(actor) => self.reconsider(actor),
             Effect::Ask { message, owner } => {
                 let contents = &self.scene.contents;
-                let Some(entry) = contents.message_boxes.get(&message) else {
+                let Some(view) = MessageView::from_message(contents, message) else {
                     self.scene.machine.answer(owner, 0);
                     return true;
                 };
@@ -160,12 +160,6 @@ impl App {
                     // Une capture n'a personne pour répondre : le premier bouton.
                     true => self.scene.machine.answer(owner, 0),
                     false => {
-                        let view = MessageView {
-                            title: String::new(),
-                            text: entry.title.clone(),
-                            buttons: entry.buttons.clone(),
-                            selected: 0,
-                        };
                         self.message_box = Some((owner, view));
                         self.set_mouse_capture(false);
                     }
@@ -771,6 +765,10 @@ impl App {
         let was_open = self.talk_menu_open();
         if let Some((owner, view)) = self.message_box.as_mut() {
             match code {
+                KeyCode::PageUp | KeyCode::ArrowLeft => view.page = view.page.saturating_sub(1),
+                KeyCode::PageDown | KeyCode::ArrowRight => {
+                    view.page = (view.page + 1).min(self.menu.message_pages() - 1);
+                }
                 KeyCode::ArrowUp | KeyCode::KeyW => view.selected = view.selected.saturating_sub(1),
                 KeyCode::ArrowDown | KeyCode::KeyS => {
                     view.selected = (view.selected + 1).min(view.buttons.len().saturating_sub(1))
