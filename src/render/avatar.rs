@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use super::shaders::{self, ModelVertex};
-use super::world::{self, Part, Rig, HEAD_BONE};
+use super::world::{self, arsenal, Part, Rig, HEAD_BONE};
 use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
@@ -21,9 +21,6 @@ use crate::vfs::VirtualFileSystem;
 /// Au plus autant de pièces : un corps habillé en compte une quinzaine, le Pip-Boy une trentaine
 /// de plus sur le bras gauche.
 const SLOTS: usize = 64;
-
-/// Le nœud du squelette où se tient l'arme, dans la main droite.
-const WEAPON_BONE: &str = "Weapon";
 
 /// Rayon de la sphère englobante du corps, en unités, autour du bassin : de quoi contenir un bras
 /// tendu et la tête, quelle que soit la pose.
@@ -111,10 +108,10 @@ impl Avatar {
             let attached = on_head.contains(key);
             // La posture d'origine d'abord : c'est elle que la peau sait défaire. La pose ne sert
             // qu'à donner aux sommets complets leurs coordonnées de texture et leur couleur.
-            let rest = world::rest_shapes(rig, &model, attached);
+            let rest = world::rest_shapes(rig, &model, attached, true);
             match attached {
                 true => rig.attach(&mut model, HEAD_BONE, rig.idle.start),
-                false => rig.pose(&mut model, rig.idle.start),
+                false => rig.pose(&mut model, rig.idle.start, true),
             };
             for shape in rest {
                 let sub = &model.submeshes[shape.sub];
@@ -338,53 +335,9 @@ fn weapon_parts(
     rig: &Rig,
     weapon: u32,
 ) -> Vec<Part> {
-    let Some(object) = contents.base_objects.get(&weapon).filter(|o| &o.kind == b"WEAP") else { return Vec::new() };
-    let Some(bone) = rig.skeleton.find(WEAPON_BONE) else { return Vec::new() };
-    let mut model = match vfs.read_mesh(&object.model).map_err(|e| e.to_string()).and_then(|b| nif::parse(&b).map_err(|e| e.to_string())) {
-        Ok(model) => model,
-        Err(e) => {
-            eprintln!("[Joueur] Arme illisible ({e}) : {}", object.model);
-            return Vec::new();
-        }
-    };
-    super::texture::key_materials(&mut model);
-    // Comme les yeux : une pièce accrochée à un os garde la transformation de son nœud racine,
-    // qui l'oriente dans le repère de l'os.
-    if let Some(root) = model.root.take() {
-        for sub in model.submeshes.iter_mut() {
-            for position in sub.positions.iter_mut() {
-                *position = root.apply_point(*position);
-            }
-            for normal in sub.normals.iter_mut() {
-                *normal = root.apply_normal(*normal);
-            }
-        }
-    }
-    let mut parts = Vec::new();
-    for sub in &model.submeshes {
-        if sub.indices.is_empty() || sub.dismember_cap {
-            continue;
-        }
-        parts.push(Part {
-            rig: 0,
-            positions: sub.positions.clone(),
-            normals: world::normals_or_computed(sub),
-            vertices: world::build_vertices_swaying(sub, world::Sway::None),
-            indices: sub.indices.clone(),
-            hold: world::Hold::Rigid(bone),
-            texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
-            two_sided: sub.material.two_sided,
-            alpha_threshold: match (sub.material.alpha_threshold, sub.material.blend) {
-                (Some(threshold), _) => threshold,
-                (None, nif::BlendMode::Opaque) => 0.0,
-                (None, _) => 0.5,
-            },
-            flags: world::material_flags(&sub.material),
-            opacity: world::material_opacity(&sub.material),
-            emissive: world::material_emissive(&sub.material),
-        });
-    }
-    println!("[Joueur] Arme en main : {} pièce(s) de {}.", parts.len(), object.model);
+    let Some(path) = arsenal::weapon_model(contents, weapon) else { return Vec::new() };
+    let parts = arsenal::weapon_parts(renderer, vfs, contents, rig, 0, &path);
+    println!("[Joueur] Arme en main : {} pièce(s) de {path}.", parts.len());
     parts
 }
 

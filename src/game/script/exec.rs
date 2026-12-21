@@ -206,6 +206,9 @@ pub struct PlayerState {
     /// Les balles dans le chargeur de l'arme équipée. Elles ont quitté le sac en y entrant.
     #[serde(default)]
     pub clip: u32,
+    /// Les vêtements et armures portés, par FormID d'`ARMO`, le dernier enfilé d'abord.
+    #[serde(default)]
+    pub worn: Vec<u32>,
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
@@ -301,6 +304,8 @@ pub struct Machine {
     /// De chaque arme : son type d'animation (pour `GetWeaponAnimType`), sa munition et la
     /// contenance de son chargeur.
     weapon_specs: HashMap<u32, (u8, u32, u32)>,
+    /// Les emplacements que couvre chaque armure, et son seuil de dégâts.
+    armor_specs: HashMap<u32, (u32, f32)>,
 
     effects: Vec<Effect>,
     /// Ce que le dialogue et l'IA demandent de savoir des personnages.
@@ -396,6 +401,7 @@ impl Machine {
             settings: esm.settings.clone(),
             names: esm.names.clone(),
             player_form: esm.forms_by_name.get("playerref").copied().unwrap_or(super::link::PLAYER),
+            armor_specs: esm.armors.iter().map(|(&form, a)| (form, (a.slots, a.threshold))).collect(),
             weapon_specs: esm.weapons.iter().map(|(&form, w)| (form, (w.anim_type, w.ammo, w.clip))).collect(),
             effects: Vec::new(),
             talk: talk::Talk::default(),
@@ -540,6 +546,11 @@ impl Machine {
         *held = (*held + count).max(0);
         if *held == 0 {
             self.player.inventory.remove(&item);
+            // Ce qui n'est plus dans le sac ne se porte plus.
+            self.take_off(item);
+            if self.player.weapon == item {
+                self.equip_weapon(0);
+            }
         }
     }
 
@@ -1210,7 +1221,9 @@ impl Machine {
             }
 
             // --- Les armes : voir `arms`. ---
-            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc => {
+            Func::EquipItem if on != self.player_form => self.unmet(func),
+            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc
+            | Func::EquipItem => {
                 self.call_arms(func, on, values)
             }
 

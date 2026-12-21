@@ -28,7 +28,7 @@ use crate::vfs::VirtualFileSystem;
 const LOCOMOTION: &str = r"meshes\characters\_male\locomotion";
 
 /// Dossier des séquences d'action : viser, dégainer, rengainer, et les pivots arme en main.
-const ACTIONS: &str = r"meshes\characters\_male";
+pub const ACTIONS: &str = r"meshes\characters\_male";
 
 /// Dossier des séquences de la vue subjective : les bras du joueur et son arme, sur leur propre
 /// squelette (`skeleton.nif` du même dossier), avec les mêmes noms que les séquences du corps
@@ -203,6 +203,14 @@ impl Stance {
         }
     }
 
+    /// Une arme qui se tire, et non qui se lance ou qui frappe.
+    pub fn shoots(self) -> bool {
+        matches!(
+            self,
+            Stance::Pistol | Stance::Rifle | Stance::RifleAutomatic | Stance::Handle | Stance::Launcher
+        )
+    }
+
     pub fn prefix(self) -> &'static str {
         match self {
             Stance::Unarmed => "mt",
@@ -276,6 +284,60 @@ impl Clip {
     fn sample(&self, skeleton: &Skeleton, time: f32) -> Vec<NifTransform> {
         animation::local_pose(skeleton, &self.animation, self.animation.start + time)
     }
+
+    /// L'instant où le coup porte, depuis le début de la séquence : son repère `Hit`. À 0,03 s
+    /// pour un tir, 0,3 s pour un coup de couteau, 0,57 s pour une batte, 0,33 s pour la morsure
+    /// d'un gecko. Zéro pour une séquence qui n'en porte pas.
+    pub fn hit(&self) -> f32 {
+        self.animation
+            .text_keys
+            .iter()
+            .find(|(_, text)| text.trim().eq_ignore_ascii_case("hit"))
+            .map_or(0.0, |(time, _)| (time - self.animation.start).max(0.0))
+    }
+}
+
+/// Les noms possibles de la séquence de tir, de la plus probable à la moins probable.
+///
+/// `DNAM`+41 range les tirs de six en six à partir de 26 : `AttackLeft`, `AttackRight`, puis
+/// `Attack3` à `Attack8`, et `AttackLoop`. À 255, le jeu choisit lui-même : on essaie alors le
+/// tir le plus courant, puis les autres. `AttackSpin` n'existe que pour les robots.
+pub fn attack_stems(code: u8) -> Vec<&'static str> {
+    const NAMES: [&str; 9] =
+        ["attackleft", "attackright", "attack3", "attack4", "attack5", "attack6", "attack7", "attack8", "attackloop"];
+    let chosen = code.checked_sub(26).filter(|n| n % 6 == 0).and_then(|n| NAMES.get(usize::from(n / 6)).copied());
+    let mut stems: Vec<&str> = chosen.into_iter().collect();
+    for fallback in ["attack3", "attackright", "attackleft", "attackloop", "attackspin"] {
+        if !stems.contains(&fallback) {
+            stems.push(fallback);
+        }
+    }
+    stems
+}
+
+/// Un coup ordinaire de corps à corps, d'après ce qui suit `attack` dans le nom du fichier :
+/// `right_a`, `left_midbite`, `right_slash`. Ni les coups puissants, ni les variantes vers le
+/// haut ou le bas, que le jeu réserve à d'autres moments.
+fn plain_swing(rest: &str) -> bool {
+    (rest.starts_with("left") || rest.starts_with("right"))
+        && !["power", "up", "down"].iter().any(|word| rest.contains(word))
+}
+
+/// Les gestes d'attaque d'un personnage dont les séquences sont dans `folder` : le tir de son
+/// arme, ou tous les coups ordinaires qu'il sait porter de près. `code` est la séquence de tir de
+/// l'arme (`Weapon::attack_anim`). Vide quand le jeu n'en a pas.
+pub fn read_attacks(vfs: &VirtualFileSystem, skeleton: &Skeleton, folder: &str, stance: Stance, code: u8) -> Vec<Clip> {
+    let prefix = stance.prefix();
+    if stance.shoots() {
+        let clip = |stem: &str| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{stem}.kf"));
+        return attack_stems(code).into_iter().find_map(clip).into_iter().collect();
+    }
+    let start = format!(r"{folder}\{prefix}attack").to_lowercase();
+    vfs.find(&start)
+        .into_iter()
+        .filter(|path| path.strip_prefix(&start).and_then(|rest| rest.strip_suffix(".kf")).is_some_and(plain_swing))
+        .filter_map(|path| read_clip(vfs, skeleton, &path))
+        .collect()
 }
 
 /// Les pas d'une séquence, lus sur ses repères datés.
@@ -377,7 +439,28 @@ impl Moves {
                 clips.insert((Build::Male, group), clip);
             }
         }
-        Moves { clips, upper: upper_body(skeleton), ..Moves::default() }
+        // Au combat, elle a sa garde comme un homme a la sienne : `h2haim` pour les crocs du
+        // gecko, `2hhaim` pour la mitrailleuse du robot sentinelle. Ses pas d'arme, quand elle en
+        // a, sont tantôt dans `locomotion`, tantôt à la racine (`2hmfastforward` des mutants).
+        let mut armed = HashMap::new();
+        let mut actions = HashMap::new();
+        for stance in Stance::ARMED {
+            let prefix = stance.prefix();
+            for group in Group::ALL {
+                let clip = [format!(r"{folder}\locomotion"), folder.to_string()]
+                    .iter()
+                    .find_map(|folder| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{}.kf", group.stem())));
+                if let Some(clip) = clip {
+                    armed.insert((stance, group), clip);
+                }
+            }
+            for action in [Action::Aim, Action::Equip, Action::Unequip] {
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{}.kf", action.stem())) {
+                    actions.insert((stance, action), clip);
+                }
+            }
+        }
+        Moves { clips, armed, actions, upper: upper_body(skeleton) }
     }
 
     /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer et
@@ -423,6 +506,22 @@ impl Moves {
     /// habitants. Zéro si aucune n'a été lue.
     pub fn walking_pace(&self, build: Build) -> f32 {
         self.get(build, Group::Forward).map_or(0.0, |c| c.pace)
+    }
+
+    /// L'allure de course, celle d'une poursuite : 1,6 fois la marche pour qui n'a pas de course.
+    pub fn running_pace(&self, build: Build) -> f32 {
+        let walk = self.walking_pace(build);
+        self.get(build, Group::FastForward).map_or(0.0, |c| c.pace).max(walk * 1.6)
+    }
+
+    /// Ce corps sait tenir une arme de cette sorte : il a la pose pour viser avec.
+    pub fn can_hold(&self, stance: Stance) -> bool {
+        self.actions.contains_key(&(stance, Action::Aim))
+    }
+
+    /// Le temps qu'il faut pour sortir cette arme, ou zéro sans séquence pour le faire.
+    pub fn equip_time(&self, stance: Stance) -> f32 {
+        self.actions.get(&(stance, Action::Equip)).map_or(0.0, |c| c.animation.duration())
     }
 
     /// Combien de séquences ont été lues.
@@ -629,6 +728,11 @@ impl Animator {
         self.out = out;
     }
 
+    /// L'arme est sortie, ou en train de l'être.
+    pub fn out(&self) -> bool {
+        self.out
+    }
+
     /// L'arme est dans la main : sortie, ou en train d'être dégainée ou rengainée.
     pub fn holding(&self) -> bool {
         self.out || self.action.is_some()
@@ -789,7 +893,11 @@ impl Animator {
             // Le tir part dès la première image : pas de fondu d'entrée, qui mangerait le recul.
             let weight = smooth(((duration - time) / ACTION_FADE).min(1.0));
             let mut over = pose.clone();
-            overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &clip.bones);
+            // En marchant, les jambes gardent leur pas : la séquence entière les planterait au sol
+            // pendant que le corps avance.
+            let walking = self.current.group.moves();
+            let mask: Vec<bool> = moves.upper.iter().zip(&clip.bones).map(|(u, b)| *b && (*u || !walking)).collect();
+            overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &mask);
             pose = animation::blend(&pose, &over, weight);
         }
         pose

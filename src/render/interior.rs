@@ -190,12 +190,13 @@ pub fn mount(
             let mut rest = Vec::new();
             if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&path)) {
                 let on_head = on_head.contains(&path);
-                if people.wearers(&path).is_some() {
-                    rest = world::living_shapes(rig, &model, on_head, &tints.motion, &path);
+                let worn = people.wearers(&path).is_some();
+                if worn {
+                    rest = world::living_shapes(rig, &model, on_head, true, &tints.motion, &path);
                 }
                 match on_head {
                     true => rig.attach(&mut model, world::HEAD_BONE, rig.idle.start),
-                    false => rig.pose(&mut model, rig.idle.start),
+                    false => rig.pose(&mut model, rig.idle.start, worn),
                 };
             }
             Ok(Prepared {

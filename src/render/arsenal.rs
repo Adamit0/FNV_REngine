@@ -1,0 +1,293 @@
+//! L'arme des habitants : dans leur main, et dans leurs gestes.
+//!
+//! Au repos, un habitant garde son arme pour lui et n'en montre rien. Quand un combat commence, il
+//! la sort : son modèle s'accroche au nœud `Weapon` de sa main droite, comme pour le joueur, et
+//! son corps prend la garde de cette arme (`2hraim` pour un fusil, `1hmaim` pour un couteau). Une
+//! créature fait de même avec ses crocs (`h2haim`), ou avec l'arme dont elle est faite : le modèle
+//! d'un robot sentinelle comprend déjà sa mitrailleuse, il n'y a donc rien à lui ajouter.
+//!
+//! Tout est lu à la première sortie de l'arme et gardé, par squelette et par arme : une bande de
+//! huit Poudriers armés pareil ne lit qu'un fusil et qu'un geste de tir.
+
+use super::*;
+use crate::game::animator::{Animator, Clip, Stance};
+use crate::render::bust;
+
+/// Emplacements de rendu réservés à l'arme de chaque habitant en scène. Un fusil tient en quatre
+/// à six pièces.
+pub(super) const WEAPON_SLOTS: usize = 8;
+
+/// Le nœud du squelette où se tient l'arme, dans la main droite.
+const WEAPON_BONE: &str = "Weapon";
+
+/// L'épaisseur de la tranche de sommets, au bout de l'arme, dont le milieu passe pour sa bouche.
+const TIP: f32 = 2.0;
+
+/// Ce qu'il faut pour montrer une arme et s'en servir, sur un squelette donné.
+pub(super) struct Kit {
+    weapon: u32,
+    stance: Stance,
+    /// Rangs dans `Cast::parts`. Vide pour des poings, des crocs, ou une arme incorporée.
+    pub(super) parts: Vec<usize>,
+    /// La main et la bouche du canon dans son repère.
+    muzzle: Option<(usize, [f32; 3])>,
+    /// Les gestes d'attaque : un seul pour une arme à feu, plusieurs coups de près.
+    attacks: Vec<Arc<Clip>>,
+}
+
+/// L'arme qu'un habitant tient en ce moment.
+pub(super) struct Drawn {
+    pub(super) kit: Arc<Kit>,
+    /// Ses pièces occupent des emplacements de rendu.
+    pub(super) shown: bool,
+    /// Combien de coups il a portés : les gestes alternent.
+    blows: usize,
+}
+
+/// Un geste d'attaque qui commence.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Swing {
+    /// Dans combien de temps le coup porte.
+    pub hit: f32,
+    /// Combien de temps dure le geste entier.
+    pub duration: f32,
+}
+
+impl Cast {
+    fn resident(&self, reference: u32) -> Option<usize> {
+        self.crowd.people().iter().position(|who| who.reference == reference && reference != 0)
+    }
+
+    /// Le corps de cet habitant sait-il tenir une arme de cette sorte ? Un super-mutant, oui ; une
+    /// brahmine de bât, non, et la batte de son chargement n'est que de la marchandise.
+    pub fn can_hold(&self, reference: u32, stance: Stance) -> bool {
+        self.resident(reference).is_some_and(|person| self.rig_of(person).moves.can_hold(stance))
+    }
+
+    /// Fait sortir son arme à cet habitant, ou lever les poings si `weapon` vaut 0. Rend le temps
+    /// qu'il lui faut, ou `None` s'il la tient déjà ou n'est pas d'ici.
+    pub fn draw_weapon(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &esm::EsmContents,
+        reference: u32,
+        weapon: u32,
+    ) -> Option<f32> {
+        let person = self.resident(reference)?;
+        let who = &self.crowd.people()[person];
+        let outfit = &self.outfits[who.body];
+        if who.presence != people::Presence::Here || outfit.parts.is_empty() {
+            return None;
+        }
+        let armed = self.animators.get(person).is_some_and(|(animator, _)| animator.out());
+        if armed && self.drawn.get(&person).is_some_and(|d| d.kit.weapon == weapon) {
+            return None;
+        }
+        let rank = outfit.rig;
+        let kit = match self.arsenal.get(&(rank, weapon)) {
+            Some(kit) => kit.clone(),
+            None => {
+                let kit = Arc::new(self.read_kit(renderer, vfs, contents, rank, weapon));
+                self.arsenal.insert((rank, weapon), kit.clone());
+                kit
+            }
+        };
+        // On ne se bat pas assis.
+        self.crowd.rise(person);
+        let moves = &self.rigs.list[rank].moves;
+        let stance = kit.stance;
+        if let Some((animator, _)) = self.animators.get_mut(person) {
+            animator.arm(moves, stance, true);
+        }
+        self.drawn.insert(person, Drawn { kit, shown: false, blows: 0 });
+        self.dirty = true;
+        Some(moves.equip_time(stance))
+    }
+
+    /// Lui fait ranger son arme. Rend `false` s'il n'est pas d'ici.
+    pub fn sheathe(&mut self, reference: u32) -> bool {
+        let Some(person) = self.resident(reference) else { return false };
+        // Un mort garde la pose, et l'arme, qu'il avait en tombant.
+        if self.crowd.people()[person].presence != people::Presence::Here {
+            return true;
+        }
+        let moves = &self.rigs.list[self.outfits[self.crowd.people()[person].body].rig].moves;
+        if let (Some(drawn), Some((animator, _))) = (self.drawn.get(&person), self.animators.get_mut(person)) {
+            animator.arm(moves, drawn.kit.stance, false);
+        }
+        true
+    }
+
+    /// Lui fait porter un coup, ou tirer. `None` si le jeu n'a pas de geste pour cela.
+    pub fn attack(&mut self, reference: u32) -> Option<Swing> {
+        let person = self.resident(reference)?;
+        let drawn = self.drawn.get_mut(&person)?;
+        let clip = drawn.kit.attacks.get(drawn.blows % drawn.kit.attacks.len().max(1))?.clone();
+        drawn.blows += 1;
+        let swing = Swing { hit: clip.hit(), duration: clip.animation.duration() };
+        self.animators.get_mut(person)?.0.perform(clip);
+        Some(swing)
+    }
+
+    /// La bouche de son arme dans le monde, s'il en tient une à feu et qu'il est en scène.
+    pub fn muzzle(&self, reference: u32) -> Option<[f32; 3]> {
+        self.muzzles.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
+    }
+
+    /// Relève la bouche de l'arme de `person`, sa pose étant résolue dans `world`.
+    pub(super) fn note_muzzle(&mut self, person: usize, matrix: &[[f32; 4]; 4], world: &[nif::NifTransform]) {
+        let Some(drawn) = self.drawn.get(&person) else { return };
+        if let Some((bone, tip)) = drawn.kit.muzzle
+            && let Some(hand) = world.get(bone)
+        {
+            let point = transform_point(matrix, hand.apply_point(tip));
+            self.muzzles.push((self.crowd.people()[person].reference, point));
+        }
+    }
+
+    fn read_kit(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &esm::EsmContents,
+        rank: usize,
+        weapon: u32,
+    ) -> Kit {
+        let rig = &self.rigs.list[rank];
+        let record = contents.weapons.get(&weapon);
+        let stance = record.map_or(Stance::HandToHand, |w| Stance::of_weapon(w.anim_type));
+        let code = record.map_or(255, |w| w.attack_anim);
+        let attacks: Vec<Arc<Clip>> =
+            animator::read_attacks(vfs, &rig.skeleton, &rig.folder, stance, code).into_iter().map(Arc::new).collect();
+        let model = weapon_model(contents, weapon).filter(|_| record.is_some_and(|w| !w.embedded));
+        let mut pieces = match &model {
+            Some(path) => weapon_parts(renderer, vfs, contents, rig, rank, path),
+            None => Vec::new(),
+        };
+        if pieces.len() > WEAPON_SLOTS {
+            eprintln!("[Combat] Arme de {} pièces, {WEAPON_SLOTS} montrées : {model:?}", pieces.len());
+            pieces.truncate(WEAPON_SLOTS);
+        }
+        let muzzle = match stance.shoots() {
+            true => rig.skeleton.find(WEAPON_BONE).zip(tip(pieces.iter().flat_map(|part| &part.positions))),
+            false => None,
+        };
+        println!(
+            "[Combat] {} : {} pièce(s), {} geste(s) d'attaque ({}).",
+            model.as_deref().unwrap_or("sans arme à montrer"),
+            pieces.len(),
+            attacks.len(),
+            rig.folder,
+        );
+        let first = self.parts.len();
+        // La scène des visages tient un rang par morceau : une arme n'a pas d'expression.
+        self.faces.parts.extend(pieces.iter().map(|_| None));
+        self.parts.extend(pieces);
+        Kit { weapon, stance, parts: (first..self.parts.len()).collect(), muzzle, attacks }
+    }
+}
+
+/// Les pièces de l'arme de `animator` sont à montrer : sortie, ou en train de l'être.
+pub(super) fn in_hand(animator: Option<&(Animator, f32)>) -> bool {
+    animator.is_some_and(|(animator, _)| animator.holding())
+}
+
+/// La bouche d'une arme : le milieu de sa tranche la plus avancée le long de +Y, l'axe du canon
+/// dans le repère du nœud `Weapon`.
+fn tip<'a>(positions: impl Iterator<Item = &'a [f32; 3]> + Clone) -> Option<[f32; 3]> {
+    let end = positions.clone().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+    let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
+    for p in positions.filter(|p| p[1] >= end - TIP) {
+        for a in 0..3 {
+            sum[a] += p[a];
+        }
+        count += 1.0;
+    }
+    (count > 0.0).then(|| sum.map(|v| v / count))
+}
+
+/// Le modèle d'une arme posée dans le monde, qui est aussi celui qu'on tient. `None` pour les
+/// mains nues et pour ce qui n'est pas une arme.
+pub(in crate::render) fn weapon_model(contents: &esm::EsmContents, weapon: u32) -> Option<String> {
+    contents
+        .base_objects
+        .get(&weapon)
+        .filter(|object| &object.kind == b"WEAP" && !object.model.is_empty())
+        .map(|object| object.model.clone())
+}
+
+/// Les pièces du modèle `path`, prêtes à suivre le nœud `Weapon` du squelette `rig`, qui a le rang
+/// `rank` dans sa scène. Vide si le squelette n'a pas ce nœud ou si le modèle ne se lit pas.
+pub(in crate::render) fn weapon_parts(
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    contents: &esm::EsmContents,
+    rig: &Rig,
+    rank: usize,
+    path: &str,
+) -> Vec<Part> {
+    let Some(bone) = rig.skeleton.find(WEAPON_BONE) else { return Vec::new() };
+    let read = vfs.read_mesh(path).map_err(|e| e.to_string());
+    let mut model = match read.and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string())) {
+        Ok(model) => model,
+        Err(e) => {
+            eprintln!("[Combat] Arme illisible ({e}) : {path}");
+            return Vec::new();
+        }
+    };
+    texture::key_materials(&mut model);
+    // Comme les yeux : une pièce accrochée à un os garde la transformation de son nœud racine,
+    // qui l'oriente dans le repère de l'os.
+    if let Some(root) = model.root.take() {
+        for sub in model.submeshes.iter_mut() {
+            for position in sub.positions.iter_mut() {
+                *position = root.apply_point(*position);
+            }
+            for normal in sub.normals.iter_mut() {
+                *normal = root.apply_normal(*normal);
+            }
+        }
+    }
+    model
+        .submeshes
+        .iter()
+        .filter(|sub| !sub.indices.is_empty() && !sub.dismember_cap)
+        .map(|sub| Part {
+            rig: rank,
+            positions: sub.positions.clone(),
+            normals: normals_or_computed(sub),
+            vertices: build_vertices_swaying(sub, Sway::None),
+            indices: sub.indices.clone(),
+            hold: Hold::Rigid(bone),
+            texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
+            two_sided: sub.material.two_sided,
+            alpha_threshold: threshold(&sub.material),
+            flags: material_flags(&sub.material),
+            opacity: material_opacity(&sub.material),
+            emissive: material_emissive(&sub.material),
+        })
+        .collect()
+}
+
+/// Le seuil de découpe d'un matériau tenu en main : rien ne trie ces pièces, un mélange alpha y
+/// devient donc une découpe franche.
+pub(in crate::render) fn threshold(material: &nif::NifMaterial) -> f32 {
+    match (material.alpha_threshold, material.blend) {
+        (Some(threshold), _) => threshold,
+        (None, nif::BlendMode::Opaque) => 0.0,
+        (None, _) => 0.5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_muzzle_is_the_middle_of_the_far_end() {
+        let barrel = [[0.0, -10.0, 0.0], [1.0, 40.0, 3.0], [-1.0, 40.0, 5.0], [9.0, 20.0, 9.0]];
+        assert_eq!(tip(barrel.iter()), Some([0.0, 40.0, 4.0]));
+        assert_eq!(tip([].iter()), None);
+    }
+}

@@ -74,14 +74,15 @@ impl App {
         renderer.emit(Effect::Muzzle, at, forward);
     }
 
-    /// L'éclair d'un habitant qui tire, de sa poitrine vers ce qu'il vise.
-    pub(crate) fn resident_muzzle(&mut self, chest: [f32; 3], aim: [f32; 3]) {
+    /// L'éclair d'un habitant qui tire vers ce qu'il vise : à la bouche de son arme, ou devant sa
+    /// poitrine quand on ne la voit pas.
+    pub(crate) fn resident_muzzle(&mut self, muzzle: Option<[f32; 3]>, chest: [f32; 3], aim: [f32; 3]) {
         let Some(renderer) = self.renderer.as_mut() else { return };
         let to: [f32; 3] = std::array::from_fn(|k| aim[k] - chest[k]);
         let length = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
         let direction = to.map(|v| v / length);
         // Un peu devant le corps, pour que l'éclair ne naisse pas dans le torse.
-        let at = std::array::from_fn(|k| chest[k] + direction[k] * 40.0);
+        let at = muzzle.unwrap_or_else(|| std::array::from_fn(|k| chest[k] + direction[k] * 40.0));
         renderer.emit(Effect::Muzzle, at, direction);
     }
 

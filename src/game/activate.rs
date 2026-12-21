@@ -71,6 +71,10 @@ pub(crate) enum ResidentAction {
 
 /// Seule la conversation commencée par le joueur dépend du drapeau ACBS.
 pub(crate) fn resident_action(machine: &crate::game::script::Machine, form: u32) -> Option<ResidentAction> {
+    // On ne parle pas à qui se bat contre nous.
+    if machine.combat_target(form) == Some(machine.player_form()) {
+        return None;
+    }
     if machine.facts_of(form).is_none_or(|actor| actor.can_talk) {
         Some(ResidentAction::Talk)
     } else {

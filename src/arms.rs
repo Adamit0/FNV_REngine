@@ -61,7 +61,7 @@ impl App {
             return false;
         }
         let kind = crate::formats::esm::ITEM_KINDS[view.sub.min(crate::formats::esm::ITEM_KINDS.len() - 1)];
-        if kind != ItemKind::Weapon {
+        if !matches!(kind, ItemKind::Weapon | ItemKind::Apparel) {
             return false;
         }
         let carried = crate::game::pipboy::Carried {
@@ -70,6 +70,15 @@ impl App {
             quests: self.scene.machine.quests(),
         };
         let Some(line) = carried.lines(kind).get(view.row).cloned() else { return false };
+        if kind == ItemKind::Apparel {
+            match self.scene.machine.player().worn.contains(&line.form) {
+                true => self.scene.machine.take_off(line.form),
+                false => _ = self.scene.machine.wear(line.form),
+            }
+            self.audio.play_interface("uiitemsclothingup");
+            println!("[Joueur] {} : seuil de dégâts {}.", line.name, self.scene.machine.player_threshold());
+            return true;
+        }
         let current = self.scene.machine.player().weapon;
         match current == line.form {
             true => {
@@ -92,7 +101,7 @@ impl App {
         true
     }
 
-    /// `equipitem <arme>` : l'arme doit être dans le sac, comme pour la prendre au Pip-Boy.
+    /// `equipitem <objet>` : l'arme ou la tenue doit être dans le sac, comme pour la prendre au Pip-Boy.
     pub(crate) fn equip_command(&mut self, name: Option<&str>) -> String {
         if !self.world_loaded {
             return "Aucune partie en cours.".into();
@@ -107,10 +116,14 @@ impl App {
             .get(&name.to_lowercase())
             .copied()
             .or_else(|| u32::from_str_radix(name.trim_start_matches("0x"), 16).ok())
-            .filter(|form| contents.weapons.contains_key(form));
-        let Some(form) = form else { return format!("'{name}' n'est pas une arme.") };
+            .filter(|form| contents.weapons.contains_key(form) || contents.armors.contains_key(form));
+        let Some(form) = form else { return format!("'{name}' n'est ni une arme ni une tenue.") };
         if self.scene.machine.player().inventory.get(&form).copied().unwrap_or(0) <= 0 {
             return format!("'{name}' n'est pas dans le sac : additem {name} d'abord.");
+        }
+        if self.scene.machine.wear(form) {
+            let label = self.scene.contents.names.get(&form).cloned().unwrap_or_default();
+            return format!("{label} sur vous, seuil de dégâts {}.", self.scene.machine.player_threshold());
         }
         self.scene.machine.equip_weapon(form);
         self.reload_now();

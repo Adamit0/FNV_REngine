@@ -11,6 +11,11 @@
 //! 5 pour le gecko du tutoriel de Sunny Smiles). Le joueur les encaisse dans sa fiche ; un
 //! habitant, par la machine, qui fait partir ses blocs `OnHit` comme pour une balle du joueur.
 //!
+//! **On voit venir le coup.** L'habitant sort d'abord son arme, puis joue le geste du jeu pour
+//! elle. Une balle part avec le geste ; un coup de près ne porte qu'à l'instant que la séquence
+//! marque `Hit` — un tiers de seconde après le début d'une morsure de gecko —, et seulement si la
+//! cible est encore à portée : reculer à temps l'esquive.
+//!
 //! [`Machine::fighters`]: crate::game::script::exec::Machine::fighters
 
 use crate::App;
@@ -35,6 +40,9 @@ const DEFAULT_RANGE: f32 = 3_000.0;
 const AIMING: f32 = 0.8;
 /// Entre deux morsures ou deux coups de poing.
 const MELEE_INTERVAL: f32 = 1.5;
+/// De combien l'allonge d'un coup déjà lancé dépasse celle qui l'a décidé : la cible doit vraiment
+/// reculer pour l'esquiver.
+const LUNGE: f32 = 1.25;
 /// Dégâts d'un poing nu.
 const FIST: f32 = 2.0;
 /// L'écart de hauteur au-delà duquel une cible est hors d'atteinte, même juste au-dessus.
@@ -53,6 +61,9 @@ struct Attack {
     interval: f32,
     sound: u32,
     ranged: bool,
+    /// Le coup fait un éclair au canon. Le crachat d'un gecko ou d'un centaure, que le jeu compte
+    /// aussi parmi les armes à distance incorporées, n'en fait pas.
+    flash: bool,
     name: String,
 }
 
@@ -64,13 +75,27 @@ pub(crate) struct Hostiles {
     cooldowns: HashMap<u32, f32>,
     /// Ceux qui poursuivent leur cible.
     chasing: HashSet<u32>,
+    /// Ceux qui ont l'arme sortie.
+    drawn: HashSet<u32>,
+    /// Les coups lancés qui n'ont pas encore porté.
+    blows: Vec<Blow>,
     /// Temps avant le prochain repérage.
     look: f32,
 }
 
+/// Un coup de près en route vers sa cible.
+#[derive(Debug, Clone, Copy)]
+struct Blow {
+    actor: u32,
+    target: u32,
+    /// Temps avant qu'il porte.
+    left: f32,
+}
+
 impl Hostiles {
-    fn attack(&mut self, contents: &EsmContents, reference: u32) -> &Attack {
-        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference))
+    /// Ce que cet habitant a pour se battre ; `holds` dit si son corps sait tenir telle arme.
+    fn attack(&mut self, contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> &Attack {
+        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, holds))
     }
 }
 
@@ -107,6 +132,8 @@ impl App {
             }
         }
 
+        self.land_blows(&residents, chest, exposed, dt);
+
         let mut still: HashSet<u32> = HashSet::new();
         for (actor, target) in self.scene.machine.fighters() {
             // Pas ici : il se battra quand on le retrouvera.
@@ -125,9 +152,10 @@ impl App {
                 self.calm(actor);
                 continue;
             };
-            let attack = self.hostiles.attack(&self.scene.contents, actor).clone();
+            let attack = self.attack_by(actor);
+            let ready = self.draw(actor, attack.weapon);
             let cooldown = self.hostiles.cooldowns.entry(actor).or_insert(attack.interval * 0.5);
-            *cooldown -= dt;
+            *cooldown = (*cooldown - dt).max(ready);
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
             let reach = flat(feet, aim) <= attack.reach && (aim[2] - feet[2]).abs() <= CLIMB;
@@ -139,8 +167,15 @@ impl App {
                 }
                 let facing = self.scene.cast_here().is_some_and(|cast| cast.face(actor, aim, dt));
                 if facing && self.hostiles.cooldowns[&actor] <= 0.0 {
-                    self.hostiles.cooldowns.insert(actor, attack.interval);
-                    self.strike(actor, target, &attack, feet, aim);
+                    let swing = self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default();
+                    // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
+                    let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
+                    self.hostiles.cooldowns.insert(actor, pause);
+                    self.audio.play_at(attack.sound, feet);
+                    match attack.ranged {
+                        true => self.strike(actor, target, &attack, feet, aim),
+                        false => self.hostiles.blows.push(Blow { actor, target, left: swing.hit }),
+                    }
                 }
             } else {
                 // La cible bouge : le but de la poursuite la suit à chaque image.
@@ -159,7 +194,57 @@ impl App {
         for actor in gone {
             self.calm(actor);
         }
+        // Et rangent leur arme, dès qu'ils sont là pour le faire.
+        let idle: Vec<u32> = self.hostiles.drawn.iter().filter(|a| !still.contains(a)).copied().collect();
+        for actor in idle {
+            if self.scene.cast_here().is_some_and(|cast| cast.sheathe(actor)) {
+                self.hostiles.drawn.remove(&actor);
+            }
+        }
         self.apply_script_effects();
+    }
+
+    fn attack_by(&mut self, actor: u32) -> Attack {
+        let contents = self.scene.contents.clone();
+        let cast = self.scene.cast_here();
+        let holds = |stance| cast.as_ref().is_some_and(|cast| cast.can_hold(actor, stance));
+        self.hostiles.attack(&contents, actor, holds).clone()
+    }
+
+    /// Fait sortir son arme à `actor`, s'il ne la tient pas déjà. Rend le temps qu'il lui faut
+    /// avant de pouvoir s'en servir.
+    fn draw(&mut self, actor: u32, weapon: u32) -> f32 {
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else { return 0.0 };
+        let contents = self.scene.contents.clone();
+        let Some(cast) = self.scene.cast_here() else { return 0.0 };
+        let Some(time) = cast.draw_weapon(renderer, vfs, &contents, actor, weapon) else { return 0.0 };
+        self.hostiles.drawn.insert(actor);
+        time
+    }
+
+    /// Les coups de près dont l'instant est venu : ils portent si l'attaquant est encore debout et
+    /// sa cible encore à portée.
+    fn land_blows(&mut self, residents: &[(u32, [f32; 3])], chest: [f32; 3], exposed: bool, dt: f32) {
+        for blow in &mut self.hostiles.blows {
+            blow.left -= dt;
+        }
+        let (landing, coming) = self.hostiles.blows.drain(..).partition(|blow| blow.left <= 0.0);
+        self.hostiles.blows = coming;
+        let player = self.scene.machine.player_form();
+        let place = |form: u32| residents.iter().find(|(r, _)| *r == form).map(|&(_, at)| at);
+        let landing: Vec<Blow> = landing;
+        for Blow { actor, target, .. } in landing {
+            let Some(feet) = place(actor).filter(|_| self.scene.machine.can_target(actor)) else { continue };
+            let aim = match target == player {
+                true => exposed.then_some(chest),
+                false => place(target).filter(|_| self.scene.machine.can_target(target)).map(raise),
+            };
+            let Some(aim) = aim else { continue };
+            let attack = self.attack_by(actor);
+            if flat(feet, aim) <= attack.reach * LUNGE && (aim[2] - feet[2]).abs() <= CLIMB {
+                self.strike(actor, target, &attack, feet, aim);
+            }
+        }
     }
 
     /// Un habitant qui cesse le combat s'arrête là où il est.
@@ -183,9 +268,9 @@ impl App {
 
     /// Un coup de `actor` sur `target`.
     fn strike(&mut self, actor: u32, target: u32, attack: &Attack, feet: [f32; 3], aim: [f32; 3]) {
-        self.audio.play_at(attack.sound, feet);
-        if attack.ranged {
-            self.resident_muzzle(raise(feet), aim);
+        if attack.flash {
+            let muzzle = self.scene.cast_here().and_then(|cast| cast.muzzle(actor));
+            self.resident_muzzle(muzzle, raise(feet), aim);
         }
         let far = flat(feet, aim);
         let chance = match attack.ranged {
@@ -194,9 +279,8 @@ impl App {
         };
         let seed = self.scene.machine.clock().to_bits() ^ actor.rotate_left(13);
         let landed = (0..attack.projectiles).filter(|&shot| roll(seed, shot) < chance).count() as f32;
-        let damage = attack.damage * landed;
         let player = self.scene.machine.player_form();
-        if damage <= 0.0 {
+        if landed <= 0.0 {
             println!("[Combat] {} manque {}.", attack.name, if target == player { "le joueur" } else { "sa cible" });
             return;
         }
@@ -209,10 +293,12 @@ impl App {
             self.resident_wound(aim, raise(feet));
             return;
         }
+        // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
+        let damage = self.scene.machine.through_player_armor(attack.damage) * landed;
         let character = &mut self.character;
         character.health = (character.health - damage).max(0.0);
         println!(
-            "[Combat] {} vous touche : {damage} PV, il vous en reste {}/{}.",
+            "[Combat] {} vous touche : {damage:.1} PV, il vous en reste {}/{}.",
             attack.name, character.health, character.max_health
         );
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
@@ -220,33 +306,35 @@ impl App {
     }
 }
 
-/// Ce que cet habitant a pour se battre : l'arme de son inventaire, ou ses crocs.
-fn attack_of(contents: &EsmContents, reference: u32) -> Attack {
+/// Ce que cet habitant a pour se battre : l'arme de son inventaire, ou ses crocs. Une créature ne
+/// prend que l'arme incorporée à son corps, ou celle qu'elle sait tenir (`holds`).
+fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> Attack {
     let actor = contents.bases.get(&reference).and_then(|&base| contents.resolved_actor(base));
     let name = actor.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{reference:08X}"));
     let bare = |damage: f32, name: String| Attack {
-        weapon: 0, damage, projectiles: 1, reach: REACH, interval: MELEE_INTERVAL, sound: 0, ranged: false, name,
+        weapon: 0, damage, projectiles: 1, reach: REACH, interval: MELEE_INTERVAL, sound: 0, ranged: false, flash: false, name,
     };
     let Some(actor) = actor else { return bare(FIST, name) };
-    if actor.creature {
-        let bite = actor.stats.map_or(0, |s| s.attack_damage).max(1);
-        return bare(f32::from(bite), name);
-    }
+    // Sans arme, un homme a ses poings et une créature ses crocs.
+    let natural = match actor.creature {
+        true => f32::from(actor.stats.map_or(0, |s| s.attack_damage).max(1)),
+        false => FIST,
+    };
     // Les armes de l'inventaire, déroulées comme les vêtements : une arme à feu d'abord, sinon
     // une arme blanche. Grenades et mines restent dans la poche.
     let weapons: Vec<u32> = actor
         .inventory
         .iter()
         .flat_map(|&item| contents.unroll_item(item, reference))
-        .filter(|item| contents.weapons.contains_key(item))
+        .filter(|item| contents.weapons.get(item).is_some_and(|w| {
+            !actor.creature || w.embedded || holds(Stance::of_weapon(w.anim_type))
+        }))
         .collect();
     let kind = |form: &u32| Stance::of_weapon(contents.weapons[form].anim_type);
-    let gun = |form: &&u32| {
-        matches!(kind(form), Stance::Pistol | Stance::Rifle | Stance::RifleAutomatic | Stance::Handle | Stance::Launcher)
-    };
+    let gun = |form: &&u32| kind(form).shoots();
     let blade = |form: &&u32| matches!(kind(form), Stance::OneHandMelee | Stance::TwoHandMelee);
     let chosen = weapons.iter().find(gun).or_else(|| weapons.iter().find(blade));
-    let Some(&form) = chosen else { return bare(FIST, name) };
+    let Some(&form) = chosen else { return bare(natural, name) };
     let weapon = &contents.weapons[&form];
     let ranged = gun(&&form);
     Attack {
@@ -264,6 +352,7 @@ fn attack_of(contents: &EsmContents, reference: u32) -> Attack {
         },
         sound: if weapon.sound_3d != 0 { weapon.sound_3d } else { weapon.sound_2d },
         ranged,
+        flash: ranged && !(weapon.embedded && kind(&form) == Stance::Launcher),
         name,
     }
 }
@@ -300,7 +389,7 @@ mod tests {
         contents.bases.insert(0x10, 0x20);
         let stats = ActorStats { base_health: 20, attack_damage: 5, ..Default::default() };
         contents.actors.insert(0x20, Actor { creature: true, stats: Some(stats), name: "Gecko".into(), ..Default::default() });
-        let attack = attack_of(&contents, 0x10);
+        let attack = attack_of(&contents, 0x10, |_| false);
         assert_eq!((attack.weapon, attack.damage, attack.reach, attack.ranged), (0, 5.0, REACH, false));
     }
 
@@ -311,7 +400,7 @@ mod tests {
         contents.actors.insert(0x20, Actor { inventory: vec![0x30, 0x31], name: "Sunny".into(), ..Default::default() });
         contents.weapons.insert(0x30, Weapon { anim_type: 1, damage: 10.0, ..Default::default() });
         contents.weapons.insert(0x31, Weapon { anim_type: 5, damage: 18.0, shots_per_second: 2.0, max_range: 9_000.0, ..Default::default() });
-        let attack = attack_of(&contents, 0x10);
+        let attack = attack_of(&contents, 0x10, |_| false);
         assert_eq!(attack.weapon, 0x31, "le fusil passe avant le couteau");
         assert_eq!((attack.damage, attack.reach, attack.interval), (18.0, 4_000.0, AIMING));
         assert!(attack.ranged);

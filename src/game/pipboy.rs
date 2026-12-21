@@ -750,13 +750,15 @@ impl ItemsPage {
             .collect();
         let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
 
-        // La petite case pleine devant ce qu'on a en main (`IM_Template_ItemMarker`) : le
+        // La petite case pleine devant ce qu'on a en main ou sur soi (`IM_Template_ItemMarker`) : le
         // gabarit la crée cachée, et c'est au code de l'allumer.
-        let equipped = carried.map_or(0, |c| c.player.weapon);
+        let equipped = |form: u32| {
+            form != 0 && carried.is_some_and(|c| c.player.weapon == form || c.player.worn.contains(&form))
+        };
         if let Some(list) = self.list.as_ref() {
             for (&item, line) in list.items.iter().zip(&lines) {
                 if let Some(marker) = tiles.find(item, "im_template_itemmarker") {
-                    tiles.set(marker, "visible", equipped != 0 && line.form == equipped);
+                    tiles.set(marker, "visible", equipped(line.form));
                 }
             }
         }

@@ -419,7 +419,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
     ("culling [on|off]", "élimination hors champ"),
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
-    ("equipitem [arme]", "prendre une arme du sac en main ; seul, la ranger"),
+    ("equipitem [objet]", "prendre une arme du sac en main ou enfiler une tenue ; seul, ranger l'arme"),
     ("tirer", "un coup de détente, comme un clic gauche"),
     ("attendre <s>", "laisser passer le temps de jeu, jusqu'à 60 secondes"),
     ("pv <n>", "régler les points de vie du joueur (0 le tue)"),

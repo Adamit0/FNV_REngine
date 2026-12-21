@@ -163,6 +163,11 @@ impl Machine {
         self.apply_damage(target, attacker, damage);
     }
 
+    /// Ce qu'il reste d'un projectile de `damage` une fois l'armure du joueur traversée.
+    pub fn through_player_armor(&self, damage: f32) -> f32 {
+        through_armor(damage, self.player_threshold(), self.combat.min_damage)
+    }
+
     fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) {
         if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
             return;

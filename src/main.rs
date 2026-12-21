@@ -1525,10 +1525,10 @@ struct App {
     orbit: f32,
     /// Le corps du joueur pour cette vue, et l'apparence pour laquelle il a été assemblé.
     avatar: render::avatar::Avatar,
-    avatar_built: Option<game::reflectron::Appearance>,
+    avatar_built: Option<third_person::Look>,
     /// Les bras et l'arme en vue subjective, et l'apparence pour laquelle ils sont habillés.
     viewmodel: render::viewmodel::Viewmodel,
-    viewmodel_built: Option<game::reflectron::Appearance>,
+    viewmodel_built: Option<third_person::Look>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.

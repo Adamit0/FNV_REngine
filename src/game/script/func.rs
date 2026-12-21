@@ -312,7 +312,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("lock", Func::Lock, Support::Pending("les serrures ne sont pas lues")),
     ("removealltypeditems", Func::RemoveAllTypedItems, Support::Pending("seul le joueur a un sac")),
     ("removeallitems", Func::RemoveAllItems, Support::Pending("seul le joueur a un sac")),
-    ("equipitem", Func::EquipItem, Support::Pending("pas d'équipement")),
+    ("equipitem", Func::EquipItem, Support::Kept),
     ("additemhealthpercent", Func::AddItemHealthPercent, Support::Pending("les objets n'ont pas d'usure")),
     ("dropme", Func::DropMe, Support::Pending("un objet dans un sac ne porte pas de script")),
     ("movetomarkerwithfade", Func::MoveToMarkerWithFade, Support::Pending("pas de fondu au noir")),

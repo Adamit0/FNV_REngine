@@ -24,6 +24,8 @@ use rayon::prelude::*;
 
 #[path = "ground.rs"]
 mod ground;
+#[path = "arsenal.rs"]
+pub(super) mod arsenal;
 
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
@@ -394,6 +396,8 @@ pub struct Rig {
     /// Le squelette des humanoïdes, et non celui d'une créature : c'est lui seul qui a des
     /// démarches par morphologie et une tête qui suit le joueur du regard.
     pub human: bool,
+    /// Le dossier de ses séquences, où se lisent aussi ses gestes d'attaque.
+    pub folder: String,
     pub skeleton: nif::Skeleton,
     pub idle: nif::Animation,
     /// Les déplacements mains vides : repos, pivots, pas et course dans les quatre directions,
@@ -493,7 +497,7 @@ impl Rig {
         if sits.len() < people::SeatKind::ALL.len() {
             eprintln!("[World] {} sorte(s) de place sur {} ont leurs séquences d'assise.", sits.len(), people::SeatKind::ALL.len());
         }
-        Some(Rig { human: true, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits })
+        Some(Rig { human: true, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits })
     }
 
     /// Le squelette des bras en vue subjective (`_1stperson\skeleton.nif`) et ses séquences.
@@ -507,7 +511,16 @@ impl Rig {
         let idle = animator::read_clip(vfs, &skeleton, &format!(r"{}\h2haim.kf", animator::FIRST_PERSON))?.animation;
         let moves = animator::Moves::load_first_person(vfs, &skeleton);
         let head = skeleton.descendants(HEAD_BONE);
-        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: Default::default() })
+        Some(Rig {
+            human: false,
+            folder: animator::FIRST_PERSON.to_string(),
+            rest: skeleton.rest_pose(),
+            head,
+            skeleton,
+            idle,
+            moves,
+            sits: Default::default(),
+        })
     }
 
     /// Le squelette d'une créature (`CREA` `MODL`, chemin depuis `Meshes\`), et ses séquences,
@@ -527,7 +540,7 @@ impl Rig {
             return None;
         };
         let head = skeleton.descendants(HEAD_BONE);
-        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: animator::Sits::default() })
+        Some(Rig { human: false, folder, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: Default::default() })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -542,19 +555,30 @@ impl Rig {
 
     /// Met les formes habillées d'un modèle dans la pose de l'animation, et dit combien l'ont été.
     ///
+    /// Une pièce rigide ne suit le corps que si quelqu'un la porte (`worn`) : le chargement passe
+    /// par ici tous les modèles de la zone, et un rocher n'a rien à faire sur une tête.
+    ///
     /// La déformation est appliquée aux sommets eux-mêmes, une fois pour toutes au chargement :
     /// un figurant immobile n'a aucune raison d'être recalculé à chaque image, et la Mojave en
     /// compte plusieurs milliers.
-    pub fn pose(&self, model: &mut nif::NifModel, time: f32) -> usize {
+    pub fn pose(&self, model: &mut nif::NifModel, time: f32, worn: bool) -> usize {
         let world = self.skeleton.to_world(&animation::local_pose(&self.skeleton, &self.idle, time));
         let (mut positions, mut normals) = (Vec::new(), Vec::new());
         let mut posed = 0;
+        let carried = self.carry(model.carrier.as_deref()).filter(|_| worn).map(|hold| self.frame(&world, &hold));
 
         for sub in model.submeshes.iter_mut() {
             if sub.animation.fabric.is_some() {
                 continue;
             }
-            let Some(skin) = sub.skin.clone() else { continue };
+            let Some(skin) = sub.skin.clone() else {
+                if let Some(frame) = carried {
+                    sub.positions.iter_mut().for_each(|p| *p = frame.apply_point(*p));
+                    sub.normals.iter_mut().for_each(|n| *n = frame.apply_normal(*n));
+                    posed += 1;
+                }
+                continue;
+            };
             let palette = animation::palette(&skin, &self.skeleton, &world);
             animation::deform(
                 &sub.positions,
@@ -571,6 +595,30 @@ impl Rig {
             posed += 1;
         }
         posed
+    }
+
+    /// Ce qui porte une pièce que rien n'habille : l'os que nomme son fichier (`carrier`), et la
+    /// tête pour tout le reste.
+    ///
+    /// Relevé sur les 510 vêtements du plugin : 78 n'ont pas de peau, quatre Pip-Boy et des
+    /// chapeaux, casques, masques et lunettes. Une vingtaine de ces derniers — chapeaux de cow-boy,
+    /// casques de la RNC, bérets — ne nomment aucun os, mais sont rangés comme les autres, debout
+    /// autour de l'origine à la manière d'une coiffure.
+    fn carry(&self, carrier: Option<&str>) -> Option<Hold> {
+        match carrier {
+            Some(bone) if !bone.eq_ignore_ascii_case(HEAD_BONE) => self.skeleton.find(bone).map(Hold::Rigid),
+            _ if self.human => self.skeleton.find(HEAD_BONE).map(Hold::Bone),
+            _ => None,
+        }
+    }
+
+    /// Le repère où poser une pièce tenue en bloc, la pose du squelette étant résolue dans `world`.
+    fn frame(&self, world: &[nif::NifTransform], hold: &Hold) -> nif::NifTransform {
+        match *hold {
+            Hold::Rigid(bone) => world[bone],
+            Hold::Bone(bone) => self.attachment(world, bone),
+            Hold::Skin(_) => nif::NifTransform::identity(),
+        }
     }
 
     /// Pose un maillage **rigide** sur un os, et dit combien de formes ont bougé.
@@ -652,14 +700,14 @@ pub(super) struct RestShape {
 /// À appeler **avant** de le mettre en pose : c'est cette posture-là, et elle seule, que les
 /// matrices de la peau savent défaire. `on_head` désigne une coiffure, qui suit l'os de la tête
 /// en bloc au lieu d'être habillée sommet par sommet.
-pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Vec<RestShape> {
+pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool) -> Vec<RestShape> {
     let mut rest = Vec::new();
     for (number, sub) in model.submeshes.iter().enumerate() {
         let hold = match (on_head, &sub.skin) {
             _ if sub.dismember_cap => None,
             (true, _) => rig.skeleton.find(HEAD_BONE).map(Hold::Bone),
             (false, Some(skin)) => Some(Hold::Skin(skin.clone())),
-            (false, None) => None,
+            (false, None) => rig.carry(model.carrier.as_deref()).filter(|_| worn),
         };
         let Some(hold) = hold else { continue };
         rest.push(RestShape {
@@ -676,9 +724,9 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Ve
 /// Seuls les habitants en scène animent leur visage. Le mannequin du
 /// Reflectron et l'avatar gardent la même préparation qu'auparavant.
 pub(super) fn living_shapes(
-    rig: &Rig, model: &nif::NifModel, on_head: bool, library: &face::motion::Library, path: &str,
+    rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool, library: &face::motion::Library, path: &str,
 ) -> Vec<RestShape> {
-    let mut rest = rest_shapes(rig, model, on_head);
+    let mut rest = rest_shapes(rig, model, on_head, worn);
     for shape in &mut rest {
         shape.morphs = library.get(path, shape.sub);
     }
@@ -763,6 +811,12 @@ pub struct Cast {
     spheres: Vec<([f32; 3], f32)>,
     /// Position de la tête dans le monde, relevée sur la pose déjà calculée.
     heads: Vec<(u32, [f32; 3])>,
+    /// Les armes déjà lues, par rang de squelette et par arme.
+    arsenal: HashMap<(usize, u32), Arc<arsenal::Kit>>,
+    /// Ce que tiennent ceux qui se battent, par numéro d'habitant.
+    drawn: HashMap<usize, arsenal::Drawn>,
+    /// La bouche de leur arme dans le monde, par référence, relevée avec les poses.
+    muzzles: Vec<(u32, [f32; 3])>,
     /// Où l'on a le droit de marcher.
     navigation: Arc<navigation::Navigation>,
     /// Ce que joue chaque habitant, par numéro d'habitant, et son cap à l'image précédente :
@@ -900,11 +954,8 @@ fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTr
                 },
             );
         }
-        &Hold::Bone(bone) | &Hold::Rigid(bone) => {
-            let attachment = match source.hold {
-                Hold::Rigid(_) => world[bone],
-                _ => rig.attachment(world, bone),
-            };
+        hold => {
+            let attachment = rig.frame(world, hold);
             for (vertex, slot) in out.iter_mut().enumerate() {
                 slot.position = attachment.apply_point(positions[vertex]);
                 if let Some(&normal) = source.normals.get(vertex) {
@@ -982,9 +1033,12 @@ impl Cast {
         self.crowd.direct(reference, goal, &self.navigation)
     }
 
-    /// Lance un habitant à la poursuite d'un point, ou l'arrête : voir [`Crowd::hunt`].
+    /// Lance un habitant à la poursuite d'un point, à la course, ou l'arrête : voir
+    /// [`Crowd::hunt`].
     pub fn hunt(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
-        self.crowd.hunt(reference, goal)
+        let person = self.crowd.people().iter().position(|p| p.reference == reference);
+        let pace = person.map_or(0.0, |person| self.rig_of(person).moves.running_pace(self.build(person)));
+        self.crowd.hunt(reference, goal, pace)
     }
 
     /// Tourne un habitant vers un point : voir [`Crowd::face`].
@@ -1094,6 +1148,7 @@ impl Cast {
     fn poses(&mut self, eye: [f32; 3]) -> Vec<Vec<nif::NifTransform>> {
         self.spheres.clear();
         self.heads.clear();
+        self.muzzles.clear();
         self.crowd
             .on_stage()
             .to_vec()
@@ -1127,6 +1182,7 @@ impl Cast {
                 if let Some(head) = rig.head.first().and_then(|&i| world.get(i)) {
                     self.heads.push((who.reference, transform_point(&matrix, head.translation)));
                 }
+                self.note_muzzle(person, &matrix, &world);
                 world
             })
             .collect()
@@ -1172,6 +1228,10 @@ impl Cast {
             *last = who.yaw;
             let motion = animator::Motion { speed: who.speed, heading: 0.0, turn: -turned / dt };
             let footfall = animator.step(&rig.moves, build, motion, dt);
+            // L'arme vient d'être sortie, ou finit d'être rangée : ses pièces changent.
+            if self.drawn.get(&person).is_some_and(|drawn| drawn.shown != animator.holding()) {
+                self.dirty = true;
+            }
             let near: f32 = (0..3).map(|a| (who.position[a] - eye[a]).powi(2)).sum();
             if let Some(footfall) = footfall
                 && near <= HEARING * HEARING
@@ -1258,7 +1318,8 @@ impl Cast {
 
         for (rank, person) in stage.into_iter().enumerate() {
             let outfit = self.crowd.people()[person].body;
-            let parts = self.outfits[outfit].parts.len();
+            let mut pieces = self.outfits[outfit].parts.clone();
+            let parts = pieces.len();
             // Un habitant entre en scène tout entier ou pas du tout : à moitié dessiné, il serait
             // à la fois animé et statufié, chaque moitié dans une pose différente. Et une tenue
             // dont aucun morceau n'a de texture ne monte pas du tout, faute de quoi on lui
@@ -1266,10 +1327,16 @@ impl Cast {
             if parts == 0 || slot + parts > self.filled.len() {
                 continue;
             }
+            // L'arme en plus, s'il la tient et s'il reste de la place.
+            if let Some(drawn) = self.drawn.get_mut(&person) {
+                drawn.shown = arsenal::in_hand(self.animators.get(person));
+                if drawn.shown && slot + parts + drawn.kit.parts.len() <= self.filled.len() {
+                    pieces.extend_from_slice(&drawn.kit.parts);
+                }
+            }
             let who = self.crowd.people()[person].clone();
             let placed = self.statue(person).0;
-            for index in 0..parts {
-                let part = self.outfits[outfit].parts[index];
+            for part in pieces {
                 let Cast { parts: catalogue, rigs, skinned, .. } = self;
                 let source = &catalogue[part];
                 skin_part(source, &rigs.list[source.rig], &poses[rank], &mut skinned[slot]);
@@ -1439,7 +1506,7 @@ impl Cast {
 
         // Assez d'emplacements pour que la tenue la plus fournie tienne pour chaque habitant en
         // scène. La borne haute protège d'un mod dont un personnage porterait cent pièces.
-        let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32);
+        let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32) + arsenal::WEAPON_SLOTS;
 
         let crowd = Crowd::new(people.crowd);
         let animators = crowd
@@ -1469,6 +1536,9 @@ impl Cast {
             skinned: vec![Vec::new(); people::STAGE_SIZE * per_person],
             spheres: Vec::new(),
             heads: Vec::new(),
+            arsenal: HashMap::new(),
+            drawn: HashMap::new(),
+            muzzles: Vec::new(),
             navigation,
             slot_base: 0,
         }
@@ -2722,12 +2792,13 @@ pub fn load_world(
             let mut rest = Vec::new();
             if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&model_path)) {
                 let on_head = on_head.contains(&model_path);
+                let worn = people.wearers(&model_path).is_some();
                 // La posture d'origine est mise de côté **avant** la pose, qui l'écrase : c'est
                 // elle, et elle seule, que les matrices de la peau savent défaire.
-                rest = living_shapes(rig, &model, on_head, &tints.motion, &model_path);
+                rest = living_shapes(rig, &model, on_head, worn, &tints.motion, &model_path);
                 let count = match on_head {
                     true => rig.attach(&mut model, HEAD_BONE, rig.idle.start),
-                    false => rig.pose(&mut model, rig.idle.start),
+                    false => rig.pose(&mut model, rig.idle.start, worn),
                 };
                 posed.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
             }
@@ -3798,7 +3869,7 @@ pub fn load_single_mesh(
         nif::refine::model(&mut model, mesh_path, face::detail());
     }
     if let Some(rig) = Rig::load(vfs) {
-        match rig.pose(&mut model, rig.idle.start) {
+        match rig.pose(&mut model, rig.idle.start, false) {
             0 => {}
             posed => println!("[Demo] Squelette  : {posed} forme(s) mise(s) en pose de repos."),
         }

@@ -4,8 +4,11 @@
 //! [`Avatar`](crate::render::avatar::Avatar), refait quand l'apparence change ; la caméra se tient
 //! derrière l'épaule droite, à la hauteur du cou, et se rapproche quand un mur la gênerait.
 
+use crate::formats::esm::{Actor, EsmContents};
+use crate::game::character::Character;
 use crate::game::player::Mode;
 use crate::game::reflectron::Appearance;
+use crate::game::script::Machine;
 use crate::App;
 
 /// Distance de la caméra au pivot, en unités : un peu plus d'un mètre et demi derrière la nuque.
@@ -14,6 +17,27 @@ const DISTANCE: f32 = 110.0;
 const SHOULDER: f32 = 22.0;
 /// Jamais plus près du mur que ça, pour ne pas voir à travers.
 const WALL_MARGIN: f32 = 12.0;
+
+/// De quoi le joueur a l'air : son visage, et ce qu'il porte. En changer refait son corps.
+pub(crate) type Look = (Appearance, Vec<u32>);
+
+/// L'apparence choisie au Reflectron, ou celle du plugin avant qu'on y passe, et la tenue.
+fn player_look(character: &Character, machine: &Machine, contents: &EsmContents) -> Option<Look> {
+    let appearance = character.appearance.clone().or_else(|| {
+        let mut appearance = Appearance::of_player(contents)?;
+        appearance.female |= machine.player().female;
+        Some(appearance)
+    })?;
+    Some((appearance, machine.player().worn.clone()))
+}
+
+/// Le joueur habillé. Ce qu'il porte passe devant la tenue de son record, qui ne se voit plus que
+/// là où il n'a rien mis : un chapeau seul ne le déshabille pas.
+fn dressed((appearance, worn): &Look, contents: &EsmContents) -> Option<Actor> {
+    let mut actor = appearance.actor(contents)?;
+    actor.inventory.splice(0..0, worn.iter().copied());
+    Some(actor)
+}
 
 impl App {
     /// Bascule entre la vue subjective et la vue à la troisième personne.
@@ -56,17 +80,12 @@ impl App {
         let vfs = self.vfs.clone()?;
         let contents = self.scene.contents.clone();
 
-        // L'apparence choisie au Reflectron, ou celle du plugin avant qu'on y passe.
-        let appearance = self.character.appearance.clone().or_else(|| {
-            let mut appearance = Appearance::of_player(&contents)?;
-            appearance.female |= self.scene.machine.player().female;
-            Some(appearance)
-        })?;
-        if self.avatar_built.as_ref() != Some(&appearance) || self.avatar.owner().is_none() {
-            let actor = appearance.actor(&contents)?;
+        let look = player_look(&self.character, &self.scene.machine, &contents)?;
+        if self.avatar_built.as_ref() != Some(&look) || self.avatar.owner().is_none() {
+            let actor = dressed(&look, &contents)?;
             let owner = crate::render::face::register_player(actor.clone());
             self.avatar.rebuild(renderer, &vfs, &contents, &actor, owner);
-            self.avatar_built = Some(appearance);
+            self.avatar_built = Some(look);
         }
 
         let weapon = self.scene.machine.player().weapon;
@@ -117,17 +136,12 @@ impl App {
         }
         let Some(vfs) = self.vfs.clone() else { return };
         let contents = self.scene.contents.clone();
-        let appearance = self.character.appearance.clone().or_else(|| {
-            let mut appearance = Appearance::of_player(&contents)?;
-            appearance.female |= self.scene.machine.player().female;
-            Some(appearance)
-        });
-        let Some(appearance) = appearance else { return };
-        if self.viewmodel_built.as_ref() != Some(&appearance) || self.viewmodel.owner().is_none() {
-            let Some(actor) = appearance.actor(&contents) else { return };
+        let Some(look) = player_look(&self.character, &self.scene.machine, &contents) else { return };
+        if self.viewmodel_built.as_ref() != Some(&look) || self.viewmodel.owner().is_none() {
+            let Some(actor) = dressed(&look, &contents) else { return };
             let owner = crate::render::face::register_player(actor.clone());
             self.viewmodel.rebuild(renderer, &vfs, &contents, &actor, owner);
-            self.viewmodel_built = Some(appearance);
+            self.viewmodel_built = Some(look);
         }
         let weapon = self.scene.machine.player().weapon;
         let out = self.scene.machine.player().weapon_out;

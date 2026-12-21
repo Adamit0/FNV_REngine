@@ -1015,6 +1015,9 @@ pub struct Weapon {
     pub ammo_use: u32,
     /// L'arme tire tant qu'on tient la détente (`DNAM`+12, bit 1).
     pub automatic: bool,
+    /// L'arme fait partie du corps de qui s'en sert (`DNAM`+12, bit 5) : la mitrailleuse d'un
+    /// robot, déjà dans son modèle.
+    pub embedded: bool,
     /// Tirs par seconde au plus (`DNAM`+88) : 3,125 pour le pistolet 9 mm.
     pub shots_per_second: f32,
     /// Projectiles par tir (`DNAM`+42) : plus d'un pour un fusil à pompe.
@@ -1057,6 +1060,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         ammo: form(b"NAM0"),
         ammo_use: (byte(dnam, 14) as u32).max(1),
         automatic: byte(dnam, 12) & 0x02 != 0,
+        embedded: byte(dnam, 12) & 0x20 != 0,
         shots_per_second: float(88),
         projectiles: (byte(dnam, 42) as u32).max(1),
         min_spread: float(16),

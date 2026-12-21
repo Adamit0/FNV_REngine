@@ -27,6 +27,30 @@ impl Machine {
         self.player.weapon_out = out && self.player.weapon != 0;
     }
 
+    /// Enfile un vêtement ou une armure du sac, et retire ce qui couvrait les mêmes emplacements :
+    /// on ne porte pas deux tenues. Rend `false` si ce n'en est pas un, ou s'il n'est pas dans le
+    /// sac.
+    pub fn wear(&mut self, item: u32) -> bool {
+        let Some(&(slots, _)) = self.armor_specs.get(&item) else { return false };
+        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 {
+            return false;
+        }
+        let specs = &self.armor_specs;
+        self.player.worn.retain(|worn| *worn != item && specs.get(worn).is_some_and(|s| s.0 & slots == 0));
+        self.player.worn.insert(0, item);
+        true
+    }
+
+    /// Retire un vêtement. Il reste dans le sac.
+    pub fn take_off(&mut self, item: u32) {
+        self.player.worn.retain(|&worn| worn != item);
+    }
+
+    /// Le seuil de dégâts du joueur : la somme de ce qu'il porte.
+    pub fn player_threshold(&self) -> f32 {
+        self.player.worn.iter().filter_map(|item| self.armor_specs.get(item)).map(|s| s.1).sum()
+    }
+
     /// Remet les balles du chargeur dans le sac.
     fn unload(&mut self) {
         let clip = std::mem::take(&mut self.player.clip);
@@ -95,8 +119,23 @@ impl Machine {
             // ouvrirait le tutoriel de réparation dès le lit de Doc Mitchell, avant sa première
             // phrase.
             Func::GetWeaponHealthPerc => Value::Number(100.0),
-            // Les vêtements ne se portent pas encore : seule l'arme peut répondre oui.
-            Func::GetEquipped => Value::of(player && form(0) != 0 && form(0) == self.player.weapon),
+            Func::GetEquipped => {
+                let item = form(0);
+                Value::of(player && item != 0 && (item == self.player.weapon || self.player.worn.contains(&item)))
+            }
+            // Doc Mitchell habille le joueur ainsi. L'objet doit être dans le sac.
+            Func::EquipItem => {
+                let item = form(0);
+                if !self.wear(item)
+                    && self.weapon_specs.contains_key(&item)
+                    && self.player.inventory.contains_key(&item)
+                    && self.player.weapon != item
+                {
+                    self.equip_weapon(item);
+                    self.reload();
+                }
+                Value::ZERO
+            }
             _ => Value::ZERO,
         }
     }
@@ -105,6 +144,26 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::super::Machine;
+    use crate::formats::esm::{Armor, EsmContents};
+
+    /// Une tenue remplace l'autre, un chapeau s'y ajoute, et ce qui quitte le sac ne protège plus.
+    #[test]
+    fn worn_armor_adds_up_and_leaves_with_the_bag() {
+        let mut esm = EsmContents::default();
+        for (form, slots, threshold) in [(1, 0b0100, 6.0), (2, 0b0100, 12.0), (3, 0b0001, 1.0)] {
+            esm.armors.insert(form, Armor { slots, threshold, ..Default::default() });
+        }
+        let mut machine = Machine::load(&esm);
+        assert!(!machine.wear(1), "elle n'est pas dans le sac");
+        (1..=3).for_each(|form| machine.give(form, 1));
+        assert!(machine.wear(1) && machine.wear(3) && machine.wear(2));
+        assert_eq!(machine.player().worn, [2, 3]);
+        assert_eq!(machine.player_threshold(), 13.0);
+        assert_eq!(machine.through_player_armor(20.0), 7.0);
+        assert!(machine.through_player_armor(5.0) > 0.0, "un coup faible passe toujours un peu");
+        machine.give(2, -1);
+        assert_eq!((machine.player().worn.as_slice(), machine.player_threshold()), (&[3][..], 1.0));
+    }
 
     /// Une arme neuve, tant que l'usure n'existe pas : le tutoriel de réparation ne se
     /// déclenche pas au réveil.

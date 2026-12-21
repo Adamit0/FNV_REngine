@@ -1372,6 +1372,9 @@ pub struct NifModel {
     /// à un os, comme les yeux à la tête, la garde : c'est elle qui l'oriente dans le repère de
     /// l'os. `None` quand elle vaut l'identité ou que le fichier n'a pas de nœud.
     pub root: Option<NifTransform>,
+    /// L'os qui porte le modèle entier, quand le fichier le nomme (`NiStringExtraData` appelé
+    /// `Prn`) : `Bip01 Head` pour un casque, `Bip01 L ForeTwist` pour le Pip-Boy.
+    pub carrier: Option<String>,
 }
 
 impl NifModel {
@@ -1998,6 +2001,8 @@ struct FloatController {
 struct BlockIndex {
     /// Transformation du premier nœud racine, avant qu'elle ne soit remise à l'identité.
     root: Option<NifTransform>,
+    /// L'os nommé par le `Prn` du fichier.
+    carrier: Option<String>,
     /// Transformation locale des nœuds et des formes.
     transforms: HashMap<usize, NifTransform>,
     /// Propriétés portées par les nœuds. Elles s'appliquent à tout leur sous-arbre : c'est la
@@ -2433,6 +2438,14 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         } else if type_name == "NiFloatData" {
             if let Some(track) = parse_float_data(c) {
                 idx.float_data.insert(i, track);
+            }
+        } else if type_name == "NiStringExtraData" {
+            // Un nom et une valeur, deux index dans la table de chaînes de l'en-tête.
+            if let (Ok(name), Ok(value)) = (c.read_i32(), c.read_i32()) {
+                let text = |index: i32| usize::try_from(index).ok().and_then(|i| header.strings.get(i));
+                if text(name).is_some_and(|name| name.eq_ignore_ascii_case("prn")) {
+                    idx.carrier = text(value).cloned();
+                }
             }
         } else if type_name == "NiTextKeyExtraData" {
             if let Some(keys) = parse_text_keys(c, header) {
@@ -4547,7 +4560,7 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
     let header = parse_header(&mut c)?;
     let idx = index_blocks(&mut c, &header);
 
-    let mut model = NifModel { collision: resolve_collision(&idx), root: idx.root, ..Default::default() };
+    let mut model = NifModel { collision: resolve_collision(&idx), root: idx.root, carrier: idx.carrier.clone(), ..Default::default() };
     let mut owners = Vec::new();
 
     for shape in &idx.shapes {

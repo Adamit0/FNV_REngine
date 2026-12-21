@@ -74,7 +74,7 @@ impl Bust {
             };
             match on_head.contains(key) {
                 true => rig.attach(&mut model, HEAD_BONE, time),
-                false => rig.pose(&mut model, time),
+                false => rig.pose(&mut model, time, true),
             };
             for sub in &model.submeshes {
                 if sub.dismember_cap || sub.indices.is_empty() {

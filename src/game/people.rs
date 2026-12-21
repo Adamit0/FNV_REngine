@@ -61,8 +61,6 @@ const SEATED_REACH: f32 = 700.0;
 ///
 /// Un demi-tour prend donc un peu plus d'une seconde. Tourner instantanément se remarque
 /// immédiatement : le personnage pivote d'un bloc à chaque virage du chemin.
-/// Une poursuite va plus vite que la marche : l'animation de marche suit, faute de course.
-const HUNT_PACE: f32 = 1.6;
 const TURN_RATE: f32 = 2.8;
 
 /// Écart de cap au-delà duquel on tourne sur place au lieu d'avancer, en radians.
@@ -238,6 +236,8 @@ pub struct Person {
     seed: u32,
     /// Le point qu'il poursuit en combat, droit devant lui, plan de marche ou non.
     hunting: Option<[f32; 3]>,
+    /// L'allure de cette poursuite, en unités par seconde.
+    hunt_pace: f32,
 }
 
 impl Person {
@@ -268,6 +268,7 @@ impl Person {
             ground: None,
             seed,
             hunting: None,
+            hunt_pace: 0.0,
         }
     }
 
@@ -721,7 +722,7 @@ impl Crowd {
 
     /// Lance l'habitant de cette référence à la poursuite de `goal`, ou l'arrête là où il est.
     /// Voir [`Person::hunt`].
-    pub fn hunt(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
+    pub fn hunt(&mut self, reference: u32, goal: Option<[f32; 3]>, pace: f32) -> bool {
         let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) else {
             return false;
         };
@@ -732,10 +733,19 @@ impl Crowd {
         }
         let who = &mut self.people[number];
         who.hunting = goal;
+        who.hunt_pace = pace;
         if goal.is_none() {
             who.speed = 0.0;
         }
         true
+    }
+
+    /// Le fait quitter la place où il s'est assis de lui-même. Celui qu'un script a assis y reste.
+    pub fn rise(&mut self, number: usize) {
+        if self.people[number].sitting.is_some_and(|s| s.stay.is_finite()) {
+            self.release(number);
+            self.people[number].direct(Errand::Still);
+        }
     }
 
     /// Tourne l'habitant de cette référence vers `point`, à l'allure d'un pas tournant, et dit
@@ -859,7 +869,7 @@ impl Crowd {
             }
             if let Some(goal) = self.people[number].hunting {
                 let person = &mut self.people[number];
-                person.hunt(nav, goal, pace * HUNT_PACE, dt);
+                person.hunt(nav, goal, person.hunt_pace, dt);
                 walking += person.is_walking() as usize;
                 continue;
             }

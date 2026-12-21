@@ -14,18 +14,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::shaders::{self, ModelVertex};
-use super::world::{self, Part, Rig};
+use super::world::{self, arsenal, Part, Rig};
 use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents};
-use crate::formats::nif::{self, NifTransform};
+use crate::formats::nif::NifTransform;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : le buste, deux mains, le Pip-Boy et l'arme.
 const SLOTS: usize = 64;
-
-/// Le nœud de la main droite qui tient l'arme.
-const WEAPON_BONE: &str = "Weapon";
 
 /// L'os de l'œil.
 const EYE_BONE: &str = "Camera1st";
@@ -131,11 +128,12 @@ impl Viewmodel {
                     continue;
                 }
             };
-            let rest = world::rest_shapes(rig, &model, false);
-            rig.pose(&mut model, rig.idle.start);
+            let rest = world::rest_shapes(rig, &model, false, true);
+            rig.pose(&mut model, rig.idle.start, true);
             for shape in rest {
                 let height = shape.positions.iter().map(|p| p[2]).sum::<f32>() / shape.positions.len().max(1) as f32;
-                if height > HEAD_LINE {
+                // Un chapeau rigide est rangé autour de l'origine : sa hauteur ne dit rien.
+                if height > HEAD_LINE || matches!(shape.hold, world::Hold::Bone(_)) {
                     continue;
                 }
                 let sub = &model.submeshes[shape.sub];
@@ -151,7 +149,7 @@ impl Viewmodel {
                     hold: shape.hold,
                     texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
                     two_sided: sub.material.two_sided,
-                    alpha_threshold: threshold(&sub.material),
+                    alpha_threshold: arsenal::threshold(&sub.material),
                     flags: world::material_flags(&sub.material),
                     opacity: world::material_opacity(&sub.material),
                     emissive: world::material_emissive(&sub.material),
@@ -199,7 +197,7 @@ impl Viewmodel {
                 animator::read_clip(vfs, &rig.skeleton, &path).map(Arc::new)
             };
             let attack = record.map_or(255, |w| w.attack_anim);
-            self.attack = attack_stems(attack).into_iter().find_map(|stem| clip(stem.to_string()));
+            self.attack = animator::attack_stems(attack).into_iter().find_map(|stem| clip(stem.to_string()));
             self.reload = record.and_then(|w| clip(format!("reload{}", reload_letter(w.reload_anim))));
             let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
             println!("[Joueur] Séquences de l'arme : tir {}, rechargement {}.", seconds(&self.attack), seconds(&self.reload));
@@ -412,33 +410,6 @@ fn close_up(vfs: &VirtualFileSystem, key: &str) -> String {
     key.to_string()
 }
 
-/// Le seuil de découpe d'un matériau, comme pour le corps du joueur.
-fn threshold(material: &nif::NifMaterial) -> f32 {
-    match (material.alpha_threshold, material.blend) {
-        (Some(threshold), _) => threshold,
-        (None, nif::BlendMode::Opaque) => 0.0,
-        (None, _) => 0.5,
-    }
-}
-
-/// Les noms possibles de la séquence de tir, de la plus probable à la moins probable.
-///
-/// `DNAM`+41 range les tirs de six en six à partir de 26 : `AttackLeft`, `AttackRight`, puis
-/// `Attack3` à `Attack8`, et `AttackLoop`. À 255, le jeu choisit lui-même : on essaie alors le
-/// tir le plus courant, puis les deux autres.
-fn attack_stems(code: u8) -> Vec<&'static str> {
-    const NAMES: [&str; 9] =
-        ["attackleft", "attackright", "attack3", "attack4", "attack5", "attack6", "attack7", "attack8", "attackloop"];
-    let chosen = code.checked_sub(26).filter(|n| n % 6 == 0).and_then(|n| NAMES.get(usize::from(n / 6)).copied());
-    let mut stems: Vec<&str> = chosen.into_iter().collect();
-    for fallback in ["attack3", "attackright", "attackleft"] {
-        if !stems.contains(&fallback) {
-            stems.push(fallback);
-        }
-    }
-    stems
-}
-
 /// La lettre de la séquence de rechargement : 0 pour `reloada`, 1 pour `reloadb`…
 fn reload_letter(code: u8) -> char {
     char::from(b'a' + code.min(25))
@@ -447,53 +418,14 @@ fn reload_letter(code: u8) -> char {
 /// Les pièces de l'arme en vue subjective, accrochées à l'os `Weapon`. Le jeu a souvent un
 /// modèle à part pour la vue subjective (`WNAM`), plus détaillé ; à défaut, celui du monde.
 fn weapon_parts(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, rig: &Rig, weapon: u32) -> Vec<Part> {
-    let Some(object) = contents.base_objects.get(&weapon).filter(|o| &o.kind == b"WEAP") else { return Vec::new() };
-    let Some(bone) = rig.skeleton.find(WEAPON_BONE) else { return Vec::new() };
     let near = contents
         .weapons
         .get(&weapon)
         .and_then(|w| contents.base_objects.get(&w.first_person))
         .map(|o| o.model.clone())
         .filter(|m| !m.is_empty());
-    let path = near.unwrap_or_else(|| object.model.clone());
-    let mut model = match vfs.read_mesh(&path).map_err(|e| e.to_string()).and_then(|b| nif::parse(&b).map_err(|e| e.to_string())) {
-        Ok(model) => model,
-        Err(e) => {
-            eprintln!("[Joueur] Arme illisible ({e}) : {path}");
-            return Vec::new();
-        }
-    };
-    super::texture::key_materials(&mut model);
-    if let Some(root) = model.root.take() {
-        for sub in model.submeshes.iter_mut() {
-            for position in sub.positions.iter_mut() {
-                *position = root.apply_point(*position);
-            }
-            for normal in sub.normals.iter_mut() {
-                *normal = root.apply_normal(*normal);
-            }
-        }
-    }
-    let mut parts = Vec::new();
-    for sub in &model.submeshes {
-        if sub.indices.is_empty() || sub.dismember_cap {
-            continue;
-        }
-        parts.push(Part {
-            rig: 0,
-            positions: sub.positions.clone(),
-            normals: world::normals_or_computed(sub),
-            vertices: world::build_vertices_swaying(sub, world::Sway::None),
-            indices: sub.indices.clone(),
-            hold: world::Hold::Rigid(bone),
-            texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
-            two_sided: sub.material.two_sided,
-            alpha_threshold: threshold(&sub.material),
-            flags: world::material_flags(&sub.material),
-            opacity: world::material_opacity(&sub.material),
-            emissive: world::material_emissive(&sub.material),
-        });
-    }
+    let Some(path) = near.or_else(|| arsenal::weapon_model(contents, weapon)) else { return Vec::new() };
+    let parts = arsenal::weapon_parts(renderer, vfs, contents, rig, 0, &path);
     println!("[Joueur] Arme en vue subjective : {} pièce(s) de {path}.", parts.len());
     parts
 }
@@ -531,10 +463,10 @@ mod tests {
 
     #[test]
     fn weapon_codes_name_their_sequences() {
-        assert_eq!(attack_stems(68)[0], "attack8");
-        assert_eq!(attack_stems(32)[0], "attackright");
-        assert_eq!(attack_stems(26)[0], "attackleft");
-        assert_eq!(attack_stems(255)[0], "attack3");
+        assert_eq!(animator::attack_stems(68)[0], "attack8");
+        assert_eq!(animator::attack_stems(32)[0], "attackright");
+        assert_eq!(animator::attack_stems(26)[0], "attackleft");
+        assert_eq!(animator::attack_stems(255)[0], "attack3");
         assert_eq!(reload_letter(12), 'm');
         assert_eq!(reload_letter(0), 'a');
     }
