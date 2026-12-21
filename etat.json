@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T05:39:21Z",
+  "updated": "2026-12-21T05:52:04Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Contrôle des voix absentes et de l’introduction",
-      "detail": "Les 9 bandes vont au bout sous Linux et sous Wine. Je contrôle le repli vers le texte si une phrase manque et je vérifie une alerte de la sortie virtuelle Linux.",
-      "stamp": "2026-12-21T05:39:21Z",
+      "task": "Repérer les installations Steam sur un autre disque",
+      "detail": "Les notes et les holodisques sont disponibles. Je corrige à présent la détection des bibliothèques secondaires et le dossier utilisé par sept tests.",
+      "stamp": "2026-12-21T05:52:04Z",
       "ref": "9acfe742be4940063f22fc9dc0f7f001073047fd"
     },
     {
@@ -54,6 +54,27 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T05:52:04Z",
+      "release",
+      "Préversion avec les notes, les images et la lecture des holodisques. Les deux archives et le guide ont été retéléchargés et vérifiés.",
+      "v0.3.0-notes.1",
+      "Notes et holodisques"
+    ],
+    [
+      "2026-12-21T05:52:04Z",
+      "tests",
+      "Les neuf bandes se lisent jusqu’au bout sous Linux et sous Wine. Si une phrase manque, le Pip-Boy montre le texte complet et la bande suivante reste jouable.",
+      "630865907b85458b1872a855529c3b36a1691f2b",
+      "fork"
+    ],
+    [
+      "2026-12-21T05:52:04Z",
+      "tests",
+      "531 tests Linux, 529 sous Wine, plus 19 contrôles avec le jeu par système. L’introduction et le passage au réveil chez Doc ont été vérifiés.",
+      "630865907b85458b1872a855529c3b36a1691f2b",
+      "fork"
+    ],
     [
       "2026-12-21T05:39:21Z",
       "tests",
@@ -658,6 +679,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-notes.1",
+      "2026-12-21T05:51:35Z",
+      "Notes et holodisques",
+      "15694c2592510ef975cde01ee307c75e4c65327a",
+      [
+        "REngine-Notes-Windows-x64.zip",
+        "REngine-Notes-Linux-x64.tar.gz",
+        "Notes-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-voix.1",
       "2026-12-21T04:49:27Z",
