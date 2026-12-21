@@ -219,7 +219,7 @@ pub struct UiAssets {
 }
 
 impl UiAssets {
-    /// Charge les polices déclarées dans la section `[Fonts]` de la configuration.
+    /// Charge les polices de la section `[Fonts]` ou celles de Data seul.
     ///
     /// Le fichier en liste neuf, numérotées : c'est cette numérotation que les écrans du jeu
     /// emploient, et la suivre permet de désigner une police comme eux.
@@ -232,8 +232,7 @@ impl UiAssets {
     ) -> Self {
         let mut fonts = HashMap::new();
 
-        for index in 1..=16usize {
-            let Some(path) = settings.get("Fonts", &format!("sFontFile_{index}")) else { continue };
+        for (index, path) in fnt::files(settings, |p| vfs.exists(p)) {
             let Ok(bytes) = vfs.read(path) else {
                 eprintln!("[UI] Police {index} introuvable : {path}");
                 continue;
@@ -253,7 +252,7 @@ impl UiAssets {
         if fonts.is_empty() {
             eprintln!("[UI] Aucune police chargée : les menus n'auront pas de texte.");
         } else {
-            println!("[UI] {} police(s) chargée(s) depuis la section [Fonts].", fonts.len());
+            println!("[UI] {} police(s) chargée(s).", fonts.len());
         }
 
         Self { vfs, fonts, images: HashMap::new() }
@@ -264,10 +263,9 @@ impl UiAssets {
         self.images.insert(key.to_string(), Some(bind_group));
     }
 
-    /// La police demandée, ou n'importe laquelle d'autre : mieux vaut un menu à la mauvaise taille
-    /// qu'un menu muet.
+    /// Le même choix de repli que pour mesurer le texte dans les tuiles.
     fn font(&self, id: FontId) -> Option<&LoadedFont> {
-        self.fonts.get(&id.0).or_else(|| self.fonts.values().next())
+        fnt::select(&self.fonts, id.0)
     }
 
     fn image(
