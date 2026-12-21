@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T10:43:31Z",
+  "updated": "2026-12-21T11:19:48Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Relier le suivi des objectifs au HUD du jeu",
-      "detail": "Je vérifie comment afficher une consigne quand la quête la révèle et cocher sa réussite, en conservant les modèles du jeu et sans rejouer les annonces après un chargement.",
-      "stamp": "2026-12-21T10:43:31Z",
-      "ref": "5fcdf9fb6cdd7213cf6a40564a1d4588ed614975"
+      "task": "Vérifier le premier tir après chargement",
+      "detail": "J’ai reproduit un tir qui traverse sa cible au tout premier instant après chargement. Je compare maintenant les sauvegardes de Linux et de Windows sous Wine, avec et sans délai avant le tir.",
+      "stamp": "2026-12-21T11:19:48Z",
+      "ref": "0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T11:19:48Z",
+      "tests",
+      "Objectifs de quête. 6 168 contrôles de mise en page sur 1 028 objectifs nommés, sans débordement aux trois largeurs testées.",
+      "0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea",
+      "fork"
+    ],
+    [
+      "2026-12-21T11:19:48Z",
+      "tests",
+      "Boussole. Vérification du passage par le nord sur 129 600 couples d’angles. Les deux branches sont disponibles à la revue.",
+      "cd922912984211a5cc336224ec53844dae9a9c48",
+      "fork"
+    ],
     [
       "2026-12-21T10:43:31Z",
       "release",
