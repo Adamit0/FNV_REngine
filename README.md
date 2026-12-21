@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Objectifs, boussole et reprise
+
+[Préversion v0.3.0-reperes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-reperes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/1974f21d6389e53bc5cba1c8b3b59ec0b674c19b)
+
+Le HUD annonce les consignes révélées et leur validation. La boussole situe les lieux proches. À la reprise, la première balle rencontre les créatures réactivées et un rechargement de la partie précédente ne déplace plus les munitions. Le guide PDF permet de vérifier ces comportements près de Goodsprings.
+
+- [Windows x64, ZIP](v0.3.0-reperes.1/REngine-Reperes-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-reperes.1/REngine-Reperes-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-reperes.1/Reperes-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-reperes.1/SHA256SUMS.txt)
+
+Quatre correctifs indépendants sur 04b51ee. [Objectifs](https://github.com/Adamit0/FNV_REngine/commit/0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea) · [Boussole](https://github.com/Adamit0/FNV_REngine/commit/cd922912984211a5cc336224ec53844dae9a9c48) · [Présence](https://github.com/Adamit0/FNV_REngine/commit/6dd159ed2568f7ad158ce44fe1eb772a1254a05d) · [Détente](https://github.com/Adamit0/FNV_REngine/commit/7d704abdba4a5523c8169da6ce99c5c01f4172ef).
+
+Préversion non signée du fork, sans fichiers du jeu. Vous devez disposer de votre propre installation. Essais sur une installation française partielle sous Linux et Wine. Windows natif reste à vérifier. Sur Vulkan logiciel, une capture à froid peut échouer sous charge, y compris sur le moteur de départ.
+
 ## Visée et rotations
 
 [Préversion v0.3.0-visee.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visee.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/5fcdf9fb6cdd7213cf6a40564a1d4588ed614975)
