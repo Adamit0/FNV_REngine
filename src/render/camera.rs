@@ -155,6 +155,8 @@ pub struct FrameUniform {
     pub sun_disc: [f32; 4],
     /// Teinte du brouillard, w = exposant qui courbe sa montée (`WTHR.FNAM`).
     pub fog_color: [f32; 4],
+    /// Lumière diffusée au loin en plein jour, w = extérieur.
+    pub haze: [f32; 4],
     /// Couleur de la directionnelle, w = contribution de la lune à l'éclairage.
     pub sunlight: [f32; 4],
     /// Couleur d'ambiance, w = pupilles (−1 arrêt, 0 auto, sinon diamètre relatif).
@@ -252,6 +254,7 @@ impl FrameUniform {
             horizon: [0.0; 4],
             sun_disc: [0.0; 4],
             fog_color: [0.0; 4],
+            haze: [0.0; 4],
             sunlight: [1.0, 1.0, 1.0, 0.0],
             ambient: [0.3, 0.3, 0.3, 0.0],
             fog_params: [0.0; 4],
@@ -346,6 +349,17 @@ impl FrameUniform {
         self.horizon = linear3(sky.horizon, 0.0);
         self.sun_disc = linear3(sky.sun_disc, 0.0);
         self.fog_color = linear3(sky.fog, sky.fog_power);
+        // Le WTHR clair donne un horizon presque blanc (221, 233, 236)
+        // et un brouillard bleu. En plein désert, la poussière renvoie aussi
+        // la lumière chaude du sol. Les brumes courtes gardent leur teinte.
+        let clear = ((sky.fog_range.1 - 40_000.0) / 120_000.0).clamp(0.0, 1.0);
+        self.haze[3] = f32::from(sky.key.is_none());
+        let dust = self.haze[3] * clear * clear * (3.0 - 2.0 * clear);
+        for (i, albedo) in [0.255, 0.18, 0.125].into_iter().enumerate() {
+            let fog = self.fog_color[i];
+            let sand = self.horizon[i] * sky.sunlight[i] * albedo + fog * 0.23;
+            self.haze[i] = fog + dust * (sand - fog);
+        }
         self.sunlight = [sky.sunlight[0], sky.sunlight[1], sky.sunlight[2], 0.0];
         self.ambient = [sky.ambient[0], sky.ambient[1], sky.ambient[2], 0.0];
         self.cloud_layers =
@@ -586,6 +600,41 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_air_warms_distant_terrain_without_replacing_local_fog() {
+        let mut frame = FrameUniform::new();
+        let mut sky = crate::game::sky::Atmosphere {
+            fog: [150. / 255., 168. / 255., 190. / 255.],
+            horizon: [221. / 255., 233. / 255., 236. / 255.],
+            sunlight: [1., 0.9, 0.7],
+            fog_range: (0., 200_000.),
+            ..Default::default()
+        };
+        frame.update_sky(&sky);
+        assert_eq!(frame.fog_color, linear3(sky.fog, sky.fog_power));
+        assert_eq!(frame.horizon, linear3(sky.horizon, 0.));
+        let [r, g, b, exterior] = frame.haze;
+        assert!(r > g && g > b && b > 0.);
+        assert_eq!(exterior, 1.);
+
+        // Changer de météo sur la même caméra ne laisse pas de teinte résiduelle.
+        sky.fog_range.1 = 10_000.;
+        frame.update_sky(&sky);
+        assert_eq!(frame.haze[..3], frame.fog_color[..3]);
+    }
+
+    #[test]
+    fn indoor_haze_is_disabled_even_without_a_fog_limit() {
+        let mut frame = FrameUniform::new();
+        frame.update_sky(&crate::game::sky::Atmosphere {
+            fog_range: (0., f32::INFINITY),
+            key: Some(0.35),
+            ..Default::default()
+        });
+        assert_eq!(frame.haze[3], 0.);
+        assert_eq!(frame.haze[..3], frame.fog_color[..3]);
+    }
 
     fn test_camera() -> Camera {
         let mut cam = Camera::spawn([0.0, 0.0, 0.0], 16.0 / 9.0, 1000.0);

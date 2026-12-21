@@ -403,6 +403,7 @@ struct Frame {
     horizon: vec4<f32>, // w = progression de la nuit extérieure
     sun_disc: vec4<f32>,
     fog_color: vec4<f32>,
+    haze: vec4<f32>, // rgb = brume lointaine de jour, w = extérieur
     sunlight: vec4<f32>, // w = éclairement lunaire, phase et visibilité comprises
     // rgb = ambiance, w = pupilles (-1 arrêt, 0 auto, sinon diamètre relatif)
     ambient: vec4<f32>,
@@ -436,6 +437,11 @@ struct Frame {
     water: array<vec4<f32>, 2>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
+
+// La nuit, la brume rejoint la teinte déjà assombrie par le climat.
+fn distant_air() -> vec3<f32> {
+    return mix(frame.haze.rgb, frame.fog_color.rgb, frame.horizon.w);
+}
 "#;
 
 /// Le ciel, dessiné sans aucune géométrie.
@@ -545,6 +551,16 @@ fn cloud_over(base: vec3<f32>, texel: vec4<f32>, tint: vec3<f32>, fade: f32) -> 
     return mix(base, texel.rgb * tint, texel.a * fade);
 }
 
+// Conserver la hauteur signée pour étaler la transition de part et
+// d'autre de l'horizon. Un pic à z = 0 dessinerait un trait horizontal
+// dès qu'une vallée ou la limite des cellules chargées découvre le ciel.
+fn lower_sky(height: f32, lower: vec3<f32>) -> vec3<f32> {
+    // La couleur WTHR de l'horizon ne fournit qu'une part de la lumière.
+    // Les rayons plongeants découvrent surtout la couleur du brouillard.
+    let air = mix(frame.fog_color.rgb, frame.horizon.rgb, 0.14);
+    return mix(air, lower, smoothstep(-0.38, 0.42, height));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> SceneOutput {
     let tan_half = frame.camera_right.w;
@@ -555,21 +571,10 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         + frame.camera_up.xyz * in.ndc.y * tan_half
     );
 
-    // --- Dégradé vertical ---
-    // Le ciel du jeu est décrit par trois couleurs étagées. La bande d'horizon doit rester
-    // serrée — au jour clair de la Mojave elle vaut (221, 233, 236), presque du blanc, et
-    // l'étaler sur un quart du ciel délave tout le bleu au-dessus — mais elle ne doit pas non
-    // plus s'arrêter net : un `smoothstep` a une dérivée nulle à ses deux bouts, ce qui posait
-    // une arête franche au sommet de la bande, visible comme un liseré blanc tout autour de
-    // l'horizon. Une décroissance exponentielle garde la bande aussi courte sans jamais finir.
+    // Les deux modes de ciel partagent le raccord sous l'horizon.
     let height = direction.z;
-    let low = mix(frame.horizon.rgb, frame.sky_lower.rgb, 1.0 - exp(-max(height, 0.0) * 26.0));
+    let low = lower_sky(height, frame.sky_lower.rgb);
     var color = mix(low, frame.sky_upper.rgb, 1.0 - exp(-max(height, 0.0) * 3.4));
-
-    // Sous l'horizon le ciel n'est jamais vu qu'à travers les trous du décor : on le referme sur
-    // la couleur du brouillard, celle-là même vers laquelle le relief lointain s'estompe, pour
-    // que la jonction ne se voie pas.
-    color = mix(color, frame.fog_color.rgb, 1.0 - smoothstep(-0.10, 0.0, height));
 
     // --- Étoiles ---
     // Elles s'ajoutent sous le ciel plutôt que par-dessus : une étoile ne se voit que là où le
@@ -1329,7 +1334,11 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // Diffusion avant : l'air éclairé de face renvoie la couleur du soleil.
             let toward_sun = max(dot(normalize(to_eye), frame.sun_direction.xyz), 0.0);
             let scatter = pow(toward_sun, 6.0) * frame.sun_direction.w;
-            let air = mix(frame.fog_color.rgb, frame.sun_disc.rgb, scatter * 0.6);
+            // La distance réelle est commune aux deux versions d'un bloc.
+            // La correction reste nulle dans la cellule proche et sous un toit.
+            let far = frame.haze.w * smoothstep(4096.0, 16384.0, distance);
+            let dust_air = mix(frame.fog_color.rgb, distant_air(), far);
+            let air = mix(dust_air, frame.sun_disc.rgb, scatter * mix(0.6, 0.25, far));
             lit = mix(lit, air, density);
         }
     }

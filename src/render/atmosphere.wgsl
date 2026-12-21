@@ -54,7 +54,7 @@ fn fs_atmosphere(in: VertexOutput) -> SceneOutput {
     let rayleigh = 0.75 * (1.0 + mu * mu);
     let depth = air_mass(altitude) - 1.0;
     let clarity = exp(-vec3<f32>(0.23, 0.30, 0.11) * depth);
-    let low = mix(frame.sky_lower.rgb * vec3<f32>(0.95, 1.09, 1.15), frame.horizon.rgb, exp(-altitude * 15.0));
+    let low = lower_sky(ray.z, frame.sky_lower.rgb * vec3<f32>(0.95, 1.09, 1.15));
     var color = mix(low, frame.sky_upper.rgb * (0.72 + 0.28 * rayleigh), clarity);
     color += vec3<f32>(0.010, 0.033, 0.093) * dusk * (1.0 - horizon);
 
@@ -121,6 +121,8 @@ fn fs_atmosphere(in: VertexOutput) -> SceneOutput {
     let low_cloud = textureSample(t_cloud_lower, s_wrap, v);
     color = lit_cloud(color, low_cloud, textureSample(t_cloud_lower, s_wrap, v + sunward).a,
                       lower.rgb, backlight, fade);
-    color = mix(frame.fog_color.rgb, color, smoothstep(-0.078, 0.016, ray.z));
+    // Sous le relief, éteindre les halos sans ramener la couche basse
+    // vers une couleur uniforme à la hauteur de l'horizon.
+    color = mix(low, color, smoothstep(-0.35, 0.0, ray.z));
     return SceneOutput(vec4<f32>(color, 1.0), vec4<f32>(0.0));
 }
