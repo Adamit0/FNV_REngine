@@ -480,6 +480,7 @@ OPTIONS
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
   --menu notes            avec --play, lire les notes du Pip-Boy (molette ou Page haut/bas)
+                           Entrée écoute ou arrête un holodisque, Espace affiche son texte
   --menu radio            avec --play, afficher les stations reçues par le Pip-Boy
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
@@ -2870,6 +2871,13 @@ impl App {
                     }
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                    if self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().notes() =>
+                {
+                    if let Some(id) = self.selected_note() {
+                        self.menu.tape.toggle(&mut self.audio, id, code == KeyCode::Space);
+                    }
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
                     if self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().radio() =>
                 {
                     let selected = self.menu.stations.get(self.menu.pipboy_view().row).copied();
@@ -3008,6 +3016,15 @@ impl App {
     /// -1 / 0 / +1 selon l'état des deux touches d'un axe.
     fn axis(&self, positive: KeyCode, negative: KeyCode) -> f32 {
         f32::from(self.pressed.contains(&positive)) - f32::from(self.pressed.contains(&negative))
+    }
+
+    fn selected_note(&self) -> Option<u32> {
+        let view = self.menu.pipboy_view();
+        if !self.world_loaded || self.menu.screen != Screen::Pipboy || !view.notes() {
+            return None;
+        }
+        let id = *self.scene.machine.player().notes.get(view.row)?;
+        matches!(self.scene.contents.notes.get(&id), Some(esm::Note::Recording { .. })).then_some(id)
     }
 
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
@@ -3250,7 +3267,11 @@ impl App {
             self.audio.set_hour(self.scene.sky.hour());
             self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);
         }
-        if self.world_loaded && matches!(self.menu.screen, Screen::Playing | Screen::Pipboy) {
+        let note = self.selected_note();
+        self.menu.tape.update(note, &mut self.audio, &self.scene.contents, self.vfs.as_ref());
+        if self.world_loaded && matches!(self.menu.screen, Screen::Playing | Screen::Pipboy)
+            && !self.menu.tape.playing()
+        {
             if self.menu.radio.tuned.is_some() {
                 self.scan_stations();
             }

@@ -126,6 +126,7 @@ pub enum Bus {
     Music,
     Interface,
     Speech,
+    Recording,
     Footstep,
 }
 
@@ -153,7 +154,7 @@ impl Levels {
                 Bus::Effect => self.effects,
                 Bus::Music => self.music,
                 Bus::Interface => self.interface,
-                Bus::Speech => self.speech,
+                Bus::Speech | Bus::Recording => self.speech,
                 Bus::Footstep => self.effects * self.footsteps,
             }
     }
@@ -466,6 +467,10 @@ impl Mixer {
                 }
             }
             Command::Start(start) => {
+                // Une lecture relancée remplace même la fin du fondu précédent.
+                if start.bus == Bus::Recording {
+                    self.voices.retain(|v| v.bus != Bus::Recording);
+                }
                 if self.voices.len() >= MAX_VOICES && !self.evict() {
                     self.dropped += 1;
                     return;
@@ -498,7 +503,7 @@ impl Mixer {
             .voices
             .iter()
             .enumerate()
-            .filter(|(_, v)| !v.looping && v.bus != Bus::Music)
+            .filter(|(_, v)| !v.looping && !matches!(v.bus, Bus::Music | Bus::Recording))
             .min_by(|a, b| {
                 let level = |v: &Voice| v.current[0].gain + v.current[1].gain;
                 level(a.1).total_cmp(&level(b.1))
@@ -517,7 +522,12 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let (rate, smoothing) = (self.rate, self.smoothing);
-        self.voices.retain_mut(|voice| voice.render(out, rate, smoothing));
+        // Le temps du monde est suspendu dans le Pip-Boy. Garder aussi le
+        // curseur de la radio et des répliques pendant l'écoute d'un holodisque.
+        let reading = self.voices.iter().any(|v| v.bus == Bus::Recording);
+        self.voices.retain_mut(|v| {
+            (reading && matches!(v.bus, Bus::Music | Bus::Speech)) || v.render(out, rate, smoothing)
+        });
     }
 }
 
@@ -554,6 +564,29 @@ mod tests {
             fade_in: 0.0,
             bus: Bus::Effect,
         })
+    }
+
+    #[test]
+    fn a_recording_leaves_the_radio_at_the_same_sample() {
+        let mut mixer = Mixer::new(RATE);
+        let mut music = start(clip(vec![0.25; 256], 1), [0.; 3]);
+        music.bus = Bus::Music;
+        music.falloff = None;
+        mixer.apply(Command::Start(music));
+        let mut block = [0.; 32];
+        mixer.render(&mut block);
+        let position = mixer.voices[0].cursor;
+        let mut tape = start(clip(vec![-0.5; 22], 1), [0.; 3]);
+        tape.bus = Bus::Recording;
+        tape.falloff = None;
+        mixer.apply(Command::Start(tape));
+        mixer.render(&mut block);
+        assert!(block.iter().any(|v| *v < 0.));
+        mixer.render(&mut block);
+        assert_eq!(mixer.voices.len(), 1);
+        assert_eq!(mixer.voices[0].cursor, position);
+        mixer.render(&mut block);
+        assert_eq!(mixer.voices[0].cursor, 2. * position);
     }
 
     #[test]

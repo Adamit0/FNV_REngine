@@ -903,6 +903,7 @@ pub const ITEM_KINDS: [ItemKind; 5] =
 pub enum Note {
     Text(String),
     Image(String),
+    Recording { topic: u32, speaker: u32 },
 }
 
 fn parse_note(body: &[u8]) -> Option<Note> {
@@ -913,6 +914,10 @@ fn parse_note(body: &[u8]) -> Option<Note> {
             (!text.trim().is_empty()).then(|| Note::Text(text.replace("\r\n", "\n").replace('\r', "\n")))
         }
         2 => string_subrecord(body, b"XNAM").filter(|s| !s.trim().is_empty()).map(Note::Image),
+        3 => Some(Note::Recording {
+            topic: u32_subrecord(body, b"TNAM").filter(|&id| id != 0)?,
+            speaker: u32_subrecord(body, b"SNAM").filter(|&id| id != 0)?,
+        }),
         _ => None,
     }
 }

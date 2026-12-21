@@ -19,6 +19,7 @@ use super::script::{PlayerState, QuestState};
 use super::tile::{Placement, TileId, Tiles, Value};
 
 pub mod maps;
+pub mod tape;
 
 /// FormID des capsules (`Caps001`), si le plugin ne les nomme pas.
 ///
@@ -219,6 +220,7 @@ pub struct DataView<'a> {
     pub stations: &'a [u32],
     pub tuned: Option<u32>,
     pub caption: &'a str,
+    pub tape: Option<&'a tape::Player>,
 }
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
@@ -978,6 +980,14 @@ impl DataPage {
                     (Some(Note::Image(path)), _, Some(image)) if tiles.library.image_size(path).is_some() => {
                         tiles.set(image, "filename", path.as_str());
                         item_type = 2.;
+                    }
+                    (Some(Note::Recording { .. }), _, _) => {
+                        if let Some(deck) = data.tape {
+                            item_type = self.recording(tiles, c.contents, deck, id);
+                            if item_type == 1. {
+                                reading = Some(id);
+                            }
+                        }
                     }
                     _ => {}
                 }
