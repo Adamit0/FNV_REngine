@@ -4,8 +4,9 @@
 
 Le moteur lit les données de Fallout New Vegas depuis l’installation Steam locale.
 Sous Linux, il recherche le jeu dans les emplacements habituels de Steam et de Steam
-Flatpak. Pour une autre bibliothèque ou une copie du jeu, indiquez le dossier
-`Data` avec `--data`. Ce chemin a la priorité.
+Flatpak. Sous Linux et Windows, il consulte aussi les bibliothèques déclarées par Steam
+sur les autres disques. Pour une copie du jeu ou pour choisir entre deux installations,
+indiquez le dossier `Data` avec `--data`. Ce chemin a la priorité.
 
 - `cargo run --release` ouvre le menu principal. Choisissez **Nouvelle partie**.
 - `cargo run --release -- --skip-intro --radius 2` commence directement chez Doc Mitchell
