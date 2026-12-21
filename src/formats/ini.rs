@@ -9,6 +9,7 @@
 //! introduits par `;`. Pas de guillemets, pas de continuation, pas d'échappement.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
 /// Le contenu d'un fichier INI, indexé par `(section, clé)` en minuscules.
@@ -22,7 +23,13 @@ impl Ini {
     /// tous les appelants ont une valeur de repli, et l'absence du fichier n'empêche pas de
     /// jouer.
     pub fn load(path: impl AsRef<Path>) -> Self {
-        std::fs::read(path).map(|bytes| Self::from_bytes(&bytes)).unwrap_or_default()
+        // Ce fichier vit au-dessus de Data, hors de l'index du VFS. Sous Linux,
+        // une casse différente suffisait à perdre les polices et la langue.
+        let mut bytes = Vec::new();
+        match crate::vfs::open_disk_file(path.as_ref()).and_then(|mut file| file.read_to_end(&mut bytes)) {
+            Ok(_) => Self::from_bytes(&bytes),
+            Err(_) => Self::default(),
+        }
     }
 
     fn from_bytes(bytes: &[u8]) -> Self {
@@ -135,6 +142,24 @@ fGrassFadeRange=1000.0
     fn lookup_ignores_case() {
         let ini = Ini::parse(SAMPLE);
         assert_eq!(ini.float("LANDSCAPE", "flandtexturetilingmult", 1.0), 2.0);
+    }
+
+    #[test]
+    fn a_mixed_case_ini_keeps_the_language_and_fonts() {
+        let root = std::env::temp_dir().join(format!("fnv-ini-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("Fallout_default.ini");
+        std::fs::write(
+            root.join("fALLOUT_Default.INI"),
+            b"[General]\nsLanguage=FRENCH\n[Fonts]\nsFontFile_1=texte.fnt\n",
+        ).unwrap();
+        let mixed = Ini::load(&path);
+        std::fs::write(&path, b"[General]\nsLanguage=ENGLISH\n").unwrap();
+        let exact = Ini::load(&path);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(mixed.get("General", "sLanguage"), Some("FRENCH"));
+        assert_eq!(mixed.get("Fonts", "sFontFile_1"), Some("texte.fnt"));
+        assert_eq!(exact.get("General", "sLanguage"), Some("ENGLISH"));
     }
 
     /// Une clé absente, une valeur illisible ou un fichier manquant retombent sur le défaut.

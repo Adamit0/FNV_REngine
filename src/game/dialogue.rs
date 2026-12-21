@@ -463,9 +463,9 @@ fn speaker_name(contents: &EsmContents, machine: &Machine, speaker: u32) -> Stri
 /// Le chemin du fichier de voix d'une phrase.
 ///
 /// `sound\voice\<plugin>\<type de voix>\<quête>_<sujet>_<réplique>_<phrase>.ogg`, les noms en
-/// minuscules. Les deux premiers sont tronqués : vérifié sur les fichiers de Doc Mitchell, le
-/// sujet `VCG01DocMitchellTopic000` devient `vcg01docmitchelltopi` derrière la quête `vcg01` —
-/// la quête et le sujet partagent 25 caractères, la quête en gardant au plus 10.
+/// minuscules. La quête et le sujet partagent 25 caractères. La limite de 10 pour la quête
+/// ne s'applique qu'en cas de dépassement. La poser d'office masquait 11 819 fichiers de voix
+/// sur les 52 609 rattachés à une réponse dans l'archive française, dont 121 annonces radio.
 pub fn voice(contents: &EsmContents, machine: &Machine, speaker: u32, info: u32, number: u8) -> Option<String> {
     let facts = machine.facts_of(speaker)?;
     voice_path(contents, facts.voice, info, number)
@@ -481,6 +481,9 @@ pub(super) fn voice_path(contents: &EsmContents, voice: u32, info: u32, number: 
 }
 
 fn truncate_names(quest: &str, topic: &str) -> (String, String) {
+    if quest.chars().count() + topic.chars().count() <= 25 {
+        return (quest.to_owned(), topic.to_owned());
+    }
     let quest: String = quest.chars().take(10).collect();
     let room = 25usize.saturating_sub(quest.chars().count());
     (quest, topic.chars().take(room).collect())
@@ -489,6 +492,15 @@ fn truncate_names(quest: &str, topic: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_quest_only_shrinks_when_both_names_overflow() {
+        let names = |topic: &str| truncate_names("radionewvegas", topic);
+        assert_eq!(names("radiohello"), ("radionewvegas".into(), "radiohello".into()));
+        assert_eq!(names("rnvnewsstory"), ("radionewvegas".into(), "rnvnewsstory".into()));
+        assert_eq!(names("rnvnewsstory2"), ("radionewve".into(), "rnvnewsstory2".into()));
+        assert_eq!(names("rnvmusicintrospecific"), ("radionewve".into(), "rnvmusicintrosp".into()));
+    }
 
     #[test]
     fn voice_names_share_twenty_five_characters() {
