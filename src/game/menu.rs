@@ -197,6 +197,8 @@ pub struct Menu {
     /// Entrée mise en évidence. Le son du survol ne doit se jouer qu'au moment où elle change,
     /// pas à chaque mouvement de souris.
     selected: usize,
+    /// Bouton de validation du nom, distinct des réponses derrière la fenêtre.
+    name_ok: Option<Rect>,
     /// Les zones que la souris peut désigner à la dernière image, et l'entrée de chacune.
     hot: Vec<(Rect, usize)>,
     /// Les sujets du dialogue ou les boutons de la boîte de message, sous la souris.
@@ -236,6 +238,7 @@ impl Menu {
             movie_size: [1280.0, 720.0],
             palette,
             selected: 0,
+            name_ok: None,
             hot: Vec::new(),
             talk_hot: Vec::new(),
             terminal: None,
@@ -412,6 +415,10 @@ impl Menu {
         self.talk_hot.iter().find(|(rect, _)| rect.contains(position)).map(|&(_, i)| i)
     }
 
+    pub fn name_ok_at(&self, position: [f32; 2]) -> bool {
+        self.name_ok.is_some_and(|rect| rect.contains(position))
+    }
+
     pub fn message_pages(&self) -> usize {
         self.interface.as_ref().and_then(|ui| ui.message.as_ref()).map_or(1, |m| m.pages)
     }
@@ -477,6 +484,7 @@ impl Menu {
     ) {
         list.clear();
         self.hot.clear();
+        self.name_ok = None;
 
         let [width, height] = ui::canvas_size(screen_size.0, screen_size.1);
         let canvas = Rect::new(0.0, 0.0, width, height);
@@ -542,7 +550,9 @@ impl Menu {
                 }
                 if let (Some(entry), Some(screen)) = (&hud_state.name_entry, interface.name.as_mut()) {
                     screen.update(tiles, entry);
-                    tiles.draw(screen.root, list, &colors, Placement::default());
+                    let hot = tiles.draw(screen.root, list, &colors, Placement::default());
+                    self.talk_hot.clear();
+                    self.name_ok = screen.ok_rect(&hot);
                 }
             }
             Screen::Main | Screen::Pause => {
@@ -799,6 +809,22 @@ mod tests {
         let mut m = Menu::new(Palette::default());
         m.go_to(screen);
         m
+    }
+
+    #[test]
+    fn a_name_is_confirmed_only_by_its_own_button() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.name_entry = Some(" Éloïse ".into());
+        app.cursor = [10.0, 10.0];
+        app.menu.talk_hot.push((Rect::new(0.0, 0.0, 20.0, 20.0), 0));
+        assert!(app.talk_click());
+        app.menu.name_ok = Some(Rect::new(80.0, 60.0, 40.0, 30.0));
+        assert!(app.talk_click());
+        assert_eq!(app.name_entry.as_deref(), Some(" Éloïse "));
+        app.cursor = [95.0, 72.0];
+        assert!(app.talk_click());
+        assert!(app.name_entry.is_none());
+        assert_eq!(app.character.name, "Éloïse");
     }
 
     /// Les couleurs viennent de la configuration du jeu, avec celles de New Vegas en repli.
