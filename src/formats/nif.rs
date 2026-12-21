@@ -1177,6 +1177,32 @@ pub struct NifParticleSystem {
     /// long du chemin, et les particules déjà nées restent où elles sont — ce qui donne
     /// exactement la traînée qu'on attend d'un tourbillon traversant la route.
     pub motion: Vec<NodeMotion>,
+    /// Vignettes de la texture, `[u, largeur, v, hauteur]` (`NiPSysData`, *Subtexture Offsets*).
+    ///
+    /// Une particule sur deux ne montre qu'**une case** de sa texture : sur les 1 579 tampons de
+    /// particules du jeu, 651 découpent la leur en 2 à 16 vignettes (283 en 4×4, 202 en 2×2,
+    /// 142 en 8). Sans elles chaque particule affichait la planche entière — quatre ou seize
+    /// volutes collées en paquet, ou un rectangle de flammes juxtaposées. Vide : la texture
+    /// entière, comme avant.
+    pub atlas: Vec<[f32; 4]>,
+    /// Rotation des particules dans le plan de l'écran (`NiPSysRotationModifier`, 343 fichiers
+    /// sur 388). `None` : elles restent droites.
+    pub spin: Option<ParticleSpin>,
+}
+
+/// Angle et vitesse de rotation au départ d'une particule, en radians et radians par seconde.
+///
+/// Mesuré sur les 1 387 modificateurs du jeu : la vitesse médiane est de 0,17 rad/s (dix degrés
+/// par seconde), et la moitié tire leur angle de départ dans ±π — un nuage de volutes toutes
+/// orientées pareil se repère au premier coup d'œil.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticleSpin {
+    pub speed: f32,
+    pub speed_variation: f32,
+    pub angle: f32,
+    pub angle_variation: f32,
+    /// La moitié des particules tourne dans l'autre sens.
+    pub random_sign: bool,
 }
 
 impl NifParticleSystem {
@@ -2002,6 +2028,8 @@ struct BlockIndex {
     modifiers: HashMap<usize, Modifier>,
     /// `NiPSysData` : index -> nombre maximal de particules vivantes.
     psys_capacity: HashMap<usize, u32>,
+    /// `NiPSysData` : index -> vignettes de la texture, quand il y en a plusieurs.
+    psys_atlas: HashMap<usize, Vec<[f32; 4]>>,
     /// `NiPSysEmitterCtlr` : (système visé, bloc du contrôleur, interpolateur qui porte le débit
     /// d'émission). Résolu après le survol : l'interpolateur peut venir plus loin dans le
     /// fichier, et le bloc du contrôleur sert à retrouver ses clés dans la séquence d'animation.
@@ -2115,6 +2143,7 @@ enum Modifier {
     Gravity([f32; 3]),
     GrowFade { grow_time: f32, fade_time: f32 },
     ColorCurve(ParticleColorCurve),
+    Spin(ParticleSpin),
 }
 
 /// Couleur et opacité d'une particule au fil de sa vie (`BSPSysSimpleColorModifier`).
@@ -2303,6 +2332,11 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             // dimensionne le tampon de particules du fichier.
             if let (Ok(_group_id), Ok(capacity)) = (c.read_i32(), c.read_u16()) {
                 idx.psys_capacity.insert(i, capacity as u32);
+            }
+            if type_name == "NiPSysData"
+                && let Some(atlas) = header.block_offsets.get(i).and_then(|&start| parse_atlas(c, start, header.block_sizes[i]))
+            {
+                idx.psys_atlas.insert(i, atlas);
             }
         } else if type_name == "NiPSysEmitterCtlr" {
             // À tester **avant** le préfixe `NiPSys` ci-dessous, qui l'avalerait : c'est un
@@ -2751,6 +2785,20 @@ fn parse_modifier(c: &mut Cursor, type_name: &str) -> Option<Modifier> {
             let _fade_generation = c.read_u16().ok()?;
             let plausible = |t: f32| t.is_finite() && (0.0..=600.0).contains(&t);
             (plausible(grow_time) && plausible(fade_time)).then_some(Modifier::GrowFade { grow_time, fade_time })
+        }
+
+        "NiPSysRotationModifier" => {
+            let speed = c.read_f32().ok()?;
+            let speed_variation = c.read_f32().ok()?;
+            let angle = c.read_f32().ok()?;
+            let angle_variation = c.read_f32().ok()?;
+            let random_sign = c.read_bool().ok()?;
+            // Suivent l'axe de rotation et son tirage, sans objet pour un quad face caméra.
+            let plausible = |v: f32| v.is_finite() && v.abs() <= 100.0;
+            [speed, speed_variation, angle, angle_variation]
+                .into_iter()
+                .all(plausible)
+                .then_some(Modifier::Spin(ParticleSpin { speed, speed_variation, angle, angle_variation, random_sign }))
         }
 
         _ if type_name.ends_with("Emitter") => parse_emitter(c, type_name).map(Modifier::Emitter),
@@ -4572,6 +4620,7 @@ fn build_particle_system(
     let mut grow_time = 0.0;
     let mut fade_time = 0.0;
     let mut color_curve = None;
+    let mut spin = None;
 
     for &reference in &system.modifiers {
         if reference < 0 {
@@ -4590,6 +4639,10 @@ fn build_particle_system(
             }
             Some(Modifier::ColorCurve(curve)) => {
                 color_curve = Some(*curve);
+                continue;
+            }
+            Some(Modifier::Spin(s)) => {
+                spin = Some(*s);
                 continue;
             }
             None => continue,
@@ -4655,7 +4708,32 @@ fn build_particle_system(
         emitter_mesh,
         alpha,
         motion: node_motion_chain(idx, system.index),
+        atlas: (system.data_ref >= 0)
+            .then(|| idx.psys_atlas.get(&(system.data_ref as usize)).cloned())
+            .flatten()
+            .unwrap_or_default(),
+        spin,
     })
+}
+
+/// Les vignettes d'un `NiPSysData`, lues à partir du début du bloc.
+///
+/// Sous Fallout 3 et New Vegas (*BS* 34), le tampon ne range **aucun** tableau par particule :
+/// les drapeaux « a des sommets », « a des rayons »… valent 1 mais rien ne suit. Le bloc fait
+/// donc 45 octets, plus 16 par vignette, et le nombre de vignettes est un **octet** à l'offset 43
+/// (vérifié sur les 1 579 tampons du jeu : tous retombent exactement sur leur taille).
+fn parse_atlas(c: &mut Cursor, start: usize, size: u32) -> Option<Vec<[f32; 4]>> {
+    const COUNT_AT: usize = 43;
+    c.seek(start + COUNT_AT).ok()?;
+    let count = c.read_u8().ok()? as usize;
+    if count < 2 || size as usize != COUNT_AT + 1 + 16 * count + 1 {
+        return None;
+    }
+    let atlas: Vec<[f32; 4]> = (0..count)
+        .map(|_| Some([c.read_f32().ok()?, c.read_f32().ok()?, c.read_f32().ok()?, c.read_f32().ok()?]))
+        .collect::<Option<_>>()?;
+    let plausible = |&[u, w, v, h]: &[f32; 4]| (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) && w > 0.0 && h > 0.0 && w <= 1.0 && h <= 1.0;
+    atlas.iter().all(plausible).then_some(atlas)
 }
 
 /// Ramène la surface de naissance d'un `NiPSysMeshEmitter` dans le repère de l'émetteur.
@@ -5903,5 +5981,27 @@ mod tests {
 
         let middle = curve.sample(0.5).expect("piste échantillonnable");
         assert!((middle[0] - 1.0).abs() < 1e-5, "{middle:?}");
+    }
+}
+
+#[cfg(test)]
+mod particles_on_data {
+    use super::*;
+
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_smoke_shows_one_tile_of_its_sheet_and_turns() {
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let model = parse(&vfs.read(r"meshes\effects\fxlightsmoke.nif").unwrap()).unwrap();
+        let smoke = &model.particle_systems[0];
+        // Une planche de 4×4 : seize cases d'un quart de côté, rangées ligne par ligne.
+        assert_eq!(smoke.atlas.len(), 16);
+        assert_eq!(smoke.atlas[0], [0.0, 0.25, 0.0, 0.25]);
+        assert_eq!(smoke.atlas[5], [0.25, 0.25, 0.25, 0.25]);
+        let spin = smoke.spin.expect("la fumée tourne sur elle-même");
+        assert!(spin.speed > 0.0 && spin.random_sign);
+        // La vapeur de Helios One n'a qu'une image : pas de planche.
+        let steam = parse(&vfs.read(r"meshes\effects\fxhelios_steam.nif").unwrap()).unwrap();
+        assert!(steam.particle_systems[0].atlas.is_empty());
     }
 }

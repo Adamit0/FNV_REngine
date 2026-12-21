@@ -1230,6 +1230,9 @@ pub struct Renderer {
     /// Six variantes : opaque / alpha / additif, x face arrière éliminée / double face.
     pipelines: [wgpu::RenderPipeline; PIPELINE_COUNT],
     water_pipeline: wgpu::RenderPipeline,
+    /// Particules douces, alpha puis additives : elles lisent la profondeur du décor, et ne se
+    /// dessinent donc que dans la passe reprise après les opaques (voir `water::resume`).
+    particle_pipelines: [wgpu::RenderPipeline; 2],
     water: water::Levels,
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
@@ -1555,6 +1558,8 @@ impl Renderer {
             push_constant_ranges: &[],
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
+        let particle_pipelines = [BlendMode::Alpha, BlendMode::Additive]
+            .map(|blend| make_particle_pipeline(&device, &water_layout, &model_shader, blend));
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
 
@@ -1575,6 +1580,7 @@ impl Renderer {
             debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
             pipelines,
             water_pipeline,
+            particle_pipelines,
             water: water::Levels::default(),
             sky_pipeline,
             atmosphere_pipeline,
@@ -2937,6 +2943,8 @@ impl Renderer {
 
         let mut current_pipeline = usize::MAX;
         let mut current_texture = None;
+        // La passe n'est reprise qu'une fois, par la première nappe ou la première particule.
+        let mut resumed = false;
         // L'eau reprend la passe avec une profondeur en lecture seule : tout ce qui l'écrit doit
         // être passé avant. Le tri par `Layer` ne suffit pas à le garantir, car les emplacements
         // des personnages (`reserve_cast`) s'ajoutent après lui, en fin de liste. Chez Doc, une
@@ -2951,20 +2959,28 @@ impl Renderer {
 
             let index = if group.layer == Layer::Water {
                 PIPELINE_COUNT
+            } else if group.particles.is_some() {
+                PIPELINE_COUNT + 1 + usize::from(group.blend == BlendMode::Additive)
             } else {
                 pipeline_index(group.blend, group.two_sided, group.layer.writes_depth())
             };
             if index != current_pipeline {
-                // Le tri par Layer rassemble toutes les nappes. Sans eau visible,
-                // aucune copie et aucune interruption de la passe principale.
-                if index == PIPELINE_COUNT {
-                    drop(pass);
-                    pass = water::resume(encoder, targets);
-                    pass.set_pipeline(&self.water_pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                // Le tri par Layer rassemble toutes les nappes, puis les transparences. Sans eau
+                // ni particule visible, aucune copie et aucune interruption de la passe principale.
+                if index >= PIPELINE_COUNT {
+                    if !resumed {
+                        drop(pass);
+                        pass = water::resume(encoder, targets);
+                        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+                        current_texture = None;
+                        resumed = true;
+                    }
+                    pass.set_pipeline(match index - PIPELINE_COUNT {
+                        0 => &self.water_pipeline,
+                        n => &self.particle_pipelines[n - 1],
+                    });
                     pass.set_bind_group(3, &targets.water.bind, &[]);
-                    pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                    current_texture = None;
                 } else {
                     pass.set_pipeline(&self.pipelines[index]);
                 }
@@ -3365,6 +3381,53 @@ fn scene_targets(blend: wgpu::BlendState, writes_surface: bool) -> [Option<wgpu:
             },
         }),
     ]
+}
+
+/// Un pipeline de particules douces : double face, profondeur lue sans être écrite, et le
+/// quatrième groupe de liaisons de l'eau pour lire celle du décor.
+fn make_particle_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    blend: BlendMode,
+) -> wgpu::RenderPipeline {
+    let additive = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Particules douces"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: "vs_main",
+            buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: "fs_particle",
+            targets: &scene_targets(
+                match blend {
+                    BlendMode::Additive => additive,
+                    _ => wgpu::BlendState::ALPHA_BLENDING,
+                },
+                false,
+            ),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(depth_state(false)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+    })
 }
 
 fn make_model_pipeline(

@@ -20,7 +20,7 @@
 //! inutilisés reçoivent une matrice nulle, donc des triangles dégénérés que le GPU rejette.
 
 use crate::formats::nif::{
-    self, EmitterShape, FloatTrack, NifParticleSystem, NodeMotion, ParticleColorCurve,
+    self, EmitterShape, FloatTrack, NifParticleSystem, NodeMotion, ParticleColorCurve, ParticleSpin,
 };
 
 use super::shaders::{self, InstanceRaw, ModelVertex};
@@ -32,6 +32,11 @@ struct Particle {
     age: f32,
     life: f32,
     radius: f32,
+    /// Vignette de la texture montrée par cette particule, tirée à sa naissance.
+    frame: u16,
+    /// Angle dans le plan de l'écran, et sa vitesse, en radians et radians par seconde.
+    angle: f32,
+    spin: f32,
 }
 
 /// Générateur pseudo-aléatoire xorshift.
@@ -114,6 +119,11 @@ pub struct ParticleSystem {
     /// Particules par seconde, déduite de la capacité et de la durée de vie.
     birth_rate: f32,
     capacity: usize,
+    /// Vignettes de la texture (`[u, largeur, v, hauteur]`), et la rotation des particules.
+    atlas: Vec<[f32; 4]>,
+    spin: Option<ParticleSpin>,
+    /// Drapeaux de matériau de chaque particule : additive ou non, éclairée ou non.
+    flags: u32,
 
     particles: Vec<Particle>,
     /// Fraction de particule restant à faire naître, reportée d'une image à l'autre : sans elle,
@@ -197,6 +207,9 @@ impl ParticleSystem {
                 .unwrap_or(f32::INFINITY)
                 .min(capacity as f32 / system.max_life()),
             capacity,
+            atlas: system.atlas.clone(),
+            spin: system.spin,
+            flags: particle_flags(system),
             particles: Vec::with_capacity(capacity),
             pending: 0.0,
             // La position dans le monde sert de graine : deux exemplaires du même effet posés à
@@ -265,6 +278,7 @@ impl ParticleSystem {
         while i < self.particles.len() {
             let p = &mut self.particles[i];
             p.age += dt;
+            p.angle += p.spin * dt;
             if p.age >= p.life {
                 self.particles.swap_remove(i);
                 continue;
@@ -324,6 +338,21 @@ impl ParticleSystem {
         let speed = (self.speed + self.rng.signed() * self.speed_variation).max(0.0);
         let life = (self.life_span + self.rng.signed() * self.life_span_variation).max(0.05);
         let radius = (self.radius + self.rng.signed() * self.radius_variation).max(0.5);
+        // Tirés après le reste, et seulement s'ils servent : un système sans vignettes ni
+        // rotation garde exactement la même suite de particules qu'avant.
+        let frame = match self.atlas.len() {
+            0 | 1 => 0,
+            n => ((self.rng.unit() * n as f32) as usize).min(n - 1) as u16,
+        };
+        let (angle, spin) = match self.spin {
+            None => (0.0, 0.0),
+            Some(s) => {
+                let angle = s.angle + self.rng.signed() * s.angle_variation;
+                let speed = s.speed + self.rng.signed() * s.speed_variation;
+                let sign = if s.random_sign && self.rng.unit() < 0.5 { -1.0 } else { 1.0 };
+                (angle, speed * sign)
+            }
+        };
 
         Particle {
             position: self.to_world(local_position),
@@ -334,6 +363,9 @@ impl ParticleSystem {
             age: 0.0,
             life,
             radius,
+            frame,
+            angle,
+            spin,
         }
     }
 
@@ -402,7 +434,7 @@ impl ParticleSystem {
                         [self.origin[0], self.origin[1], self.origin[2], 1.0],
                     ],
                     alpha_threshold: 0.0,
-                    flags: shaders::MATERIAL_UNLIT,
+                    flags: self.flags,
                     tint: [0; 4],
                     ..Default::default()
                 };
@@ -411,17 +443,25 @@ impl ParticleSystem {
 
             let size = p.radius * self.growth(p) * 2.0;
             let color = self.color_at(p);
+            // La rotation tourne les deux axes de l'écran l'un vers l'autre : le quad reste face
+            // caméra, seule son orientation dans ce plan change.
+            let (sin, cos) = p.angle.sin_cos();
+            let across: [f32; 3] = std::array::from_fn(|k| (right[k] * cos + up[k] * sin) * size);
+            let along: [f32; 3] = std::array::from_fn(|k| (up[k] * cos - right[k] * sin) * size);
+            let [u, width, v, height] = self.atlas.get(p.frame as usize).copied().unwrap_or([0.0, 1.0, 0.0, 1.0]);
 
             *instance = InstanceRaw {
                 model_matrix: [
-                    [right[0] * size, right[1] * size, right[2] * size, 0.0],
-                    [up[0] * size, up[1] * size, up[2] * size, 0.0],
+                    [across[0], across[1], across[2], 0.0],
+                    [along[0], along[1], along[2], 0.0],
                     [0.0, 0.0, 0.0, 0.0],
                     [p.position[0], p.position[1], p.position[2], 1.0],
                 ],
                 alpha_threshold: 0.0,
-                flags: shaders::MATERIAL_UNLIT,
+                flags: self.flags,
                 tint: color.map(to_u8),
+                uv_matrix: [width, 0.0, 0.0, height],
+                uv_offset: [u, v],
                 ..Default::default()
             };
         }
@@ -496,6 +536,22 @@ pub fn quad_mesh() -> (Vec<ModelVertex>, Vec<u32>) {
         })
         .collect();
     (vertices, vec![0, 1, 2, 0, 2, 3])
+}
+
+/// Les drapeaux de matériau des particules d'un système.
+///
+/// Un système additif **émet** sa lumière — flammes, étincelles, halos — et le brouillard doit
+/// l'éteindre au loin au lieu de la griser : sans le drapeau additif, les feux de camp lointains
+/// se couvraient du gris du brouillard ajouté au fond, et brillaient d'autant plus qu'ils
+/// étaient loin. Un système mélangé par alpha **cache** ce qu'il y a derrière : fumée, vapeur,
+/// poussière. Celui-là reçoit la lumière de la scène, même quand son matériau se dit « sans
+/// éclairage » — c'est le cas de la vapeur de Helios One, qui sinon restait blanche en pleine
+/// nuit.
+pub fn particle_flags(system: &NifParticleSystem) -> u32 {
+    match system.additive {
+        true => shaders::MATERIAL_PARTICLE | shaders::MATERIAL_UNLIT | shaders::MATERIAL_ADDITIVE,
+        false => shaders::MATERIAL_PARTICLE,
+    }
 }
 
 // --- Utilitaires ----------------------------------------------------------------------------
@@ -603,6 +659,8 @@ mod tests {
             emitter_mesh: Vec::new(),
             alpha: FloatTrack::default(),
             motion: Vec::new(),
+            atlas: Vec::new(),
+            spin: None,
         }
     }
 

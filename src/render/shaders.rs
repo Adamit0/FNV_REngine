@@ -193,6 +193,10 @@ pub const MATERIAL_SWAY: u32 = 0x20;
 /// double. Voir `NifMaterial::tint`.
 pub const MATERIAL_TINTED: u32 = 0x40;
 
+/// Une particule : un quad face caméra, sans normale propre. Éclairée, elle est traitée comme un
+/// petit volume plutôt qu'une surface (voir le shader).
+pub const MATERIAL_PARTICLE: u32 = 0x80;
+
 /// Une instance à dessiner : sa transformation monde, plus les réglages de son matériau.
 ///
 /// Faire voyager ces réglages avec l'instance plutôt que dans un uniform par matériau évite un
@@ -720,6 +724,7 @@ const FLAG_BORDER: u32 = 16u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
+const FLAG_PARTICLE: u32 = 128u;
 
 // Bruit commun au brouillard et au terrain (ground.wgsl).
 fn hash21(p: vec2<f32>) -> f32 {
@@ -1050,6 +1055,33 @@ fn vs_main(model: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> SceneOutput {
+    return shade_model(in);
+}
+
+/// Distance sur laquelle une particule s'efface en approchant du décor derrière elle, en
+/// unités : un peu moins d'un mètre et demi.
+const SOFT_RANGE: f32 = 96.0;
+
+// Particules douces. Un quad de fumée qui traverse le sol ou un mur s'y coupait net, en une
+// ligne droite qui trahit la carte postale ; la poussière posée au ras du désert en dessinait
+// une à chaque particule. On compare donc la profondeur du fragment à celle du décor déjà
+// dessiné derrière lui — la passe de l'eau la tient en lecture seule — et la particule
+// s'efface à mesure que l'écart se referme.
+@fragment
+fn fs_particle(in: VertexOutput) -> SceneOutput {
+    var out = shade_model(in);
+    let nf = frame.view_params.xy;
+    let here = nf.x * nf.y / (nf.y - in.clip_position.z * (nf.y - nf.x));
+    let soft = clamp((water_z(vec2<i32>(in.clip_position.xy)) - here) / SOFT_RANGE, 0.0, 1.0);
+    if ((in.flags & FLAG_ADDITIVE) != 0u) {
+        out.color = vec4<f32>(out.color.rgb * soft, out.color.a);
+    } else {
+        out.color.a *= soft;
+    }
+    return out;
+}
+
+fn shade_model(in: VertexOutput) -> SceneOutput {
     // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
     // de sens que si les quatre du bloc les évaluent.
     let ddx = dpdx(in.uv);
@@ -1126,6 +1158,22 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
+    } else if ((in.flags & FLAG_PARTICLE) != 0u) {
+        // Fumée, vapeur, poussière : un quad sans normale, qui figure un petit volume. Toute sa
+        // surface voit le ciel, et la moitié environ voit l'astre — d'où une directionnelle à
+        // demi, plus la diffusion avant qui allume une volute vue à contre-jour. Sans cela la
+        // fumée gardait la couleur de sa texture à toute heure : blanche en pleine nuit.
+        let toward = normalize(in.world_position - frame.camera_pos.xyz);
+        let glow = pow(max(dot(toward, frame.sun_direction.xyz), 0.0), 6.0);
+        // Faute de normale, rien n'éteint l'astre quand il passe sous l'horizon : c'est sa hauteur
+        // qui s'en charge, à demi au ras du sol et nulle six degrés plus bas. Sans elle le
+        // soleil couché éclairait encore la vapeur de Helios One en pleine nuit.
+        let sun_seen = clamp(frame.sun_direction.z * 5.0 + 0.5, 0.0, 1.0);
+        let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
+        let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.moon.w * MOONLIGHT * moon_seen;
+        let lamps = local_lights(in.world_position, -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0));
+        ambient_term = base.rgb * frame.ambient.rgb;
+        lit = ambient_term + base.rgb * (frame.sunlight.rgb * direct * SUN_GAIN + lamps.diffuse);
     } else {
         let geometric = normalize(in.world_normal);
         var n = geometric;

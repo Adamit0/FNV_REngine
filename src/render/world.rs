@@ -3295,7 +3295,7 @@ pub fn load_world(
                     // Un quad orienté face caméra n'a pas d'orientation propre fiable : on
                     // désactive le culling plutôt que de dépendre du sens des sommets.
                     two_sided: true,
-                    instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_UNLIT); capacity],
+                    instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
                     instance_spheres: vec![sphere; capacity],
                     mobile: Vec::new(),
                     particles: Some(simulation),
@@ -3961,7 +3961,7 @@ pub fn load_single_mesh(
 
     for system in &model.particle_systems {
         println!(
-            "[Demo]   système de particules : {} particules, débit {}, rayon {:.0}, vie {:.1}s, vitesse {:.0}, émetteur {}, {}, texture {}",
+            "[Demo]   système de particules : {} particules, débit {}, rayon {:.0}, vie {:.1}s, vitesse {:.0}, émetteur {}, {}, {} vignette(s), rotation {}, {}, texture {}",
             system.max_particles,
             match system.birth_rate {
                 Some(rate) => format!("{rate:.1}/s"),
@@ -3987,6 +3987,12 @@ pub fn load_single_mesh(
                 ),
                 None => format!("sans dégradé, opacité {:.2}", system.color[3]),
             },
+            system.atlas.len().max(1),
+            match system.spin {
+                Some(s) => format!("{:.2}±{:.2} rad/s", s.speed, s.speed_variation),
+                None => "aucune".to_string(),
+            },
+            if system.additive { "additif" } else { "éclairé" },
             system.texture.as_deref().unwrap_or("(aucune)")
         );
         for stage in &system.motion {
@@ -4021,7 +4027,7 @@ pub fn load_single_mesh(
             blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
             layer: super::Layer::Translucent,
             two_sided: true,
-            instances: vec![shaders::identity_instance(0.0, shaders::MATERIAL_UNLIT); capacity],
+            instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
             instance_spheres: vec![sphere; capacity],
             mobile: Vec::new(),
             particles: Some(simulation),
