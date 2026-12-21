@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T07:41:42Z",
+  "updated": "2026-12-21T07:56:56Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Comparer les niveaux de lissage",
-      "detail": "Les coiffures sont contrôlées avec et sans chapeau. Les essais de lissage portent sur les contours, les raccords et le temps de rendu.",
-      "stamp": "2026-12-21T07:41:42Z",
-      "ref": "8c0336c8ea9f67c4846cd684876556b27353d552"
+      "task": "Rejouer les scènes après les nouvelles poses",
+      "detail": "Le lissage est réglable dans Affichage. Les deux branches sont testées ensemble avec les bras en vue subjective.",
+      "stamp": "2026-12-21T07:56:56Z",
+      "ref": "6f2d0bd8f280b635e6a7b7783048435db0e027ad"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T07:56:56Z",
+      "tests",
+      "Les 38 lancements de mesure en série ont abouti. Les niveaux Origine, Moyenne et Élevée ont été comparés à Goodsprings et chez Doc.",
+      "6f2d0bd8f280b635e6a7b7783048435db0e027ad",
+      "fork"
+    ],
+    [
+      "2026-12-21T07:56:56Z",
+      "code",
+      "Les bras en vue subjective sont sur la branche principale de Pain. Les deux correctifs s’appliquent sans conflit.",
+      "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
+      "amont"
+    ],
     [
       "2026-12-21T07:41:42Z",
       "tests",
