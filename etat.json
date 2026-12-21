@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T11:38:03Z",
+  "updated": "2026-12-21T11:48:45Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier les interactions au puits de Goodsprings",
-      "detail": "Je vérifie que la touche E conserve les actions prévues par les scripts tout en écartant les conversations impossibles. Le prototype reste en essai local.",
-      "stamp": "2026-12-21T11:38:03Z",
+      "task": "Reprendre la scène chez Doc sans perdre les consignes",
+      "detail": "Je vérifie la position et la vitesse du joueur sur le canapé. Je compare aussi les consignes de Doc avant et après deux chargements aux étapes 80, 110 et 115.",
+      "stamp": "2026-12-21T11:48:45Z",
       "ref": "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T11:48:45Z",
+      "tests",
+      "Sur la dernière préversion, le joueur reprend debout après une sauvegarde assise. L’essai mesure le décalage de la caméra et la chute qui suit.",
+      "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b",
+      "fork"
+    ],
     [
       "2026-12-21T11:38:03Z",
       "release",
