@@ -37,7 +37,16 @@ pub enum Cue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub topic: u32,
+    info: u32,
     pub text: String,
+}
+
+impl Choice {
+    fn read(contents: &EsmContents, topic: u32, info: u32) -> Option<Self> {
+        let prompt = &contents.infos.get(&info)?.prompt;
+        let text = if prompt.is_empty() { &contents.topics.get(&topic)?.text } else { prompt };
+        Some(Self { topic, info, text: text.clone() })
+    }
 }
 
 /// La phrase qui se dit.
@@ -105,6 +114,25 @@ pub struct Dialogue {
     pub cue: Option<Cue>,
 }
 
+/// Seules les références voyagent avec la partie. La langue, la voix et le
+/// mouvement des lèvres viennent de l'installation qui la reprend.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct DialogueSave {
+    known: HashSet<u32>,
+    pending: VecDeque<(u32, u32, u32)>,
+    current: Option<SavedTurn>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedTurn {
+    speaker: u32,
+    target: u32,
+    menu: bool,
+    line: Option<(u32, usize)>,
+    choices: Vec<(u32, u32)>,
+    selected: usize,
+}
+
 /// Le texte affiché seul se lit à cette vitesse, en caractères par seconde, quand la phrase n'a
 /// pas de voix enregistrée.
 const READING_SPEED: f32 = 15.0;
@@ -136,6 +164,65 @@ impl Dialogue {
             current: None,
             cue: None,
         }
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<DialogueSave> {
+        if self.current.is_none() && self.pending.is_empty() && self.known.is_empty() {
+            return None;
+        }
+        Some(DialogueSave {
+            known: self.known.clone(),
+            pending: self.pending.clone(),
+            current: self.current.as_ref().map(|c| SavedTurn {
+                speaker: c.speaker, target: c.target, menu: c.menu,
+                line: c.line.as_ref().map(|l| (l.info, l.response)),
+                choices: c.choices.iter().map(|v| (v.topic, v.info)).collect(),
+                selected: c.selected,
+            }),
+        })
+    }
+
+    /// Un choix déjà offert ne doit pas relancer les tirages de ses conditions.
+    /// Une phrase reprend au début de son audio, sans rejouer le script de début.
+    pub(crate) fn restore(
+        &mut self, saved: DialogueSave, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem,
+    ) {
+        self.known = saved.known;
+        self.known.retain(|id| contents.topics.contains_key(id));
+        self.pending = saved.pending;
+        self.pending.retain(|&(who, topic, _)| machine.can_target(who) && contents.topics.contains_key(&topic));
+        let Some(turn) = saved.current else { return };
+        let speaker = turn.speaker;
+        if machine.base_of(speaker) == 0 || !machine.can_target(speaker) {
+            return;
+        }
+        let mut choices = Vec::new();
+        let mut selected = 0;
+        for (i, (topic, info)) in turn.choices.into_iter().enumerate() {
+            if contents.infos.get(&info).is_some_and(|r| r.topic == topic)
+                && contents.topics.contains_key(&topic)
+                && let Some(choice) = Choice::read(contents, topic, info)
+            {
+                if i == turn.selected {
+                    selected = choices.len();
+                }
+                choices.push(choice);
+            }
+        }
+        if turn.line.is_none() && (choices.is_empty() || !turn.menu) {
+            return;
+        }
+        self.current = Some(Conversation {
+            speaker, target: turn.target, name: speaker_name(contents, machine, speaker),
+            menu: turn.menu, line: None, choices, selected,
+        });
+        if let Some((info, response)) = turn.line
+            && (!machine.said(info) || !self.speak(info, response, contents, machine, vfs))
+        {
+            self.end(machine);
+            return;
+        }
+        machine.set_talking(speaker);
     }
 
     /// Le menu de dialogue est-il ouvert ? Le jeu est alors en mode menu : les scripts de
@@ -412,12 +499,7 @@ impl Dialogue {
             .iter()
             .filter_map(|&topic| {
                 let info = self.pick(topic, speaker, target, contents, machine)?;
-                let prompt = &contents.infos[&info].prompt;
-                let text = match prompt.is_empty() {
-                    true => contents.topics.get(&topic)?.text.clone(),
-                    false => prompt.clone(),
-                };
-                Some(Choice { topic, text })
+                Choice::read(contents, topic, info)
             })
             .collect()
     }
@@ -492,6 +574,77 @@ fn truncate_names(quest: &str, topic: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conversation() -> (EsmContents, Machine, Dialogue) {
+        use crate::formats::esm::{Info, Topic, dialogue::Response};
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.insert("jeton".into(), 99);
+        for (topic, info) in [(1, 11), (2, 12), (3, 13)] {
+            esm.topics.insert(topic, Topic {
+                text: format!("Sujet {topic}"), infos: vec![info], ..Default::default()
+            });
+            esm.infos.insert(info, Info {
+                topic, responses: vec![Response { text: format!("Texte {info}"), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+        let opening = esm.infos.get_mut(&11).unwrap();
+        opening.choices = vec![2, 3];
+        opening.adds = vec![2];
+        opening.begin = "player.AddItem Jeton 1".into();
+        opening.end = "player.AddItem Jeton 2".into();
+        let mut machine = Machine::load(&esm);
+        let player = machine.player_form();
+        let mut d = Dialogue::new(&esm);
+        assert!(d.snapshot().is_none());
+        assert!(d.converse(player, player, 1, &esm, &mut machine, &VirtualFileSystem::default()));
+        (esm, machine, d)
+    }
+
+    #[test]
+    fn a_line_resumes_without_repeating_its_script() {
+        let (esm, mut machine, mut dialogue) = conversation();
+        let vfs = VirtualFileSystem::default();
+        let player = machine.player_form();
+        dialogue.say(player, 2, player);
+        let mut after = Dialogue::new(&esm);
+        after.restore(dialogue.snapshot().unwrap(), &esm, &mut machine, &vfs);
+        assert_eq!(after.pending.front(), Some(&(player, 2, player)));
+        assert_eq!(machine.player().inventory.get(&99), Some(&1));
+        assert_eq!(after.current.as_ref().unwrap().line.as_ref().unwrap().info, 11);
+        after.skip(&esm, &mut machine, &vfs);
+        assert_eq!(machine.player().inventory.get(&99), Some(&3));
+    }
+
+    #[test]
+    fn a_saved_choice_keeps_its_selection_and_reads_the_current_language() {
+        let (mut esm, mut machine, mut dialogue) = conversation();
+        let vfs = VirtualFileSystem::default();
+        dialogue.skip(&esm, &mut machine, &vfs);
+        dialogue.select(1);
+        let data = serde_json::to_string(&dialogue.snapshot().unwrap()).unwrap();
+        assert!(!data.contains("Sujet"));
+        esm.infos.get_mut(&13).unwrap().prompt = "Réponse".into();
+        let mut after = Dialogue::new(&esm);
+        after.restore(serde_json::from_str(&data).unwrap(), &esm, &mut machine, &vfs);
+        assert!(after.known.contains(&2));
+        let current = after.current.as_ref().unwrap();
+        assert_eq!(current.selected, 1);
+        assert_eq!(current.choices[1].text, "Réponse");
+        after.choose(&esm, &mut machine, &vfs);
+        assert!(machine.said(13) && !machine.said(12));
+
+        // Un sujet disparu ne décale pas la sélection. Sans réponse, aucun menu bloqué.
+        esm.topics.remove(&2);
+        let mut fewer = Dialogue::new(&esm);
+        fewer.restore(serde_json::from_str(&data).unwrap(), &esm, &mut machine, &vfs);
+        let current = fewer.current.unwrap();
+        assert_eq!(current.choices[current.selected].topic, 3);
+        esm.topics.remove(&3);
+        let mut empty = Dialogue::new(&esm);
+        empty.restore(serde_json::from_str(&data).unwrap(), &esm, &mut machine, &vfs);
+        assert!(empty.current.is_none());
+    }
 
     #[test]
     fn a_long_quest_only_shrinks_when_both_names_overflow() {
@@ -621,19 +774,34 @@ mod tests {
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_doc_mitchell_scene_runs_to_its_end() {
+        doc_mitchell_scene(false);
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_doc_mitchell_resumes_mid_sentence_and_mid_question() {
+        doc_mitchell_scene(true);
+    }
+
+    fn doc_mitchell_scene(resume: bool) {
         use crate::game::script::{Effect, Frame};
         let data = crate::vfs::installed_data();
         let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
         let vfs = VirtualFileSystem::mount(data).unwrap();
-        let mut machine = Machine::load(&contents);
         let id = |name: &str| contents.forms_by_name[name];
         let here = id("gsdocmitchellhouse");
         let room = &contents.interiors[&here];
-        for r in room.references.iter().chain(&room.actors) {
-            if let Some(&script) = contents.object_scripts.get(&r.base_id) {
-                machine.place(r, script);
+        let load = || {
+            let mut machine = Machine::load(&contents);
+            for r in room.references.iter().chain(&room.actors) {
+                if let Some(&script) = contents.object_scripts.get(&r.base_id) {
+                    machine.place(r, script);
+                }
             }
-        }
+            machine
+        };
+        let mut machine = load();
+        let (mut line, mut question) = (false, false);
         let script_name = |form: u32| {
             contents.forms_by_name.iter().find(|&(_, &f)| f == form).map(|(n, _)| n.clone()).unwrap_or_default()
         };
@@ -712,9 +880,25 @@ mod tests {
             if dialogue.current.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.elapsed > 0.5) {
                 dialogue.skip(&contents, &mut machine, &vfs);
             }
+            if resume && (80..90).contains(&stage)
+                && let Some(c) = &dialogue.current
+                && ((!line && c.line.is_some()) || (!question && !c.choices.is_empty()))
+            {
+                line |= c.line.is_some();
+                question |= !c.choices.is_empty();
+                let choices = c.choices.clone();
+                let data = serde_json::to_vec(&(machine.snapshot(), dialogue.snapshot().unwrap())).unwrap();
+                let (state, turn) = serde_json::from_slice(&data).unwrap();
+                machine = load();
+                machine.restore(state);
+                dialogue = Dialogue::new(&contents);
+                dialogue.restore(turn, &contents, &mut machine, &vfs);
+                assert_eq!(dialogue.current.as_ref().unwrap().choices, choices);
+            }
             dialogue.choose(&contents, &mut machine, &vfs);
         }
         println!("étapes : {stages:?}, {spoken} phrases dites avec leur voix");
+        assert!(!resume || (line && question));
         assert!(stages.contains(&90), "le test psychologique se termine");
         assert!(stages.contains(&200), "la quête s'achève : {stages:?}");
     }

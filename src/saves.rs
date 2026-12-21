@@ -32,6 +32,10 @@ struct Info {
 struct State {
     character: Character,
     machine: script::MachineSave,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dialogue: Option<crate::game::dialogue::DialogueSave>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speaker_seat: Option<u32>,
     elapsed: u64,
     location: String,
     cell: u32,
@@ -323,6 +327,8 @@ mod tests {
         let mut state = State {
             character: Character::from_stats(&esm, "André".into(), 3, [5; 7]),
             machine,
+            dialogue: None,
+            speaker_seat: None,
             elapsed: 3661,
             location: "Abri".into(),
             cell: 0x123,
@@ -511,6 +517,9 @@ impl App {
             hour: self.scene.sky.hour(),
             character: self.character.clone(),
             machine: self.scene.machine.snapshot(),
+            dialogue: self.dialogue.as_ref().and_then(|d| d.snapshot()),
+            speaker_seat: self.dialogue.as_ref().and_then(|d| d.current.as_ref())
+                .map(|c| self.scene.machine.furniture_of(c.speaker)).filter(|&form| form != 0),
             hidden: self.hidden.clone(),
             seat: self.seated.filter(|&(_, pos)| !god && pos == feet).map(|(form, _)| form),
             markers: Some(self.discoveries.known.clone()),
@@ -715,6 +724,21 @@ impl App {
             self.menu.radio.tune(&mut self.audio, Some(form));
         }
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
+        if let (Some(saved), Some(dialogue), Some(vfs)) = (s.dialogue, &mut self.dialogue, &self.vfs) {
+            dialogue.restore(saved, &self.scene.contents, &mut self.scene.machine, vfs);
+            // Le menu suspend les déplacements. Sans son siège, le locuteur
+            // resterait à son point de départ jusqu'à la fin du dialogue.
+            if let (Some(turn), Some(form)) = (&dialogue.current, s.speaker_seat)
+                && turn.speaker != self.scene.machine.player_form()
+                && !self.hidden.contains(&form) && self.scene.machine.is_present(form)
+                && self.scene.reachables().get(form).is_some_and(|item| &item.kind == b"FURN")
+            {
+                self.scene.machine.sit(turn.speaker, form);
+            }
+            if dialogue.menu_open() {
+                self.set_mouse_capture(false);
+            }
+        }
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
         self.player.feet = s.feet;
         self.player.vertical_speed = s.vertical;

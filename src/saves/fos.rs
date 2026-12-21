@@ -517,6 +517,8 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
     let state = State {
         character,
         machine,
+        dialogue: None,
+        speaker_seat: None,
         elapsed,
         location: info.location,
         cell: if place == MOJAVE { 0 } else { place },
