@@ -281,6 +281,34 @@ pub(crate) struct Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_cancels_a_reload_and_releases_the_trigger() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, crate::esm::Weapon {
+            ammo: 2, clip: 5, automatic: true, ..Default::default()
+        });
+        app.scene.machine = script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        app.scene.machine.give(2, 8);
+        app.scene.machine.set_weapon_out(false);
+        let saved = app.scene.machine.snapshot();
+
+        app.trigger(true);
+        assert!(app.scene.machine.player().weapon_out);
+        app.ready_or_reload();
+        app.begin_restore();
+        app.scene.machine.restore(saved);
+        app.tick_weapon(2.);
+
+        let player = app.scene.machine.player();
+        assert_eq!(player.clip, 0);
+        assert_eq!(player.inventory.get(&2), Some(&8));
+        assert!(!player.weapon_out);
+    }
+
     #[test]
     fn native_roundtrip_without_installed_game() {
         let esm = EsmContents::default();
@@ -561,6 +589,11 @@ impl App {
         Ok(())
     }
     pub(crate) fn begin_restore(&mut self) {
+        // Ni la détente tenue, ni la cadence, ni un rechargement en cours ne
+        // doivent agir sur l'arme de la partie qui va commencer.
+        self.trigger = crate::arms::Trigger::default();
+        // Oublier aussi le geste des bras, même si on reprend avec la même arme.
+        self.viewmodel = crate::render::viewmodel::Viewmodel::new();
         self.opts.world.center_cell = *self
             .saves
             .initial_center
