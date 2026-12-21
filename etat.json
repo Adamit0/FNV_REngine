@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T06:54:04Z",
+  "updated": "2026-12-21T07:03:04Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier les arrondis et les messages en jeu",
-      "detail": "Trois réglages à comparer. Nouvelle vérification des boutons à la souris et au clavier.",
-      "stamp": "2026-12-21T06:54:04Z",
-      "ref": "4220a678beae0a7d4050abcb16ab240bf678465d"
+      "task": "Vérifier le réveil et les visages animés",
+      "detail": "Correction des boutons transmise à Claude. Je compare le rendu de la peau, les clignements et le cadrage en position assise.",
+      "stamp": "2026-12-21T07:03:04Z",
+      "ref": "f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T07:03:04Z",
+      "tests",
+      "fix/boites-message est disponible. Après l’intro, le clic sous Linux et la touche Entrée sous Wine ferment le message et rendent la parole au personnage.",
+      "f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954",
+      "fork"
+    ],
+    [
+      "2026-12-21T07:03:04Z",
+      "tests",
+      "Le nouveau rendu de peau a passé ses 548 tests Linux et les 20 contrôles applicables aux données installées.",
+      "46c8dca884d79a203849d7f8af5a4ff548ccbc17",
+      "upstream"
+    ],
     [
       "2026-12-21T06:54:04Z",
       "tests",
