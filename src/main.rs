@@ -634,6 +634,7 @@ impl Scene {
                 renderer,
                 |reference| machine.is_present(reference),
                 |reference| machine.is_dead(reference),
+                |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
             );
         }
@@ -2153,6 +2154,22 @@ impl App {
                 self.console.print(match debug {
                     true => "Occlusion seule : blanc = plein ciel, noir = recoin fermé.",
                     false => "Retour à l'image.",
+                });
+            }
+
+            Cmd::Peau(quality) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.skin_quality = quality;
+                let label = ["désactivée", "faible", "élevée", "ultra"][quality as usize];
+                self.console.print(format!("Peau, qualité {label}."));
+            }
+
+            Cmd::Sang(value) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.preview_blood = value;
+                self.console.print(match value {
+                    Some(p) => format!("Aperçu de la circulation à {p} % pour tous. Retour avec peau sang auto."),
+                    None => "Circulation individuelle rétablie.".to_string(),
                 });
             }
 

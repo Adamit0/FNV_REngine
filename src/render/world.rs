@@ -803,6 +803,8 @@ pub struct Cast {
     footfalls: Vec<([f32; 3], animator::Footfall)>,
     /// [`Cast::sync`] est déjà passé une fois.
     synced: bool,
+    /// Une entrée par référence, même quand deux habitants portent le même modèle.
+    complexions: Vec<super::skin::Complexion>,
     /// Tous les morceaux de corps rencontrés, sans doublon.
     parts: Vec<Part>,
     faces: face::motion::Stage,
@@ -1065,6 +1067,12 @@ impl Cast {
             return 0;
         }
         self.crowd.advance(dt);
+        for (person, (who, skin)) in self.crowd.people().iter().zip(&mut self.complexions).enumerate() {
+            let dead = matches!(who.presence, people::Presence::Fallen(_));
+            if skin.update(dt, who.speed, dead, 0., 0.) {
+                renderer.body_skin(self.handle_base + person as u32, *skin);
+            }
+        }
         // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
         // et non sur celles de l'image précédente.
         self.crowd.stir(&self.navigation, eye, hour, self.rig.pace(), dt);
@@ -1101,6 +1109,9 @@ impl Cast {
         for (slot, filled) in self.filled.iter().enumerate() {
             let Some((rank, _)) = *filled else { continue };
             let matrix = stage.get(rank).map(|&person| self.statue(person).0);
+            if let Some(&person) = stage.get(rank) {
+                renderer.cast_skin(self.slot_base + slot, self.complexions[person]);
+            }
             renderer.reskin_cast(
                 self.slot_base + slot,
                 &self.skinned[slot],
@@ -1492,6 +1503,7 @@ impl Cast {
             dirty: true,
             footfalls: Vec::new(),
             synced: false,
+            complexions: vec![super::skin::Complexion::healthy(); crowd.people().len()],
             parts,
             faces,
             outfits,
@@ -1589,6 +1601,7 @@ impl Cast {
         renderer: &mut Renderer,
         present: impl Fn(u32) -> bool,
         dead: impl Fn(u32) -> bool,
+        health: impl Fn(u32) -> f32,
         seated: impl Fn(u32) -> u32,
     ) -> usize {
         // Assis ou debout selon les scripts. Ceux qui s'assoient d'eux-mêmes ne sont pas concernés :
@@ -1613,6 +1626,7 @@ impl Cast {
             if reference == 0 {
                 continue;
             }
+            self.complexions[person].health = health(reference);
             let moved = self.crowd.set_presence(person, present(reference), dead(reference));
             let standing = self.crowd.people()[person].presence == people::Presence::Here;
             if !moved && !(first && !standing) {
@@ -4207,6 +4221,12 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     }
     if material.glow.is_some() {
         flags |= shaders::MATERIAL_GLOW;
+    }
+    if material.skin && material.blend == nif::BlendMode::Opaque && !material.unlit {
+        flags |= super::skin::SKIN;
+        if material.face && material.alpha_threshold.is_none() {
+            flags |= super::skin::FACE;
+        }
     }
     if material.tint.is_some() {
         flags |= shaders::MATERIAL_TINTED;

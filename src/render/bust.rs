@@ -134,6 +134,9 @@ impl Bust {
             }
         };
         if !self.stale {
+            for number in 0..self.pieces.len().min(SLOTS) {
+                renderer.cast_skin(base + number, renderer.player_skin);
+            }
             return;
         }
         let sphere = (position, 200.0);
@@ -143,13 +146,14 @@ impl Bust {
                 continue;
             };
             let texture = texture(renderer, vfs, contents, piece.texture.as_deref());
-            let instance = super::shaders::create_instance_raw(
+            let mut instance = super::shaders::create_instance_raw(
                 position,
                 [0.0, 0.0, yaw.to_radians()],
                 1.0,
                 piece.alpha_threshold,
                 piece.flags,
             );
+            renderer.player_skin.apply(&mut instance);
             renderer.fill_cast_slot(
                 base + number,
                 Some(CastPart {

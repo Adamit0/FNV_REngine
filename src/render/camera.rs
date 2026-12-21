@@ -141,7 +141,7 @@ pub struct FrameUniform {
     /// w = tangente du demi-champ vertical, et rapport d'aspect.
     pub camera_right: [f32; 4],
     pub camera_up: [f32; 4],
-    /// xyz = direction de vue, w inutilisé.
+    /// xyz = direction de vue, w = aperçu de la circulation (-1 = état individuel).
     pub camera_forward: [f32; 4],
     /// xyz = direction **vers** le soleil, w = fraction de jour (0 la nuit, 1 en plein jour).
     pub sun_direction: [f32; 4],
@@ -187,7 +187,7 @@ pub struct FrameUniform {
     pub cloud_layers: [[f32; 4]; esm::cloud_layer::COUNT],
     /// xyz = direction **vers** la lune, w = sa visibilité (0 le jour).
     pub moon: [f32; 4],
-    /// x = nombre de lumières locales renseignées dans les deux tableaux ci-dessous.
+    /// x = nombre de lumières locales, y = normales, z = reflets, w = qualité de peau.
     pub light_count: [f32; 4],
     /// xyz = position monde de la lumière, w = sa portée en unités.
     pub light_position: [[f32; 4]; MAX_LIGHTS],

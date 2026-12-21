@@ -390,6 +390,7 @@ struct Frame {
     camera_right: vec4<f32>,
     // xyz = axe vertical de l'écran, w = rapport d'aspect
     camera_up: vec4<f32>,
+    // xyz = vue, w = aperçu de la circulation (-1 = état individuel)
     camera_forward: vec4<f32>,
     // xyz = direction vers le soleil, w = fraction de jour
     sun_direction: vec4<f32>,
@@ -423,7 +424,7 @@ struct Frame {
     cloud_layers: array<vec4<f32>, 4>,
     // xyz = direction vers la lune, w = sa visibilité
     moon: vec4<f32>,
-    // x = nombre de lumières locales, y = cartes de normales actives, z = reflets actifs
+    // x = nombre de lumières, y = normales, z = reflets, w = qualité de peau (0..3)
     light_count: vec4<f32>,
     // xyz = position monde, w = portée
     light_position: array<vec4<f32>, MAX_LIGHTS>,
@@ -941,7 +942,7 @@ fn highlight(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> f32 {
     return pow(cosine, 32.0) * max(dot(n, light), 0.0);
 }
 
-fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32) -> Lighting {
+fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32, skin: Skin) -> Lighting {
     var specular = vec3<f32>(0.0);
     var total = vec3<f32>(0.0);
     let count = u32(frame.light_count.x);
@@ -960,12 +961,17 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: 
         let direction = to_light / max(distance, 0.001);
         let lambert = clamp((dot(n, direction) + 0.2) / 1.2, 0.0, 1.0);
         let radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
-        total += radiance * lambert;
-        if (gloss > 0.0) {
-            specular += radiance * highlight(n, eye, direction);
+        if (skin.quality > 0.0) {
+            total += radiance * skin_diffuse(skin, dot(n, direction), lambert, max(-dot(eye, direction), 0.0));
+            specular += radiance * skin_highlight(skin, n, eye, direction);
+        } else {
+            total += radiance * lambert;
+            if (gloss > 0.0) {
+                specular += radiance * highlight(n, eye, direction);
+            }
         }
     }
-    return Lighting(total, specular * gloss);
+    return Lighting(total, select(specular * gloss, specular, skin.quality > 0.0));
 }
 
 // Repère cotangent de Christian Schüler. Garder la même échelle pour les deux
@@ -1147,6 +1153,8 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     let ddy = dpdy(in.uv);
     let px = dpdx(in.world_position);
     let py = dpdy(in.world_position);
+    let nx = dpdx(in.world_normal);
+    let ny = dpdy(in.world_normal);
 
     if (in.lod_fade < 1.0) {
         let threshold = dither_threshold(in.clip_position.xy);
@@ -1268,11 +1276,29 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         // La pente de la géométrie seule règle le décalage de la carte d'ombre.
         let shade = sun_shadow(in.world_position, geometric);
         let eye = normalize(frame.camera_pos.xyz - in.world_position);
-        let lamps = local_lights(in.world_position, n, eye, gloss);
-        ambient_term = base.rgb * bounce;
-        lit = ambient_term + base.rgb * (frame.sunlight.rgb * ((sun + moon) * shade) * SUN_GAIN
-                                       + lamps.diffuse);
-        if (gloss > 0.0) {
+        let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
+        let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
+        let lamps = local_lights(in.world_position, n, eye, gloss, skin);
+        ambient_term = skin.albedo * bounce;
+        var direct = vec3<f32>(sun + moon);
+        if (skin.quality > 0.0) {
+            let d = frame.sun_direction.xyz;
+            let m = frame.moon.xyz;
+            direct = skin_diffuse(skin, dot(n, d), max(dot(n, d), 0.0), max(-dot(eye, d), 0.0)) * frame.sun_direction.w
+                   + skin_diffuse(skin, dot(n, m), max(dot(n, m), 0.0), max(-dot(eye, m), 0.0)) * frame.moon.w * MOONLIGHT;
+        }
+        lit = ambient_term + skin.albedo * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse);
+        if (skin.quality > 0.0) {
+            let spec = skin_highlight(skin, n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
+            let highlight_rgb = lamps.specular + frame.sunlight.rgb * (spec * shade * SUN_GAIN);
+            // Seule la peau opaque remplace l'alpha HDR par un marqueur négatif.
+            // La composition l'efface. Protéger les reflets des prises voisines.
+            if (skin.quality > 2.0) {
+                let fraction = luminance(lit) / max(luminance(lit + highlight_rgb), 1e-4);
+                opacity = -skin.scatter * fraction;
+            }
+            lit += highlight_rgb;
+        } else if (gloss > 0.0) {
             let reflection = highlight(n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
             lit += lamps.specular + frame.sunlight.rgb * (reflection * shade * SUN_GAIN * gloss);
         }
@@ -1410,10 +1436,11 @@ pub const SUN_GAIN: f32 = 2.6;
 
 /// Source complète du shader des modèles : le bloc d'uniformes partagé, puis le corps.
 pub fn model_shader() -> String {
+    let skin = include_str!("skin.wgsl");
     format!(
         "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
          const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}",
         frame_uniform(),
     )
 }
@@ -1860,12 +1887,42 @@ pub const COMPOSITE_SHADER: &str = r#"
 @group(1) @binding(0) var t_scene: texture_2d<f32>;
 @group(1) @binding(1) var t_surface: texture_2d<f32>;
 @group(1) @binding(2) var t_ao: texture_2d<f32>;
+@group(1) @binding(3) var t_skin_depth: texture_depth_2d;
+
+// Diffusion en espace écran sur les seuls pixels de peau proches. Le rayon
+// projeté dépend de la profondeur et du champ, y compris à résolution réduite.
+fn diffuse_skin(coord: vec2<i32>, center: vec4<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(t_scene));
+    let z = linear_depth(textureLoad(t_skin_depth, coord, 0));
+    let radius = clamp(0.27 * f32(size.y) / (2.0 * frame.camera_right.w * max(z, 0.1)), 0.0, 5.0);
+    if (radius < 0.5) { return center.rgb; }
+    var sum = center.rgb;
+    var weight = vec3<f32>(1.0);
+    // Deux couronnes décalées. Un rayon plus large pour la composante rouge.
+    var offsets = array<vec2<f32>, 8>(
+        vec2<f32>(0.46,0.0), vec2<f32>(-0.46,0.0), vec2<f32>(0.0,0.46), vec2<f32>(0.0,-0.46),
+        vec2<f32>(0.71,0.71), vec2<f32>(-0.71,0.71), vec2<f32>(0.71,-0.71), vec2<f32>(-0.71,-0.71));
+    for (var i = 0u; i < 8u; i++) {
+        let at = coord + vec2<i32>(round(offsets[i] * radius));
+        if (any(at < vec2<i32>(0)) || any(at >= size)) { continue; }
+        let other = textureLoad(t_scene, at, 0);
+        if (other.a >= 0.0) { continue; }
+        let dz = abs(linear_depth(textureLoad(t_skin_depth, at, 0)) - z);
+        let n = textureLoad(t_surface, at, 0).xyz * 2.0 - 1.0;
+        let edge = (1.0 - smoothstep(0.12, 0.65, dz)) * smoothstep(0.35, 0.9, dot(n, normal));
+        let w = select(vec3<f32>(0.46,0.25,0.16), vec3<f32>(0.23,0.054,0.015), i >= 4u) * edge * -other.a;
+        sum += w * other.rgb;
+        weight += w;
+    }
+    return mix(center.rgb, sum / weight, -center.a * 0.70);
+}
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let coord = vec2<i32>(in.clip_position.xy);
     let scene = textureLoad(t_scene, coord, 0);
-    let share = textureLoad(t_surface, coord, 0).w;
+    let surface = textureLoad(t_surface, coord, 0);
+    let share = surface.w;
     // Occlusion éteinte : ses passes n'ont pas tourné et le tampon contient l'image d'avant.
     let ao = select(1.0, textureLoad(t_ao, coord, 0).r, frame.view_params.z > 0.0);
     // Vue de contrôle : l'occlusion seule, en niveaux de gris. Une plaine plate doit y être
@@ -1874,7 +1931,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (frame.view_params.w > 0.5) {
         return vec4<f32>(vec3<f32>(ao), 1.0);
     }
-    return vec4<f32>(scene.rgb * (1.0 - share * (1.0 - ao)), 1.0);
+    var rgb = scene.rgb;
+    if (frame.light_count.w > 2.0 && scene.a < 0.0) {
+        rgb = diffuse_skin(coord, scene, surface.xyz * 2.0 - 1.0);
+    }
+    return vec4<f32>(rgb * (1.0 - share * (1.0 - ao)), 1.0);
 }
 "#;
 

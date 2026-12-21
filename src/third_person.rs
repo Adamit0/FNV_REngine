@@ -37,6 +37,17 @@ impl App {
     pub(crate) fn tick_third_person(&mut self, dt: f32) -> Option<[f32; 3]> {
         let shown = self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
         let renderer = self.renderer.as_mut()?;
+        let machine = &self.scene.machine;
+        let values = &machine.player().values;
+        // xNVSE GameAPI.h, eActorVal_Dehydration et eActorVal_RadLevel.
+        // Si la partie ne les renseigne pas, la peau garde sa réponse normale.
+        let level = |code| values.get(&code).copied().unwrap_or(0.) / 1000.;
+        let motion = if self.player.mode == Mode::FirstPerson && dt > 0. {
+            let [x, y, _] = self.player.feet;
+            (x - self.last_feet[0]).hypot(y - self.last_feet[1]) / dt
+        } else { 0. };
+        renderer.player_skin.health = machine.health_fraction(machine.player_form());
+        renderer.player_skin.update(dt, motion, machine.is_dead(machine.player_form()), level(73), level(54));
         if !shown {
             self.avatar.hide(renderer);
             return None;

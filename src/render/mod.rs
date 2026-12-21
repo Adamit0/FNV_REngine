@@ -9,6 +9,7 @@ pub mod bust;
 pub mod machine;
 pub mod particles;
 pub mod shaders;
+pub(crate) mod skin;
 pub mod shadow;
 pub mod sky;
 pub mod texture;
@@ -899,7 +900,7 @@ impl Post {
         let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
         let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
         let composite_layout =
-            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color)]);
+            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth)]);
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
             layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
@@ -1162,7 +1163,7 @@ impl Targets {
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
                 bind("Débruitage Y", &post.blur_layout, &[&depth, &surface, &occlusion[1]]),
             ],
-            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0]]),
+            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth]),
             tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
             bloom_bind,
             depth,
@@ -1278,6 +1279,9 @@ pub struct Renderer {
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
+    pub(crate) skin_quality: u8,
+    pub(crate) preview_blood: Option<u8>,
+    pub(crate) player_skin: skin::Complexion,
 
     /// Le calque 2D, dessiné par-dessus la scène.
     interface: UiRenderer,
@@ -1374,8 +1378,18 @@ impl Renderer {
                     min_binding_size: None,
                 },
                 count: None,
+            }, wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
             }],
         });
+        let skin_lut = skin::lookup(&device, &queue);
 
         let aspect = config.width as f32 / config.height as f32;
         let camera = Camera::spawn([0.0, 0.0, 0.0], aspect, 1000.0);
@@ -1392,7 +1406,10 @@ impl Renderer {
         let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Camera Bind Group"),
             layout: &camera_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&skin_lut) },
+            ],
         });
 
         // --- Pipelines ---
@@ -1545,6 +1562,9 @@ impl Renderer {
             wind_scale: 1.0,
             normal_maps: true,
             reflections: true,
+            skin_quality: 2,
+            preview_blood: None,
+            player_skin: skin::Complexion::healthy(),
             stats: FrameStats::default(),
             culling_enabled: true,
         }
@@ -1831,6 +1851,8 @@ impl Renderer {
         uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
         uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.light_count[2] = f32::from(self.reflections);
+        uniform.light_count[3] = f32::from(self.skin_quality);
+        uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);
         uniform.view_params[3] = f32::from(self.ao_debug);
         // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui
@@ -2185,6 +2207,23 @@ impl Renderer {
         group.clusters[0].center = sphere.0;
         group.clusters[0].radius = sphere.1;
         group.clusters[0].max_radius = sphere.1;
+    }
+
+    pub(super) fn body_skin(&mut self, body: u32, state: skin::Complexion) {
+        if let Some(slots) = self.mobile.get(body as usize) {
+            for &(group, index) in slots {
+                state.apply(&mut self.groups[group as usize].instances[index as usize]);
+            }
+        }
+    }
+
+    pub(super) fn cast_skin(&mut self, slot: usize, state: skin::Complexion) {
+        if let Some(&group) = self.cast.get(slot) {
+            let group = &mut self.groups[group as usize];
+            if group.active != 0 {
+                state.apply(&mut group.instances[0]);
+            }
+        }
     }
 
     /// Téléverse dans un tampon, en le réallouant s'il est devenu trop petit.

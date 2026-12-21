@@ -177,6 +177,14 @@ pub fn read_model(
         }
         None => parse(key)?,
     };
+    // Une tenue peut comporter un bras découvert. Réciproquement, UpperBody.nif
+    // contient le maillot, la peau et les sections de démembrement. Seule la
+    // diffuse de la pièce permet de les distinguer.
+    for sub in &mut model.submeshes {
+        if exposed_body(sub) {
+            sub.material.skin = true;
+        }
+    }
     // La peau et les yeux ont maintenant leur diffuse définitive.
     texture::key_materials(&mut model);
     Ok(model)
@@ -193,6 +201,17 @@ enum Piece {
     Beard,
     /// Une main ou le torse nu.
     Skin,
+}
+
+fn exposed_body(sub: &NifSubMesh) -> bool {
+    if sub.dismember_cap || sub.material.hair { return false; }
+    let Some(path) = &sub.material.diffuse else { return false };
+    let mut parts = path.split(['/', '\\']);
+    let file = parts.next_back().unwrap_or_default();
+    // Les textures de torse et de mains sont aussi partagées par certaines tenues.
+    let prefix = |name: &str| file.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name));
+    (prefix("upperbody") || prefix("hand"))
+        && parts.any(|dir| dir.eq_ignore_ascii_case("characters"))
 }
 
 fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
@@ -244,8 +263,8 @@ fn wear(
             let tint = skin_tint(vfs, egt, &face.tint)?;
             Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8))
         });
-        if let Some(color) = color {
-            for sub in &mut model.submeshes {
+        for sub in &mut model.submeshes {
+            if let Some(color) = color {
                 sub.material.tint = Some(color);
             }
         }
@@ -346,6 +365,10 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
     let race = contents.races.get(&actor.race);
     match piece {
         Piece::Head => {
+            sub.material.skin = true;
+            // Les zones du shader suivent le dépliage UV des têtes humaines du jeu.
+            sub.material.face = key.path.rsplit(['/', '\\']).next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("headhuman.nif"));
             let base = race
                 .and_then(|r| r.body(actor.female).head_texture.as_deref())
                 .map(in_textures)
@@ -845,6 +868,57 @@ mod tests {
         }
         drop(vfs);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_skin_surfaces_are_separate_from_eyes_and_teeth() {
+        let data = std::env::var_os("FNV_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::vfs::default_data_path);
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let id = esm.forms_by_name["docmitchell"];
+        let actor = esm.resolved_actor(id).unwrap();
+        let body = esm.races[&actor.race].body(actor.female);
+        let tints = SkinTints::new(std::iter::empty());
+        let load = |path: &str| {
+            let key = model_key(id, false, path);
+            read_model(&vfs, &esm, &key, &tints).unwrap()
+        };
+        let face = load(body.head.as_deref().unwrap());
+        assert!(face.submeshes.iter().any(|s| s.material.skin && s.material.face));
+        for path in [&body.upper_body, &body.left_hand, &body.right_hand].into_iter().flatten() {
+            let model = load(path);
+            for sub in &model.submeshes {
+                let key = sub.material.diffuse.as_deref().unwrap_or_default().to_ascii_lowercase();
+                if sub.dismember_cap || key.contains("underwear") {
+                    assert!(!sub.material.skin);
+                }
+            }
+            assert!(model.submeshes.iter().any(|s| s.material.skin && !s.material.face));
+        }
+        for path in body.eyes.iter().chain(&body.mouth).flatten() {
+            assert!(load(path).submeshes.iter().all(|s| !s.material.skin));
+        }
+    }
+
+    #[test]
+    fn clothes_and_body_caps_stay_out_of_skin_shading() {
+        let mut sub = NifSubMesh::default();
+        for (path, expected) in [
+            ("Textures/CHARACTERS/Female/UpperBodyFemale.dds", true),
+            ("textures\\characters\\male\\HandMale.dds", true),
+            ("textures/armor/underwear/UnderwearM.dds", false),
+            ("textures/weapons/handgrip.dds", false),
+            ("textures/characters/hair/hair.dds", false),
+        ] {
+            sub.material.diffuse = Some(path.to_owned());
+            assert_eq!(exposed_body(&sub), expected);
+        }
+        sub.material.diffuse = Some("characters/male/HandMale.dds".into());
+        sub.dismember_cap = true;
+        assert!(!exposed_body(&sub));
     }
 
     #[test]

@@ -62,6 +62,10 @@ pub enum Cmd {
     Normales(bool),
     /// Reflets des cartes d’environnement des matériaux.
     Reflets(bool),
+    /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
+    Peau(u8),
+    /// Aperçu du taux de perfusion, sans modifier la santé.
+    Sang(Option<u8>),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     Ombres(u32),
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
@@ -261,6 +265,26 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "peau" => match args.as_slice() {
+            [quality] => match quality.to_lowercase().as_str() {
+                "off" => Ok(Cmd::Peau(0)),
+                "faible" | "low" => Ok(Cmd::Peau(1)),
+                "on" | "elevee" | "élevée" | "high" => Ok(Cmd::Peau(2)),
+                "ultra" => Ok(Cmd::Peau(3)),
+                _ => Err("Utilisez peau off, faible, élevée ou ultra.".into()),
+            },
+            [mode, value] if mode.eq_ignore_ascii_case("sang") => {
+                if value.eq_ignore_ascii_case("auto") {
+                    Ok(Cmd::Sang(None))
+                } else {
+                    value.parse::<u8>().ok().filter(|v| *v <= 100)
+                        .map(|v| Cmd::Sang(Some(v)))
+                        .ok_or_else(|| "Utilisez peau sang auto ou un pourcentage de 0 à 100.".into())
+                }
+            }
+            _ => Err("peau on|off|faible|elevee|ultra ou peau sang auto|0..100".into()),
+        },
+
         "reflets" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Reflets(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Reflets(false)),
@@ -331,6 +355,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
+    ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des matériaux métalliques et des vitres"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
@@ -601,6 +627,21 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn skin_quality_and_preview_are_independent() {
+        assert_eq!(parse("peau on"), Ok(Cmd::Peau(2)));
+        assert_eq!(parse("peau ÉLEVÉE"), Ok(Cmd::Peau(2)));
+        assert_eq!(parse("peau faible"), Ok(Cmd::Peau(1)));
+        assert_eq!(parse("peau ultra"), Ok(Cmd::Peau(3)));
+        assert_eq!(parse("peau off"), Ok(Cmd::Peau(0)));
+        assert_eq!(parse("peau sang auto"), Ok(Cmd::Sang(None)));
+        assert_eq!(parse("peau sang 0"), Ok(Cmd::Sang(Some(0))));
+        assert_eq!(parse("peau sang 100"), Ok(Cmd::Sang(Some(100))));
+        for cmd in ["peau", "peau sang -1", "peau sang 101", "peau on off"] {
+            assert!(parse(cmd).is_err());
+        }
     }
 
     #[test]

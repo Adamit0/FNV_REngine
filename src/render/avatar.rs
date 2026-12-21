@@ -269,8 +269,12 @@ impl Avatar {
                 world::skin_part(part, rig, &world, &mut self.skinned[number]);
             }
             let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
+            renderer.player_skin.apply(&mut instance);
             match self.shown {
-                true => renderer.reskin_cast(base + number, &self.skinned[number], sphere, Some(instance.model_matrix)),
+                true => {
+                    renderer.cast_skin(base + number, renderer.player_skin);
+                    renderer.reskin_cast(base + number, &self.skinned[number], sphere, Some(instance.model_matrix));
+                }
                 false => {
                     instance.tint[3] = part.opacity;
                     instance.emissive = part.emissive;

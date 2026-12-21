@@ -92,7 +92,7 @@ impl Machine {
         self.max_health(form).unwrap_or(0.)
     }
 
-    pub(super) fn health_fraction(&self, form: u32) -> f32 {
+    pub(crate) fn health_fraction(&self, form: u32) -> f32 {
         match self.max_health(form) {
             Some(max) if max > 0. => (self.health_value(form, false) / max).clamp(0., 1.),
             Some(_) => 0.,

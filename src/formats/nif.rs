@@ -154,6 +154,9 @@ pub struct NifMaterial {
     /// Les multiplier à la diffuse, comme sur le reste du décor, effaçait le rouge de la texture —
     /// et tous les habitants de la Mojave avaient les cheveux bleu-vert.
     pub hair: bool,
+    /// Identification par les pièces de la race après résolution de l’acteur.
+    pub skin: bool,
+    pub face: bool,
     /// Teinte imposée par le personnage qui porte le maillage, à la moitié de sa valeur : la
     /// couleur `HCLR` d'une chevelure, ou la couleur de peau d'une main.
     ///
@@ -191,6 +194,8 @@ impl Default for NifMaterial {
             unlit: false,
             grass: false,
             hair: false,
+            skin: false,
+            face: false,
             tint: None,
             alpha: 1.0,
             glow: None,
