@@ -26,7 +26,8 @@ compétences de prédilection et les traits.
 Dans **Données**, ouvrez la carte du monde avec **Q/D** (A/D sur QWERTY). **↑/↓** parcourent
 les lieux connus, **Début** revient au joueur. Déplacez le fond au clic gauche maintenu,
 zoomez avec la molette ou **Page précédente / suivante**. Pour l'ouvrir au lancement,
-utilisez `--play --menu monde` ou `--play --menu locale`.
+utilisez `--play --menu monde` ou `--play --menu locale`. Le nord est en haut des deux cartes
+et la flèche suit la direction du regard.
 
 La **carte locale** montre le relief chargé, les surfaces praticables et les portes qui
 changent de zone. **↑/↓** parcourent ces portes. À l'extérieur, elle couvre la cellule

@@ -1691,6 +1691,9 @@ impl App {
                     &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet,
                 );
             }
+            if let Some(chart) = self.menu.chart.as_mut() {
+                chart.face(renderer.camera().yaw);
+            }
         } else {
             self.menu.chart = None;
         }

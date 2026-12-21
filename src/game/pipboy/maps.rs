@@ -81,6 +81,7 @@ impl Discoveries {
             size: map.size,
             title: esm.names.get(&world.form_id).cloned().unwrap_or_default(),
             player: map.project([x, y])?,
+            angle: 0.,
             places,
             zoom: 1.0,
             center: None,
@@ -95,6 +96,7 @@ pub struct Chart {
     size: [f32; 2],
     title: String,
     player: [f32; 2],
+    angle: f32,
     places: Vec<(String, [f32; 2])>,
     zoom: f32,
     center: Option<[f32; 2]>,
@@ -102,6 +104,11 @@ pub struct Chart {
 }
 
 impl Chart {
+    /// Le lacet part de l'est dans le monde. Le curseur part du nord et l'écran va vers le bas.
+    pub fn face(&mut self, yaw: f32) {
+        self.angle = std::f32::consts::FRAC_PI_2 - yaw;
+    }
+
     pub(super) fn heading(&self, row: usize) -> &str {
         let (title, _) = self.focus(row);
         if title.is_empty() { &self.title } else { title }
@@ -193,6 +200,7 @@ impl Panel {
         if let Some(id) = cursor {
             tiles.set(id, "_x", chart.player[0]);
             tiles.set(id, "_y", chart.player[1]);
+            tiles.set(id, "rotateangle", chart.angle);
             tiles.set(id, "zoom", 0.0);
         }
         while self.pins.len() < chart.places.len() {
@@ -263,6 +271,7 @@ mod tests {
             size: [800., 400.],
             zoom: 1.,
             player: [0., 0.],
+            angle: 0.,
             places: vec![("A".into(), [0.5, 0.5])],
             center: None,
             dragging: true,
@@ -298,10 +307,13 @@ mod tests {
         let [x, y] = marker.position;
         let before = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.]).unwrap();
         found.reveal(&esm, marker.form);
-        let chart = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.]).unwrap();
+        let mut chart = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.]).unwrap();
         assert_eq!(chart.places.len(), before.places.len() + 1);
         let mut panel = Panel::default();
+        chart.face(0.);
         panel.update(&mut tiles, root, Some(&chart), 1);
+        let cursor = tiles.find(root, "mm_worldmapcursor").unwrap();
+        assert_eq!(tiles.num(cursor, "rotateangle"), std::f32::consts::FRAC_PI_2);
         let pin = panel.pins[0];
         assert!(tiles.get(pin, "_selected").truthy());
         assert_eq!(tiles.num(pin, "_x"), chart.places[0].1[0]);

@@ -120,6 +120,7 @@ pub fn survey(
         size: [if overview { 490. } else { 1024. }; 2],
         title: title.into(),
         player: area.project(feet),
+        angle: 0.,
         places,
         zoom: 1.,
         center: overview.then_some([0.5, 0.5]),
