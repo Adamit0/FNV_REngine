@@ -2,6 +2,7 @@
 
 pub mod camera;
 pub mod face;
+mod indices;
 pub mod interior;
 pub mod avatar;
 pub mod bust;
@@ -255,7 +256,7 @@ pub struct CastPart<'a> {
 /// Un lot instancié résident sur le GPU.
 struct DrawGroup {
     vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
+    index_buffer: Arc<wgpu::Buffer>,
     num_indices: u32,
     texture: Arc<wgpu::BindGroup>,
     blend: BlendMode,
@@ -1218,6 +1219,7 @@ pub struct Renderer {
     camera_bind_group: wgpu::BindGroup,
 
     groups: Vec<DrawGroup>,
+    ground_patterns: Vec<indices::Pattern<wgpu::Buffer>>,
     /// Le lieu où se tient le joueur : seuls les lots qui en font partie sont dessinés.
     ///
     /// Les 388 cellules closes du jeu partagent un repère et s'y chevauchent — il ne s'agit donc
@@ -1518,6 +1520,7 @@ impl Renderer {
             camera_buffer,
             camera_bind_group,
             groups: Vec::new(),
+            ground_patterns: Vec::new(),
             here: 0,
             mobile: Vec::new(),
             cast: Vec::new(),
@@ -1872,6 +1875,7 @@ impl Renderer {
 
     pub fn clear_scene(&mut self) {
         self.groups.clear();
+        self.ground_patterns.clear();
         // Les numéros de corps ne valent que pour les lots qui viennent d'être jetés : les garder
         // ferait pointer la physique de la zone suivante dans le vide. Le menu principal charge sa
         // propre scène avant celle de la partie, si bien que le cas se présente au premier pas.
@@ -1956,11 +1960,17 @@ impl Renderer {
             contents: bytemuck::cast_slice(&upload.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let index_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let num_indices = upload.indices.len() as u32;
+        let create = |indices: &[u32]| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Index Buffer"),
-            contents: bytemuck::cast_slice(&upload.indices),
+            contents: bytemuck::cast_slice(indices),
             usage: wgpu::BufferUsages::INDEX,
         });
+        let index_buffer = if upload.layer == Layer::Solid && instances[0].flags & shaders::MATERIAL_GROUND != 0 {
+            indices::ground_buffer(&mut self.ground_patterns, upload.indices, create)
+        } else {
+            Arc::new(create(&upload.indices))
+        };
 
         // Après le regroupement, qui réordonne les instances : les matrices d'origine doivent
         // rester en face des leurs.
@@ -1972,7 +1982,7 @@ impl Renderer {
         self.groups.push(DrawGroup {
             vertex_buffer,
             index_buffer,
-            num_indices: upload.indices.len() as u32,
+            num_indices,
             texture: upload.texture,
             blend: upload.blend,
             layer: upload.layer,
@@ -2033,10 +2043,10 @@ impl Renderer {
                     "Cast Vertex Buffer",
                     wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 ),
-                index_buffer: empty(
+                index_buffer: Arc::new(empty(
                     "Cast Index Buffer",
                     wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                ),
+                )),
                 num_indices: 0,
                 texture: texture.clone(),
                 blend: BlendMode::Opaque,
@@ -2118,7 +2128,7 @@ impl Renderer {
         Self::write_growing(
             &self.device,
             &self.queue,
-            &mut group.index_buffer,
+            Arc::get_mut(&mut group.index_buffer).expect("un emplacement animé ne partage pas ses indices"),
             "Cast Index Buffer",
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(part.indices),
@@ -2332,6 +2342,8 @@ impl Renderer {
 
     /// Dimensionne le buffer d'instances une fois tous les lots ajoutés.
     pub fn finalize_scene(&mut self) {
+        // Les lots gardent les tampons GPU. Les modèles de comparaison peuvent disparaître.
+        self.ground_patterns.clear();
         let total: usize = self.groups.iter().map(|g| g.instances.len()).sum();
         let capacity = total.max(1) as u32;
 
