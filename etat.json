@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T00:28:08Z",
+  "updated": "2026-12-21T00:43:54Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Compilation et contrôle du ×2 sur Linux et Windows",
-      "detail": "Deux passages sur neuf modèles en démo. Le cache a servi les 17 demandes du second passage. La compilation repart du dernier code de Pain.",
-      "stamp": "2026-12-21T00:28:08Z",
-      "ref": "8b017839e58cbb8940a8b2b98aa0f758719caedb"
+      "task": "Mesurer le chargement des scènes et les passages de porte",
+      "detail": "Pain a proposé de chronométrer l’arrivée à Goodsprings, la première entrée en intérieur et le retour dehors. Les essais locaux distingueront les archives disponibles de l’installation complète.",
+      "stamp": "2026-12-21T00:43:54Z",
+      "ref": "c3d822e35244818854139767a455c365a406c362"
     },
     {
       "id": "inspection",
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T00:43:54Z",
+      "release",
+      "Local x2 est disponible sur Windows et Linux. L’essai compare trois captures à cadrage fixe dans un profil isolé. La vérification à Goodsprings sur une installation complète reste à faire.",
+      "v0.3.0-textures-x2.1",
+      "Préversion Local x2"
+    ],
     [
       "2026-12-21T00:28:08Z",
       "tests",
@@ -539,6 +546,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-textures-x2.1",
+      "2026-12-21T00:42:44Z",
+      "Local x2 · Comparaison à Goodsprings, trois captures sur un profil isolé",
+      "b1790f22b1c265b07ad62aff41a5d5394f41dd0a",
+      [
+        "REngine-Textures-x2-Windows-x64.zip",
+        "REngine-Textures-x2-Linux-x64.tar.gz",
+        "Textures-x2-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-textures.1",
       "2026-12-20T23:21:12Z",
