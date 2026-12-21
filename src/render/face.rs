@@ -43,6 +43,8 @@ use crate::vfs::VirtualFileSystem;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+pub(super) mod motion;
+
 const MODEL_PREFIX: &str = "pnj:";
 pub const TEXTURE_PREFIX: &str = "visage:";
 
@@ -127,16 +129,26 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 /// Les mains et le torse portent la même teinte, même si le chargement
 /// en parallèle les attribue à des threads différents. Une case par visage,
 /// limitée au lot de modèles courant, sans conserver les images ni les EGT.
-pub struct SkinTints(HashMap<u32, OnceLock<Option<[u8; 3]>>>);
+pub struct SkinTints {
+    colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
+    pub(super) motion: motion::Library,
+}
 
 impl SkinTints {
     pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
-        let slots = keys.filter_map(parse_key).map(|key| (key.owner, OnceLock::new())).collect();
-        Self(slots)
+        let mut colors = HashMap::new();
+        let mut motion = motion::Library::default();
+        for key in keys.filter_map(parse_key) {
+            colors.entry(key.owner).or_default();
+            if key.owner & 0xFF00_0000 != PLAYER_FACES {
+                motion.reserve(key);
+            }
+        }
+        Self { colors, motion }
     }
 
     fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
-        match self.0.get(&owner) {
+        match self.colors.get(&owner) {
             Some(slot) => *slot.get_or_init(compute),
             None => compute(),
         }
@@ -247,16 +259,21 @@ fn wear(
         }
     }
 
-    for sub in model.submeshes.iter_mut() {
-        if let Some(face) = face {
-            // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
-            let suffix = match piece {
-                Piece::Hair => sub.name.to_ascii_lowercase(),
-                _ => String::new(),
-            };
-            if let Ok(bytes) = vfs.read_mesh(&sibling(key.path, &suffix, "egm")) {
-                apply_egm(&bytes, face, &mut sub.positions);
-            }
+    for (index, sub) in model.submeshes.iter_mut().enumerate() {
+        // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
+        let egm = face.and_then(|face| {
+            let suffix = if piece == Piece::Hair { sub.name.to_ascii_lowercase() } else { String::new() };
+            Some((face, vfs.read_mesh(&sibling(key.path, &suffix, "egm")).ok()?))
+        });
+        if let Some((face, bytes)) = &egm {
+            apply_egm(bytes, face, &mut sub.positions);
+        }
+        if piece == Piece::Head {
+            tints.motion.prepare(vfs, key, index, sub.positions.len(), |vertices| {
+                if let Some((face, bytes)) = &egm {
+                    apply_egm(bytes, face, vertices);
+                }
+            });
         }
         dye(contents, actor, key, piece, sub);
     }
@@ -756,7 +773,7 @@ mod tests {
         ];
         let start = || SkinTints::new(keys.iter().map(String::as_str));
         let tints = start();
-        assert_eq!(tints.0.len(), 2);
+        assert_eq!(tints.colors.len(), 2);
         let calls = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..12 {

@@ -10,6 +10,7 @@
 //! - [`dds`] : en-têtes de textures compressées
 //! - [`fnt`] : polices bitmap de l'interface
 //! - [`ini`] : réglages du moteur d'origine (`Fallout_default.ini`)
+//! - [`tri`] : formes du visage pour les expressions FaceGen
 //! - [`xml`] : description des écrans de l'interface (`menus\*.xml`)
 
 pub mod bink;
@@ -18,4 +19,5 @@ pub mod esm;
 pub mod fnt;
 pub mod ini;
 pub mod nif;
+pub mod tri;
 pub mod xml;
