@@ -149,6 +149,7 @@ struct Entry {
     item: Activatable,
     centre: [f32; 3],
     radius: f32,
+    body: Option<u32>,
 }
 
 /// Les objets activables de la zone chargée, rangés pour être retrouvés vite.
@@ -194,7 +195,7 @@ impl Reachables {
         let index = self.items.len() as u32;
         self.by_form.insert(item.form, index);
         let (centre, radius) = item.sphere();
-        self.items.push(Entry { item, centre, radius });
+        self.items.push(Entry { item, centre, radius, body: None });
         self.insert_in_grid(index, centre, radius);
     }
 
@@ -212,8 +213,19 @@ impl Reachables {
 
     pub fn bind_body(&mut self, body: u32, form: u32) {
         if let Some(&index) = self.by_form.get(&form) {
-            self.by_body.insert(body, index);
+            if let Some(old) = self.body_of(form) {
+                self.by_body.remove(&old);
+            }
+            if let Some(old) = self.by_body.insert(body, index) {
+                self.items[old as usize].body = None;
+            }
+            self.items[index as usize].body = Some(body);
         }
+    }
+
+    /// Le tir connaît la référence, la physique attend le numéro du corps.
+    pub fn body_of(&self, form: u32) -> Option<u32> {
+        self.items[*self.by_form.get(&form)? as usize].body
     }
 
     /// Seuls les objets qui franchissent un bord de case demandent de retoucher la grille.
@@ -289,7 +301,7 @@ impl Reachables {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
                 for &index in cell {
-                    let Entry { ref item, centre: target, radius } = self.items[index as usize];
+                    let Entry { ref item, centre: target, radius, .. } = self.items[index as usize];
                     // Les cases de la sphère et celles du rayon forment deux rectangles. Ne
                     // tester l'objet qu'au premier coin de leur intersection évite de retenir
                     // les indices déjà vus, tout en gardant l'ordre de passage à égalité.
@@ -463,6 +475,8 @@ mod tests {
         targets.add(portable(11, start, "Boîte", 3));
         targets.add(portable(12, start, "Voisine", 1));
         targets.bind_body(0, 11);
+        assert_eq!(targets.body_of(11), Some(0));
+        assert_eq!(targets.body_of(12), None);
         let down = [0.0, 0.0, -1.0];
         let old = [-GRID_STEP, GRID_STEP, 75.0];
         let new = [GRID_STEP, -GRID_STEP, 75.0];
@@ -476,6 +490,12 @@ mod tests {
         assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 11);
         assert!(targets.aim(new, down, &nothing_hidden).is_none());
         assert_eq!(targets.grid.len(), 4);
+        targets.bind_body(1, 11);
+        targets.bind_body(1, 12);
+        targets.move_body(0, new);
+        assert_eq!(targets.body_of(11), None);
+        assert_eq!(targets.body_of(12), Some(1));
+        assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 11);
     }
 
     #[test]
