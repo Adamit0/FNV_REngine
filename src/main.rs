@@ -2493,8 +2493,7 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             // Le `XTEL` porte l'orientation d'arrivée : on ressort face à ce que la porte
             // regarde, et non dans la direction où l'on marchait.
-            let yaw = teleport.rotation[2].to_degrees();
-            let pitch = renderer.camera().pitch.to_degrees();
+            let (yaw, pitch) = game::activate::arrival_angles(teleport.rotation);
             renderer.set_camera_pose(eye, yaw, pitch);
         }
         self.auto_save();
