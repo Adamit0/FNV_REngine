@@ -73,11 +73,11 @@ impl std::fmt::Display for VfsError {
 
 impl std::error::Error for VfsError {}
 
-/// Les plugins sont mappés directement, sans passer par l'index des fichiers libres.
-/// Sous Linux, une copie de l'installation peut avoir changé la casse de leur nom.
+/// Les plugins et le fichier de réglages se lisent hors de l'index des fichiers
+/// libres. Une copie de l'installation peut avoir changé la casse de leur nom.
 pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
     // Ne parcourir le dossier que si le nom exact manque. Une erreur de permission
-    // sur le fichier demandé ne doit pas faire charger un autre plugin.
+    // sur le fichier demandé ne doit pas faire charger une autre variante.
     let missing = match File::open(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => e,
         result => return result,
