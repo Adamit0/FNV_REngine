@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T10:09:18Z",
+  "updated": "2026-12-21T10:20:25Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Tester les objets qui roulent à Goodsprings",
-      "detail": "La bouteille déplacée se ramasse au sol dans la version d’essai. Je vérifie les deux changements séparément sous Linux et Wine, puis le parcours au clavier dans le jeu.",
-      "stamp": "2026-12-21T10:09:18Z",
-      "ref": "04b51ee8ccac0b59a48082a2bfabf166519ecaa8"
+      "task": "Comparer la visée et vérifier les objets voisins",
+      "detail": "Les deux programmes et le guide sont disponibles. Je contrôle les cas où plusieurs cibles se recouvrent et les passages entre les cases de la grille de visée.",
+      "stamp": "2026-12-21T10:20:25Z",
+      "ref": "3f3c1593317d79e9338dffc99893b3e207de4d0f"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T10:20:25Z",
+      "release",
+      "Ramassage et physique. Windows et Linux x64, guide et empreintes vérifiés après téléchargement.",
+      "v0.3.0-objets.1",
+      "fork"
+    ],
+    [
+      "2026-12-21T10:20:25Z",
+      "tests",
+      "573 tests Linux et 571 sous Wine, plus 24 sur installation de chaque côté. La sauvegarde passe dans les deux sens sans dupliquer la bouteille ramassée.",
+      "3f3c1593317d79e9338dffc99893b3e207de4d0f",
+      "fork"
+    ],
     [
       "2026-12-21T10:09:18Z",
       "tests",
@@ -854,6 +868,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-objets.1",
+      "2026-12-21T10:19:53Z",
+      "Ramassage et physique",
+      "41ec90762db0c3b6b5b41f530348e3a0608437bd",
+      [
+        "REngine-Objets-Windows-x64.zip",
+        "REngine-Objets-Linux-x64.tar.gz",
+        "Objets-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-visee.1",
       "2026-12-21T09:50:48Z",
