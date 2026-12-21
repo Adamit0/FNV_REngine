@@ -528,6 +528,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         yaw: 90.0 - float(b, d + 23)?.to_degrees(),
         pitch: -float(b, d + 15)?.to_degrees(),
         god: false,
+        greeted: Default::default(),
         day: days.floor() as u32,
         hour,
         resident_seats: Default::default(),
