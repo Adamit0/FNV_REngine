@@ -58,6 +58,8 @@ pub enum Cmd {
     Occlusion(f32),
     /// Montrer l'occlusion seule, en niveaux de gris.
     OcclusionVue(bool),
+    /// Éclairage par les cartes de normales des matériaux.
+    Normales(bool),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     Ombres(u32),
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
@@ -257,6 +259,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "normales" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Normales(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Normales(false)),
+            _ => Err("Utilisez normales on ou normales off.".into()),
+        },
+
         "ombres" | "shadows" => {
             let side = number(0, "la finesse en texels")?;
             match side == 0.0 || (128.0..=8192.0).contains(&side) {
@@ -315,6 +323,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
+    ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
     ("bloom <0-4>", "force du débordement des sources vives (0 l'éteint)"),
@@ -583,6 +592,15 @@ mod tests {
         assert_eq!(parse("wind 4"), Ok(Cmd::Vent(4.0)));
         assert!(parse("vent 12").unwrap_err().contains("0 à 8"));
         assert!(parse("vent").unwrap_err().contains("force"));
+    }
+
+    #[test]
+    fn normal_maps_require_a_single_switch() {
+        assert_eq!(parse("normales off"), Ok(Cmd::Normales(false)));
+        assert_eq!(parse("normales ON"), Ok(Cmd::Normales(true)));
+        assert!(parse("normales").is_err());
+        assert!(parse("normales oui").is_err());
+        assert!(parse("normales on off").is_err());
     }
 
     #[test]

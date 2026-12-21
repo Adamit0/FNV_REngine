@@ -331,6 +331,7 @@ fn weapon_parts(
             return Vec::new();
         }
     };
+    super::texture::key_materials(&mut model);
     // Comme les yeux : une pièce accrochée à un os garde la transformation de son nœud racine,
     // qui l'oriente dans le repère de l'os.
     if let Some(root) = model.root.take() {

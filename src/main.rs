@@ -2073,6 +2073,12 @@ impl App {
                 });
             }
 
+            Cmd::Normales(enabled) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.normal_maps = enabled;
+                self.console.print(if enabled { "Cartes de normales actives." } else { "Cartes de normales désactivées." });
+            }
+
             Cmd::Ombres(side) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.set_shadows(side);

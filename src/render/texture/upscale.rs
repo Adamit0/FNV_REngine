@@ -38,12 +38,12 @@ struct Scene {
 #[derive(Default)]
 pub(in crate::render) struct Loader {
     pub(in crate::render) next_mib: Option<u32>,
-    pub(in crate::render) source: Option<Arc<VirtualFileSystem>>,
     scene: Option<Scene>,
     worker: Option<Sender<Request>>,
 }
 
 fn candidate(name: &str, image: &DdsImage) -> bool {
+    let (name, _) = super::material_paths(name);
     if image.format != DdsFormat::Bc1
         || image.has_alpha
         || image.mip_count() < 4
@@ -85,13 +85,13 @@ impl Loader {
         {
             // Un nom et une empreinte suffisent. Garder les DDS de la carte
             // entière jusqu'à ce que le joueur les approche saturerait la RAM.
-            scene.pending.insert(key.to_owned(), cache::key(key, image));
+            scene.pending.insert(key.to_owned(), cache::key(super::material_paths(key).0, image));
             scene.cell = None;
         }
     }
 
-    fn begin(&mut self, groups: &[DrawGroup], cache: &HashMap<String, Arc<wgpu::BindGroup>>, eye: [f32; 3], here: u16) {
-        let (Some(scene), Some(source)) = (&mut self.scene, &self.source) else { return };
+    fn begin(&mut self, source: Option<&Arc<VirtualFileSystem>>, groups: &[DrawGroup], cache: &HashMap<String, Arc<wgpu::BindGroup>>, eye: [f32; 3], here: u16) {
+        let (Some(scene), Some(source)) = (&mut self.scene, source) else { return };
         let grid = |v: f32| (v / CELL_SIZE).floor() as i32;
         let cell = (here, grid(eye[0]), grid(eye[1]));
         if scene.cell == Some(cell) {
@@ -180,10 +180,10 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         if cancelled() {
             return;
         }
-        let image = source.read_texture(name).ok().and_then(crate::formats::dds::parse);
+        let image = source.read_texture(super::material_paths(name).0).ok().and_then(crate::formats::dds::parse);
         let Some(image) = image.filter(|img| candidate(name, img)) else { continue };
         let expected = (image.width * image.height * 2) as usize;
-        if expected > remaining || cache::key(name, &image) != *id {
+        if expected > remaining || cache::key(super::material_paths(name).0, &image) != *id {
             continue;
         }
         let data = if let Some(bytes) = disk.as_mut().and_then(|c| c.get(*id, expected)) {
@@ -235,7 +235,7 @@ impl TextureManager {
         if self.upscale.scene.is_none() {
             return;
         }
-        self.upscale.begin(groups, &self.cache, eye, here);
+        self.upscale.begin(self.source.as_ref(), groups, &self.cache, eye, here);
         let deadline = wait.then(|| Instant::now() + Duration::from_secs(60));
         loop {
             let Some(scene) = &mut self.upscale.scene else { return };
@@ -315,6 +315,7 @@ mod tests {
             "sol_g.dds",
             "sol.tga",
             "sol.dds",
+            "sol.dds|sol_n.dds",
         ] {
             loader.offer(key, &image);
         }
@@ -324,8 +325,9 @@ mod tests {
         image.format = DdsFormat::Bc5;
         loader.offer("canaux.dds", &image);
         let old = loader.scene.as_mut().unwrap();
-        assert_eq!(old.pending.len(), 1);
-        assert!(old.pending.contains_key("sol.dds"));
+        assert_eq!(old.pending.len(), 2);
+        // Les deux groupes gardent la même empreinte disque pour la diffuse.
+        assert_eq!(old.pending["sol.dds"], old.pending["sol.dds|sol_n.dds"]);
         let (tx, rx) = mpsc::sync_channel(1);
         let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, remaining: 0 });
         let live = Arc::downgrade(&token);

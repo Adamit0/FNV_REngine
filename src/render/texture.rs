@@ -81,10 +81,32 @@ fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
     }
 }
 
+// Le cache et les lots transportent déjà des clés virtuelles (visages, interface).
+// Le séparateur est interdit dans un nom de fichier Windows. Un chemin simple
+// reste une diffuse seule, notamment pour le terrain, l'interface et le LOD.
+pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
+    for sub in &mut model.submeshes {
+        let mat = &mut sub.material;
+        if let (Some(key), Some(normal)) = (&mut mat.diffuse, &mat.normal) {
+            key.push('|');
+            key.push_str(normal);
+        }
+    }
+}
+
+pub(super) fn material_paths(key: &str) -> (&str, Option<&str>) {
+    key.split_once('|').map_or((key, None), |(d, n)| (d, Some(n)))
+}
+
 pub struct TextureManager {
+    pub(super) source: Option<Arc<crate::vfs::VirtualFileSystem>>,
+    // Chaque fichier est envoyé une seule fois, même si plusieurs couples le citent.
+    diffuse_views: HashMap<String, wgpu::TextureView>,
+    normal_views: HashMap<String, Option<wgpu::TextureView>>,
+    flat: wgpu::TextureView,
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Chemin normalisé -> bind group partagé.
+    /// Couple (diffuse, normale) -> groupe de liaison partagé.
     cache: HashMap<String, Arc<wgpu::BindGroup>>,
     /// Texture blanche 1x1, pour tout matériau sans diffuse ou dont la texture a échoué.
     default: Arc<wgpu::BindGroup>,
@@ -118,6 +140,22 @@ impl TextureManager {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -135,9 +173,15 @@ impl TextureManager {
             ..Default::default()
         });
 
-        let default = Arc::new(create_solid_bind_group(device, queue, &layout, &sampler, [255, 255, 255, 255]));
+        let white = solid_view(device, queue, [255; 4], true);
+        let flat = solid_view(device, queue, [128, 128, 255, 0], false);
+        let default = material_group(device, &layout, &sampler, &white, &flat);
 
         Self {
+            source: None,
+            diffuse_views: HashMap::new(),
+            normal_views: HashMap::new(),
+            flat,
             layout,
             sampler,
             cache: HashMap::new(),
@@ -181,14 +225,7 @@ impl TextureManager {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(key),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        }));
+        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat);
         (texture, bind_group)
     }
 
@@ -221,6 +258,19 @@ impl TextureManager {
         bind_group
     }
 
+    pub(super) fn insert_normal(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue,
+        path: &str, image: Option<&PreparedTexture>,
+    ) {
+        let view = image.and_then(|image| self.upload_levels(device, queue, path, image, None, false));
+        // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
+        self.normal_views.insert(path.to_owned(), view);
+    }
+
+    pub(super) fn has_normal(&self, key: &str) -> bool {
+        material_paths(key).1.and_then(|path| self.normal_views.get(path)).is_some_and(Option::is_some)
+    }
+
     fn bind(
         &mut self,
         device: &wgpu::Device,
@@ -229,15 +279,22 @@ impl TextureManager {
         prepared: &PreparedTexture,
         extra: Option<&[u8]>,
     ) -> Option<Arc<wgpu::BindGroup>> {
-        let view = self.upload_levels(device, queue, key, prepared, extra)?;
-        Some(Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(key),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        })))
+        let (diffuse, normal) = material_paths(key);
+        if let Some(path) = normal && !self.normal_views.contains_key(path) {
+            // Les extérieurs préchargent les normales en parallèle. Les pièces et
+            // les changements de tenue peuvent ensuite introduire un nouveau fichier.
+            let image = self.source.as_ref()
+                .and_then(|vfs| vfs.read_texture(path).ok())
+                .and_then(|bytes| prepare(bytes, self.supports_bc));
+            self.insert_normal(device, queue, path, image.as_ref());
+        }
+        if extra.is_some() || !self.diffuse_views.contains_key(diffuse) {
+            let view = self.upload_levels(device, queue, diffuse, prepared, extra, true)?;
+            self.diffuse_views.insert(diffuse.to_owned(), view);
+        }
+        let view = &self.diffuse_views[diffuse];
+        let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
+        Some(material_group(device, &self.layout, &self.sampler, view, normal))
     }
 
     /// Uploade une texture et rend sa vue, sans bind group ni cache.
@@ -252,7 +309,7 @@ impl TextureManager {
         key: &str,
         prepared: PreparedTexture,
     ) -> Option<wgpu::TextureView> {
-        self.upload_levels(device, queue, key, &prepared, None)
+        self.upload_levels(device, queue, key, &prepared, None, true)
     }
 
     fn upload_levels(
@@ -262,6 +319,7 @@ impl TextureManager {
         key: &str,
         prepared: &PreparedTexture,
         extra: Option<&[u8]>,
+        srgb: bool,
     ) -> Option<wgpu::TextureView> {
         // Le tri des transparences a déjà vu l'alpha du niveau d'origine.
         // La réduction ne change que la texture créée, sans recopier ses pixels.
@@ -269,10 +327,10 @@ impl TextureManager {
             PreparedTexture::Dds(img) => {
                 let levels = mip_levels(img, key, self.mip_skip)?;
                 let (w, h, _) = img.mip(levels.start as usize)?;
-                (wgpu_format(img.format, true), w, h, levels)
+                (wgpu_format(img.format, srgb), w, h, levels)
             }
             PreparedTexture::Rgba8 { width, height, .. } => {
-                (wgpu::TextureFormat::Rgba8UnormSrgb, *width, *height, 0..1)
+                (wgpu_format(DdsFormat::Rgba8, srgb), *width, *height, 0..1)
             }
         };
         let offset = u32::from(extra.is_some());
@@ -317,6 +375,8 @@ impl TextureManager {
     /// de rendu restent valides grâce au comptage de références.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.diffuse_views.clear();
+        self.normal_views.clear();
         self.uploaded_bytes = 0;
         self.mip_skip = self.next_mip_skip;
         self.upscale.clear(self.supports_bc && self.mip_skip == 0);
@@ -370,21 +430,15 @@ fn write_level(
     );
 }
 
-fn create_solid_bind_group(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    rgba: [u8; 4],
-) -> wgpu::BindGroup {
+fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: bool) -> wgpu::TextureView {
     let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Texture par défaut (blanche)"),
+        label: Some("Texture neutre"),
         size,
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: wgpu_format(DdsFormat::Rgba8, srgb),
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -401,20 +455,54 @@ fn create_solid_bind_group(
         size,
     );
 
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Bind group par défaut"),
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn material_group(
+    device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler,
+    diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
+) -> Arc<wgpu::BindGroup> {
+    Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Diffuse et normale"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(diffuse) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(normal) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
         ],
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_diffuse_can_have_distinct_normal_maps_or_none() {
+        use crate::formats::nif::{NifModel, NifSubMesh};
+        let mut model = NifModel::default();
+        for path in [Some("metal_n.dds"), Some("bois_n.dds"), None] {
+            let mut sub = NifSubMesh::default();
+            sub.material.diffuse = Some("face:00000123:mur.dds".into());
+            sub.material.normal = path.map(str::to_owned);
+            model.submeshes.push(sub);
+        }
+        key_materials(&mut model);
+        let keys: Vec<_> = model.submeshes.iter().map(|s| s.material.diffuse.as_deref().unwrap()).collect();
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(material_paths(keys[0]), (keys[2], Some("metal_n.dds")));
+        assert_eq!(material_paths(keys[1]), (keys[2], Some("bois_n.dds")));
+        assert_eq!(material_paths(keys[2]), ("face:00000123:mur.dds", None));
+    }
+
+    #[test]
+    fn normal_formats_are_linear_including_the_rgba_fallback() {
+        for format in [DdsFormat::Bc1, DdsFormat::Bc2, DdsFormat::Bc3, DdsFormat::Rgba8] {
+            assert!(wgpu_format(format, true).is_srgb());
+            assert!(!wgpu_format(format, false).is_srgb());
+        }
+    }
 
     #[test]
     fn texture_quality_starts_on_a_block_and_keeps_the_smallest_mips() {

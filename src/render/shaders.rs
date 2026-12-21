@@ -423,7 +423,7 @@ struct Frame {
     cloud_layers: array<vec4<f32>, 4>,
     // xyz = direction vers la lune, w = sa visibilité
     moon: vec4<f32>,
-    // x = nombre de lumières locales renseignées
+    // x = nombre de lumières locales, y = cartes de normales actives
     light_count: vec4<f32>,
     // xyz = position monde, w = portée
     light_position: array<vec4<f32>, MAX_LIGHTS>,
@@ -706,6 +706,8 @@ fn wind_sway(world_position: vec3<f32>, hold: f32, wind: vec4<f32>, time: f32) -
 pub const MODEL_SHADER_BODY: &str = r#"
 @group(1) @binding(0) var t_diffuse: texture_2d<f32>;
 @group(1) @binding(1) var s_diffuse: sampler;
+@group(1) @binding(2) var t_normal: texture_2d<f32>;
+@group(1) @binding(3) var s_normal: sampler;
 
 // Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
 const FLAG_UNLIT: u32 = 1u;
@@ -924,7 +926,21 @@ fn dither_threshold(pixel: vec2<f32>) -> f32 {
 // zéro avec une pente nulle, donc sans le cercle net qu'un `1 - d/r` laisserait au sol. Le plugin
 // donne un exposant par lumière ; il vaut 1 pour 288 des 305, et le reste se partage entre un
 // halo plus large (0,5) et plus resserré (2).
-fn local_lights(world_position: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+struct Lighting {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+}
+
+// Demi-vecteur de Blinn-Phong. À contre-jour les deux directions peuvent
+// s'annuler. L'atténuation rasante évite un reflet sur la face non éclairée.
+fn highlight(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> f32 {
+    let h = eye + light;
+    let cosine = clamp(dot(n, h) * inverseSqrt(max(dot(h, h), 1e-10)), 0.0, 1.0);
+    return pow(cosine, 32.0) * max(dot(n, light), 0.0);
+}
+
+fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32) -> Lighting {
+    var specular = vec3<f32>(0.0);
     var total = vec3<f32>(0.0);
     let count = u32(frame.light_count.x);
     for (var i = 0u; i < count; i = i + 1u) {
@@ -939,10 +955,40 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         // Une ampoule n'est pas un point : elle a une taille, et sa lumière déborde un peu
         // derrière l'arête qu'elle éclaire. Sans ce débord, les faces rasantes basculent d'un
         // coup dans le noir et le décor se découpe en facettes.
-        let lambert = clamp((dot(n, to_light / max(distance, 0.001)) + 0.2) / 1.2, 0.0, 1.0);
-        total = total + frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w) * lambert;
+        let direction = to_light / max(distance, 0.001);
+        let lambert = clamp((dot(n, direction) + 0.2) / 1.2, 0.0, 1.0);
+        let radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
+        total += radiance * lambert;
+        if (gloss > 0.0) {
+            specular += radiance * highlight(n, eye, direction);
+        }
     }
-    return total;
+    return Lighting(total, specular * gloss);
+}
+
+// Repère cotangent de Christian Schüler. Garder la même échelle pour les deux
+// dérivées préserve les UV étirés. Le signe du déterminant de la projection
+// tient compte de l'axe vertical de l'écran sans annuler les UV en miroir.
+fn mapped_surface(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>,
+                  ux: vec2<f32>, uy: vec2<f32>, texel: vec4<f32>) -> vec4<f32> {
+    let a = cross(py, n);
+    let b = cross(n, px);
+    let t = a * ux.x + b * uy.x;
+    let v = a * ux.y + b * uy.y;
+    let scale2 = max(dot(t, t), dot(v, v));
+    let det = dot(px, a);
+    if (scale2 <= 1e-20 || det == 0.0 || ux.x * uy.y == ux.y * uy.x) {
+        return vec4<f32>(n, 0.0);
+    }
+    let m = texel.xyz * 2.0 - 1.0;
+    // Les DDS du jeu suivent le V croissant du NIF. Vérifié sur la tôle de
+    // Goodsprings et les plis de la veste de Doc, sans inversion du vert.
+    let slope = (t * m.x + v * m.y) * (sign(det) * inverseSqrt(scale2));
+    let perturbed = n * m.z + slope;
+    if (dot(perturbed, perturbed) < 1e-8) {
+        return vec4<f32>(n, 0.0);
+    }
+    return vec4<f32>(normalize(perturbed), texel.a);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1097,6 +1143,8 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     // de sens que si les quatre du bloc les évaluent.
     let ddx = dpdx(in.uv);
     let ddy = dpdy(in.uv);
+    let px = dpdx(in.world_position);
+    let py = dpdy(in.world_position);
 
     if (in.lod_fade < 1.0) {
         let threshold = dither_threshold(in.clip_position.xy);
@@ -1176,7 +1224,19 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
     } else {
-        let n = normalize(in.world_normal);
+        let geometric = normalize(in.world_normal);
+        var n = geometric;
+        var gloss = 0.0;
+        // La normale de repli 1×1 reprend exactement le rendu sans carte.
+        if (frame.light_count.y > 0.0 && (in.flags & FLAG_GROUND) == 0u
+            && any(textureDimensions(t_normal, 0) > vec2<u32>(1u))) {
+            let texel = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy);
+            let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
+            n = surface.xyz;
+            // Les lampes de la maison de Doc se cumulent. À 0,25 les plis
+            // du tissu viraient au blanc malgré le masque de brillance.
+            gloss = surface.w * 0.035;
+        }
         surface_normal = n;
 
         // Le soleil et l'ambiance viennent de la météo du plugin, qui les donne heure par heure :
@@ -1201,10 +1261,17 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         // à l'ombre au lieu du noir, et c'est l'occlusion ambiante, pas l'ombre portée, qui a
         // le droit de la retirer. Les lampes, elles, ont leur propre position et le recoin
         // qu'elles éclairent est éclairé.
-        let shade = sun_shadow(in.world_position, n);
+        // La pente de la géométrie seule règle le décalage de la carte d'ombre.
+        let shade = sun_shadow(in.world_position, geometric);
+        let eye = normalize(frame.camera_pos.xyz - in.world_position);
+        let lamps = local_lights(in.world_position, n, eye, gloss);
         ambient_term = base.rgb * bounce;
         lit = ambient_term + base.rgb * (frame.sunlight.rgb * ((sun + moon) * shade) * SUN_GAIN
-                                       + local_lights(in.world_position, n));
+                                       + lamps.diffuse);
+        if (gloss > 0.0) {
+            let reflection = highlight(n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
+            lit += lamps.specular + frame.sunlight.rgb * (reflection * shade * SUN_GAIN * gloss);
+        }
     }
 
     // --- Atmosphère -------------------------------------------------------------------------

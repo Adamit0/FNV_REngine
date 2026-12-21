@@ -155,11 +155,18 @@ pub fn read_model(
             .map_err(|e| e.to_string())
             .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
     };
-    let Some(key) = parse_key(key) else { return parse(key) };
-    let mut model = parse(key.path)?;
-    if let Some(actor) = actor_of(contents, key.owner) {
-        wear(vfs, contents, &actor, key, &mut model, tints);
-    }
+    let mut model = match parse_key(key) {
+        Some(key) => {
+            let mut model = parse(key.path)?;
+            if let Some(actor) = actor_of(contents, key.owner) {
+                wear(vfs, contents, &actor, key, &mut model, tints);
+            }
+            model
+        }
+        None => parse(key)?,
+    };
+    // La peau et les yeux ont maintenant leur diffuse définitive.
+    texture::key_materials(&mut model);
     Ok(model)
 }
 
@@ -493,6 +500,7 @@ pub fn read_texture(
     key: &str,
     supports_bc: bool,
 ) -> Option<PreparedTexture> {
+    let (key, _) = texture::material_paths(key);
     let Some(rest) = key.strip_prefix(TEXTURE_PREFIX) else {
         return texture::prepare(vfs.read_texture(key).ok()?, supports_bc);
     };

@@ -122,8 +122,7 @@ pub enum BlendMode {
 pub struct NifMaterial {
     /// Chemin de la texture diffuse, relatif à `Data\` (inclut en général déjà `textures\`).
     pub diffuse: Option<String>,
-    /// Chemin de la normal map (slot 1 du `BSShaderTextureSet`). Pas encore échantillonnée par
-    /// le shader, mais extraite ici pour ne pas avoir à re-parser les NIF plus tard.
+    /// Carte de normales linéaire (slot 1 du `BSShaderTextureSet`), brillance dans l’alpha.
     pub normal: Option<String>,
     /// Mode de mélange (`NiAlphaProperty`). Les sous-maillages translucides sont rendus après
     /// les opaques, sans écriture de profondeur.

@@ -1275,6 +1275,8 @@ pub struct Renderer {
     /// Multiplicateur du vent que la météo commande. `0` fige la végétation, ce qui rend deux
     /// captures comparables au pixel près.
     wind_scale: f32,
+    /// Bascule de comparaison à chaud, sans rechargement des matériaux.
+    pub(crate) normal_maps: bool,
 
     /// Le calque 2D, dessiné par-dessus la scène.
     interface: UiRenderer,
@@ -1540,6 +1542,7 @@ impl Renderer {
             exposure_bias: 1.0,
             bloom: 1.0,
             wind_scale: 1.0,
+            normal_maps: true,
             stats: FrameStats::default(),
             culling_enabled: true,
         }
@@ -1561,7 +1564,7 @@ impl Renderer {
 
     /// Charge les polices et prépare le calque 2D. À appeler une fois le VFS monté.
     pub fn load_interface(&mut self, vfs: Arc<VirtualFileSystem>, settings: &Ini) {
-        self.textures.upscale.source = Some(vfs.clone());
+        self.textures.source = Some(vfs.clone());
         self.interface_assets =
             Some(UiAssets::load(vfs, settings, &self.device, &self.queue, &mut self.textures));
     }
@@ -1824,6 +1827,7 @@ impl Renderer {
         uniform.update_camera(&self.camera, self.elapsed);
         uniform.update_sky(&self.atmosphere);
         uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
+        uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.view_params[2] = self.ao_strength.max(0.0);
         uniform.view_params[3] = f32::from(self.ao_debug);
         // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui

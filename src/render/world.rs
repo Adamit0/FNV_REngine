@@ -2852,8 +2852,22 @@ pub fn load_world(
         );
     }
 
-    stats.textures_unique = wanted.len();
+    // Les clés de matériau désignent un couple. Le terrain et les particules
+    // conservent leurs chemins simples. Une normale peut servir à plusieurs peaux.
+    let materials: HashSet<&str> = prepared.iter()
+        .flat_map(|p| &p.submeshes)
+        .filter(|s| !s.dismember_cap)
+        .filter_map(|s| s.material.diffuse.as_deref())
+        .collect();
+    let normals: HashSet<&str> = materials.iter()
+        .filter_map(|key| texture::material_paths(key).1)
+        .collect();
+    stats.textures_unique = wanted.len() + normals.len();
     let supports_bc = renderer.textures.supports_bc();
+    let normals: Vec<_> = normals.into_par_iter().map(|path| {
+        let image = vfs.read_texture(path).ok().and_then(|bytes| texture::prepare(bytes, supports_bc));
+        (path, image)
+    }).collect();
 
     // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
@@ -2867,7 +2881,7 @@ pub fn load_world(
                     None => Err((path, "visage impossible à composer")),
                 };
             }
-            match vfs.read_texture(&path) {
+            match vfs.read_texture(texture::material_paths(&path).0) {
                 Err(_) => Err((path, "absente des archives")),
                 Ok(bytes) => match texture::prepare(bytes, supports_bc) {
                     Some(prepared) => Ok((path, prepared)),
@@ -2886,10 +2900,10 @@ pub fn load_world(
         }
     }
 
-    stats.textures_missing = failures.len();
+    stats.textures_missing = failures.len() + normals.iter().filter(|(_, image)| image.is_none()).count();
     println!(
         "[World] {} textures uniques décodées en {:.2?} ({} en échec), dont {} visage(s) composé(s).",
-        decoded.len(),
+        stats.textures_unique - stats.textures_missing,
         t_tex.elapsed(),
         stats.textures_missing,
         decoded.iter().filter(|(path, _)| path.starts_with(face::TEXTURE_PREFIX)).count()
@@ -2909,6 +2923,9 @@ pub fn load_world(
     let outdoor_lights = lights.clone();
     renderer.set_lights(lights);
 
+    for (path, image) in normals {
+        renderer.textures.insert_normal(&renderer.device, &renderer.queue, path, image.as_ref());
+    }
     let mut texture_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>> = HashMap::new();
     // Quelles textures portent vraiment une transparence. Voir `DdsImage::has_alpha` : c'est ce
     // qui décide si le mélange alpha d'un matériau a un sens ou non.
@@ -2920,6 +2937,14 @@ pub fn load_world(
         let bind_group = renderer.textures.insert(&renderer.device, &renderer.queue, &path, prepared);
         texture_groups.insert(path, bind_group);
     }
+    let mut mapped = 0;
+    let mut flat = 0;
+    for key in materials {
+        if texture_groups.contains_key(key) {
+            if renderer.textures.has_normal(key) { mapped += 1; } else { flat += 1; }
+        }
+    }
+    println!("[World] Matériaux NIF distincts, {mapped} avec carte de normales, {flat} sans.");
     let default_texture = renderer.textures.default_bind_group();
 
     let mut world_min = [f32::MAX; 3];
@@ -3667,6 +3692,7 @@ pub fn load_single_mesh(
     let supports_bc = renderer.textures.supports_bc();
     let default_texture = renderer.textures.default_bind_group();
 
+    texture::key_materials(&mut model);
     for (i, sub) in model.submeshes.iter().enumerate() {
         if !sub.animation.is_empty() {
             let mut driven = Vec::new();
@@ -3731,7 +3757,7 @@ pub fn load_single_mesh(
                     .textures
                     .get(path)
                     .or_else(|| {
-                        let bytes = vfs.read_texture(path).ok()?;
+                        let bytes = vfs.read_texture(texture::material_paths(path).0).ok()?;
                         let prepared = texture::prepare(bytes, supports_bc)?;
                         Some(renderer.textures.insert(&renderer.device, &renderer.queue, path, prepared))
                     })
