@@ -117,12 +117,13 @@ pub(crate) fn default_data_path() -> PathBuf {
         let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
         return steam_data(&home, xdg.as_deref());
     }
-    PathBuf::from("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data")
+    let steam = Path::new("C:/Program Files (x86)/Steam");
+    steam_game(steam).or_else(|| secondary_game(steam)).unwrap_or_else(|| steam.join(GAME).join("Data"))
 }
 
-#[cfg(target_os = "linux")]
-fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
-    const GAME: &str = "steamapps/common/Fallout New Vegas";
+const GAME: &str = "steamapps/common/Fallout New Vegas";
+
+fn steam_game(root: &Path) -> Option<PathBuf> {
     fn has_plugin(dir: &Path) -> bool {
         let Ok(files) = dir.read_dir() else { return false };
         files.flatten().any(|e| {
@@ -130,6 +131,46 @@ fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
         })
     }
 
+    let game = root.join(GAME);
+    let data = game.join("Data");
+    if data.join(crate::DEFAULT_ESM).is_file() {
+        return Some(data);
+    }
+    // Une copie peut avoir changé aussi bien le nom de Data que celui du plugin.
+    game.read_dir().ok()?
+        .flatten()
+        .filter(|e| e.file_name().eq_ignore_ascii_case("Data"))
+        .map(|e| (e.file_name() != "Data", e.path()))
+        .filter(|(_, dir)| has_plugin(dir))
+        .min()
+        .map(|(_, dir)| dir)
+}
+
+/// Steam écrit une paire par ligne. Dans l'ancien format la clé est le
+/// numéro de la bibliothèque. Dans le nouveau, le champ « path » du bloc.
+fn library_path(line: &str) -> Option<PathBuf> {
+    let (key, rest) = line.trim_start().strip_prefix('"')?.split_once('"')?;
+    if key != "path" && key.parse::<u32>().is_err() {
+        return None;
+    }
+    let value = rest.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let dir = PathBuf::from(value.replace("\\\\", "\\").replace("\\\"", "\""));
+    // Les tailles des jeux dans le bloc « apps » ont aussi des clés numériques.
+    dir.is_absolute().then_some(dir)
+}
+
+fn secondary_game(steam: &Path) -> Option<PathBuf> {
+    use std::io::{BufRead, BufReader};
+
+    let file = open_disk_file(&steam.join("steamapps/libraryfolders.vdf")).ok()?;
+    // Un libellé dans un autre encodage ne doit pas cacher les disques suivants.
+    BufReader::new(file).split(b'\n').map_while(Result::ok)
+        .filter_map(|s| library_path(std::str::from_utf8(&s).ok()?))
+        .find_map(|root| steam_game(&root))
+}
+
+#[cfg(target_os = "linux")]
+fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
     let local = home.join(".local/share/Steam");
     let roots = [
         xdg.filter(|p| p.is_absolute()).map(|p| p.join("Steam")),
@@ -141,25 +182,11 @@ fn steam_data(home: &Path, xdg: Option<&Path>) -> PathBuf {
     ];
     // Un téléchargement inachevé peut avoir laissé un dossier Data vide dans
     // une autre bibliothèque. Ne retenir que celles où figure le plugin du jeu.
-    for root in roots.into_iter().flatten() {
-        let game = root.join(GAME);
-        let data = game.join("Data");
-        if data.join(crate::DEFAULT_ESM).is_file() {
-            return data;
-        }
-        // Une copie peut avoir changé aussi bien le nom de Data que celui du plugin.
-        let Ok(dirs) = game.read_dir() else { continue };
-        let found = dirs
-            .flatten()
-            .filter(|e| e.file_name().eq_ignore_ascii_case("Data"))
-            .map(|e| (e.file_name() != "Data", e.path()))
-            .filter(|(_, dir)| has_plugin(dir))
-            .min();
-        if let Some((_, data)) = found {
-            return data;
-        }
-    }
-    local.join(GAME).join("Data")
+    let mut dirs = roots.iter().filter_map(Option::as_deref);
+    // Un jeu déjà trouvé garde la priorité sur les bibliothèques des autres disques.
+    dirs.clone().find_map(steam_game)
+        .or_else(|| dirs.find_map(secondary_game))
+        .unwrap_or_else(|| local.join(GAME).join("Data"))
 }
 
 impl VirtualFileSystem {
@@ -451,6 +478,53 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
 mod tests {
     use super::VirtualFileSystem;
     use std::fs;
+
+    #[test]
+    fn steam_reads_declared_folders_not_labels_or_app_sizes() {
+        use super::library_path;
+        for line in [r#""22380" "123456""#, r#""path" "relatif""#, r#""0""#, r#""path" "/incomplet"#] {
+            assert!(library_path(line).is_none());
+        }
+        let path = std::env::temp_dir().join("Mes jeux");
+        let value = path.to_string_lossy().replace('\\', "\\\\");
+        assert_eq!(library_path(&format!(r#""label" "{value}""#)), None);
+        for key in ["path", "1"] {
+            let line = format!("\t\"{key}\"\t\t\"{value}\"\r");
+            assert_eq!(library_path(&line), Some(path.clone()));
+        }
+    }
+
+    #[test]
+    fn steam_skips_a_partial_install_on_another_disk() -> std::io::Result<()> {
+        let id = std::thread::current().id();
+        let home = std::env::temp_dir().join(format!("fnv-lib-{}-{id:?}", std::process::id()));
+        fs::create_dir(&home)?;
+        let steam = home.join(".local/share/Steam");
+        let other = home.join("Disque été");
+        let first = steam.join(super::GAME).join("Data");
+        let second = other.join(super::GAME).join("data");
+        fs::create_dir_all(&first)?;
+        fs::create_dir_all(&second)?;
+        let mut vdf = b"\"libraryfolders\"\n{\n".to_vec();
+        for (index, dir) in [&steam, &other].into_iter().enumerate() {
+            let path = dir.to_string_lossy().replace('\\', "\\\\");
+            vdf.extend_from_slice(format!("  \"{index}\"\n  {{\n    \"path\" \"{path}\"\n").as_bytes());
+            vdf.extend_from_slice(b"    \"label\" \"Priv\xe9\"\n  }\n");
+        }
+        vdf.extend_from_slice(b"}\n");
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), vdf)?;
+        assert!(super::secondary_game(&steam).is_none());
+        fs::write(second.join("fALLOUTnv.ESM"), [2])?;
+        let data = super::secondary_game(&steam).unwrap();
+        assert_eq!(fs::read(data.join("fALLOUTnv.ESM"))?, [2]);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(super::steam_data(&home, None), second);
+            fs::write(first.join("FalloutNV.esm"), [1])?;
+            assert_eq!(super::steam_data(&home, None), first);
+        }
+        fs::remove_dir_all(home)
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
