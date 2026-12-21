@@ -1,0 +1,270 @@
+//! Le corps du joueur, vu de l'extérieur.
+//!
+//! En vue subjective, le jeu ne montre du joueur que ses bras et son arme ; en vue à la troisième
+//! personne, il le montre tout entier, habillé de son apparence et animé par ses déplacements.
+//! Le corps est assemblé exactement comme celui d'un habitant ([`world::dress_actor`], mêmes
+//! visages composés par [`face`]), puis déformé à chaque image comme les habitants en scène
+//! ([`world::skin_part`]) — à ceci près que ce n'est pas l'IA qui le mène mais le joueur : le
+//! lecteur d'animation reçoit sa vraie vitesse, la direction de son pas par rapport au regard, et
+//! sa vitesse de rotation.
+
+use std::collections::HashSet;
+
+use super::shaders::{self, ModelVertex};
+use super::world::{self, Part, Rig, HEAD_BONE};
+use super::{bust, face, CastPart, Renderer};
+use crate::formats::esm::{Actor, EsmContents};
+use crate::formats::nif;
+use crate::game::animator::{Animator, Build, Motion};
+use crate::vfs::VirtualFileSystem;
+
+/// Au plus autant de pièces : un corps habillé en compte une quinzaine, le Pip-Boy une trentaine
+/// de plus sur le bras gauche.
+const SLOTS: usize = 64;
+
+/// Rayon de la sphère englobante du corps, en unités, autour du bassin : de quoi contenir un bras
+/// tendu et la tête, quelle que soit la pose.
+const RADIUS: f32 = 110.0;
+
+/// Le corps du joueur. Voir le module.
+pub struct Avatar {
+    rig: Option<Rig>,
+    parts: Vec<Part>,
+    skinned: Vec<Vec<ModelVertex>>,
+    animator: Option<Animator>,
+    build: Build,
+    /// Le visage pour lequel le corps a été assemblé : en changer oblige à le refaire.
+    owner: Option<u32>,
+    /// Premier emplacement réservé, et pour quelle scène.
+    slots: Option<(usize, u64)>,
+    /// Les emplacements portent une géométrie : il faudra les vider pour cacher le corps.
+    shown: bool,
+    /// Le cap à l'image précédente, pour mesurer la rotation sur place.
+    last_yaw: Option<f32>,
+    /// La hauteur de la tête au repos, au-dessus des pieds.
+    pub head_height: f32,
+    /// Un groupe imposé par la console, gardé d'un assemblage à l'autre.
+    forced: Option<crate::game::animator::Group>,
+}
+
+impl Avatar {
+    pub fn new() -> Self {
+        Self {
+            rig: None,
+            parts: Vec::new(),
+            skinned: Vec::new(),
+            animator: None,
+            build: Build::Male,
+            owner: None,
+            slots: None,
+            shown: false,
+            last_yaw: None,
+            head_height: 120.0,
+            forced: None,
+        }
+    }
+
+    /// Le visage pour lequel le corps est assemblé, s'il l'est.
+    pub fn owner(&self) -> Option<u32> {
+        self.owner
+    }
+
+    /// Assemble le corps de `actor`, dont le visage est rangé sous `owner`.
+    pub fn rebuild(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        actor: &Actor,
+        owner: u32,
+    ) {
+        if self.rig.is_none() {
+            self.rig = Rig::load(vfs);
+        }
+        let Some(rig) = self.rig.as_ref() else {
+            eprintln!("[Joueur] Squelette illisible : pas de corps à montrer.");
+            return;
+        };
+        let mut on_head = HashSet::new();
+        let dressed = world::dress_actor(contents, actor, owner, &mut on_head);
+        let tints = face::SkinTints::new(dressed.models.iter().map(String::as_str));
+        let mut parts = Vec::new();
+        for key in &dressed.models {
+            let mut model = match face::read_model(vfs, contents, key, &tints) {
+                Ok(model) => model,
+                Err(e) => {
+                    eprintln!("[Joueur] Pièce illisible ({e}) : {key}");
+                    continue;
+                }
+            };
+            let attached = on_head.contains(key);
+            // La posture d'origine d'abord : c'est elle que la peau sait défaire. La pose ne sert
+            // qu'à donner aux sommets complets leurs coordonnées de texture et leur couleur.
+            let rest = world::rest_shapes(rig, &model, attached);
+            match attached {
+                true => rig.attach(&mut model, HEAD_BONE, rig.idle.start),
+                false => rig.pose(&mut model, rig.idle.start),
+            };
+            for shape in rest {
+                let sub = &model.submeshes[shape.sub];
+                if sub.indices.is_empty() {
+                    continue;
+                }
+                let texture = bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref());
+                parts.push(Part {
+                    positions: shape.positions,
+                    normals: shape.normals,
+                    vertices: world::build_vertices_swaying(sub, world::Sway::None),
+                    indices: sub.indices.clone(),
+                    hold: shape.hold,
+                    texture,
+                    two_sided: sub.material.two_sided,
+                    alpha_threshold: match (sub.material.alpha_threshold, sub.material.blend) {
+                        (Some(threshold), _) => threshold,
+                        (None, nif::BlendMode::Opaque) => 0.0,
+                        // Comme au Reflectron : rien ne trie ces pièces, un seuil découpe mèches
+                        // et cils.
+                        (None, _) => 0.5,
+                    },
+                    flags: world::material_flags(&sub.material),
+                    opacity: world::material_opacity(&sub.material),
+                    emissive: world::material_emissive(&sub.material),
+                });
+            }
+        }
+        if parts.len() > SLOTS {
+            eprintln!("[Joueur] {} pièces, {SLOTS} montrées.", parts.len());
+            parts.truncate(SLOTS);
+        }
+        let world_rest = rig.skeleton.to_world(&crate::game::animation::local_pose(
+            &rig.skeleton,
+            &rig.idle,
+            rig.idle.start,
+        ));
+        if let Some(head) = rig.skeleton.find(HEAD_BONE).and_then(|bone| world_rest.get(bone)) {
+            self.head_height = head.translation[2];
+        }
+        self.build = match dressed.female {
+            true => Build::Female,
+            false => Build::Male,
+        };
+        let mut animator = Animator::new(&rig.moves, self.build, 0.0);
+        animator.force(self.forced);
+        self.animator = Some(animator);
+        println!("[Joueur] Corps assemblé : {} pièce(s) de {} modèle(s).", parts.len(), dressed.models.len());
+        self.skinned = vec![Vec::new(); parts.len()];
+        self.parts = parts;
+        self.owner = Some(owner);
+        // Les emplacements doivent recevoir les nouvelles pièces.
+        self.shown = false;
+        self.slots = None;
+    }
+
+    /// Impose un groupe d'animation, ou rend le corps aux déplacements du joueur.
+    pub fn force(&mut self, group: Option<crate::game::animator::Group>) {
+        self.forced = group;
+        if let Some(animator) = self.animator.as_mut() {
+            animator.force(group);
+        }
+    }
+
+    /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
+    /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
+    pub fn step(&mut self, velocity: [f32; 3], yaw: f32, dt: f32) {
+        let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_mut()) else { return };
+        if dt <= 0.0 {
+            return;
+        }
+        let (sin, cos) = yaw.sin_cos();
+        // Dans le repère du regard : devant, et à gauche.
+        let ahead = velocity[0] * cos + velocity[1] * sin;
+        let left = -velocity[0] * sin + velocity[1] * cos;
+        let turned = match self.last_yaw {
+            Some(last) => {
+                (yaw - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+            }
+            None => 0.0,
+        };
+        self.last_yaw = Some(yaw);
+        let motion = Motion { speed: ahead.hypot(left), heading: left.atan2(ahead), turn: turned / dt };
+        animator.step(&rig.moves, self.build, motion, dt);
+    }
+
+    /// Montre le corps debout en `feet`, face au cap `yaw` (radians, depuis +X vers +Y).
+    pub fn show(&mut self, renderer: &mut Renderer, feet: [f32; 3], yaw: f32) {
+        let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_ref()) else { return };
+        if self.parts.is_empty() {
+            return;
+        }
+        let epoch = renderer.scene_epoch();
+        let base = match self.slots {
+            Some((base, installed)) if installed == epoch => base,
+            _ => {
+                let base = renderer.add_cast_slots(SLOTS);
+                self.slots = Some((base, epoch));
+                self.shown = false;
+                base
+            }
+        };
+
+        let pose = animator.pose(&rig.moves, self.build, &rig.skeleton);
+        let world = rig.skeleton.to_world(&pose);
+        // Les personnages sont rangés face au +Y de leur modèle, et le lacet des références tourne
+        // dans le sens des aiguilles d'une montre : pour regarder vers `yaw`, mesuré depuis +X
+        // dans l'autre sens, il faut ce quart de tour-là.
+        let turn = std::f32::consts::FRAC_PI_2 - yaw;
+        let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
+        let sphere = (center, RADIUS);
+        for (number, part) in self.parts.iter().enumerate() {
+            world::skin_part(part, rig, &world, &mut self.skinned[number]);
+            let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
+            match self.shown {
+                true => renderer.reskin_cast(base + number, &self.skinned[number], sphere, Some(instance.model_matrix)),
+                false => {
+                    instance.tint[3] = part.opacity;
+                    instance.emissive = part.emissive;
+                    renderer.fill_cast_slot(
+                        base + number,
+                        Some(CastPart {
+                            vertices: &self.skinned[number],
+                            indices: &part.indices,
+                            texture: part.texture.clone(),
+                            two_sided: part.two_sided,
+                            instance,
+                            sphere,
+                            visible_to: f32::INFINITY,
+                            fade_band: 1.0,
+                        }),
+                    );
+                }
+            }
+        }
+        if !self.shown {
+            for number in self.parts.len()..SLOTS {
+                renderer.fill_cast_slot(base + number, None);
+            }
+        }
+        self.shown = true;
+    }
+
+    /// Cache le corps : en vue subjective, la caméra serait dans la tête.
+    pub fn hide(&mut self, renderer: &mut Renderer) {
+        if !self.shown {
+            return;
+        }
+        if let Some((base, installed)) = self.slots {
+            if installed == renderer.scene_epoch() {
+                for number in 0..SLOTS {
+                    renderer.fill_cast_slot(base + number, None);
+                }
+            }
+        }
+        self.shown = false;
+    }
+}
+
+impl Default for Avatar {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -27,7 +27,7 @@ use crate::audio::Emitter;
 use crate::formats::ini;
 use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
 use crate::game::activate::{Activatable, Reachables};
-use crate::game::animation;
+use crate::game::{animation, animator};
 use crate::game::navigation;
 use crate::game::people::{self, Crowd, Person};
 use crate::game::player::Movement;
@@ -186,12 +186,6 @@ pub const SKELETON_MESH: &str = r"meshes\characters\_male\skeleton.nif";
 /// que pour donner aux poids de la peau un repère commode.
 pub const IDLE_ANIMATION: &str = r"meshes\characters\_male\locomotion\mtidle.kf";
 
-/// Le cycle de marche, par sexe. Les deux démarches diffèrent assez pour que le jeu les range
-/// dans deux dossiers séparés — et il n'y a pas de version commune à la racine.
-pub const WALK_ANIMATIONS: [&str; 2] = [
-    r"meshes\characters\_male\locomotion\male\mtforward.kf",
-    r"meshes\characters\_male\locomotion\female\mtforward.kf",
-];
 
 /// Côtés, en cellules, des atlas de LOD paysager livrés par le jeu, du plus fin au plus grossier.
 ///
@@ -480,25 +474,12 @@ fn add_water(
     count
 }
 
-/// Le nécessaire pour qu'un personnage se tienne debout : le squelette commun à tous, et
-/// l'animation qu'il joue.
-///
-/// Les corps du jeu sont rangés bras écartés — une posture qui n'existe que pour donner aux poids
-/// de la peau un repère commode, et qu'on ne voit jamais en jeu. Sans cet appareillage, toute la
-/// Mojave se tiendrait ainsi, ce qui était l'état des lieux avant cette étape.
-/// Un cycle de déplacement, et l'allure qu'il impose.
-pub struct Gait {
-    pub clip: nif::Animation,
-    /// Vitesse au sol, en unités par seconde, lue sur la séquence elle-même.
-    pub pace: f32,
-}
-
 pub struct Rig {
     pub skeleton: nif::Skeleton,
     pub idle: nif::Animation,
-    /// La marche, par sexe. `None` si les fichiers manquent : les habitants restent alors sur
-    /// leur marque plutôt que de glisser sans bouger les jambes.
-    pub walk: Option<[Gait; 2]>,
+    /// Les déplacements mains vides : repos, pivots, pas et course dans les quatre directions,
+    /// par morphologie. Voir [`animator`].
+    pub moves: animator::Moves,
     /// La pose de repos en coordonnées monde, calculée une fois. Elle est relue à chaque coiffure
     /// de chaque habitant et de chaque image : la recalculer y ferait soixante-six compositions
     /// de matrices et une allocation pour rien.
@@ -525,34 +506,28 @@ impl Rig {
 
         // Le pas se lit sur la séquence, il ne se choisit pas : c'est ce qui garantit que les
         // pieds ne patinent pas. Un homme couvre 102 unités par cycle de 1,2 s, soit 85 u/s.
-        let gaits: Vec<Gait> = WALK_ANIMATIONS
-            .iter()
-            .filter_map(|path| vfs.read(path).ok())
-            .filter_map(|keys| nif::parse_animation(&keys).ok())
-            .map(|clip| Gait {
-                pace: match clip.duration() > 0.0 {
-                    true => animation::stride(&skeleton, &clip) / clip.duration(),
-                    false => 0.0,
-                },
-                clip,
-            })
-            .collect();
-        let walk: Option<[Gait; 2]> = gaits
-            .into_iter()
-            .collect::<Vec<_>>()
-            .try_into()
-            .ok()
-            .filter(|pair: &[Gait; 2]| pair.iter().all(|gait| gait.pace > 0.0));
-        if walk.is_none() {
+        let moves = animator::Moves::load(vfs, &skeleton);
+        eprintln!(
+            "[World] {} séquences de déplacement lues ; marche à {:.0} u/s, course à {:.0} u/s.",
+            moves.len(),
+            moves.walking_pace(animator::Build::Male),
+            moves.get(animator::Build::Male, animator::Group::FastForward).map_or(0.0, |c| c.pace),
+        );
+        if moves.walking_pace(animator::Build::Male) <= 0.0 {
             eprintln!("[World] Cycle de marche introuvable : les habitants tiendront leur marque.");
         }
 
-        Some(Rig { rest: skeleton.rest_pose(), head, skeleton, idle, walk })
+        Some(Rig { rest: skeleton.rest_pose(), head, skeleton, idle, moves })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
     pub fn pace(&self) -> f32 {
-        self.walk.as_ref().map_or(0.0, |gaits| (gaits[0].pace + gaits[1].pace) / 2.0)
+        let (male, female) =
+            (self.moves.walking_pace(animator::Build::Male), self.moves.walking_pace(animator::Build::Female));
+        match (male > 0.0, female > 0.0) {
+            (true, true) => (male + female) / 2.0,
+            _ => male.max(female),
+        }
     }
 
     /// Met les formes habillées d'un modèle dans la pose de l'animation, et dit combien l'ont été.
@@ -633,7 +608,7 @@ pub(crate) const HEAD_BONE: &str = "Bip01 Head";
 
 /// Comment un os tire un morceau de corps.
 #[derive(Clone)]
-enum Hold {
+pub(super) enum Hold {
     /// Sommet par sommet, chacun réparti entre quatre os : le corps et les vêtements.
     Skin(nif::SkinBinding),
     /// En bloc, sur un seul os : la chevelure, rangée droite autour de l'origine.
@@ -649,10 +624,10 @@ enum Hold {
 /// animée a donc besoin de l'original, pas de ce qui est parti au GPU.
 pub(super) struct RestShape {
     /// Rang du sous-maillage dans le modèle, d'où viennent matériau, indices et coordonnées.
-    sub: usize,
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    hold: Hold,
+    pub(super) sub: usize,
+    pub(super) positions: Vec<[f32; 3]>,
+    pub(super) normals: Vec<[f32; 3]>,
+    pub(super) hold: Hold,
 }
 
 /// Met de côté les formes animables d'un modèle, dans leur posture d'origine.
@@ -681,20 +656,20 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool) -> Ve
 }
 
 /// Un morceau de corps prêt à être déformé : sa géométrie de repos et son matériau.
-struct Part {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
+pub(super) struct Part {
+    pub(super) positions: Vec<[f32; 3]>,
+    pub(super) normals: Vec<[f32; 3]>,
     /// Sommets complets au repos. La déformation n'en réécrit que position et normale — l'UV et
     /// la couleur par sommet ne bougent pas, et les recopier à chaque image serait du gâchis.
-    vertices: Vec<ModelVertex>,
-    indices: Vec<u32>,
-    hold: Hold,
-    texture: Arc<wgpu::BindGroup>,
-    two_sided: bool,
-    alpha_threshold: f32,
-    flags: u32,
-    opacity: u8,
-    emissive: f32,
+    pub(super) vertices: Vec<ModelVertex>,
+    pub(super) indices: Vec<u32>,
+    pub(super) hold: Hold,
+    pub(super) texture: Arc<wgpu::BindGroup>,
+    pub(super) two_sided: bool,
+    pub(super) alpha_threshold: f32,
+    pub(super) flags: u32,
+    pub(super) opacity: u8,
+    pub(super) emissive: f32,
 }
 
 /// Une tenue : les morceaux qui la composent, et de quoi la borner.
@@ -743,11 +718,24 @@ pub struct Cast {
     spheres: Vec<([f32; 3], f32)>,
     /// Où l'on a le droit de marcher.
     navigation: Arc<navigation::Navigation>,
+    /// Ce que joue chaque habitant, par numéro d'habitant, et son cap à l'image précédente :
+    /// c'est la différence de cap qui dit s'il pivote sur place.
+    animators: Vec<(animator::Animator, f32)>,
     /// Rang, parmi tous les emplacements du renderer, du premier qui revient à cette scène.
     ///
     /// Le dehors et chaque cellule close ont leurs emplacements à eux, réservés à la suite les
     /// uns des autres : partager les mêmes obligerait à tout réinstaller à chaque porte franchie.
     slot_base: usize,
+}
+
+/// La morphologie dont un habitant prend les pas. Les enfants ont aussi les leurs
+/// (`locomotion\child`), mais rien ne les distingue encore ici : l'échelle des références ne dit
+/// pas leur taille, c'est leur race qui la porte.
+fn build_of(who: &people::Person) -> animator::Build {
+    match who.female {
+        true => animator::Build::Female,
+        false => animator::Build::Male,
+    }
 }
 
 /// Une rotation pure d'angle `angle` autour d'un axe unitaire.
@@ -764,7 +752,7 @@ fn turn_about(axis: [f32; 3], angle: f32) -> nif::NifTransform {
 ///
 /// Le sommet de repos porte déjà sa coordonnée de texture et sa couleur, que rien ne déforme :
 /// seules la position et la normale sont réécrites par-dessus.
-fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
+pub(super) fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
     out.clear();
     out.extend_from_slice(&source.vertices);
     match &source.hold {
@@ -877,6 +865,7 @@ impl Cast {
         // La pose du squelette se calcule une fois par habitant et non une fois par morceau : un
         // corps en compte une quinzaine, et la recalculer pour chacun d'eux coûtait à elle seule
         // les trois quarts du temps de la scène.
+        self.step_animators(dt);
         let poses = self.poses(eye);
 
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
@@ -932,16 +921,10 @@ impl Cast {
             .into_iter()
             .map(|person| {
                 self.spheres.push(self.statue(person).1);
-                let time =
-                    self.crowd.read_head(person, self.rig.idle.start, self.rig.idle.duration());
-                let pose = animation::local_pose(&self.rig.skeleton, &self.rig.idle, time);
-                let pose = match self.stepping(person) {
-                    Some((gait, weight)) => {
-                        let time = self.crowd.read_head(person, gait.clip.start, gait.clip.duration());
-                        let walking = animation::local_pose(&self.rig.skeleton, &gait.clip, time);
-                        animation::blend(&pose, &walking, weight)
-                    }
-                    None => pose,
+                let who = &self.crowd.people()[person];
+                let pose = match self.animators.get(person) {
+                    Some((animator, _)) => animator.pose(&self.rig.moves, build_of(who), &self.rig.skeleton),
+                    None => animation::local_pose(&self.rig.skeleton, &self.rig.idle, self.rig.idle.start),
                 };
                 let mut world = self.rig.skeleton.to_world(&pose);
                 self.glance(&mut world, person, eye);
@@ -950,16 +933,38 @@ impl Cast {
             .collect()
     }
 
-    /// Le cycle de marche de cet habitant et la part qu'il prend sur le repos, s'il marche.
+    /// Fait jouer un groupe à tous les habitants, sur place, ou les rend à leur allure ; renvoie
+    /// combien ils sont. Pour regarder une séquence de près (console `playgroup`).
+    pub fn force(&mut self, group: Option<animator::Group>) -> usize {
+        for (animator, _) in &mut self.animators {
+            animator.force(group);
+        }
+        self.animators.len()
+    }
+
+    /// Fait avancer ce que joue chaque habitant en scène, d'après ce que l'IA vient de lui faire
+    /// faire.
     ///
-    /// Le fondu est proportionnel à la vitesse : un personnage qui démarre ou s'arrête passe
-    /// progressivement de l'un à l'autre au lieu de changer de posture d'un coup.
-    fn stepping(&self, person: usize) -> Option<(&Gait, f32)> {
-        let who = self.crowd.people().get(person)?;
-        let gaits = self.rig.walk.as_ref()?;
-        let gait = &gaits[usize::from(who.female)];
-        let weight = (who.speed / gait.pace.max(1e-3)).clamp(0.0, 1.0);
-        (weight > 0.0).then_some((gait, weight))
+    /// Les habitants marchent toujours droit devant eux — l'IA les tourne vers leur prochain
+    /// point avant de les faire avancer —, donc le cap du pas est nul. Le pivot se lit sur la
+    /// variation du lacet d'une image à l'autre. Le lacet des références tourne dans le sens des
+    /// aiguilles d'une montre vu d'en haut : un lacet qui croît est un tour vers la droite.
+    fn step_animators(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        for &person in self.crowd.on_stage() {
+            let (Some(who), Some((animator, last))) =
+                (self.crowd.people().get(person), self.animators.get_mut(person))
+            else {
+                continue;
+            };
+            let turned = (who.yaw - *last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            *last = who.yaw;
+            let motion = animator::Motion { speed: who.speed, heading: 0.0, turn: -turned / dt };
+            animator.step(&self.rig.moves, build_of(who), motion, dt);
+        }
     }
 
     /// Fait suivre le joueur du regard.
@@ -1212,11 +1217,18 @@ impl Cast {
         // scène. La borne haute protège d'un mod dont un personnage porterait cent pièces.
         let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32);
 
+        let crowd = Crowd::new(people.crowd);
+        let animators = crowd
+            .people()
+            .iter()
+            .map(|who| (animator::Animator::new(&rig.moves, build_of(who), who.phase), who.yaw))
+            .collect();
         Cast {
             rig,
             parts,
             outfits,
-            crowd: Crowd::new(people.crowd),
+            animators,
+            crowd,
             handle_base,
             filled: vec![None; people::STAGE_SIZE * per_person],
             hidden: Vec::new(),

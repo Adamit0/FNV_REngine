@@ -1,0 +1,87 @@
+//! La vue à la troisième personne : le joueur se voit, et la caméra le suit de derrière.
+//!
+//! Comme dans le jeu, une touche (F) bascule d'une vue à l'autre. Le corps est celui de
+//! [`Avatar`](crate::render::avatar::Avatar), refait quand l'apparence change ; la caméra se tient
+//! derrière l'épaule droite, à la hauteur du cou, et se rapproche quand un mur la gênerait.
+
+use crate::game::player::Mode;
+use crate::game::reflectron::Appearance;
+use crate::App;
+
+/// Distance de la caméra au pivot, en unités : un peu plus d'un mètre et demi derrière la nuque.
+const DISTANCE: f32 = 110.0;
+/// Décalage vers la droite : le personnage se tient à gauche de l'image, le viseur reste libre.
+const SHOULDER: f32 = 22.0;
+/// Jamais plus près du mur que ça, pour ne pas voir à travers.
+const WALL_MARGIN: f32 = 12.0;
+
+impl App {
+    /// Bascule entre la vue subjective et la vue à la troisième personne.
+    pub(crate) fn toggle_view(&mut self) -> bool {
+        self.third_person = !self.third_person;
+        self.third_person
+    }
+
+    /// Pour une capture : joue `--avance` secondes du corps du joueur, image par image, comme le
+    /// jeu les aurait jouées. Sans quoi un groupe imposé par la console ne serait jamais entré.
+    pub(crate) fn advance_third_person(&mut self) {
+        const STEP: f32 = 1.0 / 30.0;
+        let frames = (self.opts.advance / STEP).round().max(1.0) as usize;
+        for _ in 0..frames {
+            self.tick_third_person(STEP);
+        }
+    }
+
+    /// Une image du joueur vu de l'extérieur : le corps refait si besoin, animé, montré à ses
+    /// pieds, et la caméra placée derrière lui. Rend la position de la caméra.
+    pub(crate) fn tick_third_person(&mut self, dt: f32) -> Option<[f32; 3]> {
+        let shown = self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
+        let renderer = self.renderer.as_mut()?;
+        if !shown {
+            self.avatar.hide(renderer);
+            return None;
+        }
+        let vfs = self.vfs.clone()?;
+        let contents = self.scene.contents.clone();
+
+        // L'apparence choisie au Reflectron, ou celle du plugin avant qu'on y passe.
+        let appearance = self.character.appearance.clone().or_else(|| {
+            let mut appearance = Appearance::of_player(&contents)?;
+            appearance.female |= self.scene.machine.player().female;
+            Some(appearance)
+        })?;
+        if self.avatar_built.as_ref() != Some(&appearance) || self.avatar.owner().is_none() {
+            let actor = appearance.actor(&contents)?;
+            let owner = crate::render::face::register_player(actor.clone());
+            self.avatar.rebuild(renderer, &vfs, &contents, &actor, owner);
+            self.avatar_built = Some(appearance);
+        }
+
+        let camera = renderer.camera();
+        let (yaw, pitch) = (camera.yaw, camera.pitch);
+        let feet = self.player.feet;
+        let velocity: [f32; 3] = match dt > 0.0 {
+            true => std::array::from_fn(|a| (feet[a] - self.last_feet[a]) / dt),
+            false => [0.0; 3],
+        };
+        self.avatar.step(velocity, yaw, dt);
+        self.avatar.show(renderer, feet, yaw);
+
+        // Le pivot : la nuque. La caméra recule dans l'axe du regard, puis s'écarte vers la droite.
+        let pivot = [feet[0], feet[1], feet[2] + self.avatar.head_height * 0.92];
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        let back = [-cos_yaw * cos_pitch, -sin_yaw * cos_pitch, -sin_pitch];
+        let right = [sin_yaw, -cos_yaw, 0.0];
+        let wanted: [f32; 3] = std::array::from_fn(|a| back[a] * DISTANCE + right[a] * SHOULDER);
+        let length = wanted.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let direction: [f32; 3] = std::array::from_fn(|a| wanted[a] / length);
+        let reach = match self.scene.solid().ray(pivot, direction, length) {
+            Some(hit) => (hit - WALL_MARGIN).max(0.0),
+            None => length,
+        };
+        let eye: [f32; 3] = std::array::from_fn(|a| pivot[a] + direction[a] * reach);
+        renderer.set_camera_position(eye);
+        Some(eye)
+    }
+}

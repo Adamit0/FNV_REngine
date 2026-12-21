@@ -53,6 +53,7 @@
 //! ```
 
 mod arms;
+mod third_person;
 mod audio;
 mod formats;
 mod game;
@@ -1459,6 +1460,11 @@ struct App {
     mirror: Option<play::Mirror>,
     /// La détente : cadence, rechargement, feu continu.
     trigger: arms::Trigger,
+    /// Vue à la troisième personne (touche F, console `vue`).
+    third_person: bool,
+    /// Le corps du joueur pour cette vue, et l'apparence pour laquelle il a été assemblé.
+    avatar: render::avatar::Avatar,
+    avatar_built: Option<game::reflectron::Appearance>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1500,6 +1506,9 @@ impl App {
             choice: None,
             mirror: None,
             trigger: arms::Trigger::default(),
+            third_person: false,
+            avatar: render::avatar::Avatar::new(),
+            avatar_built: None,
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
@@ -2134,6 +2143,29 @@ impl App {
                 self.trigger(true);
                 self.trigger(false);
             }
+            Cmd::Vue => {
+                let message = match self.toggle_view() {
+                    true => "Vue à la troisième personne.",
+                    false => "Vue subjective.",
+                };
+                self.console.print(message.to_string());
+            }
+            Cmd::JouerGroupe(name) => {
+                let group = name.as_deref().map(|n| (n, game::animator::Group::parse(n)));
+                let message = match (group, self.scene.cast_here()) {
+                    (Some((name, None)), _) => format!("Groupe inconnu : {name}."),
+                    (_, None) => "Personne à animer ici.".to_string(),
+                    (Some((_, Some(group))), Some(cast)) => {
+                        self.avatar.force(Some(group));
+                        format!("{group:?} joué par {} habitant(s) et le joueur.", cast.force(Some(group)))
+                    }
+                    (None, Some(cast)) => {
+                        self.avatar.force(None);
+                        format!("{} habitant(s) rendus à leur allure.", cast.force(None))
+                    }
+                };
+                self.console.print(message);
+            }
 
             Cmd::Scripts => {
                 let machine = &self.scene.machine;
@@ -2752,6 +2784,10 @@ impl App {
             KeyCode::KeyE => self.use_what_is_aimed_at(),
             // R comme dans le jeu : sortir l'arme, ou recharger.
             KeyCode::KeyR if self.controls_allowed && self.wake.is_none() => self.ready_or_reload(),
+            // F comme dans le jeu : changer de point de vue.
+            KeyCode::KeyF if self.controls_allowed && self.wake.is_none() => {
+                self.toggle_view();
+            }
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -2786,6 +2822,7 @@ impl App {
                 // La capture sort avant la première image de jeu : sans ces deux appels, elle
                 // montrerait le monde sans rien de ce qui se dessine par-dessus, et ne pourrait
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
+                self.advance_third_person();
                 self.aim_now();
                 self.tick_vigor(0.0);
                 self.tick_reflectron();
@@ -2994,6 +3031,11 @@ impl App {
         // ici mais dans `apply_script_effects` : la machine ne connaît ni fenêtre ni console.
         // Ce que le réticule désigne, recalculé à chaque image : l'invite suit le regard sans
         // que rien n'ait à la déclencher.
+        // La vue à la troisième personne replace la caméra derrière le joueur, après son pas et
+        // avant ce qui vise depuis la caméra.
+        if running {
+            self.tick_third_person(dt);
+        }
         self.aim_now();
         if let Some(frame) = script_frame {
             if self.wake.is_some() {
@@ -3155,6 +3197,9 @@ impl ApplicationHandler for App {
                 }
                 self.aim_now();
                 self.refresh_interface();
+            }
+            if self.opts.screenshot.is_some() && self.wake.is_none() && !talking {
+                self.advance_third_person();
             }
             let Some(renderer) = self.renderer.as_mut() else {
                 event_loop.exit();

@@ -63,14 +63,24 @@ pub fn local_pose(skeleton: &Skeleton, animation: &Animation, time: f32) -> Vec<
         // d'accumulation sa translation de repos, qui dirait la même chose une seconde fois.
         // Son **orientation**, elle, reste — c'est elle qui met le personnage face au monde, et
         // la retirer aussi le fait pivoter d'un quart de tour sur place.
+        //
+        // Sauf quand la piste donne elle-même une rotation : elle contient alors déjà ce quart de
+        // tour. Mesuré sur les déplacements du jeu : `mtforward` ne dit rien de l'orientation du
+        // bassin, mais `male\mtbackward` lui donne exactement le quart de tour de repos de `Bip01`
+        // (0,71 ; 0 ; 0 ; 0,71), et `mtfastforward` ce quart de tour plus le penché de la course.
+        // Les composer le faisait courir et reculer de profil.
         if track.bone.to_lowercase().ends_with(NON_ACCUMULATED) {
             if let Some(parent) = skeleton.bones[bone].parent {
                 let rest = skeleton.bones[parent].rest;
                 let facing = NifTransform { translation: [0.0; 3], ..rest };
-                posed = NifTransform::combine(
-                    &rest.inverse(),
-                    &NifTransform::combine(&facing, &posed),
-                );
+                let world = match rotation {
+                    None => NifTransform::combine(&facing, &posed),
+                    Some(_) => NifTransform {
+                        translation: facing.apply_point(posed.translation),
+                        ..posed
+                    },
+                };
+                posed = NifTransform::combine(&rest.inverse(), &world);
             }
         }
         pose[bone] = posed;

@@ -208,7 +208,7 @@ fn backdrop() -> Piece {
 }
 
 /// La texture d'une pièce : un fichier, ou la peau composée du visage.
-fn texture(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, path: Option<&str>) -> Arc<wgpu::BindGroup> {
+pub(super) fn texture(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, path: Option<&str>) -> Arc<wgpu::BindGroup> {
     let Some(path) = path else { return renderer.textures.default_bind_group() };
     if let Some(cached) = renderer.textures.get(path) {
         return cached;
