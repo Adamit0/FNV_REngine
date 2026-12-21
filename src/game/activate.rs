@@ -28,8 +28,8 @@ const GRID_STEP: f32 = CELL_SIZE / 4.0;
 
 /// Rayon de la sphère qu'on vise autour d'un objet, en unités.
 ///
-/// Un peu plus d'un mètre : assez pour couvrir une porte, un terminal ou un coffre sans déborder
-/// sur le voisin.
+/// Un peu plus d'un mètre pour couvrir une porte. Autour d'un bureau cette sphère peut aussi
+/// recouvrir son terminal, qu'on départage alors en visant l'écran.
 const PICK_RADIUS: f32 = 72.0;
 
 /// De combien remonter le centre de cette sphère au-dessus de l'origine de la référence.
@@ -50,6 +50,11 @@ const PICK_LIFT: f32 = PICK_RADIUS;
 /// à sa taille, et sur lui-même — sans être remonté à hauteur d'homme, puisqu'il est posé là où
 /// on le voit.
 const SMALL_PICK_RADIUS: f32 = 14.0;
+
+/// Le modèle courant de terminal de bureau mesure 42 × 40 × 37 unités (`OBND`).
+/// Viser au centre de l'écran laisse le meuble juste dessous accessible.
+const SCREEN_LIFT: f32 = 20.0;
+const SCREEN_RADIUS: f32 = 10.0;
 
 /// Portée de repli si le plugin ne dit rien, en unités.
 const DEFAULT_REACH: f32 = 152.0;
@@ -80,6 +85,15 @@ impl Activatable {
 
     pub fn is_portable(&self) -> bool {
         self.item != 0
+    }
+
+    /// Le meuble doit être sous le terminal et assez proche pour porter l'écran.
+    fn above_desk(&self, desk: &Self) -> bool {
+        let [x, y, z] = self.position;
+        let [a, b, c] = desk.position;
+        matches!(&desk.kind, b"FURN" | b"CONT")
+            && (0.0..=PICK_LIFT).contains(&(z - c))
+            && (x - a).hypot(y - b) <= PICK_RADIUS
     }
 
     /// La sphère qu'on vise : son centre et son rayon.
@@ -163,9 +177,9 @@ impl Reachables {
     /// Ce que le regard rencontre en premier, s'il rencontre quelque chose.
     ///
     /// `forward` doit être unitaire. Rend l'objet **le plus proche le long du rayon**, et non le
-    /// mieux aligné : viser une porte derrière un caillou doit désigner le caillou.
+    /// mieux aligné. Seule exception : l'écran visé au-dessus d'un meuble.
     pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
-        let (distance, item) = self.first_along(eye, forward, self.reach, hidden)?;
+        let (distance, item) = self.first_along(eye, forward, self.reach, hidden, true)?;
         Some(Target {
             form: item.form,
             prompt: self.prompt_for(item),
@@ -184,7 +198,7 @@ impl Reachables {
     /// tient dans la sienne —, mais ce sont celles qui désignent déjà ce qu'on active : une
     /// bouteille qu'on peut prendre est aussi une bouteille qu'on peut toucher.
     pub fn shoot(&self, eye: [f32; 3], forward: [f32; 3], range: f32, hidden: &dyn Fn(u32) -> bool) -> Option<(u32, f32)> {
-        self.first_along(eye, forward, range, hidden).map(|(distance, item)| (item.form, distance))
+        self.first_along(eye, forward, range, hidden, false).map(|(distance, item)| (item.form, distance))
     }
 
     /// L'objet le plus proche le long du rayon, à moins de `reach`.
@@ -194,6 +208,7 @@ impl Reachables {
         forward: [f32; 3],
         reach: f32,
         hidden: &dyn Fn(u32) -> bool,
+        activate: bool,
     ) -> Option<(f32, &Activatable)> {
         // La grille se parcourt sur la boîte du segment, et non sur un disque autour de l'œil :
         // un tir porte à des milliers d'unités, et le disque couvrirait cent fois plus de cases.
@@ -203,6 +218,8 @@ impl Reachables {
         let lo = span([centre[0] - half[0], centre[1] - half[1], 0.0], 0.0).0;
         let hi = span([centre[0] + half[0], centre[1] + half[1], 0.0], 0.0).0;
         let mut best: Option<(f32, &Activatable)> = None;
+        let mut screen = None;
+        let mut obstacle = f32::INFINITY;
         let mut seen = std::collections::HashSet::new();
 
         for gx in lo.0..=hi.0 {
@@ -226,8 +243,35 @@ impl Reachables {
                     if best.is_none_or(|(closest, _)| along < closest) {
                         best = Some((along, item));
                     }
+                    // La sphère d'une chaise peut contenir l'œil : sa distance vaut alors zéro
+                    // dans toutes les directions. Pour E, relever aussi les écrans en vue.
+                    if !activate {
+                        continue;
+                    }
+                    match &item.kind {
+                        b"FURN" | b"CONT" => {}
+                        b"TERM" => {
+                            let [x, y, z] = item.position;
+                            let centre = [x, y, z + SCREEN_LIFT];
+                            if let Some(d) = ray_hits_sphere(eye, forward, centre, SCREEN_RADIUS)
+                                && d > 0.0 && d <= reach
+                                && screen.is_none_or(|(nearest, _)| d < nearest)
+                            {
+                                screen = Some((d, item));
+                            }
+                        }
+                        _ => obstacle = obstacle.min(along),
+                    }
                 }
             }
+        }
+        // Une porte ou une bouteille devant l'écran empêche de le sélectionner.
+        if let Some((d, terminal)) = screen
+            && d < obstacle
+            && let Some((_, desk)) = best
+            && terminal.above_desk(desk)
+        {
+            return screen;
         }
         best
     }
@@ -371,6 +415,55 @@ mod tests {
         reachables.add(item(0x100, [100.0, 0.0, 0.0], b"DOOR", "Porte"));
 
         assert!(reachables.aim(EYE, [1.0, 0.0, 0.0], &|form| form == 0x100).is_none());
+    }
+
+    #[test]
+    fn the_screen_and_its_desk_can_be_aimed_at_separately() {
+        // Déjà dans la sphère du bureau. En visant l'écran, le bureau gagnait à distance nulle.
+        for kind in [b"FURN", b"CONT"] {
+            let mut objects = Reachables::new(&esm());
+            objects.add(item(1, [45.0, 0.0, 0.0], kind, "Bureau"));
+            objects.add(item(2, [96.0, 0.0, 52.0], b"TERM", "Terminal"));
+            let forward = [1.0, 0.0, 0.0];
+            let aimed = objects.aim(EYE, forward, &nothing_hidden).unwrap();
+            assert_eq!(aimed.form, 2);
+            assert!(aimed.distance > 0.0 && aimed.distance < 96.0);
+            assert_eq!(objects.aim(EYE, forward, &|id| id == 2).unwrap().form, 1);
+            assert_eq!(objects.aim(EYE, [0.8, 0.0, -0.6], &nothing_hidden).unwrap().form, 1);
+            assert_eq!(objects.aim(EYE, [0.8, 0.6, 0.0], &nothing_hidden).unwrap().form, 1);
+            assert_eq!(objects.shoot(EYE, forward, 500.0, &nothing_hidden), Some((1, 0.0)));
+        }
+    }
+
+    #[test]
+    fn a_nearby_screen_does_not_hide_an_object_in_front_of_it() {
+        for obstacle in [
+            portable(3, [45.0, 0.0, 72.0], "Bouteille", 1),
+            item(3, [98.0, 0.0, 0.0], b"DOOR", "Porte"),
+        ] {
+            let mut objects = Reachables::new(&esm());
+            objects.add(item(1, [117.0, 0.0, 0.0], b"CONT", "Bureau"));
+            objects.add(obstacle);
+            objects.add(item(2, [120.0, 0.0, 52.0], b"TERM", "Terminal"));
+            let forward = [1.0, 0.0, 0.0];
+            assert_eq!(objects.aim(EYE, forward, &nothing_hidden).unwrap().form, 3);
+            assert_eq!(objects.aim(EYE, forward, &|id| id == 3).unwrap().form, 2);
+            // Même avec une chaise autour de l'œil, l'écran ne passe pas devant l'obstacle.
+            objects.add(item(4, [60.0, 0.0, 0.0], b"FURN", "Chaise"));
+            assert_eq!(objects.aim(EYE, forward, &nothing_hidden).unwrap().form, 4);
+            assert_eq!(objects.aim(EYE, forward, &|id| id == 3).unwrap().form, 2);
+        }
+    }
+
+    #[test]
+    fn a_distant_screen_does_not_take_over_a_nearer_desk() {
+        // Écran hors de portée, puis à portée mais sur un autre meuble.
+        for (desk, screen) in [(130.0, 177.0), (30.0, 132.0)] {
+            let mut objects = Reachables::new(&esm());
+            objects.add(item(2, [screen, 0.0, 52.0], b"TERM", "Terminal"));
+            objects.add(item(1, [desk, 0.0, 0.0], b"CONT", "Bureau"));
+            assert_eq!(objects.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).unwrap().form, 1);
+        }
     }
 
     #[test]
