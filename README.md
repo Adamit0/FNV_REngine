@@ -1,5 +1,17 @@
 # REngine pour Windows et Linux x64
 
+## Le ciel et le décor de Goodsprings
+
+[Préversion v0.3.0-goodsprings.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-goodsprings.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/df87cd0f054291c7f26ee870a3daaecc2b4d048e)
+
+Devant le saloon, regardez l’enseigne osciller au bout de ses chaînes. Sur la colline, le tissu du drapeau se plie. À l’aube, comparez l’éclairage des nuages avec `ciel original` puis `ciel atmosphere` dans la console.
+
+Dans `v0.3.0-goodsprings.2`, choisissez l’archive Windows ou Linux x64. Le guide et le fichier LIRE-MOI proposent quatre vues. Cette préversion non signée du fork nécessite votre propre installation du jeu.
+
+[Textures](https://github.com/Adamit0/FNV_REngine/commit/c36d2e6edcba626bf153b19fed7367a7f66d1c41) · [Rotations](https://github.com/Adamit0/FNV_REngine/commit/9c493070bc6e30587185c4b3258d02c8e517feb9) · [Tissu](https://github.com/Adamit0/FNV_REngine/commit/3998dfd1f3da28caef36523a262373863c6ad5ca) · [Ciel](https://github.com/Adamit0/FNV_REngine/commit/3b861ed45978a41814bcd778773fdd5bf0dcdaf9)
+
+Les quatre patchs de Correctifs s’appliquent dans l’ordre sur `52873b1`. Pour reprendre la totalité du code livré, utilisez uniquement le patch du dossier Ensemble. Celui-ci ajoute les essais sur les portes, les répliques du réveil, les conseils et les créatures.
+
 ## Du réveil au saloon de Goodsprings
 
 [Préversion v0.3.0-goodsprings.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-goodsprings.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca)

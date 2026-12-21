@@ -1,0 +1,3 @@
+937988256bf173deb2d238d9f151a909182de3c4494cb6a9bffbd4eda35f7b87  REngine-Mojave-Windows-x64.zip
+4f112f36e5fdd8d1376df59c6f22bc9296fe75eebd03f4742c476acc184420f8  REngine-Mojave-Linux-x64.tar.gz
+6218fea639a147332d224c5fbfd54aa36bd873f5f6ca7ea867b73b59f7f19377  Mojave-REngine.pdf
