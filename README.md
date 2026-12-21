@@ -1,5 +1,18 @@
 # REngine pour Windows et Linux x64
 
+## Textures Local x2
+
+[Préversion v0.3.0-textures-x2.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/174e1195b133d419d3eb1e5db96d05d0f02c74b0)
+
+Dans **Options → Affichage**, sélectionnez **Local x2** sur la ligne **Textures**. Ce mode expérimental traite les textures de couleur BC1 opaques des objets proches. L’option est désactivée par défaut. Les fichiers du jeu restent intacts.
+
+- [Windows x64, ZIP](v0.3.0-textures-x2.1/REngine-Textures-x2-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-textures-x2.1/REngine-Textures-x2-Linux-x64.tar.gz)
+- [Essai à Goodsprings et bilan des mesures, PDF](v0.3.0-textures-x2.1/Textures-x2-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-textures-x2.1/SHA256SUMS.txt)
+
+Les programmes non signés nécessitent votre installation du jeu. Dans un dossier distinct, lancez `essai_x2` avec votre dossier Data pour comparer trois captures à cadrage fixe. Il utilise un profil séparé et crée une page locale. Les archives contiennent son code source et un correctif du moteur pour la [base 8b01783](https://github.com/PainDe0Mie/FNV_REngine/commit/8b017839e58cbb8940a8b2b98aa0f758719caedb). Windows a été testé sous Wine.
+
 ## Qualité des textures
 
 [Préversion v0.3.0-textures.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/9b6c04dc6d7587fa3698d4c4de7466d5fee6e635)
