@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T12:34:08Z",
+  "updated": "2026-12-21T12:45:06Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Tester la version combinée chez Doc",
-      "detail": "Je vérifie le trajet du canapé au choix des compétences dans les archives Linux et Windows, puis les six correctifs sur la base de Pain.",
-      "stamp": "2026-12-21T12:34:08Z",
-      "ref": "41328b3dd5d3d97bc05bb961953453b15c32c666"
+      "task": "Reprendre le choix des compétences",
+      "detail": "Je vérifie que F9 retrouve les cases cochées et le curseur, sans sauter de l’étape 90 à 95 tant que le joueur n’a pas validé.",
+      "stamp": "2026-12-21T12:45:06Z",
+      "ref": "c56ac93cacb78b17c66b5f98e50552944218d04c"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T12:45:06Z",
+      "tests",
+      "La même réponse et les deux sièges reviennent en chargeant sous Wine le fichier créé avec F5 sous Linux. Le geste de s’asseoir est rejoué.",
+      "c56ac93cacb78b17c66b5f98e50552944218d04c",
+      "fork"
+    ],
+    [
+      "2026-12-21T12:45:06Z",
+      "tests",
+      "Les six correctifs sont disponibles. 587 tests Linux, 585 sous Wine et 27 tests avec installation par plateforme. Les quatre fichiers ont été relus sur GitHub.",
+      "c56ac93cacb78b17c66b5f98e50552944218d04c",
+      "fork"
+    ],
     [
       "2026-12-21T12:34:08Z",
       "tests",
@@ -966,6 +980,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-chez-doc.1",
+      "2026-12-21T12:44:35Z",
+      "Reprendre le questionnaire de Doc",
+      "d0ca781b52113c643a22f31fc7ae5827d2df4c24",
+      [
+        "REngine-ChezDoc-Windows-x64.zip",
+        "REngine-ChezDoc-Linux-x64.tar.gz",
+        "ChezDoc-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-reperes.1",
       "2026-12-21T11:37:38Z",
