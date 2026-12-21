@@ -941,8 +941,7 @@ mod tests {
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_moves_keep_a_body_standing() {
-        let data = std::path::Path::new("C:/Program Files (x86)/Steam/steamapps/common/Fallout New Vegas/Data");
-        let vfs = VirtualFileSystem::mount(data.to_path_buf()).unwrap();
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
         let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
         let moves = Moves::load(&vfs, &skeleton);
         assert_eq!(moves.len(), 33, "onze groupes pour chacune des trois morphologies");

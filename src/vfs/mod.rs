@@ -110,6 +110,13 @@ pub struct VirtualFileSystem {
     data_path: PathBuf,
 }
 
+/// Les tests sur une installation doivent tous lire le même jeu, y compris
+/// ceux qui n'ont besoin que du plugin ou de la vidéo d'introduction.
+#[cfg(test)]
+pub(crate) fn installed_data() -> PathBuf {
+    std::env::var_os("FNV_DATA").map(PathBuf::from).unwrap_or_else(default_data_path)
+}
+
 /// Emplacement Steam lorsque le joueur n'a pas indiqué de chemin.
 pub(crate) fn default_data_path() -> PathBuf {
     #[cfg(target_os = "linux")]
