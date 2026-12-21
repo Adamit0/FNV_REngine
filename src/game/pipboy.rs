@@ -197,8 +197,8 @@ pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
 }
 
 /// Les indices de `_CurrentTab` appartiennent au XML, même en l'absence de certaines pages.
-const DATA_TAB_INDEX: [usize; 3] = [1, 2, 3];
-pub const QUESTS: usize = 1;
+const DATA_TAB_INDEX: [usize; 4] = [0, 1, 2, 3];
+pub const QUESTS: usize = 2;
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
 /// aptitudes, général. Le menu les sélectionne par son trait `user0`.
@@ -222,8 +222,8 @@ pub struct View {
 }
 
 impl View {
-    pub fn world_map(self) -> bool {
-        self.tab == 2 && self.sub == 0
+    pub fn map(self) -> bool {
+        self.tab == 2 && self.sub < QUESTS
     }
 }
 
@@ -724,7 +724,7 @@ impl ItemsPage {
 /// « Données » (`map_menu.xml`) : cartes, quêtes et notes.
 struct DataPage {
     root: TileId,
-    world: maps::Panel,
+    maps: [maps::Panel; 2],
     tabs: Option<Tabline>,
     quests: Option<List>,
     notes: Option<List>,
@@ -746,7 +746,7 @@ impl DataPage {
         Some(Self {
             root,
             tabs: Tabline::find(tiles, root, "mm_tabline"),
-            world: maps::Panel::default(),
+            maps: [maps::Panel::local(), maps::Panel::default()],
             quests: List::find(tiles, root, "mm_questslist", "MM_ListTemplate"),
             notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
             objectives,
@@ -767,6 +767,7 @@ impl DataPage {
         let sub = view.sub.min(DATA_TAB_INDEX.len() - 1);
         if let Some(tabs) = self.tabs.as_mut() {
             let labels = [
+                esm.text("sLocalMapTabText", "Carte locale").to_uppercase(),
                 esm.text("sWorldMapTabText", "Monde").to_uppercase(),
                 esm.text("sQuestsTabText", "Quêtes").to_uppercase(),
                 esm.text("sMiscTabText", "Divers").to_uppercase(),
@@ -790,9 +791,24 @@ impl DataPage {
             tiles.set(date, "string", text);
         }
 
+        if let Some(label) = tiles.find(root, "mm_headline_locationinfo") {
+            let name = chart.map_or("", |c| c.heading(view.row));
+            // Le cartouche du lieu et la date sont tous deux alignés à droite. Avec certaines
+            // polices, la date commence avant la fin prévue pour le lieu.
+            if let (Some(title), Some(date)) = (
+                tiles.find(root, "mm_headline_title"), tiles.find(root, "mm_headline_timedateinfo"),
+            ) {
+                let left = tiles.num(title, "x") + tiles.num(title, "width") + 12.0;
+                let right = tiles.num(date, "x") - tiles.num(date, "width") - 12.0;
+                tiles.set(label, "x", right);
+                tiles.set(label, "string", fit_label(tiles, label, name, right - left));
+            } else {
+                tiles.set(label, "string", name);
+            }
+        }
         let mut item_type = 0.0;
-        let rows = if view.world_map() {
-            self.world.update(tiles, root, chart, view.row)
+        let rows = if view.map() {
+            self.maps[sub].update(tiles, root, chart, view.row)
         } else if sub == QUESTS {
             let journal = carried.map(|c| c.journal()).unwrap_or_default();
             let rows: Vec<Row> = journal.iter().map(|q| Row::new(q.name.as_str())).collect();
@@ -831,6 +847,22 @@ impl DataPage {
         }
         rows
     }
+}
+
+fn fit_label(tiles: &Tiles, label: TileId, name: &str, room: f32) -> String {
+    let Some(font) = tiles.library.font(tiles.font_index(label)) else { return name.to_string() };
+    if font.measure(name) <= room {
+        return name.to_string();
+    }
+    // Le dernier mot distingue souvent deux portes d'un même bâtiment.
+    let suffix = name.rsplit_once(' ').map_or("", |(_, last)| last);
+    let suffix = if font.measure(suffix) < room * 0.45 { suffix } else { "" };
+    let mut remaining = room - font.measure("...") - font.measure(suffix);
+    let start: String = name.chars().take_while(|&c| {
+        remaining -= font.glyph(c).map_or(0.0, |g| g.advance);
+        remaining >= 0.0
+    }).collect();
+    if start.is_empty() { String::new() } else { format!("{}...{suffix}", start.trim_end()) }
 }
 
 fn shorten(name: &str) -> String {
@@ -990,7 +1022,7 @@ mod tests {
     fn every_tab_has_its_sections() {
         assert_eq!(sub_tab_count(0), 5);
         assert_eq!(sub_tab_count(1), ITEM_KINDS.len());
-        assert_eq!(sub_tab_count(2), 3);
+        assert_eq!(sub_tab_count(2), 4);
     }
 
     /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.

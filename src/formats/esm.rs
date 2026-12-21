@@ -2045,9 +2045,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 out.quests.insert(form_id, parse_quest(body));
             }
 
-            // Le plan de marche d'une cellule. Les intérieurs ne sont pas rendus : les garder
-            // coûterait un cinquième des maillages du fichier pour un monde qu'on ne visite pas.
-            b"NAVM" if worldspace != 0 => {
+            // Les pièces closes ont aussi leur plan de marche. La carte locale les sélectionne
+            // par cellule ; leurs coordonnées ne sont pas celles du monde extérieur.
+            b"NAVM" if worldspace != 0 || in_interior => {
                 if let Some(mesh) = parse_nav_mesh(body, worldspace, cell_coords) {
                     out.nav_meshes.push(mesh);
                 }
@@ -4148,6 +4148,23 @@ mod tests {
         }
         push_subrecord(&mut body, b"NVTR", &raw);
         body
+    }
+
+    #[test]
+    fn interior_walkable_surfaces_keep_their_cell() {
+        let body = navm_body(
+            0x40,
+            &[[0., 0., 2.], [8., 0., 2.], [0., 8., 2.]],
+            &[([0, 1, 2], [-1; 3])],
+        );
+        let mut inner = Vec::new();
+        push_record(&mut inner, b"NAVM", 17, 0, &body);
+        let mut file = Vec::new();
+        push_group(&mut file, GRUP_INTERIOR_CELL_BLOCK, 0, &inner);
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.nav_meshes.len(), 1);
+        let mesh = &esm.nav_meshes[0];
+        assert_eq!((mesh.worldspace, mesh.cell, mesh.grid), (0, 0x40, None));
     }
 
     #[test]

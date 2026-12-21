@@ -258,6 +258,9 @@ impl Menu {
 
     pub fn go_to(&mut self, screen: Screen) {
         self.options.close();
+        if self.chart.is_some() {
+            self.pipboy_row = 0;
+        }
         self.chart = None;
         self.screen = screen;
         self.hot.clear();

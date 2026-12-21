@@ -318,13 +318,14 @@ fn parse_args() -> Result<Options, String> {
                         opts.pipboy_tab = 1;
                         Screen::Pipboy
                     }
-                    "donnees" | "données" | "data" | "monde" => {
+                    "donnees" | "données" | "data" | "monde" | "locale" => {
                         opts.pipboy_tab = 2;
-                        opts.pipboy_sub = if name.eq_ignore_ascii_case("monde") {
-                            -(game::pipboy::QUESTS as i32)
-                        } else {
-                            0
+                        let index = match name.to_lowercase().as_str() {
+                            "locale" => 0,
+                            "monde" => 1,
+                            _ => game::pipboy::QUESTS,
                         };
+                        opts.pipboy_sub = index as i32 - game::pipboy::QUESTS as i32;
                         Screen::Pipboy
                     }
                     other => return Err(format!("--menu : écran inconnu '{other}'")),
@@ -475,6 +476,7 @@ OPTIONS
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
+  --menu locale           avec --play, ouvrir la carte des environs et des portes
   --menu <écran>           ouvrir un écran seul : principal, chargement, pause,
                            pipboy, objets, donnees (aucune zone n'est chargée) ; avec --play,
                            la zone est chargée puis l'écran ouvert
@@ -1669,9 +1671,22 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
         // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
-        if self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().world_map() {
-            if self.menu.chart.is_none() {
-                let feet = if self.scene.here == 0 { self.player.feet } else { self.outdoor_feet };
+        let view = self.menu.pipboy_view();
+        if self.world_loaded && self.menu.screen == Screen::Pipboy && view.map() {
+            let feet = match self.player.mode {
+                Mode::God => renderer.camera().position,
+                Mode::FirstPerson => self.player.feet,
+            };
+            if self.menu.chart.is_none() && view.sub == 0 {
+                use game::pipboy::maps::local;
+                let (chart, rgba) = local::survey(
+                    &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
+                    self.scene.here, &self.hidden, feet,
+                );
+                renderer.set_streamed_image(local::KEY, &rgba, local::SIDE, local::SIDE);
+                self.menu.chart = Some(chart);
+            } else if self.menu.chart.is_none() {
+                let feet = if self.scene.here == 0 { feet } else { self.outdoor_feet };
                 self.menu.chart = self.discoveries.world_map(
                     &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet,
                 );
@@ -2534,6 +2549,7 @@ impl App {
         }
 
         self.scene.here = cell;
+        self.menu.chart = None;
         self.hide_collected();
         let (location, lights, emitters, name, air) = match self.scene.interiors.get(&cell) {
             Some(mounted) => (

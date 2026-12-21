@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use super::{EsmContents, TileId, Tiles};
 use crate::formats::esm::CELL_SIZE;
 
+pub mod local;
+
 #[derive(Default)]
 pub struct Discoveries {
     pub known: HashSet<u32>,
@@ -100,6 +102,11 @@ pub struct Chart {
 }
 
 impl Chart {
+    pub(super) fn heading(&self, row: usize) -> &str {
+        let (title, _) = self.focus(row);
+        if title.is_empty() { &self.title } else { title }
+    }
+
     fn focus(&self, row: usize) -> (&str, [f32; 2]) {
         if let Some(center) = self.center {
             return ("", center);
@@ -136,9 +143,14 @@ impl Chart {
 #[derive(Default)]
 pub(super) struct Panel {
     pins: Vec<TileId>,
+    local: bool,
 }
 
 impl Panel {
+    pub(super) fn local() -> Self {
+        Self { local: true, ..Self::default() }
+    }
+
     pub(super) fn update(
         &mut self,
         tiles: &mut Tiles,
@@ -146,19 +158,26 @@ impl Panel {
         chart: Option<&Chart>,
         row: usize,
     ) -> usize {
-        let Some(parent) = tiles.find(root, "mm_worldmap_parentimage") else { return 0 };
-        let Some(window) = tiles.find(root, "mm_worldmap_clipwindow") else { return 0 };
-        let cursor = tiles.find(root, "mm_worldmapcursor");
+        let (image, frame, arrow) = if self.local {
+            ("mm_localmap_parentimage", "mm_localmap_clipwindow", "mm_localmapcursor")
+        } else {
+            ("mm_worldmap_parentimage", "mm_worldmap_clipwindow", "mm_worldmapcursor")
+        };
+        let Some(parent) = tiles.find(root, image) else { return 0 };
+        let Some(window) = tiles.find(root, frame) else { return 0 };
+        let cursor = tiles.find(root, arrow);
         let highlight = tiles.find(root, "mm_maphighlightbox");
-        for id in [Some(parent), cursor, highlight].into_iter().flatten() {
+        for id in [Some(parent), cursor].into_iter().flatten() {
             tiles.set(id, "visible", chart.is_some());
+        }
+        if let Some(label) = highlight {
+            // Le titre est déjà dans le cartouche. Sans chaîne le XML afficherait le nombre 0.
+            tiles.set(label, "_title", "");
+            tiles.set(label, "visible", chart.is_some_and(|c| c.center.is_none() && row > 0 && !c.places.is_empty()));
         }
         let Some(chart) = chart else { return 0 };
         let row = row.min(chart.places.len());
-        let (title, focus) = chart.focus(row);
-        if let Some(label) = highlight {
-            tiles.set(label, "_title", title);
-        }
+        let (_, focus) = chart.focus(row);
         tiles.set(parent, "filename", chart.image.as_str());
         // filewidth et fileheight reflètent le DDS, dont la résolution peut varier.
         // Le cadre et les repères du jeu se mesurent, eux, dans les dimensions de MNAM.
@@ -286,6 +305,8 @@ mod tests {
         let pin = panel.pins[0];
         assert!(tiles.get(pin, "_selected").truthy());
         assert_eq!(tiles.num(pin, "_x"), chart.places[0].1[0]);
+        let caption = tiles.find(root, "mm_highlightlocationname").unwrap();
+        assert!(tiles.get(caption, "string").text().is_empty());
         panel.update(&mut tiles, root, Some(&before), 0);
         assert!(!tiles.get(*panel.pins.last().unwrap(), "visible").truthy());
     }
