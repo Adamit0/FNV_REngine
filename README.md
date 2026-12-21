@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## La radio du Pip-Boy
+
+[Préversion v0.3.0-radio.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-radio.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/7eb5a8bcfe1bf1cffbb20f203306f9e118143c70)
+
+Depuis la [branche des cartes](https://github.com/Adamit0/FNV_REngine/commit/a8b88f6312258249b8f75ad5b4ac68dbd8948962), le Pip-Boy affiche les stations à portée. Les scripts peuvent les activer et le moteur enchaîne les annonces et les chansons selon les quêtes. Le poste continue en jeu. La sauvegarde .reng retient la station.
+
+- [Windows x64, ZIP](v0.3.0-radio.1/REngine-Radio-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-radio.1/REngine-Radio-Linux-x64.tar.gz)
+- [Guide de la radio, PDF](v0.3.0-radio.1/Radio-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-radio.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part. Lancez le moteur avec `--play --menu radio --cell -17 0 --save-dir Essai`. Appuyez sur Entrée pour écouter la station ou l’éteindre, puis sur Tab pour retourner en jeu. Les voix manquantes laissent place aux sous-titres.
+
+Exécutables non signés, testés sous Linux et Wine. Vous avez besoin de votre propre installation. Le son des annonces et le rendu avec toutes les textures restent à vérifier en jeu.
+
 ## Les cartes du Pip-Boy
 
 [Préversion v0.3.0-cartes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-cartes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/a8b88f6312258249b8f75ad5b4ac68dbd8948962)
