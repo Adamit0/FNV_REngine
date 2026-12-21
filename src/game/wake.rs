@@ -63,6 +63,12 @@ impl Wake {
         Self { staging, elapsed: 0.0 }
     }
 
+    /// Les menus sauvegardés ont lieu après le redressement. Ne pas rejouer
+    /// le fondu ni reprendre le contrôle du regard au chargement.
+    pub fn resume(staging: Staging) -> Self {
+        Self { staging, elapsed: OPENING }
+    }
+
     pub fn advance(&mut self, dt: f32) {
         self.elapsed += dt;
     }
@@ -133,5 +139,7 @@ mod tests {
         let (end, gaze) = wake.camera(120.0, None);
         assert!(end[2] > start[2] && gaze.is_none() && wake.risen());
         assert!(wake.camera(120.0, Some(head)).1.is_none());
+        let resumed = Wake::resume(wake.staging);
+        assert_eq!(resumed.camera(120.0, Some(head)), (end, None));
     }
 }

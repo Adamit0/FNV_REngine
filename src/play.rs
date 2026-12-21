@@ -148,6 +148,11 @@ const TALK_REACH: f32 = 220.0;
 /// Hauteur de la tête d'un personnage, que vise le réticule pour lui parler.
 const HEAD: f32 = 110.0;
 
+/// La saisie et la reprise du brouillon partagent la limite du champ du jeu.
+pub(crate) fn name_chars(text: &str, used: usize) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| !c.is_control()).take(24usize.saturating_sub(used))
+}
+
 impl App {
     /// Le menu de dialogue, la boîte de message ou la saisie du nom est ouvert : le jeu est en
     /// mode menu, les blocs `GameMode` s'arrêtent et les minuteries des quêtes avec eux.
@@ -969,11 +974,9 @@ impl App {
                 name.pop();
             }
             KeyCode::F2 if !repeat => self.screenshot(),
-            _ => {
-                // Vingt-quatre caractères, la limite du champ du jeu.
-                let free = 24usize.saturating_sub(name.chars().count());
-                name.extend(text.unwrap_or("").chars().filter(|c| !c.is_control()).take(free));
-            }
+            KeyCode::F5 if !repeat => self.quick_save(),
+            KeyCode::F9 if !repeat => self.quick_load(),
+            _ => name.extend(name_chars(text.unwrap_or(""), name.chars().count())),
         }
     }
 
