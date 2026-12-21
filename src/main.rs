@@ -611,6 +611,8 @@ struct Scene {
     interiors: HashMap<u32, render::interior::Mounted>,
     /// Où se tient le joueur : 0 dehors, le FormID de la cellule sinon.
     here: u32,
+    /// Les habitants d'ici n'ont pas encore consulté les conditions de leurs paquets.
+    refresh_packages: bool,
     /// Prochain numéro de lieu à attribuer à une cellule montée. Jamais 0, qui est le dehors.
     next_location: u16,
 }
@@ -2682,6 +2684,7 @@ impl App {
         }
 
         self.scene.here = cell;
+        self.scene.refresh_packages = true;
         self.menu.chart = None;
         self.hide_collected();
         let (location, lights, emitters, name, air) = match self.scene.interiors.get(&cell) {
@@ -3304,6 +3307,11 @@ impl App {
             }
             self.scene.machine.tick(frame);
             self.apply_script_effects();
+            // À la reprise, les quêtes retrouvent leurs étapes sans les rejouer.
+            // Attendre que la machine connaisse le lieu et l'heure de la partie.
+            if self.scene.refresh_packages {
+                self.reconsider_all();
+            }
             self.test_triggers(frame.player);
             self.arrivals(frame.player);
             self.apply_script_effects();
@@ -3969,6 +3977,22 @@ mod opening_tests {
         app.end_movie();
         assert_eq!(app.menu.screen, Screen::Loading);
         assert!(app.new_game && app.load_pending && app.pressed.is_empty());
+    }
+
+    #[test]
+    fn packages_are_reconsidered_once_after_entering_a_place() {
+        let mut app = App::new(Options::default());
+        assert!(!app.go_to(42));
+        assert!(!app.scene.refresh_packages);
+
+        app.scene.here = 42;
+        assert!(app.go_to(0));
+        assert!(app.scene.refresh_packages);
+        // Une étape dans la première image a déjà fait réagir les habitants.
+        app.apply_effects(vec![script::Effect::StageReached { quest: 1, stage: 2 }]);
+        assert!(!app.scene.refresh_packages);
+        assert!(app.go_to(0));
+        assert!(!app.scene.refresh_packages);
     }
 
     #[test]

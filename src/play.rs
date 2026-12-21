@@ -1032,6 +1032,7 @@ impl App {
     /// Tous les habitants de la pièce réévaluent leurs paquets : une étape de quête vient de
     /// changer ce que leurs conditions lisent.
     pub(crate) fn reconsider_all(&mut self) {
+        self.scene.refresh_packages = false;
         for (actor, _) in self.residents() {
             self.reconsider(actor);
         }
