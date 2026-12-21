@@ -297,20 +297,44 @@ impl App {
             }
             _ => return true,
         };
-        let sound = match screen.state.input(input) {
+        let outcome = screen.state.input(input);
+        self.vigor_outcome(outcome);
+        true
+    }
+
+    /// Le rayon part de la caméra du testeur. La machine n'est que translatée : les axes
+    /// de la caméra valent aussi dans le repère où ses boutons sont animés.
+    fn vigor_click(&mut self) {
+        let Some(screen) = self.vigor.as_mut() else { return };
+        let Some(renderer) = self.renderer.as_ref() else { return };
+        let [w, h] = crate::render::ui::canvas_size(renderer.size.width, renderer.size.height);
+        let camera = renderer.camera();
+        let step = (camera.fovy * 0.5).tan() * 2.0 / h;
+        let x = (self.cursor[0] - w * 0.5) * step;
+        let y = (h * 0.5 - self.cursor[1]) * step;
+        let forward = camera.forward();
+        let (right, up) = camera.screen_axes();
+        let ray = std::array::from_fn(|i| forward[i] + right[i] * x + up[i] * y);
+        if let Some(name) = screen.machine.button(VIGOR_EYE, ray) {
+            let outcome = screen.state.click(name);
+            self.vigor_outcome(outcome);
+        }
+    }
+
+    fn vigor_outcome(&mut self, outcome: vigor::Outcome) {
+        let sound = match outcome {
             vigor::Outcome::Nothing => None,
             vigor::Outcome::Turned => Some("uimenuprevnext"),
             vigor::Outcome::Changed => Some("uimenufocus"),
             vigor::Outcome::Refused => Some("uimenucancel"),
             vigor::Outcome::Done => {
                 self.close_vigor();
-                return true;
+                return;
             }
         };
         if let Some(sound) = sound {
             self.audio.play_interface(sound);
         }
-        true
     }
 
     /// Valide le testeur : les valeurs passent au personnage et à la machine à scripts, le
@@ -823,6 +847,10 @@ impl App {
             }
             return true;
         }
+        if self.vigor.is_some() {
+            self.vigor_click();
+            return true;
+        }
         if self.choice.is_some() {
             if let Some(hit) = self.menu.talk_at(self.cursor) {
                 self.choice_press(hit);
@@ -858,6 +886,9 @@ impl App {
     }
 
     pub(crate) fn talk_hover(&mut self) {
+        if self.vigor.is_some() {
+            return;
+        }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
         if let Some(mirror) = self.mirror.as_mut() {
             if index < reflectron::BACK {
