@@ -767,9 +767,28 @@ pub mod choice {
     }
 }
 
+const INITIALLY_DISABLED: u32 = 0x0000_0800;
+
+/// Données du groupe « Use Stats » du GECK. Un zéro explicite désigne un
+/// cadavre placé. L'absence de DATA reste distincte d'une santé nulle.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ActorStats {
+    pub base_health: i32,
+    pub endurance: u8,
+    pub level: u16,
+    pub auto_calc: bool,
+    pub player_mult: bool,
+    pub min_level: u16,
+    pub max_level: u16,
+}
+
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
 #[derive(Debug, Default, Clone)]
 pub struct Actor {
+    pub stats: Option<ActorStats>,
+    pub creature: bool,
+    pub essential: bool,
+    pub aggression: u8,
     /// Nom affiché, dans la langue de l'installation.
     pub name: String,
     /// FormID de la `RACE` (`RNAM`), ou 0 pour une créature qui porte son propre modèle.
@@ -1364,6 +1383,10 @@ pub struct EsmContents {
     pub actor_refs: Vec<Reference>,
     /// Personnages et créatures de base (`NPC_`, `CREA`), indexés par FormID.
     pub actors: HashMap<u32, Actor>,
+    /// Relations de combat statiques, ordonnées de la faction vers sa cible.
+    pub faction_reactions: HashMap<(u32, u32), u32>,
+    /// Les patrons peuvent désigner une liste de créatures ou de PNJ.
+    pub leveled_actors: HashMap<u32, Vec<LeveledEntry>>,
     pub races: HashMap<u32, Race>,
     pub armors: HashMap<u32, Armor>,
     /// Ce qui se ramasse et se porte, indexé par FormID : armes, vêtements, nourriture,
@@ -1426,6 +1449,8 @@ pub struct EsmContents {
     /// Lily sont des créatures pour le plugin, et leurs scripts de compagnon portent les
     /// variables que le reste du jeu vient lire.
     pub bases: HashMap<u32, u32>,
+    /// État initial des acteurs pour les scripts, même hors des cellules montées.
+    pub disabled_actors: Vec<u32>,
     /// Les cellules closes du jeu et tout ce qu'elles contiennent, par FormID de cellule.
     ///
     /// Elles ne rejoignent pas [`Self::references`] parce qu'elles ne se chargent pas comme le
@@ -1526,11 +1551,34 @@ impl EsmContents {
         let mut resolved = self.actors.get(&base_id)?.clone();
         let mut next = resolved.template;
         let mut traits = resolved.template_flags & TEMPLATE_TRAITS != 0;
+        // ACBS+22, groupes indépendants (xEdit, wbDefinitionsFNV, wbTemplateFlags).
+        // Le gecko VCG02 hérite du modèle, mais conserve ses 20 PV au lieu de 65.
+        let mut inherit = resolved.template_flags;
         for _ in 0..MAX_DEPTH {
             if next == 0 {
                 break;
             }
+            // Comme pour les vêtements, la distribution initiale prend le premier
+            // palier et reste stable au rechargement. Une liste peut en citer une autre.
+            if let Some(entries) = self.leveled_actors.get(&next) {
+                let Some(picked) = lowest_entry(entries, shuffle(base_id ^ next)) else { break };
+                next = picked;
+                continue;
+            }
             let Some(parent) = self.actors.get(&next) else { break };
+            if inherit & 0x02 != 0 {
+                resolved.stats = parent.stats;
+            }
+            if inherit & 0x10 != 0 {
+                resolved.aggression = parent.aggression;
+            }
+            if inherit & 0x04 != 0 {
+                resolved.factions.clone_from(&parent.factions);
+            }
+            if inherit & 0x80 != 0 {
+                resolved.essential = parent.essential;
+            }
+            inherit &= parent.template_flags;
             if traits && parent.race != 0 {
                 resolved.race = parent.race;
                 resolved.female = parent.female;
@@ -1602,19 +1650,21 @@ impl EsmContents {
             // Ce n'est plus une liste : c'est l'objet lui-même.
             return found.push(item);
         };
-        let Some(floor) = entries.iter().map(|e| e.level).min() else { return };
         if depth >= MAX_DEPTH {
             return;
         }
-
-        let lowest: Vec<u32> =
-            entries.iter().filter(|e| e.level == floor).map(|e| e.item).collect();
         // Le tirage est mêlé à l'identité de la liste : un même personnage ne prend donc pas la
         // même branche dans deux listes différentes, et sert aussi de graine à l'étage suivant.
         let draw = shuffle(seed ^ item);
-        let picked = lowest[draw as usize % lowest.len()];
+        let Some(picked) = lowest_entry(entries, draw) else { return };
         self.unroll_into(picked, draw, depth + 1, found);
     }
+}
+
+fn lowest_entry(entries: &[LeveledEntry], draw: u32) -> Option<u32> {
+    let floor = entries.iter().map(|e| e.level).min()?;
+    let mut lowest = entries.iter().filter(|e| e.level == floor);
+    lowest.nth(draw as usize % lowest.clone().count()).map(|e| e.item)
 }
 
 /// Brasse un entier de façon que chaque bit d'entrée touche chaque bit de sortie.
@@ -1775,6 +1825,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
         if base_object != 0 {
             out.bases.insert(form_id, base_object);
+            if matches!(sig, b"ACHR" | b"ACRE") && flags & INITIALLY_DISABLED != 0 {
+                out.disabled_actors.push(form_id);
+            }
         }
         if let Some(name) = editor_id {
             out.forms_by_name.insert(decode_string(name).to_lowercase(), form_id);
@@ -1916,6 +1969,17 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"LVLI" => {
                 out.leveled_items.insert(form_id, parse_leveled_list(body));
             }
+            b"LVLN" | b"LVLC" => {
+                out.leveled_actors.insert(form_id, parse_leveled_list(body));
+            }
+            b"FACT" => {
+                // xEdit, wbFactionRelations : faction, modificateur, réaction.
+                for (sig, d) in subrecords(body) {
+                    if sig == b"XNAM" && d.len() >= 12 {
+                        out.faction_reactions.insert((form_id, u32_at(d, 0)), u32_at(d, 8));
+                    }
+                }
+            }
 
             // Un paquet d'IA : ce qu'un personnage fait de sa journée.
             b"PACK" => {
@@ -1988,7 +2052,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // s'assemble à partir de la race, ce qui est justement ce que le bras par défaut du
             // `match` ne saurait pas faire.
             b"NPC_" | b"CREA" => {
-                out.actors.insert(form_id, parse_actor(body));
+                out.actors.insert(form_id, parse_actor(body, sig == b"CREA"));
             }
 
             // Un vêtement. Son `MODL` est le modèle **porté** : plaqué sur un squelette, il n'a
@@ -2357,7 +2421,7 @@ fn parse_reference(
         cell_form,
         // Bit 11 de l'en-tête : « Initially Disabled ». Ces références existent dans le fichier
         // mais ne sont pas visibles au démarrage d'une partie.
-        initially_disabled: record_flags & 0x0000_0800 != 0,
+        initially_disabled: record_flags & INITIALLY_DISABLED != 0,
         teleport: subrecord(body, b"XTEL").filter(|d| d.len() >= 28).map(|d| Teleport {
             door: u32_at(d, 0),
             position: [f32_at(d, 4), f32_at(d, 8), f32_at(d, 12)],
@@ -2761,11 +2825,29 @@ fn parse_race(body: &[u8]) -> Race {
 }
 
 /// Décode un personnage (`NPC_`) ou une créature (`CREA`).
-fn parse_actor(body: &[u8]) -> Actor {
+fn parse_actor(body: &[u8], creature: bool) -> Actor {
     /// Bit 0 de `ACBS` : le personnage est une femme.
     const ACBS_FEMALE: u32 = 0x0000_0001;
 
+    // Formats vérifiés sur FalloutNV.esm et dans les définitions NPC_/CREA de xEdit.
+    let acbs = subrecord(body, b"ACBS").unwrap_or_default();
+    let flags = if acbs.len() >= 4 { u32_at(acbs, 0) } else { 0 };
+    let word = |at| if acbs.len() >= at + 2 { u16_at(acbs, at) } else { 0 };
+    let stats = subrecord(body, b"DATA").and_then(|d| {
+        let (base_health, endurance) = match (creature, d.len()) {
+            (true, 6..) => (i32::from(u16_at(d, 4) as i16), 0),
+            (false, 7..) => (u32_at(d, 0) as i32, d[6]),
+            _ => return None,
+        };
+        Some(ActorStats {
+            base_health, endurance, level: word(8),
+            auto_calc: flags & 0x10 != 0, player_mult: flags & 0x80 != 0,
+            min_level: word(10), max_level: word(12),
+        })
+    });
     Actor {
+        stats, creature, essential: flags & 2 != 0,
+        aggression: subrecord(body, b"AIDT").and_then(|d| d.first()).copied().unwrap_or(0),
         name: string_subrecord(body, b"FULL").unwrap_or_default(),
         race: u32_subrecord(body, b"RNAM").unwrap_or(0),
         hair: u32_subrecord(body, b"HNAM").unwrap_or(0),
@@ -2781,9 +2863,7 @@ fn parse_actor(body: &[u8]) -> Actor {
         hair_color: subrecord(body, b"HCLR").filter(|d| d.len() >= 3).map(|d| [d[0], d[1], d[2]]),
         eyes: u32_subrecord(body, b"ENAM").unwrap_or(0),
         face_owner: 0,
-        female: subrecord(body, b"ACBS")
-            .filter(|d| d.len() >= 4)
-            .is_some_and(|d| u32_at(d, 0) & ACBS_FEMALE != 0),
+        female: !creature && flags & ACBS_FEMALE != 0,
         template: u32_subrecord(body, b"TPLT").unwrap_or(0),
         // `CNTO` se répète, une fois par sorte d'objet : le FormID d'abord, la quantité ensuite.
         inventory: subrecords(body)
@@ -2801,9 +2881,7 @@ fn parse_actor(body: &[u8]) -> Actor {
             .filter(|&(sig, data)| sig == b"PKID" && data.len() >= 4)
             .map(|(_, data)| u32_at(data, 0))
             .collect(),
-        template_flags: subrecord(body, b"ACBS")
-            .filter(|d| d.len() >= 24)
-            .map_or(0, |d| u16_at(d, 22)),
+        template_flags: word(22),
         voice: u32_subrecord(body, b"VTCK").unwrap_or(0),
         factions: subrecords(body)
             .filter(|&(sig, data)| sig == b"SNAM" && data.len() >= 5)

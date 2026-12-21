@@ -11,7 +11,7 @@
 //! Chaque fonction déclare ici si elle est **tenue** ou seulement **reconnue**. La distinction
 //! n'est pas cosmétique : une fonction reconnue mais non tenue rend 0 et le signale une fois, ce
 //! qui permet de mesurer la couverture réelle au lieu de l'estimer. Sans elle, un script qui
-//! demande `GetDead` recevrait 0 et conclurait que tout le monde est vivant, sans que rien ne
+//! demande `GetParentRef` recevrait 0 et conclurait qu'il n'a pas de parent, sans que rien ne
 //! distingue cette réponse d'une vraie.
 
 use std::collections::HashMap;
@@ -101,6 +101,7 @@ pub enum Func {
     GetInFaction,
     SetAV,
     GetAV,
+    GetBaseAV,
     ModAV,
     RestoreAV,
     PlayGroup,
@@ -261,10 +262,10 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("setally", Func::SetAlly, Support::Pending("les factions ne s'affrontent pas encore")),
     ("startcombat", Func::StartCombat, Support::Pending("pas de combat")),
     ("stopcombat", Func::StopCombat, Support::Pending("pas de combat")),
-    ("getdead", Func::GetDead, Support::Pending("personne ne peut mourir")),
-    ("gethealthpercentage", Func::GetHealthPercentage, Support::Pending("pas de points de vie")),
-    ("kill", Func::Kill, Support::Pending("personne ne peut mourir")),
-    ("resurrect", Func::Resurrect, Support::Pending("personne ne peut mourir")),
+    ("getdead", Func::GetDead, Support::Kept),
+    ("gethealthpercentage", Func::GetHealthPercentage, Support::Kept),
+    ("kill", Func::Kill, Support::Kept),
+    ("resurrect", Func::Resurrect, Support::Kept),
     ("sendassaultalarm", Func::SendAssaultAlarm, Support::Pending("pas de crime")),
     ("setrestrained", Func::SetRestrained, Support::Pending("l'IA n'obéit pas encore")),
     ("getinfaction", Func::GetInFaction, Support::Pending("les factions ne sont pas lues")),
@@ -273,8 +274,8 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("setactorvalue", Func::SetAV, Support::Kept),
     ("getav", Func::GetAV, Support::Kept),
     ("getactorvalue", Func::GetAV, Support::Kept),
-    ("getbaseav", Func::GetAV, Support::Kept),
-    ("getbaseactorvalue", Func::GetAV, Support::Kept),
+    ("getbaseav", Func::GetBaseAV, Support::Kept),
+    ("getbaseactorvalue", Func::GetBaseAV, Support::Kept),
     ("modav", Func::ModAV, Support::Kept),
     ("modactorvalue", Func::ModAV, Support::Kept),
     ("restoreav", Func::RestoreAV, Support::Pending("les caractéristiques ne sont pas modifiables")),
@@ -315,7 +316,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("dropme", Func::DropMe, Support::Pending("un objet dans un sac ne porte pas de script")),
     ("movetomarkerwithfade", Func::MoveToMarkerWithFade, Support::Pending("pas de fondu au noir")),
     ("ignorecrime", Func::IgnoreCrime, Support::Pending("pas de crime")),
-    ("killactor", Func::KillActor, Support::Pending("personne ne peut mourir")),
+    ("killactor", Func::KillActor, Support::Kept),
     ("stopcombatalarmonactor", Func::StopCombatAlarmOnActor, Support::Pending("pas de combat")),
     ("setunconscious", Func::SetUnconscious, Support::Pending("pas d'état d'inconscience")),
     ("setplayerteammate", Func::SetPlayerTeammate, Support::Pending("pas de compagnons")),

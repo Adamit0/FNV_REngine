@@ -705,6 +705,7 @@ impl App {
     /// ce que Doc dira du testeur de VIGUEUR, le test psychologique pour pondérer les
     /// compétences, et les dialogues testent les traits par `HasPerk`.
     pub(crate) fn sync_player_values(&mut self) {
+        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         for (index, special) in SPECIAL.iter().enumerate() {
             if let Some(code) = actor_value_code(special.editor_id()) {
                 self.scene.machine.set_actor_value(code, f32::from(self.character.special[index]));
@@ -1052,7 +1053,7 @@ impl App {
         let limit = self.aimed.as_ref().map_or(TALK_REACH, |t| t.distance.min(TALK_REACH));
         let mut best: Option<(f32, u32)> = None;
         for (reference, position) in self.residents() {
-            if self.hidden.contains(&reference) {
+            if self.hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
                 continue;
             }
             let center = [position[0], position[1], position[2] + HEAD * 0.7];
@@ -1084,7 +1085,7 @@ impl App {
 
     /// E sur quelqu'un : il salue.
     pub(crate) fn talk_to(&mut self, reference: u32) -> bool {
-        if !self.residents().iter().any(|&(r, _)| r == reference) {
+        if !self.scene.machine.can_target(reference) || !self.residents().iter().any(|&(r, _)| r == reference) {
             return false;
         }
         let player = self.scene.machine.player_form();

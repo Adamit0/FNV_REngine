@@ -67,9 +67,13 @@ impl Machine {
     /// Un projectile touche une référence : `OnHit` filtré par le tireur, puis `OnHitWith`
     /// filtré par l'arme. Le tireur est la référence d'action des deux blocs.
     pub fn hit(&mut self, target: u32, attacker: u32, weapon: u32) {
+        if !self.can_target(target) {
+            return;
+        }
         self.budget = self.budget.max(1);
         self.fire_matching(target, Event::OnHit, attacker, attacker);
         self.fire_matching(target, Event::OnHitWith, weapon, attacker);
+        self.apply_impact(target, attacker, weapon);
     }
 
     /// Les fonctions de script des armes. Seul le joueur en tient une pour l'instant.

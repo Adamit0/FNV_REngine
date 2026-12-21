@@ -1819,6 +1819,7 @@ impl App {
             self.console.open = false;
         }
         // Les cadrages explicites et les visites par console restent libres.
+        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         if let Some(name) = self.opts.cellule.clone() {
             self.enter_command(Some(&name));
         } else if new_game && self.opts.camera_pos.is_none() && self.opts.camera_look.is_none() {

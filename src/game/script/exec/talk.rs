@@ -60,6 +60,10 @@ impl Menu {
 /// Ce que les conditions demandent d'un personnage.
 #[derive(Debug, Clone, Default)]
 pub struct ActorFacts {
+    pub(super) stats: Option<crate::formats::esm::ActorStats>,
+    pub(super) creature: bool,
+    pub(super) essential: bool,
+    pub(super) aggression: u8,
     pub female: bool,
     pub voice: u32,
     pub factions: Vec<(u32, i8)>,
@@ -119,6 +123,10 @@ impl Talk {
                 Some((
                     base,
                     ActorFacts {
+                        stats: actor.stats,
+                        creature: actor.creature,
+                        essential: actor.essential,
+                        aggression: actor.aggression,
                         female: actor.female,
                         voice: actor.voice,
                         factions: actor.factions,
@@ -430,7 +438,9 @@ impl Machine {
     /// référence d'action. Les deux ne se confondent pas toujours : le filtre d'un `OnHitWith`
     /// est l'arme, mais c'est le tireur que le bloc voit comme `GetActionRef`.
     pub(super) fn fire_matching(&mut self, form: u32, event: Event, filter: u32, action: u32) -> bool {
-        let Some(routine) = self.script_of(form).and_then(|s| self.routines.get(&s).cloned()) else {
+        let script = self.script_of(form)
+            .or_else(|| self.talk.object_scripts.get(&self.base_of(form)).copied());
+        let Some(routine) = script.and_then(|s| self.routines.get(&s).cloned()) else {
             return false;
         };
         let Some(handler) = routine.blocks.iter().find(|b| b.event == event && self.talk.passes(&b.filter, filter)) else {
@@ -447,9 +457,8 @@ impl Machine {
         self.budget = self.budget.max(10_000);
         let mut slots = self.memory.remove(&form).unwrap_or_default();
         slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
-        let mut context = Context { self_ref: form, action, slots, elapsed: self.now.delta, routine };
-        self.block(body, &mut context);
-        self.memory.insert(form, context.slots);
+        let context = Context { self_ref: form, action, slots, elapsed: self.now.delta, routine };
+        self.execute_body(body, context);
     }
 
     fn run_fragment(&mut self, steps: &[Step], owner: u32) {
@@ -510,7 +519,8 @@ impl Machine {
             }
             // GetQuestVariable, GetScriptVariable.
             79 | 53 => self.indexed_variable(a, b),
-            // GetActorValue, GetBaseActorValue : le joueur seul a une fiche.
+            // Même état pour les conditions de dialogue et le langage des scripts.
+            14 | 277 if a == 16 => self.health_value(who, condition.function == 277),
             14 | 277 => match who == self.player_form {
                 true => self.player.values.get(&a).copied().unwrap_or(0.0),
                 false => 5.0,
@@ -557,15 +567,14 @@ impl Machine {
             162 => of(self.furniture_of(who) == a && a != 0),
             163 => of(self.base_of(self.furniture_of(who)) == a && a != 0),
             77 => self.rng.percent(),
-            // Ce que le moteur ne simule pas encore, et dont la réponse d'une partie qui
-            // commence est connue : personne n'est mort, ni en combat, ni blessé.
             // HasPerk : le rang de l'aptitude, que seul le joueur a pour l'instant.
             449 => match who == self.player_form {
                 true => self.player.perks.get(&a).copied().map_or(0.0, f32::from),
                 false => 0.0,
             },
-            46 | 84 | 289 | 365 | 182 | 430 => 0.0,
-            431 => 1.0,
+            46 => of(self.is_dead(who)),
+            431 => self.health_fraction(who),
+            84 | 289 | 365 | 182 | 430 => 0.0,
             other => {
                 if self.talk.announced.insert(other) {
                     eprintln!("[Dialogue] Condition n° {other} non tenue — rend 0.");

@@ -591,6 +591,7 @@ impl App {
             return true;
         }
         self.scene.machine.restore(s.machine);
+        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         self.player.mode = if s.god { Mode::God } else { Mode::FirstPerson };
         self.player.feet = s.feet;
         self.player.vertical_speed = s.vertical;

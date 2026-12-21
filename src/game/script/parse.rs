@@ -125,6 +125,7 @@ pub enum Event {
     OnLoad,
     /// Le personnage meurt. 415 blocs.
     OnDeath,
+    OnMurder,
     OnHit,
     OnHitWith,
     /// L'objet entre dans un inventaire. 201 blocs.
@@ -166,6 +167,7 @@ impl Event {
             "onactivate" => Event::OnActivate,
             "onload" => Event::OnLoad,
             "ondeath" => Event::OnDeath,
+            "onmurder" => Event::OnMurder,
             "onhit" => Event::OnHit,
             "onhitwith" => Event::OnHitWith,
             "onadd" => Event::OnAdd,

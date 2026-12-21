@@ -26,6 +26,7 @@ use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
 mod arms;
+mod combat;
 mod talk;
 
 pub use talk::{Menu, actor_value_code};
@@ -251,6 +252,9 @@ pub enum Activation {
 /// État mutable uniquement. Le code est relié au chargement du plugin.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct MachineSave {
+    /// Les anciennes parties ne contiennent aucun acteur blessé.
+    #[serde(default)]
+    health: HashMap<u32, f32>,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -263,6 +267,7 @@ pub struct MachineSave {
 
 /// La machine.
 pub struct Machine {
+    combat: combat::Combat,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
     routines: HashMap<u32, Rc<Routine>>,
     /// Le code des étapes de quête, par (quête, étape).
@@ -374,6 +379,7 @@ impl Machine {
         let report = linker.report.clone();
 
         let mut machine = Machine {
+            combat: combat::Combat::new(esm),
             routines,
             stage_results,
             memory: HashMap::new(),
@@ -407,6 +413,11 @@ impl Machine {
 
         machine.talk = talk::Talk::load(esm, &machine.routines, &machine.global_names, machine.player_form);
         machine.talk.info_scripts = info_scripts;
+        // Enable doit aussi atteindre une créature sans script, avant même que sa
+        // cellule ait été montée. Les acteurs actifs sont traités à la demande.
+        for &form in &esm.disabled_actors {
+            machine.objects.insert(form, ObjectState { enabled: false, deleted: false });
+        }
 
         for (&form, quest) in &esm.quests {
             machine.quests.insert(
@@ -453,8 +464,18 @@ impl Machine {
         });
     }
 
+    // Un acteur sans script ne passe pas par place. Ne créer son état qu'au
+    // premier changement de visibilité, même s'il est loin de la cellule active.
+    fn object_or_actor(&mut self, form: u32) -> Option<&mut ObjectState> {
+        if form != self.player_form && self.facts_of(form).is_some() {
+            return Some(self.objects.entry(form).or_insert(ObjectState { enabled: true, deleted: false }));
+        }
+        self.objects.get_mut(&form)
+    }
+
     pub fn snapshot(&self) -> MachineSave {
         MachineSave {
+            health: self.combat.health.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -464,6 +485,7 @@ impl Machine {
     }
 
     pub fn restore(&mut self, saved: MachineSave) {
+        self.combat.health = saved.health;
         self.player = saved.player;
         self.quests.extend(saved.quests);
         for (name, value) in self.global_names.iter().zip(&mut self.globals) {
@@ -644,11 +666,10 @@ impl Machine {
         // compte-à-rebours du jeu s'en trouveraient cinq fois trop lents.
         let last = self.last_run.insert(form, self.clock).unwrap_or(self.clock - self.now.delta);
         let elapsed = (self.clock - last).max(0.0);
-        let mut context = Context { self_ref: form, action, slots, elapsed, routine: routine.clone() };
+        let context = Context { self_ref: form, action, slots, elapsed, routine: routine.clone() };
 
         let body = handler.body.clone();
-        self.block(&body, &mut context);
-        self.memory.insert(form, context.slots);
+        self.execute_body(&body, context);
         true
     }
 
@@ -662,15 +683,14 @@ impl Machine {
             .unwrap_or_else(|| Rc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
         let mut slots = slots;
         slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
-        let mut context = Context {
+        let context = Context {
             self_ref: quest,
             action: 0,
             slots,
             elapsed: self.now.delta,
             routine,
         };
-        self.block(&steps, &mut context);
-        self.memory.insert(quest, context.slots);
+        self.execute_body(&steps, context);
     }
 
     fn script_of(&self, form: u32) -> Option<u32> {
@@ -937,14 +957,25 @@ impl Machine {
                 self.activations += 1;
                 Value::ZERO
             }
-            // Les caractéristiques se nomment par un mot (`getav strength`) : c'est lui qu'on lit,
-            // et non sa valeur, qui est nulle.
-            Func::GetAV => {
+            Func::GetDead => Value::of(self.is_dead(on)),
+            Func::GetHealthPercentage => Value::Number(self.health_fraction(on)),
+            Func::Kill | Func::KillActor => {
+                self.kill(on, form(0));
+                Value::ZERO
+            }
+            Func::Resurrect => {
+                self.resurrect(on);
+                Value::ZERO
+            }
+            // Une caractéristique se nomme par un mot (`getav strength`). On lit le
+            // nom lui-même, car sa valeur numérique serait nulle.
+            Func::GetAV | Func::GetBaseAV => {
                 let code = match raw.first() {
                     Some(Code::Word(name)) => talk::actor_value_code(name),
                     _ => Some(num(0) as u32),
                 };
                 match (on == self.player_form, code) {
+                    (_, Some(16)) => Value::Number(self.health_value(on, func == Func::GetBaseAV)),
                     (true, Some(code)) => Value::Number(self.player.values.get(&code).copied().unwrap_or(0.0)),
                     // Un personnage du plugin a la moyenne : c'est ce que ses fiches
                     // donnent à peu près, et c'est ce qui ne déclenche aucune réplique de
@@ -969,7 +1000,7 @@ impl Machine {
             Func::GetLinkedRef => Value::Ref(self.instance(on).map_or(0, |i| i.linked)),
             Func::Enable | Func::Disable => {
                 let visible = func == Func::Enable;
-                if let Some(state) = self.objects.get_mut(&on) {
+                if let Some(state) = self.object_or_actor(on) {
                     if state.enabled != visible {
                         state.enabled = visible;
                         self.effects.push(Effect::Shown { form: on, visible });
@@ -979,7 +1010,7 @@ impl Machine {
             }
             Func::GetDisabled => Value::of(self.objects.get(&on).is_some_and(|o| !o.enabled)),
             Func::MarkForDelete => {
-                if let Some(state) = self.objects.get_mut(&on) {
+                if let Some(state) = self.object_or_actor(on) {
                     state.deleted = true;
                 }
                 self.effects.push(Effect::Removed(on));
@@ -1124,8 +1155,7 @@ impl Machine {
                 Value::ZERO
             }
             Func::GetPlayerControlsDisabled => Value::of(self.player.controls_disabled),
-            // Niveau 1 : c'est la vérité d'une partie qui commence, pas un bouche-trou.
-            Func::GetPlayerLevel => Value::Number(1.0),
+            Func::GetPlayerLevel => Value::Number(self.combat.level as f32),
 
             // --- Le temps et le hasard. ---
             //
@@ -1615,7 +1645,7 @@ mod tests {
     /// Une fonction non tenue rend 0 — et le dit une fois, pas à chaque image.
     #[test]
     fn an_unmet_function_answers_zero_and_says_so_once() {
-        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to GetDead\nend\n", &["x"]);
+        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to GetParentRef\nend\n", &["x"]);
         let mut machine = Machine::load(&esm);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
 
@@ -1624,7 +1654,7 @@ mod tests {
         }
         assert_eq!(machine.variable(0x100, 0), Value::ZERO);
         assert_eq!(machine.unmet_functions().len(), 1, "signalée une fois pour cinq images");
-        assert!(machine.unmet_functions()[0].contains("getdead"));
+        assert!(machine.unmet_functions()[0].contains("getparentref"));
     }
 
     /// Une quête ne tourne pas à l'image : elle a sa cadence, et `GetSecondsPassed` doit la

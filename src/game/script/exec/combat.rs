@@ -1,0 +1,537 @@
+//! Les PV appartiennent à la référence placée. Deux geckos d'une même base
+//! partagent leurs statistiques, jamais leurs blessures.
+use super::{Context, Effect, EsmContents, Event, Machine, Step};
+use std::collections::{HashMap, VecDeque};
+
+pub(super) struct Combat {
+    pub(super) health: HashMap<u32, f32>,
+    pub(super) level: u32,
+    player_max: f32,
+    damage: HashMap<u32, f32>,
+    reactions: HashMap<(u32, u32), u32>,
+    endurance_mult: f32,
+    level_mult: f32,
+    deaths: VecDeque<(u32, u32, bool)>,
+    executing: bool,
+}
+
+impl Combat {
+    pub(super) fn new(esm: &EsmContents) -> Self {
+        Self {
+            health: HashMap::new(),
+            level: 1,
+            player_max: 0.,
+            damage: esm.weapons.iter().map(|(&id, w)| (id, w.damage)).collect(),
+            reactions: esm.faction_reactions.clone(),
+            endurance_mult: esm.setting("fAVDNPCHealthEnduranceMult", 5.),
+            level_mult: esm.setting("fAVDNPCHealthLevelMult", 5.),
+            deaths: VecDeque::new(),
+            executing: false,
+        }
+    }
+}
+
+impl Machine {
+    pub fn sync_health(&mut self, level: u32, current: f32, maximum: f32) {
+        self.combat.level = level.max(1);
+        self.combat.player_max = maximum;
+        self.set_actor_value(16, current);
+    }
+
+    fn max_health(&self, form: u32) -> Option<f32> {
+        if form == self.player_form {
+            return (self.combat.player_max > 0.).then_some(self.combat.player_max);
+        }
+        let actor = self.facts_of(form)?;
+        let s = actor.stats?;
+        let base = s.base_health.max(0) as f32;
+        // VCG02CrGecko : 20 PV, même si son patron en a 65. Un zéro
+        // explicite dans DATA désigne un mort dès le chargement.
+        if actor.creature || base == 0. {
+            return Some(base);
+        }
+        let level = if s.player_mult {
+            let scaled = (self.combat.level as f32 * f32::from(s.level) / 1000.) as u32;
+            let upper = if s.max_level == 0 {
+                u32::MAX
+            } else {
+                u32::from(s.max_level)
+            };
+            scaled.min(upper).max(u32::from(s.min_level))
+        } else {
+            u32::from(s.level)
+        };
+        // FalloutNV.esm : les deux GMST valent 5. Sunny (70, END 4, niv. 2,
+        // auto) donne 90 PV. Doc et Easy Pete (50, END 4, manuels) en ont 65.
+        // Calcul recoupé avec les mesures de NVForever, combat-rules.md, Health.
+        let bonus = if s.auto_calc {
+            level.saturating_sub(1) as f32 * self.combat.level_mult
+        } else {
+            0.
+        };
+        Some(
+            (base + f32::from(s.endurance.saturating_sub(1)) * self.combat.endurance_mult + bonus)
+                .max(1.),
+        )
+    }
+
+    pub(super) fn health_value(&self, form: u32, base: bool) -> f32 {
+        if !base {
+            if form == self.player_form {
+                return self
+                    .player
+                    .values
+                    .get(&16)
+                    .copied()
+                    .unwrap_or(self.combat.player_max);
+            }
+            if let Some(&hp) = self.combat.health.get(&form) {
+                return hp;
+            }
+        }
+        self.max_health(form).unwrap_or(0.)
+    }
+
+    pub(super) fn health_fraction(&self, form: u32) -> f32 {
+        match self.max_health(form) {
+            Some(max) if max > 0. => (self.health_value(form, false) / max).clamp(0., 1.),
+            Some(_) => 0.,
+            None => 1.,
+        }
+    }
+
+    pub fn is_dead(&self, form: u32) -> bool {
+        if form == self.player_form {
+            return self.combat.player_max > 0. && self.health_value(form, false) <= 0.;
+        }
+        self.combat
+            .health
+            .get(&form)
+            .copied()
+            .or_else(|| self.max_health(form))
+            == Some(0.)
+    }
+
+    pub fn is_present(&self, form: u32) -> bool {
+        self.objects
+            .get(&form)
+            .is_none_or(|o| o.enabled && !o.deleted)
+    }
+
+    pub fn can_target(&self, form: u32) -> bool {
+        self.is_present(form) && !self.is_dead(form)
+    }
+
+    fn combat_log(&mut self, text: String) {
+        let line = format!("[Combat] {text}");
+        println!("{line}");
+        self.effects.push(Effect::Message(line));
+    }
+
+    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) {
+        // App::fire appelle hit par projectile. TODO : localisation, DT et DR.
+        let damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
+        if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
+            return;
+        }
+        let hp = self.health_value(target, false);
+        if hp <= 0. {
+            return;
+        }
+        if damage >= hp {
+            self.kill(target, attacker);
+            self.dispatch_deaths();
+        } else {
+            self.combat.health.insert(target, hp - damage);
+            self.combat_log(format!(
+                "{target:08X} perd {damage} PV, reste {} PV.",
+                hp - damage
+            ));
+        }
+    }
+
+    // AIDT et FACT/XNAM donnent la relation initiale. Par exemple la faction
+    // VJackalsGangFaction est ennemie (1) de PlayerFaction et celle de Victor
+    // est alliée (2). TODO : intégrer les changements de faction en cours de jeu.
+    fn hostile_to(&self, target: u32, killer: u32) -> bool {
+        let Some(actor) = self.facts_of(target) else {
+            return false;
+        };
+        if actor.aggression == 3 {
+            return true;
+        }
+        let mut allied = false;
+        if let Some(other) = self.facts_of(killer) {
+            for &(a, rank) in &actor.factions {
+                if rank < 0 {
+                    continue;
+                }
+                for &(b, rank) in &other.factions {
+                    if rank < 0 {
+                        continue;
+                    }
+                    match self.combat.reactions.get(&(a, b)) {
+                        Some(1) => return true,
+                        Some(2 | 3) => allied = true,
+                        _ => allied |= a == b,
+                    }
+                }
+            }
+        }
+        actor.aggression == 2 && !allied
+    }
+
+    pub(super) fn kill(&mut self, target: u32, killer: u32) {
+        if target == self.player_form || self.health_value(target, false) <= 0. {
+            return;
+        }
+        let Some(actor) = self.facts_of(target) else {
+            return;
+        };
+        if actor.essential {
+            self.combat.health.insert(target, 1.);
+            self.combat_log(format!("{target:08X} est essentiel, maintenu à 1 PV."));
+            return;
+        }
+        let murder =
+            !actor.creature && killer != 0 && killer != target && !self.hostile_to(target, killer);
+        self.combat.health.insert(target, 0.);
+        self.combat.deaths.push_back((target, killer, murder));
+        self.combat_log(format!("{target:08X} meurt (0 PV)."));
+    }
+
+    pub(super) fn resurrect(&mut self, target: u32) {
+        if target != self.player_form
+            && self.is_dead(target)
+            && self.max_health(target).is_some_and(|v| v > 0.)
+        {
+            self.combat.health.remove(&target);
+            self.combat_log(format!("{target:08X} revient à la vie."));
+        }
+    }
+
+    // Un Kill peut viser son propre script. Le lancer récursivement écraserait
+    // les variables locales du bloc OnDeath au retour du bloc appelant.
+    pub(super) fn execute_body(&mut self, body: &[Step], mut context: Context) {
+        let nested = std::mem::replace(&mut self.combat.executing, true);
+        self.block(body, &mut context);
+        self.memory.insert(context.self_ref, context.slots);
+        self.combat.executing = nested;
+        if !nested {
+            self.dispatch_deaths();
+        }
+    }
+
+    fn dispatch_deaths(&mut self) {
+        if self.combat.executing || self.combat.deaths.is_empty() {
+            return;
+        }
+        self.combat.executing = true;
+        // Une chaîne OnDeath -> Resurrect -> Kill ne doit jamais boucler
+        // indéfiniment, même si chaque événement réarme le budget de la VM.
+        for _ in 0..256 {
+            let Some((actor, killer, murder)) = self.combat.deaths.pop_front() else {
+                break;
+            };
+            self.fire_matching(actor, Event::OnDeath, killer, killer);
+            if murder {
+                self.fire_matching(actor, Event::OnMurder, killer, killer);
+            }
+        }
+        if !self.combat.deaths.is_empty() {
+            self.combat.deaths.clear();
+            self.starved = true;
+            self.combat_log("Chaîne d'événements de mort interrompue.".into());
+        }
+        self.combat.executing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::dialogue::{Compare, Condition, Operand, RunOn};
+    use crate::formats::esm::{Actor, ActorStats, Script, ScriptKind, Weapon};
+
+    const TARGET: u32 = 0xaaa;
+    const SECOND: u32 = 0xaab;
+    const BASE: u32 = 0xbbb;
+    const GUN: u32 = 0xccc;
+
+    fn fixture(actor: Actor, source: &str) -> Machine {
+        let mut esm = EsmContents::default();
+        esm.bases.extend([(TARGET, BASE), (SECOND, BASE)]);
+        esm.forms_by_name.insert("cible".into(), TARGET);
+        esm.actors.insert(BASE, actor);
+        esm.weapons.insert(
+            GUN,
+            Weapon {
+                damage: 4.,
+                ..Default::default()
+            },
+        );
+        if !source.is_empty() {
+            esm.object_scripts.insert(BASE, 0x900);
+            esm.scripts.insert(
+                0x900,
+                Script {
+                    editor_id: "CombatTest".into(),
+                    kind: ScriptKind::Object,
+                    source: source.into(),
+                    variables: vec![],
+                    indices: vec![],
+                },
+            );
+        }
+        Machine::load(&esm)
+    }
+
+    fn npc() -> Actor {
+        Actor {
+            stats: Some(ActorStats {
+                base_health: 8,
+                endurance: 1,
+                level: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn template_groups_are_independent_and_scaled_level_is_bounded() {
+        let mut esm = EsmContents::default();
+        esm.bases.insert(TARGET, BASE);
+        esm.actors.insert(
+            BASE,
+            Actor {
+                template: 101,
+                template_flags: 2,
+                ..npc()
+            },
+        );
+        esm.leveled_actors.insert(
+            101,
+            vec![crate::formats::esm::LeveledEntry {
+                level: 1,
+                item: 102,
+            }],
+        );
+        esm.actors.insert(
+            102,
+            Actor {
+                essential: true,
+                stats: Some(ActorStats {
+                    auto_calc: true,
+                    base_health: 50,
+                    endurance: 4,
+                    level: 1500,
+                    player_mult: true,
+                    min_level: 3,
+                    max_level: 6,
+                }),
+                ..npc()
+            },
+        );
+        let mut m = Machine::load(&esm);
+        assert_eq!(m.max_health(TARGET), Some(75.));
+        m.sync_health(10, 4., 8.);
+        assert_eq!(m.health_fraction(m.player_form()), 0.5);
+        assert_eq!(m.max_health(TARGET), Some(90.));
+        m.kill(TARGET, m.player_form());
+        assert!(
+            m.is_dead(TARGET),
+            "l'attribut essentiel n'est pas hérité avec les stats"
+        );
+    }
+
+    #[test]
+    fn faction_relation_distinguishes_an_enemy_from_a_civilian() {
+        let mut esm = EsmContents::default();
+        esm.bases.insert(TARGET, BASE);
+        esm.actors.insert(
+            BASE,
+            Actor {
+                aggression: 1,
+                factions: vec![(55, 0)],
+                ..npc()
+            },
+        );
+        esm.actors.insert(
+            7,
+            Actor {
+                factions: vec![(44, 0)],
+                ..npc()
+            },
+        );
+        esm.faction_reactions.insert((55, 44), 1);
+        let m = Machine::load(&esm);
+        assert!(m.hostile_to(TARGET, m.player_form()));
+    }
+
+    #[test]
+    fn legacy_snapshot_defaults_to_full_health_and_keeps_visibility() {
+        let mut m = fixture(npc(), "");
+        let p = m.player_form();
+        m.object_or_actor(TARGET).unwrap().enabled = false;
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.health_value(TARGET, false), 8.);
+        let mut legacy = serde_json::to_value(m.snapshot()).unwrap();
+        legacy.as_object_mut().unwrap().remove("health");
+        m.object_or_actor(TARGET).unwrap().enabled = true;
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.health_value(TARGET, false), 4.);
+        m.restore(serde_json::from_value(legacy).unwrap());
+        assert!(!m.is_present(TARGET));
+        assert_eq!(m.health_value(TARGET, false), 8.);
+    }
+
+    #[test]
+    fn wounds_are_per_reference_and_conditions_see_them() {
+        let mut m = fixture(npc(), "");
+        let player = m.player_form();
+        m.hit(TARGET, player, GUN);
+        assert_eq!(m.health_value(TARGET, false), 4.);
+        assert_eq!(m.health_value(SECOND, false), 8.);
+        let condition = |function, n| Condition {
+            compare: Compare::Equal,
+            or: false,
+            operand: Operand::Number(n),
+            function,
+            params: [16, 0],
+            run_on: RunOn::Subject,
+        };
+        assert!(m.holds(
+            &[condition(431, 0.5), condition(14, 4.), condition(277, 8.)],
+            TARGET,
+            player
+        ));
+        m.hit(TARGET, player, GUN);
+        assert!(m.holds(&[condition(46, 1.), condition(431, 0.)], TARGET, player));
+        assert!(!m.is_dead(SECOND));
+        assert!(!m.is_dead(0x1234));
+    }
+
+    #[test]
+    fn essentials_survive_and_murder_requires_a_non_hostile_npc() {
+        for (creature, aggression, essential, xp) in [
+            (false, 1, true, 0),
+            (false, 1, false, 11),
+            (false, 2, false, 1),
+            (true, 0, false, 1),
+        ] {
+            let mut m = fixture(
+                Actor {
+                    creature,
+                    aggression,
+                    essential,
+                    ..npc()
+                },
+                "scn CombatTest\nbegin OnDeath player\nRewardXP 1\nend\nbegin OnMurder player\nRewardXP 10\nend",
+            );
+            for _ in 0..4 {
+                m.hit(TARGET, m.player_form(), GUN);
+            }
+            assert_eq!(m.is_dead(TARGET), !essential);
+            assert_eq!(
+                m.health_value(TARGET, false),
+                if essential { 1. } else { 0. }
+            );
+            assert_eq!(m.player().xp, xp);
+        }
+    }
+
+    #[test]
+    fn death_observes_committed_locals_and_resurrection_rearms_it() {
+        let mut m = fixture(
+            npc(),
+            "scn CombatTest\nshort n\nbegin OnHit\nset n to 7\nKillActor player\nend\nbegin OnDeath\nif GetDead && n == 7\nRewardXP 1\nendif\nend\nbegin OnActivate\nResurrect\nend",
+        );
+        let p = m.player_form();
+        m.hit(TARGET, p, GUN);
+        assert!(m.is_dead(TARGET));
+        assert_eq!(m.player().xp, 1);
+        m.fire_matching(TARGET, Event::OnActivate, p, p);
+        assert_eq!(m.health_value(TARGET, false), 8.);
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.player().xp, 2);
+    }
+
+    #[test]
+    fn script_reads_health_and_kills_a_placed_actor() {
+        let mut m = fixture(
+            npc(),
+            "scn CombatTest\nbegin OnHitWith\nif GetHealthPercentage == 0.5 && GetAV Health == 4 && GetBaseAV Health == 8\nKill player\nRewardXP 2\nendif\nend",
+        );
+        for _ in 0..2 {
+            m.hit(TARGET, m.player_form(), GUN);
+        }
+        assert!(m.is_dead(TARGET));
+        assert_eq!(m.player().xp, 2);
+    }
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_sunny_two_geckos() {
+        let path = crate::vfs::default_data_path();
+        let esm = crate::formats::esm::load(&path.join("FalloutNV.esm")).unwrap();
+        let id = |key: &str| esm.forms_by_name[key];
+        let mut m = Machine::load(&esm);
+        let player = m.player_form();
+        let rifle = id("weapnvvarmintrifle");
+        assert_eq!(esm.weapons[&rifle].damage, 18.);
+        assert_eq!(esm.weapons[&id("weapnv9mmpistol")].damage, 16.);
+        for (name, hp) in [
+            ("gssunnysmiles", 90.),
+            ("docmitchell", 65.),
+            ("gseasypete", 65.),
+        ] {
+            let r = esm
+                .bases
+                .iter()
+                .find(|&(_, &base)| base == id(name))
+                .unwrap()
+                .0;
+            assert_eq!(m.max_health(*r), Some(hp), "{name}");
+        }
+        let quest = id("vcg02");
+        let first = id("vcg02gecko1ref");
+        let second = id("vcg02gecko2ref");
+        for target in [first, second] {
+            assert_eq!(m.max_health(target), Some(20.));
+            assert!(!m.can_target(target));
+        }
+        let count = |m: &Machine| {
+            m.quest_variables(quest)
+                .into_iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("nGeckosKilled"))
+                .unwrap()
+                .1
+        };
+        m.hit(first, player, rifle);
+        assert_eq!(m.health_value(first, false), 20.);
+        m.set_stage(quest, 25);
+        assert!(m.is_present(first) && m.is_present(second));
+        m.hit(first, player, rifle);
+        assert_eq!(m.health_value(first, false), 2.);
+        assert_eq!(count(&m), 0.);
+        m.hit(first, player, rifle);
+        assert!(m.is_dead(first));
+        assert!(!m.can_target(first));
+        assert_eq!(count(&m), 1.);
+        assert_eq!(m.quests()[&quest].stage, 45);
+        let save = serde_json::to_vec(&m.snapshot()).unwrap();
+        let mut m = Machine::load(&esm);
+        m.restore(serde_json::from_slice(&save).unwrap());
+        m.hit(first, player, rifle);
+        assert!(m.is_dead(first));
+        assert_eq!(count(&m), 1.);
+        assert!(!m.is_dead(second));
+        for _ in 0..2 {
+            m.hit(second, player, rifle);
+        }
+        assert_eq!(count(&m), 2.);
+        assert_eq!(m.quests()[&quest].stage, 50);
+        assert!(m.quests()[&quest].objectives_completed.contains(&30));
+    }
+}

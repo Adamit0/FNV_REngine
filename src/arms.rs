@@ -8,8 +8,7 @@
 //! seconde (`PROJ`, `DATA`) : à la portée d'un tutoriel, elle arrive dans l'image où elle part.
 //! On lance donc un rayon depuis l'œil, le long du regard écarté de la dispersion de l'arme, et
 //! le premier obstacle rencontré l'arrête : le décor solide, un objet qu'on pourrait prendre, ou
-//! quelqu'un. Les dégâts et la mort viendront ensuite ; ici, seul l'impact est transmis au script
-//! de la cible.
+//! quelqu'un. La machine reçoit un impact par projectile et applique les dégâts de l'arme.
 
 use crate::App;
 use crate::formats::esm::{ItemKind, Weapon};
@@ -254,12 +253,12 @@ impl App {
         let mut best = self
             .scene
             .reachables()
-            .shoot(eye, direction, range, &|form| hidden.contains(&form))
+            .shoot(eye, direction, range, &|form| hidden.contains(&form) || !self.scene.machine.can_target(form))
             .map(|(form, distance)| (distance, form));
 
         // Les habitants : un cylindre debout, des pieds au sommet du crâne.
         for (reference, feet) in self.residents() {
-            if hidden.contains(&reference) {
+            if hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
                 continue;
             }
             if let Some(distance) = hits_upright(eye, direction, feet, BODY_RADIUS, BODY_HEIGHT) {
