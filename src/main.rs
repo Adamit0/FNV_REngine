@@ -1523,6 +1523,8 @@ struct App {
     seated: Option<(u32, [f32; 3])>,
     /// Où les quêtes ont envoyé chaque personnage, par référence.
     directed: HashMap<u32, play::Directed>,
+    /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
+    greeted: HashMap<u32, u32>,
     /// La cinématique en cours, et la voix qui porte son son.
     movie: Option<Movie>,
     movie_voice: Option<u64>,
@@ -1571,6 +1573,7 @@ impl App {
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
+            greeted: HashMap::new(),
             opts,
             window: None,
             renderer: None,
@@ -1939,6 +1942,7 @@ impl App {
         self.name_entry = None;
         self.seated = None;
         self.directed.clear();
+        self.greeted.clear();
         if let Some(id) = self.voice.take() {
             self.audio.stop_voice(id);
         }
