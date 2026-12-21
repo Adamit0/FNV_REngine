@@ -3308,12 +3308,7 @@ pub fn load_world(
                     }
                 }
                 let center = transform_point(&raw.model_matrix, local_center);
-                // La sphère doit couvrir tout le parcours de l'animation, pas la seule pose de
-                // repos : un tourbillon de poussière s'éloigne de quinze cents unités de son
-                // point de départ, et une sphère ajustée au repos le ferait disparaître en
-                // chemin puis réapparaître d'un bloc.
-                let radius = (local_radius + sub.animation.motion_reach(local_radius))
-                    * scale.abs().max(1e-3)
+                let radius = local_radius * scale.abs().max(1e-3)
                     // Une plante ployée sort de la sphère de sa pose de repos, et disparaîtrait
                     // en bord d'écran juste au moment où la rafale la couche. La rallonge est
                     // celle de la plus forte bourrasque possible, donc toujours suffisante.
@@ -3858,6 +3853,10 @@ pub fn load_single_mesh(
                 shown
             };
             super::machine::bake(&mut articulated, &local, &shown);
+            // La pose demandée contient déjà le mouvement de ses nœuds.
+            for sub in &mut articulated.model.submeshes {
+                sub.animation.motion.clear();
+            }
             println!("[Demo] Pose : {} à {time:.2} s.", names.join(" puis "));
             articulated.model
         }
@@ -3959,6 +3958,9 @@ pub fn load_single_mesh(
                         stage.translate.reach(),
                         stage.translate.duration()
                     ));
+                }
+                if let Some(duration) = stage.rotation_duration() {
+                    driven.push(format!("pivot sur {duration:.1}s"));
                 }
                 if !stage.scale.is_empty() {
                     driven.push(format!("grossissement sur {:.1}s", stage.scale.duration()));
@@ -4402,7 +4404,9 @@ pub(super) fn submesh_bounding_sphere(sub: &NifSubMesh) -> ([f32; 3], f32) {
             ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2) + (p[2] - center[2]).powi(2)).sqrt()
         })
         .fold(0.0f32, f32::max);
-    (center, radius.max(0.001))
+    // Calculer la marge une seule fois par sous-maillage. Un pivot excentré
+    // peut faire sortir la pièce entière de sa sphère de repos.
+    (center, (radius + sub.animation.motion_reach(center, radius)).max(0.001))
 }
 
 /// Applique une matrice colonne-major 4x4 à un point.
@@ -5136,6 +5140,17 @@ fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_follows_the_orientation_and_scale_of_the_instance() {
+        let base = shaders::create_instance_raw([9.0, 5.0, 1.0], [0.3, 0.7, -0.4], 2.5, 0.0, 0);
+        let pose = nif::NifTransform::from_quaternion([1.0, 1.0, 0.0, 0.0], [2.0, 3.0, 1.0], 0.5);
+        let moved = super::super::move_model(&base.model_matrix, pose);
+        let point = [4.0, 1.0, -2.0];
+        let expected = transform_point(&base.model_matrix, pose.apply_point(point));
+        let actual = transform_point(&moved, point);
+        assert!((0..3).all(|i| (actual[i] - expected[i]).abs() < 1e-5));
+    }
 
     fn flat_land(base: f32) -> esm::Land {
         esm::Land {

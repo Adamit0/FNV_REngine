@@ -25,7 +25,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::formats::ini::Ini;
-use crate::formats::nif::{BlendMode, SubMeshAnimation};
+use crate::formats::nif::{BlendMode, NifTransform, SubMeshAnimation};
 use crate::game::display::{Display, Scale};
 use crate::game::sky::Atmosphere;
 use crate::vfs::VirtualFileSystem;
@@ -217,19 +217,16 @@ fn collapsed(at: [f32; 4]) -> [[f32; 4]; 4] {
     [[0.0; 4], [0.0; 4], [0.0; 4], [at[0], at[1], at[2], 1.0]]
 }
 
-/// Compose une matrice d'instance avec une similitude exprimée dans l'espace du modèle :
-/// `M' = M . (scale . I | offset)`.
-///
-/// L'ordre compte. Le déplacement d'un nœud animé est décrit dans le repère du fichier, pas dans
-/// celui du monde : c'est la matrice de la référence qui doit l'orienter et le dimensionner. Une
-/// addition directe sur la colonne de translation ferait dériver tous les tourbillons de la
-/// Mojave dans la même direction, quelle que soit l'orientation sous laquelle ils sont posés.
-fn translate_and_scale_model(base: &[[f32; 4]; 4], scale: f32, offset: [f32; 3]) -> [[f32; 4]; 4] {
+/// Les rotations du NIF sont en lignes, les matrices d'instance en colonnes.
+/// Composer dans cet ordre conserve l'orientation de chaque référence en jeu.
+fn move_model(base: &[[f32; 4]; 4], step: NifTransform) -> [[f32; 4]; 4] {
     let mut model = *base;
-    for axis in 0..3 {
-        for row in 0..4 {
-            model[axis][row] *= scale;
-            model[3][row] += base[axis][row] * offset[axis];
+    for row in 0..4 {
+        for col in 0..3 {
+            model[col][row] = step.scale * (base[0][row] * step.rotation[0][col]
+                + base[1][row] * step.rotation[1][col]
+                + base[2][row] * step.rotation[2][col]);
+            model[3][row] += base[col][row] * step.translation[col];
         }
     }
     model
@@ -2010,7 +2007,7 @@ impl Renderer {
 
         // Après le regroupement, qui réordonne les instances : les matrices d'origine doivent
         // rester en face des leurs.
-        let base_models = match upload.animation.node_motion(0.0).is_some() {
+        let base_models = match !upload.animation.motion.is_empty() {
             true => instances.iter().map(|i| i.model_matrix).collect(),
             false => Vec::new(),
         };
@@ -2270,6 +2267,11 @@ impl Renderer {
         for &(group, instance) in slots {
             let group = &mut self.groups[group as usize];
             let instance = instance as usize;
+            // Une animation repart de la dernière pose de la physique, y compris
+            // lorsqu'un ramassage a réduit le corps à un seul point.
+            if let Some(base) = group.base_models.get_mut(instance) {
+                *base = model;
+            }
             group.instances[instance].model_matrix = model;
             group.instance_spheres[instance] = sphere;
             let Some(&cluster) = group.cluster_of.get(instance) else { continue };
@@ -2298,13 +2300,16 @@ impl Renderer {
             if group.location != location || group.particles.is_some() || group.cast.is_some() {
                 continue;
             }
-            for (instance, sphere) in group.instances.iter_mut().zip(group.instance_spheres.iter_mut()) {
-                let at = instance.model_matrix[3];
+            for (i, (instance, sphere)) in group.instances.iter_mut().zip(&mut group.instance_spheres).enumerate() {
+                let at = group.base_models.get(i).unwrap_or(&instance.model_matrix)[3];
                 let gap = (0..3).map(|a| (at[a] - position[a]).abs()).fold(0.0f32, f32::max);
                 if gap > TOLERANCE || instance.model_matrix[0] == [0.0; 4] {
                     continue;
                 }
                 instance.model_matrix = collapsed(at);
+                if let Some(base) = group.base_models.get_mut(i) {
+                    *base = instance.model_matrix;
+                }
                 sphere.1 = 0.0;
                 hidden += 1;
             }
@@ -2368,8 +2373,8 @@ impl Renderer {
                     // Le déplacement est exprimé dans l'espace du fichier : c'est la matrice de
                     // l'instance qui l'oriente et le met à l'échelle de la référence posée dans
                     // le monde. Sans ça, un tourbillon dériverait plein est où qu'il soit posé.
-                    if let (Some((scale, offset)), Some(base)) = (motion, group.base_models.get(index)) {
-                        instance.model_matrix = translate_and_scale_model(base, scale, offset);
+                    if let (Some(step), Some(base)) = (motion, group.base_models.get(index)) {
+                        instance.model_matrix = move_model(base, step);
                     }
                 }
             }
