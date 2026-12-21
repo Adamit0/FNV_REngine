@@ -181,10 +181,6 @@ pub const MATERIAL_GROUND: u32 = 0x4;
 /// Le matériau porte une carte de halo : le canal alpha de sa diffuse est le masque des zones
 /// qui s'éclairent d'elles-mêmes. Voir `NifMaterial::glow`.
 pub const MATERIAL_GLOW: u32 = 0x8;
-/// Nappe d'eau : la surface n'a pas de texture, elle réfléchit le ciel. Voir `water_surface`
-/// dans le shader.
-pub const MATERIAL_WATER: u32 = 0x10;
-
 /// Surface qui ploie sous le vent : herbe et feuillage.
 ///
 /// L'alpha des couleurs par sommet y change de sens — il ne dit plus l'opacité mais la prise au
@@ -431,6 +427,7 @@ struct Frame {
     light_position: array<vec4<f32>, MAX_LIGHTS>,
     // rgb = couleur x intensité, w = exposant d'atténuation
     light_color: array<vec4<f32>, MAX_LIGHTS>,
+    water: array<vec4<f32>, 2>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 "#;
@@ -718,7 +715,6 @@ const FLAG_UNLIT: u32 = 1u;
 const FLAG_ADDITIVE: u32 = 2u;
 const FLAG_GROUND: u32 = 4u;
 const FLAG_GLOW: u32 = 8u;
-const FLAG_WATER: u32 = 16u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
 
@@ -790,51 +786,6 @@ fn sample_ground(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
 // la pente — la surface reste géométriquement plate, seule sa normale bouge. Et le **glaçage du
 // soleil**, une tache spéculaire très serrée : c'est elle qui déborde par le bloom, et c'est à
 // son scintillement qu'on reconnaît de l'eau du premier coup d'œil.
-
-/// Normale de la surface : la somme de quatre trains de vagues.
-///
-/// Des sinusoïdes, et non le bruit qui sert au sol. Ce qu'on veut d'une surface d'eau n'est pas sa
-/// hauteur mais sa **pente**, et une pente se lit sur toute l'image : la moindre discontinuité s'y
-/// voit. Le bruit de valeur, interpolé par une courbe en S, a une pente continue mais dont la
-/// dérivée ne l'est pas — ses cellules carrées ressortaient alors en un dallage de rectangles
-/// clairs sur tout le lac. Une somme de cosinus, elle, se dérive exactement : aucune grille, aucun
-/// pas d'échantillonnage à choisir, et le tout pour quatre cosinus.
-///
-/// Les quatre trains tournent d'un angle qui ne divise pas le tour et leurs longueurs d'onde sont
-/// dans un rapport irrationnel : rien ne se remet en phase, donc aucun motif ne se répète à
-/// l'échelle où on le verrait. Les vagues courtes avancent moins vite que les longues, comme en
-/// eau profonde.
-///
-/// `strength` aplatit le tout ; c'est la distance qui le commande. Passé quelques milliers
-/// d'unités, une vaguelette ne couvre plus un pixel entier : lui laisser sa pente fait tirer au
-/// sort la normale à chaque pixel, et le glaçage du soleil se met à grésiller en une poudre de
-/// points blancs qui danse dès que la caméra bouge. Un lac vu de loin est un miroir — c'est ce
-/// qu'il faut lui rendre, et c'est aussi ce que la moyenne de toutes ces vaguelettes vaut.
-fn water_normal(p: vec2<f32>, time: f32, strength: f32) -> vec3<f32> {
-    // Première longueur d'onde : environ 500 unités, soit sept mètres — la ride d'un lac par
-    // vent faible, pas la houle d'un océan.
-    //
-    // Ce qu'un train ajoute à la pente vaut son amplitude *fois sa fréquence* : décroître
-    // l'amplitude moins vite que la fréquence ne croît donnerait la pente aux vagues les plus
-    // courtes, celles qui font à peine un pixel, et le lac se couvrirait d'un moiré de velours
-    // côtelé. Le rapport retenu, 0,42 contre 1,9, laisse chaque train peser quatre cinquièmes du
-    // précédent : ce sont les grandes vagues qui portent la forme, les petites qui l'ourlent.
-    var direction = vec2<f32>(0.83, 0.56);
-    var frequency = 0.012;
-    var amplitude = 1.0;
-    var speed = 95.0;
-    var slope = vec2<f32>(0.0);
-    for (var i = 0; i < 5; i++) {
-        let phase = dot(p, direction) * frequency + time * speed * frequency;
-        slope += direction * (cos(phase) * amplitude * frequency);
-        direction = vec2<f32>(direction.x * 0.6 - direction.y * 0.8,
-                              direction.x * 0.8 + direction.y * 0.6);
-        frequency *= 1.9;
-        amplitude *= 0.42;
-        speed *= 0.8;
-    }
-    return normalize(vec3<f32>(-slope * (3.0 * strength), 1.0));
-}
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -1207,32 +1158,7 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     // reçoit pas de lumière — flammes, halos, panneaux lumineux.
     var ambient_term = vec3<f32>(0.0);
     var surface_normal = vec3<f32>(0.0);
-    if ((in.flags & FLAG_WATER) != 0u) {
-        let from_eye = frame.camera_pos.xyz - in.world_position;
-        let n = water_normal(in.world_position.xy, frame.camera_pos.w, 3000.0 / (3000.0 + length(from_eye)));
-        surface_normal = n;
-        let to_eye = normalize(from_eye);
-        // Fresnel de Schlick, à la réflectance de l'eau : 2 % au zénith, tout au ras.
-        let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, to_eye), 0.0, 1.0), 5.0);
-        let reflected = reflect(-to_eye, n);
-
-        // Le ciel réfléchi, approché par son seul dégradé vertical. On n'a pas de seconde passe
-        // pour le rendre vraiment, mais un plan d'eau ne réfléchit de toute façon presque que le
-        // ciel : ce qui manque, ce sont les berges, et elles ne bordent qu'une frange de l'image.
-        let sky = mix(frame.horizon.rgb, frame.sky_upper.rgb, clamp(reflected.z, 0.0, 1.0));
-        // Le fond, teinté du vert d'un lac et éclairé comme le reste du monde.
-        let deep = frame.ambient.rgb * vec3<f32>(0.22, 0.52, 0.55);
-
-        // Le glaçage du soleil, éteint par l'ombre portée : une falaise qui couvre le lac lui
-        // retire ses paillettes, ce qui est la moitié de ce qui rend une ombre lisible sur l'eau.
-        let shade = sun_shadow(in.world_position, vec3<f32>(0.0, 0.0, 1.0));
-        let glint = pow(max(dot(reflected, frame.sun_direction.xyz), 0.0), 400.0)
-                  * frame.sun_direction.w * shade;
-        lit = mix(deep, sky, fresnel) + frame.sun_disc.rgb * glint * 25.0;
-
-        // Vue de haut, on distingue le fond ; de biais, la réflexion le masque entièrement.
-        opacity = mix(0.55, 0.97, fresnel);
-    } else if ((in.flags & FLAG_UNLIT) != 0u) {
+    if ((in.flags & FLAG_UNLIT) != 0u) {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
@@ -1452,10 +1378,11 @@ pub const SUN_GAIN: f32 = 2.6;
 pub fn model_shader() -> String {
     let skin = include_str!("skin.wgsl");
     let eyes = include_str!("eyes.wgsl");
+    let water = include_str!("water.wgsl");
     format!(
         "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
          const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}",
         frame_uniform(),
     )
 }
@@ -1950,7 +1877,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (frame.light_count.w > 2.0 && scene.a < 0.0) {
         rgb = diffuse_skin(coord, scene, surface.xyz * 2.0 - 1.0);
     }
-    return vec4<f32>(rgb * (1.0 - share * (1.0 - ao)), 1.0);
+    rgb *= 1.0 - share * (1.0 - ao);
+    if (frame.water[0].w > 0.0) {
+        let size = vec2<f32>(textureDimensions(t_scene));
+        let ray = view_ray(in.clip_position.xy / size);
+        let depth = linear_depth(textureLoad(t_skin_depth, coord, 0));
+        let medium = frame.water[1];
+        // Un rayon sortant ne traverse que la colonne entre l'œil et la surface.
+        let exit_z = (medium.x - frame.camera_pos.z) / max(ray.z, 0.00001);
+        let path = select(depth, min(depth, exit_z), ray.z > 0.0) * length(ray);
+        let absorb = max(0.0, path - medium.y) * medium.z;
+        let tint = frame.water[0].rgb * (frame.ambient.rgb + frame.sunlight.rgb * 0.18);
+        rgb = mix(tint, rgb, exp(-absorb * vec3<f32>(1.95, 1.0, 0.86)));
+    }
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 

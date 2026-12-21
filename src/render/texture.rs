@@ -287,6 +287,30 @@ impl TextureManager {
         self.cache.get(key).cloned()
     }
 
+    /// Un bruit de pente est linéaire, même lorsque son DDS est en RGBA8.
+    pub(super) fn water_noise(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &crate::vfs::VirtualFileSystem, path: &str,
+    ) -> Option<Arc<wgpu::BindGroup>> {
+        let key = format!("water|{}", path.to_ascii_lowercase());
+        if let Some(group) = self.get(&key) {
+            return Some(group);
+        }
+        let bytes = vfs.read_texture(path).ok()?;
+        // Les bruits du jeu sont des DDS non compressés, disponibles même sans BC.
+        let image = if self.supports_bc {
+            prepare(bytes, true)?
+        } else {
+            dds::parse(bytes.clone())
+                .filter(|img| !img.is_cube() && !img.format.is_block_compressed())
+                .map(PreparedTexture::Dds)
+                .or_else(|| prepare(bytes, false))?
+        };
+        let view = self.upload_levels(device, queue, path, &image, None, false)?;
+        let group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat);
+        self.cache.insert(key, group.clone());
+        Some(group)
+    }
+
     /// Uploade une texture préparée et la met en cache sous `key`. Si `key` est déjà connue, la
     /// version en cache est renvoyée sans rien uploader.
     pub fn insert(

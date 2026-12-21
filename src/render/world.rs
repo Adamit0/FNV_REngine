@@ -387,93 +387,6 @@ pub struct WorldStats {
     pub triangles: usize,
 }
 
-/// Pose les nappes d'eau du worldspace : un plan horizontal par cellule qui en déclare.
-///
-/// Un seul lot pour toute la carte, et une instance par cellule. Le maillage est un carré unité
-/// que l'échelle de l'instance porte à la taille d'une cellule : c'est exactement le modèle que
-/// le plugin décrit — il ne donne pas de géométrie d'eau, seulement une cote par cellule — et
-/// cela laisse au découpage en grappes le soin de n'envoyer que les nappes en vue.
-///
-/// Deux triangles par cellule, 437 cellules sur la Mojave : le coût est entièrement dans les
-/// pixels, pas dans la géométrie.
-fn add_water(
-    renderer: &mut Renderer,
-    contents: &esm::EsmContents,
-    worldspace: u32,
-    (min_x, max_x): (f32, f32),
-    (min_y, max_y): (f32, f32),
-) -> usize {
-    // Un carré unité centré sur l'origine, à plat. La normale monte : c'est celle d'une surface
-    // d'eau au repos, et le shader lui superpose ses rides.
-    let corner = |x: f32, y: f32, u: f32, v: f32| shaders::ModelVertex {
-        position: [x, y, 0.0],
-        normal: [0.0, 0.0, 1.0],
-        uv: [u, v],
-        color: [255; 4],
-    };
-    let vertices = vec![
-        corner(-0.5, -0.5, 0.0, 0.0),
-        corner(0.5, -0.5, 1.0, 0.0),
-        corner(0.5, 0.5, 1.0, 1.0),
-        corner(-0.5, 0.5, 0.0, 1.0),
-    ];
-    let indices = vec![0, 1, 2, 0, 2, 3];
-
-    let mut instances = Vec::new();
-    let mut spheres = Vec::new();
-    for water in &contents.waters {
-        if water.worldspace != worldspace {
-            continue;
-        }
-        let centre = [
-            (water.grid.0 as f32 + 0.5) * CELL_SIZE,
-            (water.grid.1 as f32 + 0.5) * CELL_SIZE,
-            water.height,
-        ];
-        if centre[0] < min_x || centre[0] > max_x || centre[1] < min_y || centre[1] > max_y {
-            continue;
-        }
-        instances.push(shaders::create_instance_raw(
-            centre,
-            [0.0; 3],
-            CELL_SIZE,
-            0.0,
-            shaders::MATERIAL_WATER,
-        ));
-        // La demi-diagonale, pas le demi-côté : une sphère de 2 048 laisserait les coins dehors.
-        spheres.push((centre, CELL_SIZE * std::f32::consts::SQRT_2 * 0.5));
-    }
-
-    let count = instances.len();
-    if count > 0 {
-        renderer.add_group(GroupUpload {
-            vertices,
-            indices,
-            texture: renderer.textures.default_bind_group(),
-            blend: nif::BlendMode::Alpha,
-            // Translucide : on voit le fond au travers, et une nappe qui écrirait la profondeur
-            // masquerait le relief immergé qu'elle est justement censée laisser deviner. C'est
-            // aussi ce qui la dispense de projeter une ombre.
-            layer: super::Layer::Translucent,
-            // Vue de dessous — depuis le fond d'un lac, ou sous le barrage — la surface doit
-            // rester là : une nappe à une seule face disparaîtrait dès qu'on passe dessous.
-            two_sided: true,
-            instances,
-            instance_spheres: spheres,
-            mobile: Vec::new(),
-            particles: None,
-            animation: SubMeshAnimation::default(),
-            visible_from: 0.0,
-            visible_to: f32::INFINITY,
-            fade_band: 0.0,
-            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
-            // qu'on n'est entré nulle part.
-            location: 0,
-        });
-    }
-    count
-}
-
 pub struct Rig {
     /// Le squelette des humanoïdes, et non celui d'une créature : c'est lui seul qui a des
     /// démarches par morphologie et une tête qui suit le joueur du regard.
@@ -3601,7 +3514,7 @@ pub fn load_world(
         }
     }
 
-    stats.water_cells = add_water(renderer, &contents, worldspace_id, (min_x, max_x), (min_y, max_y));
+    stats.water_cells = super::water::mount_world(renderer, vfs, &contents, worldspace_id, [min_x, max_x, min_y, max_y]);
 
     // Le plan de marche : les maillages de navigation de la zone, recousus en une seule surface.
     let t_nav = Instant::now();

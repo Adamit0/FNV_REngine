@@ -391,7 +391,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("pupilles auto|0..100", "ouverture automatique ou aperçu du minimum au maximum"),
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
-    ("reflets on|off", "reflets des matériaux métalliques et des vitres"),
+    ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
     ("modeles [0|1|2]", "lissage à la prochaine partie (non, moyen, élevé)"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),

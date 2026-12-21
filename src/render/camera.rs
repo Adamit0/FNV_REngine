@@ -193,6 +193,8 @@ pub struct FrameUniform {
     pub light_position: [[f32; 4]; MAX_LIGHTS],
     /// rgb = couleur déjà multipliée par son intensité, w = exposant d'atténuation.
     pub light_color: [[f32; 4]; MAX_LIGHTS],
+    /// Teinte de la colonne d'eau, puis cote, début et coefficient de brume.
+    pub water: [[f32; 4]; 2],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -265,6 +267,7 @@ impl FrameUniform {
             light_count: [0.0; 4],
             light_position: [[0.0; 4]; MAX_LIGHTS],
             light_color: [[0.0; 4]; MAX_LIGHTS],
+            water: [[0.0; 4]; 2],
         }
     }
 

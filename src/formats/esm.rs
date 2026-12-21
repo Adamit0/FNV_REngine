@@ -28,6 +28,7 @@ pub mod map;
 pub mod radio;
 pub mod terminal;
 mod terrain;
+pub mod water;
 
 pub use dialogue::{Condition, Info, Topic};
 
@@ -236,8 +237,9 @@ pub const CELL_HAS_WATER: u8 = 0x02;
 /// simplement l'endroit où le terrain remonte au-dessus du plan, et le fond du lac celui où il
 /// descend en dessous. C'est aussi pour cela qu'un lac de la Mojave n'a pas une cote unique : le
 /// Colorado descend d'une cellule à l'autre, chacune portant la sienne.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct WaterCell {
+    pub source: water::Source,
     pub worldspace: u32,
     pub grid: (i32, i32),
     /// Cote de la surface, en unités du jeu.
@@ -1370,6 +1372,7 @@ pub struct EsmContents {
     pub lands: Vec<Land>,
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
     pub waters: Vec<WaterCell>,
+    pub water: water::Water,
     pub worldspaces: Vec<Worldspace>,
     /// Les lieux de la carte, y compris ceux dont le joueur ne sait encore rien.
     pub markers: Vec<map::Marker>,
@@ -1934,7 +1937,16 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             .any(|g| g.kind == GRUP_INTERIOR_CELL_BLOCK || g.kind == GRUP_INTERIOR_CELL_SUB_BLOCK);
 
         match sig {
+            b"WATR" => {
+                out.water.types.insert(form_id, water::Profile::read(body));
+            }
+            b"PWAT" => {
+                if let Some(plane) = water::Placeable::read(body) {
+                    out.water.placed.insert(form_id, plane);
+                }
+            }
             b"WRLD" => {
+                out.water.worlds.insert(form_id, water::Source::read(body, b"NAM2"));
                 let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
                 let climate = u32_subrecord(body, b"CNAM").unwrap_or(0);
                 let map = map::world_map(body);
@@ -1978,13 +1990,18 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 let has_water = subrecord(body, b"DATA")
                     .and_then(|d| d.first())
                     .is_some_and(|f| f & CELL_HAS_WATER != 0);
-                if let (Some(grid), true) = (cell_coords, has_water && worldspace != 0) {
+                if has_water {
                     let height = subrecord(body, b"XCLW")
                         .filter(|d| d.len() >= 4)
                         .map(|d| f32_at(d, 0))
                         .filter(|h| h.is_finite() && h.abs() < 1.0e6);
                     if let Some(height) = height {
-                        out.waters.push(WaterCell { worldspace, grid, height });
+                        let source = water::Source::read(body, b"XCWT");
+                        if in_interior {
+                            out.water.interiors.insert(form_id, (height, source));
+                        } else if let Some(grid) = cell_coords.filter(|_| worldspace != 0) {
+                            out.waters.push(WaterCell { worldspace, grid, height, source });
+                        }
                     }
                 }
             }

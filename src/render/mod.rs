@@ -17,6 +17,7 @@ pub mod sky;
 pub mod texture;
 pub mod ui;
 pub mod world;
+mod water;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -136,6 +137,8 @@ pub enum Layer {
     /// rejeté, jamais entre les deux : la surface est aussi franche qu'un opaque et doit écrire
     /// la profondeur.
     Cutout,
+    /// Lit le fond opaque une seule fois, avant les vitres et les particules.
+    Water,
     /// Vraie translucidité — verre, fumée, halo. Dessinée en dernier et sans écrire la
     /// profondeur, faute de quoi la première surface rencontrée masquerait celles derrière elle.
     Translucent,
@@ -1037,6 +1040,7 @@ impl Post {
 /// invalide les textures *et* les groupes qui les désignent, et en oublier un donnerait une passe
 /// lisant une texture à l'ancienne taille.
 struct Targets {
+    water: water::Background,
     reduced: bool,
     fsr: Option<FsrTargets>,
     depth: wgpu::TextureView,
@@ -1091,10 +1095,9 @@ impl Targets {
         let make = |label: &str, format: wgpu::TextureFormat| sized(label, format, width, height);
 
         let depth = make("Profondeur", DEPTH_FORMAT);
-        let scene = make("Scène", SCENE_FORMAT);
+        let (water, scene, image) = water::Background::new(device, width, height, &depth, &post.occlusion_layout);
         let surface = make("Surfaces", SURFACE_FORMAT);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
-        let image = make("Image", SCENE_FORMAT);
 
         // Les étages s'arrêtent avant de devenir dégénérés : sous huit pixels de côté, le motif
         // de treize prises déborde de la texture entière et ne moyenne plus que ses bords. Il en
@@ -1178,6 +1181,7 @@ impl Targets {
         Self {
             reduced,
             fsr,
+            water,
             occlusion_bind: bind("Occlusion", &post.occlusion_layout, &[&depth, &surface]),
             blur_bind: [
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
@@ -1223,6 +1227,8 @@ pub struct Renderer {
 
     /// Six variantes : opaque / alpha / additif, x face arrière éliminée / double face.
     pipelines: [wgpu::RenderPipeline; PIPELINE_COUNT],
+    water_pipeline: wgpu::RenderPipeline,
+    water: water::Levels,
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
     atmosphere_pipeline: wgpu::RenderPipeline,
@@ -1488,7 +1494,7 @@ impl Renderer {
             let blend = [BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive][i % 3];
             let two_sided = (i / 3) % 2 == 1;
             let writes_depth = i >= 6;
-            make_model_pipeline(&device, &model_layout, &model_shader, blend, two_sided, writes_depth)
+            make_model_pipeline(&device, &model_layout, &model_shader, blend, two_sided, writes_depth, false)
         });
 
         // --- Ciel ---
@@ -1540,6 +1546,12 @@ impl Renderer {
 
         let post = Post::new(&device, &camera_bind_group_layout, config.format);
 
+        let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Eau"),
+            bind_group_layouts: &[&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.occlusion_layout],
+            push_constant_ranges: &[],
+        });
+        let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
         let interface = UiRenderer::new(&device, config.format, &textures);
 
         Self {
@@ -1557,6 +1569,8 @@ impl Renderer {
             debug_vertex_buffer,
             debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
             pipelines,
+            water_pipeline,
+            water: water::Levels::default(),
             sky_pipeline,
             atmosphere_pipeline,
             sky_mode: SkyMode::default(),
@@ -1889,6 +1903,7 @@ impl Renderer {
         // allait devenir blanc, et le coude prend le quart d'échelle qui le précède.
         uniform.tonemap = [self.exposure(), self.bloom, 1.0, 0.25];
         uniform.wind = self.wind_uniform();
+        uniform.water = self.water.uniform(self.here, self.camera.position);
         if let Some(frame) = self.shadow_frame.as_ref() {
             frame.cascades.write(&mut uniform, frame.light, frame.strength);
         }
@@ -1935,6 +1950,7 @@ impl Renderer {
 
     pub fn clear_scene(&mut self) {
         self.groups.clear();
+        self.water = water::Levels::default();
         self.ground_patterns.clear();
         // Les numéros de corps ne valent que pour les lots qui viennent d'être jetés : les garder
         // ferait pointer la physique de la zone suivante dans le vide. Le menu principal charge sa
@@ -2933,15 +2949,31 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
         let mut current_pipeline = usize::MAX;
-        let mut current_texture = std::ptr::null();
+        let mut current_texture = None;
         for group in &self.groups {
             if group.ranges[0].is_empty() {
                 continue;
             }
 
-            let index = pipeline_index(group.blend, group.two_sided, group.layer.writes_depth());
+            let index = if group.layer == Layer::Water {
+                PIPELINE_COUNT
+            } else {
+                pipeline_index(group.blend, group.two_sided, group.layer.writes_depth())
+            };
             if index != current_pipeline {
-                pass.set_pipeline(&self.pipelines[index]);
+                // Le tri par Layer rassemble toutes les nappes. Sans eau visible,
+                // aucune copie et aucune interruption de la passe principale.
+                if index == PIPELINE_COUNT {
+                    drop(pass);
+                    pass = water::resume(encoder, targets);
+                    pass.set_pipeline(&self.water_pipeline);
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_bind_group(3, &targets.water.bind, &[]);
+                    pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+                    current_texture = None;
+                } else {
+                    pass.set_pipeline(&self.pipelines[index]);
+                }
                 // Les cartes d'ombre valent pour tout le décor, mais elles ne peuvent être
                 // posées qu'une fois un pipeline de modèle en place : celui du ciel n'a que deux
                 // groupes, et lui succéder invalide tout ce qui était lié au-delà du premier.
@@ -2949,10 +2981,9 @@ impl Renderer {
                 current_pipeline = index;
             }
 
-            let texture = Arc::as_ptr(&group.texture);
-            if texture != current_texture {
+            if current_texture.is_none_or(|old| !Arc::ptr_eq(old, &group.texture)) {
                 pass.set_bind_group(1, group.texture.as_ref(), &[]);
-                current_texture = texture;
+                current_texture = Some(&group.texture);
             }
 
             pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
@@ -3347,6 +3378,7 @@ fn make_model_pipeline(
     blend: BlendMode,
     two_sided: bool,
     writes_depth: bool,
+    water: bool,
 ) -> wgpu::RenderPipeline {
     // En additif, la source s'ajoute au fond au lieu de le remplacer. Le facteur source reste
     // `SrcAlpha` : les textures d'effets modulent leur intensité par leur canal alpha, et un
@@ -3369,19 +3401,21 @@ fn make_model_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: "vs_main",
+            entry_point: if water { "vs_water" } else { "vs_main" },
             buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: "fs_main",
+            entry_point: if water { "fs_water" } else { "fs_main" },
             targets: &scene_targets(
                 match blend {
                     BlendMode::Opaque => wgpu::BlendState::REPLACE,
                     BlendMode::Alpha => wgpu::BlendState::ALPHA_BLENDING,
                     BlendMode::Additive => additive,
                 },
-                writes_depth,
+                // L'eau compose déjà le fond. L'AO du fond ne doit pas
+                // assombrir le reflet ni le soleil par-dessus.
+                writes_depth || water,
             ),
         }),
         primitive: wgpu::PrimitiveState {

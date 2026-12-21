@@ -111,6 +111,7 @@ pub fn mount(
         .ok_or_else(|| format!("la cellule 0x{cell:08X} n'est pas une cellule close du plugin"))?;
     let started = Instant::now();
 
+    super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     let mut stats = MountStats::default();
     let mut by_model: ModelPlacements = HashMap::new();
     let mut lights = Vec::new();
