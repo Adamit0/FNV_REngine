@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T16:44:49Z",
+  "updated": "2026-12-21T16:51:22Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Vérifier le ciel et les décors après les deux fusions",
-      "detail": "L’enseigne, les éoliennes et le drapeau bougent dans les essais locaux. Les portes restent au repos. Je compare le ciel d’origine au nouveau rendu sur les mêmes vues de Goodsprings.",
-      "stamp": "2026-12-21T16:44:49Z",
-      "ref": "1002df7de7aa9532800422eef9ec4b614ff1b379"
+      "task": "Vérifier la préversion sur Windows sous Wine et Linux",
+      "detail": "Les deux branches fusionnent sans conflit sur 52873b1. Les 618 tests Linux et 29 essais sur données passent ensemble. Je vérifie les vues du guide sur les exécutables.",
+      "stamp": "2026-12-21T16:51:22Z",
+      "ref": "3b861ed45978a41814bcd778773fdd5bf0dcdaf9"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T16:51:22Z",
+      "tests",
+      "En extérieur, la console alterne entre le rendu d’origine et le ciel atmosphérique. Les deux réglages donnent la même image chez Doc.",
+      "3b861ed45978a41814bcd778773fdd5bf0dcdaf9",
+      "fork"
+    ],
+    [
+      "2026-12-21T16:51:22Z",
+      "tests",
+      "L’enseigne suit ses chaînes et le drapeau se déforme sur dix os. Deux captures du portillon à quatre secondes d’intervalle sont identiques.",
+      "3998dfd1f3da28caef36523a262373863c6ad5ca",
+      "fork"
+    ],
     [
       "2026-12-21T16:44:49Z",
       "upstream",
