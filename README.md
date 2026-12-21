@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Reprendre en pleine conversation chez Doc
+
+[Préversion v0.3.0-chez-doc.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-chez-doc.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/c56ac93cacb78b17c66b5f98e50552944218d04c)
+
+Sur le canapé, une sauvegarde en pleine conversation garde la question et la réponse sélectionnée. Doc récupère sa consigne et reprend sa place. La reprise ferme les écrans de création de la partie quittée. Le guide permet de rejouer le contrôle avec F5 et F9.
+
+- [Windows x64, ZIP](v0.3.0-chez-doc.1/REngine-ChezDoc-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-chez-doc.1/REngine-ChezDoc-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-chez-doc.1/ChezDoc-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-chez-doc.1/SHA256SUMS.txt)
+
+Six correctifs indépendants sur 04b51ee. [Siège](https://github.com/Adamit0/FNV_REngine/commit/10e12fe59f486dd495e3bbcda60f283534feb83e) · [Déplacement](https://github.com/Adamit0/FNV_REngine/commit/5d54fd2877343036b3bd26a41811531c02846f92) · [Consignes](https://github.com/Adamit0/FNV_REngine/commit/0b6e5ac15cf7677dd867241093677e54c184113f) · [Habitants](https://github.com/Adamit0/FNV_REngine/commit/f9374be3358a905b96b0518b238312e17b474096) · [Dialogue](https://github.com/Adamit0/FNV_REngine/commit/41328b3dd5d3d97bc05bb961953453b15c32c666) · [Création](https://github.com/Adamit0/FNV_REngine/commit/5485a101fb718f1f835f40d543b57ce05c3806f4).
+
+Préversion non signée du fork, sans fichiers du jeu. Vous devez disposer de votre propre installation. Essais sur une installation française partielle sous Linux et Wine. Windows natif reste à vérifier. Sur Vulkan logiciel, une capture à froid peut échouer sous charge, y compris sur le moteur de départ.
+
 ## Objectifs, boussole et reprise
 
 [Préversion v0.3.0-reperes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-reperes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/1974f21d6389e53bc5cba1c8b3b59ec0b674c19b)

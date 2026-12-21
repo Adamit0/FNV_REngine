@@ -1,0 +1,3 @@
+e3369b50b44e5046fa354b0fcfac5218b505b2019ff9cca10be34b559ee087ee  REngine-ChezDoc-Windows-x64.zip
+a65447422153b48dca69a5bba7b5e1c0cf73770a4cfc75da2ce12bcb4f6b8194  REngine-ChezDoc-Linux-x64.tar.gz
+a7141e8ed48f6ef572f70b21c7bdc555e25a210678484ec992a808616b294e47  ChezDoc-REngine.pdf
