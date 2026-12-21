@@ -798,6 +798,8 @@ pub struct ActorStats {
 pub struct Actor {
     pub stats: Option<ActorStats>,
     pub creature: bool,
+    /// Pour une créature, le joueur peut engager la conversation (ACBS, bit 21).
+    pub allow_pc_dialogue: bool,
     pub essential: bool,
     pub aggression: u8,
     /// Nom affiché, dans la langue de l'installation.
@@ -1636,6 +1638,7 @@ impl EsmContents {
             }
             if inherit & 0x80 != 0 {
                 resolved.essential = parent.essential;
+                resolved.allow_pc_dialogue = parent.allow_pc_dialogue;
             }
             inherit &= parent.template_flags;
             if traits && parent.race != 0 {
@@ -2943,6 +2946,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
     });
     Actor {
         stats, creature, essential: flags & 2 != 0,
+        allow_pc_dialogue: creature && flags & (1 << 21) != 0,
         aggression: subrecord(body, b"AIDT").and_then(|d| d.first()).copied().unwrap_or(0),
         name: string_subrecord(body, b"FULL").unwrap_or_default(),
         race: u32_subrecord(body, b"RNAM").unwrap_or(0),
@@ -3876,6 +3880,23 @@ mod tests {
         d.resize(22, 0);
         d.extend_from_slice(&template_flags.to_le_bytes());
         d
+    }
+
+    #[test]
+    fn creature_dialogue_follows_base_data_only() {
+        let mut esm = EsmContents::default();
+        for (id, flags, inherit) in [(1, 1 << 21, 0), (2, 0, 0x80), (3, 0, 1), (4, 1 << 20, 0)] {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"ACBS", &acbs(flags, inherit));
+            if inherit != 0 {
+                push_subrecord(&mut body, b"TPLT", &1u32.to_le_bytes());
+            }
+            esm.actors.insert(id, parse_actor(&body, true));
+        }
+        assert!(esm.resolved_actor(2).unwrap().allow_pc_dialogue);
+        assert!(!esm.resolved_actor(3).unwrap().allow_pc_dialogue);
+        assert!(!esm.resolved_actor(4).unwrap().allow_pc_dialogue);
+        assert!(!parse_actor(&[], true).allow_pc_dialogue);
     }
 
     /// Les paquets ne s'héritent pas comme le reste : ce n'est pas leur absence qui déclenche la

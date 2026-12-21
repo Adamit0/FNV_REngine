@@ -115,6 +115,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_click_skips_one_subtitled_line_only_while_in_bed() {
+        use crate::formats::esm::{Info, Topic, dialogue::Response};
+        use crate::game::{dialogue::Dialogue, script::Machine};
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut esm = EsmContents::default();
+        esm.topics.insert(1, Topic { infos: vec![2], ..Default::default() });
+        esm.infos.insert(2, Info {
+            topic: 1,
+            responses: ["Un", "Deux"].map(|s| Response { text: s.into(), ..Default::default() }).into(),
+            ..Default::default()
+        });
+        app.scene.machine = Machine::load(&esm);
+        let player = app.scene.machine.player_form();
+        let mut dialogue = Dialogue::new(&esm);
+        dialogue.say(player, 1, player);
+        app.dialogue = Some(dialogue);
+        app.scene.contents = esm.into();
+        app.vfs = Some(Default::default());
+        app.tick_dialogue(0.0);
+        assert!(!app.talk_menu_open());
+        assert!(!app.talk_click());
+        assert_eq!(app.hud_state().subtitle.as_deref(), Some("Un"));
+        app.wake = Some(Wake::new(Staging {
+            cell: 1, bedside: [0.; 3], bed: [0.; 3], doc: 2, doc_mark: [0.; 3], quest: 3,
+        }));
+        assert!(app.talk_click());
+        assert_eq!(app.hud_state().subtitle.as_deref(), Some("Deux"));
+        assert!(app.talk_click());
+        assert!(app.hud_state().subtitle.is_none());
+        assert!(!app.talk_click());
+    }
+
+    #[test]
     fn waking_up_rises_toward_doc_then_frees_the_gaze() {
         let mut wake = Wake::new(Staging {
             cell: 1,

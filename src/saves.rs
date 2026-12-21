@@ -63,6 +63,8 @@ struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speaker_seat: Option<u32>,
     elapsed: u64,
+    #[serde(default, skip_serializing_if = "crate::game::hud::Notices::is_empty")]
+    notices: crate::game::hud::Notices,
     location: String,
     cell: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,6 +487,7 @@ mod tests {
             dialogue: None,
             speaker_seat: None,
             elapsed: 3661,
+            notices: Default::default(),
             location: "Abri".into(),
             cell: 0x123,
             creation: None,
@@ -517,11 +520,17 @@ mod tests {
             }),
         };
         state.character.health = 12.;
+        let empty = serde_json::to_value(&state).unwrap();
+        assert!(empty.get("notices").is_none());
+        assert!(serde_json::from_value::<State>(empty).unwrap().notices.is_empty());
+        state.notices.push("Lire".into());
+        state.notices.advance(3.25);
         let shot = RgbImage::new(THUMB.0, THUMB.1);
         let mut data = native(&state, &shot, None).unwrap();
         let loaded = decode(data.clone(), &esm).unwrap();
         assert!(loaded.base.is_none());
         assert_eq!(loaded.state.time(), "001.01.01");
+        assert_eq!(loaded.state.notices.current().unwrap().alpha, 0.75);
         let mut legacy = serde_json::to_value(&state).unwrap();
         legacy.as_object_mut().unwrap().remove("choice");
         legacy.as_object_mut().unwrap().remove("markers");
@@ -760,6 +769,7 @@ impl App {
             ),
             location,
             elapsed: self.saves.elapsed as u64,
+            notices: self.script_notices.clone(),
             center: Some(self.opts.world.center_cell),
             world: self.opts.world.worldspace.clone(),
             esm: self.opts.esm.clone(),
@@ -923,6 +933,7 @@ impl App {
         self.saves.base = base;
         self.wake = None;
         self.saves.elapsed = s.elapsed as f64;
+        self.script_notices = s.notices.restored();
         self.hidden = s.hidden;
         self.greeted = s.greeted;
         if s.radio.is_none() {

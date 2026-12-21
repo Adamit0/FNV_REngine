@@ -527,7 +527,7 @@ CONTRÔLES
   dans les menus     flèches ou ZS pour se déplacer, Entrée pour valider,
                      souris et clic gauche également
   pendant l'intro    Échap, Espace, Entrée ou clic gauche pour passer
-  au réveil          Espace, Entrée ou clic gauche pour avancer, Échap pour passer
+  au réveil          Espace, Entrée, E ou clic gauche pour passer une réplique
                      saisir le nom au clavier, puis valider par Entrée
   Échap              ouvrir le menu pause, ou revenir au jeu
   Tab                ouvrir le Pip-Boy, ou revenir au jeu
@@ -1535,6 +1535,7 @@ struct App {
     movie_voice: Option<u64>,
     /// Ce que le réticule désigne, recalculé à chaque image.
     aimed: Option<Target>,
+    script_notices: game::hud::Notices,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
     reminders: Reminders,
@@ -1606,6 +1607,7 @@ impl App {
             movie: None,
             movie_voice: None,
             aimed: None,
+            script_notices: game::hud::Notices::default(),
             notice: None,
             reminders: Reminders::default(),
             hidden: HashSet::new(),
@@ -1701,6 +1703,10 @@ impl App {
             let age = since.elapsed().as_secs_f32();
             (age < 4.0).then(|| Message { text: text.clone(), alpha: (4.0 - age).min(1.0) })
         });
+        let message = match message {
+            None if !self.talk_menu_open() && !self.console.open => self.script_notices.current(),
+            _ => message,
+        };
         let (subtitle, dialog, message_box, name_entry) = self.talk_views();
         let radio = &self.menu.radio;
         let subtitle = subtitle.or_else(|| {
@@ -1925,6 +1931,7 @@ impl App {
         };
 
         (self.player, self.scene) = loaded;
+        self.script_notices = game::hud::Notices::default();
         self.renderer = Some(renderer);
         self.world_loaded = true;
 
@@ -2526,8 +2533,7 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             // Le `XTEL` porte l'orientation d'arrivée : on ressort face à ce que la porte
             // regarde, et non dans la direction où l'on marchait.
-            let yaw = teleport.rotation[2].to_degrees();
-            let pitch = renderer.camera().pitch.to_degrees();
+            let (yaw, pitch) = game::activate::arrival_angles(teleport.rotation);
             renderer.set_camera_pose(eye, yaw, pitch);
         }
         self.auto_save();
@@ -2881,7 +2887,14 @@ impl App {
                 continue;
             }
             match effect {
-                game::script::Effect::Message(text) => self.console.print(text),
+                game::script::Effect::Message(text) => {
+                    let line = game::talk::control_labels(&self.scene.contents, &text);
+                    self.console.print(&line);
+                    // combat_log emprunte le même effet pour sa trace technique.
+                    if !line.starts_with("[Combat] ") {
+                        self.script_notices.push(line);
+                    }
+                }
                 // La référence cesse d'être visable et de penser — la machine s'en charge — mais
                 // son maillage reste dessiné : le renderer groupe ses instances par modèle et ne
                 // sait pas encore en retrouver une par son FormID.
@@ -3180,6 +3193,9 @@ impl App {
         // plus, les scripts lui en laissent le droit et qu'il n'est plus au lit.
         let world = self.menu.screen.world_runs() && !self.console.open && self.world_loaded;
         let running = world && !self.talk_menu_open();
+        if running && self.notice.as_ref().is_none_or(|(_, since)| since.elapsed().as_secs() >= 4) {
+            self.script_notices.advance(dt);
+        }
         let moves = running && self.controls_allowed && self.wake.is_none();
         if moves {
             self.saves.tick(dt);
@@ -4006,6 +4022,26 @@ mod opening_tests {
         app.scan_stations();
         assert_eq!(app.menu.stations, [42]);
         assert!(app.menu.radio.tuned.is_none(), "ne pas rallumer le poste à la place du joueur");
+    }
+
+    #[test]
+    fn script_advice_waits_for_the_player_and_leaves_combat_logs_in_the_console() {
+        use game::script::Effect;
+        let mut app = App::new(Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(Screen::Playing);
+        app.name_entry = Some(String::new());
+        app.apply_effects(vec![Effect::Message("[Combat] test".into()), Effect::Message("Lire &sKBE;".into())]);
+        app.frame(5.0);
+        assert_eq!(app.hud_state().message, None);
+        app.name_entry = None;
+        app.notice = Some(("Ramassé".into(), Instant::now()));
+        app.frame(5.0);
+        assert_eq!(app.hud_state().message.unwrap().text, "Ramassé");
+        app.notice = None;
+        assert_eq!(app.hud_state().message.unwrap().text, "Lire [E]");
+        app.frame(4.0);
+        assert_eq!(app.hud_state().message, None);
     }
 
     #[test]

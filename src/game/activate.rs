@@ -19,6 +19,13 @@ use std::collections::HashMap;
 
 use crate::formats::esm::{self, CELL_SIZE};
 
+/// Rotation du seuil XTEL en radians, puis lacet et tangage de la caméra en degrés.
+/// Comme dans une sauvegarde du jeu, le cap part du nord vers l'est. La caméra
+/// part de l'est vers le nord et son tangage positif regarde vers le haut.
+pub fn arrival_angles([x, _, z]: [f32; 3]) -> (f32, f32) {
+    (90.0 - z.to_degrees(), -x.to_degrees())
+}
+
 /// Côté des cases de la grille de recherche, en unités du jeu.
 ///
 /// Le même quart de cellule que la grille des collisions, et pour la même raison : assez fin pour
@@ -55,6 +62,21 @@ const SMALL_PICK_RADIUS: f32 = 14.0;
 /// Viser au centre de l'écran laisse le meuble juste dessous accessible.
 const SCREEN_LIFT: f32 = 20.0;
 const SCREEN_RADIUS: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResidentAction {
+    Talk,
+    Activate,
+}
+
+/// Seule la conversation commencée par le joueur dépend du drapeau ACBS.
+pub(crate) fn resident_action(machine: &crate::game::script::Machine, form: u32) -> Option<ResidentAction> {
+    if machine.facts_of(form).is_none_or(|actor| actor.can_talk) {
+        Some(ResidentAction::Talk)
+    } else {
+        machine.has_activation_handler(form).then_some(ResidentAction::Activate)
+    }
+}
 
 /// Portée de repli si le plugin ne dit rien, en unités.
 const DEFAULT_REACH: f32 = 152.0;
@@ -384,6 +406,21 @@ fn ray_hits_sphere(origin: [f32; 3], direction: [f32; 3], centre: [f32; 3], radi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::script::{Activation, Machine as Scripts};
+
+    #[test]
+    fn a_door_uses_the_heading_and_pitch_of_its_destination() {
+        for (heading, east, north) in [
+            (0.0_f32, 0.0, 1.0), (90.0, 1.0, 0.0), (180.0, 0.0, -1.0), (-90.0, -1.0, 0.0),
+        ] {
+            let (yaw, pitch) = arrival_angles([0.0, 0.0, heading.to_radians()]);
+            let (y, x) = yaw.to_radians().sin_cos();
+            assert!((x - east).abs() < 1e-5 && (y - north).abs() < 1e-5);
+            assert_eq!(pitch, 0.0);
+        }
+        let (yaw, pitch) = arrival_angles([6.0_f32.to_radians(), 0.1, 73.0_f32.to_radians()]);
+        assert!((yaw - 17.0).abs() < 1e-4 && (pitch + 6.0).abs() < 1e-4);
+    }
 
     fn esm() -> esm::EsmContents {
         let mut esm = esm::EsmContents::default();
@@ -569,6 +606,40 @@ mod tests {
     }
 
     /// Le regard oblique manque ce qui est de côté, sinon on activerait ce qu'on ne regarde pas.
+    #[test]
+    fn only_a_speaking_creature_gets_the_talk_prompt() {
+        let mut data = esm::EsmContents::default();
+        for (id, creature, allow_pc_dialogue) in [(1, false, false), (2, true, false), (3, true, true)] {
+            data.actors.insert(id, esm::Actor { creature, allow_pc_dialogue, ..Default::default() });
+            data.bases.insert(id + 100, id);
+        }
+        let scripts = Scripts::load(&data);
+        assert_eq!(resident_action(&scripts, 101), Some(ResidentAction::Talk));
+        assert_eq!(resident_action(&scripts, 102), None);
+        assert_eq!(resident_action(&scripts, 103), Some(ResidentAction::Talk));
+    }
+
+    #[test]
+    fn a_silent_creature_can_still_handle_activation() {
+        let mut data = esm::EsmContents::default();
+        data.actors.insert(2, esm::Actor { creature: true, ..Default::default() });
+        data.scripts.insert(5, esm::Script {
+            editor_id: "S".into(), kind: esm::ScriptKind::Object,
+            source: "scn S\nbegin OnActivate\nDisable\nActivate\nend\n".into(),
+            variables: vec![], indices: vec![],
+        });
+        let mut scripts = Scripts::load(&data);
+        scripts.place(&esm::Reference {
+            form_id: 102, base_id: 2, position: [0.; 3], rotation: [0.; 3], scale: 1.,
+            worldspace: 0, cell: None, cell_form: 0, initially_disabled: false,
+            teleport: None, linked: 0, radius_delta: None, count: 1, primitive: None,
+        }, 5);
+        assert_eq!(resident_action(&scripts, 102), Some(ResidentAction::Activate));
+        assert!(scripts.is_present(102));
+        assert_eq!(scripts.activate(102, 0x14), Activation::HandledThenDefault);
+        assert!(!scripts.is_present(102));
+    }
+
     #[test]
     fn looking_away_hits_nothing() {
         let mut reachables = Reachables::new(&esm());

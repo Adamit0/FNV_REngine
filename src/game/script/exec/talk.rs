@@ -62,6 +62,7 @@ impl Menu {
 pub struct ActorFacts {
     pub(super) stats: Option<crate::formats::esm::ActorStats>,
     pub(super) creature: bool,
+    pub can_talk: bool,
     pub(super) essential: bool,
     pub(super) aggression: u8,
     pub female: bool,
@@ -125,6 +126,7 @@ impl Talk {
                     ActorFacts {
                         stats: actor.stats,
                         creature: actor.creature,
+                        can_talk: !actor.creature || actor.allow_pc_dialogue,
                         essential: actor.essential,
                         aggression: actor.aggression,
                         female: actor.female,
