@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T05:52:04Z",
+  "updated": "2026-12-21T06:14:18Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Repérer les installations Steam sur un autre disque",
-      "detail": "Les notes et les holodisques sont disponibles. Je corrige à présent la détection des bibliothèques secondaires et le dossier utilisé par sept tests.",
-      "stamp": "2026-12-21T05:52:04Z",
+      "task": "Mesurer les silhouettes des modèles 3D",
+      "detail": "Je relève les arêtes vives, les coutures de texture et les poids sur les modèles. Je vérifie aussi la transition entre la vidéo et la maison de Doc depuis une bibliothèque secondaire.",
+      "stamp": "2026-12-21T06:14:18Z",
       "ref": "9acfe742be4940063f22fc9dc0f7f001073047fd"
     },
     {
@@ -54,6 +54,13 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T06:14:18Z",
+      "tests",
+      "Détection de Steam sur un autre disque. Les 36 cas Linux et les 6 cas Windows sous Wine passent. Les 19 tests avec le jeu passent aussi avec une bibliothèque secondaire seule.",
+      "9acfe742be4940063f22fc9dc0f7f001073047fd",
+      "upstream"
+    ],
     [
       "2026-12-21T05:52:04Z",
       "release",
