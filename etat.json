@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T12:06:00Z",
+  "updated": "2026-12-21T12:21:26Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Tester une sauvegarde juste avant la première question de Doc",
-      "detail": "Je vérifie la reprise de la quête à trois étapes et les réponses au clavier. Les deux branches du siège sont déjà sur le fork.",
-      "stamp": "2026-12-21T12:06:00Z",
-      "ref": "10e12fe59f486dd495e3bbcda60f283534feb83e"
+      "task": "Vérifier F5 et F9 pendant une question",
+      "detail": "Je vérifie que la réponse surlignée revient, que le script de la réplique reste exécuté une seule fois et que le prochain choix est disponible.",
+      "stamp": "2026-12-21T12:21:26Z",
+      "ref": "0b6e5ac15cf7677dd867241093677e54c184113f"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T12:21:26Z",
+      "tests",
+      "Après deux chargements, Doc reprend une seule consigne aux étapes 80, 110 et 115 sous Linux et Wine. Sur le canapé, le questionnaire apparaît à nouveau.",
+      "0b6e5ac15cf7677dd867241093677e54c184113f",
+      "fork"
+    ],
+    [
+      "2026-12-21T12:21:26Z",
+      "tests",
+      "Même liste de consignes pour 5 394 fiches. La réévaluation collective de 35 habitants passe de 27,32 à 13,54 µs en médiane sur la zone testée.",
+      "f9374be3358a905b96b0518b238312e17b474096",
+      "fork"
+    ],
     [
       "2026-12-21T12:06:00Z",
       "tests",
