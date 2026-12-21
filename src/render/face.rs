@@ -284,6 +284,9 @@ fn wear(
 
     let frame = match piece {
         Piece::Eye | Piece::Mouth => upright(vfs, model),
+        // Certaines coiffures sont rangées sur le côté. La racine du NIF
+        // les redresse après le .egm, avant que l'os ne suive la pose.
+        Piece::Hair => model.root.take().filter(|root| !root.is_identity()),
         _ => None,
     };
     for (index, sub) in model.submeshes.iter_mut().enumerate() {
@@ -900,6 +903,28 @@ mod tests {
         }
         for path in body.eyes.iter().chain(&body.mouth).flatten() {
             assert!(load(path).submeshes.iter().all(|s| !s.material.skin));
+        }
+    }
+
+    #[test]
+    #[ignore = "nécessite les données de Fallout New Vegas"]
+    fn installed_sunny_hair_sits_on_the_head_with_and_without_a_hat() {
+        let data = crate::vfs::installed_data();
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let id = esm.forms_by_name["gssunnysmiles"];
+        let actor = esm.resolved_actor(id).unwrap();
+        let path = &esm.hairs[&actor.hair].model;
+        let tints = SkinTints::new(std::iter::empty());
+        for (hat, name) in [(false, "nohat"), (true, "hat")] {
+            let key = model_key(face_owner(&actor, id), hat, path);
+            let hair = read_model(&vfs, &esm, &key, &tints).unwrap();
+            let [sub] = &hair.submeshes[..] else { panic!("forme de coiffure absente ou doublée") };
+            assert!(sub.name.eq_ignore_ascii_case(name));
+            // Avant la pose, le sommet du chignon doit coiffer le crâne
+            // (environ 15 unités au-dessus du pivot), pas avancer sur l'axe Y.
+            let top = sub.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+            assert!((13.0..17.0).contains(&top), "{name} : hauteur {top}");
         }
     }
 
