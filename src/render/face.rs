@@ -240,9 +240,16 @@ fn piece(contents: &EsmContents, actor: &Actor, path: &str) -> Option<Piece> {
     if actor.head_parts.iter().any(is_part) {
         return Some(Piece::Beard);
     }
-    [&body.upper_body, &body.left_hand, &body.right_hand]
-        .into_iter()
-        .any(|part| part.as_deref().is_some_and(same))
+    // En vue subjective, la variante …1st.nif remplace la main de la race
+    // dans la clé de personnage. Elle garde sa teinte et son propriétaire.
+    let hand = |base: &str| {
+        same(base) || base.rsplit_once('.').is_some_and(|(stem, ext)| {
+            ext.eq_ignore_ascii_case("nif") && same(&format!("{stem}1st.nif"))
+        })
+    };
+    (body.upper_body.as_deref().is_some_and(same)
+        || body.left_hand.as_deref().is_some_and(hand)
+        || body.right_hand.as_deref().is_some_and(hand))
         .then_some(Piece::Skin)
 }
 
@@ -844,9 +851,9 @@ mod tests {
         let mut race = Race::default();
         race.face[0].tint = vec![0.25];
         race.male.body_tint = Some("test.egt".into());
-        race.male.upper_body = Some("torse".into());
-        race.male.left_hand = Some("gauche".into());
-        race.male.right_hand = Some("droite".into());
+        race.male.upper_body = Some("torse.nif".into());
+        race.male.left_hand = Some("bras/LeftHand.nif".into());
+        race.male.right_hand = Some("bras/RightHand.NIF".into());
         let mut contents = EsmContents::default();
         contents.races.insert(1, race);
         let actor = Actor {
@@ -854,7 +861,13 @@ mod tests {
             face: Some(FaceGen { tint: vec![0.75], ..Default::default() }),
             ..Default::default()
         };
-        let keys = ["torse", "gauche", "droite"].map(|path| model_key(7, false, path));
+        for foreign in ["torse1st.nif", "gant/LeftHand1st.nif", "bras/RightHand1st.dds"] {
+            assert_eq!(piece(&contents, &actor, foreign), None);
+        }
+        let keys = [
+            "torse.nif", "bras/LeftHand.nif", "bras/RightHand.nif",
+            "bras/lefthand1st.nif", "bras/RIGHTHAND1ST.NIF",
+        ].map(|path| model_key(7, false, path));
         let tints = SkinTints::new(keys.iter().map(String::as_str));
         for path in &keys {
             let mut model = NifModel {
