@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T03:25:46Z",
+  "updated": "2026-12-21T03:41:03Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Validation de la radio du Pip-Boy",
-      "detail": "Les scripts pilotent les antennes. Le son continue en jeu et la station revient après une sauvegarde rapide. Compilation des versions Linux et Windows et vérification des menus.",
-      "stamp": "2026-12-21T03:25:46Z",
-      "ref": "atelier/suivi"
+      "task": "Animations du visage des PNJ",
+      "detail": "Lecture des déformations faciales, clignement propre à chaque habitant et synchronisation avec les répliques. Étude du raccord entre les visages personnalisés et le squelette.",
+      "stamp": "2026-12-21T03:41:03Z",
+      "ref": "7eb5a8bcfe1bf1cffbb20f203306f9e118143c70"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T03:41:03Z",
+      "release",
+      "La radio du Pip-Boy est disponible pour Windows et Linux. Elle suit les stations à portée et les scripts du jeu. La sauvegarde retient le choix de la station.",
+      "v0.3.0-radio.1",
+      "Radio du Pip-Boy"
+    ],
+    [
+      "2026-12-21T03:41:03Z",
+      "tests",
+      "Radio vérifiée sur 509 tests Linux et 507 sous Wine, plus dix essais par système avec une installation partielle. Les voix restent à contrôler sur PC.",
+      "7eb5a8bcfe1bf1cffbb20f203306f9e118143c70",
+      "fork"
+    ],
     [
       "2026-12-21T02:30:30Z",
       "release",
@@ -581,6 +595,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-radio.1",
+      "2026-12-21T03:40:26Z",
+      "Radio du Pip-Boy · Stations, programmes et sauvegarde",
+      "027311415d3a477991ca891b1e956c86320bec37",
+      [
+        "REngine-Radio-Windows-x64.zip",
+        "REngine-Radio-Linux-x64.tar.gz",
+        "Radio-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-cartes.1",
       "2026-12-21T02:30:05Z",
