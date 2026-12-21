@@ -3191,9 +3191,7 @@ impl App {
                 // Au lit, la caméra est au réveil ; assis, au-dessus du siège.
                 Mode::FirstPerson if self.wake.is_some() => {}
                 Mode::FirstPerson if self.seated.is_some() => {
-                    let mut eye = self.player.feet;
-                    eye[2] += self.scene.movement.eye_height * 0.62;
-                    renderer.set_camera_position(eye);
+                    renderer.set_camera_position(self.player.seated_eye(&self.scene.movement));
                 }
                 Mode::FirstPerson => {
                     let yaw = renderer.camera().yaw;

@@ -143,6 +143,11 @@ impl Player {
         [self.feet[0], self.feet[1], self.feet[2] + movement.eye_height]
     }
 
+    /// Hauteur de l'œil assis, dès l'activation ou la reprise d'une partie.
+    pub fn seated_eye(&self, movement: &Movement) -> [f32; 3] {
+        [self.feet[0], self.feet[1], self.feet[2] + movement.eye_height * 0.62]
+    }
+
     /// Passe en marche ou en vol libre.
     ///
     /// `eye` est la position actuelle de la caméra : en repassant en marche, le personnage

@@ -1136,7 +1136,11 @@ impl App {
         self.scene.machine.sit(player, form);
         self.seated = Some((form, position));
         self.player.feet = position;
+        self.player.vertical_speed = 0.0;
         self.last_feet = position;
+        if self.player.mode == crate::Mode::FirstPerson && let Some(r) = &mut self.renderer {
+            r.set_camera_position(self.player.seated_eye(&self.scene.movement));
+        }
     }
 
     pub(crate) fn stand_up(&mut self) {
