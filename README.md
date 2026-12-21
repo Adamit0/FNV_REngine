@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Visée et texte des menus
+
+[Préversion v0.3.0-visee.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-visee.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/fa4b3cad8fa02845ac3003f89e38798162fb5257)
+
+E distingue un terminal du meuble qui le porte. Le moteur retrouve les polices du jeu avec le seul dossier Data quand aucune police n’est configurée. La préversion conserve la lecture des terminaux, la teinte des mains et les options des modèles.
+
+- [Windows x64, ZIP](v0.3.0-visee.1/REngine-Visee-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-visee.1/REngine-Visee-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-visee.1/Visee-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-visee.1/SHA256SUMS.txt)
+
+Les deux correctifs indépendants partent de 04b51ee. [Visée](https://github.com/Adamit0/FNV_REngine/commit/7ea609a07fe4dc7609927abe31ab72dec7490896) · [Polices](https://github.com/Adamit0/FNV_REngine/commit/7071bc571ab04c923a3ec07fa2d927bb338f5130).
+
+Préversion non signée du fork, sans fichiers du jeu. Utilisez votre propre installation. Tests sur une sélection française sous Linux et Wine. Windows natif reste à vérifier. Sur Vulkan logiciel, une capture à froid peut échouer sous charge, y compris sur la base de départ.
+
 ## Terminaux et mains en vue subjective
 
 [Préversion v0.3.0-terminaux.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-terminaux.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/0675d622620672ee31ad260aa220cfde77539a4e)
