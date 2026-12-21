@@ -50,10 +50,19 @@ impl Batch {
         self.0 = records
             .into_par_iter()
             .with_min_len(4)
-            .map_init(|| Decompress::new(true), |z, (offset, raw)| (offset, decode(z, raw)))
+            .map_init(decoder, |z, (offset, raw)| (offset, decode(z, raw)))
             .collect::<Vec<_>>()
             .into_iter();
     }
+}
+
+// En release, intégrer le constructeur de miniz à la division récursive de Rayon
+// réservait 53 Kio par niveau sur x86-64, même avant de décompresser. Plusieurs
+// lectures simultanées suffisaient à épuiser une pile de 1 Mio. Le temporaire
+// ne doit exister qu'à la feuille, le temps de construire le décompresseur.
+#[inline(never)]
+fn decoder() -> Decompress {
+    Decompress::new(true)
 }
 
 // Une seule tentative, sans agrandissement du tampon. Une taille douteuse,
