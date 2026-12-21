@@ -1,5 +1,13 @@
 # REngine pour Windows et Linux x64
 
+## Impacts, collisions et chargement des zones
+
+[Préversion v0.3.0-impacts.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-impacts.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/97de7e48978fe432030294cd6bb5762914164695)
+
+Dans `v0.3.0-impacts.1`, choisissez l’archive Windows ou Linux x64. Le guide et le fichier LIRE-MOI permettent de reproduire trois vues. On y voit des étincelles chez Doc, une éclaboussure sur le lac et une explosion de nuit. Les effets sont déclenchés par la console. Le raccord du nouveau calcul de trajectoire aux armes reste à faire.
+
+Exécutables non signés. Une installation locale du jeu est requise. Chaque archive contient aussi le correctif global pour la base `eb000d6`. La version Linux demande glibc 2.39 ou plus récente et libasound.so.2.
+
 ## Le ciel et le décor de Goodsprings
 
 [Préversion v0.3.0-goodsprings.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-goodsprings.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/df87cd0f054291c7f26ee870a3daaecc2b4d048e)
