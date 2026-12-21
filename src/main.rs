@@ -1746,10 +1746,12 @@ impl App {
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
         });
-        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+        // Une boîte de dialogue arrête le redressement. Le fondu ne doit
+        // donc jamais masquer la question qui attend la réponse du joueur.
         if let Some(wake) = &self.wake {
             wake.draw_fade(&mut self.interface, size);
         }
+        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
         self.saves.overlay(renderer, &mut self.interface, self.menu.palette.pipboy);
@@ -3597,6 +3599,10 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if !self.console.open && self.message_box.is_some() && amount != 0.0 {
+                    self.talk_key(if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown });
+                    return;
+                }
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {
                     chart.zoom(amount);
                     return;
