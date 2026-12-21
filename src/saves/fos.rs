@@ -533,6 +533,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         markers: None,
         vertical: 0.,
         grounded: false,
+        question: None,
         center: None,
         world: "WastelandNV".into(),
         esm: "FalloutNV.esm".into(),
