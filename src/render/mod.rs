@@ -151,6 +151,31 @@ impl Layer {
     }
 }
 
+/// L'adresse reconnaît une texture déjà vue, mais varie à chaque lancement.
+/// Regrouper les lots par première apparition pour que deux surfaces de
+/// même profondeur se départagent toujours dans le même ordre.
+fn texture_order<'a, T: 'a>(textures: impl Iterator<Item = &'a Arc<T>>) -> HashMap<*const T, usize> {
+    let mut order = HashMap::new();
+    for texture in textures {
+        let next = order.len();
+        order.entry(Arc::as_ptr(texture)).or_insert(next);
+    }
+    order
+}
+
+#[test]
+fn textures_are_grouped_by_first_use_not_by_address() {
+    let a = Arc::new(0);
+    let b = Arc::new(0);
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let again = Arc::clone(first);
+        let order = texture_order([first, second, &again].into_iter());
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[&Arc::as_ptr(&again)], 0);
+        assert_eq!(order[&Arc::as_ptr(second)], 1);
+    }
+}
+
 /// Un lot de géométrie prêt à être envoyé au GPU, tel que le construit `render::world`.
 pub struct GroupUpload {
     pub vertices: Vec<ModelVertex>,
@@ -274,6 +299,25 @@ impl FabricBuffer {
             },
         );
     }
+}
+
+/// Le tri de finalize_scene place chaque lieu dans une seule plage. Chercher
+/// ses deux extrémités à l'entrée suffit, même si le lieu ne contient rien.
+fn location_range<T>(groups: &[T], here: u16, location: impl Fn(&T) -> u16) -> std::ops::Range<usize> {
+    let start = groups.partition_point(|g| location(g) < here);
+    let end = groups.partition_point(|g| location(g) <= here);
+    start..end
+}
+
+#[test]
+fn a_room_selects_only_its_own_groups_in_drawing_order() {
+    let mut groups = [(2, 3), (0, 4), (2, 1), (0, 2), (u16::MAX, 5)];
+    groups.sort_by_key(|g| g.0);
+    let at = |here| &groups[location_range(&groups, here, |g| g.0)];
+    assert_eq!(at(0), [(0, 4), (0, 2)]);
+    assert!(at(1).is_empty());
+    assert_eq!(at(2), [(2, 3), (2, 1)]);
+    assert_eq!(at(u16::MAX), [(u16::MAX, 5)]);
 }
 
 /// Un lot instancié résident sur le GPU.
@@ -1256,6 +1300,7 @@ pub struct Renderer {
     /// pas d'écarter du lointain mais de trancher entre des géométries qui occupent *le même
     /// endroit*. Aucun test de distance ne saurait le faire ; seule l'appartenance le peut.
     here: u16,
+    here_groups: std::ops::Range<usize>,
     /// Où loge chaque corps rigide : `mobile[corps]` liste ses couples (lot, instance).
     ///
     /// Un corps en occupe autant que son modèle a de sous-maillages — une moto en a huit — parce
@@ -1588,6 +1633,7 @@ impl Renderer {
             groups: Vec::new(),
             ground_patterns: Vec::new(),
             here: 0,
+            here_groups: 0..0,
             mobile: Vec::new(),
             cast: Vec::new(),
             scene_epoch: 0,
@@ -1955,6 +2001,7 @@ impl Renderer {
 
     pub fn clear_scene(&mut self) {
         self.groups.clear();
+        self.here_groups = 0..0;
         self.effects.bursts.clear();
         self.water = water::Levels::default();
         self.ground_patterns.clear();
@@ -2497,18 +2544,22 @@ impl Renderer {
         // partagent la leur n'en demandent qu'un seul. Les translucides, eux, gardent l'ordre du
         // chargement — c'est lui qui décide quelle couche se peint par-dessus quelle autre, et le
         // tri est stable pour le préserver.
-        self.groups.sort_by_key(|g| {
+        let order = texture_order(self.groups.iter().filter(|g| g.layer.writes_depth()).map(|g| &g.texture));
+        self.groups.sort_by_cached_key(|g| {
             let blend = match g.blend {
                 BlendMode::Opaque => 0u8,
                 BlendMode::Alpha => 1,
                 BlendMode::Additive => 2,
             };
             let texture = match g.layer.writes_depth() {
-                true => Arc::as_ptr(&g.texture) as usize,
+                true => order[&Arc::as_ptr(&g.texture)],
                 false => 0,
             };
-            (g.layer, blend, texture)
+            (g.location, g.layer, blend, texture)
         });
+        // Monter une pièce ou ajouter des emplacements de personnage peut
+        // déplacer les bornes du lieu courant sans changer de lieu.
+        self.here_groups = location_range(&self.groups, self.here, |g| g.location);
 
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
@@ -2541,6 +2592,7 @@ impl Renderer {
     pub fn enter(&mut self, location: u16) {
         if location != self.here {
             self.effects.bursts.clear();
+            self.here_groups = location_range(&self.groups, location, |g| g.location);
         }
         self.here = location;
     }
@@ -2586,17 +2638,10 @@ impl Renderer {
         self.visible_scratch.clear();
 
         let mut drawn = 0u32;
-        let here = self.here;
-        for group in &mut self.groups {
+        // La caméra et les cascades liront cette même tranche. Chez Doc,
+        // inutile de parcourir et de vider les milliers de lots du dehors.
+        for group in &mut self.groups[self.here_groups.clone()] {
             let start = self.visible_scratch.len() as u32;
-
-            // Un lot d'un autre lieu ne se dessine pas, et ne projette pas d'ombre non plus : on
-            // vide ses plages sans même regarder ses grappes. C'est aussi ce qui rend une cellule
-            // close gratuite tant qu'on n'y est pas entré.
-            if group.location != here {
-                group.ranges = std::array::from_fn(|_| 0..0);
-                continue;
-            }
 
             eyes::update(&lighting, dt, group.eye_point, &mut group.instances[..group.active], &group.instance_spheres);
 
@@ -2850,7 +2895,7 @@ impl Renderer {
             let mut cutout = false;
             let mut started = false;
             let mut current_texture = std::ptr::null();
-            for group in &self.groups {
+            for group in &self.groups[self.here_groups.clone()] {
                 let range = group.ranges[1 + slot].clone();
                 if range.is_empty() {
                     continue;
@@ -2966,8 +3011,9 @@ impl Renderer {
         // des personnages (`reserve_cast`) s'ajoutent après lui, en fin de liste. Chez Doc, une
         // nappe posée précédait ainsi le corps de Doc, et la partie plantait au réveil. D'où deux
         // tours : ce qui précède l'eau, puis l'eau et les translucides, chacun dans son ordre.
-        let before_water = self.groups.iter().filter(|group| group.layer < Layer::Water);
-        let from_water = self.groups.iter().filter(|group| group.layer >= Layer::Water);
+        let groups = &self.groups[self.here_groups.clone()];
+        let before_water = groups.iter().filter(|group| group.layer < Layer::Water);
+        let from_water = groups.iter().filter(|group| group.layer >= Layer::Water);
         for group in before_water.chain(from_water) {
             if group.ranges[0].is_empty() {
                 continue;

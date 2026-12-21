@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use crate::formats::esm::{CELL_SIZE, LAND_GRID};
+use super::collision::{SurfaceHit, face_normal, ray_triangle};
 
 /// Pas de la grille de relief : 4096 unités divisées en 32 carreaux.
 const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
@@ -59,6 +60,68 @@ impl HeightField {
         self.cells.len()
     }
 
+    /// Parcourir les carreaux dans l'ordre du tir. La marche interpole entre
+    /// quatre hauteurs. Un impact doit coïncider avec les triangles dessinés
+    /// par TerrainGrid, même au sommet d'une crête étroite.
+    pub(super) fn ray(&self, origin: [f32; 3], dir: [f32; 3], range: f32) -> Option<SurfaceHit> {
+        const SIDE: i32 = LAND_GRID as i32 - 1;
+        if self.cells.is_empty() {
+            return None;
+        }
+        let axis = |p: f32, d: f32| {
+            let tile = (p / STEP).floor() as i32;
+            // À la verticale, les deux frontières sont à l'infini. On ne
+            // regarde alors que le carreau de départ, sans diviser par zéro.
+            if d == 0. {
+                return (tile, 0, f32::INFINITY, f32::INFINITY);
+            }
+            let side = if d > 0. { 1 } else { -1 };
+            let edge = (tile as f32 + f32::from(d > 0.)) * STEP;
+            (tile, side, (edge - p) / d, STEP / d.abs())
+        };
+        let (mut x, sx, mut tx, dx) = axis(origin[0], dir[0]);
+        let (mut y, sy, mut ty, dy) = axis(origin[1], dir[1]);
+        loop {
+            let grid = (x.div_euclid(SIDE), y.div_euclid(SIDE));
+            if let Some(heights) = self.cells.get(&grid) {
+                let col = x.rem_euclid(SIDE) as usize;
+                let row = y.rem_euclid(SIDE) as usize;
+                let corner = |i: usize, j: usize| {
+                    [
+                        (x as f32 + i as f32) * STEP,
+                        (y as f32 + j as f32) * STEP,
+                        heights[(row + j) * LAND_GRID + col + i],
+                    ]
+                };
+                let (sw, se, nw, ne) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
+                let mut best: Option<SurfaceHit> = None;
+                for [a, b, c] in [[sw, se, nw], [se, ne, nw]] {
+                    if let Some(t) = ray_triangle(origin, dir, a, b, c)
+                        && t <= range
+                        && best.is_none_or(|hit| t < hit.0)
+                    {
+                        // Sans LTEX, la terre (Dirt) est aussi le repli du rendu.
+                        let material = self.material_at(sw[0], sw[1]).unwrap_or(2);
+                        best = Some((t, face_normal(a, b, c, dir), Some(material)));
+                    }
+                }
+                if best.is_some() {
+                    return best;
+                }
+            }
+            if tx.min(ty) > range {
+                return None;
+            }
+            if tx <= ty {
+                x += sx;
+                tx += dx;
+            } else {
+                y += sy;
+                ty += dy;
+            }
+        }
+    }
+
     /// Altitude du sol sous `(x, y)`, ou `None` si la cellule n'est pas chargée.
     ///
     /// L'interpolation est bilinéaire sur le carreau de 128 unités : marcher sur une pente donne
@@ -104,6 +167,46 @@ mod tests {
         let mut field = HeightField::default();
         field.insert(grid, &heights);
         field
+    }
+
+    #[test]
+    fn a_vertical_ray_hits_the_drawn_triangle_not_the_bilinear_patch() {
+        let mut heights = [[0.; LAND_GRID]; LAND_GRID];
+        heights[1][1] = STEP;
+        let mut field = HeightField::default();
+        field.insert((-1, -1), &heights);
+        field.set_materials((-1, -1), [5, 2, 9, 0]);
+        for (f, distance) in [(0.25, 128.), (0.5, 128.), (0.75, 64.)] {
+            let p = -CELL_SIZE + f * STEP;
+            let (d, n, m) = field.ray([p, p, STEP], [0., 0., -1.], 128.).unwrap();
+            assert_eq!((d, m), (distance, Some(5)));
+            assert!(n[2] > 0.);
+            assert_ne!(STEP - field.height_at(p, p).unwrap(), d);
+        }
+    }
+
+    #[test]
+    fn a_ground_hit_without_a_texture_is_still_ground() {
+        let field = ramp((0, 0));
+        let (d, _, m) = field.ray([STEP, STEP, 51.], [0., 0., -1.], 40.).unwrap();
+        assert_eq!((d, m), (40., Some(2)));
+    }
+
+    #[test]
+    fn a_shot_crosses_a_missing_cell_and_a_negative_grid_line() {
+        let mut field = HeightField::default();
+        let mut heights = [[0.; LAND_GRID]; LAND_GRID];
+        for row in &mut heights {
+            row[LAND_GRID - 2] = 128.;
+        }
+        field.insert((-1, 0), &heights);
+        field.set_materials((-1, 0), [0, 9, 2, 5]);
+        let dir = [-1., 0., 0.];
+        for x in [0., STEP, CELL_SIZE] {
+            let (d, n, m) = field.ray([x, 64., 32.], dir, x + 32.).unwrap();
+            assert_eq!((d, m), (x + 32., Some(9)));
+            assert!(n[0] > 0.7 && n[2] > 0.7);
+        }
     }
 
     #[test]

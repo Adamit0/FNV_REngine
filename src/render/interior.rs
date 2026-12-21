@@ -169,7 +169,7 @@ pub fn mount(
 
     // --- Maillages, en parallèle ---
     let tints = super::face::SkinTints::new(by_model.keys().map(String::as_str));
-    let read: Vec<Result<Prepared, (String, String)>> = by_model
+    let read: Vec<Result<Prepared, (String, String)>> = world::ordered_models(by_model)
         .into_par_iter()
         .map(|(path, placements)| {
             let parsed = super::face::read_model(vfs, contents, &path, &tints)

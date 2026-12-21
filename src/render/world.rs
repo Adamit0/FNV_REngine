@@ -1606,6 +1606,16 @@ pub(super) type Placement = ([f32; 3], [f32; 3], f32);
 /// Toutes les instances d'un même modèle, regroupées pour n'en lire le fichier qu'une fois.
 pub(super) type ModelPlacements = HashMap<String, Vec<Placement>>;
 
+/// L'ordre de la table de hachage varie à chaque chargement. Il déciderait
+/// des numéros des corps rigides et de la superposition des transparences.
+/// Rayon conserve l'ordre de ce vecteur. Ne pas trier les occurrences d'un
+/// même modèle, qui sont dans le même ordre que leurs porteurs.
+pub(super) fn ordered_models(models: ModelPlacements) -> Vec<(String, Vec<Placement>)> {
+    let mut paths: Vec<_> = models.into_iter().collect();
+    paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    paths
+}
+
 /// Combien d'habitants la zone contient, et ce qu'on a su en faire.
 #[derive(Debug, Default)]
 pub(super) struct PeopleStats {
@@ -2433,10 +2443,17 @@ pub fn load_world(
     // --- 1. Plugin ---
     progress(renderer, 0.02, "Lecture du plugin");
     let t_esm = Instant::now();
-    let contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
+    let region = esm::TerrainRegion {
+        worldspace: &config.worldspace,
+        center: config.center_cell,
+        radius: config.radius_cells,
+        enabled: config.load_terrain,
+    };
+    let contents = esm::load_region(esm_path, region)
+        .map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
     println!(
         "[World] '{}' lu en {:.2?} : {} objets de base, {} références extérieures, \
-         {} cellules de terrain dont {} en eau.",
+         {} cellules de terrain retenues, {} cellules en eau dans le plugin.",
         esm_path.file_name().unwrap_or_default().to_string_lossy(),
         t_esm.elapsed(),
         contents.base_objects.len(),
@@ -2604,16 +2621,7 @@ pub fn load_world(
     // Elle est le seul décor que le plugin ne place pas : c'est le moteur qui la sème, d'après
     // les textures de sol. Le semis a lieu ici pour que les touffes rejoignent `by_model` avant
     // la lecture des maillages, et suivent donc exactement le même chemin que le reste du décor.
-    let lands_in_region: Vec<&esm::Land> = if config.load_terrain {
-        contents
-            .lands
-            .iter()
-            .filter(|l| l.worldspace == worldspace_id)
-            .filter(|l| r.is_none_or(|r| (l.grid.0 - cx).abs() <= r && (l.grid.1 - cy).abs() <= r))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let lands_in_region: Vec<&esm::Land> = contents.lands.iter().collect();
 
     // L'herbe ne se voit que sur quelques milliers d'unités : en semer sur la Mojave entière
     // reviendrait à garder en mémoire des millions de touffes qu'on ne verra jamais.
@@ -2707,7 +2715,7 @@ pub fn load_world(
     let rigs = Rig::load(vfs).map(|rig| Rigs::load(Arc::new(rig), vfs, &people.skeletons));
     let posed = std::sync::atomic::AtomicUsize::new(0);
     let tints = face::SkinTints::new(by_model.keys().map(String::as_str));
-    let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
+    let outcomes: Vec<Result<PreparedModel, (String, String)>> = ordered_models(by_model)
         .into_par_iter()
         .map(|(model_path, placements)| {
             let read = face::read_model(vfs, &contents, &model_path, &tints)
@@ -5102,6 +5110,16 @@ mod tests {
             for v in first.iter().chain(&buf.vertices) {
                 assert!(super::super::distance2(v.position, center) <= radius * radius);
             }
+        }
+    }
+
+    #[test]
+    fn model_order_is_stable_without_reordering_wearers() {
+        let place = |x| ([x, 0., 0.], [0.; 3], 1.);
+        let coat = ("manteau.nif".to_owned(), vec![place(50.), place(-10.)]);
+        let cap = ("bonnet.nif".to_owned(), vec![place(30.)]);
+        for models in [[coat.clone(), cap.clone()], [cap.clone(), coat.clone()]] {
+            assert_eq!(ordered_models(models.into()), [cap.clone(), coat.clone()]);
         }
     }
 

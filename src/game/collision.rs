@@ -19,6 +19,11 @@
 use std::collections::HashMap;
 
 use crate::formats::esm::CELL_SIZE;
+use super::terrain::HeightField;
+
+/// Distance le long du rayon, normale tournée vers son origine et matière
+/// Havok du terrain. Une coque du décor se reconnaît à l'absence de matière.
+pub type SurfaceHit = (f32, [f32; 3], Option<u8>);
 
 /// Côté des cases de la grille de recherche, en unités du jeu.
 ///
@@ -205,8 +210,24 @@ impl CollisionWorld {
     /// puis confronté à ses triangles par le test de Möller et Trumbore ; les deux faces
     /// comptent, une coque Havok n'ayant pas de dos.
     pub fn ray(&self, origin: [f32; 3], direction: [f32; 3], range: f32) -> Option<f32> {
+        self.ray_surface(origin, direction, range, None).map(|hit| hit.0)
+    }
+
+    /// Première surface rencontrée dans une direction unitaire. Passer le relief seulement en extérieur.
+    /// Quand une crête arrête le tir, inutile de visiter les objets derrière.
+    pub fn ray_surface(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        range: f32,
+        ground: Option<&HeightField>,
+    ) -> Option<SurfaceHit> {
+        if range < 0. || !range.is_finite() || origin.iter().chain(&direction).any(|x| !x.is_finite()) {
+            return None;
+        }
+        let mut best = ground.and_then(|field| field.ray(origin, direction, range));
+        let range = best.map_or(range, |hit| hit.0);
         let centre: [f32; 3] = std::array::from_fn(|k| origin[k] + direction[k] * range * 0.5);
-        let mut best: Option<f32> = None;
         self.for_each_nearby(centre, range * 0.5, |shape, body| {
             // La sphère englobante d'abord : la plupart des objets proches du segment ne sont
             // pas sur sa route.
@@ -227,8 +248,9 @@ impl CollisionWorld {
                 let [a, b, c] = tri.map(|i| shape.vertices[i as usize]);
                 if let Some(t) = ray_triangle(o, dir, a, b, c) {
                     let t = t * scale;
-                    if t <= range && best.is_none_or(|b| t < b) {
-                        best = Some(t);
+                    if t <= range && best.is_none_or(|hit| t < hit.0) {
+                        let n = face_normal(a, b, c, dir);
+                        best = Some((t, body.rotation.map(|row| dot(row, n)), None));
                     }
                 }
             }
@@ -239,19 +261,20 @@ impl CollisionWorld {
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);
-        // Une même case peut être visitée plusieurs fois par un gros objet ; le test de sphère
-        // ci-dessous est assez bon marché pour qu'un dédoublonnage coûterait plus qu'il ne
-        // rapporte, mais un objet vu deux fois pousserait deux fois. D'où le suivi.
-        let mut seen: Vec<u32> = Vec::new();
+        // L'objet couvre un rectangle de cases, la requête aussi. Ne le visiter
+        // qu'au coin sud-ouest de leur intersection. S'il s'étend à gauche ou
+        // en dessous dans la requête, on l'a déjà vu. On garde ainsi l'ordre
+        // des contacts sans rechercher chaque numéro dans la liste des précédents.
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
                 for &index in cell {
-                    if seen.contains(&index) {
+                    let body = &self.bodies[index as usize];
+                    if (gx > lo.0 && body.position[0] - body.radius < gx as f32 * GRID_STEP)
+                        || (gy > lo.1 && body.position[1] - body.radius < gy as f32 * GRID_STEP)
+                    {
                         continue;
                     }
-                    seen.push(index);
-                    let body = &self.bodies[index as usize];
                     let span = body.radius + reach;
                     let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
                     if d2 <= span * span {
@@ -270,6 +293,14 @@ pub struct Contact {
     pub position: [f32; 3],
     /// `true` si le personnage repose sur une surface assez plate pour s'y tenir.
     pub grounded: bool,
+}
+
+/// Le triangle touché n'est pas dégénéré. Une coque se tire des deux côtés,
+/// les éclats doivent repartir du côté du tireur quel que soit son enroulement.
+pub(super) fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3], dir: [f32; 3]) -> [f32; 3] {
+    let n = cross(sub(b, a), sub(c, a));
+    let factor = dot(n, n).sqrt().recip().copysign(-dot(n, dir));
+    n.map(|v| v * factor)
 }
 
 /// Möller et Trumbore : la distance le long du rayon à laquelle il traverse le triangle.
@@ -346,6 +377,10 @@ fn penetration(
     let la: [f32; 3] = local(a);
     let lb: [f32; 3] = local(b);
     let local_radius = radius / scale;
+    // Boîte de la capsule dans le repère de la coque. Un triangle entièrement
+    // d'un côté ne peut pas toucher, même par une arête ou par un sommet.
+    let lo: [f32; 3] = std::array::from_fn(|k| la[k].min(lb[k]) - local_radius);
+    let hi: [f32; 3] = std::array::from_fn(|k| la[k].max(lb[k]) + local_radius);
 
     let mut best: Option<([f32; 3], f32)> = None;
     for tri in &shape.triangles {
@@ -354,6 +389,12 @@ fn penetration(
             shape.vertices[tri[1] as usize],
             shape.vertices[tri[2] as usize],
         ];
+        if (0..3).any(|k| {
+            (p[0][k] < lo[k] && p[1][k] < lo[k] && p[2][k] < lo[k])
+                || (p[0][k] > hi[k] && p[1][k] > hi[k] && p[2][k] > hi[k])
+        }) {
+            continue;
+        }
         let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
         if best.is_none_or(|(_, d)| depth > d) {
             best = Some((normal, depth));
@@ -544,6 +585,54 @@ mod tests {
         world
     }
 
+    #[test]
+    fn either_end_of_the_capsule_can_graze_a_rotated_face() {
+        let quarter = [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]];
+        // Dans ce repère le haut de la capsule a un X inférieur à celui du bas.
+        for z in [10., 110.] {
+            let mut world = CollisionWorld::default();
+            let (v, t) = floor(12., 0.);
+            let shape = world.add_shape(&v, &t).unwrap();
+            world.place(shape, [0., 0., z], quarter, 2.);
+            let contact = world.resolve([6., 0., 0.], 10., 120.);
+            assert!((contact.position[0] - 10.).abs() < 0.01, "z = {z}");
+            assert!(world.sphere_contact([9.99, 0., z], 10.).is_some());
+            assert!(world.sphere_contact([10.01, 0., z], 10.).is_none());
+        }
+    }
+
+    #[test]
+    fn a_body_is_visited_once_even_if_the_query_starts_inside_its_grid_span() {
+        let mut world = CollisionWorld::default();
+        let (v, t) = floor(4. * GRID_STEP, 0.);
+        let shape = world.add_shape(&v, &t).unwrap();
+        for x in [-GRID_STEP, 0., 0., GRID_STEP] {
+            world.place(shape, [x, 0., 0.], IDENTITY, 1.);
+        }
+        // Les deux corps superposés sont distincts. Un corps vu de plusieurs
+        // cases ne doit en revanche pousser le joueur qu'une seule fois.
+        for reach in [0., 1., GRID_STEP, 4. * GRID_STEP] {
+            for x in [-0.5, 0., 0.5] {
+                let mut at = Vec::new();
+                world.for_each_nearby([x * GRID_STEP, 0., 0.], reach, |_, b| at.push(b.position[0]));
+                assert_eq!(at, [-GRID_STEP, 0., 0., GRID_STEP]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_lower_grid_edge_belongs_to_the_cell_that_starts_there() {
+        let mut world = CollisionWorld::default();
+        let vertices = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.]];
+        let shape = world.add_shape(&vertices, &[[0, 1, 2]]).unwrap();
+        for x in [-GRID_STEP, 0., GRID_STEP] {
+            world.place(shape, [x + 4., 4., 0.], IDENTITY, 1.);
+        }
+        let mut visits = 0;
+        world.for_each_nearby([0.; 3], 2. * GRID_STEP, |_, _| visits += 1);
+        assert_eq!(visits, 3);
+    }
+
     /// Un mur posé à x = 500, tourné et grossi : le rayon le rencontre là où il est dans le monde,
     /// et pas derrière lui.
     #[test]
@@ -555,8 +644,52 @@ mod tests {
         world.place(id, [0.0, 500.0, 0.0], quarter, 2.0);
         let hit = world.ray([0.0, 0.0, 50.0], [0.0, 1.0, 0.0], 2000.0).expect("le mur arrête le rayon");
         assert!((hit - 500.0).abs() < 0.01, "touché à {hit}");
+        for side in [-1., 1.] {
+            let eye = [0., 500. - side * 300., 50.];
+            let (d, n, material) = world.ray_surface(eye, [0., side, 0.], 350., None).unwrap();
+            assert!((d - 300.).abs() < 0.01);
+            assert!((n[1] + side).abs() < 1e-5, "{n:?}");
+            assert_eq!(material, None);
+        }
         assert_eq!(world.ray([0.0, 0.0, 50.0], [0.0, -1.0, 0.0], 2000.0), None, "rien dans l'autre sens");
         assert_eq!(world.ray([0.0, 0.0, 50.0], [0.0, 1.0, 0.0], 400.0), None, "hors de portée");
+    }
+
+    #[test]
+    fn a_ridge_hides_the_wall_only_outdoors() {
+        use crate::formats::esm::LAND_GRID;
+        let mut field = HeightField::default();
+        let mut ridge = [[0.; LAND_GRID]; LAND_GRID];
+        for row in &mut ridge {
+            row[1] = 128.;
+        }
+        field.insert((0, 0), &ridge);
+        field.set_materials((0, 0), [9, 0, 2, 5]);
+        let eye = [16., 40., 64.];
+        let dir = [1., 0., 0.];
+        let behind = world_with(wall(200.), [300., 40., 0.]);
+        let (d, n, m) = behind.ray_surface(eye, dir, 500., Some(&field)).unwrap();
+        assert_eq!((d, m), (48., Some(9)));
+        assert!(n[0] < -0.7 && n[2] > 0.7);
+        assert!((behind.ray(eye, dir, 500.).unwrap() - 284.).abs() < 0.01);
+        assert!(behind.ray_surface(eye, dir, 47., Some(&field)).is_none());
+        let before = world_with(wall(200.), [32., 40., 0.]);
+        let (d, _, m) = before.ray_surface(eye, dir, 500., Some(&field)).unwrap();
+        assert!((d - 16.).abs() < 0.01 && m.is_none());
+    }
+
+    #[test]
+    fn a_bad_ray_cannot_start_a_grid_walk() {
+        use crate::formats::esm::LAND_GRID;
+        let scene = CollisionWorld::default();
+        let mut field = HeightField::default();
+        field.insert((0, 0), &[[0.; LAND_GRID]; LAND_GRID]);
+        for value in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let dir = [1., 0., 0.];
+            assert!(scene.ray_surface([value; 3], dir, 100., Some(&field)).is_none());
+            assert!(scene.ray_surface([0.; 3], [value; 3], 100., Some(&field)).is_none());
+            assert!(scene.ray_surface([0.; 3], dir, value, Some(&field)).is_none());
+        }
     }
 
     /// Sur une pente praticable, un personnage que la pesanteur renfonce sans cesse ne doit pas

@@ -12,8 +12,18 @@ pub(super) struct Batch(std::vec::IntoIter<(usize, Option<Vec<u8>>)>);
 const COUNT: usize = 256;
 const LIMIT: usize = 64 * 1024;
 
+// Si toute la zone tiendrait dans un lot, anticiper aux quatre coins de
+// la carte décompresserait surtout du terrain qui ne sera jamais demandé.
+pub(super) fn worth_prefetching(radius: Option<i32>) -> bool {
+    radius.is_none_or(|r| (2 * r.max(0) as usize + 1).saturating_pow(2) >= COUNT)
+}
+
 impl Batch {
     pub(super) fn take(&mut self, data: &[u8], start: usize) -> Option<Vec<u8>> {
+        // Le lecteur peut avoir sauté un ou plusieurs LAND hors de sa zone.
+        while self.0.as_slice().first().is_some_and(|(pos, _)| *pos < start) {
+            self.0.next();
+        }
         if self.0.len() == 0 {
             if rayon::current_num_threads() == 1 {
                 return None;

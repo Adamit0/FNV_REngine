@@ -1795,8 +1795,32 @@ fn shuffle(seed: u32) -> u32 {
 pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC", b"GLOB", b"PERK"];
 
 /// Lit et décode un plugin complet.
+#[cfg(test)]
 pub fn load(path: &Path) -> io::Result<EsmContents> {
     load_groups(path, None)
+}
+
+/// Seul le relief est borné. Les références, quêtes, intérieurs et autres
+/// tables restent nécessaires même loin de la cellule de départ.
+#[derive(Clone, Copy)]
+pub struct TerrainRegion<'a> {
+    pub worldspace: &'a str,
+    pub center: (i32, i32),
+    pub radius: Option<i32>,
+    pub enabled: bool,
+}
+
+impl TerrainRegion<'_> {
+    fn contains(self, grid: (i32, i32)) -> bool {
+        self.enabled && self.radius.is_none_or(|r| {
+            let r = r.max(0) as u32;
+            grid.0.abs_diff(self.center.0) <= r && grid.1.abs_diff(self.center.1) <= r
+        })
+    }
+}
+
+pub fn load_region(path: &Path, region: TerrainRegion<'_>) -> io::Result<EsmContents> {
+    Ok(parse(&map_file(path)?, None, Some(region)))
 }
 
 /// Lit un plugin en ne décodant que certains groupes de premier niveau.
@@ -1806,11 +1830,14 @@ pub fn load(path: &Path) -> io::Result<EsmContents> {
 /// menu principal doit s'afficher tout de suite, et il n'a besoin que de trois groupes minuscules
 /// au milieu des 246 Mo du plugin — le monde, lui, attendra que le joueur demande à y entrer.
 pub fn load_groups(path: &Path, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmContents> {
+    Ok(parse_groups(&map_file(path)?, groups))
+}
+
+fn map_file(path: &Path) -> io::Result<Mmap> {
     let file = crate::vfs::open_disk_file(path)?;
     // SÛRETÉ : comme pour les .bsa, on mappe en lecture seule un fichier d'installation que
     // rien ne modifie pendant l'exécution.
-    let mmap = unsafe { Mmap::map(&file)? };
-    Ok(parse_groups(&mmap, groups))
+    unsafe { Mmap::map(&file) }
 }
 
 /// Un GRUP ouvert : où il se termine, et de quel type il est.
@@ -1822,6 +1849,10 @@ struct OpenGroup {
 
 /// `groups` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
+    parse(data, groups_wanted, None)
+}
+
+fn parse(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>, region: Option<TerrainRegion<'_>>) -> EsmContents {
     let mut out = EsmContents::default();
     let mut radio = radio::Index::default();
     let mut groups: Vec<OpenGroup> = Vec::new();
@@ -1836,6 +1867,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     // Tampon réutilisé pour la décompression, pour ne pas réallouer à chaque record compressé.
     let mut scratch: Vec<u8> = Vec::new();
     let mut terrain = terrain::Batch::default();
+    let prefetch = groups_wanted.is_none() && terrain::worth_prefetching(region.and_then(|r| r.radius));
 
     // Résolution `LTEX -> TXST -> chemin` : les deux records peuvent apparaître dans n'importe
     // quel ordre, donc on relie les deux tables une fois le fichier entièrement parcouru.
@@ -1895,10 +1927,22 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         pos += size;
         out.stats.records_total += 1;
 
+        // Les coordonnées viennent de CELL et le monde du GRUP. Inutile de
+        // décompresser un LAND pour les connaître. Si WRLD vient plus tard,
+        // conserver le terrain en cas de doute, comme pour une lecture complète.
+        if sig == b"LAND"
+            && let Some(region) = region
+            && (!cell_coords.is_some_and(|grid| region.contains(grid))
+                || out.worldspaces.iter().find(|w| w.form_id == worldspace)
+                    .is_some_and(|w| !w.editor_id.eq_ignore_ascii_case(region.worldspace)))
+        {
+            continue;
+        }
+
         // Corps du record, décompressé si nécessaire.
         let body: &[u8] = if flags & FLAG_COMPRESSED != 0 {
             // Pas de lecture anticipée pour le menu et les autres lectures par groupes.
-            if groups_wanted.is_none() && sig == b"LAND"
+            if prefetch && sig == b"LAND"
                 && let Some(bytes) = terrain.take(data, header_start)
             {
                 scratch = bytes;
@@ -2452,6 +2496,12 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
             }
         }
+    }
+
+    // Si un GRUP a précédé le WRLD qui le nomme, trancher une fois tous les noms connus.
+    if let Some(region) = region {
+        let id = out.worldspace_by_editor_id(region.worldspace).map(|w| w.form_id);
+        out.lands.retain(|l| Some(l.worldspace) == id);
     }
 
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
@@ -3365,7 +3415,10 @@ fn decompress(raw: &[u8], out: &mut Vec<u8>) -> Option<()> {
     }
     let expected = u32_at(raw, 0) as usize;
     out.clear();
-    out.reserve(expected);
+    // La taille annoncée n'est qu'un indice. Un en-tête abîmé ne doit pas
+    // réserver jusqu'à 4 Gio avant même d'avoir lu le premier octet. Les
+    // grands records valides grandissent ensuite au fil de la lecture.
+    out.try_reserve(expected.min(64 * 1024)).ok()?;
     // `read_to_end` plutôt que `read_exact` : quelques records de FalloutNV.esm annoncent une
     // taille légèrement différente de ce que produit réellement le flux. Tant qu'on obtient des
     // données exploitables, autant les garder.
@@ -3755,6 +3808,21 @@ mod tests {
         let mut raw = (data.len() as u32).to_le_bytes().to_vec();
         raw.extend(encoder.finish().unwrap());
         raw
+    }
+
+    #[test]
+    fn a_record_grows_with_its_contents_not_with_a_bad_size_hint() {
+        let mut raw = compressed(b"court");
+        raw[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut out = Vec::new();
+        assert!(decompress(&raw, &mut out).is_some());
+        assert_eq!(out, b"court");
+        assert!(out.capacity() < 1024 * 1024);
+
+        // La limite ne porte que sur la réservation initiale.
+        let data = vec![7; 128 * 1024];
+        assert!(decompress(&compressed(&data), &mut out).is_some());
+        assert_eq!(out, data);
     }
 
     #[test]
@@ -4719,6 +4787,44 @@ mod tests {
     }
 
     #[test]
+    fn a_region_skips_only_unwanted_land_before_decompression() {
+        let mut file = Vec::new();
+        let mut land = Vec::new();
+        push_subrecord(&mut land, b"VHGT", &[0; 4 + LAND_GRID * LAND_GRID]);
+        for (id, name) in [(1, b"Test"), (2, b"Port")] {
+            let mut world = Vec::new();
+            push_subrecord(&mut world, b"EDID", name);
+            push_record(&mut file, b"WRLD", id, 0, &world);
+            let mut group = Vec::new();
+            for x in -3i32..=1 {
+                let mut cell = Vec::new();
+                let mut grid = [0; 8];
+                grid[..4].copy_from_slice(&x.to_le_bytes());
+                push_subrecord(&mut cell, b"XCLC", &grid);
+                let form = id * 100 + 2 * (x + 3) as u32;
+                push_record(&mut group, b"CELL", form, 0, &cell);
+                if id == 2 && (-2..=0).contains(&x) {
+                    push_record(&mut group, b"LAND", form + 1, FLAG_COMPRESSED, &compressed(&land));
+                } else {
+                    push_record(&mut group, b"LAND", form + 1, FLAG_COMPRESSED, &[0; 2]);
+                }
+            }
+            push_group(&mut file, GRUP_WORLD_CHILDREN, id, &group);
+        }
+        let area = TerrainRegion { worldspace: "pOrT", center: (-1, 0), radius: Some(1), enabled: true };
+        let full = parse_groups(&file, None);
+        let zone = parse(&file, None, Some(area));
+        assert_eq!(full.stats.decompression_failures, 7);
+        assert_eq!(zone.stats.records_total, full.stats.records_total);
+        assert_eq!(zone.stats.decompression_failures, 0);
+        assert_eq!(zone.worldspaces.len(), 2);
+        assert_eq!(zone.lands.iter().map(|l| l.grid).collect::<Vec<_>>(), [(-2, 0), (-1, 0), (0, 0)]);
+        let off = parse(&file, None, Some(TerrainRegion { enabled: false, ..area }));
+        assert!(off.lands.is_empty());
+        assert_eq!(off.stats.decompression_failures, 0);
+    }
+
+    #[test]
     fn land_prefetch_declines_excessive_sizes_without_losing_the_next_record() {
         let mut file = Vec::new();
         let mut offsets = Vec::new();
@@ -4734,6 +4840,9 @@ mod tests {
             push_record(&mut file, b"LAND", n.into(), FLAG_COMPRESSED, &raw);
         }
         rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(|| {
+            let mut sparse = terrain::Batch::default();
+            assert_eq!(sparse.take(&file, offsets[0]), Some(vec![0; 32]));
+            assert_eq!(sparse.take(&file, offsets[6]), Some(vec![6; 32]));
             let mut batch = terrain::Batch::default();
             for (n, pos) in offsets.into_iter().enumerate() {
                 let expected = (!(1..=3).contains(&n)).then(|| vec![n as u8; 32]);
@@ -4794,6 +4903,10 @@ mod tests {
                 push_record(&mut records, b"LAND", id + 1, FLAG_COMPRESSED, &raw);
             }
             push_group(&mut worlds, GRUP_WORLD_CHILDREN, world, &records);
+            // Un plugin peut nommer le monde après le groupe de ses enfants.
+            let mut name = Vec::new();
+            push_subrecord(&mut name, b"EDID", if world == 1 { b"Test" } else { b"Port" });
+            push_record(&mut worlds, b"WRLD", world, 0, &name);
         }
         let mut file = Vec::new();
         push_group(&mut file, GRUP_TOP, u32::from_le_bytes(*b"WRLD"), &worlds);
@@ -4801,6 +4914,10 @@ mod tests {
         let serial = parse_groups(&file, Some(&[b"WRLD"]));
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         let full = pool.install(|| parse_groups(&file, None));
+        let area = TerrainRegion { worldspace: "Port", center: (50, 0), radius: Some(16), enabled: true };
+        let part = pool.install(|| parse(&file, None, Some(area)));
+        assert_eq!(part.lands.len(), 33);
+        assert!(part.lands.iter().all(|l| l.worldspace == 2 && (34..=66).contains(&l.grid.0)));
         assert_eq!(full.stats.decompression_failures, 2);
         assert_eq!(full.lands.len(), 266);
         assert_eq!(full.lands.len(), serial.lands.len());
