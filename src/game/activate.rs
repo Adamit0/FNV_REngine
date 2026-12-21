@@ -262,16 +262,21 @@ impl Reachables {
         let mut best: Option<(f32, &Activatable)> = None;
         let mut screen = None;
         let mut obstacle = f32::INFINITY;
-        let mut seen = std::collections::HashSet::new();
 
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
                 for &index in cell {
-                    if !seen.insert(index) {
-                        continue;
-                    }
                     let Entry { ref item, centre: target, radius } = self.items[index as usize];
+                    // Les cases de la sphère et celles du rayon forment deux rectangles. Ne
+                    // tester l'objet qu'au premier coin de leur intersection évite de retenir
+                    // les indices déjà vus, tout en gardant l'ordre de passage à égalité.
+                    if (gx, gy) != lo {
+                        let start = span(target, radius).0;
+                        if (gx, gy) != (lo.0.max(start.0), lo.1.max(start.1)) {
+                            continue;
+                        }
+                    }
                     if hidden(item.form) {
                         continue;
                     }
@@ -434,6 +439,31 @@ mod tests {
         assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 11);
         assert!(targets.aim(new, down, &nothing_hidden).is_none());
         assert_eq!(targets.grid.len(), 4);
+    }
+
+    #[test]
+    fn visits_each_object_once_across_grid_corners() {
+        let mut targets = Reachables::new(&esm());
+        targets.add(item(7, [0.0; 3], b"DOOR", "Porte"));
+        targets.add(item(8, [0.0; 3], b"DOOR", "Autre porte"));
+        let visits = std::cell::Cell::new(0);
+        let hidden = |_: u32| {
+            visits.set(visits.get() + 1);
+            false
+        };
+        let eye = [-2.0 * GRID_STEP, 0.0, PICK_LIFT];
+        let hit = targets.shoot(eye, [1.0, 0.0, 0.0], 4.0 * GRID_STEP, &hidden);
+        assert_eq!(hit, Some((7, 2.0 * GRID_STEP - PICK_RADIUS)));
+        assert_eq!(visits.get(), 2);
+    }
+
+    #[test]
+    fn aims_even_if_the_first_cell_of_the_object_is_outside_the_query() {
+        let mut targets = Reachables::new(&esm());
+        targets.add(item(7, [40.0, 0.0, 0.0], b"DOOR", "Porte"));
+        let eye = [100.0, -120.0, PICK_LIFT];
+        let hit = targets.aim(eye, [0.0, 1.0, 0.0], &nothing_hidden);
+        assert_eq!(hit.unwrap().form, 7);
     }
 
     #[test]
