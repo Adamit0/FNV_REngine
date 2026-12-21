@@ -968,8 +968,14 @@ impl App {
             }
             return true;
         }
-        if !self.talk_menu_open() || self.name_entry.is_some() {
-            return self.name_entry.is_some();
+        if self.name_entry.is_some() {
+            if self.menu.name_ok_at(self.cursor) {
+                self.name_key(KeyCode::Enter, None, false);
+            }
+            return true;
+        }
+        if !self.talk_menu_open() {
+            return false;
         }
         let hit = self.menu.talk_at(self.cursor);
         if let Some((owner, _)) = self.message_box.as_ref() {

@@ -199,12 +199,22 @@ impl MessageScreen {
 pub struct NameScreen {
     pub root: TileId,
     text: Option<TileId>,
+    ok: Option<TileId>,
 }
 
 impl NameScreen {
     pub fn build(tiles: &mut Tiles) -> Option<NameScreen> {
         let root = tiles.load_menu("texteditmenu.xml")?;
-        Some(NameScreen { root, text: tiles.find(root, "textedit_text") })
+        Some(NameScreen {
+            root,
+            text: tiles.find(root, "textedit_text"),
+            ok: tiles.find(root, "textedit_button_ok"),
+        })
+    }
+
+    pub fn ok_rect(&self, hot: &[HotSpot]) -> Option<Rect> {
+        let ok = self.ok?;
+        hot.iter().find(|spot| spot.tile == ok).map(|spot| spot.rect)
     }
 
     pub fn update(&mut self, tiles: &mut Tiles, name: &str) {
@@ -293,5 +303,16 @@ mod tests {
             assert!(tiles.num(panel, "height") <= tiles.screen().height);
         }
         assert_eq!(words, 200);
+
+        let mut name = NameScreen::build(&mut tiles).unwrap();
+        name.update(&mut tiles, "Éloïse");
+        assert!(name.ok_rect(&[]).is_none());
+        for width in [1280.0, 1920.0] {
+            tiles.set_screen(crate::game::tile::ScreenInfo { width, ..Default::default() });
+            let hits = tiles.draw(name.root, &mut DrawList::default(), &Default::default(), Default::default());
+            let ok = name.ok_rect(&hits).unwrap();
+            assert!(ok.width > 0.0 && ok.height > 0.0);
+            assert!(ok.x >= 0.0 && ok.right() <= width && ok.y >= 0.0 && ok.bottom() <= tiles.screen().height);
+        }
     }
 }
