@@ -142,6 +142,7 @@ impl App {
             return;
         }
         self.trigger.reloading = weapon.reload_time.max(0.5);
+        self.viewmodel.reload();
     }
 
     /// Le bouton de tir change d'état.
@@ -199,6 +200,7 @@ impl App {
         };
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
+        self.viewmodel.fire();
 
         let player = self.scene.machine.player_form();
         for shot in 0..weapon.projectiles {

@@ -30,6 +30,11 @@ const LOCOMOTION: &str = r"meshes\characters\_male\locomotion";
 /// Dossier des séquences d'action : viser, dégainer, rengainer, et les pivots arme en main.
 const ACTIONS: &str = r"meshes\characters\_male";
 
+/// Dossier des séquences de la vue subjective : les bras du joueur et son arme, sur leur propre
+/// squelette (`skeleton.nif` du même dossier), avec les mêmes noms que les séquences du corps
+/// entier — `2hraim.kf`, `2hrequip.kf` —, et en plus le tir et le rechargement de chaque arme.
+pub const FIRST_PERSON: &str = r"meshes\characters\_1stperson";
+
 /// Os à partir duquel le corps est « le haut » : la colonne, et tout ce qui en descend — bras,
 /// tête, arme. Le reste — le bassin, les jambes, `Bip01` et `Bip01 NonAccum` — porte le pas.
 const UPPER_BODY: &str = "Bip01 Spine";
@@ -198,7 +203,7 @@ impl Stance {
         }
     }
 
-    fn prefix(self) -> &'static str {
+    pub fn prefix(self) -> &'static str {
         match self {
             Stance::Unarmed => "mt",
             Stance::HandToHand => "h2h",
@@ -296,7 +301,8 @@ fn footfalls(animation: &Animation) -> Vec<(f32, bool)> {
         .collect()
 }
 
-fn read_clip(vfs: &VirtualFileSystem, skeleton: &Skeleton, path: &str) -> Option<Clip> {
+/// Lit une séquence quelconque pour `skeleton`. `None` si elle manque ou ne se lit pas.
+pub fn read_clip(vfs: &VirtualFileSystem, skeleton: &Skeleton, path: &str) -> Option<Clip> {
     let bytes = vfs.read(path).ok()?;
     match nif::parse_animation(&bytes) {
         Ok(animation) => Some(Clip::new(animation, skeleton)),
@@ -372,6 +378,24 @@ impl Moves {
             }
         }
         Moves { clips, upper: upper_body(skeleton), ..Moves::default() }
+    }
+
+    /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer et
+    /// rengainer. Pas de pas ni de pivots : la vue subjective ne montre pas les jambes, et le
+    /// jeu n'en a pas dans ce dossier.
+    pub fn load_first_person(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Moves {
+        let mut actions = HashMap::new();
+        for stance in Stance::ARMED {
+            let prefix = stance.prefix();
+            for action in [Action::Aim, Action::Equip, Action::Unequip] {
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{FIRST_PERSON}\{prefix}{}.kf", action.stem())) {
+                    actions.insert((stance, action), clip);
+                }
+            }
+        }
+        // Tout le squelette est « le haut » : il n'y a que des bras.
+        let upper = vec![true; skeleton.bones.len()];
+        Moves { clips: HashMap::new(), armed: HashMap::new(), actions, upper }
     }
 
     /// Combien de séquences d'arme ont été lues : pas, pivots, et actions.
@@ -471,7 +495,13 @@ impl Sits {
             SitStage::Entering => enter.sample(skeleton, time.min(enter.animation.duration())),
             SitStage::Seated => {
                 let mut pose = enter.sample(skeleton, enter.animation.duration());
-                overlay(&mut pose, &sit.sample(skeleton, looped(sit, time)), &sit.bones);
+                // La racine reste où l'entrée l'a menée. L'assise la fige à l'identité, mais
+                // dans le jeu ce quart de tour est passé dans l'orientation du personnage et
+                // l'assise se joue par-dessus : l'écraser tournerait le corps face au dossier.
+                let root = self.root.as_deref().and_then(|name| skeleton.find(name));
+                let placed = |bone: usize| Some(bone) == root || (root.is_some() && skeleton.bones[bone].parent == root);
+                let mask: Vec<bool> = sit.bones.iter().enumerate().map(|(bone, &on)| on && !placed(bone)).collect();
+                overlay(&mut pose, &sit.sample(skeleton, looped(sit, time)), &mask);
                 pose
             }
             SitStage::Leaving => exit.sample(skeleton, time.min(exit.animation.duration())),
@@ -538,7 +568,7 @@ struct Playing {
 }
 
 /// Ce qu'un personnage est en train de jouer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Animator {
     current: Playing,
     /// La séquence quittée, tant que le fondu dure, et l'avancée de ce fondu (0 à 1).
@@ -552,6 +582,9 @@ pub struct Animator {
     aim_time: f32,
     /// Une action jouée une fois par-dessus le haut du corps, et où elle en est.
     action: Option<(Action, f32)>,
+    /// Une séquence propre à l'arme, jouée une fois par-dessus tout le reste : le tir, le
+    /// rechargement. Voir [`Animator::perform`].
+    once: Option<(std::sync::Arc<Clip>, f32)>,
 }
 
 impl Animator {
@@ -567,7 +600,14 @@ impl Animator {
             out: false,
             aim_time: 0.0,
             action: None,
+            once: None,
         }
+    }
+
+    /// Joue une fois `clip` par-dessus la pose : le recul d'un tir, un rechargement. Elle
+    /// remplace celle qui jouait encore — un second tir reprend le recul depuis le début.
+    pub fn perform(&mut self, clip: std::sync::Arc<Clip>) {
+        self.once = Some((clip, 0.0));
     }
 
     /// Donne l'arme tenue et dit si elle est sortie. Sortir ou ranger l'arme joue la séquence
@@ -641,6 +681,12 @@ impl Animator {
             _ => 1.0,
         };
         self.aim_time += dt;
+        if let Some((clip, time)) = &mut self.once {
+            *time += dt;
+            if *time >= clip.animation.duration() {
+                self.once = None;
+            }
+        }
         if let Some((action, time)) = &mut self.action {
             *time += dt;
             let ended = moves.actions.get(&(self.stance, *action)).is_none_or(|c| *time >= c.animation.duration());
@@ -737,6 +783,14 @@ impl Animator {
                 overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &mask);
                 pose = animation::blend(&pose, &over, weight);
             }
+        }
+        if let Some((clip, time)) = &self.once {
+            let duration = clip.animation.duration();
+            // Le tir part dès la première image : pas de fondu d'entrée, qui mangerait le recul.
+            let weight = smooth(((duration - time) / ACTION_FADE).min(1.0));
+            let mut over = pose.clone();
+            overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &clip.bones);
+            pose = animation::blend(&pose, &over, weight);
         }
         pose
     }

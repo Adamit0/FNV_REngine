@@ -35,6 +35,7 @@ impl App {
     /// Une image du joueur vu de l'extérieur : le corps refait si besoin, animé, montré à ses
     /// pieds, et la caméra placée derrière lui. Rend la position de la caméra.
     pub(crate) fn tick_third_person(&mut self, dt: f32) -> Option<[f32; 3]> {
+        self.tick_first_person(dt);
         let shown = self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
         let renderer = self.renderer.as_mut()?;
         let machine = &self.scene.machine;
@@ -100,5 +101,38 @@ impl App {
         let eye: [f32; 3] = std::array::from_fn(|a| pivot[a] + direction[a] * reach);
         renderer.set_camera_position(eye);
         Some(eye)
+    }
+
+    /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous
+    /// la caméra. Cachés en vue à la troisième personne, au réveil, et hors du mode joueur.
+    fn tick_first_person(&mut self, dt: f32) {
+        let shown = !self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        if !shown {
+            self.viewmodel.hide(renderer);
+            return;
+        }
+        let Some(vfs) = self.vfs.clone() else { return };
+        let contents = self.scene.contents.clone();
+        let appearance = self.character.appearance.clone().or_else(|| {
+            let mut appearance = Appearance::of_player(&contents)?;
+            appearance.female |= self.scene.machine.player().female;
+            Some(appearance)
+        });
+        let Some(appearance) = appearance else { return };
+        if self.viewmodel_built.as_ref() != Some(&appearance) || self.viewmodel.owner().is_none() {
+            let Some(actor) = appearance.actor(&contents) else { return };
+            let owner = crate::render::face::register_player(actor.clone());
+            self.viewmodel.rebuild(renderer, &vfs, &contents, &actor, owner);
+            self.viewmodel_built = Some(appearance);
+        }
+        let weapon = self.scene.machine.player().weapon;
+        let out = self.scene.machine.player().weapon_out;
+        self.viewmodel.arm(renderer, &vfs, &contents, weapon, out);
+        self.viewmodel.step(dt);
+        let camera = renderer.camera();
+        let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);
+        let (fovy, aspect) = (camera.fovy, camera.aspect);
+        self.viewmodel.show(renderer, eye, yaw, pitch, fovy, aspect);
     }
 }

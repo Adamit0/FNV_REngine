@@ -5,6 +5,7 @@ pub mod face;
 mod indices;
 pub mod interior;
 pub mod avatar;
+pub mod viewmodel;
 pub mod bust;
 pub mod machine;
 pub mod particles;

@@ -1500,6 +1500,9 @@ struct App {
     /// Le corps du joueur pour cette vue, et l'apparence pour laquelle il a été assemblé.
     avatar: render::avatar::Avatar,
     avatar_built: Option<game::reflectron::Appearance>,
+    /// Les bras et l'arme en vue subjective, et l'apparence pour laquelle ils sont habillés.
+    viewmodel: render::viewmodel::Viewmodel,
+    viewmodel_built: Option<game::reflectron::Appearance>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
     /// Le meuble où le joueur est assis, et sa position.
@@ -1547,6 +1550,8 @@ impl App {
             orbit: 0.0,
             avatar: render::avatar::Avatar::new(),
             avatar_built: None,
+            viewmodel: render::viewmodel::Viewmodel::new(),
+            viewmodel_built: None,
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),

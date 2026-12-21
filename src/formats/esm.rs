@@ -1021,6 +1021,13 @@ pub struct Weapon {
     pub sound_equip: u32,
     /// L'objet qui sert de modèle à la première personne (`WNAM`, un `STAT`).
     pub first_person: u32,
+    /// La séquence de tir (`DNAM`+41) : 26 `AttackLeft`, 32 `AttackRight`, puis de six en six
+    /// `Attack3` à `Attack8` et `AttackLoop` ; 255 laisse le choix au moteur. Le fusil à
+    /// vermines tire avec `Attack8` (68), le 10 mm avec `AttackRight` (32).
+    pub attack_anim: u8,
+    /// La séquence de rechargement (`DNAM`+15) : 0 pour `ReloadA`, 1 pour `ReloadB`, et ainsi de
+    /// suite. Le fusil à vermines recharge avec `ReloadM` (12).
+    pub reload_anim: u8,
 }
 
 fn parse_weapon(body: &[u8]) -> Weapon {
@@ -1047,6 +1054,8 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         sound_empty: form(b"TNAM"),
         sound_equip: form(b"NAM9"),
         first_person: form(b"WNAM"),
+        attack_anim: dnam.get(41).copied().unwrap_or(255),
+        reload_anim: byte(dnam, 15),
     }
 }
 

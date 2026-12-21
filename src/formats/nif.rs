@@ -818,12 +818,18 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
         let mut track = BoneTrack { bone: bone.clone(), ..Default::default() };
 
         if let Some(&data) = idx.transform_interpolators.get(&interpolator) {
-            let Some(keys) = usize::try_from(data).ok().and_then(|d| idx.transform_data.get(&d))
-            else {
-                continue;
+            let keys = usize::try_from(data).ok().and_then(|d| idx.transform_data.get(&d));
+            let (translation, rotation) = idx.transform_poses.get(&interpolator).copied().unwrap_or_default();
+            track.translation = match (keys.map(|k| &k.translation).filter(|k| !k.is_empty()), translation) {
+                (Some(keys), _) => Curve::Keys(keys.clone()),
+                (None, Some(fixed)) => Curve::Fixed(fixed),
+                (None, None) => Curve::Silent,
             };
-            track.translation = Curve::Keys(keys.translation.clone());
-            track.rotation = Curve::Keys(keys.rotation.clone());
+            track.rotation = match (keys.map(|k| &k.rotation).filter(|k| !k.is_empty()), rotation) {
+                (Some(keys), _) => Curve::Keys(keys.clone()),
+                (None, Some(fixed)) => Curve::Fixed(fixed),
+                (None, None) => Curve::Silent,
+            };
         } else if let Some(spline) = idx.spline_interpolators.get(&interpolator) {
             let points = usize::try_from(spline.basis)
                 .ok()
@@ -851,6 +857,24 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
         }
     }
     animation
+}
+
+/// Lit un `NiTransformInterpolator` : la pose qu'il porte, puis la référence de ses clés.
+///
+/// Sans clés (`-1`), c'est cette pose qui fait la séquence : le jeu fige ainsi un os pour toute
+/// sa durée. Les séquences de la vue subjective en usent pour le nœud `Weapon`, les clavicules
+/// et `Bip01 Spine2` : `2hraim.kf` tient le fusil à l'horizontale de cette façon. Une
+/// composante laissée à `-FLT_MAX` ne dit rien, et l'os garde la sienne.
+fn fixed_pose(c: &mut Cursor) -> Option<((Option<[f32; 3]>, Option<[f32; 4]>), i32)> {
+    let mut values = [0f32; 8];
+    for value in values.iter_mut() {
+        *value = c.read_f32().ok()?;
+    }
+    let data = c.read_i32().ok()?;
+    let given = |v: &[f32]| v.iter().all(|x| x.is_finite() && *x > -1e30);
+    let translation = given(&values[0..3]).then(|| [values[0], values[1], values[2]]);
+    let rotation = given(&values[3..7]).then(|| [values[3], values[4], values[5], values[6]]);
+    Some(((translation, rotation), data))
 }
 
 /// Un modèle articulé : des pièces rigides, chacune portée par un nœud, et les séquences qui
@@ -1970,6 +1994,10 @@ struct BlockIndex {
     transform_controllers: HashMap<usize, TransformController>,
     /// `NiTransformInterpolator` : index -> référence vers ses `NiTransformData`.
     transform_interpolators: HashMap<usize, i32>,
+    /// La pose que porte le `NiTransformInterpolator` lui-même : translation, puis rotation
+    /// `(w, x, y, z)`, chacune absente quand le jeu l'a laissée à `-FLT_MAX`. Voir
+    /// [`fixed_pose`].
+    transform_poses: HashMap<usize, (Option<[f32; 3]>, Option<[f32; 4]>)>,
     /// `NiBSplineCompTransformInterpolator` : index -> ses bornes et ses coefficients.
     spline_interpolators: HashMap<usize, SplineInterpolator>,
     /// `NiBSplineBasisData` : index -> nombre de points de contrôle.
@@ -2260,10 +2288,8 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         } else if let Some(controller) = parse_transform_controller(c, type_name) {
             idx.transform_controllers.insert(i, controller);
         } else if type_name == "NiTransformInterpolator" {
-            // La transformation de repos que porte le bloc n'a pas de sens ici : le jeu l'y
-            // laisse remplie de `-FLT_MAX`, précisément pour signifier « rien à dire, va voir
-            // les clés ».
-            if let (Ok(()), Ok(data)) = (c.skip(8 * 4), c.read_i32()) {
+            if let Some((pose, data)) = fixed_pose(c) {
+                idx.transform_poses.insert(i, pose);
                 idx.transform_interpolators.insert(i, data);
             }
         } else if type_name == "NiPathInterpolator" {
@@ -4910,6 +4936,25 @@ mod tests {
     }
 
     /// Un contrôleur autonome qui boucle déplace bien la géométrie.
+    /// Un interpolateur sans clés porte sa pose : `2hraim.kf` tient ainsi le nœud `Weapon` du
+    /// squelette subjectif. Une composante à `-FLT_MAX` ne dit rien.
+    #[test]
+    fn keyless_interpolators_carry_their_pose() {
+        let mut bytes = Vec::new();
+        for v in [6.0f32, 2.0, 0.5, 0.7071, 0.0, 0.7071, 0.0, 1.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        let ((translation, rotation), data) = fixed_pose(&mut Cursor::new(&bytes)).unwrap();
+        assert_eq!(data, -1);
+        assert_eq!(translation, Some([6.0, 2.0, 0.5]));
+        assert_eq!(rotation, Some([0.7071, 0.0, 0.7071, 0.0]));
+
+        let unset = build_transform_interpolator(5);
+        let ((translation, rotation), data) = fixed_pose(&mut Cursor::new(&unset)).unwrap();
+        assert_eq!((translation, rotation, data), (None, None, 5));
+    }
+
     #[test]
     fn standalone_looping_controller_moves_the_mesh() {
         let nif = build_nif(

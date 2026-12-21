@@ -580,6 +580,20 @@ impl Rig {
         Some(Rig { human: true, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits })
     }
 
+    /// Le squelette des bras en vue subjective (`_1stperson\skeleton.nif`) et ses séquences.
+    /// Il a ses propres os — les mêmes noms jusqu'aux doigts, plus `Camera1st`, l'œil — et sa
+    /// pose de repos est celle des poings levés (`h2haim.kf`). `None` si l'un des deux manque.
+    pub fn first_person(vfs: &VirtualFileSystem) -> Option<Rig> {
+        let bones = vfs.read(&format!(r"{}\skeleton.nif", animator::FIRST_PERSON)).ok()?;
+        let skeleton = nif::parse_skeleton(&bones)
+            .inspect_err(|e| eprintln!("[Joueur] Squelette de la vue subjective illisible : {e}"))
+            .ok()?;
+        let idle = animator::read_clip(vfs, &skeleton, &format!(r"{}\h2haim.kf", animator::FIRST_PERSON))?.animation;
+        let moves = animator::Moves::load_first_person(vfs, &skeleton);
+        let head = skeleton.descendants(HEAD_BONE);
+        Some(Rig { human: false, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: Default::default() })
+    }
+
     /// Le squelette d'une créature (`CREA` `MODL`, chemin depuis `Meshes\`), et ses séquences,
     /// rangées à côté de lui. `None` si le squelette ou la séquence de repos manque.
     pub fn creature(vfs: &VirtualFileSystem, skeleton_path: &str) -> Option<Rig> {
