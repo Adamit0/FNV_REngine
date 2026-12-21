@@ -4941,14 +4941,15 @@ mod tests {
     #[test]
     fn keyless_interpolators_carry_their_pose() {
         let mut bytes = Vec::new();
-        for v in [6.0f32, 2.0, 0.5, 0.7071, 0.0, 0.7071, 0.0, 1.0] {
+        // Quatre composantes distinctes pour détecter une permutation de w, x, y et z.
+        for v in [6.0f32, 2.0, 0.5, 0.8, -0.4, 0.4, 0.2, 1.0] {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
         bytes.extend_from_slice(&(-1i32).to_le_bytes());
         let ((translation, rotation), data) = fixed_pose(&mut Cursor::new(&bytes)).unwrap();
         assert_eq!(data, -1);
         assert_eq!(translation, Some([6.0, 2.0, 0.5]));
-        assert_eq!(rotation, Some([0.7071, 0.0, 0.7071, 0.0]));
+        assert_eq!(rotation, Some([0.8, -0.4, 0.4, 0.2]));
 
         let unset = build_transform_interpolator(5);
         let ((translation, rotation), data) = fixed_pose(&mut Cursor::new(&unset)).unwrap();
