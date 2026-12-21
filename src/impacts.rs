@@ -7,26 +7,18 @@
 //!   surface, et rien d'autre : le fond ne se voit pas ;
 //! - un habitant touché saigne, sans laisser de marque, puisqu'il bouge ;
 //! - un objet libre de bouger soulève une poussière, sans marque non plus ;
-//! - le sol prend la matière Havok de son quadrant (`HeightField::material_at`), et sa vraie
-//!   pente, mesurée sur le relief de part et d'autre du point ;
-//! - le reste du décor (rochers, murs, carcasses) fait une gerbe de pierre tournée vers le
-//!   tireur, faute de connaître sa matière et l'orientation de sa face.
+//! - le sol prend la matière Havok de son quadrant ;
+//! - le reste du décor (rochers, murs, carcasses) fait une gerbe de pierre, faute de connaître
+//!   la matière de sa coque.
 //!
-//! Le rayon du décor ne teste que les coques des modèles : sans le relief, une balle tirée vers
-//! le sol ne s'arrêtait nulle part. `ground_hit` marche donc le long du tir contre le relief, par
-//! pas de 32 unités affinés par dichotomie, en attendant le rayon exact contre les triangles du
-//! sol qu'Adamit0 prépare dans `game/terrain.rs`.
+//! Dans les deux derniers cas la gerbe part selon la normale de la face touchée, que le rayon
+//! d'Adamit0 (`CollisionWorld::ray_surface`) renvoie tournée vers le tireur : un éclat sur une
+//! paroi rase file le long du mur au lieu de revenir droit sur le tireur.
 
 use crate::App;
 use crate::arms::Struck;
 use crate::render::effects::Effect;
 
-/// Pas de la marche contre le relief : un quart de carreau de terrain (128 unités).
-const GROUND_STEP: f32 = 32.0;
-/// Écart à partir duquel un point du décor n'est plus « sur le sol », en unités.
-const ON_GROUND: f32 = 24.0;
-/// Demi-écart des prises qui mesurent la pente du sol : un demi-carreau.
-const SLOPE_SPAN: f32 = 64.0;
 /// Où part l'éclair en vue subjective, depuis l'œil : devant, un peu à droite et un peu
 /// plus bas, là où les armes du jeu placent leur bouche à l'écran.
 const MUZZLE: [f32; 3] = [52.0, 7.0, -9.0];
@@ -45,8 +37,8 @@ pub(crate) struct Splash {
 pub(crate) enum Stop {
     Resident,
     Object,
-    /// Le décor, avec la matière et la pente du sol quand le point est dessus.
-    Scenery { ground: Option<(u8, [f32; 3])> },
+    /// Le décor : la normale de la face touchée, et la matière Havok quand c'est le relief.
+    Scenery { normal: [f32; 3], material: Option<u8> },
 }
 
 /// Quel effet jouer pour une balle partie de `eye` vers `direction`, arrêtée à `distance`.
@@ -67,58 +59,13 @@ pub(crate) fn splash(eye: [f32; 3], direction: [f32; 3], distance: f32, stop: St
     match stop {
         Stop::Resident => Splash { kind: Effect::Blood, at, normal: facing, mark: false },
         Stop::Object => Splash { kind: Effect::Dirt, at, normal: facing, mark: false },
-        Stop::Scenery { ground: Some((material, normal)) } => {
-            Splash { kind: Effect::from(material), at, normal, mark: true }
+        Stop::Scenery { normal, material } => {
+            Splash { kind: material.map_or(Effect::Stone, Effect::from), at, normal, mark: true }
         }
-        Stop::Scenery { ground: None } => Splash { kind: Effect::Stone, at, normal: facing, mark: true },
     }
 }
 
 impl App {
-    /// Le premier point où un tir passe sous le relief, s'il y en a un avant `range`.
-    pub(crate) fn ground_hit(&self, eye: [f32; 3], direction: [f32; 3], range: f32) -> Option<f32> {
-        if self.scene.here != 0 || self.scene.heights.is_empty() {
-            return None;
-        }
-        let below = |t: f32| {
-            let x = eye[0] + direction[0] * t;
-            let y = eye[1] + direction[1] * t;
-            self.scene.heights.height_at(x, y).is_some_and(|h| eye[2] + direction[2] * t <= h)
-        };
-        let mut t = 0.0;
-        while t < range {
-            let next = (t + GROUND_STEP).min(range);
-            if below(next) {
-                let (mut above, mut under) = (t, next);
-                for _ in 0..8 {
-                    let middle = (above + under) * 0.5;
-                    if below(middle) { under = middle } else { above = middle }
-                }
-                return Some(under);
-            }
-            t = next;
-        }
-        None
-    }
-
-    /// La matière et la pente du sol en `point`, si le point est bien posé dessus.
-    fn ground_under(&self, point: [f32; 3]) -> Option<(u8, [f32; 3])> {
-        if self.scene.here != 0 {
-            return None;
-        }
-        let heights = &self.scene.heights;
-        let h = |dx: f32, dy: f32| heights.height_at(point[0] + dx, point[1] + dy);
-        if (h(0.0, 0.0)? - point[2]).abs() > ON_GROUND {
-            return None;
-        }
-        let dzdx = (h(SLOPE_SPAN, 0.0)? - h(-SLOPE_SPAN, 0.0)?) / (2.0 * SLOPE_SPAN);
-        let dzdy = (h(0.0, SLOPE_SPAN)? - h(0.0, -SLOPE_SPAN)?) / (2.0 * SLOPE_SPAN);
-        let length = (dzdx * dzdx + dzdy * dzdy + 1.0).sqrt();
-        let normal = [-dzdx / length, -dzdy / length, 1.0 / length];
-        // Une cellule sans matière déclarée : de la terre, la plus courante de la Mojave.
-        Some((heights.material_at(point[0], point[1]).unwrap_or(1), normal))
-    }
-
     /// L'éclair à la bouche de l'arme du joueur.
     pub(crate) fn muzzle_flash(&mut self, eye: [f32; 3], forward: [f32; 3]) {
         let Some(renderer) = self.renderer.as_mut() else { return };
@@ -153,10 +100,7 @@ impl App {
                 let resident = self.scene.machine.facts_of(target).is_some();
                 (distance, if resident { Stop::Resident } else { Stop::Object })
             }
-            Struck::Scenery(distance) => {
-                let at = std::array::from_fn(|k| eye[k] + direction[k] * distance);
-                (distance, Stop::Scenery { ground: self.ground_under(at) })
-            }
+            Struck::Scenery(distance, normal, material) => (distance, Stop::Scenery { normal, material }),
             Struck::Nothing => return,
         };
         let Some(renderer) = self.renderer.as_mut() else { return };
@@ -175,7 +119,8 @@ mod tests {
 
     #[test]
     fn a_shot_into_water_only_splashes_at_the_surface() {
-        let s = splash([0.0, 0.0, 100.0], DOWN, 200.0, Stop::Scenery { ground: None }, Some(20.0));
+        let rock = Stop::Scenery { normal: [0.0, 0.0, 1.0], material: None };
+        let s = splash([0.0, 0.0, 100.0], DOWN, 200.0, rock, Some(20.0));
         assert_eq!(s.kind, Effect::Water);
         assert!((s.at[2] - 20.0).abs() < 1e-4 && (s.at[0] - 60.0).abs() < 1e-3);
         assert!(!s.mark);
@@ -189,11 +134,12 @@ mod tests {
     }
 
     #[test]
-    fn the_ground_gives_its_material_and_slope() {
+    fn the_ground_gives_its_material_and_the_face_its_normal() {
         let slope = [0.0, 0.6, 0.8];
-        let s = splash([0.0, 0.0, 100.0], DOWN, 50.0, Stop::Scenery { ground: Some((9, slope)) }, None);
+        let s = splash([0.0, 0.0, 100.0], DOWN, 50.0, Stop::Scenery { normal: slope, material: Some(9) }, None);
         assert_eq!((s.kind, s.normal, s.mark), (Effect::Wood, slope, true));
-        let rock = splash([0.0, 0.0, 100.0], DOWN, 50.0, Stop::Scenery { ground: None }, None);
-        assert_eq!((rock.kind, rock.normal), (Effect::Stone, [-0.6, -0.0, 0.8]));
+        let wall = [-1.0, 0.0, 0.0];
+        let rock = splash([0.0, 0.0, 100.0], DOWN, 50.0, Stop::Scenery { normal: wall, material: None }, None);
+        assert_eq!((rock.kind, rock.normal), (Effect::Stone, wall));
     }
 }

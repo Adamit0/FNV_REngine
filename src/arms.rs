@@ -39,8 +39,9 @@ pub(crate) struct Trigger {
 pub(crate) enum Struck {
     /// Une référence : un objet, ou quelqu'un.
     Reference(u32, f32),
-    /// Le décor, à cette distance.
-    Scenery(f32),
+    /// Le décor, à cette distance : la normale de la face touchée, tournée vers le tireur, et
+    /// la matière Havok quand c'est le relief (une coque du décor n'en porte pas).
+    Scenery(f32, [f32; 3], Option<u8>),
     Nothing,
 }
 
@@ -212,7 +213,7 @@ impl App {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
                     self.scene.machine.hit(target, player, form);
                 }
-                Struck::Scenery(distance) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
+                Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
                 Struck::Nothing => {}
             }
             self.show_impact(eye, direction, &struck);
@@ -252,13 +253,11 @@ impl App {
 
     /// Ce qu'un rayon rencontre en premier : le décor, un objet, ou quelqu'un.
     fn trace(&self, eye: [f32; 3], direction: [f32; 3]) -> Struck {
-        // Le décor, puis le relief, qui arrête aussi les balles (voir `impacts::ground_hit`).
-        let wall = self.scene.solid().ray(eye, direction, SHOT_RANGE);
-        let wall = match self.ground_hit(eye, direction, wall.unwrap_or(SHOT_RANGE)) {
-            Some(ground) => Some(ground),
-            None => wall,
-        };
-        let range = wall.unwrap_or(SHOT_RANGE);
+        // Le décor et, dehors, le relief : les deux arrêtent les balles. Le rayon contre les
+        // triangles du terrain est celui d'Adamit0 (`CollisionWorld::ray_surface`).
+        let ground = (self.scene.here == 0).then_some(&self.scene.heights);
+        let wall = self.scene.solid().ray_surface(eye, direction, SHOT_RANGE, ground);
+        let range = wall.map_or(SHOT_RANGE, |hit| hit.0);
         let hidden = &self.hidden;
         let mut best = self
             .scene
@@ -279,7 +278,7 @@ impl App {
         }
         match (best, wall) {
             (Some((distance, form)), _) => Struck::Reference(form, distance),
-            (None, Some(distance)) => Struck::Scenery(distance),
+            (None, Some((distance, normal, material))) => Struck::Scenery(distance, normal, material),
             (None, None) => Struck::Nothing,
         }
     }
