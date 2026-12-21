@@ -521,7 +521,7 @@ CONTRÔLES
   dans les menus     flèches ou ZS pour se déplacer, Entrée pour valider,
                      souris et clic gauche également
   pendant l'intro    Échap, Espace, Entrée ou clic gauche pour passer
-  au réveil          Espace, Entrée ou clic gauche pour avancer, Échap pour passer
+  au réveil          Espace, Entrée, E ou clic gauche pour passer une réplique
                      saisir le nom au clavier, puis valider par Entrée
   Échap              ouvrir le menu pause, ou revenir au jeu
   Tab                ouvrir le Pip-Boy, ou revenir au jeu

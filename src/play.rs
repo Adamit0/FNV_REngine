@@ -945,7 +945,7 @@ impl App {
         self.after_talk(true);
     }
 
-    /// Un clic, tant qu'un menu de la parole est ouvert. Rend `true` s'il l'est.
+    /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
         if self.menu.terminal.is_some() {
             if let Some(i) = self.menu.talk_at(self.cursor)
@@ -979,7 +979,9 @@ impl App {
             return true;
         }
         if !self.talk_menu_open() {
-            return false;
+            // Au lit, les SayTo se disent en sous-titre, sans ouvrir de menu.
+            // Debout, le clic reste à l'arme, même si quelqu'un parle.
+            return self.wake.is_some() && self.talk_key(KeyCode::Space);
         }
         let hit = self.menu.talk_at(self.cursor);
         if let Some((owner, _)) = self.message_box.as_ref() {
