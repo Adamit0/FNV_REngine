@@ -72,6 +72,8 @@ struct State {
     yaw: f32,
     pitch: f32,
     god: bool,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    greeted: HashMap<u32, u32>,
     day: u32,
     hour: f32,
     /// Seuls les sièges attribués par les scripts sont lus par les conditions.
@@ -491,6 +493,7 @@ mod tests {
             yaw: 123.,
             pitch: -40.,
             god: false,
+            greeted: HashMap::new(),
             day: 2,
             hour: 13.75,
             resident_seats: HashMap::from([(14, 802)]),
@@ -538,6 +541,9 @@ mod tests {
         assert!(old.question.is_none());
         assert!(!old.in_bed && old.name_entry.is_none());
         assert!(decode(data, &esm).is_err());
+        state.greeted.insert(11, 70);
+        let again = decode(native(&state, &shot, None).unwrap(), &esm).unwrap();
+        assert_eq!(again.state.greeted, state.greeted);
         state.feet[0] = f32::NAN;
         assert!(native(&state, &shot, None).is_err());
     }
@@ -727,6 +733,7 @@ impl App {
         let state = State {
             feet,
             god,
+            greeted: self.greeted.clone(),
             cell: self.scene.here,
             yaw,
             pitch,
@@ -917,6 +924,7 @@ impl App {
         self.wake = None;
         self.saves.elapsed = s.elapsed as f64;
         self.hidden = s.hidden;
+        self.greeted = s.greeted;
         if s.radio.is_none() {
             self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
         }

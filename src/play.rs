@@ -207,7 +207,9 @@ impl App {
                     dialogue.say(speaker, topic, target);
                 }
             }
-            Effect::Converse { speaker, target, topic } => self.converse(speaker, target, topic),
+            Effect::Converse { speaker, target, topic } => {
+                self.converse(speaker, target, topic);
+            }
             Effect::Reconsider(actor) => self.reconsider(actor),
             Effect::Ask { message, owner } => {
                 let contents = &self.scene.contents;
@@ -816,13 +818,15 @@ impl App {
         self.scene.machine.set_traits(self.character.traits.clone());
     }
 
-    fn converse(&mut self, speaker: u32, target: u32, topic: u32) {
-        let Some(vfs) = self.vfs.clone() else { return };
-        let Some(dialogue) = self.dialogue.as_mut() else { return };
+    fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {
+        let Some(vfs) = self.vfs.clone() else { return false };
+        let Some(dialogue) = self.dialogue.as_mut() else { return false };
         let contents = self.scene.contents.clone();
-        if dialogue.converse(speaker, target, topic, &contents, &mut self.scene.machine, &vfs) {
-            self.set_mouse_capture(false);
+        if !dialogue.converse(speaker, target, topic, &contents, &mut self.scene.machine, &vfs) {
+            return false;
         }
+        self.set_mouse_capture(false);
+        true
     }
 
     /// Fait avancer la parole : phrase en cours, `SayTo` en attente, voix.
@@ -1137,14 +1141,25 @@ impl App {
         if let Some(cast) = self.scene.cast_here() {
             cast.direct(actor, goal);
         }
+        let talk = self.should_greet(actor, chosen, pack.kind);
         self.directed.insert(actor, Directed {
             package: chosen,
             goal: goal.unwrap_or([f32::NAN; 3]),
             target,
             furniture,
-            talk: pack.kind == package::DIALOGUE,
+            talk,
             arrived: seated || goal.is_none(),
         });
+    }
+
+    /// Reconstituer la même consigne ne doit pas rouvrir le dialogue en
+    /// sortant du menu. Une autre consigne met fin à cette salutation.
+    fn should_greet(&mut self, actor: u32, chosen: u32, kind: u8) -> bool {
+        if self.greeted.get(&actor) == Some(&chosen) {
+            return false;
+        }
+        self.greeted.remove(&actor);
+        kind == package::DIALOGUE
     }
 
     /// Tous les habitants de la pièce réévaluent leurs paquets : une étape de quête vient de
@@ -1182,13 +1197,15 @@ impl App {
                 let d = (position[0] - player[0]).hypot(position[1] - player[1]);
                 if d < ADDRESS {
                     directed.talk = false;
-                    talk.push(actor);
+                    talk.push((actor, directed.package));
                 }
             }
         }
-        for actor in talk {
+        for (actor, package) in talk {
             let player = self.scene.machine.player_form();
-            self.converse(actor, player, 0);
+            if self.converse(actor, player, 0) {
+                self.greeted.insert(actor, package);
+            }
         }
     }
 
@@ -1267,5 +1284,25 @@ impl App {
             let player = self.scene.machine.player_form();
             self.scene.machine.sit(player, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_greeting_belongs_to_one_actor_and_one_order() {
+        let mut app = App::new(crate::Options::default());
+        assert!(app.should_greet(1, 70, package::DIALOGUE));
+        // Avoir reçu la consigne ne signifie pas avoir parlé.
+        assert!(app.should_greet(1, 70, package::DIALOGUE));
+        app.greeted.insert(1, 70);
+        assert!(!app.should_greet(1, 70, package::DIALOGUE));
+        assert!(app.should_greet(2, 70, package::DIALOGUE));
+        assert!(!app.should_greet(1, 80, package::TRAVEL));
+        assert!(app.should_greet(1, 70, package::DIALOGUE));
+        app.greeted.insert(1, 70);
+        assert!(app.should_greet(1, 71, package::DIALOGUE));
     }
 }
