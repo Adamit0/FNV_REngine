@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Notes et holodisques
+
+[Préversion v0.3.0-notes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-notes.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/630865907b85458b1872a855529c3b36a1691f2b)
+
+Le Pip-Boy affiche le contenu des notes, leurs illustrations et la transcription des holodisques. Les 847 textes français non vides tiennent en largeur et les 558 textes longs se lisent jusqu’à la dernière ligne. Les neuf bandes ayant une voix identifiable regroupent 79 phrases, soit 5 min 24 s.
+
+- [Windows x64, ZIP](v0.3.0-notes.1/REngine-Notes-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-notes.1/REngine-Notes-Linux-x64.tar.gz)
+- [Guide des notes, PDF](v0.3.0-notes.1/Notes-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-notes.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part. Lancez le programme avec `--play --sans-intro --save-dir Essai --menu notes --commande "additem 000842e0"`. Entrée lance ou arrête la voix. Espace affiche sa transcription.
+
+Les programmes incluent le travail de Pain jusqu’à [9acfe74](https://github.com/PainDe0Mie/FNV_REngine/commit/9acfe742be4940063f22fc9dc0f7f001073047fd) puis [les notes](https://github.com/Adamit0/FNV_REngine/commit/dd4955fa7749befb6f1dfd8b2f4d95184884ca71) et [les holodisques](https://github.com/Adamit0/FNV_REngine/commit/630865907b85458b1872a855529c3b36a1691f2b) dans cet ordre. La branche `feat/holodisques` contient les deux.
+
+Préversion non signée, sans données du jeu. Il faut votre propre installation. Essais sur un jeu français partiel, sous Linux et avec Windows sous Wine. Windows natif, l’écoute sur haut-parleurs et les autres langues restent à vérifier.
+
 ## Voix et réglages
 
 [Préversion v0.3.0-voix.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-voix.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/225b50265da2805aeee1c5959d441f4c3b499d2f)
