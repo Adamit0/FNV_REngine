@@ -41,17 +41,72 @@ impl MessageView {
         // Le corps (DESC) et le titre (FULL) sont indépendants. Quand il n'y a
         // qu'un titre, il tient lieu de question, comme pour le choix du sexe.
         let (title, text) = match esm.messages.get(&id) {
-            Some(body) => (entry.title.clone(), body.clone()),
-            None => (String::new(), entry.title.clone()),
+            Some(body) => (control_labels(esm, &entry.title), control_labels(esm, body)),
+            None => (String::new(), control_labels(esm, &entry.title)),
         };
         // Sans ITXT la boîte attend tout de même une réponse, de rang zéro.
         let buttons = if entry.buttons.is_empty() {
             vec![esm.text("sOK", "OK").to_owned()]
         } else {
-            entry.buttons.clone()
+            entry.buttons.iter().map(|s| control_labels(esm, s)).collect()
         };
         Some(Self { form: id, title, text, buttons, ..Self::default() })
     }
+}
+
+/// Les MESG citent une commande par son nom, avec ou sans tiret. Les touches
+/// physiques du jeu sont fixes, leur gravure dépend de la langue du clavier
+/// (le GMST sKBW vaut par exemple Z en français). Jamais de seconde expansion.
+pub fn control_labels(esm: &crate::formats::esm::EsmContents, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for part in text.split_inclusive(';') {
+        let Some((prefix, name)) = part.strip_suffix(';').and_then(|s| s.rsplit_once('&')) else {
+            out.push_str(part);
+            continue;
+        };
+        let key = name.strip_prefix('-').unwrap_or(name).to_ascii_lowercase();
+        let label = match key.as_str() {
+            "suactnforward" => esm.text("sKBW", "W"),
+            "suactnback" => esm.text("sKBS", "S"),
+            "suactnsldleft" => esm.text("sKBA", "A"),
+            "suactnsldright" => esm.text("sKBD", "D"),
+            "suactnactivate" | "skbe" => esm.text("sKBE", "E"),
+            "suactntogglepov" | "skbf" => esm.text("sKBF", "F"),
+            "suactnrdyitem" => esm.text("sKBR", "R"),
+            "suactnmenumode" => esm.text("sKBTab", "Tab"),
+            "suactnquicksave" => esm.text("sKBF5", "F5"),
+            "suactnquickload" => esm.text("sKBF9", "F9"),
+            "suactnjump" | "skbspace" => esm.text("sKBSpace", "Space"),
+            "suactnrun" => esm.text("sKBLShift", "Shift"),
+            "suactnuse" | "smouseleftbutton" => esm.text("sMouseLeftButton", "LMB"),
+            "smouserightbutton" => esm.text("sMouseRightButton", "RMB"),
+            "sdevicemouse" => esm.text(&key, "Mouse"),
+            "sxbabtn" => esm.text(&key, "A"),
+            "sxbbbtn" => esm.text(&key, "B"),
+            "sxbxbtn" => esm.text(&key, "X"),
+            "sxblstick" => esm.text(&key, "LS"),
+            "sxbrstick" => esm.text(&key, "RS"),
+            "sxbrbumper" => esm.text(&key, "RB"),
+            "sxbdpad" => esm.text(&key, "D-Pad"),
+            "sxbdpadup" => esm.text(&key, "D-Pad Up"),
+            // Une action sans touche dans le moteur garde son nom, sans crochets.
+            _ if key.starts_with("suactn") && esm.texts.get(&key).is_some_and(|s| !s.is_empty()) => {
+                out.push_str(prefix);
+                out.push_str(&esm.texts[&key]);
+                continue;
+            }
+            _ => "",
+        };
+        if label.is_empty() {
+            out.push_str(part);
+        } else {
+            out.push_str(prefix);
+            out.push('[');
+            out.push_str(label);
+            out.push(']');
+        }
+    }
+    out
 }
 
 /// Le nombre de sujets visibles avant que la liste ne défile.
@@ -227,6 +282,32 @@ pub(super) fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize
 mod tests {
     use super::*;
     use crate::formats::esm::{self, EsmContents, MessageBox};
+
+    #[test]
+    fn controls_use_local_key_names_even_when_adjacent() {
+        let mut esm = EsmContents::default();
+        esm.texts.insert("skbw".into(), "Z".into());
+        esm.texts.insert("skba".into(), "Q".into());
+        esm.messages.insert(7, "Déplacer &-sUActnForward;&suactnsldLEFT; et &sUActnMenuMode;.".into());
+        esm.message_boxes.insert(7, MessageBox {
+            title: "&sKbF;".into(),
+            buttons: vec!["Valider &-sUActnActivate;".into()],
+        });
+        let view = MessageView::from_message(&esm, 7).unwrap();
+        assert_eq!(view.title, "[F]");
+        assert_eq!(view.text, "Déplacer [Z][Q] et [Tab].");
+        assert_eq!(view.buttons, ["Valider [E]"]);
+        assert!(esm.messages[&7].contains("&-sUActnForward;"));
+    }
+
+    #[test]
+    fn unbound_actions_and_unrelated_text_are_not_keys() {
+        let mut esm = EsmContents::default();
+        esm.texts.insert("suactngrab".into(), "Saisir".into());
+        esm.texts.insert("skbspace".into(), "&skbf;".into());
+        let line = "Été & hiver &sUActnGrab; &inconnu; &skbspace; &sUActnUse";
+        assert_eq!(control_labels(&esm, line), "Été & hiver Saisir &inconnu; [&skbf;] &sUActnUse");
+    }
 
     #[test]
     fn a_notice_without_buttons_waits_for_the_local_confirmation() {

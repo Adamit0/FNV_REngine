@@ -2844,7 +2844,9 @@ impl App {
                 continue;
             }
             match effect {
-                game::script::Effect::Message(text) => self.console.print(text),
+                game::script::Effect::Message(text) => {
+                    self.console.print(game::talk::control_labels(&self.scene.contents, &text));
+                }
                 // La référence cesse d'être visable et de penser — la machine s'en charge — mais
                 // son maillage reste dessiné : le renderer groupe ses instances par modèle et ne
                 // sait pas encore en retrouver une par son FormID.
