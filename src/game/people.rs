@@ -61,6 +61,8 @@ const SEATED_REACH: f32 = 700.0;
 ///
 /// Un demi-tour prend donc un peu plus d'une seconde. Tourner instantanément se remarque
 /// immédiatement : le personnage pivote d'un bloc à chaque virage du chemin.
+/// Une poursuite va plus vite que la marche : l'animation de marche suit, faute de course.
+const HUNT_PACE: f32 = 1.6;
 const TURN_RATE: f32 = 2.8;
 
 /// Écart de cap au-delà duquel on tourne sur place au lieu d'avancer, en radians.
@@ -234,6 +236,8 @@ pub struct Person {
     ground: Option<u32>,
     /// Graine propre, pour que ses tirages soient les siens et restent reproductibles.
     seed: u32,
+    /// Le point qu'il poursuit en combat, droit devant lui, plan de marche ou non.
+    hunting: Option<[f32; 3]>,
 }
 
 impl Person {
@@ -263,6 +267,7 @@ impl Person {
             wait: 0.0,
             ground: None,
             seed,
+            hunting: None,
         }
     }
 
@@ -301,6 +306,39 @@ impl Person {
         self.path.clear();
         self.at = 0;
         true
+    }
+
+    /// Un pas de poursuite vers `goal`, en ligne droite.
+    ///
+    /// Le plan de marche du jeu ne couvre pas tout : à Goodsprings, les geckos du puits n'ont
+    /// aucun chemin jusqu'au joueur qui arrive par la colline. Une poursuite suit donc le plan
+    /// tant qu'il la porte, et sinon glisse sa hauteur vers celle de la cible, comme le retour
+    /// au plan d'un habitant qui se lève (voir `Crowd::stride`).
+    fn hunt(&mut self, nav: &Navigation, goal: [f32; 3], pace: f32, dt: f32) {
+        let to = [goal[0] - self.position[0], goal[1] - self.position[1]];
+        let far = to[0].hypot(to[1]);
+        let want = to[0].atan2(to[1]);
+        let turn = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
+        if far <= ARRIVED || turn.abs() > FACING {
+            self.speed = 0.0;
+            return;
+        }
+        self.speed = pace;
+        let step = (pace * dt).min(far);
+        let (sin, cos) = self.yaw.sin_cos();
+        let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
+        match self.ground.and_then(|from| nav.step(from, next)) {
+            Some((triangle, height)) => {
+                self.ground = Some(triangle);
+                self.position = [next[0], next[1], height];
+            }
+            None => {
+                self.ground = nav.locate(next);
+                let height = next[2] + (goal[2] - next[2]) * step / far;
+                self.position = [next[0], next[1], height];
+            }
+        }
     }
 
     /// Avance d'un pas de temps à l'allure donnée, et dit s'il a bougé.
@@ -681,6 +719,38 @@ impl Crowd {
         true
     }
 
+    /// Lance l'habitant de cette référence à la poursuite de `goal`, ou l'arrête là où il est.
+    /// Voir [`Person::hunt`].
+    pub fn hunt(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
+        let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) else {
+            return false;
+        };
+        if goal.is_some() && self.people[number].hunting.is_none() {
+            // Il quitte sa place et son occupation pour se battre.
+            self.release(number);
+            self.people[number].direct(Errand::Still);
+        }
+        let who = &mut self.people[number];
+        who.hunting = goal;
+        if goal.is_none() {
+            who.speed = 0.0;
+        }
+        true
+    }
+
+    /// Tourne l'habitant de cette référence vers `point`, à l'allure d'un pas tournant, et dit
+    /// s'il lui fait face.
+    pub fn face(&mut self, reference: u32, point: [f32; 3], dt: f32) -> bool {
+        let Some(person) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else {
+            return false;
+        };
+        let to = [point[0] - person.position[0], point[1] - person.position[1]];
+        let want = to[0].atan2(to[1]);
+        let turn = (want - person.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        person.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
+        turn.abs() <= FACING
+    }
+
     pub fn people(&self) -> &[Person] {
         &self.people
     }
@@ -785,6 +855,12 @@ impl Crowd {
                 continue;
             }
             if self.settle(number, dt) {
+                continue;
+            }
+            if let Some(goal) = self.people[number].hunting {
+                let person = &mut self.people[number];
+                person.hunt(nav, goal, pace * HUNT_PACE, dt);
+                walking += person.is_walking() as usize;
                 continue;
             }
             if self.stride(number, nav, pace, dt) {

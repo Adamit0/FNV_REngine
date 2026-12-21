@@ -1207,6 +1207,9 @@ impl Machine {
                 self.call_arms(func, on, values)
             }
 
+            // --- Le combat : voir `combat`. ---
+            Func::StartCombat | Func::StopCombat => self.call_combat(func, on, values),
+
             // Reconnue, pas tenue : rend 0, et le dit une fois.
             other => self.unmet(other),
         }
@@ -1834,7 +1837,7 @@ mod tests {
     #[test]
     fn the_report_measures_coverage_over_real_calls() {
         let esm = plugin(
-            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nStartCombat player\nend\n",
+            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nStopCombatAlarmOnActor\nend\n",
             &[],
         );
         let machine = Machine::load(&esm);

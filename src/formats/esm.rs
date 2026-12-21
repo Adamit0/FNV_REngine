@@ -788,6 +788,9 @@ pub struct ActorStats {
     pub player_mult: bool,
     pub min_level: u16,
     pub max_level: u16,
+    /// Les dégâts d'une attaque de créature, à mains nues ou à crocs (`DATA`+8 d'un `CREA`) ;
+    /// 0 pour un personnage, qui frappe avec son arme.
+    pub attack_damage: i16,
 }
 
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
@@ -2928,8 +2931,12 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             (false, 7..) => (u32_at(d, 0) as i32, d[6]),
             _ => return None,
         };
+        let attack_damage = match (creature, d.len()) {
+            (true, 10..) => u16_at(d, 8) as i16,
+            _ => 0,
+        };
         Some(ActorStats {
-            base_health, endurance, level: word(8),
+            base_health, endurance, level: word(8), attack_damage,
             auto_calc: flags & 0x10 != 0, player_mult: flags & 0x80 != 0,
             min_level: word(10), max_level: word(12),
         })

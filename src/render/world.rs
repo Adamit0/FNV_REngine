@@ -1063,6 +1063,16 @@ impl Cast {
         self.crowd.direct(reference, goal, &self.navigation)
     }
 
+    /// Lance un habitant à la poursuite d'un point, ou l'arrête : voir [`Crowd::hunt`].
+    pub fn hunt(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
+        self.crowd.hunt(reference, goal)
+    }
+
+    /// Tourne un habitant vers un point : voir [`Crowd::face`].
+    pub fn face(&mut self, reference: u32, point: [f32; 3], dt: f32) -> bool {
+        self.crowd.face(reference, point, dt)
+    }
+
     /// Fait vivre les habitants proches du joueur, et dit combien le sont.
     ///
     /// Deux régimes : la **distribution**, qui réinstalle les géométries et ne se produit que

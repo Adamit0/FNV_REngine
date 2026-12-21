@@ -1,6 +1,6 @@
 //! Les PV appartiennent à la référence placée. Deux geckos d'une même base
 //! partagent leurs statistiques, jamais leurs blessures.
-use super::{Context, Effect, EsmContents, Event, Machine, Step};
+use super::{Context, Effect, EsmContents, Event, Func, Machine, Step, Value};
 use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Combat {
@@ -13,6 +13,9 @@ pub(super) struct Combat {
     level_mult: f32,
     deaths: VecDeque<(u32, u32, bool)>,
     executing: bool,
+    /// Qui se bat contre qui : l'acteur, et sa cible. Le joueur n'y figure jamais comme
+    /// acteur — il se bat quand il tire.
+    fighting: HashMap<u32, u32>,
 }
 
 impl Combat {
@@ -27,6 +30,7 @@ impl Combat {
             level_mult: esm.setting("fAVDNPCHealthLevelMult", 5.),
             deaths: VecDeque::new(),
             executing: false,
+            fighting: HashMap::new(),
         }
     }
 }
@@ -131,6 +135,25 @@ impl Machine {
     pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) {
         // App::fire appelle hit par projectile. TODO : localisation, DT et DR.
         let damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
+        self.apply_damage(target, attacker, damage);
+    }
+
+    /// Un coup porté par un habitant : son arme, ou ses crocs quand `weapon` vaut 0, avec les
+    /// dégâts que le moteur a comptés. Les blocs `OnHit` et `OnHitWith` partent comme pour un
+    /// tir du joueur.
+    pub fn strike(&mut self, target: u32, attacker: u32, weapon: u32, damage: f32) {
+        if !self.can_target(target) {
+            return;
+        }
+        self.budget = self.budget.max(1);
+        self.fire_matching(target, Event::OnHit, attacker, attacker);
+        if weapon != 0 {
+            self.fire_matching(target, Event::OnHitWith, weapon, attacker);
+        }
+        self.apply_damage(target, attacker, damage);
+    }
+
+    fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) {
         if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
             return;
         }
@@ -148,6 +171,68 @@ impl Machine {
                 hp - damage
             ));
         }
+        // Qui survit à un coup riposte, même s'il n'en voulait à personne : c'est ce qui fait
+        // tourner Sunny Smiles contre le joueur qui lui tire dessus.
+        if attacker != 0 && self.can_target(target) {
+            self.start_combat(target, attacker);
+        }
+    }
+
+    /// Ceux qui se battent, et contre qui : `(acteur, cible)`, dans un ordre stable.
+    pub fn fighters(&self) -> Vec<(u32, u32)> {
+        let mut fighters: Vec<(u32, u32)> = self.combat.fighting.iter().map(|(&a, &t)| (a, t)).collect();
+        fighters.sort_unstable();
+        fighters
+    }
+
+    pub fn combat_target(&self, actor: u32) -> Option<u32> {
+        self.combat.fighting.get(&actor).copied()
+    }
+
+    /// Cet habitant attaque le joueur à vue : une créature agressive, un membre d'une faction
+    /// ennemie du joueur. Voir [`Machine::hostile_to`].
+    pub fn hostile_to_player(&self, actor: u32) -> bool {
+        self.hostile_to(actor, self.player_form)
+    }
+
+    /// `actor` se met à attaquer `target`. Le bloc `OnStartCombat` de son script part la
+    /// première fois, pas quand il change de cible.
+    pub fn start_combat(&mut self, actor: u32, target: u32) {
+        if actor == target || actor == self.player_form || target == 0 || !self.can_target(actor) || !self.can_target(target) {
+            return;
+        }
+        match self.combat.fighting.insert(actor, target) {
+            Some(previous) if previous == target => return,
+            Some(_) => return self.combat_log(format!("{actor:08X} se retourne contre {target:08X}.")),
+            None => {}
+        }
+        self.combat_log(format!("{actor:08X} attaque {target:08X}."));
+        self.budget = self.budget.max(1);
+        self.fire_matching(actor, Event::OnStartCombat, target, target);
+    }
+
+    /// `actor` cesse de se battre, et son bloc `OnCombatEnd` part.
+    pub fn stop_combat(&mut self, actor: u32) {
+        if self.combat.fighting.remove(&actor).is_none() {
+            return;
+        }
+        self.combat_log(format!("{actor:08X} cesse le combat."));
+        self.budget = self.budget.max(1);
+        self.fire_matching(actor, Event::OnCombatEnd, 0, 0);
+    }
+
+    /// `StartCombat` et `StopCombat`. Sans cible, `StartCombat` vise le joueur : c'est l'usage
+    /// des scripts du jeu (`StartCombat player`), et le seul sens d'un appel nu.
+    pub(super) fn call_combat(&mut self, func: Func, on: u32, values: &[Value]) -> Value {
+        match func {
+            Func::StartCombat => {
+                let target = values.first().map(|v| v.form()).filter(|&f| f != 0).unwrap_or(self.player_form);
+                self.start_combat(on, target);
+            }
+            Func::StopCombat => self.stop_combat(on),
+            _ => {}
+        }
+        Value::ZERO
     }
 
     // AIDT et FACT/XNAM donnent la relation initiale. Par exemple la faction
@@ -196,6 +281,8 @@ impl Machine {
         let murder =
             !actor.creature && killer != 0 && killer != target && !self.hostile_to(target, killer);
         self.combat.health.insert(target, 0.);
+        // Un mort ne se bat plus ; ceux qui le visaient s'en rendront compte à leur tour.
+        self.combat.fighting.remove(&target);
         self.combat.deaths.push_back((target, killer, murder));
         self.combat_log(format!("{target:08X} meurt (0 PV)."));
     }
@@ -329,6 +416,7 @@ mod tests {
                     player_mult: true,
                     min_level: 3,
                     max_level: 6,
+                    ..Default::default()
                 }),
                 ..npc()
             },
@@ -533,5 +621,44 @@ mod tests {
         assert_eq!(count(&m), 2.);
         assert_eq!(m.quests()[&quest].stage, 50);
         assert!(m.quests()[&quest].objectives_completed.contains(&30));
+    }
+
+    /// Un habitant blessé riposte contre qui l'a touché, une seule fois ; un mort ne se bat plus.
+    #[test]
+    fn a_wounded_actor_fights_back_until_it_dies() {
+        let mut m = fixture(npc(), "scn T\nshort started\nbegin OnStartCombat\nset started to started + 1\nend\n");
+        let player = m.player_form();
+        m.hit(TARGET, player, GUN);
+        assert_eq!(m.combat_target(TARGET), Some(player));
+        m.start_combat(TARGET, player);
+        assert_eq!(m.fighters(), vec![(TARGET, player)], "un second départ ne double rien");
+        m.hit(TARGET, player, GUN);
+        assert_eq!(m.health_value(TARGET, false), 0.0);
+        assert_eq!(m.combat_target(TARGET), None, "mort, il ne se bat plus");
+    }
+
+    /// `StartCombat` sans cible vise le joueur ; `StopCombat` y met fin.
+    #[test]
+    fn scripts_start_and_stop_combat() {
+        let mut m = fixture(npc(), "");
+        let player = m.player_form();
+        m.call_combat(Func::StartCombat, TARGET, &[]);
+        assert_eq!(m.combat_target(TARGET), Some(player));
+        m.call_combat(Func::StartCombat, TARGET, &[Value::Ref(SECOND)]);
+        assert_eq!(m.combat_target(TARGET), Some(SECOND), "il change de cible");
+        m.call_combat(Func::StopCombat, TARGET, &[]);
+        assert!(m.fighters().is_empty());
+        // Le joueur ne figure jamais comme acteur, ni un mort comme cible.
+        m.start_combat(player, TARGET);
+        assert!(m.fighters().is_empty());
+    }
+
+    /// Un coup de créature porte ses propres dégâts, sans arme.
+    #[test]
+    fn a_creature_strike_uses_its_own_damage() {
+        let mut m = fixture(npc(), "");
+        m.strike(TARGET, SECOND, 0, 3.);
+        assert_eq!(m.health_value(TARGET, false), 5.);
+        assert_eq!(m.combat_target(TARGET), Some(SECOND));
     }
 }

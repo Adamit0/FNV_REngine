@@ -261,8 +261,8 @@ const TABLE: &[(&str, Func, Support)] = &[
     // Reconnues seulement.
     ("setenemy", Func::SetEnemy, Support::Pending("les factions ne s'affrontent pas encore")),
     ("setally", Func::SetAlly, Support::Pending("les factions ne s'affrontent pas encore")),
-    ("startcombat", Func::StartCombat, Support::Pending("pas de combat")),
-    ("stopcombat", Func::StopCombat, Support::Pending("pas de combat")),
+    ("startcombat", Func::StartCombat, Support::Kept),
+    ("stopcombat", Func::StopCombat, Support::Kept),
     ("getdead", Func::GetDead, Support::Kept),
     ("gethealthpercentage", Func::GetHealthPercentage, Support::Kept),
     ("kill", Func::Kill, Support::Kept),
@@ -436,8 +436,8 @@ mod tests {
     #[test]
     fn a_pending_function_says_what_is_missing() {
         let vocabulary = Vocabulary::default();
-        let Some((_, Support::Pending(reason))) = vocabulary.look_up("StartCombat") else {
-            panic!("StartCombat ne devrait pas être tenue tant que le combat n'existe pas");
+        let Some((_, Support::Pending(reason))) = vocabulary.look_up("StopCombatAlarmOnActor") else {
+            panic!("StopCombatAlarmOnActor ne devrait pas être tenue tant que l'alarme n'existe pas");
         };
         assert!(!reason.is_empty());
     }

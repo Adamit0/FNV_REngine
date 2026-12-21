@@ -53,6 +53,7 @@
 //! ```
 
 mod arms;
+mod hostiles;
 mod third_person;
 mod audio;
 mod formats;
@@ -1504,6 +1505,8 @@ struct App {
     mirror: Option<play::Mirror>,
     /// La détente : cadence, rechargement, feu continu.
     trigger: arms::Trigger,
+    /// Les habitants qui se battent : leur arme, leur cadence, leur poursuite.
+    hostiles: hostiles::Hostiles,
     /// Vue à la troisième personne (touche F, console `vue`).
     third_person: bool,
     /// Rotation de la caméra autour du joueur dans cette vue, en radians (console `vue <angle>`).
@@ -1558,6 +1561,7 @@ impl App {
             choice: None,
             mirror: None,
             trigger: arms::Trigger::default(),
+            hostiles: hostiles::Hostiles::default(),
             third_person: false,
             orbit: 0.0,
             avatar: render::avatar::Avatar::new(),
@@ -3339,6 +3343,7 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+            self.tick_hostiles(dt);
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
         if running && !self.talk_menu_open() {
