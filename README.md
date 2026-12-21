@@ -1,5 +1,20 @@
 # REngine pour Windows et Linux x64
 
+## Terminaux et mains en vue subjective
+
+[Préversion v0.3.0-terminaux.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-terminaux.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/0675d622620672ee31ad260aa220cfde77539a4e)
+
+Appuyez sur E face à un terminal déverrouillé pour parcourir ses dossiers et ses notes. Échap remonte d’un niveau. Les entrées à condition ou à effet restent masquées. Les mains nues en vue subjective reprennent aussi la teinte du personnage. Cette version conserve le réglage de qualité des modèles.
+
+- [Windows x64, ZIP](v0.3.0-terminaux.1/REngine-Terminaux-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-terminaux.1/REngine-Terminaux-Linux-x64.tar.gz)
+- [Guide d’essai, PDF](v0.3.0-terminaux.1/Terminaux-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-terminaux.1/SHA256SUMS.txt)
+
+Les deux changements se relisent séparément sur la base 04b51ee de PainDe0Mie. [Terminaux](https://github.com/Adamit0/FNV_REngine/commit/fd8f6bc26e09737054e50111dc6b0fc6a5ac0668) · [Mains](https://github.com/Adamit0/FNV_REngine/commit/1e7609414f87783ddd04adc0f324cf312eecc3c0).
+
+Préversion non signée, sans fichiers du jeu. Utilisez votre installation personnelle. Les contrôles portent sur une sélection française, Linux et Wine. Windows natif reste à vérifier. Le réticule peut sélectionner un meuble voisin. Le guide propose deux angles testés.
+
 ## Modèles et coiffures
 
 [Préversion v0.3.0-modeles.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-modeles.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/9f6010c86027372108660b4d0c5937cacb9b1110)
