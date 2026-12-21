@@ -1,5 +1,18 @@
 # REngine pour Windows et Linux x64
 
+## Chargement des scènes
+
+[Préversion v0.3.0-scenes.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-scenes.1) · [Sources de la version réunie](https://github.com/Adamit0/FNV_REngine/tree/545bc1e31dfc0930add6119f9d5f225d1774889a)
+
+Cette version reprend la [base 1954146 de Pain](https://github.com/PainDe0Mie/FNV_REngine/commit/1954146c2827465199bb461d4a1d50dbb8fe4b8e). Elle [décompresse les reliefs par lots](https://github.com/Adamit0/FNV_REngine/commit/711439937bae6ed6a31d120ac699df1c5fa5e764) et [partage les indices identiques du sol](https://github.com/Adamit0/FNV_REngine/commit/bf4a556dbb9255821224b02677c87e64e1817e59). Les deux correctifs Rust sont indépendants.
+
+- [Windows x64, ZIP](v0.3.0-scenes.1/REngine-Scenes-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-scenes.1/REngine-Scenes-Linux-x64.tar.gz)
+- [Trajet et mesures, PDF](v0.3.0-scenes.1/Chargement-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-scenes.1/SHA256SUMS.txt)
+
+Décompressez le paquet hors du jeu. Lancez `fnv_rengine` pour jouer ou `mesurer_scenes` pour comparer les deux versions à Goodsprings, chez Doc et au saloon. Le bilan reste dans un nouveau dossier local. Exécutables non signés, à utiliser avec votre propre installation. Essais réalisés sous Linux et sous Wine avec des archives partielles.
+
 ## Textures Local x2
 
 [Préversion v0.3.0-textures-x2.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/174e1195b133d419d3eb1e5db96d05d0f02c74b0)
