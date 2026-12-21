@@ -5,6 +5,7 @@ pub mod effects;
 mod eyes;
 pub mod face;
 mod indices;
+mod night;
 pub mod interior;
 pub mod avatar;
 pub mod viewmodel;
@@ -1726,37 +1727,10 @@ impl Renderer {
     /// dépend pas de l'orientation de la caméra : l'exposition est parfaitement stable, et deux
     /// captures prises au même instant sont comparables.
     ///
-    /// L'exposant est inférieur à 1, et c'est tout l'intérêt : à lumière divisée par six entre
-    /// midi et minuit, l'exposition n'est multipliée que par quatre. La nuit reste donc plus
-    /// sombre que le jour — un œil s'accommode, il ne compense pas.
-    ///
-    /// Encore faut-il que la lumière baisse. Elle baisse ici *beaucoup* moins qu'on ne l'attend :
-    /// mesurée sur la météo claire de la Mojave, l'ambiance de minuit vaut 0,68 contre 0,46 à
-    /// midi — le plugin écrit sa nuit *plus claire* que son jour, et ne compte que sur ses
-    /// couleurs bleutées pour la faire lire comme une nuit. Le calcul rend donc 1,04 à minuit
-    /// contre 0,88 à midi : l'exposition ne bouge presque pas, et c'est bien la scène elle-même,
-    /// par [`shaders::MOONLIGHT`] et par un ciel réellement noir, qui fait la nuit.
-    fn exposure(&self) -> f32 {
-        /// Ce qu'on veut lire comme « bien exposé », en unités de scène. Réglé par balayage :
-        /// à midi sur Goodsprings, luminance moyenne 115 sur 255, cinquièmes centiles à 60 et
-        /// 168 — le désert éclatant sans que le sable parte au blanc.
-        const KEY: f32 = 1.5;
-        /// Part de l'accommodation. 1 rendrait la nuit aussi claire que le jour, 0 ne
-        /// l'accommoderait pas du tout.
-        const ADAPTATION: f32 = 0.8;
-        /// Part de la directionnelle que reçoit une surface d'orientation quelconque. Une moitié
-        /// du décor lui tourne le dos, et le reste la prend de biais.
-        const KEY_SHARE: f32 = 0.4;
-
-        let sky = &self.atmosphere;
-        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let directional = luminance(sky.sunlight)
-            * (sky.daylight() + sky.moon_visibility * shaders::MOONLIGHT)
-            * shaders::SUN_GAIN;
-        // Sous un toit, la lumière n'est pas celle du ciel : le lieu la porte lui-même, lampes
-        // comprises. Voir `Atmosphere::key`.
-        let light = sky.key.unwrap_or_else(|| luminance(sky.ambient) + directional * KEY_SHARE);
-        KEY / light.max(1e-3).powf(ADAPTATION) * self.exposure_bias
+    /// La lumière dépend de la hauteur des astres et de la phase de lune.
+    /// Les lampes d'un intérieur gardent leur réglage propre.
+    fn exposure(&self, light: night::Lighting) -> f32 {
+        light.exposure(&self.atmosphere) * self.exposure_bias
     }
 
     /// Règle la finesse des ombres portées : le côté d'une cascade en texels, `0` les éteint.
@@ -1895,6 +1869,8 @@ impl Renderer {
         let mut uniform = FrameUniform::new();
         uniform.update_camera(&self.camera, self.elapsed);
         uniform.update_sky(&self.atmosphere);
+        let light = night::Lighting::new(&self.atmosphere);
+        light.apply(&mut uniform);
         uniform.update_lights(&self.lights, self.camera.position, self.elapsed);
         self.effects.bursts.light(&mut uniform);
         uniform.light_count[1] = f32::from(self.normal_maps);
@@ -1906,7 +1882,7 @@ impl Renderer {
         uniform.view_params[3] = f32::from(self.ao_debug);
         // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui
         // allait devenir blanc, et le coude prend le quart d'échelle qui le précède.
-        uniform.tonemap = [self.exposure(), self.bloom, 1.0, 0.25];
+        uniform.tonemap = [self.exposure(light), self.bloom, 1.0, 0.25];
         uniform.wind = self.wind_uniform();
         uniform.water = self.water.uniform(self.here, self.camera.position);
         if let Some(frame) = self.shadow_frame.as_ref() {
@@ -2792,7 +2768,7 @@ impl Renderer {
         let sky = &self.atmosphere;
         let candidates = [
             (sky.sun_direction, sky.daylight()),
-            (sky.moon_direction, sky.moon_visibility * shaders::MOONLIGHT),
+            (sky.moon_direction, night::Lighting::new(sky).moon),
         ];
         let total: f32 = candidates.iter().map(|(_, weight)| weight).sum();
         let (light, score) = candidates

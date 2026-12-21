@@ -109,6 +109,8 @@ pub struct Atmosphere {
     pub moon_visibility: f32,
     /// Quelle des huit textures de phase montrer. Voir `Sky::moon_phase`.
     pub moon_phase: usize,
+    /// Fraction éclairée interpolée, indépendante des huit images du disque.
+    pub moon_fraction: f32,
     /// Les quatre couches de nuages, dans l'ordre de dessin de `cloud_layer`.
     pub clouds: [CloudLayerState; cloud_layer::COUNT],
     /// Visibilité des étoiles, de 0 en plein jour à 1 au cœur de la nuit.
@@ -155,6 +157,7 @@ impl Default for Atmosphere {
             moon_direction: normalize([-0.45, -0.35, -0.82]),
             moon_visibility: 0.0,
             moon_phase: 0,
+            moon_fraction: 0.0,
             clouds: [CloudLayerState::default(); cloud_layer::COUNT],
             stars: 0.0,
             glare: 0.5,
@@ -345,6 +348,16 @@ impl Sky {
         (self.day / self.climate.moon_phase_days.max(1)) as usize % MOON_PHASES.len()
     }
 
+    // Chaque texture représente le milieu de sa phase. Conserver la fraction
+    // de jour pour que la lumière ne saute pas au changement de disque à minuit.
+    fn moon_fraction(&self) -> f32 {
+        let span = self.climate.moon_phase_days.max(1);
+        let elapsed = (self.day % span) as f32 + self.hour / 24.0;
+        let phase = self.moon_phase() as f32 + elapsed / span as f32 - 0.5;
+        let angle = phase * std::f32::consts::TAU / MOON_PHASES.len() as f32;
+        0.5 - 0.5 * angle.cos()
+    }
+
     /// Les textures que le ciel réclame : une par couche de nuages, dans l'ordre de dessin.
     pub fn cloud_textures(&self) -> [String; cloud_layer::COUNT] {
         let Some(weather) = self.weather.as_ref() else {
@@ -422,6 +435,7 @@ impl Sky {
                 sun_direction: self.sun_direction(),
                 moon_direction,
                 moon_phase: self.moon_phase(),
+                moon_fraction: self.moon_fraction(),
                 ..Default::default()
             };
         };
@@ -451,6 +465,7 @@ impl Sky {
             moon_visibility: (1.0 - smoothstep(-0.25, 0.02, sun_direction[2]))
                 * smoothstep(-0.05, 0.06, moon_direction[2]),
             moon_phase: self.moon_phase(),
+            moon_fraction: self.moon_fraction(),
             clouds: std::array::from_fn(|layer| CloudLayerState {
                 color: self.blend_cloud(weather, layer),
                 speed: weather.clouds[layer].speed,
@@ -593,6 +608,26 @@ mod tests {
             day: 0,
             timescale: 30.0,
             running: true,
+        }
+    }
+
+    #[test]
+    fn moonlight_tracks_the_disk_without_jumping_at_midnight() {
+        let mut sky = test_sky();
+        sky.climate.moon_phase_days = 3;
+        for (day, phase, light) in [(1, 0, 0.), (7, 2, 0.5), (13, 4, 1.), (19, 6, 0.5)] {
+            sky.set_day(day);
+            let scene = sky.atmosphere();
+            assert_eq!(scene.moon_phase, phase);
+            assert!((scene.moon_fraction - light).abs() < 1e-5);
+        }
+        for day in (3..=24).step_by(3) {
+            sky.set_day(day - 1);
+            sky.set_hour(23.999);
+            let before = sky.moon_fraction();
+            sky.set_day(day);
+            sky.set_hour(0.);
+            assert!((sky.moon_fraction() - before).abs() < 1e-5);
         }
     }
 

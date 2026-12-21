@@ -824,7 +824,10 @@ fn install_scene(
         scene.sky.set_day(day);
     }
     if opts.hour.is_some() || opts.day.is_some() {
-        renderer.set_atmosphere(scene.sky.atmosphere());
+        let sky = scene.sky.atmosphere();
+        println!("[Ciel] Jour {:.2}, phase {}, fraction éclairée {:.3}, visibilité {:.3}",
+                 scene.sky.days(), sky.moon_phase, sky.moon_fraction, sky.moon_visibility);
+        renderer.set_atmosphere(sky);
     }
     // Une capture doit être reproductible : deux exécutions au même endroit doivent donner la
     // même image, donc le ciel ne bouge pas quand on ne fait que photographier.

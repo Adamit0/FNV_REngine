@@ -73,13 +73,12 @@ fn luma(rgb: [f32; 4]) -> f32 {
 }
 
 fn illumination(frame: &FrameUniform, pos: [f32; 3]) -> f32 {
-    // L'ambiance de jeu maintient le décor lisible la nuit, au point de
-    // dépasser celle de midi. Le poids nocturne du ciel la ramène à sa part
-    // d'éclairement. Les cellules intérieures et les lampes restent indépendantes.
-    let night = frame.sky_upper[3].clamp(0., 1.);
+    // L'ambiance du renderer tient déjà compte de la nuit. La pupille
+    // réagit à la lumière incidente, indépendamment du gain de la caméra.
     let height = frame.sun_direction[2].max(0.);
-    let mut light = luma(frame.ambient) * (1. - 0.93 * night)
-        + luma(frame.sunlight) * (0.5 * frame.sun_direction[3] * height + 0.025 * frame.moon[3]);
+    let ambient = luma(frame.ambient) * (1. - 0.68 * frame.horizon[3]);
+    let mut light = ambient
+        + luma(frame.sunlight) * (0.5 * frame.sun_direction[3] * height + 0.15 * frame.sunlight[3]);
     for i in 0..(frame.light_count[0] as usize).min(frame.light_position.len()) {
         let [x, y, z, r] = frame.light_position[i];
         let d2 = super::distance2(pos, [x, y, z]);
@@ -157,6 +156,12 @@ mod tests {
         frame.sun_direction = [-0.31, 0.35, -0.88, 0.];
         frame.moon[3] = 1.;
         frame.sky_upper[3] = 1.;
+        let sky = crate::game::sky::Atmosphere {
+            sun_direction: [0., 0., -1.],
+            moon_visibility: 1.,
+            ..Default::default()
+        };
+        super::super::night::Lighting::new(&sky).apply(&mut frame);
         let night = adapt(0., illumination(&frame, [0.; 3]), 0.);
         assert!(day < 0.32 && night > 0.50, "{day} {night}");
     }

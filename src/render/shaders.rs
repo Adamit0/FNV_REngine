@@ -396,10 +396,10 @@ struct Frame {
     sky_upper: vec4<f32>,
     // rgb = ciel bas, w = intensité du halo
     sky_lower: vec4<f32>,
-    horizon: vec4<f32>,
+    horizon: vec4<f32>, // w = progression de la nuit extérieure
     sun_disc: vec4<f32>,
     fog_color: vec4<f32>,
-    sunlight: vec4<f32>,
+    sunlight: vec4<f32>, // w = éclairement lunaire, phase et visibilité comprises
     // rgb = ambiance, w = pupilles (-1 arrêt, 0 auto, sinon diamètre relatif)
     ambient: vec4<f32>,
     // x = début du brouillard, y = fin, z = intensité, w = hauteur de décroissance
@@ -1166,7 +1166,7 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
         // construction au-dessus de l'horizon dès que le soleil n'y est plus : les deux termes ne
         // se recouvrent jamais, et le relais se fait tout seul au crépuscule.
         let sun = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
-        let moon = max(dot(n, frame.moon.xyz), 0.0) * frame.moon.w * MOONLIGHT;
+        let moon = max(dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
         // Le sol renvoie une lumière plus chaude et plus sourde que le ciel : l'ambiance est
         // teintée vers le brouillard en dessous, ce qui accroche les dessous de rochers.
         let bounce = frame.ambient.rgb * mix(0.55, 1.0, n.z * 0.5 + 0.5)
@@ -1188,7 +1188,7 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
             let d = frame.sun_direction.xyz;
             let m = frame.moon.xyz;
             direct = skin_diffuse(skin, dot(n, d), max(dot(n, d), 0.0), max(-dot(eye, d), 0.0)) * frame.sun_direction.w
-                   + skin_diffuse(skin, dot(n, m), max(dot(n, m), 0.0), max(-dot(eye, m), 0.0)) * frame.moon.w * MOONLIGHT;
+                   + skin_diffuse(skin, dot(n, m), max(dot(n, m), 0.0), max(-dot(eye, m), 0.0)) * frame.sunlight.w;
         }
         lit = ambient_term + skin.albedo * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse);
         if (skin.quality > 0.0) {
@@ -1221,7 +1221,7 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
             // Le premier mip adoucit les hautes lumières des cubes 32×32.
             let direction = reflect(-eye, n).xzy;
             let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
-            lit += environment * (0.18 * mask);
+            lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w));
         }
     }
 
@@ -1267,6 +1267,10 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
                  * 0.65
                  + value_noise(drift * 2.7 - vec2<f32>(wind * 0.6, wind * 0.2)) * 0.35;
         density = clamp(density * mix(0.72, 1.32, dust), 0.0, 1.0);
+        // Même les crêtes au-dessus de la poussière perdent leur contraste.
+        // Garder les lampes de proximité hors de cette brume supplémentaire.
+        let veil = frame.horizon.w * smoothstep(2100.0, 27000.0, distance) * 0.68;
+        density += (1.0 - density) * veil;
         fog_density = density;
 
         if ((in.flags & FLAG_ADDITIVE) != 0u) {
@@ -1296,20 +1300,6 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
     return out;
 }
 "#;
-
-/// Part de la couleur directionnelle du moment que la lune porte réellement.
-///
-/// Le plugin n'a qu'une seule famille pour la directionnelle, quelle que soit l'heure : sa valeur
-/// de nuit est déjà un clair de lune, mais elle est écrite au même niveau que le plein soleil de
-/// midi. La reprendre entière donnerait une nuit aussi lisible qu'un jour couvert — un désert
-/// bleuté sans mystère. Six dixièmes gardent le relief que la lune dessine (une pente face à elle
-/// se distingue de son revers) tout en laissant la nuit deux fois plus sombre que le jour : mesuré
-/// sur Goodsprings, luminance moyenne 51 contre 99 à midi — 43 sans ce terme. Le jour n'y perd
-/// rien : 98,6 des deux côtés, puisque la lune y est sous l'horizon.
-///
-/// Elle vit en Rust et non dans le WGSL parce que le renderer en a besoin lui aussi : c'est ce
-/// facteur qui dit lequel du soleil ou de la lune éclaire assez pour mériter la carte d'ombre.
-pub const MOONLIGHT: f32 = 0.6;
 
 /// De combien le soleil et les lampes l'emportent sur l'ambiance, une fois rendu à la lumière
 /// directe l'avance que l'ancien pipeline lui interdisait.
@@ -1348,8 +1338,7 @@ pub fn model_shader() -> String {
     let water = include_str!("water.wgsl");
     let ground = include_str!("ground.wgsl");
     format!(
-        "{}const MOONLIGHT: f32 = {MOONLIGHT};\n\
-         const SUN_GAIN: f32 = {SUN_GAIN};\n\
+        "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}",
         frame_uniform(),
     )
@@ -2013,6 +2002,14 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
     // voilerait toute l'image d'un gris uniforme au lieu de ne faire déborder que les sources.
     color += textureSampleLevel(t_bloom, s_linear, in.uv, 0.0).rgb * frame.tonemap.y;
     // La sortie est linéaire : le format d'écran est en sRGB et se charge lui-même de l'encoder.
+    // Dans la pénombre, réduire la saturation sans griser les néons
+    // et les foyers lumineux. Le HUD est dessiné après cette passe.
+    if (frame.horizon.w > 0.0) {
+        let level = dot(color, vec3<f32>(0.16, 0.72, 0.12));
+        let dim = 1.0 - smoothstep(0.055, 0.32, max(color.r, max(color.g, color.b)));
+        let cool = level * vec3<f32>(0.82, 0.99, 1.15);
+        color = mix(color, cool, frame.horizon.w * dim * 0.60);
+    }
     return vec4<f32>(aces(color), 1.0);
 }
 

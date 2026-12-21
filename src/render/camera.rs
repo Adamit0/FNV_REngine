@@ -149,13 +149,13 @@ pub struct FrameUniform {
     pub sky_upper: [f32; 4],
     /// Couleur à mi-hauteur, w = intensité du halo solaire.
     pub sky_lower: [f32; 4],
-    /// Couleur de la bande d'horizon, w inutilisé.
+    /// Couleur de la bande d'horizon, w = progression de la nuit extérieure.
     pub horizon: [f32; 4],
     /// Couleur du disque solaire, w inutilisé.
     pub sun_disc: [f32; 4],
     /// Teinte du brouillard, w = exposant qui courbe sa montée (`WTHR.FNAM`).
     pub fog_color: [f32; 4],
-    /// Couleur de la directionnelle, w inutilisé.
+    /// Couleur de la directionnelle, w = contribution de la lune à l'éclairage.
     pub sunlight: [f32; 4],
     /// Couleur d'ambiance, w = pupilles (−1 arrêt, 0 auto, sinon diamètre relatif).
     pub ambient: [f32; 4],

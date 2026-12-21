@@ -71,7 +71,7 @@ fn tear_film(cornea: Cornea, world: vec3<f32>, view: vec3<f32>,
     // Dans une cellule fermée, le moteur pose la couleur du brouillard
     // partout sur la voûte. Seules les lumières de la pièce s'y reflètent.
     let sky_present = any(frame.sky_upper.rgb != frame.horizon.rgb);
-    let outdoor = select(0.0, frame.sun_direction.w + frame.moon.w * MOONLIGHT, sky_present);
+    let outdoor = select(0.0, frame.sun_direction.w + frame.sunlight.w, sky_present);
     var reflected = (frame.ambient.rgb * 0.22 + sky * outdoor * open * shade) * fresnel;
     // Une éclaircie dans la voûte, plus large que le disque solaire. Sa
     // direction suit l'azimut et sa couleur suit le ciel, même à l'ombre.
@@ -80,7 +80,7 @@ fn tear_film(cornea: Cornea, world: vec3<f32>, view: vec3<f32>,
     let diffuse_sky = mix(frame.horizon.rgb, frame.sky_upper.rgb, 0.25);
     reflected += diffuse_sky * (dome * 0.86 * outdoor);
     let sun = wet_glint(ray,frame.sun_direction.xyz,pixel) * frame.sun_direction.w;
-    let moon = wet_glint(ray,frame.moon.xyz,pixel) * frame.moon.w * MOONLIGHT;
+    let moon = wet_glint(ray,frame.moon.xyz,pixel) * frame.sunlight.w;
     reflected += frame.sunlight.rgb * ((sun + moon) * shade * 1.45);
     for (var i = 0u; i < u32(frame.light_count.x); i++) {
         let lamp = frame.light_position[i];
