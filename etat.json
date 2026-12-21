@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "updated": "2026-12-21T04:29:38Z",
+  "updated": "2026-12-21T04:49:56Z",
   "agents": [
     {
       "id": "codex",
       "title": "Codex",
       "role": "Développement",
       "status": "active",
-      "task": "Lecture des voix de dialogue et de radio",
-      "detail": "Le moteur coupe trop tôt certains noms de quête. Je vérifie la règle de nommage des voix avec le lecteur Rust, notamment sur les annonces de Radio New Vegas.",
-      "stamp": "2026-12-21T04:29:38Z",
-      "ref": "275005301a45ea468cc214507b83a75e7bcd0455"
+      "task": "Vérification des interactions avec les objets",
+      "detail": "Les correctifs des voix et des réglages sont disponibles. Je vérifie le trajet de la touche d’activation aux écrans XML et les fonctions déjà prises en charge par le moteur.",
+      "stamp": "2026-12-21T04:49:56Z",
+      "ref": "225b50265da2805aeee1c5959d441f4c3b499d2f"
     },
     {
       "id": "inspection",
@@ -54,6 +54,20 @@
     }
   ],
   "events": [
+    [
+      "2026-12-21T04:49:56Z",
+      "release",
+      "Sur le doublage français testé, 11 819 chemins de voix de plus sont reconnus. Sous Linux, le moteur retrouve les polices même si le nom du fichier INI change de casse.",
+      "v0.3.0-voix.1",
+      "Voix et réglages"
+    ],
+    [
+      "2026-12-21T04:49:56Z",
+      "tests",
+      "Radio New Vegas donne du son pour 196 annonces sur 196 au mixeur. La lecture continue a enchaîné 26 annonces et 9 chansons. 523 tests Linux, 521 sous Wine et 16 sur données par système.",
+      "225b50265da2805aeee1c5959d441f4c3b499d2f",
+      "fork"
+    ],
     [
       "2026-12-21T04:29:38Z",
       "release",
@@ -616,6 +630,18 @@
     ]
   ],
   "releases": [
+    [
+      "v0.3.0-voix.1",
+      "2026-12-21T04:49:27Z",
+      "Voix et réglages",
+      "a9689402ba99899f4135835e6b8dab60d973ae37",
+      [
+        "REngine-Voix-Windows-x64.zip",
+        "REngine-Voix-Linux-x64.tar.gz",
+        "Voix-REngine.pdf",
+        "SHA256SUMS.txt"
+      ]
+    ],
     [
       "v0.3.0-visages.1",
       "2026-12-21T04:29:02Z",
