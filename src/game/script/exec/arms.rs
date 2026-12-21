@@ -89,6 +89,12 @@ impl Machine {
                 };
                 Value::Number(f32::from(anim))
             }
+            // L'état de l'arme tenue, en pour cent. Le moteur n'use pas encore les armes : elles
+            // sont toutes neuves. Rendre 0, comme une fonction inconnue, ferait croire au script
+            // `VCGTutorialSCRIPT` que l'arme est cassée (`GetWeaponHealthPerc < 25`) : il
+            // ouvrirait le tutoriel de réparation dès le lit de Doc Mitchell, avant sa première
+            // phrase.
+            Func::GetWeaponHealthPerc => Value::Number(100.0),
             // Les vêtements ne se portent pas encore : seule l'arme peut répondre oui.
             Func::GetEquipped => Value::of(player && form(0) != 0 && form(0) == self.player.weapon),
             _ => Value::ZERO,
@@ -99,6 +105,19 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::super::Machine;
+
+    /// Une arme neuve, tant que l'usure n'existe pas : le tutoriel de réparation ne se
+    /// déclenche pas au réveil.
+    #[test]
+    fn weapons_are_in_full_health_until_wear_exists() {
+        use super::super::super::func::{Func, Support, Vocabulary};
+        let contents = crate::formats::esm::EsmContents::default();
+        let mut machine = Machine::load(&contents);
+        let player = machine.player_form();
+        assert_eq!(machine.call_arms(Func::GetWeaponHealthPerc, player, &[]).number(), 100.0);
+        let vocabulary = Vocabulary::default();
+        assert_eq!(vocabulary.look_up("GetWeaponHealthPerc"), Some((Func::GetWeaponHealthPerc, Support::Kept)));
+    }
 
     /// Le tutoriel de Sunny Smiles sur les vraies données : trois bouteilles touchées au fusil à
     /// vermines remplissent l'objectif 10 de `VCG02`. Au pistolet 9 mm, rien ne compte — le

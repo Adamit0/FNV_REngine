@@ -168,6 +168,7 @@ pub enum Func {
     IsWeaponOut,
     GetWeaponAnimType,
     GetEquipped,
+    GetWeaponHealthPerc,
 }
 
 /// Ce que le moteur sait faire de la fonction.
@@ -351,6 +352,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("isweaponout", Func::IsWeaponOut, Support::Kept),
     ("getweaponanimtype", Func::GetWeaponAnimType, Support::Kept),
     ("getequipped", Func::GetEquipped, Support::Kept),
+    ("getweaponhealthperc", Func::GetWeaponHealthPerc, Support::Kept),
 ];
 
 /// Le dictionnaire des fonctions, construit une fois.

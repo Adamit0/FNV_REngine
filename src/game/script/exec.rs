@@ -1203,7 +1203,9 @@ impl Machine {
             }
 
             // --- Les armes : voir `arms`. ---
-            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped => self.call_arms(func, on, values),
+            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc => {
+                self.call_arms(func, on, values)
+            }
 
             // Reconnue, pas tenue : rend 0, et le dit une fois.
             other => self.unmet(other),
