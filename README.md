@@ -1,5 +1,22 @@
 # REngine pour Windows et Linux x64
 
+## Modèles et coiffures
+
+[Préversion v0.3.0-modeles.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-modeles.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/9f6010c86027372108660b4d0c5937cacb9b1110)
+
+Dans Affichage, le réglage Qualité des modèles permet d’arrondir les personnages et les objets courbes au chargement. Origine reste le choix par défaut. La coiffure de Sunny suit sa tête aux trois niveaux.
+
+- [Windows x64, ZIP](v0.3.0-modeles.1/REngine-Modeles-Windows-x64.zip)
+- [Linux x64, tar.gz](v0.3.0-modeles.1/REngine-Modeles-Linux-x64.tar.gz)
+- [Guide et mesures, PDF](v0.3.0-modeles.1/Modeles-REngine.pdf)
+- [Empreintes SHA-256](v0.3.0-modeles.1/SHA256SUMS.txt)
+
+Extrayez le dossier à part. Lancez le programme avec `--menu affichage --save-dir Essai`. Pour une seule session, ajoutez `--modeles 1` ou `--modeles 2`. Au besoin, ajoutez `--data` suivi du chemin du dossier Data entre guillemets.
+
+Les deux branches se relisent séparément sur [04b51ee](https://github.com/PainDe0Mie/FNV_REngine/commit/04b51ee8ccac0b59a48082a2bfabf166519ecaa8). [Coiffures](https://github.com/Adamit0/FNV_REngine/commit/8c0336c8ea9f67c4846cd684876556b27353d552) applique la rotation du modèle avant la pose. [Modèles](https://github.com/Adamit0/FNV_REngine/commit/6f2d0bd8f280b635e6a7b7783048435db0e027ad) interpole aussi les poids et les mouvements du visage.
+
+Préversion non signée, sans fichiers du jeu. Utilisez votre propre installation. Les mesures portent sur une sélection française et un pilote logiciel. Windows natif et les performances matérielles restent à vérifier.
+
 ## Réveil et messages
 
 [Préversion v0.3.0-reveil.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-reveil.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/40d1b788f79195057071b331f9316273cdf2fb9d)
