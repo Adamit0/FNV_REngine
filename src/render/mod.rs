@@ -3661,7 +3661,7 @@ impl Renderer {
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
             renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
-            renderer.queue.submit(std::iter::once(encoder.finish()));
+            renderer.queue.submit(std::iter::once(encoder.finish()))
         };
 
         // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
@@ -3670,8 +3670,15 @@ impl Renderer {
 
         cull_total.set(std::time::Duration::ZERO);
         let start = std::time::Instant::now();
+        // Deux images en vol au plus, comme la chaîne d'affichage du jeu. Sans cette attente, mille
+        // images s'empilaient d'un coup dans la file de la carte, qui ne répondait plus à personne.
+        let mut in_flight = std::collections::VecDeque::with_capacity(2);
         for _ in 0..frames {
-            run(self);
+            if in_flight.len() == 2 {
+                let oldest = in_flight.pop_front().expect("la file contient deux images");
+                self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(oldest));
+            }
+            in_flight.push_back(run(self));
         }
         self.device.poll(wgpu::Maintain::Wait);
         let elapsed = start.elapsed();
