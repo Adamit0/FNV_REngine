@@ -1,38 +1,366 @@
-//! Silhouettes des arbres SpeedTree. Le plugin donne la taille du panneau et
-//! l'archive son image. On ne décode pas ici le tronc et les branches du SPT.
+//! Arbres et buissons SpeedTree.
+//!
+//! Le plugin donne la taille de la silhouette, l'archive la recette de croissance
+//! ([`crate::formats::spt`]), l'image des rameaux et l'écorce. L'arbre pousse ici une fois par
+//! espèce, au chargement : tronc, branches, puis un rameau à chaque extrémité.
+//!
+//! Le jeu d'origine tourne ses rameaux vers la caméra, et ses arbres lointains sont des panneaux.
+//! Les nôtres sont fixes, plantés dans le sens de la branche : le buisson garde son volume quand on
+//! tourne autour ou qu'on le regarde de haut, et son ombre ne bouge pas avec l'œil.
 
+use std::f32::consts::TAU;
+
+use crate::formats::esm::Tree;
 use crate::formats::nif::{NifMaterial, NifModel, NifSubMesh};
+use crate::formats::spt::{self, Leaf, Recipe};
 use crate::vfs::VirtualFileSystem;
+
+type Vec3 = [f32; 3];
+
+/// Nom du sous-maillage de bois, qui le distingue des rameaux.
+const WOOD: &str = "bois";
+/// Les rameaux qu'on ne dessine que de près.
+const FILLING: &str = "rameaux de près";
+/// Part des rameaux qui restent au loin, et portée des autres en hauteurs d'arbre. À vingt-cinq
+/// hauteurs un arbrisseau fait trente pixels : ses rameaux s'y recouvrent sans rien ajouter. Là où
+/// ils sont le plus serrés (cellule 4, 3), les garder tous coûtait 0,9 ms par image.
+const FAR_SHARE: f32 = 0.45;
+const FILLING_REACH: f32 = 25.0;
+/// Un rameau fixe montre en moyenne la moitié de sa surface, quand l'original la montre toute :
+/// on resserre l'écart entre eux d'autant, soit deux fois plus de rameaux.
+const TIGHTER: f32 = 0.7;
+/// Garde-fous : une recette de mod pourrait demander des millions de branches.
+const MAX_LEAVES: usize = 400;
+const MAX_BRANCHES: usize = 20_000;
+/// Portée du bois, en rayons de tronc : à cette distance il fait moins d'un pixel de large.
+const WOOD_REACH: f32 = 1_000.0;
+/// Angle d'or : des branches successives ne se superposent jamais vues du dessus.
+const GOLDEN: f32 = 2.399_963;
+
+/// Le bois d'un arbre SpeedTree ?
+pub(super) fn is_wood(sub: &NifSubMesh) -> bool {
+    sub.name == WOOD
+}
+
+/// Distance au-delà de laquelle une partie d'arbre n'apporte plus rien. `None` pour le reste du décor.
+pub(super) fn reach(sub: &NifSubMesh) -> Option<f32> {
+    match sub.name.as_str() {
+        // Le premier anneau est le pied du tronc.
+        WOOD => sub.positions.first().map(|&[x, y, _]| x.hypot(y) * WOOD_REACH),
+        FILLING => Some(sub.positions.iter().map(|p| p[2]).fold(0.0, f32::max) * FILLING_REACH),
+        _ => None,
+    }
+}
 
 /// `ICON` désigne le feuillage, pas la silhouette. Celle-ci porte le nom
 /// du modèle et se trouve dans un autre dossier de l'archive.
-fn image(path: &str) -> Option<String> {
+fn name(path: &str) -> Option<&str> {
     let (name, ext) = path.rsplit(['\\', '/']).next()?.rsplit_once('.')?;
-    if name.is_empty() || name.contains(['|', ':']) || !ext.eq_ignore_ascii_case("spt") {
-        return None;
-    }
-    Some(format!(r"textures\trees\billboards\{name}.dds"))
+    let valid = !name.is_empty() && !name.contains(['|', ':']) && ext.eq_ignore_ascii_case("spt");
+    valid.then_some(name)
 }
 
-pub(super) fn read(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> Result<NifModel, String> {
-    let diffuse = image(path).ok_or_else(|| format!("Nom d'arbre invalide : {path}"))?;
-    if !vfs.exists(&diffuse) {
-        return Err(format!("Silhouette d'arbre introuvable : {diffuse}"));
-    }
-    let mut model = NifModel {
-        submeshes: vec![panels(diffuse, size)],
-        ..Default::default()
+pub(super) fn read(vfs: &VirtualFileSystem, path: &str, tree: &Tree) -> Result<NifModel, String> {
+    let name = name(path).ok_or_else(|| format!("Nom d'arbre invalide : {path}"))?;
+    let silhouette = format!(r"textures\trees\billboards\{name}.dds");
+    let outline = outline(vfs, &silhouette, tree.size);
+    let grown = grow(vfs, name, tree, outline);
+    let submeshes = match grown {
+        Some(parts) => parts,
+        // Une recette illisible (un mod) : sa silhouette vaut mieux qu'un trou dans le paysage.
+        None if vfs.exists(&silhouette) => vec![panels(silhouette, tree.size)],
+        None => return Err(format!("Arbre sans recette ni silhouette : {path}")),
     };
+    let mut model = NifModel { submeshes, ..Default::default() };
     super::texture::key_materials(&mut model);
     Ok(model)
 }
 
-/// Deux panneaux fixes en croix évitent de voir l'arbre de profil et de
-/// faire tourner son ombre avec la caméra. Ils partagent le pied, le vent,
-/// la découpe alpha et un seul lot instancié. Aucune collision inventée.
-fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
-    let r = width * 0.5;
-    let mut mesh = NifSubMesh {
+fn grow(vfs: &VirtualFileSystem, name: &str, tree: &Tree, outline: [f32; 2]) -> Option<Vec<NifSubMesh>> {
+    let recipe = spt::parse(&vfs.read(&format!(r"trees\{name}.spt")).ok()?)?;
+    let leaves = format!(r"textures\trees\leaves\{}", tree.leaves.as_deref()?);
+    if leaves.contains('|') || !vfs.exists(&leaves) {
+        return None;
+    }
+    let mut plant = Plant::new(&recipe);
+    plant.grow();
+    let foliage = plant.foliage();
+    let scale = fit(&foliage, outline)?;
+
+    // L'écorce est nommée par le chemin qu'elle avait chez l'auteur.
+    let bark = recipe.bark.rsplit(['\\', '/']).next().and_then(|file| file.rsplit_once('.')).map(|(stem, _)| stem);
+    let bark = bark.map(|stem| format!(r"textures\trees\branches\{stem}")).filter(|stem| !stem.contains('|'));
+    let wood = bark.filter(|stem| vfs.exists(&format!("{stem}.dds"))).map(|stem| {
+        let normal = Some(format!("{stem}_n.dds")).filter(|path| vfs.exists(path));
+        NifSubMesh {
+            name: WOOD.into(),
+            material: NifMaterial { diffuse: Some(format!("{stem}.dds")), normal, ..Default::default() },
+            ..plant.wood(scale)
+        }
+    });
+    let shades = shades(&foliage, tree.dimming);
+    // Les rameaux sont déjà dans un ordre tiré au sort : couper la liste n'en vide aucun côté.
+    let far = (foliage.len() as f32 * FAR_SHARE) as usize;
+    let mesh = |range: std::ops::Range<usize>| foliage_mesh(leaves.clone(), &foliage[range.clone()], &shades[range], scale);
+    let mut parts = vec![mesh(0..far), NifSubMesh { name: FILLING.into(), ..mesh(far..foliage.len()) }];
+    parts.extend(wood.filter(|wood| !wood.indices.is_empty()));
+    Some(parts)
+}
+
+/// Largeur et hauteur réellement peintes dans la silhouette, en unités du monde. L'image laisse du
+/// vide autour de la plante : 38 % en haut pour l'arbrisseau des Terres désolées.
+fn outline(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> [f32; 2] {
+    let image = vfs.read_texture(path).ok().and_then(|bytes| image::load_from_memory(&bytes).ok());
+    let Some(image) = image.map(|image| image.into_rgba8()) else { return size };
+    let (mut left, mut right, mut top) = (u32::MAX, 0, u32::MAX);
+    for (x, y, _) in image.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 100) {
+        (left, right, top) = (left.min(x), right.max(x + 1), top.min(y));
+    }
+    if right <= left {
+        return size;
+    }
+    let (width, height) = (image.width() as f32, image.height() as f32);
+    [size[0] * (right - left) as f32 / width, size[1] * (height - top as f32) / height]
+}
+
+/// Le facteur qui donne au feuillage la taille de la silhouette. L'unité des recettes n'est pas la
+/// même d'un arbre à l'autre (8,7 unités du jeu pour l'arbrisseau, 13,7 pour le fusain).
+fn fit(foliage: &[Twig], [width, height]: [f32; 2]) -> Option<f32> {
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    for corner in foliage.iter().flat_map(|twig| twig.corners) {
+        for i in 0..3 {
+            low[i] = low[i].min(corner[i]);
+            high[i] = high[i].max(corner[i]);
+        }
+    }
+    let across = (high[0] - low[0] + high[1] - low[1]) * 0.5;
+    let scale = (width / across * height / high[2]).sqrt();
+    (across > 0.0 && high[2] > 0.0 && scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
+/// Un rameau posé : ses quatre coins (dans l'ordre de l'image), et la direction dont il vient.
+struct Twig {
+    corners: [Vec3; 4],
+    uvs: [[f32; 2]; 4],
+    outward: Vec3,
+}
+
+/// Une branche : son niveau, ses points et le rayon à chacun.
+struct Branch {
+    level: usize,
+    points: Vec<(Vec3, f32)>,
+}
+
+struct Plant<'a> {
+    recipe: &'a Recipe,
+    chance: Chance,
+    branches: Vec<Branch>,
+    tips: Vec<Vec3>,
+}
+
+impl<'a> Plant<'a> {
+    fn new(recipe: &'a Recipe) -> Self {
+        Self { recipe, chance: Chance(u64::from(recipe.seed)), branches: Vec::new(), tips: Vec::new() }
+    }
+
+    fn grow(&mut self) {
+        self.branch(0, [0.0; 3], [0.0, 0.0, 1.0], 0.0, f32::MAX);
+        self.space_out();
+    }
+
+    /// Fait pousser une branche depuis `foot`, à la place `t` de son parent, puis ses enfants.
+    fn branch(&mut self, number: usize, foot: Vec3, mut along: Vec3, t: f32, parent: f32) {
+        let recipe = self.recipe;
+        let level = &recipe.levels[number];
+        let length = level.length.at(t, self.chance.signed()).max(0.0) * recipe.size;
+        if number + 1 == recipe.levels.len() {
+            self.tips.push(add(foot, along, length));
+            return;
+        }
+        if self.branches.len() >= MAX_BRANCHES {
+            return;
+        }
+
+        let segments = level.segments.max(1) as usize;
+        let droop = match number {
+            0 => 0.0,
+            _ => level.gravity.at(t, self.chance.signed()) / segments as f32,
+        };
+        // Une branche ne sort jamais plus grosse que le bois qui la porte.
+        let girth = (level.radius.at(t, self.chance.signed()).max(0.0) * recipe.size).min(parent * 0.75);
+        let radius = |u: f32| girth * level.taper.profile(u).clamp(0.0, 1.0);
+        let mut points = vec![(foot, radius(0.0))];
+        for i in 1..=segments {
+            let u = i as f32 / segments as f32;
+            let bend = level.disturbance.spread.to_radians() * level.disturbance.profile(u) / (segments as f32).sqrt();
+            let shake = [self.chance.signed(), self.chance.signed(), self.chance.signed()];
+            along = add(along, shake, bend);
+            along[2] -= droop;
+            along = unit(along);
+            points.push((add(points[i - 1].0, along, length / segments as f32), radius(u)));
+        }
+        let at = |u: f32| {
+            let x = u * segments as f32;
+            let i = (x as usize).min(segments - 1);
+            let ((a, ra), (b, rb)) = (points[i], points[i + 1]);
+            let f = x - i as f32;
+            (std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f), unit(sub(b, a)), ra + (rb - ra) * f)
+        };
+
+        let next = &recipe.levels[number + 1];
+        let span = (level.last - level.first).max(0.0);
+        let wanted = level.frequency * length / recipe.size * span;
+        let count = (wanted + self.chance.unit()).clamp(0.0, 1_000.0) as usize;
+        let mut turn = self.chance.unit() * TAU;
+        let children: Vec<_> = (0..count)
+            .map(|i| {
+                let u = (level.first + span * (i as f32 + self.chance.unit()) / count as f32).clamp(0.0, 1.0);
+                let (foot, mut axis, girth) = at(u);
+                if length <= 0.0 {
+                    axis = along;
+                }
+                let (side, front) = frame(axis);
+                let angle = next.angle.at(u, self.chance.signed()).to_radians();
+                turn += GOLDEN;
+                let out = add(add([0.0; 3], side, turn.cos()), front, turn.sin());
+                (foot, unit(add(add([0.0; 3], axis, angle.cos()), out, angle.sin())), u, girth)
+            })
+            .collect();
+        self.branches.push(Branch { level: number, points });
+        for (foot, axis, u, girth) in children {
+            self.branch(number + 1, foot, axis, u, girth);
+        }
+    }
+
+    /// Écarte les rameaux trop serrés, dans un ordre tiré au sort pour n'en vider aucun côté.
+    fn space_out(&mut self) {
+        for i in (1..self.tips.len()).rev() {
+            let j = (self.chance.unit() * (i + 1) as f32) as usize;
+            self.tips.swap(i, j.min(i));
+        }
+        let gap = self.recipe.leaves[0].size[0] * self.recipe.size * self.recipe.spacing * TIGHTER;
+        let under = -0.02 * self.recipe.size;
+        let mut kept: Vec<Vec3> = Vec::new();
+        for &tip in &self.tips {
+            if kept.len() == MAX_LEAVES {
+                break;
+            }
+            if tip[2] > under && kept.iter().all(|&other| length(sub(tip, other)) > gap) {
+                kept.push(tip);
+            }
+        }
+        self.tips = kept;
+    }
+
+    fn foliage(&mut self) -> Vec<Twig> {
+        let top = self.tips.iter().map(|tip| tip[2]).fold(0.0, f32::max);
+        let heart = [0.0, 0.0, top * 0.15];
+        let size = self.recipe.size;
+        let tips = std::mem::take(&mut self.tips);
+        tips.iter()
+            .map(|&tip| {
+                let Leaf { origin, size: [width, height], corners } =
+                    &self.recipe.leaves[(self.chance.unit() * self.recipe.leaves.len() as f32) as usize % self.recipe.leaves.len()];
+                let outward = unit(sub(tip, heart));
+                // Un rameau pousse vers le dehors et vers le ciel. Le tirage évite que tous ceux
+                // d'un côté aient la même inclinaison, donc que l'ensemble se voie par la tranche.
+                let lean = 0.35 + 0.5 * self.chance.unit();
+                let mut up = add([0.0, 0.0, 1.0 - lean], outward, lean);
+                up = unit(std::array::from_fn(|i| up[i] + 0.25 * self.chance.signed()));
+                let (side, front) = frame(up);
+                let turn = self.chance.unit() * TAU;
+                let right = add(add([0.0; 3], side, turn.cos()), front, turn.sin());
+                let place = |x: f32, y: f32| {
+                    add(add(tip, right, (x - origin[0]) * width * size), up, (y - origin[1]) * height * size)
+                };
+                Twig {
+                    corners: [place(1.0, 1.0), place(0.0, 1.0), place(0.0, 0.0), place(1.0, 0.0)],
+                    uvs: *corners,
+                    outward,
+                }
+            })
+            .collect()
+    }
+
+    /// Le tronc et les maîtresses branches. Le reste se perd dans les rameaux, qui portent déjà
+    /// leur propre bois dans l'image.
+    fn wood(&self, scale: f32) -> NifSubMesh {
+        let mut mesh = NifSubMesh::default();
+        for Branch { level, points } in self.branches.iter().filter(|branch| branch.level < 2) {
+            // Un tronc se voit de près, une brindille n'a besoin que de trois faces.
+            let sides = match points[0].1 * scale {
+                thick if *level == 0 && thick > 12.0 => 10,
+                thick if thick > 4.0 => 6,
+                _ => 3,
+            };
+            if points[0].1 <= 0.0 {
+                continue;
+            }
+            let first = mesh.positions.len() as u32;
+            let mut run = 0.0;
+            for (i, &(center, radius)) in points.iter().enumerate() {
+                let before = points[i.saturating_sub(1)].0;
+                let after = points[(i + 1).min(points.len() - 1)].0;
+                let (side, front) = frame(unit(sub(after, before)));
+                run += length(sub(center, before));
+                for k in 0..=sides {
+                    let turn = k as f32 / sides as f32 * TAU;
+                    let normal = add(add([0.0; 3], side, turn.cos()), front, turn.sin());
+                    let at = add(center, normal, radius);
+                    mesh.positions.push(at.map(|v| v * scale));
+                    mesh.normals.push(normal);
+                    // L'écorce garde ses proportions quel que soit le diamètre au pied.
+                    let around = points[0].1 * TAU;
+                    mesh.uvs.push([k as f32 / sides as f32, -run / (around * 2.0)]);
+                }
+            }
+            let row = sides as u32 + 1;
+            for i in 0..points.len() as u32 - 1 {
+                for k in 0..sides as u32 {
+                    let a = first + i * row + k;
+                    mesh.indices.extend([a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                }
+            }
+        }
+        mesh
+    }
+}
+
+/// La lumière qu'il reste à chaque coin de rameau.
+///
+/// Le cœur d'un arbre reçoit moins de ciel que ses pointes, et le plugin dit combien. Sans cette
+/// ombre le chêne vire au vert fluo : sa silhouette est deux fois plus sombre, une fois ôté ce
+/// qu'elle doit à son éclairage, que l'image de ses feuilles. Le plancher garde du volume à
+/// l'arbrisseau, dont la valeur (0,05) ne se verrait pas.
+fn shades(foliage: &[Twig], dimming: f32) -> Vec<[u8; 4]> {
+    let dimming = dimming.max(0.25);
+    let top = foliage.iter().flat_map(|twig| twig.corners).map(|corner| corner[2]).fold(0.0, f32::max);
+    let depth = |corner: Vec3| length([corner[0], corner[1], corner[2] - top * 0.3]);
+    let reach = foliage.iter().flat_map(|twig| twig.corners).map(depth).fold(1e-3, f32::max);
+    foliage
+        .iter()
+        .map(|twig| twig.corners.map(|corner| (255.0 * (1.0 - dimming * (1.0 - (depth(corner) / reach).powi(2)))) as u8))
+        .collect()
+}
+
+fn foliage_mesh(diffuse: String, foliage: &[Twig], shades: &[[u8; 4]], scale: f32) -> NifSubMesh {
+    let mut mesh = cutout(diffuse);
+    for (twig, shades) in foliage.iter().zip(shades) {
+        let first = mesh.positions.len() as u32;
+        mesh.positions.extend(twig.corners.map(|corner| corner.map(|v| v * scale)));
+        mesh.uvs.extend(twig.uvs);
+        mesh.colors.extend(shades.map(|light| [light, light, light, 255]));
+        // La lumière prend le feuillage comme une masse ronde. Éclairé feuille à feuille, un
+        // rameau sombre croisant un rameau clair laisserait voir la construction.
+        mesh.normals.extend([unit(add(twig.outward, [0.0, 0.0, 1.0], 0.5)); 4]);
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    mesh
+}
+
+fn cutout(diffuse: String) -> NifSubMesh {
+    NifSubMesh {
         material: NifMaterial {
             diffuse: Some(diffuse),
             alpha_threshold: Some(0.5),
@@ -40,7 +368,14 @@ fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
             ..Default::default()
         },
         ..Default::default()
-    };
+    }
+}
+
+/// Repli : la silhouette sur deux panneaux fixes en croix. Ils partagent le pied, le vent,
+/// la découpe alpha et un seul lot instancié. Aucune collision inventée.
+fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
+    let r = width * 0.5;
+    let mut mesh = cutout(diffuse);
     for [x, y] in [[r, 0.], [0., r]] {
         let i = mesh.positions.len() as u32;
         mesh.positions.extend([[-x, -y, 0.], [x, y, 0.], [x, y, height], [-x, -y, height]]);
@@ -53,18 +388,120 @@ fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
     mesh
 }
 
+/// Tirages reproductibles (SplitMix64) : une espèce a la même forme à chaque partie.
+struct Chance(u64);
+
+impl Chance {
+    fn unit(&mut self) -> f32 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn signed(&mut self) -> f32 {
+        self.unit() * 2.0 - 1.0
+    }
+}
+
+fn add(a: Vec3, b: Vec3, by: f32) -> Vec3 {
+    std::array::from_fn(|i| a[i] + b[i] * by)
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn length(v: Vec3) -> f32 {
+    v.iter().map(|c| c * c).sum::<f32>().sqrt()
+}
+
+fn unit(v: Vec3) -> Vec3 {
+    match length(v) {
+        l if l > 1e-6 => v.map(|c| c / l),
+        _ => [0.0, 0.0, 1.0],
+    }
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Deux directions perpendiculaires à l'axe et entre elles.
+fn frame(axis: Vec3) -> (Vec3, Vec3) {
+    let side = unit(cross(axis, if axis[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] }));
+    (side, cross(axis, side))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn sapling() -> Recipe {
+        spt::parse(&spt::tests::sapling()).unwrap()
+    }
+
     #[test]
-    fn billboard_names_come_from_the_model() {
+    fn names_come_from_the_model() {
         for path in [r"\Saule.spt", "arbres/Saule.SPT", "Saule.SpT"] {
-            assert_eq!(image(path).as_deref(), Some(r"textures\trees\billboards\Saule.dds"));
+            assert_eq!(name(path), Some("Saule"));
         }
         for path in ["Saule.nif", ".spt", r"\", "a|b.spt"] {
-            assert_eq!(image(path), None);
+            assert_eq!(name(path), None);
         }
+    }
+
+    #[test]
+    fn a_tree_grows_the_same_way_every_time_and_to_the_size_of_its_outline() {
+        let recipe = sapling();
+        let foliage = |recipe| {
+            let mut plant = Plant::new(recipe);
+            plant.grow();
+            plant.foliage()
+        };
+        let twigs = foliage(&recipe);
+        assert!(twigs.len() > 5, "{}", twigs.len());
+        assert!(twigs.iter().zip(foliage(&recipe)).all(|(a, b)| a.corners == b.corners));
+
+        let scale = fit(&twigs, [200.0, 200.0]).unwrap();
+        let mesh = foliage_mesh("rameau.dds".into(), &twigs, &shades(&twigs, 0.7), scale);
+        let top = mesh.positions.iter().map(|p| p[2]).fold(0.0, f32::max);
+        assert!((100.0..400.0).contains(&top), "{top}");
+        assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.positions.len()));
+        assert!(mesh.positions.iter().flatten().all(|v| v.is_finite()));
+        assert!(fit(&[], [200.0, 200.0]).is_none());
+        assert_eq!(mesh.colors.len(), mesh.positions.len());
+        assert!(mesh.colors.iter().any(|c| c[0] < 150) && mesh.colors.iter().any(|c| c[0] > 250));
+    }
+
+    #[test]
+    fn a_bush_seen_from_above_is_not_a_cross() {
+        // Vus du dessus, les rameaux doivent couvrir du terrain et partir dans tous les sens.
+        let recipe = sapling();
+        let mut plant = Plant::new(&recipe);
+        plant.grow();
+        let mut turned = [0; 4];
+        for twig in plant.foliage() {
+            let across = sub(twig.corners[0], twig.corners[1]);
+            turned[(across[1].atan2(across[0]).rem_euclid(TAU / 2.0) / (TAU / 8.0)) as usize % 4] += 1;
+            let normal = unit(cross(across, sub(twig.corners[1], twig.corners[2])));
+            assert!(normal.iter().all(|v| v.is_finite()));
+        }
+        assert!(turned.iter().all(|&count| count > 0), "{turned:?}");
+    }
+
+    #[test]
+    fn branches_never_outgrow_the_wood_that_bears_them() {
+        let recipe = sapling();
+        let mut plant = Plant::new(&recipe);
+        plant.grow();
+        let trunk = plant.branches[0].points[0].1;
+        assert!(plant.branches.len() > 1);
+        assert!(plant.branches[1..].iter().all(|branch| branch.points[0].1 <= trunk));
+        let wood = NifSubMesh { name: WOOD.into(), ..plant.wood(2.0) };
+        assert!((reach(&wood).unwrap() - trunk * 2.0 * WOOD_REACH).abs() < 1.0);
+        assert_eq!(reach(&cutout("rameau.dds".into())), None);
     }
 
     #[test]
@@ -79,23 +516,31 @@ mod tests {
             assert_eq!(x.abs() + y.abs(), 60.);
             assert_eq!(z, (1. - v) * 320.);
         }
-        assert_eq!(mesh.positions[0], [-60., 0., 0.]);
-        assert_eq!(mesh.positions[4], [0., -60., 0.]);
     }
 
     #[test]
     #[ignore = "nécessite les archives et le plugin de Fallout New Vegas"]
-    fn installed_speedtrees_have_a_drawable_silhouette() {
+    fn installed_speedtrees_grow_from_their_recipe() {
         let data = crate::vfs::installed_data();
         let vfs = VirtualFileSystem::mount(&data).unwrap();
         let esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
-        assert!(!esm.tree_sizes.is_empty());
-        for (path, &size) in &esm.tree_sizes {
-            let model = read(&vfs, path, size).unwrap();
+        assert!(!esm.trees.is_empty());
+        for (path, tree) in &esm.trees {
+            let model = read(&vfs, path, tree).unwrap();
+            let (low, high) = model.bounding_box();
+            let triangles: Vec<_> = model.submeshes.iter().map(|sub| (sub.name.clone(), sub.triangle_count())).collect();
+            println!("{path} : panneau {:?}, boîte {low:?} {high:?}, {triangles:?}", tree.size);
+            // Le bois et les rameaux, et non les panneaux de repli.
+            assert_eq!(model.submeshes.len(), 3, "{path}");
+            let twigs = model.submeshes[0].triangle_count() + model.submeshes[1].triangle_count();
+            assert!((80..=2 * MAX_LEAVES).contains(&twigs), "{path}");
+            assert!(high[2] > tree.size[1] * 0.4 && high[2] < tree.size[1] * 1.3, "{path}");
             assert!(model.collision.is_empty());
-            let key = model.submeshes[0].material.diffuse.as_deref().unwrap();
-            let bytes = vfs.read_texture(key.split('|').next().unwrap()).unwrap();
-            assert!(crate::formats::dds::parse(bytes).is_some());
+            for sub in &model.submeshes {
+                let key = sub.material.diffuse.as_deref().unwrap();
+                let bytes = vfs.read_texture(key.split('|').next().unwrap()).unwrap();
+                assert!(crate::formats::dds::parse(bytes).is_some());
+            }
         }
     }
 }

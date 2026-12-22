@@ -11,6 +11,7 @@
 //! - [`fnt`] : polices bitmap de l'interface
 //! - [`ini`] : réglages du moteur d'origine (`Fallout_default.ini`)
 //! - [`lip`] : mouvements du visage au fil d'une réplique
+//! - [`spt`] : recettes de croissance des arbres SpeedTree
 //! - [`tri`] : formes du visage pour les expressions FaceGen
 //! - [`xml`] : description des écrans de l'interface (`menus\*.xml`)
 
@@ -21,5 +22,6 @@ pub mod fnt;
 pub mod ini;
 pub mod lip;
 pub mod nif;
+pub mod spt;
 pub mod tri;
 pub mod xml;

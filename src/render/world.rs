@@ -3568,7 +3568,11 @@ pub fn load_world(
                 (fine_until, super::LOD_FADE_BAND)
             } else {
                 let scale = model.placements.iter().map(|&(_, _, s)| s.abs()).fold(1.0f32, f32::max);
-                object_fade.range(model.radius * scale, fine_until)
+                let (to, band) = object_fade.range(model.radius * scale, fine_until);
+                match super::trees::reach(sub).map(|reach| reach * scale).filter(|&reach| reach < to) {
+                    Some(reach) => (reach, reach * 0.4),
+                    None => (to, band),
+                }
             };
             // Un matériau qui demande un mélange alpha mais dont rien n'est transparent — ni la
             // texture, ni l'opacité du matériau — donne exactement le même pixel que s'il était
@@ -3593,7 +3597,8 @@ pub fn load_world(
             // Ce qui ploie : l'herbe toujours, le reste de la végétation si elle est découpée.
             let sway = match (sub.material.grass, plant_height) {
                 (true, _) => Sway::FromFile,
-                (false, Some((base, top))) if alpha_threshold > 0.0 => Sway::FromHeight(base, top),
+                // Le bois d'un arbre SpeedTree suit ses rameaux : raide, il les laisserait s'en décoller.
+                (false, Some((base, top))) if alpha_threshold > 0.0 || super::trees::is_wood(sub) => Sway::FromHeight(base, top),
                 (false, _) => Sway::None,
             };
             let mut flags = material_flags(&sub.material);

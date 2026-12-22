@@ -94,6 +94,17 @@ impl BaseObject {
     }
 }
 
+/// Un arbre SpeedTree (`TREE` dont le modèle est un `.spt`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tree {
+    /// Largeur et hauteur de sa silhouette (`BNAM`).
+    pub size: [f32; 2],
+    /// Image de ses rameaux (`ICON`), dans `textures\trees\leaves`.
+    pub leaves: Option<String>,
+    /// Part de lumière que perdent les feuilles au cœur de l'arbre (`CNAM`, cinquième valeur).
+    pub dimming: f32,
+}
+
 /// Largeur et hauteur du panneau. La sphère qui l'englobe doit rester calculable.
 fn tree_size(body: &[u8]) -> Option<[f32; 2]> {
     let data = subrecord(body, b"BNAM")?;
@@ -1502,8 +1513,8 @@ pub struct EsmStats {
 pub struct EsmContents {
     /// Objets de base indexés par FormID.
     pub base_objects: HashMap<u32, BaseObject>,
-    /// Dimensions de la silhouette des arbres SpeedTree (`TREE.BNAM`), par modèle.
-    pub tree_sizes: HashMap<String, [f32; 2]>,
+    /// Les arbres SpeedTree, par modèle.
+    pub trees: HashMap<String, Tree>,
     pub references: Vec<Reference>,
     pub lands: Vec<Land>,
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
@@ -2867,7 +2878,9 @@ fn parse_sources(
                         if sig == b"TREE" && model.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("spt"))
                             && let Some(size) = tree_size(body)
                         {
-                            out.tree_sizes.insert(model.clone(), size);
+                            let leaves = string_subrecord(body, b"ICON").filter(|icon| !icon.is_empty());
+                            let dimming = subrecord(body, b"CNAM").filter(|data| data.len() >= 20).map_or(0.0, |data| f32_at(data, 16));
+                            out.trees.insert(model.clone(), Tree { size, leaves, dimming: dimming.clamp(0.0, 1.0) });
                         }
                         if let Some(centre) = door_centre(body).filter(|_| sig == b"DOOR") {
                             out.door_centres.insert(form_id, centre);
@@ -4819,12 +4832,15 @@ mod tests {
         ].into_iter().enumerate() {
             let mut body = modl_body(path);
             push_subrecord(&mut body, b"BNAM", &[125f32.to_le_bytes(), 210f32.to_le_bytes()].concat());
+            push_subrecord(&mut body, b"ICON", b"Feuille.dds\0");
+            push_subrecord(&mut body, b"CNAM", &[2.5f32, 5., 85., 0.2, 0.7, 0., 1., 1.].map(f32::to_le_bytes).concat());
             push_record(&mut file, kind, i as u32 + 1, 0, &body);
         }
         let data = parse_groups(&file, None);
         assert_eq!(data.base_objects.len(), 3);
-        assert_eq!(data.tree_sizes.len(), 1);
-        assert_eq!(data.tree_sizes[&data.base_objects[&1].model], [125., 210.]);
+        assert_eq!(data.trees.len(), 1);
+        let tree = Tree { size: [125., 210.], leaves: Some("Feuille.dds".into()), dimming: 0.7 };
+        assert_eq!(data.trees[&data.base_objects[&1].model], tree);
     }
 
     #[test]
