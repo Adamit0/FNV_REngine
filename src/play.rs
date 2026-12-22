@@ -1118,9 +1118,17 @@ impl App {
 
     /// Les personnages arrivés : s'asseoir, ou aborder le joueur.
     pub(crate) fn arrivals(&mut self, player: [f32; 3]) {
-        let residents = self.residents();
+        self.handle_arrivals(player, &self.residents());
+    }
+
+    fn handle_arrivals(&mut self, player: [f32; 3], residents: &[(u32, [f32; 3])]) {
         let mut talk = Vec::new();
         for (&actor, directed) in self.directed.iter_mut() {
+            // Le paquet peut précéder la perte de connaissance. Garder la
+            // consigne en attente jusqu'au réveil, salutation comprise.
+            if (directed.arrived && !directed.talk) || !self.scene.machine.can_act(actor) {
+                continue;
+            }
             let Some(&(_, position)) = residents.iter().find(|(r, _)| *r == actor) else { continue };
             if !directed.arrived {
                 let d = (position[0] - directed.goal[0]).hypot(position[1] - directed.goal[1]);
@@ -1257,6 +1265,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_incapacitated_resident_waits_to_speak_or_sit() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = esm::EsmContents::default();
+        let stats = esm::ActorStats { base_health: 50, endurance: 1, level: 1, ..Default::default() };
+        data.actors.insert(20, esm::Actor { stats: Some(stats), ..Default::default() });
+        let here = [0.; 3];
+        let residents = [(101, here), (102, here), (103, here), (104, here)];
+        for &(who, _) in &residents {
+            data.bases.insert(who, 20);
+            let chair = who == 102;
+            app.directed.insert(who, Directed {
+                package: 70, goal: here, target: 45, furniture: chair, talk: !chair, arrived: !chair,
+            });
+        }
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.machine.set_unconscious(101, true);
+        app.scene.machine.set_unconscious(102, true);
+        app.scene.machine.knock_out(103);
+        app.handle_arrivals(here, &residents);
+        assert!(app.directed[&101].talk && app.directed[&103].talk);
+        assert!(!app.directed[&104].talk);
+        assert!(!app.directed[&102].arrived);
+        assert_eq!(app.scene.machine.furniture_of(102), 0);
+
+        app.scene.machine.set_unconscious(101, false);
+        app.scene.machine.set_unconscious(102, false);
+        app.handle_arrivals(here, &residents);
+        assert!(!app.directed[&101].talk && app.directed[&103].talk);
+        assert_eq!(app.scene.machine.furniture_of(102), 45);
+    }
 
     #[test]
     fn a_greeting_belongs_to_one_actor_and_one_order() {
