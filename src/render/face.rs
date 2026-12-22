@@ -35,8 +35,9 @@
 //! visage (même patron) partagent aussi la clé, et donc la géométrie.
 
 use crate::formats::dds::{DdsFormat, DdsImage};
-use crate::formats::esm::{Actor, EsmContents, FaceGen};
+use crate::formats::esm::{Actor, BodyParts, EsmContents, FaceGen};
 use crate::formats::nif::{self, NifModel, NifSubMesh};
+use crate::render::shaders::{InstanceRaw, MATERIAL_TINTED};
 use crate::render::texture::{self, PreparedTexture};
 use crate::render::world::{HEAD_BONE, SKELETON_MESH};
 use crate::vfs::VirtualFileSystem;
@@ -94,6 +95,58 @@ pub fn parse_key(key: &str) -> Option<Key<'_>> {
 }
 
 /// La clé de la peau de visage d'un personnage, composée sur la texture de race `base`.
+/// Une tenue qui peut montrer de la peau : `tenue:<race>:<sexe>:<chemin>`.
+///
+/// 97 des 250 tenues portées du jeu laissent voir une poitrine, des bras ou des mains. Leur fichier
+/// cite la peau de l'humain ordinaire ; c'est la race qui dit la bonne. La **teinte**, elle, est
+/// celle de chaque porteur et voyage avec l'instance ([`Complexion`]) : une copie de la tenue par
+/// personne ferait 782 modèles et 3,9 millions de sommets.
+const OUTFIT_PREFIX: &str = "tenue:";
+
+pub fn outfit_key(contents: &EsmContents, actor: &Actor, path: &str) -> String {
+    let race = contents.skin_race(actor.race, actor.female);
+    format!("{OUTFIT_PREFIX}{race:08x}:{}:{path}", u8::from(actor.female))
+}
+
+/// La race et le sexe dont une tenue montre la peau, et son maillage.
+fn parse_outfit(key: &str) -> Option<(u32, bool, &str)> {
+    let mut parts = key.strip_prefix(OUTFIT_PREFIX)?.splitn(3, ':');
+    let race = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let female = parts.next()? == "1";
+    Some((race, female, parts.next()?))
+}
+
+/// Le maillage que désigne une clé, quelle qu'en soit la sorte.
+pub fn mesh_path(key: &str) -> &str {
+    parse_key(key).map(|key| key.path).or_else(|| parse_outfit(key).map(|(_, _, path)| path)).unwrap_or(key)
+}
+
+/// La couleur de peau d'une personne, à la moitié de sa valeur : voir `NifMaterial::tint`.
+pub type Complexion = [u8; 3];
+
+/// Cette surface est-elle une peau dont la teinte reste à donner par qui la porte ?
+pub fn awaits_complexion(key: &str, material: &nif::NifMaterial) -> bool {
+    material.skin && material.tint.is_none() && parse_outfit(key).is_some()
+}
+
+/// Donne à une peau d'emprunt la teinte de qui la porte.
+pub fn flesh(instance: &mut InstanceRaw, complexion: Option<Complexion>) {
+    if let Some(color) = complexion {
+        instance.tint[..3].copy_from_slice(&color);
+        instance.flags |= MATERIAL_TINTED;
+    }
+}
+
+/// La même chose pour une tenue que personne d'autre ne partage : celle du joueur.
+pub fn flesh_model(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32, key: &str, model: &mut NifModel) {
+    let mut color = None;
+    for sub in &mut model.submeshes {
+        if awaits_complexion(key, &sub.material) {
+            sub.material.tint = *color.get_or_insert_with(|| complexion(vfs, contents, owner));
+        }
+    }
+}
+
 fn texture_key(owner: u32, base: &str) -> String {
     format!("{TEXTURE_PREFIX}{owner:08x}:{base}")
 }
@@ -197,8 +250,15 @@ pub fn read_model(
             model
         }
         None => {
-            let mut model = parse(key)?;
-            nif::refine::model(&mut model, key, tints.detail);
+            let outfit = parse_outfit(key);
+            let path = outfit.map_or(key, |(_, _, path)| path);
+            let mut model = parse(path)?;
+            nif::refine::model(&mut model, path, tints.detail);
+            if let Some((race, female, _)) = outfit
+                && let Some(race) = contents.races.get(&race)
+            {
+                show_skin(vfs, race.body(female), &mut model);
+            }
             model
         }
     };
@@ -226,6 +286,39 @@ enum Piece {
     Beard,
     /// Une main ou le torse nu.
     Skin,
+}
+
+/// Donne à la peau d'un modèle celle de la race : sa texture, et le relief qui va avec.
+///
+/// Le relief se redonne même quand la texture ne change pas : les gants des colons citent leur
+/// couleur (`HandFemale.dds`) en guise de carte de normales.
+fn show_skin(vfs: &VirtualFileSystem, body: &BodyParts, model: &mut NifModel) {
+    for sub in model.submeshes.iter_mut().filter(|sub| exposed_body(sub)) {
+        let file = sub.material.diffuse.as_deref().unwrap_or_default();
+        let file = file.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+        // Les mains de la vue subjective ont leur propre texture, que seuls les humains ont.
+        if file.contains("_1st") {
+            continue;
+        }
+        let texture = if file.starts_with("hand") { &body.hand_texture } else { &body.body_texture };
+        let Some(texture) = texture.as_deref().map(|icon| format!("textures\\{icon}")) else { continue };
+        if vfs.exists(&texture) {
+            relief(vfs, &texture, sub);
+            sub.material.diffuse = Some(texture);
+        }
+    }
+}
+
+/// Le relief rangé à côté d'une texture de peau : même nom, `_n` en plus.
+///
+/// Le maillage de tête est le même pour tous et cite le relief du visage d'homme. Sans ceci, les
+/// femmes, les vieux et les goules portaient les rides et la mâchoire d'un autre.
+fn relief(vfs: &VirtualFileSystem, texture: &str, sub: &mut NifSubMesh) {
+    let Some((stem, extension)) = texture.rsplit_once('.') else { return };
+    let normal = format!("{stem}_n.{extension}");
+    if vfs.exists(&normal) {
+        sub.material.normal = Some(normal);
+    }
 }
 
 fn exposed_body(sub: &NifSubMesh) -> bool {
@@ -290,12 +383,10 @@ fn wear(
     let Some(piece) = piece(contents, actor, key.path) else { return };
     if piece == Piece::Skin {
         nif::refine::model(model, key.path, tints.detail);
-        let color = tints.get(key.owner, || {
-            let egt = contents.races.get(&actor.race)?.body(actor.female).body_tint.as_deref()?;
-            let face = features(contents, actor)?;
-            let tint = skin_tint(vfs, egt, &face.tint)?;
-            Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8))
-        });
+        if let Some(race) = contents.races.get(&actor.race) {
+            show_skin(vfs, race.body(actor.female), model);
+        }
+        let color = tints.get(key.owner, || complexion_of(vfs, contents, actor, key.owner));
         for sub in &mut model.submeshes {
             if let Some(color) = color {
                 sub.material.tint = Some(color);
@@ -317,11 +408,21 @@ fn wear(
 
     let frame = match piece {
         Piece::Eye | Piece::Mouth => upright(vfs, model),
-        // Certaines coiffures sont rangées sur le côté. La racine du NIF
-        // les redresse après le .egm, avant que l'os ne suive la pose.
-        Piece::Hair => model.root.take().filter(|root| !root.is_identity()),
         _ => None,
     };
+    // 36 coiffures sur 67, dont presque toutes celles des femmes, sont rangées sur le côté, et la
+    // racine du NIF les redresse. Le `.egm`, lui, est rangé **droit** : comparé aux déplacements du
+    // crâne sous chaque mèche, il en diffère de 14 % tel quel et de 184 % une fois tourné avec elle.
+    // Il passe donc après la racine. Dans l'autre ordre, un crâne étroit rétrécissait la coiffure
+    // de haut en bas, et le front perçait les cheveux.
+    if piece == Piece::Hair
+        && let Some(root) = model.root.take().filter(|root| !root.is_identity())
+    {
+        for sub in &mut model.submeshes {
+            sub.positions.iter_mut().for_each(|p| *p = root.apply_point(*p));
+            sub.normals.iter_mut().for_each(|n| *n = root.apply_normal(*n));
+        }
+    }
     for (index, sub) in model.submeshes.iter_mut().enumerate() {
         // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
         let egm = face.and_then(|face| {
@@ -353,7 +454,7 @@ fn wear(
                 *normal = frame.apply_normal(*normal);
             }
         }
-        dye(contents, actor, key, piece, sub);
+        dye(vfs, contents, actor, key, piece, sub);
     }
 }
 
@@ -403,7 +504,14 @@ fn sibling(path: &str, suffix: &str, extension: &str) -> String {
 }
 
 /// Les textures et teintes d'un morceau.
-fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut NifSubMesh) {
+fn dye(
+    vfs: &VirtualFileSystem,
+    contents: &EsmContents,
+    actor: &Actor,
+    key: Key,
+    piece: Piece,
+    sub: &mut NifSubMesh,
+) {
     let in_textures = |icon: &str| format!("textures\\{icon}");
     let race = contents.races.get(&actor.race);
     match piece {
@@ -417,6 +525,7 @@ fn dye(contents: &EsmContents, actor: &Actor, key: Key, piece: Piece, sub: &mut 
                 .map(in_textures)
                 .or_else(|| sub.material.diffuse.clone());
             if let Some(base) = base {
+                relief(vfs, &base, sub);
                 sub.material.diffuse = Some(texture_key(key.owner, &base));
             }
         }
@@ -545,11 +654,31 @@ fn egt_detail(bytes: &[u8], coefficients: &[f32]) -> Option<Detail> {
     Some(Detail { texels, width: cols, height: rows })
 }
 
-/// La couleur de peau du corps, en multiplicateur de sa texture (1 = inchangée).
-///
-/// Le jeu ne précalcule rien pour le corps : il applique à `upperbodyhumanmale.egt` les mêmes
-/// coefficients qu'au visage. On n'en garde que la moyenne, une seule couleur par personnage —
-/// les mains et le torse n'ont ni rides ni taches de rousseur qui vaillent une texture par tête.
+/// La couleur de peau d'une personne, partout ailleurs qu'au visage.
+pub fn complexion(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> Option<Complexion> {
+    complexion_of(vfs, contents, &actor_of(contents, owner)?, owner)
+}
+
+/// Le jeu la précalcule : `bodymods`, à côté de `facemods`, range pour chaque personnage un carré
+/// de 8 × 8 d'une seule couleur, qui est exactement celle du bas du cou de son visage. C'est ce qui
+/// efface la couture. À défaut — le joueur, 5 % des visages — le calcul en approche à 1 sur 255 en
+/// moyenne, 7 au pire.
+fn complexion_of(vfs: &VirtualFileSystem, contents: &EsmContents, actor: &Actor, owner: u32) -> Option<Complexion> {
+    if owner < PLAYER_FACES {
+        let (plugin, form) = contents.filed_under(owner);
+        let sex = if actor.female { "female" } else { "male" };
+        let path = format!("textures\\characters\\bodymods\\{plugin}\\{form:08x}modbody{sex}.dds");
+        if let Some(image) = vfs.read_texture(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+            return Some(image.to_rgb8().get_pixel(0, 0).0);
+        }
+    }
+    let egt = contents.races.get(&actor.race)?.body(actor.female).body_tint.as_deref()?;
+    let tint = skin_tint(vfs, egt, &features(contents, actor)?.tint)?;
+    Some(tint.map(|t| (t * 127.5).round().clamp(0.0, 255.0) as u8))
+}
+
+/// La même couleur, calculée : on applique à `upperbodyhumanmale.egt` les coefficients du visage et
+/// on n'en garde que la moyenne, en multiplicateur de la texture (1 = inchangée).
 fn skin_tint(vfs: &VirtualFileSystem, egt: &str, coefficients: &[f32]) -> Option<[f32; 3]> {
     let bytes = vfs.read_mesh(egt).ok()?;
     let detail = egt_detail(&bytes, coefficients)?;
@@ -981,6 +1110,85 @@ mod tests {
             let top = sub.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
             assert!((13.0..17.0).contains(&top), "{name} : hauteur {top}");
         }
+    }
+
+    /// Une coiffure et le crâne qu'elle couvre se déforment ensemble, ou l'un perce l'autre.
+    #[test]
+    #[ignore = "nécessite les données de Fallout New Vegas"]
+    fn installed_hair_follows_the_skull_it_covers() {
+        let data = crate::vfs::installed_data();
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let mut esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let id = esm.forms_by_name["gssunnysmiles"];
+        let tints = SkinTints::new(std::iter::empty());
+        let bone = nif::parse_skeleton(&vfs.read(SKELETON_MESH).unwrap()).unwrap();
+        let bone = bone.rest_pose()[bone.find(HEAD_BONE).unwrap()].translation;
+        let actor = esm.resolved_actor(id).unwrap();
+        let head = esm.races[&actor.race].body(true).head.clone().unwrap();
+        let plain = nif::parse(&vfs.read_mesh(&head).unwrap()).unwrap().submeshes[0].positions.clone();
+        let skull = read_model(&vfs, &esm, &model_key(id, false, &head), &tints).unwrap().submeshes[0].positions.clone();
+        let minus = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+        let square = |v: [f32; 3]| v.iter().map(|x| x * x).sum::<f32>();
+        let hairs: Vec<_> = esm.hairs.iter().filter(|(_, h)| !h.model.to_ascii_lowercase().contains("child")).map(|(&i, h)| (i, h.model.clone())).collect();
+        for (hair, path) in hairs {
+            esm.actors.get_mut(&id).unwrap().hair = hair;
+            let raw = nif::parse(&vfs.read_mesh(&path).unwrap()).unwrap();
+            let worn = read_model(&vfs, &esm, &model_key(id, false, &path), &tints).unwrap();
+            let Some(sub) = raw.submeshes.iter().find(|s| s.name.eq_ignore_ascii_case("nohat")) else { continue };
+            let (mut gap, mut moved, mut near) = (0.0, 0.0, 0);
+            for (&rest, &shaped) in sub.positions.iter().zip(&worn.submeshes[0].positions) {
+                let rest = raw.root.as_ref().map_or(rest, |root| root.apply_point(rest));
+                let at = std::array::from_fn(|i| rest[i] + bone[i]);
+                let (i, far) = plain.iter().map(|&q| square(minus(at, q))).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                if far < 0.25 {
+                    let scalp = minus(skull[i], plain[i]);
+                    gap += square(minus(minus(shaped, rest), scalp));
+                    moved += square(scalp);
+                    near += 1;
+                }
+            }
+            // Les goules et les crêtes n'ont presque pas de mèche contre le crâne.
+            if near > 100 {
+                assert!((gap / moved).sqrt() < 0.45, "{path} : {} sur {near} sommets", (gap / moved).sqrt());
+            }
+        }
+    }
+
+    /// Le bas du cou et la peau que montrent les vêtements : même couleur, même race, même relief.
+    #[test]
+    #[ignore = "nécessite les données de Fallout New Vegas"]
+    fn installed_outfits_show_the_skin_of_their_wearer() {
+        let data = crate::vfs::installed_data();
+        let vfs = VirtualFileSystem::mount(&data).unwrap();
+        let esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
+        let neck = complexion(&vfs, &esm, 0x000a59e0).unwrap();
+        assert!(neck.iter().zip([123u8, 117, 110]).all(|(&a, b)| a.abs_diff(b) <= 1), "{neck:?}");
+        let tints = SkinTints::new(std::iter::empty());
+        let (ghoul, human) = (0x3b3e, 0x19);
+        let outfit = |race: u32, female: bool, path: &str| {
+            let key = outfit_key(&esm, &Actor { race, female, ..Default::default() }, path);
+            assert_eq!(mesh_path(&key), path);
+            let model = read_model(&vfs, &esm, &key, &tints).unwrap();
+            let bare: Vec<_> = model.submeshes.into_iter().filter(|s| awaits_complexion(&key, &s.material)).collect();
+            assert!(!bare.is_empty(), "{path}");
+            bare[0].material.diffuse.clone().unwrap().to_ascii_lowercase()
+        };
+        let skin = |set: &str, name: &str| {
+            format!("textures\\characters\\{set}\\{name}.dds|textures\\characters\\{set}\\{name}_n.dds")
+        };
+        let settler = r"Armor\WastelandSettler02\F\Outfit.NIF";
+        assert_eq!(outfit(human, true, settler), skin("female", "upperbodyfemale"));
+        assert_eq!(outfit(ghoul, true, settler), skin("ghoulfemale", "upperbodyfemale"));
+        // Citée comme celle d'une enfant par le fichier.
+        assert_eq!(outfit(human, true, r"Armor\LeatherArmor\F\OutfitF.NIF"), skin("female", "upperbodyfemale"));
+        // Sa couleur en guise de relief.
+        assert_eq!(outfit(human, true, r"Armor\WastelandSettler02\F\leftglove.NIF"), skin("female", "handfemale"));
+        // Le visage d'une femme a son propre relief.
+        let id = esm.forms_by_name["gssunnysmiles"];
+        let path = esm.races[&human].body(true).head.clone().unwrap();
+        let head = read_model(&vfs, &esm, &model_key(id, false, &path), &tints).unwrap();
+        let head = head.submeshes[0].material.normal.clone().unwrap().to_ascii_lowercase();
+        assert_eq!(head, r"textures\characters\female\headhuman_n.dds");
     }
 
     #[test]

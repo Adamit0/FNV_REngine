@@ -60,6 +60,8 @@ pub enum Cmd {
     Souris(f32, f32),
     /// Se poser devant une référence, par son numéro.
     Devant(u32),
+    /// Face au visage de quelqu'un : sa référence, la distance, et l'angle autour de lui en degrés.
+    Portrait(u32, f32, f32),
     /// Tourner le regard : lacet et tangage, en degrés.
     Regard(f32, f32),
     /// Activer ce qui est sous le réticule, comme la touche E.
@@ -217,14 +219,18 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(2, "l'altitude Z")?,
         ])),
 
-        "devant" | "moveto" | "tuer" | "kill" | "enable" | "disable" => {
-            let raw = args.first().ok_or("devant, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
+        "devant" | "moveto" | "portrait" | "tuer" | "kill" | "enable" | "disable" => {
+            let raw = args.first().ok_or("devant, portrait, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
             let digits = raw.trim_start_matches("0x");
             let form = u32::from_str_radix(digits, 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))?;
             Ok(match verb.to_lowercase().as_str() {
                 "tuer" | "kill" => Cmd::Tuer(form),
                 "enable" => Cmd::Montrer(form, true),
                 "disable" => Cmd::Montrer(form, false),
+                "portrait" => {
+                    let or = |rank: usize, what, default| if args.len() > rank { number(rank, what) } else { Ok(default) };
+                    Cmd::Portrait(form, or(1, "la distance", 45.0)?.clamp(10.0, 500.0), or(2, "l'angle", 0.0)?)
+                }
                 _ => Cmd::Devant(form),
             })
         }
@@ -508,6 +514,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
+    ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),
     ("tuer <numéro>", "tuer un habitant"),
     ("enable | disable <numéro>", "faire venir ou disparaître une référence"),
     ("karma <n>", "gagner ou perdre du karma"),

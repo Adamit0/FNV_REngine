@@ -26,9 +26,10 @@ pub const STAGE_RADIUS: f32 = 2048.0;
 /// Nombre maximal d'habitants animés en même temps.
 ///
 /// Il borne à la fois le téléversement par image et le nombre d'emplacements de rendu réservés au
-/// chargement. Douze suffisent : c'est plus que ce qu'un lieu habité de la Mojave rassemble en un
-/// même point, la plus grande foule du jeu de base étant celle du Strip.
-pub const STAGE_SIZE: usize = 12;
+/// chargement. Il a longtemps valu douze, et c'était trop peu : le Vikki and Vance de Primm en
+/// rassemble dix-neuf dans une salle, et ceux d'au-delà restaient des statues bras ballants à
+/// quelques mètres du joueur.
+pub const STAGE_SIZE: usize = 24;
 
 /// Marge de sortie : un habitant déjà en scène y reste jusqu'à un rayon un peu plus large.
 ///
@@ -65,6 +66,15 @@ const TURN_RATE: f32 = 2.8;
 
 /// Écart de cap au-delà duquel on tourne sur place au lieu d'avancer, en radians.
 const FACING: f32 = 0.6;
+
+/// Le même écart pour qui marche déjà. Un coin de couloir se prend en ralentissant : s'arrêter
+/// net à chaque virage de plus de 34 degrés, pivoter, puis repartir, c'était marcher comme un
+/// automate. Au-delà de 86 degrés, on s'arrête quand même : c'est un demi-tour.
+const CORNERING: f32 = 1.5;
+
+/// Le temps pour atteindre l'allure de marche depuis l'arrêt, en secondes. Le corps passe du repos
+/// au pas en un quart de seconde : à pleine vitesse dès la première image, les pieds glissaient.
+const PICKUP: f32 = 0.45;
 
 /// Ce qu'un habitant fait de son temps.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -214,6 +224,8 @@ pub struct Person {
     pub phase: f32,
     /// `true` pour une femme : les deux démarches du jeu sont dans deux fichiers.
     pub female: bool,
+    /// Sa couleur de peau, pour celle que ses vêtements laissent voir.
+    pub complexion: Option<[u8; 3]>,
     /// Sa référence (`ACHR`) : c'est par elle que les scripts le désignent.
     pub reference: u32,
     /// Ce qu'il a à faire, par ordre de priorité décroissante.
@@ -257,6 +269,7 @@ impl Person {
             body,
             phase: (seed >> 8) as f32 / (1u32 << 24) as f32,
             female: false,
+            complexion: None,
             reference: 0,
             duties: Vec::new(),
             errand: Errand::Still,
@@ -309,6 +322,32 @@ impl Person {
         true
     }
 
+    /// Tourne vers un cap et règle l'allure du moment : rend le pas à faire, ou `None` s'il doit
+    /// d'abord se tourner. `left` est ce qui reste jusqu'à l'arrêt : on ralentit en l'approchant.
+    fn gait(&mut self, want: f32, pace: f32, left: f32, dt: f32) -> Option<f32> {
+        let turn = self.turn_to(want, dt);
+        let limit = if self.speed > 0.0 { CORNERING } else { FACING };
+        if turn.abs() > limit {
+            self.speed = 0.0;
+            return None;
+        }
+        // De la pleine allure droit devant à un petit tiers au plus serré du virage.
+        let corner = 1.0 - 0.7 * ((turn.abs() - 0.15) / (CORNERING - 0.15)).clamp(0.0, 1.0);
+        let gain = pace / PICKUP;
+        let braking = (2.0 * gain * left.max(0.0)).sqrt().max(0.3 * pace);
+        let goal = (pace * corner).min(braking);
+        self.speed += (goal - self.speed).clamp(-2.0 * gain * dt, gain * dt);
+        Some(self.speed * dt)
+    }
+
+    /// Tourne vers ce cap, en finissant doucement, et rend l'écart qui restait.
+    fn turn_to(&mut self, want: f32, dt: f32) -> f32 {
+        let turn = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let rate = (0.25 + 5.0 * turn.abs()).min(TURN_RATE);
+        self.yaw += turn.clamp(-rate * dt, rate * dt);
+        turn
+    }
+
     /// Un pas de poursuite vers `goal`, en ligne droite.
     ///
     /// Le plan de marche du jeu ne couvre pas tout : à Goodsprings, les geckos du puits n'ont
@@ -318,15 +357,12 @@ impl Person {
     fn hunt(&mut self, nav: &Navigation, goal: [f32; 3], pace: f32, dt: f32) {
         let to = [goal[0] - self.position[0], goal[1] - self.position[1]];
         let far = to[0].hypot(to[1]);
-        let want = to[0].atan2(to[1]);
-        let turn = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
-        if far <= ARRIVED || turn.abs() > FACING {
+        let step = self.gait(to[0].atan2(to[1]), pace, f32::INFINITY, dt);
+        let Some(step) = step.filter(|_| far > ARRIVED) else {
             self.speed = 0.0;
             return;
-        }
-        self.speed = pace;
-        let step = (pace * dt).min(far);
+        };
+        let step = step.min(far);
         let (sin, cos) = self.yaw.sin_cos();
         let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
         match self.ground.and_then(|from| nav.step(from, next)) {
@@ -366,20 +402,13 @@ impl Person {
 
         // Le modèle regarde son +Y : le lacet qui vise une direction est donc `atan2(x, y)`, et
         // non l'inverse. Voir `render::world::Cast::glance`, qui suit la même convention.
-        let want = to[0].atan2(to[1]);
-        let turn = (want - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
-        self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
-
+        //
         // Tant qu'il n'est pas à peu près face à son but, il tourne sur place : avancer de côté
         // ferait glisser un personnage qui marche droit devant lui.
-        if turn.abs() > FACING {
-            self.speed = 0.0;
-            return true;
-        }
-
-        self.speed = pace;
-        let step = (pace * dt).min(far);
+        let want = to[0].atan2(to[1]);
+        let left = if self.at + 1 == self.path.len() { far - ARRIVED } else { f32::INFINITY };
+        let Some(step) = self.gait(want, pace, left, dt) else { return true };
+        let step = step.min(far);
         let (sin, cos) = self.yaw.sin_cos();
         let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
 
@@ -390,6 +419,8 @@ impl Person {
                 self.ground = Some(triangle);
                 self.position = [next[0], next[1], height];
             }
+            // Le virage pris en marchant l'emmenait au bord du plan : il finit de tourner sur place.
+            None if (want - self.yaw).sin().abs() > 0.1 => self.speed = 0.0,
             // Le pas sort du plan de marche : on ne le fait pas, et on se donne un autre but.
             None => {
                 self.path.clear();
@@ -701,16 +732,9 @@ impl Crowd {
             return false;
         }
 
-        let want = to[0].atan2(to[1]);
-        let turn = (want - person.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        person.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
         person.wait = 0.0;
-        if turn.abs() > FACING {
-            person.speed = 0.0;
-            return true;
-        }
-        person.speed = pace;
-        let step = (pace * dt).min(far);
+        let Some(step) = person.gait(to[0].atan2(to[1]), pace, far - ARRIVED, dt) else { return true };
+        let step = step.min(far);
         let (sin, cos) = person.yaw.sin_cos();
         person.position = [
             person.position[0] + sin * step,
@@ -755,10 +779,7 @@ impl Crowd {
             return false;
         };
         let to = [point[0] - person.position[0], point[1] - person.position[1]];
-        let want = to[0].atan2(to[1]);
-        let turn = (want - person.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        person.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
-        turn.abs() <= FACING
+        person.turn_to(to[0].atan2(to[1]), dt).abs() <= FACING
     }
 
     pub fn people(&self) -> &[Person] {
@@ -1032,6 +1053,23 @@ mod tests {
         // Un vrai éloignement, lui, le fait bien sortir.
         assert!(crowd.restage([-STAGE_RADIUS, 0.0, 0.0]));
         assert!(crowd.on_stage().is_empty());
+    }
+
+    /// Il part doucement, ne s'arrête pas pour un coin de couloir, et s'arrête pour un demi-tour.
+    #[test]
+    fn on_marche_sans_a_coup() {
+        let mut who = Person::new([0.0; 3], 0.0, 1.0, 0, 1);
+        let dt = 1.0 / 60.0;
+        let first = who.gait(0.0, 85.0, f32::INFINITY, dt).unwrap();
+        assert!(first < 0.1 * 85.0 * dt, "départ lancé : {first}");
+        (0..40).for_each(|_| { who.gait(0.0, 85.0, f32::INFINITY, dt); });
+        assert!((who.speed - 85.0).abs() < 0.1);
+        // Un virage à 57 degrés : jamais à l'arrêt, et le cap est pris en moins d'une seconde.
+        for _ in 0..60 {
+            assert!(who.gait(1.0, 85.0, f32::INFINITY, dt).is_some() && who.speed > 20.0);
+        }
+        assert!((who.yaw - 1.0).abs() < 0.05);
+        assert!(who.gait(1.0 + 2.5, 85.0, f32::INFINITY, dt).is_none() && who.speed == 0.0);
     }
 
     #[test]

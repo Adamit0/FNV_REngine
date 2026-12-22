@@ -318,7 +318,7 @@ impl Renderer {
         }
         orders.retain(|(_, order)| {
             let path = &shelf.recipes[order.model].path;
-            let path = face::parse_key(path).map_or(path.as_str(), |key| key.path);
+            let path = face::mesh_path(path);
             !(order.wants.is_empty() && order.bodies.is_empty()) && nif::refine::reaches(path)
         });
         orders.sort_by(|a, b| a.0.total_cmp(&b.0));

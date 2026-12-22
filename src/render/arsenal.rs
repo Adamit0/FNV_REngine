@@ -264,6 +264,7 @@ pub(in crate::render) fn weapon_parts(
             two_sided: sub.material.two_sided,
             alpha_threshold: threshold(&sub.material),
             flags: material_flags(&sub.material),
+            bare: false,
             opacity: material_opacity(&sub.material),
             emissive: material_emissive(&sub.material),
         })
@@ -273,10 +274,20 @@ pub(in crate::render) fn weapon_parts(
 /// Le seuil de découpe d'un matériau tenu en main : rien ne trie ces pièces, un mélange alpha y
 /// devient donc une découpe franche.
 pub(in crate::render) fn threshold(material: &nif::NifMaterial) -> f32 {
+    cutout(material, 0.5)
+}
+
+/// Le seuil de découpe d'une pièce que rien ne trie, `soft` pour un mélange alpha qui n'en a pas.
+///
+/// Un seuil de zéro **avec** un mélange n'en est pas un : 24 coiffures le déclarent, et comptent sur
+/// le mélange pour effacer ce qui dépasse des mèches. Pris au mot, il dessinait ces zones vides en
+/// noir plein — un bandeau en travers du front.
+pub(in crate::render) fn cutout(material: &nif::NifMaterial, soft: f32) -> f32 {
     match (material.alpha_threshold, material.blend) {
-        (Some(threshold), _) => threshold,
+        (Some(threshold), nif::BlendMode::Opaque) => threshold,
+        (Some(threshold), _) if threshold > 0.02 => threshold,
         (None, nif::BlendMode::Opaque) => 0.0,
-        (None, _) => 0.5,
+        _ => soft,
     }
 }
 

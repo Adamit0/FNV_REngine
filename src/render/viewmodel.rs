@@ -128,6 +128,7 @@ impl Viewmodel {
                     continue;
                 }
             };
+            face::flesh_model(vfs, contents, owner, &key, &mut model);
             let rest = world::rest_shapes(rig, &model, false, true);
             rig.pose(&mut model, rig.idle.start, true);
             for shape in rest {
@@ -151,6 +152,7 @@ impl Viewmodel {
                     two_sided: sub.material.two_sided,
                     alpha_threshold: arsenal::threshold(&sub.material),
                     flags: world::material_flags(&sub.material),
+                    bare: false,
                     opacity: world::material_opacity(&sub.material),
                     emissive: world::material_emissive(&sub.material),
                 });
@@ -396,10 +398,7 @@ impl Lens {
 ///
 /// La clé peut porter devant le chemin le préfixe du teint (`pnj:…:`), qu'on garde.
 fn close_up(vfs: &VirtualFileSystem, key: &str) -> String {
-    let path = match key.starts_with("pnj:") {
-        true => key.rsplit_once(':').map_or(key, |(_, path)| path),
-        false => key,
-    };
+    let path = face::mesh_path(key);
     let lower = path.to_ascii_lowercase();
     if lower.ends_with("hand.nif") || lower.ends_with("glove.nif") {
         let near = format!("{}1st.nif", &path[..path.len() - 4]);

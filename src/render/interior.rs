@@ -213,7 +213,7 @@ pub fn prepare(
         // Un désactivé au départ rejoint la foule, absent : c'est la machine qui dira quand il
         // paraît. Il n'est rien d'autre ici tant qu'il n'a pas paru.
         stats.references += usize::from(!actor_ref.initially_disabled);
-        world::enlist(contents, cell, actor_ref, &landmarks, &mut by_model, &mut on_head, &mut people);
+        world::enlist(vfs, contents, cell, actor_ref, &landmarks, &mut by_model, &mut on_head, &mut people);
     }
     stats.actors = people.population();
     stats.actors_without_body = people.without_body();
@@ -504,6 +504,7 @@ pub fn install(
                 instances.push(raw);
                 spheres.push((center, radius));
             }
+            people.flesh(&model.path, &sub.material, &mut instances);
             stats.submeshes += 1;
             stats.triangles += sub.triangle_count() * instances.len();
 

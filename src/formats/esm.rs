@@ -711,6 +711,11 @@ pub struct BodyParts {
     pub eyes: [Option<String>; 2],
     /// Intérieur de la bouche, dents du bas, dents du haut et langue (tête 2 à 5).
     pub mouth: [Option<String>; 4],
+    /// Peau du torse et des bras, et celle des mains (`ICON` des morceaux de corps 0 et 1). Toutes
+    /// les races les déclarent, et elles s'imposent aussi à la peau que montre un vêtement : celui
+    /// d'une goule cite la peau d'un humain, et l'armure de cuir des femmes celle d'une enfant.
+    pub body_texture: Option<String>,
+    pub hand_texture: Option<String>,
     /// La teinte du corps (`MODL` du morceau de corps 3) : un `.egt`, pas un maillage. Les mêmes
     /// coefficients que ceux du visage y donnent la couleur de peau du torse et des mains.
     pub body_tint: Option<String>,
@@ -742,6 +747,16 @@ pub struct Race {
 impl Race {
     pub fn body(&self, female: bool) -> &BodyParts {
         if female { &self.female } else { &self.male }
+    }
+
+    /// Les deux races ont-elles la même peau, pour ce sexe ?
+    fn same_skin(&self, other: &Race, female: bool) -> bool {
+        let same = |a: &Option<String>, b: &Option<String>| match (a, b) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let (mine, theirs) = (self.body(female), other.body(female));
+        same(&mine.body_texture, &theirs.body_texture) && same(&mine.hand_texture, &theirs.hand_texture)
     }
 
     pub fn hair(&self, female: bool) -> u32 {
@@ -2008,6 +2023,14 @@ impl EsmContents {
             worn.push(item);
         }
         worn
+    }
+
+    /// La race qui parle pour toutes celles de même peau : 24 races, mais cinq peaux par sexe.
+    /// Une tenue ne se lit donc qu'une fois par peau, et non une fois par race.
+    pub fn skin_race(&self, race: u32, female: bool) -> u32 {
+        let Some(mine) = self.races.get(&race) else { return race };
+        let alike = self.races.iter().filter(|(_, other)| mine.same_skin(other, female));
+        alike.map(|(&id, _)| id).min().unwrap_or(race)
     }
 
     /// Le seuil de dégâts de ce que porte ce personnage : la somme de ses pièces.
@@ -3420,13 +3443,18 @@ fn parse_race(body: &[u8]) -> Race {
                 };
                 *slot = Some(path);
             }
-            // La peau du visage. Celle du corps vient des vêtements et de leurs morceaux de chair,
-            // qui citent eux-mêmes la bonne texture.
-            b"ICON" if !in_body && index == HEAD => {
+            // La peau : celle du visage, du corps, et des mains — la même pour les deux.
+            b"ICON" => {
                 let path = decode_string(data);
+                let parts = if female { &mut race.female } else { &mut race.male };
+                let slot = match (in_body, index) {
+                    (false, HEAD) => &mut parts.head_texture,
+                    (true, UPPER_BODY) => &mut parts.body_texture,
+                    (true, LEFT_HAND) => &mut parts.hand_texture,
+                    _ => continue,
+                };
                 if !path.is_empty() {
-                    let parts = if female { &mut race.female } else { &mut race.male };
-                    parts.head_texture = Some(path);
+                    *slot = Some(path);
                 }
             }
             _ => {}

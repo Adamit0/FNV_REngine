@@ -105,6 +105,7 @@ impl Avatar {
                     continue;
                 }
             };
+            face::flesh_model(vfs, contents, owner, key, &mut model);
             let attached = on_head.contains(key);
             // La posture d'origine d'abord : c'est elle que la peau sait défaire. La pose ne sert
             // qu'à donner aux sommets complets leurs coordonnées de texture et leur couleur.
@@ -128,14 +129,10 @@ impl Avatar {
                     hold: shape.hold,
                     texture,
                     two_sided: sub.material.two_sided,
-                    alpha_threshold: match (sub.material.alpha_threshold, sub.material.blend) {
-                        (Some(threshold), _) => threshold,
-                        (None, nif::BlendMode::Opaque) => 0.0,
-                        // Comme au Reflectron : rien ne trie ces pièces, un seuil découpe mèches
-                        // et cils.
-                        (None, _) => 0.5,
-                    },
+                    // Rien ne trie ces pièces : un seuil découpe mèches et cils.
+                    alpha_threshold: super::world::arsenal::threshold(&sub.material),
                     flags: world::material_flags(&sub.material),
+                    bare: false,
                     opacity: world::material_opacity(&sub.material),
                     emissive: world::material_emissive(&sub.material),
                 });

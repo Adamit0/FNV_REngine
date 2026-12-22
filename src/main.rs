@@ -2301,6 +2301,7 @@ impl App {
             }
 
             Cmd::Devant(form) => self.stand_before(form),
+            Cmd::Portrait(form, away, angle) => self.stand_eye_to_eye(form, away, angle),
             Cmd::Montrer(form, visible) => {
                 self.scene.machine.show(form, visible);
                 self.apply_script_effects();
@@ -2877,6 +2878,27 @@ impl App {
     ///
     /// Le point choisi est le premier, en tournant autour, d'où l'on voit l'objet et sous lequel il
     /// y a un sol.
+    /// Les yeux à la hauteur de ceux de quelqu'un, à `away` unités de son visage : de quoi juger
+    /// une peau ou une coiffure. Il faut qu'il soit déjà en scène.
+    fn stand_eye_to_eye(&mut self, form: u32, away: f32, angle: f32) {
+        let Some((head, facing)) = self.scene.cast_here().and_then(|cast| cast.portrait(form)) else {
+            self.console.print(format!("0x{form:08X} n'est pas en scène ici : voir « devant »."));
+            return;
+        };
+        // L'os de la tête est à la base du crâne ; les yeux sont six unités plus haut.
+        let head = [head[0], head[1], head[2] + 4.0];
+        let (sin, cos) = (facing[1].atan2(facing[0]) + angle.to_radians()).sin_cos();
+        let eyes = self.player.eye(&self.scene.movement)[2] - self.player.feet[2];
+        let eye = [head[0] + cos * away, head[1] + sin * away, head[2]];
+        self.place_player_at([eye[0], eye[1], eye[2] - eyes]);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_camera_pose(eye, (-sin).atan2(-cos).to_degrees(), 0.0);
+            let [x, y, z] = eye;
+            self.console.print(format!("tp {x:.1} {y:.1} {:.1}, regard {:.1} 0", z - eyes, (-sin).atan2(-cos).to_degrees()));
+        }
+        self.aim_now();
+    }
+
     fn stand_before(&mut self, form: u32) {
         let inside = self.scene.contents.interiors.iter().find(|(_, c)| c.references.iter().chain(&c.actors).any(|r| r.form_id == form));
         let cell = inside.map_or(0, |(&cell, _)| cell);

@@ -97,13 +97,8 @@ impl Bust {
                     indices: sub.indices.clone(),
                     texture: sub.material.diffuse.clone(),
                     two_sided: sub.material.two_sided,
-                    alpha_threshold: match (sub.material.alpha_threshold, sub.material.blend) {
-                        (Some(threshold), _) => threshold,
-                        (None, nif::BlendMode::Opaque) => 0.0,
-                        // Les cheveux et les cils sont mélangés ; le casting ne trie pas ses
-                        // pièces, un seuil découpe les mèches.
-                        (None, _) => 0.5,
-                    },
+                    // Rien ne trie ces pièces : un seuil découpe mèches et cils.
+                    alpha_threshold: super::world::arsenal::threshold(&sub.material),
                     flags: world::material_flags(&sub.material),
                     still: false,
                 });

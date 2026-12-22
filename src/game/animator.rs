@@ -49,6 +49,10 @@ const ACTION_FADE: f32 = 0.1;
 /// qu'un personnage qui s'arrête ne semble pas glisser encore un pas.
 const FADE: f32 = 0.25;
 
+/// Le même fondu pour un geste : une main qui monte du flanc à la bouche en un quart de seconde
+/// part comme un coup.
+const GESTURE_FADE: f32 = 0.4;
+
 /// En dessous de cette vitesse au sol, en unités par seconde, un personnage est à l'arrêt.
 const STILL: f32 = 5.0;
 
@@ -57,7 +61,7 @@ const PIVOT: f32 = 0.6;
 
 /// Bornes de la cadence de lecture d'un pas. La séquence est accélérée ou ralentie pour que les
 /// pieds suivent la vitesse réelle ; au-delà, mieux vaut changer d'allure que de pédaler.
-const RATE: (f32, f32) = (0.6, 1.6);
+const RATE: (f32, f32) = (0.4, 1.6);
 
 /// Ce qu'un personnage fait de ses jambes : le nom de groupe du jeu, sans le préfixe d'arme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -706,8 +710,12 @@ struct Playing {
 #[derive(Clone)]
 pub struct Animator {
     current: Playing,
-    /// La séquence quittée, tant que le fondu dure, et l'avancée de ce fondu (0 à 1).
-    leaving: Option<(Playing, f32)>,
+    /// Les séquences quittées, de la plus ancienne à la plus récente, et l'avancée (0 à 1) du fondu
+    /// de chacune vers la suivante.
+    ///
+    /// Plusieurs, parce qu'on change d'avis en chemin : tourner, avancer, s'arrêter tiennent dans un
+    /// quart de seconde. À n'en garder qu'une, le corps sautait à la pose de la deuxième.
+    leaving: Vec<(Playing, f32)>,
     /// Un groupe imposé de l'extérieur, joué à sa cadence propre quoi que fasse le corps.
     forced: Option<Group>,
     /// L'arme tenue, sortie ou non. Rangée, le corps se tient mains vides.
@@ -742,7 +750,7 @@ impl Animator {
         let duration = moves.get(build, Group::Idle).map_or(0.0, |c| c.animation.duration());
         Animator {
             current: Playing { group: Group::Idle, time: phase.fract() * duration },
-            leaving: None,
+            leaving: Vec::new(),
             forced: None,
             stance: Stance::Unarmed,
             out: false,
@@ -789,8 +797,8 @@ impl Animator {
         for layer in &mut self.gestures {
             heard.extend(layer.gesture.advance(dt));
             // Il s'efface avant sa dernière image, pour ne pas y rester figé.
-            layer.leaving |= layer.gesture.remaining() <= FADE;
-            let step = if layer.leaving { -dt } else { dt } / FADE;
+            layer.leaving |= layer.gesture.remaining() <= GESTURE_FADE;
+            let step = if layer.leaving { -dt } else { dt } / GESTURE_FADE;
             layer.weight = (layer.weight + step).clamp(0.0, 1.0);
         }
         self.gestures.retain(|layer| !layer.leaving || layer.weight > 0.0);
@@ -895,7 +903,7 @@ impl Animator {
             };
             let duration = moves.get(build, group).map_or(0.0, |c| c.animation.duration());
             let entering = Playing { group, time: progress * duration };
-            self.leaving = Some((std::mem::replace(&mut self.current, entering), 0.0));
+            self.leaving.push((std::mem::replace(&mut self.current, entering), 0.0));
         }
 
         let rate = |playing: Playing| match moves.get(build, playing.group) {
@@ -939,13 +947,14 @@ impl Animator {
             }),
             false => None,
         };
-        if let Some((leaving, fade)) = &mut self.leaving {
+        for (leaving, fade) in &mut self.leaving {
             let leaving_rate = rate(*leaving);
             advance(moves, build, leaving, dt * leaving_rate);
             *fade += dt / FADE;
-            if *fade >= 1.0 {
-                self.leaving = None;
-            }
+        }
+        // Un fondu achevé efface tout ce qui le précédait.
+        if let Some(done) = self.leaving.iter().rposition(|&(_, fade)| fade >= 1.0) {
+            self.leaving.drain(..=done);
         }
         footfall
     }
@@ -993,11 +1002,11 @@ impl Animator {
                 (_, None, None) => rest(skeleton),
             }
         };
-        let current = sample(self.current);
-        let mut pose = match self.leaving {
-            Some((leaving, fade)) => animation::blend(&sample(leaving), &current, smooth(fade)),
-            None => current,
-        };
+        let mut layers = self.leaving.iter().map(|&(playing, _)| playing).chain([self.current]).map(sample);
+        let mut pose = layers.next().unwrap_or_else(|| rest(skeleton));
+        for (&(_, fade), next) in self.leaving.iter().zip(layers) {
+            pose = animation::blend(&pose, &next, smooth(fade));
+        }
         if let Some((action, time)) = self.action {
             if let Some(clip) = moves.actions.get(&(self.stance, action)) {
                 let duration = clip.animation.duration();
@@ -1160,11 +1169,11 @@ mod tests {
         let mut animator = Animator::new(&m, Build::Male, 0.0);
         animator.step(&m, Build::Male, walking(85.0, 0.0), 0.1);
         assert_eq!(animator.group(), Group::Forward);
-        assert!(animator.leaving.is_some(), "le repos se fond dans la marche");
+        assert!(!animator.leaving.is_empty(), "le repos se fond dans la marche");
         for _ in 0..3 {
             animator.step(&m, Build::Male, walking(85.0, 0.0), 0.1);
         }
-        assert!(animator.leaving.is_none(), "après {FADE} s, le repos est quitté");
+        assert!(animator.leaving.is_empty(), "après {FADE} s, le repos est quitté");
     }
 
     #[test]

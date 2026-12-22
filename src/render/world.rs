@@ -417,6 +417,52 @@ pub struct Rig {
     /// que le regard entraîne, et ils sont recensés une fois pour ne pas reparcourir le squelette
     /// à chaque habitant et à chaque image.
     head: Vec<usize>,
+    /// Le cou et tout ce qu'il porte, tête comprise : il prend sa part du regard.
+    neck: Vec<usize>,
+}
+
+/// Où regarde un habitant, d'une image à l'autre.
+#[derive(Debug, Clone, Copy, Default)]
+struct Gaze {
+    /// Ce que sa tête a tourné et levé, en radians. `None` : il entre en scène, et prend d'emblée
+    /// la direction qu'il aurait eue.
+    at: Option<[f32; 2]>,
+    /// Il suit le joueur des yeux.
+    following: bool,
+}
+
+impl Gaze {
+    /// Ce qu'un cou permet, en radians.
+    const LIMIT: f32 = 1.05;
+
+    /// D'où un habitant remarque le joueur, en unités : environ huit mètres. Suivre des yeux
+    /// quelqu'un à trente mètres faisait d'une salle de casino une assemblée de tournesols.
+    const NOTICE: f32 = 560.0;
+
+    /// Avance vers la direction `(lacet, tangage)` de ce qu'il pourrait regarder, à cette distance.
+    /// `held` : une conversation ou un script l'y tiennent.
+    ///
+    /// Passé l'épaule, il lâche. La tête était bornée à soixante degrés et y restait : quand le
+    /// joueur passait derrière, elle claquait d'une épaule à l'autre en une image.
+    fn follow(&mut self, turn: f32, pitch: f32, far: f32, held: bool, dt: f32) -> [f32; 2] {
+        // Un peu plus de champ pour lâcher que pour prendre : il n'hésite pas à la frontière.
+        let slack = if self.following { 1.2 } else { 1.0 };
+        self.following = turn.abs() < 1.45 * slack && (held || far < Self::NOTICE * slack);
+        let goal = match self.following {
+            true => [
+                turn.clamp(-Self::LIMIT, Self::LIMIT),
+                pitch.clamp(-Self::LIMIT * 0.5, Self::LIMIT * 0.5),
+            ],
+            false => [0.0; 2],
+        };
+        let from = self.at.unwrap_or(goal);
+        // Vif au départ, puis amorti ; jamais plus de cent soixante-dix degrés par seconde.
+        let at = std::array::from_fn(|i| {
+            from[i] + ((goal[i] - from[i]) * (1.0 - (-6.0 * dt).exp())).clamp(-3.0 * dt, 3.0 * dt)
+        });
+        self.at = Some(at);
+        at
+    }
 }
 
 /// Les squelettes d'une scène : celui des humanoïdes, au rang 0, puis un par sorte de créature.
@@ -483,6 +529,7 @@ impl Rig {
             .inspect_err(|e| eprintln!("[World] Animation de repos illisible : {e}"))
             .ok()?;
         let head = skeleton.descendants(HEAD_BONE);
+        let neck = skeleton.descendants(NECK_BONE);
 
         // Le pas se lit sur la séquence, il ne se choisit pas : c'est ce qui garantit que les
         // pieds ne patinent pas. Un homme couvre 102 unités par cycle de 1,2 s, soit 85 u/s.
@@ -502,7 +549,7 @@ impl Rig {
         if sits.len() < people::SeatKind::ALL.len() {
             eprintln!("[World] {} sorte(s) de place sur {} ont leurs séquences d'assise.", sits.len(), people::SeatKind::ALL.len());
         }
-        Some(Rig { human: true, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits })
+        Some(Rig { human: true, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, neck, skeleton, idle, moves, sits })
     }
 
     /// Le squelette des bras en vue subjective (`_1stperson\skeleton.nif`) et ses séquences.
@@ -521,6 +568,7 @@ impl Rig {
             folder: animator::FIRST_PERSON.to_string(),
             rest: skeleton.rest_pose(),
             head,
+            neck: Vec::new(),
             skeleton,
             idle,
             moves,
@@ -545,7 +593,7 @@ impl Rig {
             return None;
         };
         let head = skeleton.descendants(HEAD_BONE);
-        Some(Rig { human: false, folder, rest: skeleton.rest_pose(), head, skeleton, idle, moves, sits: Default::default() })
+        Some(Rig { human: false, folder, rest: skeleton.rest_pose(), head, neck: Vec::new(), skeleton, idle, moves, sits: Default::default() })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -671,6 +719,7 @@ impl Rig {
 
 /// L'os auquel s'accroche tout ce qui se porte sur la tête.
 pub(crate) const HEAD_BONE: &str = "Bip01 Head";
+const NECK_BONE: &str = "Bip01 Neck";
 
 /// Comment un os tire un morceau de corps.
 #[derive(Clone)]
@@ -753,6 +802,8 @@ pub(super) struct Part {
     pub(super) two_sided: bool,
     pub(super) alpha_threshold: f32,
     pub(super) flags: u32,
+    /// Une peau que montre un vêtement partagé : elle prend la teinte de qui le porte.
+    pub(super) bare: bool,
     pub(super) opacity: u8,
     pub(super) emissive: f32,
 }
@@ -847,6 +898,8 @@ pub struct Cast {
     spheres: Vec<([f32; 3], f32)>,
     /// Position de la tête dans le monde, relevée sur la pose déjà calculée.
     heads: Vec<(u32, [f32; 3])>,
+    /// Et vers où elle est tournée, au sol.
+    facings: Vec<(u32, [f32; 2])>,
     /// Les armes déjà lues, par rang de squelette et par arme.
     arsenal: HashMap<(usize, u32), Arc<arsenal::Kit>>,
     /// Ce que tiennent ceux qui se battent, par numéro d'habitant.
@@ -860,6 +913,9 @@ pub struct Cast {
     /// Ce que joue chaque habitant, par numéro d'habitant, et son cap à l'image précédente :
     /// c'est la différence de cap qui dit s'il pivote sur place.
     animators: Vec<(animator::Animator, f32)>,
+    /// Le regard de chacun, et le temps que l'image en cours lui donne pour bouger.
+    gazes: Vec<Gaze>,
+    elapsed: f32,
     /// Rang, parmi tous les emplacements du renderer, du premier qui revient à cette scène.
     ///
     /// Le dehors et chaque cellule close ont leurs emplacements à eux, réservés à la suite les
@@ -1076,6 +1132,12 @@ impl Cast {
         self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
     }
 
+    /// Où est la tête de cet habitant et vers où elle regarde, s'il est en scène.
+    pub fn portrait(&self, reference: u32) -> Option<([f32; 3], [f32; 2])> {
+        let facing = self.facings.iter().find(|(id, _)| *id == reference)?.1;
+        Some((self.head_position(reference)?, facing))
+    }
+
     /// Pose un habitant ailleurs, comme `MoveTo`. Rend `false` si ce lieu ne le connaît pas.
     pub fn put(&mut self, renderer: &mut Renderer, reference: u32, at: &esm::Standing) -> bool {
         let Some(person) = self.crowd.put(reference, at.position, at.yaw) else { return false };
@@ -1149,7 +1211,9 @@ impl Cast {
         // corps en compte une quinzaine, et la recalculer pour chacun d'eux coûtait à elle seule
         // les trois quarts du temps de la scène.
         self.step_animators(eye, dt);
+        self.elapsed = dt;
         let poses = self.poses(eye);
+        self.elapsed = 0.0;
 
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
         // sommets par image sont le poste dominant du coût de la scène animée.
@@ -1207,8 +1271,12 @@ impl Cast {
     fn poses(&mut self, eye: [f32; 3]) -> Vec<Vec<nif::NifTransform>> {
         self.spheres.clear();
         self.heads.clear();
+        self.facings.clear();
         self.muzzles.clear();
-        self.crowd
+        // Sorti le temps de la boucle, qui lit tout le reste de la scène.
+        let mut gazes = std::mem::take(&mut self.gazes);
+        let poses = self
+            .crowd
             .on_stage()
             .to_vec()
             .into_iter()
@@ -1241,17 +1309,24 @@ impl Cast {
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
                 if rig.human && who.presence == people::Presence::Here && settled {
                     let aim = self.repertoire.gazes.get(&who.reference).and_then(|&at| self.head_position(at));
-                    self.glance(&mut world, person, aim.unwrap_or(eye));
+                    let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
+                    self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
                 }
                 let prop = self.prop_frame(person, &world);
                 world.push(prop);
                 if let Some(head) = rig.head.first().and_then(|&i| world.get(i)) {
-                    self.heads.push((who.reference, transform_point(&matrix, head.translation)));
+                    let at = transform_point(&matrix, head.translation);
+                    let front = nif::NifTransform::combine(head, &rig.rest[rig.head[0]].inverse()).apply_normal([0.0, 1.0, 0.0]);
+                    let ahead = transform_point(&matrix, std::array::from_fn(|i| head.translation[i] + front[i]));
+                    self.heads.push((who.reference, at));
+                    self.facings.push((who.reference, [ahead[0] - at[0], ahead[1] - at[1]]));
                 }
                 self.note_muzzle(person, &matrix, &world);
                 world
             })
-            .collect()
+            .collect();
+        self.gazes = gazes;
+        poses
     }
 
     /// Fait jouer un groupe à tous les habitants, sur place, ou les rend à leur allure ; renvoie
@@ -1320,10 +1395,7 @@ impl Cast {
     /// La rotation est appliquée dans le repère du **modèle**, autour du pivot de la tête, et non
     /// dans celui de l'os : un os du squelette suit la convention Biped, dont les axes n'ont rien
     /// à voir avec le haut et le devant du personnage (cf. `Rig::attach`).
-    fn glance(&self, world: &mut [nif::NifTransform], person: usize, eye: [f32; 3]) {
-        /// Ce qu'un cou permet, en radians. Au-delà, l'habitant regarde droit devant.
-        const LIMIT: f32 = 1.05;
-
+    fn glance(&self, gaze: &mut Gaze, world: &mut [nif::NifTransform], person: usize, eye: [f32; 3], held: bool) {
         let Some(&head) = self.rig.head.first() else { return };
         let who = &self.crowd.people()[person];
 
@@ -1355,31 +1427,35 @@ impl Cast {
         // mesure donc depuis cet axe-là, et non depuis le +X qu'`atan2` prend d'ordinaire pour
         // origine. Une rotation d'angle positif autour de +Z emmène ce +Y vers les X négatifs, d'où
         // le signe.
-        let turn = (-local[0]).atan2(local[1]).clamp(-LIMIT, LIMIT);
-        let pitch = to[2]
-            .atan2((local[0] * local[0] + local[1] * local[1]).sqrt())
-            .clamp(-LIMIT * 0.5, LIMIT * 0.5);
+        let turn = (-local[0]).atan2(local[1]);
+        let flat = local[0].hypot(local[1]);
+        let far = flat.hypot(to[2]);
+        let [turn, pitch] = gaze.follow(turn, to[2].atan2(flat), far, held, self.elapsed);
         if turn.abs() < 1e-3 && pitch.abs() < 1e-3 {
             return;
         }
 
-        // `T(p) . R . T(-p)` : la tête tourne sur son propre pivot, pas sur celui du personnage.
-        let pivot = world[head].translation;
-        let about = nif::NifTransform::combine(
-            &nif::NifTransform { translation: pivot, ..nif::NifTransform::identity() },
-            &nif::NifTransform::combine(
-                &turn_about([0.0, 0.0, 1.0], turn),
+        // Le cou en prend un tiers, la tête le reste : à elle seule, elle se dévissait.
+        for (bones, share) in [(&self.rig.neck, 0.35), (&self.rig.head, 0.65)] {
+            let Some(&first) = bones.first() else { continue };
+            // `T(p) . R . T(-p)` : chacun tourne sur son propre pivot, pas sur celui du personnage.
+            let pivot = world[first].translation;
+            let about = nif::NifTransform::combine(
+                &nif::NifTransform { translation: pivot, ..nif::NifTransform::identity() },
                 &nif::NifTransform::combine(
-                    &turn_about(right, pitch),
-                    &nif::NifTransform {
-                        translation: [-pivot[0], -pivot[1], -pivot[2]],
-                        ..nif::NifTransform::identity()
-                    },
+                    &turn_about([0.0, 0.0, 1.0], turn * share),
+                    &nif::NifTransform::combine(
+                        &turn_about(right, pitch * share),
+                        &nif::NifTransform {
+                            translation: [-pivot[0], -pivot[1], -pivot[2]],
+                            ..nif::NifTransform::identity()
+                        },
+                    ),
                 ),
-            ),
-        );
-        for &bone in &self.rig.head {
-            world[bone] = nif::NifTransform::combine(&about, &world[bone]);
+            );
+            for &bone in bones {
+                world[bone] = nif::NifTransform::combine(&about, &world[bone]);
+            }
         }
     }
 
@@ -1440,6 +1516,9 @@ impl Cast {
                 instance.model_matrix = placed;
                 instance.tint[3] = source.opacity;
                 instance.emissive = source.emissive;
+                if source.bare {
+                    face::flesh(&mut instance, who.complexion);
+                }
                 renderer.fill_cast_slot(
                     self.slot_base + slot,
                     Some(super::CastPart {
@@ -1537,11 +1616,12 @@ impl Cast {
                         false if matches!(shape.hold, Hold::Bone(_))
                             && sub.material.blend == nif::BlendMode::Alpha =>
                         {
-                            sub.material.alpha_threshold.unwrap_or(0.35)
+                            arsenal::cutout(&sub.material, 0.35)
                         }
                         false => sub.material.alpha_threshold.unwrap_or(0.0),
                     },
                     flags: material_flags(&sub.material),
+                    bare: face::awaits_complexion(path, &sub.material),
                     opacity: material_opacity(&sub.material),
                     emissive: material_emissive(&sub.material),
                 });
@@ -1600,6 +1680,8 @@ impl Cast {
         let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32) + arsenal::WEAPON_SLOTS;
 
         let crowd = Crowd::new(people.crowd);
+        // Une cabane d'un seul habitant n'en réserve pas pour vingt-quatre.
+        let slots = people::STAGE_SIZE.min(crowd.people().len()) * per_person;
         let animators = crowd
             .people()
             .iter()
@@ -1621,13 +1703,16 @@ impl Cast {
             faces,
             outfits,
             animators,
+            gazes: vec![Gaze::default(); crowd.people().len()],
+            elapsed: 0.0,
             crowd,
             handle_base,
-            filled: vec![None; people::STAGE_SIZE * per_person],
+            filled: vec![None; slots],
             hidden: Vec::new(),
-            skinned: vec![Vec::new(); people::STAGE_SIZE * per_person],
+            skinned: vec![Vec::new(); slots],
             spheres: Vec::new(),
             heads: Vec::new(),
+            facings: Vec::new(),
             arsenal: HashMap::new(),
             drawn: HashMap::new(),
             repertoire: Default::default(),
@@ -1848,6 +1933,16 @@ impl PeopleStats {
     pub(super) fn wearers(&self, model: &str) -> Option<&[usize]> {
         self.wearers.get(model).map(Vec::as_slice)
     }
+
+    /// Donne à chaque statue la teinte de peau de son porteur, si cette surface en attend une.
+    pub(super) fn flesh(&self, model: &str, material: &nif::NifMaterial, instances: &mut [shaders::InstanceRaw]) {
+        let Some(wearers) = self.wearers(model).filter(|w| w.len() == instances.len()) else { return };
+        if face::awaits_complexion(model, material) {
+            for (instance, &who) in instances.iter_mut().zip(wearers) {
+                face::flesh(instance, self.crowd[who].complexion);
+            }
+        }
+    }
 }
 
 /// Ce qu'une référence offre au réticule, si elle offre quelque chose.
@@ -1911,6 +2006,8 @@ pub(super) struct Dressed {
     /// Nom affiché du personnage, pour dire qui peuple la zone.
     pub name: String,
     pub female: bool,
+    /// Sa couleur de peau, que ses vêtements partagés ne connaissent pas.
+    pub complexion: Option<face::Complexion>,
     /// Ses paquets d'IA, par priorité décroissante.
     pub packages: Vec<u32>,
 }
@@ -1926,12 +2023,19 @@ pub(super) struct Dressed {
 /// coiffures. Leurs sommets sont rangés à l'échelle d'un crâne, autour de l'origine ; posés tels
 /// quels à la position du personnage, ils lui feraient un tas de cheveux entre les pieds.
 pub(super) fn dress(
+    vfs: &VirtualFileSystem,
     contents: &esm::EsmContents,
     base_id: u32,
     on_head: &mut HashSet<String>,
 ) -> Dressed {
     match contents.resolved_actor(base_id) {
-        Some(actor) => dress_actor(contents, &actor, base_id, on_head),
+        Some(actor) => {
+            let mut dressed = dress_actor(contents, &actor, base_id, on_head);
+            if dressed.clothed {
+                dressed.complexion = face::complexion(vfs, contents, face::face_owner(&actor, base_id));
+            }
+            dressed
+        }
         None => Dressed::default(),
     }
 }
@@ -1962,6 +2066,7 @@ pub(super) fn dress_actor(
             name: actor.name.clone(),
             female: actor.female,
             packages: actor.packages.clone(),
+            complexion: None,
         };
     };
 
@@ -1975,7 +2080,7 @@ pub(super) fn dress_actor(
     for item in contents.worn(actor, base_id) {
         let Some(armor) = contents.armors.get(&item) else { continue };
         if let Some(model) = armor.model(actor.female) {
-            models.push(model.to_string());
+            models.push(face::outfit_key(contents, actor, model));
             covered |= armor.slots;
         }
     }
@@ -2041,6 +2146,7 @@ pub(super) fn dress_actor(
         name: actor.name.clone(),
         female: actor.female,
         packages: actor.packages.clone(),
+        complexion: None,
     }
 }
 
@@ -2051,6 +2157,7 @@ pub(super) fn dress_actor(
 /// même vestiaire partagé que dehors, et le même lien entre un habitant et sa statue : c'est ce
 /// qui permet de la lui retirer pendant qu'il est animé.
 pub(super) fn enlist(
+    vfs: &VirtualFileSystem,
     contents: &esm::EsmContents,
     room: u32,
     actor_ref: &esm::Reference,
@@ -2059,7 +2166,7 @@ pub(super) fn enlist(
     on_head: &mut HashSet<String>,
     people: &mut PeopleStats,
 ) -> bool {
-    let dressed = dress(contents, actor_ref.base_id, on_head);
+    let dressed = dress(vfs, contents, actor_ref.base_id, on_head);
     if dressed.models.is_empty() {
         people.without_body += 1;
         return false;
@@ -2081,6 +2188,7 @@ pub(super) fn enlist(
         actor_ref.base_id,
     );
     who.female = dressed.female;
+    who.complexion = dressed.complexion;
     who.reference = actor_ref.form_id;
     who.duties = day_of(contents, actor_ref, &dressed.packages, landmarks, Some(room));
     // Désactivé au départ : absent jusqu'à ce qu'un script le fasse paraître.
@@ -2116,6 +2224,7 @@ pub(super) fn enlist(
 /// les coiffures. Leurs sommets sont rangés autour de l'origine, à l'échelle d'un crâne ; posés
 /// tels quels à la position du personnage, ils lui feraient un tas de cheveux entre les pieds.
 fn place_actors(
+    vfs: &VirtualFileSystem,
     contents: &esm::EsmContents,
     worldspace_id: u32,
     config: &WorldConfig,
@@ -2154,7 +2263,7 @@ fn place_actors(
 
         let outfit = outfits
             .entry(actor_ref.base_id)
-            .or_insert_with(|| dress(contents, actor_ref.base_id, on_head));
+            .or_insert_with(|| dress(vfs, contents, actor_ref.base_id, on_head));
 
         if outfit.models.is_empty() {
             stats.without_body += 1;
@@ -2185,6 +2294,7 @@ fn place_actors(
             actor_ref.base_id,
         );
         who.female = outfit.female;
+        who.complexion = outfit.complexion;
         who.reference = actor_ref.form_id;
         who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks, None);
         // Absent jusqu'à ce que la machine dise le contraire.
@@ -2823,7 +2933,7 @@ pub fn load_world(
     // Cent gardes en tenue de la RNC ne coûtent donc qu'un maillage et un appel de dessin.
     let mut on_head = HashSet::new();
     let people =
-        place_actors(&contents, worldspace_id, config, &in_region, &mut by_model, &mut on_head);
+        place_actors(vfs, &contents, worldspace_id, config, &in_region, &mut by_model, &mut on_head);
 
     // --- 2 ter. L'herbe ---
     //
@@ -3543,6 +3653,7 @@ pub fn load_world(
                 spheres.push((center, radius + margin));
             }
 
+            people.flesh(&model.path, &sub.material, &mut instances);
             stats.triangles += sub.triangle_count() * instances.len();
 
             let mut group = GroupUpload {
@@ -5410,6 +5521,30 @@ fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le joueur tourne autour de lui : sa tête le suit, le lâche dans son dos, et ne saute jamais.
+    #[test]
+    fn a_gaze_lets_go_behind_the_shoulder_and_never_snaps() {
+        use std::f32::consts::{PI, TAU};
+        let mut gaze = Gaze::default();
+        let dt = 1.0 / 60.0;
+        let mut last = gaze.follow(0.0, 0.0, 200.0, false, dt);
+        let mut widest = 0.0f32;
+        for step in 0..600 {
+            let turn = (step as f32 / 300.0 * TAU + PI).rem_euclid(TAU) - PI;
+            let at = gaze.follow(turn, 0.0, 200.0, false, dt);
+            assert!((at[0] - last[0]).abs() <= 3.0 * dt + 1e-5, "saut à {turn}");
+            if turn.abs() > 3.0 {
+                assert!(at[0].abs() < 0.35, "encore tourné dans son dos : {}", at[0]);
+            }
+            widest = widest.max(at[0].abs());
+            last = at;
+        }
+        assert!(widest > 0.6 && widest <= Gaze::LIMIT);
+        // À trente mètres, il vaque ; si on lui parle, il regarde.
+        let far = |held| Gaze::default().follow(0.8, 0.0, 2000.0, held, 0.0)[0];
+        assert_eq!((far(false), far(true)), (0.0, 0.8));
+    }
 
     #[test]
     fn motion_follows_the_orientation_and_scale_of_the_instance() {
