@@ -201,6 +201,8 @@ pub struct FrameUniform {
     /// y = ouverture des vitres des façades, de 0 à 1. Dans la vue elle-même, yzw = la couleur
     /// du jour derrière les fenêtres du fond. Voir `render::windows`.
     pub opening: [f32; 4],
+    /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme).
+    pub materials: [f32; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -278,6 +280,7 @@ impl FrameUniform {
             light_color: [[0.0; 4]; MAX_LIGHTS],
             water: [[0.0; 4]; 2],
             opening: [0.0; 4],
+            materials: [1.0, 0.0, 0.0, 0.0],
         }
     }
 

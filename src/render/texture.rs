@@ -150,6 +150,9 @@ pub struct TextureManager {
     mask_views: HashMap<String, Option<wgpu::TextureView>>,
     black_cube: wgpu::TextureView,
     normal_views: HashMap<String, Option<wgpu::TextureView>>,
+    /// Cartes de normales sans canal alpha : le bind group le signale par un masque plein.
+    unmasked: std::collections::HashSet<String>,
+    maskless: wgpu::TextureView,
     flat: wgpu::TextureView,
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -224,6 +227,7 @@ impl TextureManager {
 
         let white = solid_view(device, queue, [255; 4], true, false);
         let flat = solid_view(device, queue, [128, 128, 255, 0], false, false);
+        let maskless = solid_view(device, queue, [255; 4], false, false);
         let black_cube = solid_view(device, queue, [0; 4], false, true);
         let default = material_group(device, &layout, &sampler, &white, &flat, &black_cube, &flat);
 
@@ -234,6 +238,8 @@ impl TextureManager {
             mask_views: HashMap::new(),
             black_cube,
             normal_views: HashMap::new(),
+            unmasked: Default::default(),
+            maskless,
             flat,
             layout,
             sampler,
@@ -359,6 +365,10 @@ impl TextureManager {
         path: &str, image: Option<&PreparedTexture>,
     ) {
         let view = image.and_then(|image| self.upload_levels(device, queue, path, image, None, false));
+        // Un DXT1 se lit à 1 partout : 4 050 des 7 609 cartes du jeu, trottoirs et béton en tête.
+        if matches!(image, Some(PreparedTexture::Dds(img)) if img.format == DdsFormat::Bc1) {
+            self.unmasked.insert(path.to_owned());
+        }
         // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
         self.normal_views.insert(path.to_owned(), view);
     }
@@ -398,9 +408,10 @@ impl TextureManager {
             self.diffuse_views.insert(variant.clone(), view);
         }
         let view = &self.diffuse_views[&variant];
+        let blank = if normal.is_some_and(|p| self.unmasked.contains(p)) { &self.maskless } else { &self.flat };
         let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
-        let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(&self.flat);
+        let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(blank);
         Some(material_group(device, &self.layout, &self.sampler, view, normal, cube, mask))
     }
 
@@ -510,6 +521,7 @@ impl TextureManager {
         self.cube_views.clear();
         self.mask_views.clear();
         self.normal_views.clear();
+        self.unmasked.clear();
         self.uploaded_bytes = 0;
         self.mip_skip = self.next_mip_skip;
         self.upscale.clear(self.supports_bc && self.mip_skip == 0);

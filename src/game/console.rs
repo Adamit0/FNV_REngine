@@ -77,6 +77,8 @@ pub enum Cmd {
     Normales(bool),
     /// Reflets des cartes d’environnement des matériaux.
     Reflets(bool),
+    /// Réponse propre à chaque matière : rugosité, métal, Fresnel.
+    Matieres(bool),
     /// La vue à travers les vitres, comme dans les options d'affichage.
     Vitres(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
@@ -413,6 +415,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez reflets on ou reflets off.".into()),
         },
 
+        "matieres" | "matières" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Matieres(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Matieres(false)),
+            _ => Err("Utilisez matieres on ou matieres off.".into()),
+        },
+
         "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
@@ -498,6 +506,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("peau on|off|faible|elevee|ultra", "éclairage de la peau (on = élevée)"),
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
+    ("matieres on|off", "réponse de chaque matière à la lumière : rugosité, métal, translucidité"),
     ("modeles [0|1|2]", "lissage à la prochaine partie (non, moyen, élevé)"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("normales on|off", "relief et reflets des matériaux"),
@@ -837,6 +846,14 @@ mod tests {
         assert_eq!(parse("reflets ON"), Ok(Cmd::Reflets(true)));
         assert!(parse("reflets").is_err());
         assert!(parse("reflets on off").is_err());
+    }
+
+    #[test]
+    fn matters_require_a_single_switch() {
+        assert_eq!(parse("matieres off"), Ok(Cmd::Matieres(false)));
+        assert_eq!(parse("matières ON"), Ok(Cmd::Matieres(true)));
+        assert!(parse("matieres").is_err());
+        assert!(parse("matieres on off").is_err());
     }
 
     #[test]
