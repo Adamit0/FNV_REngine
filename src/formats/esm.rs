@@ -107,12 +107,17 @@ fn door_centre(body: &[u8]) -> Option<[f32; 3]> {
 
 /// La boîte d'une porte trop large pour la sphère qu'on vise d'ordinaire : les grilles de Freeside
 /// et du Strip, les battants doubles, le pan de la tente de Caesar.
+///
+/// La grille d'égout aussi, dont la boîte est un puits de 199 unités sous la plaque : le milieu en
+/// est hors de portée, même à la verticale. C'est l'entrée de Dead Money, posée deux fois en tout.
 fn wide_door(body: &[u8]) -> Option<[[f32; 3]; 2]> {
     const WIDE: f32 = 200.0;
+    const DEEP: f32 = 150.0;
     let bounds = subrecord(body, b"OBND").filter(|b| b.len() >= 12)?;
     let corner = |at: usize| std::array::from_fn(|i| f32::from(i16::from_le_bytes([bounds[at + 2 * i], bounds[at + 2 * i + 1]])));
     let (low, high): ([f32; 3], [f32; 3]) = (corner(0), corner(6));
-    (0..2).any(|axis| high[axis] - low[axis] > WIDE).then_some([low, high])
+    let shaft = high[2] <= 0.0 && high[2] - low[2] > DEEP;
+    (shaft || (0..2).any(|axis| high[axis] - low[axis] > WIDE)).then_some([low, high])
 }
 
 /// Une instance d'objet placée dans le monde (`REFR`).
@@ -1561,7 +1566,7 @@ pub struct EsmContents {
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
     /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
     pub door_centres: HashMap<u32, [f32; 3]>,
-    /// La boîte des portes larges, par objet de base, dans le repère du modèle : voir `wide_door`.
+    /// La boîte des portes larges ou en puits, par objet de base, dans le repère du modèle : voir `wide_door`.
     pub door_boxes: HashMap<u32, [[f32; 3]; 2]>,
     /// Le verbe que certains objets substituent à « Ouvrir » ou « Activer » (`XATO`), sur l'objet
     /// de base ou sur la référence : « Cueillir la fleur de broc », « Jouer au blackjack ».
@@ -4370,6 +4375,19 @@ mod tests {
     /// lien, l'immense majorité des habitants de la Mojave n'aurait pas de corps.
     /// La porte du Passage nord et l'un des volumes qui la flanquent, pour ramener au dehors qui
     /// se coince dans la roche. Tourné à l'envers, il englobe la porte.
+    #[test]
+    fn a_shaft_is_aimed_at_by_its_whole_box() {
+        let door = |bounds: [i16; 6]| {
+            let mut body = b"OBND\x0c\x00".to_vec();
+            body.extend(bounds.iter().flat_map(|side| side.to_le_bytes()));
+            wide_door(&body)
+        };
+        let sewer = Some([[-80., -80., -199.], [80., 80., 0.]]);
+        assert_eq!(door([-80, -80, -199, 80, 80, 0]), sewer);
+        assert_eq!(door([-60, -10, 0, 60, 10, 199]), None, "une porte ordinaire");
+        assert_eq!(door([-15, 127, -124, 16, 127, -74]), None, "la porte à enseigne");
+    }
+
     #[test]
     fn a_trigger_turns_with_its_reference() {
         let half = [289.3, 698.9, 285.2];
