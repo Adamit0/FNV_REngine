@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 use crate::game::navigation::Navigation;
+use crate::game::script::Limp;
 
 /// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
 ///
@@ -250,6 +251,10 @@ pub struct Person {
     hunting: Option<[f32; 3]>,
     /// L'allure de cette poursuite, en unités par seconde.
     hunt_pace: f32,
+    /// Inconscient ou à terre, selon les scripts.
+    pub limp: Option<Limp>,
+    /// Il se relève : ses jambes ne sont pas encore à lui.
+    pub rising: bool,
 }
 
 impl Person {
@@ -282,6 +287,8 @@ impl Person {
             seed,
             hunting: None,
             hunt_pace: 0.0,
+            limp: None,
+            rising: false,
         }
     }
 
@@ -880,6 +887,19 @@ impl Crowd {
         changed
     }
 
+    /// Dit dans quel état les scripts ont mis cet habitant.
+    pub fn set_limp(&mut self, number: usize, limp: Option<Limp>) {
+        if let Some(person) = self.people.get_mut(number) {
+            person.limp = limp;
+        }
+    }
+
+    pub fn set_rising(&mut self, number: usize, rising: bool) {
+        if let Some(person) = self.people.get_mut(number) {
+            person.rising = rising;
+        }
+    }
+
     /// Fait vaquer à leurs occupations les habitants assez proches, et dit combien marchent.
     ///
     /// `hour` est l'heure de jeu, qui décide de qui est de service ; `pace` l'allure de marche,
@@ -901,7 +921,7 @@ impl Crowd {
         for number in 0..self.people.len() {
             let person = &mut self.people[number];
             let squared: f32 = (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
-            if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here {
+            if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here || person.limp.is_some() || person.rising {
                 person.speed = 0.0;
                 continue;
             }
@@ -1053,6 +1073,26 @@ mod tests {
         // Un vrai éloignement, lui, le fait bien sortir.
         assert!(crowd.restage([-STAGE_RADIUS, 0.0, 0.0]));
         assert!(crowd.on_stage().is_empty());
+    }
+
+    /// Un inconscient s'arrête net, et celui qui se relève attend d'être debout.
+    #[test]
+    fn un_inconscient_ne_va_nulle_part() {
+        let nav = Navigation::build(&[]);
+        let mut crowd = crowd_along_x(1, 0.0);
+        crowd.people[0].reference = 7;
+        let mut walk = |limp, rising| {
+            crowd.set_limp(0, limp);
+            crowd.set_rising(0, rising);
+            crowd.hunt(7, Some([0.0, 500.0, 0.0]), 85.0);
+            let from = crowd.people()[0].position;
+            (0..30).for_each(|_| { crowd.stir(&nav, [0.0; 3], 12.0, 85.0, 1.0 / 60.0); });
+            distance(crowd.people()[0].position, from)
+        };
+        assert!(walk(None, false) > 1.0);
+        assert_eq!(walk(Some(Limp::Still), false), 0.0);
+        assert_eq!(walk(None, true), 0.0);
+        assert!(walk(None, false) > 1.0);
     }
 
     /// Il part doucement, ne s'arrête pas pour un coin de couloir, et s'arrête pour un demi-tour.

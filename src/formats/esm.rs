@@ -95,6 +95,16 @@ impl BaseObject {
     }
 }
 
+/// Largeur et hauteur du panneau. La sphère qui l'englobe doit rester calculable.
+fn tree_size(body: &[u8]) -> Option<[f32; 2]> {
+    let data = subrecord(body, b"BNAM")?;
+    if data.len() != 8 {
+        return None;
+    }
+    let (w, h) = (f32_at(data, 0), f32_at(data, 4));
+    (w > 0. && h > 0. && (w * w + h * h).is_finite()).then_some([w, h])
+}
+
 /// Le milieu de la boîte d'un modèle (`OBND`), s'il en a une à la taille d'une porte. Certaines
 /// sont nulles, et celle d'un champ de force fait mille unités de large.
 fn door_centre(body: &[u8]) -> Option<[f32; 3]> {
@@ -1498,6 +1508,8 @@ pub struct EsmStats {
 pub struct EsmContents {
     /// Objets de base indexés par FormID.
     pub base_objects: HashMap<u32, BaseObject>,
+    /// Dimensions de la silhouette des arbres SpeedTree (`TREE.BNAM`), par modèle.
+    pub tree_sizes: HashMap<String, [f32; 2]>,
     pub references: Vec<Reference>,
     pub lands: Vec<Land>,
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
@@ -2867,6 +2879,11 @@ fn parse_sources(
                 if let Some(model) = string_subrecord(body, b"MODL") {
                     if !model.is_empty() {
                         let kind = [sig[0], sig[1], sig[2], sig[3]];
+                        if sig == b"TREE" && model.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("spt"))
+                            && let Some(size) = tree_size(body)
+                        {
+                            out.tree_sizes.insert(model.clone(), size);
+                        }
                         if let Some(centre) = door_centre(body).filter(|_| sig == b"DOOR") {
                             out.door_centres.insert(form_id, centre);
                         }
@@ -4808,6 +4825,34 @@ mod tests {
         with_nul.push(0);
         push_subrecord(&mut b, b"MODL", &with_nul);
         b
+    }
+
+    #[test]
+    fn only_speedtree_records_provide_billboard_dimensions() {
+        let mut file = Vec::new();
+        for (i, (kind, path)) in [
+            (b"TREE", r"\Chene.SpT"), (b"STAT", "inutile.spt"), (b"TREE", "autre.nif"),
+        ].into_iter().enumerate() {
+            let mut body = modl_body(path);
+            push_subrecord(&mut body, b"BNAM", &[125f32.to_le_bytes(), 210f32.to_le_bytes()].concat());
+            push_record(&mut file, kind, i as u32 + 1, 0, &body);
+        }
+        let data = parse_groups(&file, None);
+        assert_eq!(data.base_objects.len(), 3);
+        assert_eq!(data.tree_sizes.len(), 1);
+        assert_eq!(data.tree_sizes[&data.base_objects[&1].model], [125., 210.]);
+    }
+
+    #[test]
+    fn a_broken_billboard_cannot_send_non_finite_vertices_to_the_renderer() {
+        for side in [0., -1., f32::NAN, f32::INFINITY, f32::MAX] {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"BNAM", &[1f32.to_le_bytes(), side.to_le_bytes()].concat());
+            assert_eq!(tree_size(&body), None);
+        }
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"BNAM", &[1; 7]);
+        assert_eq!(tree_size(&body), None);
     }
 
     #[test]

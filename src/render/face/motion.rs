@@ -161,7 +161,10 @@ impl Stage {
         for &i in crowd.on_stage() {
             let who = &crowd.people()[i];
             let mut pose = Expression::default();
-            if who.presence == Presence::Here {
+            if who.presence == Presence::Here && who.limp.is_some() {
+                // Les yeux clos, et la bouche muette.
+                pose.voice = Some(eyelids(1.0));
+            } else if who.presence == Presence::Here {
                 if let Some((_, current)) = self.speaker.filter(|(id, _)| *id == who.reference) {
                     pose = current;
                 }

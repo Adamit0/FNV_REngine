@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::App;
 use crate::game::people::SeatKind;
-use crate::game::script::Situation;
+use crate::game::script::{Limp, Situation};
 
 /// Entre deux gestes d'un oisif, en secondes : cinq au moins, douze au plus.
 const PAUSE: (f32, u32) = (5.0, 7);
@@ -60,6 +60,7 @@ impl App {
 
     /// Accorde les gestes à ce qui se dit et à ce qui se passe.
     pub(crate) fn tick_acting(&mut self, dt: f32) {
+        self.tick_postures();
         let speech = self.dialogue.as_ref().and_then(|d| d.utterance());
         let line = speech.map(|s| (s.speaker, s.info, s.response));
         if line != self.acting.line {
@@ -84,6 +85,22 @@ impl App {
             self.speak_with_hands(speech);
         }
         self.tick_idlers(dt, speech.map(|s| s.speaker));
+    }
+
+    /// Fait tomber, s'éteindre ou se relever ceux dont les scripts viennent de changer l'état.
+    fn tick_postures(&mut self) {
+        let Some(vfs) = self.vfs.clone() else { return };
+        let contents = self.scene.contents.clone();
+        let changed = self.scene.cast_here().map(|cast| cast.changed_postures()).unwrap_or_default();
+        for (who, limp, folder) in changed {
+            let idle = match limp {
+                Some(Limp::Still) => self.scene.machine.limp_idle(&contents.gestures, who, &folder),
+                _ => None,
+            };
+            if let Some(cast) = self.scene.cast_here() {
+                cast.set_posture(&vfs, who, limp, idle);
+            }
+        }
     }
 
     fn speak_with_hands(&mut self, speech: crate::game::dialogue::Utterance) {

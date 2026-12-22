@@ -231,7 +231,7 @@ impl Machine {
     /// `actor` se met à attaquer `target`. Le bloc `OnStartCombat` de son script part la
     /// première fois, pas quand il change de cible.
     pub fn start_combat(&mut self, actor: u32, target: u32) {
-        if actor == target || actor == self.player_form || target == 0 || !self.can_target(actor) || !self.can_target(target) {
+        if actor == target || actor == self.player_form || target == 0 || !self.can_act(actor) || !self.can_target(target) {
             return;
         }
         match self.combat.fighting.insert(actor, target) {

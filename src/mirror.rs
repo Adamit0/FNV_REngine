@@ -218,7 +218,8 @@ impl App {
         let [width, height] = ui::canvas_size(renderer.size.width, renderer.size.height);
         let aspect = width / height.max(1.0);
         let size = ((ROOM_SIZE as f32 * aspect) as u32, ROOM_SIZE);
-        let sharp = renderer.render_to_image(size.0, size.1);
+        let sharp = renderer.render_to_image(size.0, size.1)
+            .inspect_err(|e| eprintln!("[Reflectron] Arrière-plan indisponible : {e}"));
         let mut origin = self.player.feet;
         // Sous le sol, et à côté du testeur de VIGUEUR : les deux ne s'ouvrent jamais ensemble,
         // mais rien ne doit dépasser de l'un dans l'autre.
@@ -226,6 +227,7 @@ impl App {
         origin[0] += 1_000.0;
         let mut room = None;
         if parts.device.is_some()
+            && let Ok(sharp) = sharp
             && let Some(sharp) = image::RgbaImage::from_raw(size.0, size.1, sharp)
         {
             let soft = image::imageops::blur(&sharp, ROOM_BLUR);

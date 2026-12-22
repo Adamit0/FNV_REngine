@@ -49,6 +49,10 @@ pub enum Cmd {
     Ou,
     /// Tuer un habitant, par son numéro.
     Tuer(u32),
+    /// `inconscient <numéro>` : lui fait perdre conscience, ou la lui rend.
+    Inconscient(u32),
+    /// `assommer <numéro>` : le met à terre quelques secondes.
+    Assommer(u32),
     /// `enable <numéro>` et `disable <numéro>` : faire venir ou disparaître une référence, comme
     /// le font les scripts des quêtes.
     Montrer(u32, bool),
@@ -219,12 +223,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(2, "l'altitude Z")?,
         ])),
 
-        "devant" | "moveto" | "portrait" | "tuer" | "kill" | "enable" | "disable" => {
+        "devant" | "moveto" | "portrait" | "tuer" | "kill" | "inconscient" | "assommer" | "enable" | "disable" => {
             let raw = args.first().ok_or("devant, portrait, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
             let digits = raw.trim_start_matches("0x");
             let form = u32::from_str_radix(digits, 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))?;
             Ok(match verb.to_lowercase().as_str() {
                 "tuer" | "kill" => Cmd::Tuer(form),
+                "inconscient" => Cmd::Inconscient(form),
+                "assommer" => Cmd::Assommer(form),
                 "enable" => Cmd::Montrer(form, true),
                 "disable" => Cmd::Montrer(form, false),
                 "portrait" => {

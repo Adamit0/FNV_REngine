@@ -730,6 +730,8 @@ pub struct Animator {
     once: Option<(std::sync::Arc<Clip>, f32)>,
     /// Les gestes par-dessus la pose, le plus récent à la fin : voir [`Animator::gesture`].
     gestures: Vec<Layer>,
+    /// Il ne bouge plus de lui-même : inconscient, ou à terre.
+    frozen: bool,
 }
 
 /// Un geste et la part qu'il prend dans la pose.
@@ -741,6 +743,19 @@ struct Layer {
     leaving: bool,
     /// Un script ou une réplique l'ont demandé.
     ordered: bool,
+    /// Il s'arrête sur une image et y reste : voir [`Animator::hold`].
+    held: Option<Held>,
+    /// Il relève quelqu'un qui était à terre.
+    rising: bool,
+}
+
+/// Où s'arrête une séquence tenue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Sur sa première image : celle d'un relevé, où le corps est encore couché.
+    Start,
+    /// Elle se joue, puis reste sur la dernière : celle d'un robot qui s'éteint.
+    End,
 }
 
 impl Animator {
@@ -758,12 +773,49 @@ impl Animator {
             action: None,
             once: None,
             gestures: Vec::new(),
+            frozen: false,
         }
     }
 
     /// Commence un geste, par-dessus celui qui se jouait.
     pub fn gesture(&mut self, gesture: Gesture, ordered: bool) {
-        self.gestures.push(Layer { gesture, weight: 0.0, leaving: false, ordered });
+        self.gestures.push(Layer { gesture, weight: 0.0, leaving: false, ordered, held: None, rising: false });
+    }
+
+    /// Fige le corps, ou le rend à lui-même. Le pas en cours finit de se fondre dans le repos avant :
+    /// personne ne s'éteint une jambe en l'air.
+    pub fn freeze(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        if frozen {
+            for layer in &mut self.gestures {
+                layer.leaving |= layer.held.is_none() && !layer.rising;
+            }
+        }
+    }
+
+    /// Prend une séquence et s'y tient. `at_once` : il y est déjà quand on le découvre.
+    pub fn hold(&mut self, mut gesture: Gesture, held: Held, at_once: bool) {
+        if at_once && held == Held::End {
+            gesture.time = gesture.duration();
+        }
+        let weight = if at_once { 1.0 } else { 0.0 };
+        self.gestures.push(Layer { gesture, weight, leaving: false, ordered: true, held: Some(held), rising: false });
+    }
+
+    /// Lâche la séquence tenue : celui qui était à terre se relève, l'autre revient à lui.
+    pub fn release(&mut self) {
+        for layer in &mut self.gestures {
+            match layer.held.take() {
+                Some(Held::Start) => layer.rising = true,
+                Some(Held::End) => layer.leaving = true,
+                None => {}
+            }
+        }
+    }
+
+    /// Il est en train de se relever.
+    pub fn rising(&self) -> bool {
+        self.gestures.iter().any(|layer| layer.rising && !layer.leaving)
     }
 
     /// Le geste en cours finit sa boucle, et un geste sans fin s'efface tout de suite.
@@ -795,9 +847,11 @@ impl Animator {
     pub fn step_gestures(&mut self, dt: f32) -> Vec<String> {
         let mut heard = Vec::new();
         for layer in &mut self.gestures {
-            heard.extend(layer.gesture.advance(dt));
+            if layer.held != Some(Held::Start) {
+                heard.extend(layer.gesture.advance(dt));
+            }
             // Il s'efface avant sa dernière image, pour ne pas y rester figé.
-            layer.leaving |= layer.gesture.remaining() <= GESTURE_FADE;
+            layer.leaving |= layer.held.is_none() && layer.gesture.remaining() <= GESTURE_FADE;
             let step = if layer.leaving { -dt } else { dt } / GESTURE_FADE;
             layer.weight = (layer.weight + step).clamp(0.0, 1.0);
         }
@@ -893,6 +947,10 @@ impl Animator {
     /// progresser la lecture à la cadence qui empêche les pieds de patiner. Rend le pied qui
     /// vient de toucher le sol, s'il y en a un.
     pub fn step(&mut self, moves: &Moves, build: Build, motion: Motion, dt: f32) -> Option<Footfall> {
+        let settled = self.current.group == Group::Idle && self.leaving.is_empty() && self.action.is_none() && self.once.is_none();
+        if self.frozen && settled {
+            return None;
+        }
         let group = self.forced.unwrap_or_else(|| Self::choose(moves, build, motion));
         if group != self.current.group {
             // D'un pas à un autre, on garde l'avancée dans le cycle : le pied qui était devant le
@@ -1294,6 +1352,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Un robot s'éteint et reste sur sa dernière image ; quelqu'un à terre y reste, puis se relève.
+    #[test]
+    fn a_held_pose_lasts_until_it_is_released() {
+        let moves = moves();
+        let mut animator = Animator::new(&moves, Build::Male, 0.0);
+        let mut run = |animator: &mut Animator, seconds: f32, speed: f32| {
+            for _ in 0..(seconds * 60.0) as u32 {
+                animator.step(&moves, Build::Male, walking(speed, 0.0), 1.0 / 60.0);
+                animator.step_gestures(1.0 / 60.0);
+            }
+        };
+        run(&mut animator, 1.0, 85.0);
+        assert_eq!(animator.group(), Group::Forward);
+        animator.freeze(true);
+        animator.hold(Gesture::new(std::sync::Arc::new(clip(2.0, 0.0)), 0), Held::End, false);
+        run(&mut animator, 1.0, 0.0);
+        // Le pas s'est fondu dans le repos avant que le corps se fige.
+        let still = animator.current.time;
+        assert!(animator.group() == Group::Idle && animator.leaving.is_empty());
+        run(&mut animator, 60.0, 0.0);
+        assert!(animator.current.time == still && animator.gesturing() && !animator.rising());
+        assert_eq!(animator.gestures[0].gesture.time, 2.0);
+
+        // Il tombe : c'est la première image du relevé qui tient.
+        animator.release();
+        animator.hold(Gesture::new(std::sync::Arc::new(clip(3.0, 0.0)), 0), Held::Start, false);
+        run(&mut animator, 10.0, 0.0);
+        assert_eq!((animator.gestures.len(), animator.gestures[0].gesture.time), (1, 0.0));
+        animator.freeze(false);
+        animator.release();
+        run(&mut animator, 1.0, 0.0);
+        assert!(animator.rising());
+        run(&mut animator, 3.0, 0.0);
+        assert!(!animator.rising() && !animator.gesturing());
     }
 
     /// Assis, les gestes gardent les pieds au sol et l'avant du siège, d'où qu'on s'y soit assis.

@@ -672,6 +672,7 @@ impl Scene {
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
+                |reference| machine.limp(reference),
             );
         }
     }
@@ -725,14 +726,21 @@ impl Scene {
 /// l'a placé là pour y déposer le joueur, et un seuil est par construction dégagé. Tout autre point
 /// — l'origine du repère, le barycentre des meubles, la position d'une porte — tombe dans un mur
 /// une fois sur deux, et le dégagement du décor solide y jette alors le joueur sur le toit.
-fn arrival_inside(contents: &EsmContents, cell: u32) -> Option<[f32; 3]> {
-    contents
-        .references
-        .iter()
-        .chain(contents.interiors.values().flat_map(|c| &c.references))
-        .filter_map(|reference| reference.teleport)
-        .find(|teleport| contents.door_cells.get(&teleport.door) == Some(&cell))
-        .map(|teleport| teleport.position)
+fn arrival_inside(contents: &EsmContents, cell: u32) -> Option<esm::Teleport> {
+    let landing = |reference: &esm::Reference| {
+        let target = reference.teleport?;
+        (contents.door_cells.get(&target.door) == Some(&cell)).then_some(target)
+    };
+    // Conserver la première entrée depuis la carte. Sinon, privilégier une rue
+    // (le Strip, par exemple) puis départager les portes par FormID. L'ordre
+    // des pièces dans la table de hachage varie d'un lancement à l'autre.
+    contents.references.iter().find_map(landing).or_else(|| {
+        contents.interiors.values()
+            .flat_map(|room| room.references.iter().map(move |r| (!room.open, r)))
+            .filter_map(|(inside, r)| Some(((inside, r.form_id), landing(r)?)))
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, target)| target)
+    })
 }
 
 /// Charge ce que la commande demande. Tout est « au mieux » : en cas d'échec on l'affiche et le
@@ -958,22 +966,26 @@ fn advance_animation(
     );
 }
 
-fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, u32)) {
-    let pixels = renderer.render_to_image(size.0, size.1);
-    match image::RgbaImage::from_raw(size.0, size.1, pixels) {
-        Some(img) => match img.save(path) {
-            Ok(()) => println!(
-                "[Main] Capture enregistrée : {} ({} appels de dessin, {}/{} instances, {} k triangles).",
-                path.display(),
-                renderer.stats.draw_calls,
-                renderer.stats.instances_drawn,
-                renderer.stats.instances_total,
-                renderer.stats.triangles / 1000
-            ),
-            Err(e) => eprintln!("[Main] Écriture de '{}' impossible : {e}", path.display()),
-        },
-        None => eprintln!("[Main] Dimensions de capture incohérentes."),
-    }
+fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, u32)) -> Result<(), String> {
+    let pixels = renderer.render_to_image(size.0, size.1)?;
+    let img = image::RgbaImage::from_raw(size.0, size.1, pixels).ok_or("dimensions de capture incohérentes")?;
+    img.save(path).map_err(|e| format!("écriture de '{}' impossible : {e}", path.display()))?;
+    println!(
+        "[Main] Capture enregistrée : {} ({} appels de dessin, {}/{} instances, {} k triangles).",
+        path.display(),
+        renderer.stats.draw_calls,
+        renderer.stats.instances_drawn,
+        renderer.stats.instances_total,
+        renderer.stats.triangles / 1000
+    );
+    Ok(())
+}
+
+fn command_result<T>(result: Result<T, impl std::fmt::Display>) -> T {
+    result.unwrap_or_else(|e| {
+        eprintln!("[Main] Rendu hors écran impossible : {e}.");
+        std::process::exit(1);
+    })
 }
 
 fn mount_or_exit(opts: &Options) -> Option<VirtualFileSystem> {
@@ -2310,6 +2322,15 @@ impl App {
                 self.scene.machine.show(form, visible);
                 self.apply_script_effects();
             }
+            Cmd::Inconscient(form) => {
+                let on = !self.scene.machine.is_unconscious(form);
+                self.scene.machine.set_unconscious(form, on);
+                self.apply_script_effects();
+            }
+            Cmd::Assommer(form) => {
+                self.scene.machine.knock_out(form);
+                self.apply_script_effects();
+            }
             Cmd::Tuer(form) => {
                 self.scene.machine.slay(form);
                 self.apply_script_effects();
@@ -2753,6 +2774,12 @@ impl App {
             self.outdoor_feet = self.player.feet;
         }
 
+        self.land_at(teleport);
+        self.auto_save();
+    }
+
+    /// Une entrée par console et une vraie porte regardent dans la même direction.
+    fn land_at(&mut self, teleport: esm::Teleport) {
         self.relocate(teleport.position);
         // Le `XTEL` donne la position des **pieds**. En vol libre, la prendre telle quelle collait
         // la caméra au plancher, et l'on ressortait de chaque porte le nez dans le parquet.
@@ -2763,7 +2790,6 @@ impl App {
             let (yaw, pitch) = game::activate::arrival_angles(teleport.rotation);
             renderer.set_camera_pose(eye, yaw, pitch);
         }
-        self.auto_save();
     }
 
     /// Ramasse une référence posée : elle entre dans le sac, et quitte la scène.
@@ -2860,7 +2886,8 @@ impl App {
         // dont on sache qu'elle est dans la pièce et pas dans un mur. La position de la porte
         // elle-même ne conviendrait pas : elle est *dans* la cloison, et le dégagement du décor
         // solide poussait alors le joueur sur le toit.
-        let landing = arrival_inside(&self.scene.contents, cell)
+        let door = arrival_inside(&self.scene.contents, cell);
+        let landing = door.map(|target| target.position)
             .or_else(|| interior.references.first().map(|r| r.position));
         let Some(landing) = landing else {
             self.console.print(format!("'{name}' n'a aucun seuil connu où déposer le joueur."));
@@ -2871,7 +2898,10 @@ impl App {
             self.outdoor_feet = self.player.feet;
         }
         if self.go_to(cell) {
-            self.place_player_at(landing);
+            match door {
+                Some(target) if self.opts.camera_pos.is_none() && self.opts.camera_look.is_none() => self.land_at(target),
+                _ => self.place_player_at(landing),
+            }
         }
     }
 
@@ -3327,7 +3357,9 @@ impl App {
     fn screenshot(&mut self) {
         let Some(renderer) = self.renderer.as_mut() else { return };
         let size = (renderer.size.width, renderer.size.height);
-        save_screenshot(renderer, std::path::Path::new("screenshot.png"), size);
+        if let Err(e) = save_screenshot(renderer, std::path::Path::new("screenshot.png"), size) {
+            eprintln!("[Main] Capture impossible : {e}.");
+        }
     }
 
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
@@ -3520,7 +3552,7 @@ impl App {
                 self.tick_reflectron(0.0);
                 self.refresh_interface();
                 if let Some(renderer) = self.renderer.as_mut() {
-                    save_screenshot(renderer, &path, self.opts.size);
+                    command_result(save_screenshot(renderer, &path, self.opts.size));
                 }
                 event_loop.exit();
                 return;
@@ -4023,10 +4055,10 @@ impl ApplicationHandler for App {
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
-                save_screenshot(renderer, &path, self.opts.size);
+                command_result(save_screenshot(renderer, &path, self.opts.size));
             }
             if let Some(frames) = self.opts.bench {
-                let average = renderer.frame_time(frames, self.opts.size.0, self.opts.size.1);
+                let average = command_result(renderer.frame_time(frames, self.opts.size.0, self.opts.size.1));
                 println!(
                     "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",
                     average.as_secs_f64() * 1000.0,
@@ -4465,6 +4497,32 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn console_arrival_prefers_the_street_then_the_same_door_on_each_run() {
+        let door = |form, target, x| esm::Reference {
+            form_id: form, base_id: 7, position: [0.; 3], rotation: [0.; 3], scale: 1.,
+            worldspace: 0, cell: None, cell_form: 0, initially_disabled: false, linked: 0,
+            teleport: Some(esm::Teleport { door: target, position: [x, 2., 3.], rotation: [0., 0., x] }),
+            radius_delta: None, count: 1, primitive: None,
+        };
+        let mut data = EsmContents::default();
+        data.door_cells.extend([(81, 1), (82, 1), (83, 1), (84, 2)]);
+        data.interiors.insert(4, esm::Interior {
+            references: vec![door(10, 81, 1.)], ..Default::default()
+        });
+        data.interiors.insert(5, esm::Interior {
+            open: true, references: vec![door(30, 82, 2.), door(20, 83, 3.)], ..Default::default()
+        });
+        assert_eq!(arrival_inside(&data, 1).map(|t| t.position), Some([3., 2., 3.]));
+        assert_eq!(arrival_inside(&data, 1).unwrap().rotation, [0., 0., 3.]);
+        data.interiors.get_mut(&5).unwrap().references.reverse();
+        data.references.push(door(3, 84, 5.));
+        assert_eq!(arrival_inside(&data, 1).map(|t| t.position), Some([3., 2., 3.]));
+        data.references.push(door(40, 81, 4.));
+        assert_eq!(arrival_inside(&data, 1).map(|t| t.position), Some([4., 2., 3.]));
+        assert!(arrival_inside(&data, 9).is_none());
+    }
 
     #[test]
     fn changing_places_leaves_the_seat_only_on_success() {

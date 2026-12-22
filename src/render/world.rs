@@ -37,7 +37,7 @@ use crate::game::{animation, animator};
 use crate::game::navigation;
 use crate::game::people::{self, Crowd, Person};
 use crate::game::player::Movement;
-use crate::game::script;
+use crate::game::script::{self, Limp};
 use crate::game::sky::Sky;
 use crate::game::collision::CollisionWorld;
 use crate::game::physics::PhysicsWorld;
@@ -1326,7 +1326,7 @@ impl Cast {
                 let mut world = rig.skeleton.to_world(&pose);
                 // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
-                if rig.human && who.presence == people::Presence::Here && settled {
+                if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
                     let aim = self.repertoire.gazes.get(&who.reference).and_then(|&at| self.head_position(at));
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
                     self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
@@ -1386,6 +1386,7 @@ impl Cast {
             if who.presence != people::Presence::Here {
                 continue;
             }
+            animator.freeze(who.limp.is_some());
             let turned = (who.yaw - *last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             *last = who.yaw;
@@ -1794,7 +1795,8 @@ impl Cast {
             transform_point(&instance.model_matrix, outfit.center),
             outfit.radius * who.scale.abs().max(1e-3),
         );
-        let matrix = match (who.presence, fallen(who.presence)) {
+        let down = self.repertoire.toppled.get(&person).copied();
+        let matrix = match (who.presence, fallen(who.presence).or(down)) {
             (people::Presence::Absent, _) => crushed(who.position),
             // La levée : de quoi poser le flanc sur le sol, un sixième de la hauteur du corps.
             (_, Some(progress)) => topple(instance.model_matrix, progress, outfit.center[2] / 3.0),
@@ -1859,6 +1861,7 @@ impl Cast {
         dead: impl Fn(u32) -> bool,
         health: impl Fn(u32) -> f32,
         seated: impl Fn(u32) -> u32,
+        limp: impl Fn(u32) -> Option<Limp>,
     ) -> usize {
         // Assis ou debout selon les scripts. Ceux qui s'assoient d'eux-mêmes ne sont pas concernés :
         // les scripts ne les ont assis sur rien, et un zéro ne les fait pas lever.
@@ -1883,6 +1886,7 @@ impl Cast {
                 continue;
             }
             self.complexions[person].health = health(reference);
+            self.crowd.set_limp(person, limp(reference));
             let moved = self.crowd.set_presence(person, present(reference), dead(reference));
             let standing = self.crowd.people()[person].presence == people::Presence::Here;
             if !moved && !(first && !standing) {
@@ -4649,7 +4653,7 @@ fn is_plant(path: &str) -> bool {
     // Le premier segment n'a pas de barre devant lui dans le chemin du plugin : `trees\...` est
     // aussi courant que `landscape\trees\...`.
     let path = format!("\\{path}");
-    PLANT_DIRECTORIES.iter().any(|dir| path.contains(dir))
+    path.ends_with(".spt") || PLANT_DIRECTORIES.iter().any(|dir| path.contains(dir))
 }
 
 /// Traduit le matériau d'un sous-maillage en drapeaux pour le shader.

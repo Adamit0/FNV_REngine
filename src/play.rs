@@ -178,6 +178,8 @@ impl App {
     pub(crate) fn apply_talk_effect(&mut self, effect: &Effect) -> bool {
         let headless = self.opts.screenshot.is_some();
         match *effect {
+            // Un inconscient ne dit rien.
+            Effect::Say { speaker, .. } | Effect::Converse { speaker, .. } if self.scene.machine.limp(speaker).is_some() => {}
             Effect::Say { speaker, topic, target } => {
                 if let Some(dialogue) = self.dialogue.as_mut() {
                     dialogue.say(speaker, topic, target);
@@ -1179,7 +1181,7 @@ impl App {
             }
             // Un corps est à terre, et se fouille.
             let dead = self.scene.machine.is_dead(reference);
-            let center = [position[0], position[1], position[2] + if dead { 12.0 } else { HEAD * 0.7 }];
+            let center = [position[0], position[1], position[2] + if dead || self.scene.machine.is_down(reference) { 12.0 } else { HEAD * 0.7 }];
             let to: [f32; 3] = std::array::from_fn(|a| center[a] - eye[a]);
             let along: f32 = (0..3).map(|a| to[a] * forward[a]).sum();
             if along <= 0.0 || along > limit {
@@ -1218,7 +1220,7 @@ impl App {
 
     /// E sur quelqu'un : il salue.
     pub(crate) fn talk_to(&mut self, reference: u32) -> bool {
-        if !self.scene.machine.can_target(reference)
+        if !self.scene.machine.can_act(reference)
             || !self.residents().iter().any(|&(r, _)| r == reference)
             || resident_action(&self.scene.machine, reference) != Some(ResidentAction::Talk)
         {

@@ -419,7 +419,7 @@ impl Machine {
         let present: Vec<u32> = seen_by
             .iter()
             .copied()
-            .filter(|&who| who != player && self.can_target(who))
+            .filter(|&who| who != player && self.can_act(who))
             .collect();
         let (lenient, witnesses): (Vec<u32>, Vec<u32>) =
             present.iter().copied().partition(|who| self.law.record.lenient.contains(who));
@@ -567,7 +567,7 @@ impl Machine {
                 .goods
                 .iter()
                 .any(|(item, before)| self.player.inventory.get(item).copied().unwrap_or(0) > *before);
-            if !kept || !self.can_target(actor) {
+            if !kept || !self.can_act(actor) {
                 self.law.record.claims.remove(&actor);
                 println!("[Crime] {actor:08X} ne réclame plus rien.");
                 continue;

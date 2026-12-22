@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use super::dialogue::Condition;
+use super::dialogue::{Compare, Condition, Operand};
 use super::{string_subrecord, subrecord, subrecords, u32_at};
 
 /// Une animation nommée du plugin.
@@ -50,6 +50,8 @@ pub struct Gestures {
     pub routines: HashMap<u32, Routine>,
     /// Les gestes de chaque branche, dans l'ordre où le jeu les essaie.
     branches: HashMap<u32, Vec<u32>>,
+    /// Les poses d'inconscience : celles que leur propre condition réserve à qui a perdu conscience.
+    limp: Vec<u32>,
 }
 
 impl Gestures {
@@ -98,6 +100,19 @@ impl Gestures {
 
     /// Range les branches une fois tout lu : chaque geste nomme celui qui le précède.
     pub(super) fn settle(&mut self) {
+        /// `GetUnconscious`.
+        const UNCONSCIOUS: u16 = 242;
+        let reserved = |c: &Condition| {
+            c.function == UNCONSCIOUS && matches!((c.compare, &c.operand), (Compare::Equal, Operand::Number(n)) if *n == 1.0)
+        };
+        self.limp = self
+            .idles
+            .iter()
+            .filter(|(_, idle)| !idle.path.is_empty() && idle.conditions.iter().any(reserved))
+            .map(|(&form, _)| form)
+            .collect();
+        self.limp.sort_unstable();
+
         let mut after: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
         for (&form, idle) in &self.idles {
             after.entry((idle.parent, idle.previous)).or_default().push(form);
@@ -118,6 +133,20 @@ impl Gestures {
             }
             self.branches.insert(parent, order);
         }
+    }
+
+    /// Le geste que prend en perdant conscience quelqu'un dont les séquences sont dans `folder`.
+    ///
+    /// Seuls quelques robots, les tourelles et les porteurs de spores en ont un : le Protectron laisse
+    /// tomber les bras, le robot sentinelle s'affaisse. Les humains n'ont qu'une branche vide
+    /// (`NPCUnconscious`), et restent dans la pose où ils étaient.
+    pub fn limp(&self, folder: &str, holds: &mut dyn FnMut(&[Condition]) -> bool) -> Option<&str> {
+        let folder = folder.to_ascii_lowercase();
+        self.limp.iter().map(|form| &self.idles[form]).find_map(|idle| {
+            let path = idle.path.to_ascii_lowercase();
+            let own = path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('\\'));
+            (own && holds(&idle.conditions)).then_some(idle.path.as_str())
+        })
     }
 
     /// Descend l'arbre depuis `branch` : le premier geste dont les conditions tiennent, et dont une

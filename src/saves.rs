@@ -790,7 +790,7 @@ impl App {
         };
         state.validate()?;
         renderer.set_interface(&ui::DrawList::default());
-        let pixels = renderer.render_to_image(THUMB.0, THUMB.1);
+        let pixels = renderer.render_to_image(THUMB.0, THUMB.1)?;
         let rgba =
             image::RgbaImage::from_raw(THUMB.0, THUMB.1, pixels).ok_or("capture impossible")?;
         Ok((state, image::DynamicImage::ImageRgba8(rgba).into_rgb8()))
