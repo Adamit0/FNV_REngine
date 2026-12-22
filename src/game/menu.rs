@@ -148,6 +148,7 @@ pub struct Interface {
     start: Option<StartMenu>,
     loading: Option<LoadingMenu>,
     hud: Option<Hud>,
+    vats: Option<super::vats::Panel>,
     pipboy: Option<PipboyScreens>,
     dialog: Option<DialogScreen>,
     message: Option<MessageScreen>,
@@ -168,6 +169,7 @@ impl Interface {
         let start = StartMenu::build(&mut tiles, esm);
         let loading = LoadingMenu::build(&mut tiles);
         let hud = Hud::build(&mut tiles, esm);
+        let vats = super::vats::Panel::build(&mut tiles, esm);
         let pipboy = PipboyScreens::build(&mut tiles);
         let dialog = DialogScreen::build(&mut tiles);
         let message = MessageScreen::build(&mut tiles);
@@ -193,7 +195,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, lockpick, hacking }
     }
 }
 
@@ -215,6 +217,7 @@ pub struct Menu {
     hot: Vec<(Rect, usize)>,
     /// Les sujets du dialogue ou les boutons de la boîte de message, sous la souris.
     talk_hot: Vec<(Rect, usize)>,
+    pub vats: Option<super::vats::Selection>,
     pub terminal: Option<super::terminal::Reader>,
     /// Le coffre ou le corps qu'on fouille.
     pub exchange: Option<super::container::Exchange>,
@@ -262,6 +265,7 @@ impl Menu {
             name_ok: None,
             hot: Vec::new(),
             talk_hot: Vec::new(),
+            vats: None,
             terminal: None,
             exchange: None,
             lockpick: None,
@@ -297,7 +301,12 @@ impl Menu {
 
     // --- État -------------------------------------------------------------------------------
 
+    pub fn has_vats(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.vats.is_some())
+    }
+
     pub fn go_to(&mut self, screen: Screen) {
+        self.vats = None;
         self.options.close();
         self.open_page(Page::Root);
         self.extras.elapsed = 0.;
@@ -578,6 +587,10 @@ impl Menu {
         match screen {
             Screen::Playing => {
                 self.talk_hot.clear();
+                if let (Some(view), Some(panel)) = (&mut self.vats, &mut interface.vats) {
+                    list.with_hud(self.palette.hud_fx, |list| panel.draw(tiles, list, &colors, hud_state, view));
+                    return;
+                }
                 if let (Some(reader), Some(panel), Some(data)) = (&mut self.terminal, &mut interface.terminal, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, reader);
                     return;

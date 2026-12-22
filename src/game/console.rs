@@ -251,6 +251,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             Ok(Cmd::Competence(rank, number(1, "la valeur")?.clamp(0.0, 100.0) as u8))
         }
 
+        "vats" | "svav" => Ok(Cmd::Touche(winit::keyboard::KeyCode::KeyV, 0.)),
         "touche" | "tapkey" => {
             use winit::keyboard::KeyCode::*;
             let name = args.first().ok_or("touche <nom> [secondes], par exemple touche e.")?.to_lowercase();
@@ -258,7 +259,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
-                ("f5", F5), ("f9", F9), ("r", KeyR),
+                ("f5", F5), ("f9", F9), ("r", KeyR), ("v", KeyV),
             ]
             .into_iter()
             .find(|(known, _)| *known == name)
@@ -517,6 +518,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("gamemode 1 | 2", "à pied, ou vol libre"),
     ("tp <x> <y> <z>", "se poser à une position du monde"),
     ("setav <comp.> <n>", "fixer une compétence : setav lockpick 50"),
+    ("vats", "visée (V), cible gauche/droite, membre haut/bas, Échap pour quitter"),
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),

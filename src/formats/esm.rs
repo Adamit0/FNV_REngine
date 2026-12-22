@@ -36,6 +36,7 @@ pub mod stage;
 pub mod stores;
 pub mod terminal;
 mod terrain;
+pub mod vats;
 pub mod water;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -886,6 +887,8 @@ pub struct ActorStats {
 pub struct Actor {
     pub stats: Option<ActorStats>,
     pub creature: bool,
+    /// Fiche BPTD qui relie le squelette aux cibles du V.A.T.S.
+    pub body_data: u32,
     /// Pour une créature, le joueur peut engager la conversation (ACBS, bit 21).
     pub allow_pc_dialogue: bool,
     pub essential: bool,
@@ -1158,6 +1161,8 @@ pub struct Weapon {
     pub projectiles: u32,
     /// Dispersion minimale, en degrés (`DNAM`+16).
     pub min_spread: f32,
+    /// Chance de base du V.A.T.S. (DNAM+40), distincte de la compétence de l’attaque spéciale.
+    pub vats_chance: u8,
     /// Portée au-delà de laquelle les dégâts tombent (`DNAM`+48), en unités du jeu.
     pub max_range: f32,
     /// Durée du rechargement, en secondes (`DNAM`+92).
@@ -1189,6 +1194,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     let damage = (data.len() >= 14).then(|| i16::from_le_bytes([data[12], data[13]]) as f32).unwrap_or(0.0);
     Weapon {
         anim_type: byte(dnam, 0),
+        vats_chance: byte(dnam, 40),
         damage,
         clip: byte(data, 14) as u32,
         ammo: form(b"NAM0"),
@@ -1576,6 +1582,8 @@ pub struct EsmContents {
     /// Ce que les armes (`WEAP`) disent de leur tir, par FormID. Leur prix et leur poids sont
     /// dans [`EsmContents::items`], comme ceux de tout objet.
     pub weapons: HashMap<u32, Weapon>,
+    /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
+    pub body_parts: HashMap<u32, Vec<vats::Part>>,
     /// Météos (`WTHR`) indexées par FormID.
     pub weathers: HashMap<u32, Weather>,
     /// Climats (`CLMT`) indexés par FormID.
@@ -2000,6 +2008,10 @@ impl EsmContents {
             if resolved.inventory.is_empty() {
                 resolved.inventory.clone_from(&parent.inventory);
                 resolved.stock.clone_from(&parent.stock);
+            }
+            if resolved.creature && (traits || resolved.body_data == 0) && parent.body_data != 0 {
+                resolved.body_data = parent.body_data;
+                traits = parent.template_flags & TEMPLATE_TRAITS != 0;
             }
             if resolved.model.is_empty() {
                 resolved.model.clone_from(&parent.model);
@@ -2649,6 +2661,9 @@ fn parse_sources(
             // Les personnages et les créatures. `MODL` est absent des `NPC_` : leur corps
             // s'assemble à partir de la race, ce qui est justement ce que le bras par défaut du
             // `match` ne saurait pas faire.
+            b"BPTD" => {
+                out.body_parts.insert(form_id, vats::read(body));
+            }
             b"NPC_" | b"CREA" => {
                 out.actors.insert(form_id, parse_actor(body, sig == b"CREA"));
             }
@@ -3546,8 +3561,9 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         name: string_subrecord(body, b"FULL").unwrap_or_default(),
         race: u32_subrecord(body, b"RNAM").unwrap_or(0),
         hair: u32_subrecord(body, b"HNAM").unwrap_or(0),
+        body_data: if creature { u32_subrecord(body, b"PNAM").unwrap_or(0) } else { vats::HUMANOID },
         head_parts: subrecords(body)
-            .filter(|&(sig, data)| sig == b"PNAM" && data.len() == 4)
+            .filter(|&(sig, data)| !creature && sig == b"PNAM" && data.len() == 4)
             .map(|(_, data)| u32_at(data, 0))
             .collect(),
         face: subrecord(body, b"FGGS").map(|shape| FaceGen {

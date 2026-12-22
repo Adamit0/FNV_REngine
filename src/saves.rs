@@ -712,6 +712,7 @@ impl App {
         // Seuls les écrans qui suspendent la quête et savent rouvrir sont sûrs.
         let choosing = self.creation_view().is_some() || self.name_entry.is_some() || self.message_box.is_some();
         self.world_loaded
+            && self.menu.vats.is_none()
             && (self.wake.is_none() || choosing)
             && matches!(self.opts.command, Command::Map)
             && matches!(self.menu.screen, Screen::Playing | Screen::Pause)

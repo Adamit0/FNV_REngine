@@ -1128,6 +1128,25 @@ impl Cast {
             .collect()
     }
 
+    /// Relever les os demandés sur la pose affichée, y compris pour un habitant
+    /// assis. On ne garde ni copie des squelettes ni coût par image hors visée.
+    pub fn visit_bones(&mut self, eye: [f32; 3], mut visit: impl FnMut(u32, &dyn Fn(&str) -> Option<[f32; 3]>)) {
+        let poses = self.poses(eye);
+        for (&person, pose) in self.crowd.on_stage().iter().zip(&poses) {
+            let who = &self.crowd.people()[person];
+            // Seuls les habitants dont la pose a remplacé la statue sont animés.
+            if who.presence != people::Presence::Here || !self.hidden.contains(&person) {
+                continue;
+            }
+            let skeleton = &self.rig_of(person).skeleton;
+            let (matrix, _) = self.statue(person);
+            visit(who.reference, &|name| {
+                let bone = pose.get(skeleton.find(name)?)?;
+                Some(transform_point(&matrix, bone.translation))
+            });
+        }
+    }
+
     pub fn head_position(&self, reference: u32) -> Option<[f32; 3]> {
         self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
     }

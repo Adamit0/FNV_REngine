@@ -43,6 +43,7 @@ pub mod point {
     pub const WEAPON_DAMAGE: u8 = 0;
     // Valeurs PERK distinctes : Tir rapide augmente la dispersion en abaissant
     // la chance de toucher dans le V.A.T.S. Discipline fait l'inverse.
+    pub const TO_HIT: u8 = 8;
     pub const SPREAD: u8 = 34;
     pub const EXPERIENCE: u8 = 9;
     pub const SKILL_POINTS: u8 = 10;
@@ -523,6 +524,16 @@ impl Machine {
 
     /// Fait passer une valeur par les aptitudes du joueur.
     pub fn through_perks(&mut self, at: u8, base: f32, weapon: u32, target: u32) -> f32 {
+        self.perk_value(at, base, weapon, target, None)
+    }
+
+    /// Les aptitudes de visée peuvent porter sur une partie précise de la cible.
+    /// Le choix du membre ne vit que le temps du calcul, jamais dans la sauvegarde.
+    pub fn vats_chance(&mut self, base: f32, weapon: u32, target: u32, limb: u8) -> f32 {
+        self.perk_value(point::TO_HIT, base, weapon, target, Some(limb))
+    }
+
+    fn perk_value(&mut self, at: u8, base: f32, weapon: u32, target: u32, limb: Option<u8>) -> f32 {
         if self.player.perks.is_empty() {
             return base;
         }
@@ -547,7 +558,7 @@ impl Machine {
                     1 => weapon,
                     _ => target,
                 };
-                self.holds_strictly(group, subject, target)
+                self.holds_for_limb(group, subject, target, limb)
             });
             if held {
                 value = match how {
@@ -810,6 +821,7 @@ mod tests {
         let mut m = Machine::load(&EsmContents { magic: Arc::new(magic), ..Default::default() });
         m.add_perk(PERK);
         assert_eq!(m.through_perks(point::SPREAD, 10., 0, 0), 12.);
+        assert_eq!(m.vats_chance(10., 0, 0, 26), 8.);
     }
 
     /// Sur le vrai plugin : les conditions des aptitudes, l'étape de quête d'« Ici et maintenant », et
@@ -859,7 +871,15 @@ mod tests {
         assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, rifle, 0), 100.0);
         assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, magnum, 0), 125.0);
 
+        let mut sniper = Machine::load(&esm);
+        sniper.add_perk(id("sniper"));
+        assert_eq!(sniper.vats_chance(40., rifle, 0, 25), 50.);
+        assert_eq!(sniper.vats_chance(40., rifle, 0, 31), 50.);
+        assert_eq!(sniper.vats_chance(40., rifle, 0, 26), 40.);
+        assert_eq!(sniper.through_perks(point::SPREAD, 1., rifle, 0), 1.);
+
         m.add_perk(id("fastshot"));
+        assert_eq!(m.vats_chance(10., rifle, 0, 26), 8.);
         assert_eq!(m.through_perks(point::SPREAD, 10., rifle, 0), 12.);
         m.add_perk(id("nvsteadychemperk"));
         assert_eq!(m.through_perks(point::SPREAD, 10., rifle, 0), 0.);

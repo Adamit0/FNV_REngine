@@ -407,9 +407,21 @@ impl Machine {
     /// condition au lieu de valoir 0. Pour les aptitudes : `SprayAndPray` divise les dégâts par
     /// quatre, et un 0 rendu à tort l'appliquerait à tout le monde.
     pub(super) fn holds_strictly(&mut self, conditions: &[Condition], subject: u32, target: u32) -> bool {
+        self.holds_for_limb(conditions, subject, target, None)
+    }
+
+    pub(super) fn holds_for_limb(&mut self, conditions: &[Condition], subject: u32, target: u32, limb: Option<u8>) -> bool {
         let results: Vec<(bool, bool)> = conditions
             .iter()
-            .map(|c| (self.measure(c, subject, target).is_some_and(|value| self.compare(c, value)), c.or))
+            .map(|c| {
+                // GetVATSValue, sélecteur 5 : valeur d'acteur du membre visé.
+                // Sans visée, elle reste inconnue, y compris dans un test « égal à zéro ».
+                let value = match (c.function, c.params) {
+                    (408, [5, wanted]) if c.run_on == RunOn::Subject => limb.map(|v| if u32::from(v) == wanted { 1. } else { 0. }),
+                    _ => self.measure(c, subject, target),
+                };
+                (value.is_some_and(|v| self.compare(c, v)), c.or)
+            })
             .collect();
         dialogue::combine(results)
     }
