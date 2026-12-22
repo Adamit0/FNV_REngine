@@ -10,6 +10,8 @@ fn installed_data_alone_has_menu_text() {
     let library = Library::load(vfs, &crate::formats::ini::Ini::default(), Default::default());
     let font = library.font(1).expect("la police du menu doit venir de Data");
     assert!(font.measure("Continuer") > 0.0);
+    // Tester la table directement, car `font(9)` se rabattrait sur la première.
+    assert!(library.fonts.contains_key(&9));
 }
 
 /// Un jeu d'écrans en mémoire, sans archives : les fichiers sont donnés en clair.
