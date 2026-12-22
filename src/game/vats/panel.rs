@@ -12,6 +12,7 @@ pub struct Panel {
     branch: TileId,
     controls: [(TileId, Action); 3],
     labels: Vec<TileId>,
+    price: Option<TileId>,
 }
 
 // Le GMST du clic droit fournit « BDS) » en français. Le modèle XML
@@ -50,7 +51,16 @@ impl Panel {
         t.find(label, "chance_to_hit")?;
         t.find(label, "limb_name")?;
         let hud = Hud::on_menu(t, data, root, false);
-        Some(Self { hud, branch, controls, labels: vec![label] })
+        // La même ligne sous la jauge que le chargeur en jeu. Une interface
+        // personnalisée sans ce modèle garde le reste de la visée.
+        let price = t.find(root, "ActionPoints").and_then(|rect| {
+            let line = t.instantiate(rect, "template_justify_right_text")?;
+            t.set(line, "x", t.num(rect, "width") - 34.);
+            t.set(line, "y", 76.);
+            t.set(line, "alpha", 255.);
+            Some(line)
+        });
+        Some(Self { hud, branch, controls, labels: vec![label], price })
     }
 
     pub fn draw(&mut self, t: &mut Tiles, list: &mut DrawList, colors: &SystemColors, state: &HudState, view: &mut Selection) {
@@ -60,6 +70,11 @@ impl Panel {
             t,
             &HudState { health: state.health, action_points: state.action_points, enemy: Some(enemy), ..Default::default() },
         );
+        if let Some(price) = self.price {
+            let text = view.readout();
+            t.set(price, "visible", text.is_some());
+            t.set(price, "string", text.unwrap_or_default());
+        }
         for (id, action) in self.controls {
             t.set(id, "visible", action == Action::Exit || view.targets.len() > 1);
             t.set(id, "mouseover", view.hover == Some(action));

@@ -51,6 +51,7 @@ pub mod point {
     pub const SKILL_BOOK: u8 = 11;
     pub const CHEM_DURATION: u8 = 25;
     pub const RELOAD_SPEED: u8 = 37;
+    pub const VATS_COST: u8 = 40;
     pub const RUN_SPEED: u8 = 42;
     pub const ATTACK_SPEED: u8 = 43;
     pub const RADIATION: u8 = 44;

@@ -21,6 +21,8 @@ pub fn project(m: &Mat4, [x, y, z]: [f32; 3]) -> Option<[f32; 2]> {
     }
 }
 
+mod cost;
+
 pub struct Aim {
     weapon: u32,
     base: f32,
@@ -101,6 +103,7 @@ pub struct Selection {
     hot: Vec<(Rect, Action)>,
     bones: Vec<[f32; 2]>,
     hover: Option<Action>,
+    budget: Option<cost::Budget>,
 }
 
 impl Selection {
@@ -113,7 +116,15 @@ impl Selection {
         };
         let target = targets.iter().enumerate().min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))?.0;
         let limb = targets[target].center();
-        Some(Self { targets, target, limb, hot: Vec::new(), bones: Vec::new(), hover: None })
+        Some(Self { targets, target, limb, hot: Vec::new(), bones: Vec::new(), hover: None, budget: None })
+    }
+
+    pub fn price(&mut self, data: &EsmContents, machine: &mut Machine, ap: f32) {
+        self.budget = cost::Budget::for_weapon(data, machine, ap);
+    }
+
+    pub fn readout(&self) -> Option<String> {
+        self.budget.as_ref().map(cost::Budget::label)
     }
 
     pub fn current(&self) -> (&Target, &Limb) {
