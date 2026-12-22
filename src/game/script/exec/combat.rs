@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Combat {
     pub(super) health: HashMap<u32, f32>,
+    pub(super) limbs: HashMap<u32, [f32; 7]>,
     /// Les points de vie que le joueur a pris à chacun.
     pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
@@ -27,6 +28,7 @@ impl Combat {
     pub(super) fn new(esm: &EsmContents) -> Self {
         Self {
             health: HashMap::new(),
+            limbs: HashMap::new(),
             dealt: HashMap::new(),
             level: 1,
             player_max: 0.,
@@ -112,6 +114,9 @@ impl Machine {
 
     /// `ResetHealth` : un vivant retrouve toute sa santé. Un mort reste mort.
     pub(super) fn reset_health(&mut self, form: u32) {
+        if !self.is_dead(form) {
+            self.mend_limbs(form);
+        }
         if form == self.player_form {
             let full = self.combat.player_max;
             self.player.values.insert(16, full);
@@ -306,6 +311,7 @@ impl Machine {
             && self.max_health(target).is_some_and(|v| v > 0.)
         {
             self.combat.health.remove(&target);
+            self.mend_limbs(target);
             self.combat_log(format!("{target:08X} revient à la vie."));
         }
     }
@@ -496,6 +502,60 @@ mod tests {
         esm.faction_reactions.insert((55, 44), 1);
         let m = Machine::load(&esm);
         assert!(m.hostile_to(TARGET, m.player_form()));
+    }
+
+    #[test]
+    fn scripts_and_conditions_agree_on_wounded_limbs() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\n\
+            damageav leftattackcondition 70\n\
+            player.damageav perceptioncondition 150\n\
+            if getav leftattackcondition == 30 && getbaseav leftattackcondition == 100\n\
+            player.restoreav perceptioncondition 12\nendif\nend");
+        let p = m.player_form();
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.limb(TARGET, 27), 30.);
+        assert_eq!(m.limb(SECOND, 27), 100.);
+        assert_eq!(m.limb(TARGET, 28), 100.);
+        assert_eq!(m.player().limb(25), 12.);
+        let condition = |function, code, n| Condition {
+            compare: Compare::Equal, or: false, operand: Operand::Number(n), function,
+            params: [code, 0], run_on: RunOn::Subject,
+        };
+        assert!(m.holds(&[condition(14, 27, 30.), condition(277, 27, 100.)], TARGET, p));
+        assert!(m.holds(&[condition(14, 25, 12.), condition(277, 25, 100.)], p, TARGET));
+        m.reset_health(TARGET);
+        assert_eq!(m.limb(TARGET, 27), 100.);
+        assert_eq!(m.limb(p, 25), 12.);
+    }
+
+    #[test]
+    fn limbs_survive_saves_without_crippling_old_characters() {
+        use super::super::slumber::Change;
+        let mut m = fixture(npc(), "");
+        let p = m.player_form();
+        let old = serde_json::to_value(m.snapshot()).unwrap();
+        assert!(old.get("limbs").is_none());
+        m.change_limb(TARGET, 29, Change::Set(10.));
+        m.change_limb(TARGET, 29, Change::Add(-30.));
+        m.change_limb(TARGET, 29, Change::Heal(f32::NAN));
+        m.change_limb(SECOND, 31, Change::Force(52.5));
+        m.change_limb(p, 25, Change::Heal(-100.));
+        let saved = serde_json::to_vec(&m.snapshot()).unwrap();
+        m.restore(serde_json::from_value(old).unwrap());
+        for who in [p, TARGET, SECOND] {
+            for code in 25..=31 {
+                assert_eq!(m.limb(who, code), 100.);
+            }
+        }
+        m.restore(serde_json::from_slice(&saved).unwrap());
+        assert_eq!((m.limb(p, 25), m.limb(TARGET, 29), m.limb(SECOND, 31)), (0., 0., 52.5));
+        m.change_limb(SECOND, 31, Change::Heal(200.));
+        assert!(!m.combat.limbs.contains_key(&SECOND));
+        m.slay(TARGET);
+        m.resurrect(TARGET);
+        assert_eq!(m.limb(TARGET, 29), 100.);
+        m.reset_health(p);
+        assert_eq!(m.limb(p, 25), 100.);
     }
 
     #[test]
