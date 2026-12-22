@@ -584,6 +584,7 @@ pub fn install(
                 Arc::new(Navigation::build(&walkable)),
             );
             cast.set_seats(world::seats_of(vfs, contents, &interior.references));
+            cast.set_posts(contents, &interior.references);
             cast.reserve(renderer, location);
             Some(cast)
         }

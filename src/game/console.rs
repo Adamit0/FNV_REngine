@@ -164,6 +164,8 @@ pub enum Cmd {
     /// `aparte <numéro> <numéro>` : envoyer le premier habitant parler au second, sans attendre qu'il
     /// en ait envie.
     Aparte(u32, u32),
+    /// `postes` : qui se tient à un repère dans ce lieu, et lequel.
+    Postes,
     /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
     /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
     Vigueur(usize),
@@ -343,6 +345,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             };
             Ok(Cmd::Aparte(form(0)?, form(1)?))
         }
+
+        "postes" => Ok(Cmd::Postes),
 
         "cellule" | "cell" => Ok(Cmd::Cellule(args.first().map(|n| n.to_string()))),
 

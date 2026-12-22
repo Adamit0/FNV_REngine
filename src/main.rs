@@ -2644,6 +2644,17 @@ impl App {
                 let said = self.introduce_command(first, second);
                 self.console.print(said);
             }
+            Cmd::Postes => {
+                let mut posted: Vec<_> = self.scene.cast().map(|cast| cast.posted().collect()).unwrap_or_default();
+                let feet = self.player.feet;
+                let far = |at: [f32; 3]| (at[0] - feet[0]).hypot(at[1] - feet[1]);
+                posted.sort_by(|a, b| far(a.2).total_cmp(&far(b.2)));
+                self.console.print(format!("{} habitant(s) à leur repère.", posted.len()));
+                for (who, marker, at, busy) in posted.into_iter().take(12) {
+                    let doing = if busy { "en plein geste" } else { "entre deux gestes" };
+                    self.console.print(format!("{who:08X} au repère {marker:08X}, à {:.0} unités, {doing}.", far(at)));
+                }
+            }
             Cmd::Cellule(name) => self.enter_command(name.as_deref()),
 
             Cmd::AjouterObjet(name, count) => self.add_item_command(&name, count),

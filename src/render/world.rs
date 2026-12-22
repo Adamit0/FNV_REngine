@@ -25,6 +25,7 @@ use rayon::prelude::*;
 pub(in crate::render) mod ground;
 #[path = "acting.rs"]
 pub(super) mod acting;
+pub(crate) use acting::Idler;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
 
@@ -2681,8 +2682,11 @@ fn day_of(
                 match markers.len() >= 2 {
                     true => Errand::Patrol { markers, next: 0, forward: true, loops },
                     // Un marqueur seul, c'est une marque où se tenir — le cas de 629 des 1 164
-                    // habitants liés du jeu.
-                    false => Errand::Still,
+                    // habitants liés du jeu. Si c'est un repère, il va y faire ce que le repère demande.
+                    false => match contents.bases.get(&actor_ref.linked) {
+                        Some(base) if contents.gestures.markers.contains_key(base) => Errand::Patrol { markers, next: 0, forward: true, loops: false },
+                        _ => Errand::Still,
+                    },
                 }
             }
             package::SANDBOX | package::WANDER | package::EAT | package::SLEEP => {
@@ -4081,6 +4085,7 @@ pub fn load_world(
             &contents,
             contents.references.iter().filter(|r| r.worldspace == worldspace_id && in_region(&r.position)),
         ));
+        cast.set_posts(&contents, contents.references.iter().filter(|r| r.worldspace == worldspace_id && in_region(&r.position)));
         cast.reserve(renderer, 0);
         println!(
             "[World] Scène animée : {} habitant(s), {} tenue(s), {} morceau(x) de corps, \

@@ -2390,6 +2390,9 @@ fn parse_sources(
                 // veut dire tout autre chose. D'où le garde sur la signature.
                 b"NAME" if placed && data.len() >= 4 => base_object = u32_at(data, 0),
                 b"XRDO" if sig == b"REFR" => radio.source(form_id, flags, data),
+                b"XPRD" if sig == b"REFR" && data.len() >= 4 => {
+                    gestures.halts.insert(form_id, f32_at(data, 0));
+                }
                 b"XLOC" if sig == b"REFR" => {
                     stores.locks.insert(form_id, Lock::parse(data));
                 }
@@ -2628,6 +2631,7 @@ fn parse_sources(
 
             b"IDLE" => gestures.read_idle(form_id, body),
             b"ANIO" => gestures.read_prop(body),
+            b"IDLM" => gestures.read_marker(form_id, body),
             b"CAMS" => cameras.read_shot(form_id, body),
             b"CPTH" => cameras.read_path(form_id, body),
             b"IMAD" => {

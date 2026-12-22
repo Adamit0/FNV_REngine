@@ -1,19 +1,23 @@
 //! Qui fait quel geste, et quand.
 //!
-//! Trois raisons d'en faire un, de la plus forte à la plus faible :
+//! Quatre raisons d'en faire un, de la plus forte à la plus faible :
 //! - un script le commande (`PlayIdle`), ou la réplique qui se dit nomme le sien — Doc lève la main
 //!   en disant « Wouah, du calme » ;
 //! - quelqu'un parle : le jeu range ses gestes de parole par émotion et par posture dans un arbre de
 //!   conditions, et tire au sort dedans. Neuf fois sur dix, une voix neutre n'a qu'un léger
 //!   balancement, et une fois sur dix les mains s'en mêlent ;
+//! - il est à un repère, ou suit un paquet, qui disent quoi y faire : balayer, fumer, se chauffer les
+//!   mains au feu ;
 //! - personne ne parle ni ne bouge : le même arbre a de quoi changer d'appui ou s'enfoncer dans une
 //!   chaise.
 
 use std::collections::HashMap;
 
 use crate::App;
+use crate::formats::esm::gestures::Pastime;
 use crate::game::people::SeatKind;
 use crate::game::script::{Limp, Situation};
+use crate::render::world::Idler;
 
 /// Entre deux gestes d'un oisif, en secondes : cinq au moins, douze au plus.
 const PAUSE: (f32, u32) = (5.0, 7);
@@ -27,6 +31,31 @@ pub(crate) struct Acting {
     last: HashMap<u32, u32>,
     /// Le temps avant le prochain geste de chaque oisif.
     waits: HashMap<u32, f32>,
+    /// Où en est chacun de ce que son repère ou son paquet lui fait faire.
+    pastimes: HashMap<u32, Progress>,
+}
+
+/// L'avancement d'une suite de gestes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Progress {
+    /// Le repère ou le paquet qui la donne.
+    from: u32,
+    /// Combien de gestes ont été faits.
+    done: usize,
+}
+
+impl Progress {
+    /// Le geste suivant parmi `count`. `roll` tire au sort.
+    fn next(&mut self, pastime: &Pastime, count: usize, roll: impl FnOnce() -> u32) -> Option<usize> {
+        if count == 0 || pastime.once && self.done >= if pastime.in_order { count } else { 1 } {
+            return None;
+        }
+        self.done += 1;
+        Some(match pastime.in_order {
+            true => (self.done - 1) % count,
+            false => roll() as usize % count,
+        })
+    }
 }
 
 impl App {
@@ -108,6 +137,51 @@ impl App {
         self.act_naturally(speech.speaker, speech.target, Some(speech.emotion), seat);
     }
 
+    /// Fait faire à quelqu'un ce que demande son repère ou, à défaut, son paquet. Rend `false` s'ils ne
+    /// demandent rien qu'il sache faire.
+    ///
+    /// 242 paquets nomment leurs gestes, dont 162 voyages : on les joue une fois arrivé.
+    fn keep_busy(&mut self, dt: f32, idler: &Idler) -> bool {
+        let who = idler.reference;
+        let contents = self.scene.contents.clone();
+        let gestures = &contents.gestures;
+        let package = self.scene.machine.package_of(who);
+        let arrived = || idler.seat.is_none() && self.directed.get(&who).is_none_or(|d| !d.on_the_way());
+        let told = match idler.post {
+            Some(marker) => gestures.markers.get(&marker).map(|pastime| (marker, pastime)),
+            None if arrived() => gestures.routines.get(&package).map(|routine| (package, &routine.pastime)),
+            None => None,
+        };
+        let Some((from, pastime)) = told.filter(|(_, pastime)| !pastime.idles.is_empty()) else {
+            self.acting.pastimes.remove(&who);
+            return false;
+        };
+        let Some(cast) = self.scene.cast() else { return false };
+        let able: Vec<u32> = (pastime.idles.iter().copied())
+            .filter(|id| gestures.idles.get(id).is_some_and(|idle| cast.can_play(who, &idle.path)))
+            .collect();
+        if able.is_empty() {
+            return false;
+        }
+        let progress = self.acting.pastimes.entry(who).or_insert(Progress { from: 0, done: 0 });
+        let wait = self.acting.waits.entry(who).or_insert(0.0);
+        // Il arrive : le premier geste ne se fait pas attendre.
+        if progress.from != from {
+            (*progress, *wait) = (Progress { from, done: 0 }, 0.0);
+        }
+        *wait -= dt;
+        if *wait > 0.0 {
+            return true;
+        }
+        let machine = &mut self.scene.machine;
+        let next = progress.next(pastime, able.len(), || (machine.percent() * 100.0) as u32);
+        *wait = pastime.pause;
+        if let Some(rank) = next {
+            self.act(who, able[rank], false);
+        }
+        true
+    }
+
     fn tick_idlers(&mut self, dt: f32, speaker: Option<u32>) {
         let Some(cast) = self.scene.cast_here() else { return };
         let idlers = cast.idlers();
@@ -116,6 +190,9 @@ impl App {
             self.audio.play_named_at(&name, position);
         }
         for idler in idlers.into_iter().filter(|i| Some(i.reference) != speaker) {
+            if self.keep_busy(dt, &idler) {
+                continue;
+            }
             // Le premier geste vient au bout d'un temps propre à chacun : une salle entière ne
             // change pas d'appui à la même seconde.
             let own = PAUSE.0 + (idler.reference % PAUSE.1) as f32;
@@ -135,5 +212,24 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_is_followed_in_order_at_random_or_once() {
+        let run = |in_order, once| {
+            let pastime = Pastime { in_order, once, ..Default::default() };
+            let mut progress = Progress { from: 1, done: 0 };
+            (0..4).map(|n| progress.next(&pastime, 3, || 7 + n)).collect::<Vec<_>>()
+        };
+        assert_eq!(run(true, false), [Some(0), Some(1), Some(2), Some(0)]);
+        assert_eq!(run(true, true), [Some(0), Some(1), Some(2), None]);
+        assert_eq!(run(false, false), [Some(1), Some(2), Some(0), Some(1)]);
+        assert_eq!(run(false, true), [Some(1), None, None, None]);
+        assert_eq!(Progress { from: 1, done: 0 }.next(&Pastime::default(), 0, || 0), None);
     }
 }

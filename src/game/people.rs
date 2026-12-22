@@ -18,6 +18,11 @@ use std::collections::HashMap;
 use crate::game::navigation::Navigation;
 use crate::game::script::Limp;
 
+pub use posts::Post;
+use posts::Watch;
+
+mod posts;
+
 /// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
 ///
 /// Au-delà, la poitrine qui se soulève ne couvre plus un pixel. C'est aussi, à peu près, la
@@ -342,6 +347,12 @@ pub struct Person {
     hunt_pace: f32,
     /// Il s'est arrêté pour parler à quelqu'un.
     meeting: Option<Meeting>,
+    /// Le repère où il se tient, ou celui où il va.
+    watch: Option<Watch>,
+    /// Il vient d'atteindre un but de sa ronde.
+    halted: bool,
+    /// Son corps joue un geste, qu'il finit avant de quitter son repère.
+    pub gesturing: bool,
     /// Inconscient ou à terre, selon les scripts.
     pub limp: Option<Limp>,
     /// Part de l'allure normale que les jambes permettent encore.
@@ -383,6 +394,9 @@ impl Person {
             hunting: None,
             hunt_pace: 0.0,
             meeting: None,
+            watch: None,
+            halted: false,
+            gesturing: false,
             limp: None,
             stride: 1.,
             rising: false,
@@ -648,8 +662,24 @@ impl Person {
         }
     }
 
+    /// Quelques pas en ligne droite, hors du plan de marche.
+    fn step_off_plan(&mut self, target: [f32; 3], pace: f32, dt: f32) {
+        let to = [target[0] - self.position[0], target[1] - self.position[1]];
+        let far = to[0].hypot(to[1]);
+        self.wait = 0.0;
+        let Some(step) = self.gait(to[0].atan2(to[1]), pace, far - ARRIVED, dt) else { return };
+        let step = step.min(far);
+        let (sin, cos) = self.yaw.sin_cos();
+        self.position = [
+            self.position[0] + sin * step,
+            self.position[1] + cos * step,
+            self.position[2] + (target[2] - self.position[2]) * step / far,
+        ];
+    }
+
     /// Arrivé au bout de son chemin : il souffle un peu avant de repartir.
     fn arrive(&mut self) {
+        self.halted = true;
         self.path.clear();
         self.at = 0;
         self.speed = 0.0;
@@ -675,6 +705,9 @@ pub struct Crowd {
     /// Les places où s'asseoir, et la durée des séquences d'entrée et de sortie de chaque sorte.
     seats: Vec<Seat>,
     settle: HashMap<SeatKind, (f32, f32)>,
+    /// Les repères où se tenir, et le squelette de chaque corps : voir [`posts`].
+    posts: Vec<Post>,
+    rigs: Vec<usize>,
     /// Heure de jeu à laquelle les occupations ont été distribuées la dernière fois.
     ///
     /// Les paquets d'un habitant ont des horaires : il dort la nuit, mange à midi, patrouille le
@@ -692,6 +725,8 @@ impl Crowd {
             ranked: Vec::new(),
             seats: Vec::new(),
             settle: HashMap::new(),
+            posts: Vec::new(),
+            rigs: Vec::new(),
             hour: f32::NAN,
         }
     }
@@ -748,6 +783,9 @@ impl Crowd {
             }
         }
         person.sitting = None;
+        if let Some(watch) = person.watch.take() {
+            self.posts[watch.post].taken = false;
+        }
     }
 
     /// L'installe au repère de la place, tourné vers elle, et lance la séquence d'entrée.
@@ -819,6 +857,14 @@ impl Crowd {
                         && distance(seat.entry, around) <= reach
                 })
                 .min_by(|&a, &b| distance(self.seats[a].entry, around).total_cmp(&distance(self.seats[b].entry, around)));
+            // S'il y a aussi des repères par là, quelques-uns y sont déjà.
+            let mut posts = self.free_posts(number);
+            posts.retain(|&rank| distance(self.posts[rank].entry, around) <= reach);
+            let roll = shuffle(self.people[number].seed ^ 0x90575) as usize;
+            if !posts.is_empty() && (nearest.is_none() || roll % 3 == 0) {
+                self.already_at(number, posts[(roll >> 8) % posts.len()]);
+                continue;
+            }
             let Some(seat) = nearest else { continue };
             let stay = match habit {
                 Habit::Sleep => ALL_NIGHT,
@@ -835,12 +881,12 @@ impl Crowd {
     }
 
     /// Un habitant en ronde libre (`Sandbox`) qui cherche un nouveau but : une fois sur deux, une
-    /// place libre dans son rayon, comme les habitants du jeu qui s'attablent d'eux-mêmes. À
+    /// place ou un repère libre dans son rayon, comme les habitants du jeu qui s'attablent d'eux-mêmes. À
     /// l'heure du repas ou du coucher, à tous les coups. Rend le chemin vers son repère.
     fn choose_seat(&mut self, number: usize, nav: &Navigation) -> bool {
         let person = &self.people[number];
         let Errand::Sandbox { home, radius, habit } = person.errand else { return false };
-        if person.heading_to.is_some() || person.sitting.is_some() || person.at < person.path.len() || person.wait > 0.0 {
+        if person.heading_to.is_some() || person.sitting.is_some() || person.watch.is_some() || person.at < person.path.len() || person.wait > 0.0 {
             return false;
         }
         let roll = shuffle(person.seed ^ 0x5EA7);
@@ -858,7 +904,13 @@ impl Crowd {
                 .min_by(|&a, &b| distance(self.seats[a].entry, home).total_cmp(&distance(self.seats[b].entry, home))),
             _ => {
                 let candidates: Vec<usize> = (0..self.seats.len()).filter(free).collect();
-                candidates.get((roll >> 8) as usize % candidates.len().max(1)).copied()
+                // Un repère vaut une chaise : 1 424 sont posés pour cela.
+                let posts = self.free_posts(number);
+                let pick = (roll >> 8) as usize % (candidates.len() + posts.len()).max(1);
+                if let Some(&post) = pick.checked_sub(candidates.len()).and_then(|rank| posts.get(rank)) {
+                    return self.head_for_post(number, post, nav);
+                }
+                candidates.get(pick).copied()
             }
         };
         let Some(seat) = seat else { return false };
@@ -926,15 +978,7 @@ impl Crowd {
             return false;
         }
 
-        person.wait = 0.0;
-        let Some(step) = person.gait(to[0].atan2(to[1]), pace, far - ARRIVED, dt) else { return true };
-        let step = step.min(far);
-        let (sin, cos) = person.yaw.sin_cos();
-        person.position = [
-            person.position[0] + sin * step,
-            person.position[1] + cos * step,
-            person.position[2] + (target[2] - person.position[2]) * step / far,
-        ];
+        person.step_off_plan(target, pace, dt);
         true
     }
 
@@ -974,7 +1018,11 @@ impl Crowd {
                 self.people[number].sitting = Some(Sitting { stage: SitStage::Leaving, time: 0.0, ..sitting });
             }
             Some(_) => {}
-            None => self.release(number),
+            None => {
+                if !self.people[number].leave_post() {
+                    self.release(number);
+                }
+            }
         }
     }
 
@@ -1198,6 +1246,12 @@ impl Crowd {
         }
     }
 
+    pub fn set_gesturing(&mut self, number: usize, gesturing: bool) {
+        if let Some(person) = self.people.get_mut(number) {
+            person.gesturing = gesturing;
+        }
+    }
+
     pub fn set_rising(&mut self, number: usize, rising: bool) {
         if let Some(person) = self.people.get_mut(number) {
             person.rising = rising;
@@ -1260,7 +1314,7 @@ impl Crowd {
                 walking += person.is_walking() as usize;
                 continue;
             }
-            if self.stride(number, nav, pace, dt) {
+            if self.keep_post(number, nav, pace, dt) || self.stride(number, nav, pace, dt) {
                 walking += self.people[number].is_walking() as usize;
                 continue;
             }
@@ -1268,6 +1322,7 @@ impl Crowd {
             let person = &mut self.people[number];
             person.walk(nav, pace, dt);
             walking += person.is_walking() as usize;
+            self.halt_at_post(number);
         }
         walking
     }
@@ -1474,7 +1529,7 @@ mod tests {
         (crowd.people[0].reference, crowd.people[1].reference) = (7, 8);
         // Le premier était en route pour le nord.
         crowd.direct(7, Some([0.0, 800.0, 0.0]), &nav);
-        let mut minute = |crowd: &mut Crowd, talk: bool, seconds: usize| {
+        let minute = |crowd: &mut Crowd, talk: bool, seconds: usize| {
             let mut ready = false;
             for _ in 0..seconds * 60 {
                 if talk {
