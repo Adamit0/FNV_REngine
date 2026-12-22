@@ -55,6 +55,7 @@
 //! ```
 
 mod acting;
+mod brawl;
 mod chatter;
 mod arms;
 mod corpses;
@@ -1603,6 +1604,7 @@ struct App {
     stealth: stealth::Stealth,
     /// L'arme à l'œil.
     sights: sights::Sights,
+    brawl: brawl::Brawl,
     /// Marcher plutôt que courir (Verr. Maj).
     strolling: bool,
     /// Le joueur est mort : sa chute, la caméra qui tourne, puis le rechargement.
@@ -1695,6 +1697,7 @@ impl App {
             hostiles: hostiles::Hostiles::default(),
             stealth: Default::default(),
             sights: Default::default(),
+            brawl: Default::default(),
             strolling: false,
             death: None,
             playback: None,
@@ -2678,6 +2681,7 @@ impl App {
                 self.console.print(message);
             }
             Cmd::Viser => self.sights.held = !self.sights.held,
+            Cmd::Puissant(lunge) => self.power_blow(lunge),
             Cmd::Tirer => {
                 self.trigger(true);
                 self.trigger(false);
@@ -3732,9 +3736,10 @@ impl App {
         let up = self.axis(KeyCode::Space, KeyCode::ControlLeft);
         let sprint = self.pressed.contains(&KeyCode::ShiftLeft);
         let jump = self.pressed.contains(&KeyCode::Space);
-        // On ne court pas l'arme à l'œil.
-        let walk = self.strolling || self.sights.level > 0.5;
-        let sprint = sprint && self.sights.level <= 0.5;
+        // On ne court pas l'arme à l'œil, ni la garde levée.
+        let busy = self.sights.level.max(self.brawl.guard) > 0.5;
+        let walk = self.strolling || busy;
+        let sprint = sprint && !busy;
 
         // On normalise le plan horizontal pour ne pas aller plus vite en diagonale.
         let (mut f, mut r) = (forward, right);
@@ -3764,6 +3769,7 @@ impl App {
         let controlled = running && self.in_control();
         let moves = controlled || running && self.playback.is_some();
         self.tick_sights(dt, controlled);
+        self.tick_brawl(dt, controlled);
         if controlled {
             self.saves.tick(dt);
         }

@@ -19,6 +19,7 @@ use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents, Weapon};
 use crate::formats::nif::{self, NifTransform};
 use crate::sights::Scope;
+use crate::brawl::Lunge;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
 use crate::vfs::VirtualFileSystem;
 
@@ -71,6 +72,9 @@ pub struct Viewmodel {
     /// Le même tir, l'arme à l'œil (`attack8is`).
     sighted_attack: Option<Arc<Clip>>,
     blows: usize,
+    /// Les coups puissants, et la secousse d'un coup paré.
+    powers: Vec<(Lunge, Arc<Clip>)>,
+    parried: Option<Arc<Clip>>,
     /// L'arme portée à l'œil, de 0 à 1, et de combien l'œil doit se déplacer pour passer par
     /// l'organe de visée.
     sight: f32,
@@ -111,6 +115,8 @@ impl Viewmodel {
             sight_offset: [0.0; 3],
             scope: None,
             blows: 0,
+            powers: Vec::new(),
+            parried: None,
             ready: None,
             reload: None,
             pending: None,
@@ -242,6 +248,11 @@ impl Viewmodel {
                 .filter(|_| stance.shoots())
                 .find_map(|stem| clip(format!("{stem}is")));
             self.blows = 0;
+            let melee = matches!(stance, Stance::HandToHand | Stance::OneHandMelee | Stance::TwoHandMelee);
+            let lunges = Lunge::ALL.into_iter().filter(|_| melee);
+            self.powers = lunges.filter_map(|lunge| Some((lunge, clip(lunge.stem().to_string())?))).collect();
+            let parried = animator::parried(animator::FIRST_PERSON, stance);
+            self.parried = melee.then(|| animator::read_clip(vfs, &rig.skeleton, &parried)).flatten().map(Arc::new);
             self.reload = record.and_then(|w| clip(format!("reload{}", reload_letter(w.reload_anim))));
             let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
             println!("[Joueur] Séquences de l'arme : {} attaque(s), rechargement {}.", self.attacks.len(), seconds(&self.reload));
@@ -269,6 +280,28 @@ impl Viewmodel {
         let timing = (clip.hit(), clip.animation.duration());
         animator.perform(clip);
         Some(timing)
+    }
+
+    /// Un coup puissant. Rend les mêmes instants que [`Viewmodel::fire`].
+    pub fn power(&mut self, lunge: Lunge) -> Option<(f32, f32)> {
+        let clip = self.powers.iter().find(|(own, _)| *own == lunge)?.1.clone();
+        let timing = (clip.hit(), clip.animation.duration());
+        self.animator.as_mut()?.perform(clip);
+        Some(timing)
+    }
+
+    /// Lève la garde, de 0 à 1.
+    pub fn guard(&mut self, level: f32) {
+        if let Some(animator) = self.animator.as_mut() {
+            animator.guard(level);
+        }
+    }
+
+    /// La secousse d'un coup reçu sur la garde.
+    pub fn recoil(&mut self) {
+        if let (Some(animator), Some(clip)) = (self.animator.as_mut(), self.parried.clone()) {
+            animator.perform(clip);
+        }
     }
 
     /// Le rechargement.

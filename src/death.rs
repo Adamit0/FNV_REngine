@@ -95,6 +95,7 @@ impl App {
             }
         }
         self.trigger = crate::arms::Trigger::default();
+        self.drop_guard();
         let (yaw, pitch) = self.renderer.as_ref().map_or((0.0, 0.0), |r| (r.camera().yaw, r.camera().pitch));
         self.death = Some(Death {
             since: 0.0,

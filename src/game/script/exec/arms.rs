@@ -95,13 +95,18 @@ impl Machine {
     /// filtré par l'arme. Le tireur est la référence d'action des deux blocs.
     /// Renvoie les dégâts du projectile après armure pour le membre atteint.
     pub fn hit(&mut self, target: u32, attacker: u32, weapon: u32) -> f32 {
+        self.hit_with(target, attacker, weapon, 1.0)
+    }
+
+    /// Le même, plus fort : `force` multiplie les dégâts avant l'armure. C'est un coup puissant.
+    pub fn hit_with(&mut self, target: u32, attacker: u32, weapon: u32, force: f32) -> f32 {
         if !self.can_target(target) {
             return 0.;
         }
         self.budget = self.budget.max(1);
         self.fire_matching(target, Event::OnHit, attacker, attacker);
         self.fire_matching(target, Event::OnHitWith, weapon, attacker);
-        self.apply_impact(target, attacker, weapon)
+        self.apply_impact(target, attacker, weapon, force)
     }
 
     /// `GetWeaponAnimType` : 1 pour les poings, 4 pour un pistolet. C'est le type du record, plus un.

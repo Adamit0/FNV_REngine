@@ -231,7 +231,7 @@ impl App {
             self.script_notices.push("Aucune cible visible.".into());
             return;
         };
-        self.trigger(false);
+        self.let_go();
         self.pressed.clear();
         if self.console.open {
             self.console.toggle();

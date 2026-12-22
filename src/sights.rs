@@ -182,7 +182,11 @@ impl App {
         let weapon = self.scene.contents.weapons.get(&in_hand(machine));
         let gun = weapon.filter(|w| machine.player().weapon_out && (3..=9).contains(&w.anim_type));
         let Some(field) = gun.filter(|_| controlled && self.seated.is_none()).map(|w| w.sight_field) else {
-            return self.drop_sights();
+            // Au corps à corps, le même bouton tient la garde.
+            if !(controlled && self.brawling()) {
+                self.sights.held = false;
+            }
+            return self.lower_sights();
         };
         let goal = if self.sights.held && !self.reloading() { 1.0 } else { 0.0 };
         let before = self.sights.level;
@@ -204,6 +208,10 @@ impl App {
     /// Baisse l'arme d'un coup : un menu, une machine ou le V.A.T.S. prend la vue.
     pub(crate) fn drop_sights(&mut self) {
         self.sights.held = false;
+        self.lower_sights();
+    }
+
+    fn lower_sights(&mut self) {
         self.sights.level = 0.0;
         if let (Some(base), Some(renderer)) = (self.sights.base.take(), self.renderer.as_mut()) {
             renderer.set_field_of_view(base);

@@ -245,6 +245,8 @@ pub enum Action {
     Unequip,
     /// L'arme à l'œil : la pose de visée de la vue subjective.
     Sight,
+    /// La garde levée, au corps à corps.
+    Guard,
 }
 
 impl Action {
@@ -254,7 +256,13 @@ impl Action {
             Action::Equip => "equip",
             Action::Unequip => "unequip",
             Action::Sight => "aimis",
+            Action::Guard => "blockidle",
         }
+    }
+
+    /// Le nom de sa séquence. Les poings n'ont pas de garde à eux : c'est celle du corps, `mtblockidle`.
+    fn file(self, stance: Stance) -> String {
+        format!("{}{}", if self == Action::Guard { guarded(stance) } else { stance.prefix() }, self.stem())
     }
 }
 
@@ -303,6 +311,16 @@ impl Clip {
             .find(|(_, text)| text.trim().eq_ignore_ascii_case("hit"))
             .map_or(0.0, |(time, _)| (time - self.animation.start).max(0.0))
     }
+}
+
+/// Le préfixe des séquences de parade.
+fn guarded(stance: Stance) -> &'static str {
+    if stance == Stance::HandToHand { "mt" } else { stance.prefix() }
+}
+
+/// La séquence d'un coup reçu sur la garde.
+pub fn parried(folder: &str, stance: Stance) -> String {
+    format!(r"{folder}\{}blockhit.kf", guarded(stance))
 }
 
 /// Les noms possibles de la séquence de tir, de la plus probable à la moins probable.
@@ -454,8 +472,8 @@ impl Moves {
                     armed.insert((stance, group), clip);
                 }
             }
-            for action in [Action::Aim, Action::Equip, Action::Unequip] {
-                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{ACTIONS}\{prefix}{}.kf", action.stem())) {
+            for action in [Action::Aim, Action::Equip, Action::Unequip, Action::Guard] {
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{ACTIONS}\{}.kf", action.file(stance))) {
                     actions.insert((stance, action), clip);
                 }
             }
@@ -519,8 +537,8 @@ impl Moves {
             }
         }
         for stance in Stance::ARMED {
-            for action in [Action::Aim, Action::Equip, Action::Unequip] {
-                if let Some(clip) = read(format!("{}{}", stance.prefix(), action.stem())) {
+            for action in [Action::Aim, Action::Equip, Action::Unequip, Action::Guard] {
+                if let Some(clip) = read(action.file(stance)) {
                     moves.actions.insert((stance, action), clip);
                 }
             }
@@ -534,9 +552,8 @@ impl Moves {
     pub fn load_first_person(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Moves {
         let mut actions = HashMap::new();
         for stance in Stance::ARMED {
-            let prefix = stance.prefix();
-            for action in [Action::Aim, Action::Equip, Action::Unequip, Action::Sight] {
-                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{FIRST_PERSON}\{prefix}{}.kf", action.stem())) {
+            for action in [Action::Aim, Action::Equip, Action::Unequip, Action::Sight, Action::Guard] {
+                if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{FIRST_PERSON}\{}.kf", action.file(stance))) {
                     actions.insert((stance, action), clip);
                 }
             }
@@ -805,6 +822,8 @@ pub struct Animator {
     frozen: bool,
     /// L'arme portée à l'œil, de 0 à 1.
     sighted: f32,
+    /// La garde levée, de 0 à 1.
+    guarded: f32,
 }
 
 /// Un geste et la part qu'il prend dans la pose.
@@ -844,6 +863,7 @@ impl Animator {
             out: false,
             aim_time: 0.0,
             sighted: 0.0,
+            guarded: 0.0,
             action: None,
             once: None,
             gestures: Vec::new(),
@@ -987,6 +1007,11 @@ impl Animator {
     /// Porte l'arme à l'œil : `level` va de 0 (à la hanche) à 1.
     pub fn sight(&mut self, level: f32) {
         self.sighted = level.clamp(0.0, 1.0);
+    }
+
+    /// Lève la garde, de 0 à 1.
+    pub fn guard(&mut self, level: f32) {
+        self.guarded = level.clamp(0.0, 1.0);
     }
 
     /// L'arme est sortie, ou en train de l'être.
@@ -1147,6 +1172,14 @@ impl Animator {
             let mut raised = pose.clone();
             overlay(&mut raised, &clip.sample(skeleton, looped(clip, self.aim_time)), &clip.bones);
             pose = animation::blend(&pose, &raised, smooth(self.sighted));
+        }
+        if armed && self.guarded > 0.0 && let Some(clip) = moves.actions.get(&(self.stance, Action::Guard)) {
+            let mut raised = pose.clone();
+            // En marchant, les jambes gardent leur pas.
+            let walking = self.current.group.moves();
+            let mask: Vec<bool> = moves.upper.iter().zip(&clip.bones).map(|(u, b)| *b && (*u || !walking)).collect();
+            overlay(&mut raised, &clip.sample(skeleton, looped(clip, self.aim_time)), &mask);
+            pose = animation::blend(&pose, &raised, smooth(self.guarded));
         }
         if let Some((action, time)) = self.action {
             if let Some(clip) = moves.actions.get(&(self.stance, action)) {

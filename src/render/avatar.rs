@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::shaders::{self, ModelVertex};
 use super::world::{self, arsenal, Part, Rig, HEAD_BONE};
 use super::{bust, face, CastPart, Renderer};
+use crate::brawl::Lunge;
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
@@ -248,6 +249,31 @@ impl Avatar {
         let timing = (clip.hit(), clip.animation.duration());
         animator.perform(clip);
         Some(timing)
+    }
+
+    /// Un coup puissant. Accroupi, il n'y en a qu'un, `sneak1hmattackpower`.
+    pub fn power(&mut self, vfs: &VirtualFileSystem, contents: &EsmContents, lunge: Lunge) -> Option<(f32, f32)> {
+        let (folder, prefix) = (self.rig.as_ref()?.folder.clone(), self.stance_of(contents).prefix());
+        let low = (self.crouch > 0.5).then(|| format!(r"{folder}\sneak{prefix}{}.kf", Lunge::Standing.stem()));
+        low.and_then(|path| self.swing(vfs, &path)).or_else(|| self.swing(vfs, &format!(r"{folder}\{prefix}{}.kf", lunge.stem())))
+    }
+
+    /// Lève la garde, de 0 à 1.
+    pub fn guard(&mut self, level: f32) {
+        if let Some(animator) = self.animator.as_mut() {
+            animator.guard(level);
+        }
+    }
+
+    /// La secousse d'un coup reçu sur la garde.
+    pub fn recoil(&mut self, vfs: &VirtualFileSystem, contents: &EsmContents) {
+        if let Some(folder) = self.rig.as_ref().map(|rig| rig.folder.clone()) {
+            self.swing(vfs, &animator::parried(&folder, self.stance_of(contents)));
+        }
+    }
+
+    fn stance_of(&self, contents: &EsmContents) -> Stance {
+        contents.weapons.get(&self.weapon).map_or(Stance::HandToHand, |w| Stance::of_weapon(w.anim_type))
     }
 
     /// Joue un geste nommé par le plugin : un coup du V.A.T.S. Rend les mêmes instants.

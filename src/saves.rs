@@ -903,6 +903,7 @@ impl App {
         // Ni la détente tenue, ni la cadence, ni un rechargement en cours ne
         // doivent agir sur l'arme de la partie qui va commencer.
         self.trigger = crate::arms::Trigger::default();
+        self.drop_guard();
         // Oublier aussi le geste des bras, même si on reprend avec la même arme.
         self.viewmodel = crate::render::viewmodel::Viewmodel::new();
         self.opts.world.center_cell = *self

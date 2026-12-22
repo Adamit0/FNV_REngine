@@ -1197,6 +1197,8 @@ pub struct Weapon {
     pub sound_empty: u32,
     /// Le bruit de l'arme qu'on sort (`NAM9`).
     pub sound_equip: u32,
+    /// Le bruit d'un coup paré avec elle (`NAM6`), pour une arme de mêlée.
+    pub sound_block: u32,
     /// L'objet qui sert de modèle à la première personne (`WNAM`, un `STAT`).
     pub first_person: u32,
     /// La séquence de tir (`DNAM`+41) : 26 `AttackLeft`, 32 `AttackRight`, puis de six en six
@@ -1245,6 +1247,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         sound_3d: form(b"SNAM"),
         sound_empty: form(b"TNAM"),
         sound_equip: form(b"NAM9"),
+        sound_block: form(b"NAM6"),
         first_person: form(b"WNAM"),
         attack_anim: dnam.get(41).copied().unwrap_or(255),
         reload_anim: byte(dnam, 15),

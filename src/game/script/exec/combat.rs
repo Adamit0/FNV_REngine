@@ -174,14 +174,14 @@ impl Machine {
         self.effects.push(Effect::Message(line));
     }
 
-    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) -> f32 {
+    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32, force: f32) -> f32 {
         let mut damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
         if attacker == self.player_form {
             damage = damage * self.weapon_skill_factor(weapon) + self.brawn(weapon);
             damage = self.through_perks(super::point::WEAPON_DAMAGE, damage, weapon, target);
             damage *= self.surprise(target, weapon);
         }
-        self.apply_damage(target, attacker, damage)
+        self.apply_damage(target, attacker, damage * force)
     }
 
     /// Le multiplicateur d'une attaque furtive, ou 1. `fCombatDamageBonusSneakingMult` vaut 2 dans le

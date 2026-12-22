@@ -14,6 +14,7 @@
 //! de bras. Il n'a pas besoin de viser juste : ce qui est devant soi et assez près le reçoit.
 
 use crate::App;
+use crate::brawl::Lunge;
 use crate::formats::esm::{EsmContents, ItemKind, Weapon, vats::Part};
 use crate::render::camera::vec3_dot;
 use std::collections::HashMap;
@@ -184,6 +185,12 @@ impl App {
         self.viewmodel.reload();
     }
 
+    /// Un menu ou une machine prend la main : le bouton se relâche sans que le coup préparé ne parte.
+    pub(crate) fn let_go(&mut self) {
+        self.unwind();
+        self.trigger(false);
+    }
+
     /// Le bouton de tir change d'état.
     pub(crate) fn trigger(&mut self, pressed: bool) {
         if self.playback.is_some() {
@@ -191,7 +198,8 @@ impl App {
         }
         let was = self.trigger.held;
         self.trigger.held = pressed;
-        if pressed && !was {
+        // Au corps à corps, un coup part quand on relâche : tenu, il devient puissant.
+        if pressed && !was && !self.wind_up() || !pressed && self.unwind() {
             self.fire();
         }
     }
@@ -292,6 +300,34 @@ impl App {
         Some((camera.position, camera.forward()))
     }
 
+    /// Un coup est parti, et le suivant attend.
+    pub(crate) fn striking(&self) -> bool {
+        self.trigger.cooldown > 0.0 || self.trigger.blow.is_some()
+    }
+
+    /// Le geste d'un coup puissant part. Le suivant attend qu'il soit fini.
+    pub(crate) fn power_swing(&mut self, lunge: Lunge) {
+        let Some((form, weapon)) = self.weapon() else { return };
+        let data = self.scene.contents.clone();
+        let gesture = match (self.third_person, self.vfs.clone()) {
+            (true, Some(vfs)) => self.avatar.power(&vfs, &data, lunge),
+            _ => self.viewmodel.power(lunge),
+        };
+        let (hit, length) = gesture.unwrap_or((LANDING, LANDING * 2.0));
+        let hit = if hit > 0.0 { hit } else { LANDING };
+        self.trigger.blow = Some(hit);
+        let speed = self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
+        self.trigger.cooldown = (length / speed).max(hit + 0.05);
+        self.whoosh(&weapon);
+    }
+
+    /// L'arme fend l'air.
+    fn whoosh(&mut self, weapon: &Weapon) {
+        let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
+        let chest = self.chest();
+        self.audio.play_at(sound, chest);
+    }
+
     /// Joue le geste d'attaque, vu de l'intérieur ou de l'extérieur.
     fn gesture(&mut self) -> Option<(f32, f32)> {
         if self.third_person
@@ -305,6 +341,8 @@ impl App {
 
     /// Un coup de poing ou d'arme de mêlée : le geste part, et portera plus tard.
     fn swing(&mut self, form: u32, weapon: &Weapon) {
+        // Un coup puissant interrompu en changeant d'arme ne prête pas sa force au suivant.
+        self.spent_force();
         let (hit, _) = self.gesture().unwrap_or((LANDING, LANDING));
         let hit = if hit > 0.0 { hit } else { LANDING };
         self.trigger.blow = Some(hit);
@@ -312,13 +350,12 @@ impl App {
         let speed = self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
         // Le coup suivant attend au moins que celui-ci ait porté.
         self.trigger.cooldown = (pace / speed).max(hit + 0.05);
-        let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
-        let chest = self.chest();
-        self.audio.play_at(sound, chest);
+        self.whoosh(weapon);
     }
 
     /// Le geste arrive : ce qui est devant, à portée, le reçoit.
     fn land_blow(&mut self) {
+        let force = self.spent_force();
         let (Some((form, weapon)), Some((eye, forward))) = (self.weapon(), self.sight()) else { return };
         if weapon.anim_type > 2 || !self.scene.machine.player().weapon_out {
             return;
@@ -347,7 +384,7 @@ impl App {
         if let Struck::Reference(target, distance) = struck {
             println!("[Armes] Coup porté : 0x{target:08X} à {distance:.0} unités.");
             let data = self.scene.contents.clone();
-            let damage = self.scene.machine.hit(target, player, form);
+            let damage = self.scene.machine.hit_with(target, player, form, force);
             self.shove(target, std::array::from_fn(|k| eye[k] + forward[k] * distance), forward, form, damage);
             if damage > 0. && !self.scene.machine.is_dead(target) {
                 let pose = self.pose_of(&data, target, eye);

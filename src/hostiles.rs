@@ -468,6 +468,8 @@ impl App {
             println!("[Combat] {} manque {}.", attack.name, if target == player { "le joueur" } else { "sa cible" });
             return;
         }
+        // La garde passe avant : elle affaiblit le coup, et l'armure prend sa part du reste.
+        let kept = if attack.ranged || target != player { 1.0 } else { self.parry(feet) };
         let data = &self.scene.contents;
         let machine = &mut self.scene.machine;
         let body = if target == player {
@@ -493,7 +495,7 @@ impl App {
             return;
         }
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
-        let mut per_shot = machine.through_player_armor(attack.damage);
+        let mut per_shot = machine.through_player_armor(attack.damage * kept);
         // Pendant ses propres tirs au ralenti, le joueur ne peut ni bouger ni riposter autrement.
         if self.playback.is_some() {
             per_shot *= data.setting("fVATSPlayerDamageMult", 0.75);

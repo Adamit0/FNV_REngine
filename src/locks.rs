@@ -71,7 +71,7 @@ impl App {
         self.picking = Some(Picking { state: Lockpick::new(form, lock, skill, chance), models, field, status: None });
         self.menu.clear_talk_hits();
         self.pressed.clear();
-        self.trigger(false);
+        self.let_go();
         self.audio.play_interface("UILockpickingEnter");
         self.set_mouse_capture(false);
         self.tick_picking(0.0);
@@ -285,7 +285,7 @@ impl App {
         self.menu.hack = Some(hack);
         self.menu.clear_talk_hits();
         self.pressed.clear();
-        self.trigger(false);
+        self.let_go();
         self.audio.play_interface("UIHackingCharScroll");
         self.set_mouse_capture(false);
     }
