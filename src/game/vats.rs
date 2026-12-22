@@ -68,6 +68,8 @@ pub struct Limb {
     pub kind: u8,
     pub point: [f32; 2],
     pub chance: Option<u8>,
+    /// Intégrité du membre, de 0 à 1. Indépendante des chances d'atteindre l'os.
+    pub condition: f32,
 }
 
 #[derive(Debug)]
@@ -210,7 +212,7 @@ mod tests {
             form,
             name: String::new(),
             health: 1.,
-            limbs: (0..n).map(|i| Limb { kind: 1 - i, name: String::new(), point: [x, 0.5], chance: Some(70) }).collect(),
+            limbs: (0..n).map(|i| Limb { kind: 1 - i, name: String::new(), point: [x, 0.5], chance: Some(70), condition: 1. }).collect(),
         };
         assert!(Selection::new(vec![target(4, 0.5, 0)]).is_none());
         let mut s = Selection::new(vec![target(3, 0.9, 1), target(1, 0.1, 1), target(2, 0.5, 2)]).unwrap();
