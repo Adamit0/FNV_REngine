@@ -58,6 +58,8 @@ pub enum Cmd {
     Montrer(u32, bool),
     /// Fixer une compétence, par un morceau de son nom interne.
     Competence(usize, u8),
+    /// Lire ou régler l'état d'un membre du joueur, comme dans un script.
+    Membre(u32, Option<f32>),
     /// Tenir une touche enfoncée un moment, comme au clavier.
     Touche(winit::keyboard::KeyCode, f32),
     /// Poser la souris, en parts de l'écran.
@@ -241,8 +243,22 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             })
         }
 
-        "setav" => {
-            let wanted = args.first().ok_or("setav <compétence> <valeur>, par exemple setav lockpick 50.")?;
+        "setav" | "getav" => {
+            let wanted = args.first().ok_or("getav <membre> ou setav <membre ou compétence> <valeur>.")?;
+            let read = verb.eq_ignore_ascii_case("getav");
+            if let Some(code @ 25..=31) = super::script::actor_value_code(wanted) {
+                if read {
+                    return Ok(Cmd::Membre(code, None));
+                }
+                let value = number(1, "la santé du membre")?;
+                if !value.is_finite() {
+                    return Err("La santé d'un membre doit être un nombre fini.".into());
+                }
+                return Ok(Cmd::Membre(code, Some(value.clamp(0., 100.))));
+            }
+            if read {
+                return Err("getav <membre>, par exemple getav LeftMobilityCondition.".into());
+            }
             let name = format!("av{}", wanted.to_lowercase());
             let rank = super::character::SKILLS
                 .iter()
@@ -517,7 +533,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("help", "cette liste"),
     ("gamemode 1 | 2", "à pied, ou vol libre"),
     ("tp <x> <y> <z>", "se poser à une position du monde"),
-    ("setav <comp.> <n>", "fixer une compétence : setav lockpick 50"),
+    ("setav <nom> <n>", "régler une compétence ou un membre, par exemple setav LeftMobilityCondition 0"),
+    ("getav <membre>", "lire la santé d'un membre, par exemple getav PerceptionCondition"),
     ("vats", "visée (V), cible gauche/droite, membre haut/bas, Échap pour quitter"),
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
@@ -931,6 +948,15 @@ mod tests {
     }
 
     /// La forme du jeu d'origine, préfixe compris, et la forme courte.
+    #[test]
+    fn limb_values_accept_script_names_and_keep_skill_commands() {
+        assert_eq!(parse("player.getav BrainCondition"), Ok(Cmd::Membre(31, None)));
+        assert_eq!(parse("SetAV RightAttackCondition 53,5"), Ok(Cmd::Membre(28, Some(53.5))));
+        assert_eq!(parse("setav leftmobilitycondition -5"), Ok(Cmd::Membre(29, Some(0.))));
+        assert!(parse("setav PerceptionCondition NaN").is_err());
+        assert!(matches!(parse("setav lockpick 50"), Ok(Cmd::Competence(_, 50))));
+    }
+
     #[test]
     fn additem_accepts_the_player_prefix_and_a_count() {
         assert_eq!(parse("player.additem f 100"), Ok(Cmd::AjouterObjet("f".into(), 100)));
