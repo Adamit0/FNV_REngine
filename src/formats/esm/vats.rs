@@ -105,6 +105,25 @@ mod tests {
     }
 
     #[test]
+    fn only_an_explicit_valid_cost_overrides_the_attack_setting() {
+        let parse = |data: &[u8]| {
+            let mut b = Vec::new();
+            field(&mut b, b"DNAM", data);
+            parse_weapon(&b).vats_cost
+        };
+        let mut d = [0; 72];
+        d[68..72].copy_from_slice(&17f32.to_le_bytes());
+        assert_eq!(parse(&d), None);
+        d[56] = 0x0a;
+        assert_eq!(parse(&d[..71]), None);
+        assert_eq!(parse(&d), Some(17.));
+        for n in [0., -5., f32::NAN, f32::INFINITY] {
+            d[68..72].copy_from_slice(&n.to_le_bytes());
+            assert_eq!(parse(&d), None);
+        }
+    }
+
+    #[test]
     fn the_weapons_base_chance_is_between_the_projectile_and_animation() {
         let mut b = Vec::new();
         field(&mut b, b"DNAM", &[0; 40]);
