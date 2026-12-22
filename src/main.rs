@@ -63,6 +63,7 @@ mod interact;
 mod locks;
 mod mirror;
 mod third_person;
+mod vats;
 mod audio;
 mod formats;
 mod game;
@@ -2260,6 +2261,9 @@ impl App {
             Err(message) => return self.console.print(message),
         };
 
+        if self.menu.vats.is_some() && !matches!(command, Cmd::Touche(..) | Cmd::Souris(..) | Cmd::Ou | Cmd::Aide) {
+            return self.console.print("Fermez le V.A.T.S. avant de modifier la scène.");
+        }
         match command {
             Cmd::Aide => {
                 for (name, what) in game::console::HELP {
@@ -2325,7 +2329,12 @@ impl App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let canvas = render::ui::canvas_size(renderer.size.width, renderer.size.height);
                 self.cursor = [canvas[0] * x, canvas[1] * y];
-                self.talk_hover();
+                if self.menu.vats.is_some() {
+                    self.refresh_interface();
+                    if let Some(view) = self.menu.vats.as_mut() { view.hover(self.cursor); }
+                } else {
+                    self.talk_hover();
+                }
             }
 
             Cmd::Activer => {
@@ -3323,6 +3332,9 @@ impl App {
 
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+        if self.menu.vats.is_some() {
+            return self.vats_key(code);
+        }
         if self.saves.browsing() {
             self.browser_key(code);
             return;
@@ -3458,6 +3470,7 @@ impl App {
             }
             // La touche du jeu d'origine, et celle qu'on cherche instinctivement.
             KeyCode::KeyE => self.use_what_is_aimed_at(),
+            KeyCode::KeyV => self.open_vats(),
             // R comme dans le jeu : sortir l'arme, ou recharger.
             KeyCode::KeyR if self.in_control() => self.ready_or_reload(),
             // F comme dans le jeu : changer de point de vue.
@@ -3491,7 +3504,7 @@ impl App {
                     for _ in 0..(self.opts.advance / STEP).round() as usize {
                         self.frame(STEP);
                     }
-                } else if let Some(renderer) = self.renderer.as_mut() {
+                } else if self.menu.vats.is_none() && let Some(renderer) = self.renderer.as_mut() {
                     let hour = self.scene.sky.hour();
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
@@ -3553,6 +3566,9 @@ impl App {
 
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
     fn frame(&mut self, dt: f32) {
+        // L'acquisition reste sur la pose relevée à l'ouverture. Le redessin
+        // et les entrées du menu vivent dans la boucle de fenêtre.
+        if self.menu.vats.is_some() { return; }
         self.menu.advance(dt);
         // On lit les entrées avant d'emprunter le renderer en mutable.
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
@@ -4002,7 +4018,7 @@ impl ApplicationHandler for App {
             // y compris pour F2, attendre ici figerait la fenêtre.
             renderer.settle_textures();
             if let Some(path) = self.opts.screenshot.clone() {
-                if self.wake.is_none() && !talking {
+                if self.wake.is_none() && !talking && self.menu.vats.is_none() {
                     let hour = self.scene.sky.hour();
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
@@ -4062,6 +4078,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.resize(size);
+                    if size.width > 0 && size.height > 0 { self.resize_vats(); }
                 }
             }
 
@@ -4072,6 +4089,10 @@ impl ApplicationHandler for App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let before = self.cursor;
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if let Some(view) = self.menu.vats.as_mut() {
+                    view.hover(self.cursor);
+                    return;
+                }
                 let row = self.menu.selection();
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {
                     let [w, h] = ui::canvas_size(renderer.size.width, renderer.size.height);
@@ -4102,6 +4123,16 @@ impl ApplicationHandler for App {
                         self.audio.play_interface("uimenufocus");
                     }
                 }
+            }
+
+            WindowEvent::MouseInput { state, button, .. } if self.menu.vats.is_some() => {
+                if state != ElementState::Pressed { return; }
+                let action = match button {
+                    MouseButton::Right => Some(game::vats::Action::Exit),
+                    MouseButton::Left => self.menu.vats.as_ref().and_then(|view| view.at(self.cursor)),
+                    _ => None,
+                };
+                if let Some(action) = action { self.vats_action(action); }
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -4169,6 +4200,10 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if self.menu.vats.is_some() {
+                    if amount != 0. { self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 })); }
+                    return;
+                }
                 if !self.console.open && self.message_box.is_none() && self.reflectron_wheel(amount) {
                     return;
                 }
@@ -4198,7 +4233,9 @@ impl ApplicationHandler for App {
                     ElementState::Pressed => {
                         // La saisie du nom possède le clavier, caractères compris. Ailleurs, la
                         // console a priorité sur les menus et le déplacement.
-                        if self.name_entry.is_some() && !self.console.open {
+                        if self.menu.vats.is_some() {
+                            if !event.repeat { self.vats_key(code); }
+                        } else if self.name_entry.is_some() && !self.console.open {
                             self.name_key(code, event.text.as_deref(), event.repeat);
                         } else if self.console.open {
                             self.console_key(code, event.text.as_deref(), event_loop);
@@ -4225,7 +4262,7 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured {
+        if !self.mouse_captured || self.menu.vats.is_some() {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
