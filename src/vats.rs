@@ -7,6 +7,23 @@ use crate::{App, KeyCode, Screen};
 use std::collections::HashMap;
 
 impl App {
+    pub(crate) fn highlight_vats(&mut self) {
+        let Some(renderer) = &mut self.renderer else { return };
+        let selected = self.menu.vats.as_ref().map(|view| {
+            let (target, part) = view.current();
+            (target.form, part.kind)
+        });
+        if !renderer.change_limb(selected) { return; }
+        let Some((form, kind)) = selected else { return };
+        let base = self.scene.machine.base_of(form);
+        let data = self.scene.contents.clone();
+        let Some(actor) = data.resolved_actor(base) else { return };
+        let Some(parts) = data.body_parts.get(&actor.body_data) else { return };
+        if let Some(cast) = self.scene.cast_here() {
+            cast.highlight(renderer, form, parts, kind, self.menu.vats_color());
+        }
+    }
+
     fn vats_targets(&mut self) -> Option<Selection> {
         let renderer = self.renderer.as_mut()?;
         let eye = renderer.camera().position;

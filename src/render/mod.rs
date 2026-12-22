@@ -30,6 +30,7 @@ mod trees;
 pub mod ui;
 pub mod world;
 mod water;
+mod highlight;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1382,6 +1383,7 @@ pub struct Renderer {
 
     /// Six variantes : opaque / alpha / additif, x face arrière éliminée / double face.
     pipelines: [wgpu::RenderPipeline; PIPELINE_COUNT],
+    highlight: highlight::Highlight,
     water_pipeline: wgpu::RenderPipeline,
     /// Particules douces, alpha puis additives : elles lisent la profondeur du décor, et ne se
     /// dessinent donc que dans la passe reprise après les opaques (voir `water::resume`).
@@ -1676,6 +1678,7 @@ impl Renderer {
             push_constant_ranges: &[],
         });
 
+        let highlight = highlight::Highlight::new(&device, &model_shader, &camera_bind_group_layout);
         let pipelines = std::array::from_fn(|i| {
             let blend = [BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive][i % 3];
             let two_sided = (i / 3) % 2 == 1;
@@ -1761,6 +1764,7 @@ impl Renderer {
             debug_vertex_buffer,
             debug_num_vertices: shaders::TRIANGLE_VERTICES.len() as u32,
             pipelines,
+            highlight,
             water_pipeline,
             particle_pipelines,
             water: water::Levels::default(),
@@ -3580,6 +3584,7 @@ impl Renderer {
 
         // Les gerbes passent après les nappes pour ne pas se réfracter elles-mêmes.
         if place == self.here {
+            self.highlight.draw(&mut pass, frame, &self.groups, stats);
             self.effects.draw(&mut pass, frame, stats);
         }
     }
