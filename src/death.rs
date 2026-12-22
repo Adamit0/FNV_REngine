@@ -40,9 +40,10 @@ pub(crate) struct Death {
 }
 
 impl App {
-    /// Le joueur peut-il agir : ni au lit, ni privé de ses commandes par un script, ni mort.
+    /// Le joueur peut-il agir : ni au lit, ni privé de ses commandes par un script, ni mort,
+    /// ni en train de jouer ses attaques du V.A.T.S.
     pub(crate) fn in_control(&self) -> bool {
-        self.controls_allowed && self.wake.is_none() && self.death.is_none()
+        self.controls_allowed && self.wake.is_none() && self.death.is_none() && self.playback.is_none()
     }
 
     /// Une image de la mort du joueur : la constater, la jouer, puis recharger.

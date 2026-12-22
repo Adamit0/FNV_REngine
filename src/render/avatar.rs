@@ -9,13 +9,14 @@
 //! sa vitesse de rotation.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::shaders::{self, ModelVertex};
 use super::world::{self, arsenal, Part, Rig, HEAD_BONE};
 use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
-use crate::game::animator::{Animator, Build, Motion, Stance};
+use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : un corps habillé en compte une quinzaine, le Pip-Boy une trentaine
@@ -50,6 +51,11 @@ pub struct Avatar {
     /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
     weapon: u32,
     weapon_parts: usize,
+    /// Les gestes d'attaque, et l'arme pour laquelle ils ont été lus.
+    attacks: Option<(u32, Vec<Arc<Clip>>)>,
+    blows: usize,
+    /// La bouche de l'arme dans le monde, à la dernière pose montrée.
+    muzzle: Option<[f32; 3]>,
 }
 
 impl Avatar {
@@ -69,6 +75,9 @@ impl Avatar {
             forced: None,
             weapon: 0,
             weapon_parts: 0,
+            attacks: None,
+            blows: 0,
+            muzzle: None,
         }
     }
 
@@ -208,13 +217,42 @@ impl Avatar {
         }
     }
 
-    /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
-    /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
+    /// Joue le geste d'attaque de l'arme en main. Rend l'instant où le coup part et la durée du
+    /// geste, ou rien si le jeu n'en a pas.
+    pub fn attack(&mut self, vfs: &VirtualFileSystem, contents: &EsmContents) -> Option<(f32, f32)> {
+        let (rig, animator) = (self.rig.as_ref()?, self.animator.as_mut()?);
+        if self.attacks.as_ref().is_none_or(|(weapon, _)| *weapon != self.weapon) {
+            let record = contents.weapons.get(&self.weapon);
+            let stance = record.map_or(Stance::HandToHand, |w| Stance::of_weapon(w.anim_type));
+            let code = record.map_or(255, |w| w.attack_anim);
+            let clips = animator::read_attacks(vfs, &rig.skeleton, &rig.folder, stance, code);
+            self.attacks = Some((self.weapon, clips.into_iter().map(Arc::new).collect()));
+        }
+        let (_, clips) = self.attacks.as_ref()?;
+        let clip = clips.get(self.blows % clips.len().max(1))?.clone();
+        self.blows += 1;
+        let timing = (clip.hit(), clip.animation.duration());
+        animator.perform(clip);
+        Some(timing)
+    }
+
+    /// La bouche de l'arme, si le corps est montré et qu'il en tient une.
+    pub fn muzzle(&self) -> Option<[f32; 3]> {
+        self.muzzle.filter(|_| self.shown)
+    }
+
+    /// Le corps vient d'être tourné d'un coup : ne pas le faire pivoter sur place.
+    pub fn face_now(&mut self) {
+        self.last_yaw = None;
+    }
+
     /// Couche le corps : `progress` va de 0 (debout) à 1 (au sol), comme pour un habitant mort.
     pub fn fall(&mut self, progress: f32) {
         self.fall = progress.clamp(0.0, 1.0);
     }
 
+    /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
+    /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
     pub fn step(&mut self, velocity: [f32; 3], yaw: f32, dt: f32) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_mut()) else { return };
         if dt <= 0.0 {
@@ -262,6 +300,11 @@ impl Avatar {
         let sphere = (center, RADIUS);
         let holding = animator.holding();
         let first_weapon_part = self.parts.len() - self.weapon_parts;
+        let placed = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, 0.0, 0).model_matrix;
+        self.muzzle = arsenal::tip(self.parts[first_weapon_part..].iter().flat_map(|part| &part.positions))
+            .filter(|_| holding)
+            .and_then(|tip| Some(world.get(rig.skeleton.find(arsenal::WEAPON_BONE)?)?.apply_point(tip)))
+            .map(|point| world::transform_point(&placed, point));
         for (number, part) in self.parts.iter().enumerate() {
             // L'arme n'est dans la main que sortie : rangée, elle n'est pas montrée.
             if number >= first_weapon_part && !holding {

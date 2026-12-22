@@ -54,6 +54,33 @@ pub struct Gestures {
     limp: Vec<u32>,
 }
 
+/// Range les branches d'un arbre dont chaque élément `(lui-même, sa branche, le précédent)` nomme
+/// celui qu'il suit. Les gestes et les caméras du V.A.T.S. sont rangés ainsi.
+pub(super) fn in_order(family: impl Iterator<Item = (u32, u32, u32)>) -> HashMap<u32, Vec<u32>> {
+    let mut after: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for (form, parent, previous) in family {
+        after.entry((parent, previous)).or_default().push(form);
+    }
+    for list in after.values_mut() {
+        list.sort_unstable();
+    }
+    let parents: std::collections::HashSet<u32> = after.keys().map(|k| k.0).collect();
+    let mut branches = HashMap::new();
+    for parent in parents {
+        let mut order = Vec::new();
+        let mut waiting = after.remove(&(parent, 0)).unwrap_or_default();
+        waiting.reverse();
+        while let Some(form) = waiting.pop() {
+            order.push(form);
+            if let Some(next) = after.remove(&(parent, form)) {
+                waiting.extend(next.into_iter().rev());
+            }
+        }
+        branches.insert(parent, order);
+    }
+    branches
+}
+
 impl Gestures {
     pub(super) fn read_idle(&mut self, form: u32, body: &[u8]) {
         let data = subrecord(body, b"DATA").unwrap_or(&[]);
@@ -113,26 +140,7 @@ impl Gestures {
             .collect();
         self.limp.sort_unstable();
 
-        let mut after: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-        for (&form, idle) in &self.idles {
-            after.entry((idle.parent, idle.previous)).or_default().push(form);
-        }
-        for list in after.values_mut() {
-            list.sort_unstable();
-        }
-        let parents: std::collections::HashSet<u32> = self.idles.values().map(|i| i.parent).collect();
-        for parent in parents {
-            let mut order = Vec::new();
-            let mut waiting = after.remove(&(parent, 0)).unwrap_or_default();
-            waiting.reverse();
-            while let Some(form) = waiting.pop() {
-                order.push(form);
-                if let Some(next) = after.remove(&(parent, form)) {
-                    waiting.extend(next.into_iter().rev());
-                }
-            }
-            self.branches.insert(parent, order);
-        }
+        self.branches = in_order(self.idles.iter().map(|(&form, idle)| (form, idle.parent, idle.previous)));
     }
 
     /// Le geste que prend en perdant conscience quelqu'un dont les séquences sont dans `folder`.

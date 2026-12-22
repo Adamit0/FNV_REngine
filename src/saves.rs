@@ -338,7 +338,7 @@ pub(crate) fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
     result.map_err(|e| format!("{} : {e}", path.display()))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Options {
     pub dir: Option<PathBuf>,
     pub load: Option<PathBuf>,
@@ -713,6 +713,7 @@ impl App {
         let choosing = self.creation_view().is_some() || self.name_entry.is_some() || self.message_box.is_some();
         self.world_loaded
             && self.menu.vats.is_none()
+            && self.playback.is_none()
             && (self.wake.is_none() || choosing)
             && matches!(self.opts.command, Command::Map)
             && matches!(self.menu.screen, Screen::Playing | Screen::Pause)

@@ -10,9 +10,12 @@ use crate::render::ui::DrawList;
 pub struct Panel {
     hud: Hud,
     branch: TileId,
-    controls: [(TileId, Action); 3],
+    controls: [(TileId, Action); 4],
     labels: Vec<TileId>,
-    price: Option<TileId>,
+    /// La file d'attaques du fichier, ses lignes, et ce qu'elles disent.
+    orders: Option<TileId>,
+    lines: Vec<TileId>,
+    shown: Vec<String>,
 }
 
 // Le GMST du clic droit fournit « BDS) » en français. Le modèle XML
@@ -32,51 +35,96 @@ impl Panel {
         let root = t.load_menu("vats_menu.xml")?;
         let branch = t.find(root, "GlowBranch")?;
         t.set(root, "alpha", 255.);
-        // La première étape est l'acquisition, sans file d'attaques.
-        for name in ["accept_button", "special_attack_button", "special_attack_2_button", "queued_actions", "separator"] {
+        // Les attaques spéciales n'appartiennent qu'à certaines armes de mêlée.
+        for name in ["special_attack_button", "special_attack_2_button"] {
             if let Some(id) = t.find(root, name) {
                 t.set(id, "visible", false);
             }
         }
         let back = t.find(root, "return_button")?;
-        if let crate::game::tile::Value::Str(hint) = t.get(back, "_PCButtonText") {
-            t.set(back, "_PCButtonText", shortcut(&hint));
+        let accept = t.find(root, "accept_button")?;
+        for button in [back, accept] {
+            if let crate::game::tile::Value::Str(hint) = t.get(button, "_PCButtonText") {
+                t.set(button, "_PCButtonText", shortcut(&hint));
+            }
         }
         let controls = [
             (t.find(root, "left_arrow")?, Action::NextTarget(-1)),
             (t.find(root, "right_arrow")?, Action::NextTarget(1)),
-            (back, Action::Exit),
+            (back, Action::Back),
+            (accept, Action::Accept),
         ];
         let label = t.instantiate(branch, "body_part_percent")?;
         t.find(label, "chance_to_hit")?;
         t.find(label, "limb_name")?;
-        let hud = Hud::on_menu(t, data, root, false);
-        // La même ligne sous la jauge que le chargeur en jeu. Une interface
-        // personnalisée sans ce modèle garde le reste de la visée.
-        let price = t.find(root, "ActionPoints").and_then(|rect| {
-            let line = t.instantiate(rect, "template_justify_right_text")?;
-            t.set(line, "x", t.num(rect, "width") - 34.);
-            t.set(line, "y", 76.);
-            t.set(line, "alpha", 255.);
-            Some(line)
-        });
-        Some(Self { hud, branch, controls, labels: vec![label], price })
+        let hud = Hud::on_menu(t, data, root, true);
+        let orders = t.find(root, "queued_actions");
+        if let Some(orders) = orders {
+            t.set(orders, "alpha", 255.);
+            // Les noms, alignés à droite, débordent du cadre par la gauche : c'est le fichier qui les
+            // place ainsi, et `list_box.xml` les couperait.
+            t.set(orders, "clipwindow", false);
+        }
+        Some(Self { hud, branch, controls, labels: vec![label], orders, lines: Vec::new(), shown: Vec::new() })
+    }
+
+    /// Une ligne du gabarit `queued_action` par attaque : le fichier les empile vers le haut
+    /// depuis la jauge de PA, et montre le séparateur dès la première.
+    fn list(&mut self, t: &mut Tiles, view: &Selection) {
+        let Some(orders) = self.orders else { return };
+        if self.shown.iter().eq(view.queue.iter().map(|o| &o.limb)) {
+            return;
+        }
+        for line in self.lines.drain(..) {
+            t.remove(line);
+        }
+        self.shown = view.queue.iter().map(|o| o.limb.clone()).collect();
+        // Six lignes au plus tiennent dans le cadre : ce sont les dernières ajoutées qu'on garde.
+        let room = t.num(orders, "_number_of_visible_items").max(1.) as usize;
+        let mut height = 0.;
+        for (index, name) in self.shown[self.shown.len().saturating_sub(room)..].iter().enumerate() {
+            let Some(line) = t.instantiate(orders, "queued_action") else { break };
+            t.set(line, "string", name.as_str());
+            t.set(line, "listindex", index);
+            height = t.find(line, "ListItemText").map_or(0., |text| t.num(text, "height")).max(24.);
+            t.set(line, "height", height);
+            self.lines.push(line);
+        }
+        t.set(orders, "height", height * room as f32);
+        // Le fichier pose le texte vingt unités sous le haut de sa ligne : la dernière tomberait sur
+        // le séparateur. Une ligne plus haut, toute la file reste au-dessus de lui.
+        for &line in &self.lines {
+            t.set(line, "y", t.num(line, "y") - height);
+        }
     }
 
     pub fn draw(&mut self, t: &mut Tiles, list: &mut DrawList, colors: &SystemColors, state: &HudState, view: &mut Selection) {
+        self.list(t, view);
         let target = &view.targets[view.target];
         let enemy = Enemy { name: target.name.clone(), health: target.health, aimed: true, alpha: 1. };
+        // La jauge montre ce qui restera une fois la file jouée.
+        let [points, most] = state.action_points;
         self.hud.update(
             t,
-            &HudState { health: state.health, action_points: state.action_points, enemy: Some(enemy), ..Default::default() },
+            &HudState {
+                health: state.health,
+                action_points: [(points - view.reserved()).max(0.), most],
+                heading: state.heading,
+                landmarks: state.landmarks.clone(),
+                ammo: state.ammo.clone(),
+                weapon_condition: state.weapon_condition,
+                enemy: Some(enemy),
+                hide_reticle: true,
+                ..Default::default()
+            },
         );
-        if let Some(price) = self.price {
-            let text = view.readout();
-            t.set(price, "visible", text.is_some());
-            t.set(price, "string", text.unwrap_or_default());
-        }
         for (id, action) in self.controls {
-            t.set(id, "visible", action == Action::Exit || view.targets.len() > 1);
+            // Accepter reste affiché, éteint tant que la file est vide.
+            match action {
+                Action::Accept => t.set(id, "target", !view.queue.is_empty()),
+                Action::Back => {}
+                _ => t.set(id, "visible", view.targets.len() > 1),
+            }
             t.set(id, "mouseover", view.hover == Some(action));
         }
         // Recycler les mêmes exemplaires en changeant de cible ou en revenant dans le menu.
@@ -107,7 +155,7 @@ impl Panel {
             t.set(label, "_LimbName", limb.name.as_str());
             t.set(label, "_LimbNameVisible", selected);
             t.set(label, "_MeterPercent", limb.condition);
-            t.set(label, "string", limb.chance.map_or_else(|| "--".into(), |n| format!("~{n}%")));
+            t.set(label, "string", limb.chance.map_or_else(|| "--".into(), |n| format!("{n}%")));
             // Dans les entités actuelles, &up; et &left; valent tous deux 1.
             // Donner explicitement le numéro du séparateur attendu par le XML.
             t.set(label, "_chanceToHitType", style);
@@ -191,6 +239,7 @@ mod tests {
         let limbs = [("Tête", 1), ("Tronc", 0), ("Bras", 3), ("Jambe", 7)].map(|(name, kind)| Limb {
             name: name.into(),
             kind,
+            world: [0.; 3],
             point: [x, 0.5],
             chance: Some(73),
             condition: if form == 1 { 1. } else if kind == 1 { 0. } else { 0.25 },
@@ -237,7 +286,7 @@ mod tests {
         let mut t = Tiles::new(Library::load(vfs, &ini, data.texts.clone()));
         let mut panel = Panel::build(&mut t, &data).unwrap();
         let mut list = DrawList::default();
-        let state = HudState { health: [60., 100.], action_points: [40., 60.], ..Default::default() };
+        let state = HudState { health: [60., 100.], action_points: [40., 60.], ammo: Some("17/60".into()), ..Default::default() };
         let mut view = Selection::new(vec![person(1, 0.5), person(2, 0.99)]).unwrap();
         for (w, h) in [(1024, 768), (1280, 720), (3440, 1440)] {
             let [width, height] = ui::canvas_size(w, h);
@@ -271,20 +320,39 @@ mod tests {
                     }
                 }
                 assert!(texts.contains(&"(BDS)") && !texts.contains(&"BDS)"), "{texts:?}");
-                assert_eq!(texts.iter().filter(|&&s| s == "~73%").count(), 4, "{texts:?}");
-                assert!(texts.contains(&"Tronc") && texts.contains(&"Voyageur") && !texts.contains(&"Tête"), "{texts:?}");
+                assert_eq!(texts.iter().filter(|&&s| s == "73%").count(), 4, "{texts:?}");
+                assert!(texts.contains(&"17/60") && texts.contains(&"Tronc") && texts.contains(&"Voyageur") && !texts.contains(&"Tête"), "{texts:?}");
                 assert!(
                     list.commands().any(
                         |c| matches!(c, Command::Image { path, .. } if path.to_lowercase().contains("vats_head_divider."))
                     )
                 );
-                for action in [Action::Exit, Action::NextTarget(-1), Action::NextTarget(1), Action::Pick(2)] {
+                for action in [Action::Back, Action::NextTarget(-1), Action::NextTarget(1), Action::Pick(2)] {
                     let (rect, _) =
                         view.hot.iter().find(|(_, a)| *a == action).unwrap_or_else(|| panic!("{action:?} {:?}", view.hot));
                     assert_eq!(view.at([rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]), Some(action));
                 }
             }
         }
+        // Une attaque s'inscrit au-dessus de la jauge, et rend « Accepter » cliquable.
+        assert!(!view.hot.iter().any(|(_, a)| *a == Action::Accept));
+        for limb in ["Bras gauche", "Jambe droite"] {
+            view.queue.push(crate::game::vats::Order { form: 1, name: String::new(), limb: limb.into(), kind: 3, chance: 50 });
+        }
+        list.clear();
+        panel.draw(&mut t, &mut list, &SystemColors::default(), &state, &mut view);
+        let heights: Vec<f32> = ["Bras gauche", "Jambe droite"]
+            .map(|want| {
+                list.commands().find_map(|c| match c {
+                    Command::Text { text, rect, .. } if text == want => Some(rect.y),
+                    _ => None,
+                })
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(heights.len() == 2 && heights[0] < heights[1], "{heights:?}");
+        assert!(view.hot.iter().any(|(_, a)| *a == Action::Accept));
         // Un changement de cible ne laisse aucun ancien repère cliquable.
         view.targets[1].limbs.truncate(1);
         view.apply(Action::NextTarget(1));

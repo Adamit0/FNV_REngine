@@ -535,7 +535,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("tp <x> <y> <z>", "se poser à une position du monde"),
     ("setav <nom> <n>", "régler une compétence ou un membre, par exemple setav LeftMobilityCondition 0"),
     ("getav <membre>", "lire la santé d'un membre, par exemple getav PerceptionCondition"),
-    ("vats", "visée (V), cible gauche/droite, membre haut/bas, Échap pour quitter"),
+    ("vats", "visée (V) : cible gauche/droite, membre haut/bas, Entrée attaque, E joue la file"),
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),

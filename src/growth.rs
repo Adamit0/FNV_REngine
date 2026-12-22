@@ -134,6 +134,8 @@ impl App {
             || !self.controls_allowed
             || self.character.health <= 0.0
             || self.wake.is_some()
+            // La file du V.A.T.S. finit de se jouer d'abord.
+            || self.playback.is_some()
             || self.talk_menu_open()
             || self.hud_events.announcing_xp()
         {

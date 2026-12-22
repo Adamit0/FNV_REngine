@@ -1508,6 +1508,41 @@ pub struct Renderer {
     pub culling_enabled: bool,
 }
 
+/// La pile du fil de chargement : celle d'un fil ordinaire ne suffit pas aux squelettes profonds.
+pub const LOADING_STACK: usize = 8 * 1024 * 1024;
+
+/// L'écran d'attente, détaché du renderer : la surface, et les sommets de la dernière interface.
+pub struct LoadingScreen {
+    surface: Arc<wgpu::Surface<'static>>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    config: wgpu::SurfaceConfiguration,
+    ui: Arc<UiRenderer>,
+    pub start: std::time::Instant,
+    pub frames: u32,
+}
+
+impl LoadingScreen {
+    pub fn present(&mut self) {
+        self.ui.animate(&self.queue, self.start.elapsed().as_secs_f32());
+        match Renderer::present_ui(&self.surface, &self.device, &self.queue, &self.ui) {
+            Ok(()) => self.frames += 1,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+            }
+            Err(_) => {}
+        }
+    }
+
+    pub fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        (self.config.width, self.config.height) = (size.width, size.height);
+        self.surface.configure(&self.device, &self.config);
+    }
+}
+
 impl Renderer {
     pub async fn new(window: Arc<Window>) -> Self {
         let size = window.inner_size();
@@ -3705,39 +3740,36 @@ impl Renderer {
         Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)
     }
 
-    /// La présentation reste sur le fil de la fenêtre. La construction du monde
-    /// n'emprunte ni les sommets du menu ni la surface de présentation.
+    /// De quoi redessiner l'attente sans le renderer, parti construire le monde.
+    pub fn loading_screen(&self) -> LoadingScreen {
+        LoadingScreen {
+            surface: self.surface.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            config: self.config.clone(),
+            ui: self.interface.clone(),
+            start: std::time::Instant::now(),
+            frames: 0,
+        }
+    }
+
+    /// Pour une capture, sans boucle d'événements : la roulette tourne ici pendant que la
+    /// construction du monde se fait à côté.
     pub fn during_loading<T: Send>(&mut self, load: impl FnOnce(&mut Self) -> T + Send) -> T {
         use std::time::{Duration, Instant};
-        let (surface, device, queue) = (self.surface.clone(), self.device.clone(), self.queue.clone());
-        let ui = self.interface.clone();
-        let start = Instant::now();
+        let mut screen = self.loading_screen();
         std::thread::scope(|scope| {
-            let (done, wait) = std::sync::mpsc::channel::<()>();
             let worker = std::thread::Builder::new()
                 .name("chargement".into())
-                .stack_size(8 * 1024 * 1024)
-                .spawn_scoped(scope, move || {
-                    let result = load(self);
-                    drop(done);
-                    result
-                }).expect("création du fil de chargement");
-            let mut frames = 0;
-            loop {
+                .stack_size(LOADING_STACK)
+                .spawn_scoped(scope, move || load(self))
+                .expect("création du fil de chargement");
+            while !worker.is_finished() {
                 let frame = Instant::now();
-                ui.animate(&queue, start.elapsed().as_secs_f32());
-                if Self::present_ui(&surface, &device, &queue, &ui).is_err() {
-                    // En cas de redimensionnement, laisser la boucle normale
-                    // reconfigurer la surface dès la fin du chargement.
-                    break;
-                }
-                frames += 1;
-                let delay = Duration::from_secs_f64(1. / 60.).saturating_sub(frame.elapsed());
-                if !matches!(wait.recv_timeout(delay), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-                    break;
-                }
+                screen.present();
+                std::thread::sleep(Duration::from_secs_f64(1. / 60.).saturating_sub(frame.elapsed()));
             }
-            println!("[Chargement] {frames} images de la roulette en {:.2?}.", start.elapsed());
+            println!("[Chargement] {} images de la roulette en {:.2?}.", screen.frames, screen.start.elapsed());
             worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
         })
     }

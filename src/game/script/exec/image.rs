@@ -20,7 +20,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn drop_effect(&mut self, form: u32) {
+    pub fn drop_effect(&mut self, form: u32) {
         self.visuals.retain(|v| v.form != form);
     }
 

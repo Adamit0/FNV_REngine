@@ -18,7 +18,7 @@ use crate::render::bust;
 pub(super) const WEAPON_SLOTS: usize = 8;
 
 /// Le nœud du squelette où se tient l'arme, dans la main droite.
-const WEAPON_BONE: &str = "Weapon";
+pub(in crate::render) const WEAPON_BONE: &str = "Weapon";
 
 /// L'épaisseur de la tranche de sommets, au bout de l'arme, dont le milieu passe pour sa bouche.
 const TIP: f32 = 2.0;
@@ -195,7 +195,7 @@ pub(super) fn in_hand(animator: Option<&(Animator, f32)>) -> bool {
 
 /// La bouche d'une arme : le milieu de sa tranche la plus avancée le long de +Y, l'axe du canon
 /// dans le repère du nœud `Weapon`.
-fn tip<'a>(positions: impl Iterator<Item = &'a [f32; 3]> + Clone) -> Option<[f32; 3]> {
+pub(in crate::render) fn tip<'a>(positions: impl Iterator<Item = &'a [f32; 3]> + Clone) -> Option<[f32; 3]> {
     let end = positions.clone().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
     let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
     for p in positions.filter(|p| p[1] >= end - TIP) {

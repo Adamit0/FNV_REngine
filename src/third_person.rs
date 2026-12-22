@@ -60,7 +60,13 @@ impl App {
     /// pieds, et la caméra placée derrière lui. Rend la position de la caméra.
     pub(crate) fn tick_third_person(&mut self, dt: f32) -> Option<[f32; 3]> {
         self.tick_first_person(dt);
-        let shown = self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
+        // Pendant les attaques du V.A.T.S., le corps se montre et la caméra est ailleurs ; pendant
+        // le choix des cibles, ni l'un ni l'autre ne doit passer devant.
+        let played = self.playback.as_ref().map(|play| play.yaw);
+        let shown = (self.third_person || played.is_some())
+            && self.menu.vats.is_none()
+            && matches!(self.player.mode, Mode::FirstPerson)
+            && self.wake.is_none();
         let renderer = self.renderer.as_mut()?;
         let machine = &self.scene.machine;
         let values = &machine.player().values;
@@ -100,9 +106,16 @@ impl App {
             false => [0.0; 3],
         };
         // La caméra peut tourner autour du joueur : le corps, lui, regarde où il regardait.
-        let body = yaw - self.orbit;
+        let body = played.unwrap_or(yaw - self.orbit);
         self.avatar.step(velocity, body, dt);
         self.avatar.show(renderer, feet, body);
+        if played.is_some() {
+            // Le corps s'anime déjà, mais sa tête boucherait la vue tant qu'elle part de ses yeux.
+            if !self.playback.as_ref().is_some_and(|play| play.filmed()) {
+                self.avatar.hide(renderer);
+            }
+            return None;
+        }
 
         // Le pivot : la nuque. La caméra recule dans l'axe du regard, puis s'écarte vers la droite.
         let pivot = [feet[0], feet[1], feet[2] + self.avatar.head_height * 0.92];
@@ -128,7 +141,11 @@ impl App {
     /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous
     /// la caméra. Cachés en vue à la troisième personne, au réveil, et hors du mode joueur.
     fn tick_first_person(&mut self, dt: f32) {
-        let shown = !self.third_person && matches!(self.player.mode, Mode::FirstPerson) && self.wake.is_none();
+        let shown = !self.third_person
+            && self.playback.is_none()
+            && self.menu.vats.is_none()
+            && matches!(self.player.mode, Mode::FirstPerson)
+            && self.wake.is_none();
         let Some(renderer) = self.renderer.as_mut() else { return };
         if !shown {
             self.viewmodel.hide(renderer);

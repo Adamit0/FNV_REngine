@@ -476,7 +476,11 @@ impl App {
             return;
         }
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
-        let per_shot = machine.through_player_armor(attack.damage);
+        let mut per_shot = machine.through_player_armor(attack.damage);
+        // Pendant ses propres tirs au ralenti, le joueur ne peut ni bouger ni riposter autrement.
+        if self.playback.is_some() {
+            per_shot *= data.setting("fVATSPlayerDamageMult", 0.75);
+        }
         let damage = per_shot * landed;
         for shot in 0..landed as u32 {
             if let Some(p) = part(shot) {
@@ -582,7 +586,7 @@ fn struck_part(parts: &[Part], draw: f32) -> Option<&Part> {
 }
 
 /// Un tirage dans [0, 1[, reproductible : la graine du coup, le rang du projectile.
-fn roll(seed: u32, shot: u32) -> f32 {
+pub(crate) fn roll(seed: u32, shot: u32) -> f32 {
     let mut x = u64::from(seed) ^ (u64::from(shot) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);

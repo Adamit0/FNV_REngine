@@ -36,6 +36,7 @@ pub mod stage;
 pub mod stores;
 pub mod terminal;
 mod terrain;
+pub mod cameras;
 pub mod vats;
 pub mod water;
 
@@ -1629,6 +1630,8 @@ pub struct EsmContents {
     pub magic: Arc<magic::Magic>,
     /// Les gestes et ce qui les fait jouer, partagés avec la scène.
     pub gestures: Arc<gestures::Gestures>,
+    /// Les caméras du V.A.T.S. (`CAMS`, `CPTH`).
+    pub cameras: Arc<cameras::Cameras>,
     /// Les effets d'image (`IMAD`), partagés avec la machine à scripts.
     pub image_effects: Arc<HashMap<u32, image::ImageEffect>>,
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
@@ -2190,6 +2193,7 @@ fn parse_sources(
     let mut stores = Stores::default();
     let mut magic = magic::Magic::default();
     let mut gestures = gestures::Gestures::default();
+    let mut cameras = cameras::Cameras::default();
     let mut image_effects = HashMap::new();
     let mut staged = stage::Notes::default();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
@@ -2606,6 +2610,8 @@ fn parse_sources(
 
             b"IDLE" => gestures.read_idle(form_id, body),
             b"ANIO" => gestures.read_prop(body),
+            b"CAMS" => cameras.read_shot(form_id, body),
+            b"CPTH" => cameras.read_path(form_id, body),
             b"IMAD" => {
                 image_effects.insert(form_id, image::ImageEffect::read(body));
             }
@@ -3046,6 +3052,8 @@ fn parse_sources(
     out.magic = Arc::new(magic);
     gestures.settle();
     out.gestures = Arc::new(gestures);
+    cameras.settle();
+    out.cameras = Arc::new(cameras);
     out.image_effects = Arc::new(image_effects);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche

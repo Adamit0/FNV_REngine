@@ -1163,7 +1163,8 @@ mod tests {
         it.open(&esm, Page::Face);
         assert_eq!(it.slider_of(&esm, 0).unwrap().value, 0.0, "ce n'est plus un visage prédéfini");
         assert_eq!(it.press(&esm, 1), Outcome::Changed, "au hasard");
-        assert!(it.appearance.shape[0].abs() <= 4.0, "entre deux visages : {:?}", it.appearance.shape);
+        // Le mélange de 4 et de 4 arrondit parfois à 4,0000005.
+        assert!(it.appearance.shape[0].abs() <= 4.0001, "entre deux visages : {:?}", it.appearance.shape);
         it.open(&esm, Page::HairColor);
         assert_eq!(it.slide(&esm, 2, 200.0), Outcome::Changed);
         assert_eq!(it.appearance.hair_color, Some([0, 0, 200]));

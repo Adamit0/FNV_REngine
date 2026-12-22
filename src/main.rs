@@ -60,10 +60,12 @@ mod death;
 mod hostiles;
 mod impacts;
 mod interact;
+mod loading;
 mod locks;
 mod mirror;
 mod passing;
 mod third_person;
+mod playback;
 mod vats;
 mod audio;
 mod formats;
@@ -121,7 +123,7 @@ const DEFAULT_ESM: &str = "FalloutNV.esm";
 /// fait que la console s'ouvre au même endroit du clavier quelle que soit la disposition.
 const CONSOLE_KEY: KeyCode = KeyCode::Backquote;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Command {
     Map,
     Demo(Option<String>),
@@ -141,7 +143,7 @@ enum Command {
     Bink(String, PathBuf),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Options {
     saves: saves::Options,
     show_saves: bool,
@@ -1551,6 +1553,8 @@ struct App {
     /// Le chargement est demandé et démarrera à la prochaine image, une fois l'écran d'attente
     /// affiché au moins une fois.
     load_pending: bool,
+    /// Le chargement en cours sur son fil, renderer compris : voir `loading`.
+    loading: Option<loading::Loading>,
     /// Seule une nouvelle partie demande le réveil, jamais une visite par console.
     new_game: bool,
     wake: Option<Wake>,
@@ -1585,6 +1589,11 @@ struct App {
     hostiles: hostiles::Hostiles,
     /// Le joueur est mort : sa chute, la caméra qui tourne, puis le rechargement.
     death: Option<death::Death>,
+    /// Les attaques du V.A.T.S. en train de se jouer, la vue prêtée à cet écran, et les caméras déjà
+    /// lues, celles qui manquent comprises.
+    playback: Option<playback::Playback>,
+    focus: Option<vats::Focus>,
+    films: std::cell::RefCell<HashMap<String, Option<Arc<formats::nif::camera::Path>>>>,
     /// Vue à la troisième personne (touche F, console `vue`).
     third_person: bool,
     /// Rotation de la caméra autour du joueur dans cette vue, en radians (console `vue <angle>`).
@@ -1665,6 +1674,9 @@ impl App {
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
             death: None,
+            playback: None,
+            focus: None,
+            films: Default::default(),
             third_person: false,
             orbit: 0.0,
             avatar: render::avatar::Avatar::new(),
@@ -1706,6 +1718,7 @@ impl App {
             menu_cursor: false,
             world_loaded: false,
             load_pending: false,
+            loading: None,
             movie: None,
             movie_voice: None,
             aimed: None,
@@ -1802,7 +1815,11 @@ impl App {
         } else {
             Default::default()
         };
-        let enemy = self.hud_combat(&mut landmarks);
+        let mut enemy = self.hud_combat(&mut landmarks);
+        if let Some(order) = self.playback.as_ref().and_then(|play| play.victim()) {
+            let health = self.scene.machine.health_fraction(order.form);
+            enemy = Some(game::hud::Enemy { name: order.name.clone(), health, aimed: true, alpha: 1. });
+        }
         let prompt = self.aimed.as_ref().map(|target| Prompt {
             verb: target.verb.clone(),
             name: target.name.clone(),
@@ -2050,46 +2067,49 @@ impl App {
         self.set_mouse_capture(true);
     }
 
-    /// Charge la zone, écran d'attente à l'appui, puis entre en jeu.
-    ///
-    /// Le renderer est sorti de son `Option` le temps du chargement : l'écran de chargement a
-    /// besoin du menu et des textes en même temps que du renderer, et les emprunter tous depuis
-    /// `&mut self` d'un seul tenant serait refusé.
-    fn load_world_now(&mut self, visible: bool) {
+    /// Oublie la partie qu'on quitte et sort le renderer de son `Option` : le chargement en a
+    /// besoin en même temps que du reste de l'application.
+    fn prepare_loading(&mut self) -> Option<(Renderer, Arc<VirtualFileSystem>, u8)> {
         self.begin_restore();
         let level = self.opts.models.unwrap_or(self.menu.options.display.current.models);
         render::face::set_detail(level);
         println!("[Modèles] Niveau de lissage : {level}.");
         let Some(vfs) = self.vfs.clone() else {
             eprintln!("[Main] Rien à charger : aucune archive montée.");
-            return;
+            return None;
         };
-        let Some(mut renderer) = self.renderer.take() else { return };
+        Some((self.renderer.take()?, vfs, level))
+    }
 
+    /// Charge la zone d'un trait et entre en jeu, pour une capture : sa fenêtre est cachée et ne
+    /// reçoit aucun événement. En jeu, voir `loading`.
+    fn load_world_now(&mut self) {
+        let Some((mut renderer, vfs, level)) = self.prepare_loading() else { return };
         let size = (renderer.size.width, renderer.size.height);
         let opts = &self.opts;
-        // --play --menu chargement exerce le même chemin sur la fenêtre masquée.
-        let preview = !visible && opts.screen == Some(Screen::Loading) && opts.screenshot.is_some();
-        let loaded = if visible || preview {
-            if preview {
-                self.menu.go_to(Screen::Loading);
-                self.menu.preview_loading(&self.game_data);
-            }
+        // --play --menu chargement montre l'écran d'attente sur la fenêtre masquée.
+        let loaded = if opts.screen == Some(Screen::Loading) && opts.screenshot.is_some() {
+            self.menu.go_to(Screen::Loading);
+            self.menu.preview_loading(&self.game_data);
             self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, None, &HudState::default());
             renderer.set_interface(&self.interface);
             renderer.during_loading(|renderer| {
-                // La qualité des modèles est locale au fil qui prépare les lots.
                 render::face::set_detail(level);
                 install_scene(opts, renderer, &vfs)
             })
         } else {
             install_scene(opts, &mut renderer, &vfs)
         };
+        self.renderer = Some(renderer);
+        self.enter_world(loaded, false);
+    }
 
+    /// Le monde est prêt et le renderer revenu : la partie commence, ou reprend.
+    fn enter_world(&mut self, loaded: (Player, Scene), visible: bool) {
         (self.player, self.scene) = loaded;
         self.script_notices = game::hud::Notices::default();
-        self.renderer = Some(renderer);
         self.world_loaded = true;
+        (self.playback, self.focus) = (None, None);
 
         // Le son suit la zone : catalogue, émetteurs posés, et l'heure qu'il est — c'est elle qui
         // départage la musique de jour de celle de nuit. Les émetteurs sont copiés et non pris :
@@ -2294,7 +2314,7 @@ impl App {
             Err(message) => return self.console.print(message),
         };
 
-        if self.menu.vats.is_some() && !matches!(command, Cmd::Touche(..) | Cmd::Souris(..) | Cmd::Ou | Cmd::Aide) {
+        if self.menu.vats.is_some() && !matches!(command, Cmd::Touche(..) | Cmd::Souris(..) | Cmd::Attendre(..) | Cmd::Ou | Cmd::Aide) {
             return self.console.print("Fermez le V.A.T.S. avant de modifier la scène.");
         }
         match command {
@@ -3395,6 +3415,14 @@ impl App {
         if self.menu.vats.is_some() {
             return self.vats_key(code);
         }
+        // Les attaques se jouent jusqu'au bout, comme dans le jeu. Mais une boîte ouverte par un
+        // script les suspend : il faut pouvoir y répondre.
+        if self.playback.is_some() && !self.talk_menu_open() {
+            if code == KeyCode::F2 {
+                self.screenshot();
+            }
+            return;
+        }
         if self.saves.browsing() {
             self.browser_key(code);
             return;
@@ -3548,11 +3576,15 @@ impl App {
         if event_loop.exiting() {
             return;
         }
-        // Le chargement n'est lancé qu'à l'image suivant sa demande : l'écran d'attente est
-        // ainsi déjà affiché quand la boucle d'événements cesse de répondre.
+        // Le chargement part à l'image qui suit sa demande, et rend le monde à une autre.
         if self.load_pending {
             self.load_pending = false;
-            self.load_world_now(true);
+            self.begin_loading();
+        }
+        if self.loading.is_some() {
+            if !self.loaded() {
+                return;
+            }
             self.after_load(event_loop);
 
             if let Some(path) = self.opts.screenshot.clone() {
@@ -3626,10 +3658,25 @@ impl App {
 
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
     fn frame(&mut self, dt: f32) {
-        // L'acquisition reste sur la pose relevée à l'ouverture. Le redessin
-        // et les entrées du menu vivent dans la boucle de fenêtre.
-        if self.menu.vats.is_some() { return; }
-        self.menu.advance(dt);
+        // Le choix des cibles reste sur la pose relevée à l'ouverture : seule la vue bouge.
+        if self.menu.vats.is_some() {
+            return self.tick_vats(dt);
+        }
+        if self.playback.is_none() && self.focus.is_some() {
+            self.leave_focus();
+        }
+        // Un menu ou la console arrêtent aussi les attaques. Le reste du temps, elles ralentissent le
+        // monde, et le corps du joueur à part.
+        if self.playback.is_some() && self.character.max_health > 0. && self.character.health <= 0. {
+            if let Some(play) = self.playback.take() {
+                self.end_playback(play);
+            }
+        }
+        let real = dt;
+        let pace = self.playback.as_ref().map(|play| play.pace());
+        let dt = pace.map_or(real, |p| real * p.world);
+        let body = pace.map_or(real, |p| real * p.body);
+        self.menu.advance(real);
         // On lit les entrées avant d'emprunter le renderer en mutable.
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
@@ -3663,8 +3710,9 @@ impl App {
             let machine = &self.scene.machine;
             self.hud_events.observe_xp(machine.player().xp, machine.level_bounds());
         }
-        let moves = running && self.in_control();
-        if moves {
+        let controlled = running && self.in_control();
+        let moves = controlled || running && self.playback.is_some();
+        if controlled {
             self.saves.tick(dt);
         }
         // Le flou du réveil et le corps du joueur continuent derrière une question de Doc : seuls les
@@ -3679,14 +3727,14 @@ impl App {
         }
         // Assis : un pas suffit à se relever.
         let (mut f, mut r) = (f, r);
-        if self.seated.is_some() && moves && (f != 0.0 || r != 0.0 || jump) {
+        if self.seated.is_some() && controlled && (f != 0.0 || r != 0.0 || jump) {
             self.stand_up();
         }
-        if self.seated.is_some() || !moves {
+        if self.seated.is_some() || !controlled {
             (f, r) = (0.0, 0.0);
         }
-        let jump = jump && moves && self.seated.is_none();
-        let up = if moves { up } else { 0.0 };
+        let jump = jump && controlled && self.seated.is_none();
+        let up = if controlled { up } else { 0.0 };
         // En conversation, le monde se fige mais les gens respirent : Doc continue de cligner
         // des yeux pendant qu'on choisit sa réponse.
         if world && !running {
@@ -3831,7 +3879,8 @@ impl App {
         // avant ce qui vise depuis la caméra.
         if running {
             self.tick_death(dt);
-            self.tick_third_person(dt);
+            self.tick_third_person(body);
+            self.tick_playback(real, body);
             self.tick_street(dt, false);
         }
         self.aim_now();
@@ -3914,7 +3963,7 @@ impl App {
             }
             let camera = renderer.camera();
             self.audio.set_hour(self.scene.sky.hour());
-            self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, dt, gait);
+            self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, real, gait);
         }
         let note = self.selected_note();
         self.menu.tape.update(note, &mut self.audio, &self.scene.contents, self.vfs.as_ref());
@@ -3925,7 +3974,7 @@ impl App {
                 self.scan_stations();
             }
             if let Some(vfs) = &self.vfs {
-                self.menu.radio.update(dt, &mut self.audio, &self.scene.contents, &mut self.scene.machine, vfs);
+                self.menu.radio.update(real, &mut self.audio, &self.scene.contents, &mut self.scene.machine, vfs);
             }
         }
     }
@@ -3952,6 +4001,11 @@ impl App {
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.save_options();
+        // Quitter pendant l'attente : ne pas démonter la carte graphique sous le fil qui s'en
+        // sert encore. Rien d'autre ne reste à écrire.
+        if self.loading.is_some() {
+            std::process::exit(0);
+        }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -4043,7 +4097,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 _ => {
-                    self.load_world_now(false);
+                    self.load_world_now();
                     self.after_load(event_loop);
                     // Une capture doit montrer ce que le joueur verrait, interface comprise. Sans
                     // ces deux appels elle rend le monde nu : ni réticule, ni nom de ce qu'on
@@ -4126,6 +4180,17 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Le monde est en construction : la fenêtre se ferme, se déplace et se redessine, mais
+        // aucune touche ne doit agir sur la partie qu'on quitte.
+        if self.loading.is_some() {
+            match event {
+                WindowEvent::CloseRequested => event_loop.exit(),
+                WindowEvent::Resized(size) => self.resize_loading(size),
+                WindowEvent::RedrawRequested => self.redraw(event_loop),
+                _ => {}
+            }
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
@@ -4140,7 +4205,6 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.resize(size);
-                    if size.width > 0 && size.height > 0 { self.resize_vats(); }
                 }
             }
 
@@ -4189,12 +4253,11 @@ impl ApplicationHandler for App {
 
             WindowEvent::MouseInput { state, button, .. } if self.menu.vats.is_some() => {
                 if state != ElementState::Pressed { return; }
-                let action = match button {
-                    MouseButton::Right => Some(game::vats::Action::Exit),
-                    MouseButton::Left => self.menu.vats.as_ref().and_then(|view| view.at(self.cursor)),
-                    _ => None,
-                };
-                if let Some(action) = action { self.vats_action(action); }
+                match button {
+                    MouseButton::Right => self.vats_action(game::vats::Action::Back),
+                    MouseButton::Left => self.vats_click(),
+                    _ => {}
+                }
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -4324,7 +4387,7 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured || self.menu.vats.is_some() {
+        if !self.mouse_captured || self.menu.vats.is_some() || self.playback.is_some() {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
@@ -4343,6 +4406,16 @@ impl ApplicationHandler for App {
             return;
         }
         let now = Instant::now();
+        if self.loading.is_some() {
+            if now >= self.last_frame + loading::FRAME {
+                self.last_frame = now;
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_frame + loading::FRAME));
+            return;
+        }
         if let Some(period) = self.menu.options.display.current.interval() {
             // Une entrée peut interrompre l'attente. La traiter sans produire une
             // image de plus à chaque mouvement de souris ni bloquer les messages.

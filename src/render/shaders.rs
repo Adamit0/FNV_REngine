@@ -1174,13 +1174,14 @@ fn vs_limb(model: VertexInput, instance: InstanceInput, @location(15) mask: vec4
 fn fs_limb(in: VertexOutput) -> @location(0) vec4<f32> {
     let normal = in.world_normal / max(length(in.world_normal), 0.001);
     let view = normalize(frame.camera_pos.xyz - in.world_position);
-    let rim = 1.0 - abs(dot(normal, view));
-    let line = select(0.65, 1.0, fract(in.clip_position.y / 4.0) > 0.25);
-    let opacity = smoothstep(0.04, 0.9, in.color.a) * line;
+    // Des lignes de balayage franches, et un liseré plein sur le contour, comme dans le jeu.
+    let edge = smoothstep(0.42, 0.8, 1.0 - abs(dot(normal, view)));
+    let line = select(0.42, 1.0, fract(in.clip_position.y / 5.0) > 0.4);
+    let mask = smoothstep(0.04, 0.9, in.color.a);
     // Les couleurs du HUD sont déjà à la luminosité de l'écran. Compenser
     // l'exposition de la pièce pour ne pas noyer le repère sous le halo.
-    let light = (0.48 + 0.25 * rim * rim) / max(frame.tonemap.x, 0.01);
-    return vec4<f32>(in.color.rgb * in.color.rgb * light, opacity * (0.61 + 0.26 * rim));
+    let light = (0.5 * line + 0.55 * edge) / max(frame.tonemap.x, 0.01);
+    return vec4<f32>(in.color.rgb * in.color.rgb * light, mask * mix(0.72, 0.96, edge));
 }
 
 fn place_model(model: VertexInput, instance: InstanceInput) -> VertexOutput {

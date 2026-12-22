@@ -169,6 +169,9 @@ impl App {
 
     /// Le bouton de tir change d'état.
     pub(crate) fn trigger(&mut self, pressed: bool) {
+        if self.playback.is_some() {
+            return;
+        }
         let was = self.trigger.held;
         self.trigger.held = pressed;
         if pressed && !was {
@@ -298,6 +301,11 @@ impl App {
 
     /// Ce qu'un rayon rencontre en premier : le décor, un objet, ou quelqu'un.
     fn trace(&self, eye: [f32; 3], direction: [f32; 3]) -> Struck {
+        self.trace_past(eye, direction, 0)
+    }
+
+    /// Le même rayon, qui ignore quelqu'un : la balle qu'on sait l'avoir manqué.
+    pub(crate) fn trace_past(&self, eye: [f32; 3], direction: [f32; 3], spared: u32) -> Struck {
         // Le décor et, dehors, le relief : les deux arrêtent les balles. Le rayon contre les
         // triangles du terrain est celui d'Adamit0 (`CollisionWorld::ray_surface`).
         let ground = self.scene.relief();
@@ -307,12 +315,12 @@ impl App {
         let mut best = self
             .scene
             .reachables()
-            .shoot(eye, direction, range, &|form| hidden.contains(&form) || !self.scene.machine.can_target(form))
+            .shoot(eye, direction, range, &|form| form == spared || hidden.contains(&form) || !self.scene.machine.can_target(form))
             .map(|(form, distance)| (distance, form));
 
         // Les habitants : un cylindre debout, des pieds au sommet du crâne.
         for (reference, feet) in self.residents() {
-            if hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
+            if reference == spared || hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
                 continue;
             }
             if let Some(distance) = hits_upright(eye, direction, feet, BODY_RADIUS, BODY_HEIGHT) {

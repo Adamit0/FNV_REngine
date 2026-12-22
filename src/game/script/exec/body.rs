@@ -174,6 +174,16 @@ impl Machine {
         self.player.available_ap(self.body.max_ap)
     }
 
+    /// Dépense des points d'action. Rend `false`, sans rien prendre, s'il en manque.
+    pub fn spend_ap(&mut self, cost: f32) -> bool {
+        // Une réserve lue à 16,99999 paie un tir à 17.
+        if !cost.is_finite() || cost < 0. || self.action_points() + 0.01 < cost {
+            return false;
+        }
+        self.set_ap(self.action_points() - cost);
+        true
+    }
+
     fn set_ap(&mut self, n: f32) {
         if !n.is_finite() {
             return;
@@ -803,6 +813,16 @@ mod tests {
         m.restore(serde_json::from_value(old).unwrap());
         m.sync_action_points(80., 80.);
         assert_eq!(m.action_points(), 80.);
+    }
+
+    #[test]
+    fn an_attack_costs_its_points_or_nothing() {
+        let mut m = machine();
+        m.sync_action_points(80., 80.);
+        assert!(m.spend_ap(17.) && m.spend_ap(63.));
+        assert_eq!(m.action_points(), 0.);
+        assert!(!m.spend_ap(1.) && !m.spend_ap(f32::NAN) && !m.spend_ap(-5.));
+        assert_eq!(m.action_points(), 0.);
     }
 
     #[test]
