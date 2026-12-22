@@ -3532,6 +3532,8 @@ pub fn load_world(
             .flatten()
             .map(|(min, max)| (min[2], max[2]));
 
+        let billboard = plant_height.is_some() && contents.billboards.contains_key(&model.path);
+
         // Toutes les instances partagent les mêmes transformations ; on les recalcule par
         // sous-maillage car chacun a sa propre sphère englobante et son propre seuil alpha.
         for (part, sub) in model.submeshes.iter().enumerate() {
@@ -3597,6 +3599,9 @@ pub fn load_world(
                 (false, _) => Sway::None,
             };
             let mut flags = material_flags(&sub.material);
+            if billboard {
+                flags |= shaders::MATERIAL_BILLBOARD;
+            }
             // Une vitre sans aucune transparence n'a rien à montrer, sauf si son verre est peint.
             let see_through = sub.material.diffuse.as_ref().is_some_and(|path| !textures_without_alpha.contains(path));
             let glass = super::windows::glass_flags(sub).filter(|&painted| painted != 0 || see_through);

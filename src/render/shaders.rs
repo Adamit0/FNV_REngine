@@ -295,6 +295,8 @@ pub const MATERIAL_SHELL: u32 = 0x800;
 pub const MATERIAL_PANE: u32 = 0x1000;
 /// Vitre dont le verre est peint, sans transparence : c'est sa couleur qui le distingue du cadre.
 pub const MATERIAL_PAINTED: u32 = 0x2000;
+/// Sur un panneau SpeedTree, et hors de la peau qui réemploie ce bit.
+pub const MATERIAL_BILLBOARD: u32 = 0x8000;
 
 /// Une instance à dessiner : sa transformation monde, plus les réglages de son matériau.
 ///
@@ -842,6 +844,7 @@ const FLAG_SKIN: u32 = 128u;
 const FLAG_PARTICLE: u32 = 16384u;
 const FLAG_SHELL: u32 = 2048u;
 const FLAG_PAINTED: u32 = 8192u;
+const FLAG_BILLBOARD: u32 = 32768u;
 
 // Bruit commun au brouillard et au terrain (ground.wgsl).
 fn hash21(p: vec2<f32>) -> f32 {
@@ -1300,6 +1303,14 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     }
     if ((in.flags & FLAG_TINTED) != 0u) {
         vertex_color = vec4<f32>(vertex_color.rgb * 2.0, vertex_color.a);
+    }
+    if ((in.flags & (FLAG_SKIN | FLAG_BILLBOARD)) == FLAG_BILLBOARD) {
+        // Un panneau confond les faces au soleil et celles dans l'ombre.
+        // Leur lumière indirecte atténue aussi la dominante du feuillage.
+        let dim = vertex_color.r;
+        let canopy = mix(tex_color.rgb, vec3<f32>(luminance(tex_color.rgb)), dim);
+        tex_color = vec4<f32>(canopy * (1.0 - 0.5 * dim), tex_color.a);
+        vertex_color = vec4<f32>(1.0, 1.0, 1.0, vertex_color.a);
     }
     var base = tex_color * vertex_color;
 

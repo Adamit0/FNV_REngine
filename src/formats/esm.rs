@@ -94,14 +94,28 @@ impl BaseObject {
     }
 }
 
-/// Largeur et hauteur du panneau. La sphère qui l'englobe doit rester calculable.
-fn tree_size(body: &[u8]) -> Option<[f32; 2]> {
+/// Les données du panneau SpeedTree et l'atténuation des branches et des feuilles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Billboard {
+    pub size: [f32; 2],
+    pub dimming: [f32; 2],
+}
+
+/// La sphère qui englobe le panneau doit rester calculable.
+fn billboard(body: &[u8]) -> Option<Billboard> {
     let data = subrecord(body, b"BNAM")?;
     if data.len() != 8 {
         return None;
     }
     let (w, h) = (f32_at(data, 0), f32_at(data, 4));
-    (w > 0. && h > 0. && (w * w + h * h).is_finite()).then_some([w, h])
+    if !(w > 0. && h > 0. && (w * w + h * h).is_finite()) { return None; }
+    // CNAM, Branch Dimming Value et Leaf Dimming Value. En l'absence
+    // d'une valeur utilisable, conserver la luminosité de la texture.
+    let lighting = subrecord(body, b"CNAM").filter(|data| data.len() == 32);
+    let dimming = [12, 16].map(|offset| {
+        lighting.map(|data| f32_at(data, offset)).filter(|v| (0. ..=1.).contains(v)).unwrap_or(0.)
+    });
+    Some(Billboard { size: [w, h], dimming })
 }
 
 /// Le milieu de la boîte d'un modèle (`OBND`), s'il en a une à la taille d'une porte. Certaines
@@ -1502,8 +1516,8 @@ pub struct EsmStats {
 pub struct EsmContents {
     /// Objets de base indexés par FormID.
     pub base_objects: HashMap<u32, BaseObject>,
-    /// Dimensions de la silhouette des arbres SpeedTree (`TREE.BNAM`), par modèle.
-    pub tree_sizes: HashMap<String, [f32; 2]>,
+    /// Silhouettes des arbres SpeedTree (`TREE.BNAM` et `CNAM`), par modèle.
+    pub billboards: HashMap<String, Billboard>,
     pub references: Vec<Reference>,
     pub lands: Vec<Land>,
     /// Cellules extérieures qui portent de l'eau, avec la cote de sa surface.
@@ -2865,9 +2879,9 @@ fn parse_sources(
                     if !model.is_empty() {
                         let kind = [sig[0], sig[1], sig[2], sig[3]];
                         if sig == b"TREE" && model.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("spt"))
-                            && let Some(size) = tree_size(body)
+                            && let Some(panel) = billboard(body)
                         {
-                            out.tree_sizes.insert(model.clone(), size);
+                            out.billboards.insert(model.clone(), panel);
                         }
                         if let Some(centre) = door_centre(body).filter(|_| sig == b"DOOR") {
                             out.door_centres.insert(form_id, centre);
@@ -4823,8 +4837,27 @@ mod tests {
         }
         let data = parse_groups(&file, None);
         assert_eq!(data.base_objects.len(), 3);
-        assert_eq!(data.tree_sizes.len(), 1);
-        assert_eq!(data.tree_sizes[&data.base_objects[&1].model], [125., 210.]);
+        assert_eq!(data.billboards.len(), 1);
+        assert_eq!(data.billboards[&data.base_objects[&1].model], Billboard { size: [125., 210.], dimming: [0., 0.] });
+    }
+
+    #[test]
+    fn tree_dimming_keeps_each_valid_channel() {
+        let read = |branch: f32, leaf: f32, n: usize| {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"BNAM", &[125f32.to_le_bytes(), 210f32.to_le_bytes()].concat());
+            let mut cnam = [0u8; 32];
+            cnam[12..16].copy_from_slice(&branch.to_le_bytes());
+            cnam[16..20].copy_from_slice(&leaf.to_le_bytes());
+            push_subrecord(&mut body, b"CNAM", &cnam[..n]);
+            billboard(&body).unwrap().dimming
+        };
+        assert_eq!(read(0.2, 0.7, 32), [0.2, 0.7]);
+        assert_eq!(read(0.2, 0.7, 19), [0., 0.]);
+        for bad in [f32::NAN, f32::INFINITY, -0.5, 1.5] {
+            assert_eq!(read(bad, 0.3, 32), [0., 0.3]);
+            assert_eq!(read(0.4, bad, 32), [0.4, 0.]);
+        }
     }
 
     #[test]
@@ -4832,11 +4865,11 @@ mod tests {
         for side in [0., -1., f32::NAN, f32::INFINITY, f32::MAX] {
             let mut body = Vec::new();
             push_subrecord(&mut body, b"BNAM", &[1f32.to_le_bytes(), side.to_le_bytes()].concat());
-            assert_eq!(tree_size(&body), None);
+            assert_eq!(billboard(&body), None);
         }
         let mut body = Vec::new();
         push_subrecord(&mut body, b"BNAM", &[1; 7]);
-        assert_eq!(tree_size(&body), None);
+        assert_eq!(billboard(&body), None);
     }
 
     #[test]

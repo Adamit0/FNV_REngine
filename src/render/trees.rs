@@ -1,6 +1,7 @@
 //! Silhouettes des arbres SpeedTree. Le plugin donne la taille du panneau et
 //! l'archive son image. On ne décode pas ici le tronc et les branches du SPT.
 
+use crate::formats::esm::Billboard;
 use crate::formats::nif::{NifMaterial, NifModel, NifSubMesh};
 use crate::vfs::VirtualFileSystem;
 
@@ -14,13 +15,13 @@ fn image(path: &str) -> Option<String> {
     Some(format!(r"textures\trees\billboards\{name}.dds"))
 }
 
-pub(super) fn read(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> Result<NifModel, String> {
+pub(super) fn read(vfs: &VirtualFileSystem, path: &str, panel: Billboard) -> Result<NifModel, String> {
     let diffuse = image(path).ok_or_else(|| format!("Nom d'arbre invalide : {path}"))?;
     if !vfs.exists(&diffuse) {
         return Err(format!("Silhouette d'arbre introuvable : {diffuse}"));
     }
     let mut model = NifModel {
-        submeshes: vec![panels(diffuse, size)],
+        submeshes: vec![panels(diffuse, panel)],
         ..Default::default()
     };
     super::texture::key_materials(&mut model);
@@ -30,7 +31,15 @@ pub(super) fn read(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> Resul
 /// Deux panneaux fixes en croix évitent de voir l'arbre de profil et de
 /// faire tourner son ombre avec la caméra. Ils partagent le pied, le vent,
 /// la découpe alpha et un seul lot instancié. Aucune collision inventée.
-fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
+fn panels(diffuse: String, panel: Billboard) -> NifSubMesh {
+    let [width, height] = panel.size;
+    // Les branches et le feuillage se partagent une seule image. Approcher
+    // leurs atténuations par un dégradé du pied à la cime, identique sur les
+    // deux panneaux. Le shader lit l'atténuation, et l'alpha reste libre pour le vent.
+    let [foot, top] = panel.dimming.map(|dim| {
+        let amount = (dim * 255.).round() as u8;
+        [amount, amount, amount, 255]
+    });
     let r = width * 0.5;
     let mut mesh = NifSubMesh {
         material: NifMaterial {
@@ -44,6 +53,7 @@ fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
     for [x, y] in [[r, 0.], [0., r]] {
         let i = mesh.positions.len() as u32;
         mesh.positions.extend([[-x, -y, 0.], [x, y, 0.], [x, y, height], [-x, -y, height]]);
+        mesh.colors.extend([foot, foot, top, top]);
         mesh.uvs.extend([[0., 1.], [1., 1.], [1., 0.], [0., 0.]]);
         // La lumière vient du ciel pour l'ensemble du feuillage. Un panneau
         // sombre croisant un panneau clair laisserait voir la construction.
@@ -69,7 +79,11 @@ mod tests {
 
     #[test]
     fn both_panels_start_at_the_root_with_the_foot_of_the_image() {
-        let mesh = panels("arbre.dds".into(), [120., 320.]);
+        let mesh = panels("arbre.dds".into(), Billboard { size: [120., 320.], dimming: [0.2, 0.6] });
+        assert_eq!(mesh.colors.len(), 8);
+        assert_eq!(mesh.colors[..4], mesh.colors[4..]);
+        assert_eq!(mesh.colors[0], [51, 51, 51, 255]);
+        assert_eq!(mesh.colors[2], [153, 153, 153, 255]);
         assert_eq!(mesh.triangle_count(), 4);
         assert!(mesh.material.two_sided);
         assert_eq!(mesh.material.alpha_threshold, Some(0.5));
@@ -89,9 +103,9 @@ mod tests {
         let data = crate::vfs::installed_data();
         let vfs = VirtualFileSystem::mount(&data).unwrap();
         let esm = crate::formats::esm::load(&data.join(crate::DEFAULT_ESM)).unwrap();
-        assert!(!esm.tree_sizes.is_empty());
-        for (path, &size) in &esm.tree_sizes {
-            let model = read(&vfs, path, size).unwrap();
+        assert!(!esm.billboards.is_empty());
+        for (path, &panel) in &esm.billboards {
+            let model = read(&vfs, path, panel).unwrap();
             assert!(model.collision.is_empty());
             let key = model.submeshes[0].material.diffuse.as_deref().unwrap();
             let bytes = vfs.read_texture(key.split('|').next().unwrap()).unwrap();
