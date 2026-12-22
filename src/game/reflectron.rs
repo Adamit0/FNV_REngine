@@ -748,6 +748,7 @@ impl Frame {
     /// L'écran, et de combien son verre avance vers le joueur.
     const SCREEN: ([f32; 2], [f32; 2], f32) = ([7.48, -0.2], [3.9, 6.42], 1.9);
     /// Les boutons, dans l'ordre des pages, et leur rayon.
+    #[expect(clippy::approx_constant, reason = "-6,28 est l’abscisse mesurée du deuxième bouton, pas un angle")]
     pub const LAMPS: ([[f32; 2]; 4], f32) = ([[-9.14, -9.2], [-6.28, -9.2], [-3.54, -9.2], [-0.71, -9.2]], 1.25);
 
     pub fn new(width: f32, height: f32) -> Self {
