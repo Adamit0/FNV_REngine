@@ -119,6 +119,26 @@ fn a_form_is_translated_in_headers_labels_and_fields() {
 }
 
 #[test]
+fn form_translation_resumes_after_extended_and_empty_fields() {
+    let fields = |id: u32| {
+        let mut body = sub(b"XXXX", &65_536u32.to_le_bytes());
+        let mut extended = vec![0; 65_536];
+        extended[..4].copy_from_slice(&id.to_le_bytes());
+        body.extend(sub(b"CNTO", &extended));
+        body.extend(sub(b"NAME", &[]));
+        body.extend(sub(b"NAME", &id.to_le_bytes()));
+        // Le dernier champ est coupé, ses octets doivent rester intacts.
+        body.extend(sub(b"NAME", &0x0100_0001u32.to_le_bytes()));
+        body.pop();
+        body
+    };
+    let mut body = fields(0x0100_0001);
+    let source = Source { data: &[], ranks: vec![Some(0), Some(2)] };
+    source.translate(b"REFR", &mut body);
+    assert!(body == fields(0x0200_0001));
+}
+
+#[test]
 fn every_kind_of_field_is_translated() {
     let source = Source { data: &[], ranks: vec![Some(0), Some(3)] };
     let translated = |record: &[u8; 4], sig: &[u8; 4], data: &[u8]| {

@@ -489,25 +489,29 @@ fn places(record: &[u8], sub: &[u8], len: usize) -> Places {
 }
 
 /// Appelle `act` sur chaque FormID d'un record.
-fn each_form(record: &[u8], body: &mut [u8], mut act: impl FnMut(&mut [u8; 4])) {
-    // Où sont les sous-records : leur parcours est celui de tout le lecteur, `XXXX` compris, et il
-    // emprunte le corps ; on n'en garde donc que les bornes.
-    let start = body.as_ptr() as usize;
-    let spans: Vec<([u8; 4], usize, usize)> = subrecords(body)
-        .map(|(sig, data)| ([sig[0], sig[1], sig[2], sig[3]], data.as_ptr() as usize - start, data.len()))
-        .collect();
-    for (sig, from, len) in spans {
-        let data = &mut body[from..from + len];
+fn each_form(record: &[u8], mut body: &mut [u8], mut act: impl FnMut(&mut [u8; 4])) {
+    // Le lecteur consomme aussi l'éventuel `XXXX`. Détacher un champ à la fois
+    // évite d'allouer un tableau de bornes à chaque record des extensions.
+    loop {
+        let mut fields = subrecords(body);
+        let Some((sig, bytes)) = fields.next() else { break };
+        let len = bytes.len();
+        let forms = places(record, sig, len);
+        let condition = sig == b"CTDA";
+        let end = fields.pos;
+        let (field, rest) = body.split_at_mut(end);
+        body = rest;
+        let data = &mut field[end - len..];
         let mut at = |data: &mut [u8], offset: usize| {
             if let Some(raw) = data.get_mut(offset..).and_then(|rest| rest.first_chunk_mut::<4>()) {
                 act(raw);
             }
         };
-        match places(record, &sig, len) {
+        match forms {
             Places::None => {}
             Places::At(offsets) => {
                 // Un `CTDA` se compare à une constante, ou à une globale si son bit 2 le dit.
-                if &sig == b"CTDA" && data.first().is_some_and(|head| head & 4 != 0) {
+                if condition && data.first().is_some_and(|head| head & 4 != 0) {
                     at(data, 4);
                 }
                 offsets.iter().for_each(|&offset| at(data, offset));
