@@ -1,5 +1,13 @@
 # REngine pour Windows et Linux x64
 
+## Visée V.A.T.S., blessures et soins
+
+[Préversion v0.3.0-vats.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-vats.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/d99d9662bdd52417c0227289eafaecd375ce0b6e) · [Guide de deux pages](v0.3.0-vats.1/REngine-VATS.pdf)
+
+Dans le dossier `v0.3.0-vats.1`, choisis [Windows x64](v0.3.0-vats.1/REngine-VATS-Windows-x64.zip) ou [Linux x64](v0.3.0-vats.1/REngine-VATS-Linux-x64.tar.gz). Extrais l’archive, puis ouvre **LIRE-MOI.txt**. La commande « Dans le casino » permet de viser un membre à la fois et de prévoir combien de tirs autorisent les PA et le chargeur. « Chez le médecin » montre les effets d’une trousse sur les six jauges du Pip-Boy.
+
+La visée est une prévisualisation. Les blessures surviennent lors du combat en temps réel. La file de tirs et la caméra d’attaque restent à réaliser. Exécutables non signés, destinés aux essais avec ta propre installation du jeu. Le programme Windows a été contrôlé sous Wine. La version Linux demande glibc 2.39 ou plus récente et libasound.so.2.
+
 ## Impacts, collisions et chargement des zones
 
 [Préversion v0.3.0-impacts.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-impacts.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/97de7e48978fe432030294cd6bb5762914164695)
