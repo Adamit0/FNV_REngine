@@ -280,6 +280,29 @@ impl CollisionWorld {
         best
     }
 
+    /// Relève les triangles qui passent à moins de `reach` de `at`, dans le monde.
+    ///
+    /// Pour ce qui interroge le même coin de décor des centaines de fois de suite : un corps qui tombe
+    /// palpe une quarantaine de points, huit fois par image, et rouvrir chaque coque à chaque fois
+    /// coûterait cent fois la chute.
+    pub fn triangles_near(&self, at: [f32; 3], reach: f32, out: &mut Vec<[[f32; 3]; 3]>) {
+        self.for_each_nearby(at, reach, |shape, body| {
+            let placed = |v: [f32; 3]| -> [f32; 3] {
+                std::array::from_fn(|r| dot(body.rotation[r], v) * body.scale + body.position[r])
+            };
+            for triangle in &shape.triangles {
+                let corners = triangle.map(|i| placed(shape.vertices[i as usize]));
+                let close = (0..3).all(|a| {
+                    let (low, high) = corners.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c[a]), h.max(c[a])));
+                    low <= at[a] + reach && high >= at[a] - reach
+                });
+                if close {
+                    out.push(corners);
+                }
+            }
+        });
+    }
+
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);

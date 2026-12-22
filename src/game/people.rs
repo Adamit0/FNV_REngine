@@ -1087,6 +1087,25 @@ impl Crowd {
         changed
     }
 
+    /// Repose un mort là où sa chute l'a mené. Il n'est plus assis nulle part.
+    pub fn lay(&mut self, number: usize, position: [f32; 3]) {
+        self.release(number);
+        let who = &mut self.people[number];
+        who.position = position;
+        who.speed = 0.0;
+        (who.ground, who.rejoin, who.hunting) = (None, None, None);
+        who.path.clear();
+    }
+
+    /// Tous les morts le sont depuis toujours : voir [`Presence::Fallen`].
+    pub fn lay_the_dead(&mut self) {
+        for person in &mut self.people {
+            if let Presence::Fallen(since) = &mut person.presence {
+                *since = f32::INFINITY;
+            }
+        }
+    }
+
     /// Dit dans quel état les scripts ont mis cet habitant.
     pub fn set_mobility(&mut self, number: usize, limp: Option<Limp>, stride: f32) {
         if let Some(person) = self.people.get_mut(number) {

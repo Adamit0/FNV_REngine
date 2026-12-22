@@ -28,6 +28,7 @@ use std::sync::Arc;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
+pub mod laid;
 pub mod load_order;
 pub mod magic;
 pub mod map;
@@ -1194,6 +1195,10 @@ pub struct Weapon {
     /// La séquence de rechargement (`DNAM`+15) : 0 pour `ReloadA`, 1 pour `ReloadB`, et ainsi de
     /// suite. Le fusil à vermines recharge avec `ReloadM` (12).
     pub reload_anim: u8,
+    /// La force dont une mort projette le corps (`DNAM`+180, « Kill Impulse ») : 4 pour le 9 mm, 25
+    /// pour le fusil à pompe de chasse, 45 pour le fusil antimatériel. 185 armes sur 262 la
+    /// laissent à zéro : elle se déduit alors des dégâts (`fDeathForce…`).
+    pub kill_impulse: f32,
 }
 
 fn parse_weapon(body: &[u8]) -> Weapon {
@@ -1227,6 +1232,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         first_person: form(b"WNAM"),
         attack_anim: dnam.get(41).copied().unwrap_or(255),
         reload_anim: byte(dnam, 15),
+        kill_impulse: float(180),
     }
 }
 
@@ -1530,6 +1536,8 @@ pub struct EsmStats {
 
 #[derive(Default)]
 pub struct EsmContents {
+    /// La pose des corps que le plugin pose déjà tombés, par référence.
+    pub laid: HashMap<u32, laid::Laid>,
     /// Objets de base indexés par FormID.
     pub base_objects: HashMap<u32, BaseObject>,
     /// Les arbres SpeedTree, par modèle.
@@ -2528,6 +2536,9 @@ fn parse_sources(
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
                 {
+                    if let Some(laid) = laid::Laid::parse(body, &reference).filter(|_| sig != b"REFR") {
+                        out.laid.insert(form_id, laid);
+                    }
                     match (in_interior, sig) {
                         (true, b"REFR") => {
                             out.stats.references_interior += 1;

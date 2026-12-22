@@ -33,6 +33,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub mod camera;
+pub mod ragdoll;
 pub mod refine;
 
 /// Version NIF attendue : 20.2.0.7, encodée « un octet par nombre de version ».

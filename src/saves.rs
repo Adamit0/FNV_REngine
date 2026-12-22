@@ -1033,6 +1033,9 @@ impl App {
             // Les commandes peuvent viser avant la première image. Un acteur que la
             // sauvegarde a réactivé doit déjà figurer parmi les habitants de la scène.
             self.scene.sync_cast(r, self.dialogue.as_ref());
+            if let Some(cast) = self.scene.cast_here() {
+                cast.lay_the_dead();
+            }
         }
         self.restore_seat(s.seat);
         self.last_frame = Instant::now();

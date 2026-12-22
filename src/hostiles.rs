@@ -466,13 +466,16 @@ impl App {
         if target != player {
             // Projectile par projectile : l'armure de la cible retient sa part de chacun, et une
             // décharge de chevrotine ne se résume pas à une seule grosse balle.
+            let mut worst = 0.0f32;
             for shot in 0..landed as u32 {
                 let dealt = machine.strike(target, actor, attack.weapon, attack.damage);
+                worst = worst.max(dealt);
                 if let Some(p) = part(shot) {
                     machine.wound(target, p, dealt, attack.weapon, actor);
                 }
             }
             self.resident_wound(aim, raise(feet));
+            self.shove(target, aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), attack.weapon, worst);
             return;
         }
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
@@ -490,6 +493,7 @@ impl App {
         let character = &mut self.character;
         if damage > 0. {
             self.hud_events.hit(feet, self.player.feet);
+            self.avatar.shove(aim, crate::corpses::push(&self.scene.contents, attack.weapon, per_shot, raise(feet), aim));
         }
         character.health = (character.health - damage).max(0.0);
         println!(

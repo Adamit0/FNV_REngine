@@ -109,6 +109,7 @@ impl App {
         // La caméra peut tourner autour du joueur : le corps, lui, regarde où il regardait.
         let body = played.unwrap_or(yaw - self.orbit);
         self.avatar.step(velocity, body, dt);
+        self.avatar.tumble(feet, body, velocity, dt, self.scene.surroundings());
         self.avatar.show(renderer, feet, body);
         if played.is_some() {
             // Le corps s'anime déjà, mais sa tête boucherait la vue tant qu'elle part de ses yeux.

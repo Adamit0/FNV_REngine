@@ -240,6 +240,7 @@ impl App {
                 Struck::Reference(target, distance) => {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
                     let damage = self.scene.machine.hit(target, player, form);
+                    self.shove(target, std::array::from_fn(|k| eye[k] + direction[k] * distance), direction, form, damage);
                     if damage > 0. && !self.scene.machine.is_dead(target) {
                         let pose = poses.entry(target).or_insert_with(|| {
                             let base = self.scene.machine.base_of(target);

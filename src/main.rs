@@ -56,6 +56,7 @@
 
 mod acting;
 mod arms;
+mod corpses;
 mod death;
 mod hostiles;
 mod impacts;
@@ -3825,6 +3826,7 @@ impl App {
                 // décide de qui est de service — les paquets d'IA du plugin ont des horaires.
                 let hour = self.scene.sky.hour();
                 self.scene.sync_cast(renderer, self.dialogue.as_ref());
+                self.scene.tumble(renderer.camera().position, dt);
                 if let Some(cast) = self.scene.cast.as_mut() {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
@@ -3832,6 +3834,7 @@ impl App {
                 // Sous un toit, ce sont les habitants de la pièce qui respirent, et eux seuls.
                 let hour = self.scene.sky.hour();
                 self.scene.sync_cast(renderer, self.dialogue.as_ref());
+                self.scene.tumble(renderer.camera().position, dt);
                 if let Some(cast) = self.scene.cast_here() {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
