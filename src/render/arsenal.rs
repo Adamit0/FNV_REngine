@@ -54,7 +54,7 @@ pub struct Swing {
 }
 
 impl Cast {
-    fn resident(&self, reference: u32) -> Option<usize> {
+    pub(super) fn resident(&self, reference: u32) -> Option<usize> {
         self.crowd.people().iter().position(|who| who.reference == reference && reference != 0)
     }
 

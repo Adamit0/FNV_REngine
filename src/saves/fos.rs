@@ -541,6 +541,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         grounded: false,
         question: None,
         in_bed: false,
+        bed_pose: (0, 0, 0.0),
         name_entry: None,
         center: None,
         world: "WastelandNV".into(),

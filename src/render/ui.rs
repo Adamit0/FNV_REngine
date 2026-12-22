@@ -154,6 +154,8 @@ pub struct DrawList {
     commands: Vec<(Command, Option<Rect>)>,
     hud: Option<(std::ops::Range<usize>, [f32; 3])>,
     clip: Option<Rect>,
+    /// Les commandes étirées en hauteur, depuis quelle ordonnée et de combien.
+    tall: Option<(std::ops::Range<usize>, f32, f32)>,
 }
 
 impl DrawList {
@@ -161,6 +163,15 @@ impl DrawList {
         self.commands.clear();
         self.hud = None;
         self.clip = None;
+        self.tall = None;
+    }
+
+    /// Étire en hauteur ce que `draw` demande, lettres comprises, à partir de l'ordonnée `top`.
+    pub fn stretched<T>(&mut self, top: f32, factor: f32, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let start = self.commands.len();
+        let made = draw(self);
+        self.tall = Some((start..self.commands.len(), top, factor));
+        made
     }
 
     /// Le dialogue ou la console qui suivent sont hors de cette plage.
@@ -439,6 +450,7 @@ impl UiRenderer {
                 _ => [0.; 4],
             };
             self.clip = *clip;
+            let first = self.vertices.len();
             match command {
                 Command::Rect { rect, color } => {
                     let white = self.white.clone();
@@ -453,6 +465,15 @@ impl UiRenderer {
                 }
                 Command::Text { rect, text, font, color, align, wrap, scale } => {
                     self.push_text(assets, *rect, text, *font, *color, *align, *wrap, *scale, canvas);
+                }
+            }
+            if let Some((range, top, factor)) = &list.tall
+                && range.contains(&index)
+            {
+                // En coordonnées normalisées, le haut de l'écran est à 1.
+                let top = 1.0 - top / canvas[1] * 2.0;
+                for vertex in &mut self.vertices[first..] {
+                    vertex.position[1] = top + (vertex.position[1] - top) * factor;
                 }
             }
         }

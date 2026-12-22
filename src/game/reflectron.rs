@@ -24,11 +24,20 @@
 //! - les noms des catégories, dans les réglages : `sRSMRace`, `sRSMSex`, `sRSMHair`,
 //!   `sRSMFacialHair`, `sRSMEyeColor`.
 //!
-//! Ne sont pas encore là : les curseurs du visage (forme, teinte, âge), qui passent par les
-//! commandes de FaceGen (`si.ctl`), la couleur des cheveux, dont le jeu range les seize teintes
-//! dans son exécutable et non dans le plugin, et le tirage aléatoire.
+//! - les visages prédéfinis : 80 `NPC_` marqués pour cela (bit 2 d'`ACBS`), dix par ethnie et par
+//!   sexe ;
+//! - les noms des curseurs de forme et de teinte, dont les directions sont dans un fichier de
+//!   FaceGen (voir [`controls`]).
+//!
+//! Les quatre boutons de l'appareil sont quatre pages qu'on parcourt dans l'ordre — « 4. Style » est
+//! la dernière —, d'où les deux boutons du panneau : « Retour », et « Suivant » ou « OK ».
+//!
+//! L'âge n'est pas encore là : il passe par des moyennes que `si.ctl` range après les curseurs.
 
-use super::pipboy::Row;
+pub mod controls;
+
+use controls::Controls;
+
 use super::tile::draw::HotSpot;
 use super::tile::{TileId, Tiles};
 use crate::formats::esm::{choice, Actor, EsmContents, FaceGen};
@@ -42,11 +51,8 @@ const BROWS: [u32; 2] = [0x000B_5BEA, 0x000B_6DE4];
 
 /// Numéro de zone cliquable du bouton « Retour », après ceux des lignes.
 pub const BACK: usize = 1_000;
-/// Numéro de zone cliquable du bouton « OK ».
-pub const DONE: usize = 1_001;
-
-/// Hauteur d'une ligne de la liste (`height` du gabarit).
-const ROW: f32 = 36.0;
+/// Numéro de zone cliquable du bouton « Suivant » ou « OK ».
+pub const NEXT: usize = 1_001;
 
 /// Ce qu'on choisit au Reflectron.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -60,22 +66,6 @@ pub enum Category {
 
 impl Category {
     pub const ALL: [Category; 5] = [Category::Race, Category::Sex, Category::Hair, Category::FacialHair, Category::Eyes];
-
-    /// Le réglage qui la nomme, et le nom à défaut.
-    fn label(self) -> (&'static str, &'static str) {
-        match self {
-            Category::Race => ("sRSMRace", "Ethnie"),
-            Category::Sex => ("sRSMSex", "Sexe"),
-            Category::Hair => ("sRSMHair", "Style"),
-            Category::FacialHair => ("sRSMFacialHair", "Pilosité faciale"),
-            Category::Eyes => ("sRSMEyeColor", "Couleur des yeux"),
-        }
-    }
-
-    pub fn name(self, esm: &EsmContents) -> String {
-        let (setting, fallback) = self.label();
-        esm.text(setting, fallback).to_string()
-    }
 }
 
 /// L'apparence du joueur : ce que le Reflectron change sur son record.
@@ -227,28 +217,143 @@ pub fn apply(esm: &EsmContents, appearance: &mut Appearance, category: Category,
     }
 }
 
+/// Une page du Reflectron. Les quatre premières sont les boutons de l'appareil, qu'on parcourt
+/// dans l'ordre ; les autres s'ouvrent depuis elles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Page {
+    #[default]
+    Sex,
+    Race,
+    Face,
+    Hair,
+    HairStyle,
+    HairColor,
+    FacialHair,
+    Eyes,
+    /// Les parties du visage à modeler, puis les curseurs de l'une d'elles.
+    Shape,
+    ShapePart(u8),
+    /// Les parties à teinter, puis les curseurs de l'une d'elles.
+    Tone,
+    TonePart(u8),
+}
+
+impl Page {
+    /// Dans l'ordre des boutons, de gauche à droite.
+    pub const TABS: [Page; 4] = [Page::Sex, Page::Race, Page::Face, Page::Hair];
+
+    fn parent(self) -> Option<Page> {
+        match self {
+            Page::Sex | Page::Race | Page::Face | Page::Hair => None,
+            Page::HairStyle | Page::HairColor | Page::FacialHair => Some(Page::Hair),
+            Page::Eyes | Page::Shape | Page::Tone => Some(Page::Face),
+            Page::ShapePart(_) => Some(Page::Shape),
+            Page::TonePart(_) => Some(Page::Tone),
+        }
+    }
+
+    /// Le bouton allumé quand cette page est ouverte, par son rang.
+    pub fn tab(self) -> usize {
+        let mut page = self;
+        while let Some(parent) = page.parent() {
+            page = parent;
+        }
+        Page::TABS.iter().position(|&tab| tab == page).unwrap_or(0)
+    }
+
+    /// Le choix que fait la page, si elle en propose une liste.
+    fn category(self) -> Option<Category> {
+        Some(match self {
+            Page::Sex => Category::Sex,
+            Page::Race => Category::Race,
+            Page::HairStyle => Category::Hair,
+            Page::FacialHair => Category::FacialHair,
+            Page::Eyes => Category::Eyes,
+            _ => return None,
+        })
+    }
+
+    fn name(self, esm: &EsmContents) -> String {
+        let (setting, fallback) = match self {
+            Page::Sex => ("sRSMSex", "Sexe"),
+            Page::Race => ("sRSMRace", "Ethnie"),
+            Page::Face => ("sRSMFace", "Visage"),
+            Page::Hair => ("sRSMHair", "Style"),
+            Page::HairStyle => ("sRSMHairStyle", "Style de cheveux"),
+            Page::HairColor => ("sRSMHairColor", "Coul. de cheveux"),
+            Page::FacialHair => ("sRSMFacialHair", "Pilosité faciale"),
+            Page::Eyes => ("sRSMEyeColor", "Couleur des yeux"),
+            Page::Shape => ("sShape", "Forme"),
+            Page::Tone => ("sTone", "Ton"),
+            Page::ShapePart(part) => controls::PARTS.get(usize::from(part)).map_or(("", ""), |p| (p.0, p.1)),
+            Page::TonePart(part) => controls::TONES.get(usize::from(part)).map_or(("", ""), |p| (p.0, p.1)),
+        };
+        esm.text(setting, fallback).to_string()
+    }
+}
+
+/// Ce qu'un curseur règle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Knob {
+    Preset,
+    HairColor(usize),
+    Shape(usize),
+    Tone(usize),
+}
+
+/// Ce que fait une ligne.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Deed {
+    Open(Page),
+    Choose(Category, u32),
+    Slide(Knob),
+    Random,
+}
+
+/// Les bornes d'un curseur, où il en est, et de combien il avance d'une flèche.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slider {
+    pub value: f32,
+    pub low: f32,
+    pub high: f32,
+    step: f32,
+}
+
+impl Slider {
+    /// Combien de pas d'un bout à l'autre.
+    pub fn steps(&self) -> f32 {
+        (self.high - self.low) / self.step
+    }
+}
+
 /// Le Reflectron ouvert : l'apparence en cours et où en est la liste.
-#[derive(Debug, Clone)]
 pub struct Reflectron {
     pub appearance: Appearance,
-    /// La catégorie ouverte, ou `None` pour la liste des catégories.
-    pub category: Option<Category>,
-    /// Ligne choisie dans la liste montrée.
+    pub page: Page,
+    /// Ligne choisie dans la page montrée.
     pub cursor: usize,
-    /// Ligne choisie dans la liste des catégories, pour y revenir.
-    top: usize,
+    /// Le visage prédéfini d'où l'on part, tant qu'on ne l'a pas retouché.
+    preset: Option<usize>,
+    controls: Controls,
+    /// Le hasard des visages tirés au sort.
+    seed: u64,
     /// Ouvert par une quête, qui attend la fermeture pour reprendre.
     pub quest: bool,
 }
 
-/// Le menu ne change que les cinq choix. Le visage de départ reste sur
-/// la fiche tant qu'on n'a pas validé. Une ligne peut changer de rang
-/// d'une langue à l'autre, d'où la valeur survolée.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// Une saisie en cours, pour la sauvegarde. Le visage de départ reste sur la fiche tant qu'on n'a
+/// pas validé. `values` est ce que retenaient les parties d'avant les curseurs : l'ethnie, le sexe,
+/// la coiffure, la barbe et les yeux.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Edit {
-    values: [u32; Category::ALL.len()],
-    category: Category,
-    focus: Option<u32>,
+    #[serde(default)]
+    appearance: Option<Appearance>,
+    #[serde(default)]
+    page: Page,
+    #[serde(default)]
+    cursor: usize,
+    #[serde(default, skip_serializing)]
+    values: Option<[u32; Category::ALL.len()]>,
 }
 
 /// Ce qu'un geste a fait.
@@ -260,128 +365,446 @@ pub enum Outcome {
     /// L'apparence a changé : la tête est à refaire.
     Changed,
     Closed,
+    /// La dernière page est validée : on referme.
+    Done,
+}
+
+/// Les visages que le plugin propose pour cette ethnie et ce sexe : dix de chaque.
+fn presets(esm: &EsmContents, appearance: &Appearance) -> Vec<u32> {
+    let fits = |a: &Actor| a.preset && a.race == appearance.race && a.female == appearance.female && a.face.is_some();
+    let mut found: Vec<u32> = esm.actors.iter().filter(|(_, a)| fits(a)).map(|(&form, _)| form).collect();
+    found.sort_unstable();
+    found
 }
 
 impl Reflectron {
-    pub(crate) fn edit(&self, esm: &EsmContents) -> Edit {
-        let category = self.category.unwrap_or_else(|| {
-            Category::ALL.get(self.cursor).copied().unwrap_or(Category::Race)
-        });
-        Edit {
-            values: Category::ALL.map(|c| current(&self.appearance, c)),
-            category,
-            focus: self.category.and_then(|c| {
-                options(esm, &self.appearance, c).get(self.cursor).map(|row| row.1)
-            }),
-        }
+    pub(crate) fn edit(&self) -> Edit {
+        Edit { appearance: Some(self.appearance.clone()), page: self.page, cursor: self.cursor, values: None }
     }
 
     pub(crate) fn resume(&mut self, esm: &EsmContents, edit: Edit) {
+        // Une valeur que le plugin n'a plus cède la place à celle de la fiche.
+        let own = self.appearance.clone();
+        let wanted = match (edit.appearance, edit.values) {
+            (Some(appearance), _) => {
+                let wanted = Category::ALL.map(|c| current(&appearance, c));
+                self.appearance = Appearance { race: own.race, female: own.female, hair: own.hair, eyes: own.eyes, beard: own.beard, ..appearance };
+                wanted
+            }
+            (None, Some(values)) => values,
+            (None, None) => return,
+        };
         // L'ethnie et le sexe précèdent les choix qui en dépendent.
-        for (kind, id) in Category::ALL.into_iter().zip(edit.values) {
-            if current(&self.appearance, kind) != id
-                && options(esm, &self.appearance, kind).iter().any(|row| row.1 == id)
-            {
+        for (kind, id) in Category::ALL.into_iter().zip(wanted) {
+            if current(&self.appearance, kind) != id && options(esm, &self.appearance, kind).iter().any(|row| row.1 == id) {
                 apply(esm, &mut self.appearance, kind, id);
             }
         }
-        self.cursor = Category::ALL.iter().position(|&c| c == edit.category).unwrap_or(0);
-        if let Some(id) = edit.focus && self.press(esm, self.cursor) == Outcome::Opened
-            && let Some(row) = options(esm, &self.appearance, edit.category).iter().position(|o| o.1 == id)
-        {
-            self.cursor = row;
+        self.page = edit.page;
+        if self.lines(esm).is_empty() {
+            self.page = Page::TABS[edit.page.tab()];
+        }
+        self.cursor = edit.cursor.min(self.lines(esm).len().saturating_sub(1));
+    }
+
+    pub fn new(appearance: Appearance, controls: Controls, quest: bool) -> Self {
+        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let seed = clock.map_or(1, |t| t.as_nanos() as u64) | 1;
+        Self { appearance, page: Page::Sex, cursor: 0, preset: None, controls, seed, quest }
+    }
+
+    /// Les lignes de la page montrée : leur nom, et ce qu'elles font.
+    fn lines(&self, esm: &EsmContents) -> Vec<(String, Deed)> {
+        let link = |page: Page| (page.name(esm), Deed::Open(page));
+        let text = |setting: &str, fallback: &str| esm.text(setting, fallback).to_string();
+        if let Some(category) = self.page.category() {
+            let options = options(esm, &self.appearance, category);
+            return options.into_iter().map(|(name, value)| (name, Deed::Choose(category, value))).collect();
+        }
+        match self.page {
+            Page::Hair => {
+                let mut lines = vec![link(Page::HairStyle), link(Page::HairColor)];
+                if !options(esm, &self.appearance, Category::FacialHair).is_empty() {
+                    lines.push(link(Page::FacialHair));
+                }
+                lines
+            }
+            Page::HairColor => [("sRSMRedAbbrev", "R :"), ("sRSMGreenAbbrev", "V :"), ("sRSMBlueAbbrev", "B :")]
+                .into_iter()
+                .enumerate()
+                .map(|(channel, (setting, fallback))| (text(setting, fallback), Deed::Slide(Knob::HairColor(channel))))
+                .collect(),
+            Page::Face => {
+                let mut lines = Vec::new();
+                if !presets(esm, &self.appearance).is_empty() {
+                    lines.push((text("sRSMPreset", "Sél. :"), Deed::Slide(Knob::Preset)));
+                    lines.push((text("sRSMRandomize", "Aléatoire"), Deed::Random));
+                }
+                if !self.controls.shape.is_empty() {
+                    lines.extend([link(Page::Shape), link(Page::Tone)]);
+                }
+                lines.push(link(Page::Eyes));
+                lines
+            }
+            Page::Shape => (0..controls::PARTS.len()).map(|part| link(Page::ShapePart(part as u8))).collect(),
+            Page::Tone => {
+                // La barbe rasée de près, dernière de la liste, ne se propose qu'aux hommes.
+                let count = controls::TONES.len() - usize::from(self.appearance.female);
+                (0..count).map(|part| link(Page::TonePart(part as u8))).collect()
+            }
+            Page::ShapePart(part) => {
+                let sliders = controls::shapes(esm, &self.controls, usize::from(part));
+                sliders.into_iter().map(|(rank, name)| (name, Deed::Slide(Knob::Shape(rank)))).collect()
+            }
+            Page::TonePart(part) => {
+                let sliders = controls::tones(esm, &self.controls, usize::from(part));
+                sliders.into_iter().map(|(rank, name)| (name, Deed::Slide(Knob::Tone(rank)))).collect()
+            }
+            _ => Vec::new(),
         }
     }
 
-    pub fn new(appearance: Appearance, quest: bool) -> Self {
-        Self { appearance, category: None, cursor: 0, top: 0, quest }
+    fn slider(&self, esm: &EsmContents, knob: Knob) -> Slider {
+        let (value, low, high, step) = match knob {
+            Knob::Preset => (self.preset.map_or(0.0, |p| p as f32 + 1.0), 0.0, presets(esm, &self.appearance).len() as f32, 1.0),
+            Knob::HairColor(channel) => (f32::from(self.appearance.hair_color.unwrap_or_default()[channel]), 0.0, 255.0, 5.0),
+            Knob::Shape(rank) => (self.controls.shape[rank].value(&self.appearance.shape), -controls::REACH, controls::REACH, 0.5),
+            Knob::Tone(rank) => (self.controls.tone[rank].value(&self.appearance.tint), -controls::REACH, controls::REACH, 0.5),
+        };
+        Slider { value: value.clamp(low, high), low, high, step }
     }
 
-    fn count(&self, esm: &EsmContents) -> usize {
-        match self.category {
-            None => Category::ALL.len(),
-            Some(category) => options(esm, &self.appearance, category).len(),
+    /// Le curseur de cette ligne, si elle en a un.
+    pub fn slider_of(&self, esm: &EsmContents, row: usize) -> Option<Slider> {
+        match self.lines(esm).get(row)?.1 {
+            Deed::Slide(knob) => Some(self.slider(esm, knob)),
+            _ => None,
         }
+    }
+
+    /// Mène le curseur de cette ligne à `value`, arrondi à son pas.
+    pub fn slide(&mut self, esm: &EsmContents, row: usize, value: f32) -> Outcome {
+        let Some(&(_, Deed::Slide(knob))) = self.lines(esm).get(row) else { return Outcome::Nothing };
+        self.cursor = row;
+        let slider = self.slider(esm, knob);
+        let value = ((value / slider.step).round() * slider.step).clamp(slider.low, slider.high);
+        if (value - slider.value).abs() < slider.step * 0.5 {
+            return Outcome::Nothing;
+        }
+        match knob {
+            Knob::Preset => return self.take_preset(esm, (value as usize).max(1) - 1),
+            Knob::HairColor(channel) => {
+                self.appearance.hair_color.get_or_insert_default()[channel] = value as u8;
+            }
+            Knob::Shape(rank) => self.controls.shape[rank].set(&mut self.appearance.shape, value),
+            Knob::Tone(rank) => self.controls.tone[rank].set(&mut self.appearance.tint, value),
+        }
+        if !matches!(knob, Knob::HairColor(_)) {
+            self.preset = None;
+        }
+        Outcome::Changed
+    }
+
+    /// Pousse le curseur de cette ligne de quelques pas.
+    pub fn nudge(&mut self, esm: &EsmContents, row: usize, steps: f32) -> Outcome {
+        match self.slider_of(esm, row) {
+            // Le premier pas depuis un curseur entre deux crans le mène au cran, et pas au suivant.
+            Some(slider) => self.slide(esm, row, slider.value + steps * slider.step),
+            None => Outcome::Nothing,
+        }
+    }
+
+    /// Prend un visage prédéfini : ses traits et son teint. Les cheveux et les yeux restent.
+    fn take_preset(&mut self, esm: &EsmContents, number: usize) -> Outcome {
+        let presets = presets(esm, &self.appearance);
+        let Some(face) = presets.get(number).and_then(|form| esm.actors[form].face.clone()) else { return Outcome::Nothing };
+        if self.preset == Some(number) {
+            return Outcome::Nothing;
+        }
+        self.preset = Some(number);
+        self.appearance.shape = face.shape;
+        self.appearance.asymmetry = face.asymmetry;
+        self.appearance.tint = face.tint;
+        Outcome::Changed
+    }
+
+    /// Un nombre au hasard dans [0, 1[ (xorshift).
+    fn chance(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Un visage au hasard : un point entre trois visages prédéfinis. Des coefficients tirés un à
+    /// un donneraient des monstres, là où un mélange de visages reste un visage.
+    fn randomize(&mut self, esm: &EsmContents) -> Outcome {
+        let presets = presets(esm, &self.appearance);
+        if presets.is_empty() {
+            return Outcome::Nothing;
+        }
+        let mut face = FaceGen::default();
+        let mut shares: [f32; 3] = std::array::from_fn(|_| self.chance() + 0.05);
+        let total: f32 = shares.iter().sum();
+        shares.iter_mut().for_each(|share| *share /= total);
+        for share in shares {
+            let pick = presets[((self.chance() * presets.len() as f32) as usize).min(presets.len() - 1)];
+            let Some(other) = &esm.actors[&pick].face else { continue };
+            for (to, from) in [(&mut face.shape, &other.shape), (&mut face.asymmetry, &other.asymmetry), (&mut face.tint, &other.tint)] {
+                to.resize(to.len().max(from.len()), 0.0);
+                to.iter_mut().zip(from).for_each(|(to, from)| *to += from * share);
+            }
+        }
+        self.preset = None;
+        self.appearance.shape = face.shape;
+        self.appearance.asymmetry = face.asymmetry;
+        self.appearance.tint = face.tint;
+        Outcome::Changed
     }
 
     pub fn move_cursor(&mut self, esm: &EsmContents, delta: i32) -> Outcome {
-        let count = self.count(esm).max(1) as i32;
+        let count = self.lines(esm).len().max(1) as i32;
         self.cursor = (self.cursor as i32 + delta).rem_euclid(count) as usize;
         Outcome::Moved
     }
 
-    /// Valide la ligne `row` : ouvre une catégorie, ou y fait un choix.
+    /// Ouvre une page, le curseur sur le choix en cours.
+    pub fn open(&mut self, esm: &EsmContents, page: Page) -> Outcome {
+        self.page = page;
+        self.cursor = page.category().map_or(0, |category| {
+            let value = current(&self.appearance, category);
+            options(esm, &self.appearance, category).iter().position(|&(_, v)| v == value).unwrap_or(0)
+        });
+        Outcome::Opened
+    }
+
+    /// Valide la ligne `row` : ouvre une page, ou fait un choix.
     pub fn press(&mut self, esm: &EsmContents, row: usize) -> Outcome {
-        match self.category {
-            None => {
-                let Some(&category) = Category::ALL.get(row) else { return Outcome::Nothing };
-                let options = options(esm, &self.appearance, category);
-                if options.is_empty() {
-                    return Outcome::Nothing;
-                }
-                self.top = row;
-                self.category = Some(category);
-                let value = current(&self.appearance, category);
-                self.cursor = options.iter().position(|&(_, v)| v == value).unwrap_or(0);
-                Outcome::Opened
-            }
-            Some(category) => {
-                let options = options(esm, &self.appearance, category);
-                let Some(&(_, value)) = options.get(row) else { return Outcome::Nothing };
-                self.cursor = row;
+        let Some(&(_, deed)) = self.lines(esm).get(row) else { return Outcome::Nothing };
+        self.cursor = row;
+        match deed {
+            Deed::Open(page) => self.open(esm, page),
+            Deed::Slide(_) => Outcome::Nothing,
+            Deed::Random => self.randomize(esm),
+            Deed::Choose(category, value) => {
                 if current(&self.appearance, category) == value {
                     return Outcome::Nothing;
                 }
                 apply(esm, &mut self.appearance, category, value);
+                // Le teint et les traits vont avec l'ethnie et le sexe : on repart du premier
+                // visage que le plugin leur donne.
+                if matches!(category, Category::Race | Category::Sex) {
+                    self.preset = None;
+                    self.take_preset(esm, 0);
+                }
                 Outcome::Changed
             }
         }
     }
 
-    /// « Retour » : de retour aux catégories.
-    pub fn back(&mut self) -> Outcome {
-        match self.category.take() {
-            Some(_) => {
-                self.cursor = self.top;
-                Outcome::Closed
-            }
-            None => Outcome::Nothing,
+    /// « Retour » : d'où l'on vient, ou le bouton précédent de l'appareil.
+    pub fn back(&mut self, esm: &EsmContents) -> Outcome {
+        let left = self.page;
+        let to = match left.parent() {
+            Some(parent) => parent,
+            None if left.tab() > 0 => Page::TABS[left.tab() - 1],
+            None => return Outcome::Nothing,
+        };
+        self.open(esm, to);
+        if let Some(row) = self.lines(esm).iter().position(|&(_, deed)| deed == Deed::Open(left)) {
+            self.cursor = row;
+        }
+        Outcome::Closed
+    }
+
+    /// « Suivant », ou « OK » sur le dernier bouton de l'appareil.
+    pub fn next(&mut self, esm: &EsmContents) -> Outcome {
+        match Page::TABS.get(self.page.tab() + 1) {
+            Some(&page) => self.open(esm, page),
+            None => Outcome::Done,
         }
     }
 
     /// Ce que l'écran montre.
     pub fn view(&self, esm: &EsmContents) -> ReflectronView {
-        let (header, rows) = match self.category {
-            None => (
-                esm.text("sRSMCustomize", "Personnaliser").to_string(),
-                Category::ALL.iter().map(|c| (c.name(esm), None)).collect(),
-            ),
-            Some(category) => {
-                let value = current(&self.appearance, category);
-                let rows = options(esm, &self.appearance, category).into_iter().map(|(name, v)| (name, Some(v == value))).collect();
-                (category.name(esm), rows)
-            }
-        };
+        let name = self.page.name(esm);
+        let tab = self.page.tab();
+        let rows = self.lines(esm).into_iter().map(|(label, deed)| match deed {
+            Deed::Choose(category, value) => ViewRow { label, chosen: Some(current(&self.appearance, category) == value), slider: None },
+            Deed::Slide(knob) => ViewRow { label, chosen: None, slider: Some(self.slider(esm, knob)) },
+            // Le chevron dit qu'il y a une page derrière, comme dans le jeu.
+            Deed::Open(_) => ViewRow { label: format!("{label} >"), chosen: None, slider: None },
+            Deed::Random => ViewRow { label, chosen: None, slider: None },
+        });
         ReflectronView {
-            header,
-            rows,
+            header: if self.page.parent().is_none() { format!("{}. {name}", tab + 1) } else { name },
+            rows: rows.collect(),
             cursor: self.cursor,
-            back: self.category.map(|_| esm.text("sBack", "Retour").to_string()),
-            done: esm.text("sDone", "OK").to_string(),
+            back: (self.page != Page::Sex).then(|| esm.text("sBack", "Retour").to_string()),
+            next: match tab + 1 == Page::TABS.len() {
+                true => esm.text("sDone", "OK").to_string(),
+                false => esm.text("sNext", "Suivant").to_string(),
+            },
+            tab,
         }
     }
+}
+
+/// Une ligne de l'écran.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ViewRow {
+    pub label: String,
+    /// Pour une option, si c'est le choix en cours.
+    pub chosen: Option<bool>,
+    pub slider: Option<Slider>,
 }
 
 /// Ce que l'écran du Reflectron montre.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReflectronView {
     pub header: String,
-    /// Chaque ligne : son libellé, et pour une option, si c'est le choix en cours.
-    pub rows: Vec<(String, Option<bool>)>,
+    pub rows: Vec<ViewRow>,
     pub cursor: usize,
-    /// Le libellé du bouton « Retour », quand une catégorie est ouverte.
+    /// Le libellé du bouton « Retour », quand on peut revenir.
     pub back: Option<String>,
-    pub done: String,
+    pub next: String,
+    /// Le bouton allumé sur l'appareil.
+    pub tab: usize,
+}
+
+/// Ce que désigne une zone cliquable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hot {
+    Row(usize),
+    /// Les deux flèches d'un curseur, et sa barre de part et d'autre du repère.
+    Less(usize),
+    More(usize),
+    Down(usize),
+    Up(usize),
+    /// Le repère lui-même, qu'on fait glisser.
+    Grip(usize),
+    Back,
+    Next,
+    Tab(usize),
+    /// Le miroir : on y tourne la tête.
+    Mirror,
+}
+
+impl Hot {
+    /// Les menus de la parole se partagent des zones numérotées.
+    fn code(self) -> usize {
+        match self {
+            Hot::Row(row) => row,
+            Hot::Back => BACK,
+            Hot::Next => NEXT,
+            Hot::Mirror => NEXT + 1,
+            Hot::Tab(tab) => NEXT + 10 + tab,
+            Hot::Less(row) => 2_000 + row,
+            Hot::More(row) => 3_000 + row,
+            Hot::Down(row) => 4_000 + row,
+            Hot::Up(row) => 5_000 + row,
+            Hot::Grip(row) => 6_000 + row,
+        }
+    }
+
+    pub fn from_code(code: usize) -> Self {
+        let row = code % 1_000;
+        match code / 1_000 {
+            0 => Hot::Row(code),
+            1 if code == BACK => Hot::Back,
+            1 if code == NEXT => Hot::Next,
+            1 if code == NEXT + 1 => Hot::Mirror,
+            1 => Hot::Tab(code - NEXT - 10),
+            2 => Hot::Less(row),
+            3 => Hot::More(row),
+            4 => Hot::Down(row),
+            5 => Hot::Up(row),
+            _ => Hot::Grip(row),
+        }
+    }
+}
+
+/// Où tombent les parties de l'appareil à l'écran.
+///
+/// Le modèle (`nv_reflectron_ui.nif`) mesure 38 unités de large ; sa face regarde −Y. Tout ce qui
+/// suit a été lu sur ses sommets : le miroir est un trou ovale dans la façade, l'écran un verre
+/// bombé, et les quatre boutons sont alignés sous le miroir. Le cadrage est celui du jeu : dans une
+/// image de 1 521 × 980, l'ovale y va de 385 à 848 et l'écran de 930 à 1 205, soit 27 unités de
+/// haut, centrées un peu à gauche du milieu de l'appareil.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    size: [f32; 2],
+    /// Demi-hauteur du champ, en unités, à la distance de l'appareil.
+    half: f32,
+}
+
+impl Frame {
+    /// Le point de l'appareil qu'on regarde : x vers la droite, z vers le haut.
+    pub const CENTER: [f32; 2] = [-1.2, 0.1];
+    /// De loin, au téléobjectif : de près, l'épaisseur de la façade cacherait le bord du miroir.
+    pub const DISTANCE: f32 = 76.6;
+    /// Milieu et demi-axes de l'ovale.
+    pub const MIRROR: ([f32; 2], [f32; 2]) = ([-5.0, 1.1], [6.3, 8.0]);
+    /// L'écran, et de combien son verre avance vers le joueur.
+    const SCREEN: ([f32; 2], [f32; 2], f32) = ([7.48, -0.2], [3.9, 6.42], 1.9);
+    /// Les boutons, dans l'ordre des pages, et leur rayon.
+    pub const LAMPS: ([[f32; 2]; 4], f32) = ([[-9.14, -9.2], [-6.28, -9.2], [-3.54, -9.2], [-0.71, -9.2]], 1.25);
+
+    pub fn new(width: f32, height: f32) -> Self {
+        let aspect = width / height.max(1.0);
+        // Sur un écran étroit, on recule jusqu'à ce que l'appareil tienne en largeur.
+        Self { size: [width, height], half: (27.0f32).max(38.0 / aspect) / 2.0 }
+    }
+
+    /// Le champ vertical de la caméra, en degrés.
+    pub fn field(&self) -> f32 {
+        2.0 * (self.half / Self::DISTANCE).atan().to_degrees()
+    }
+
+    /// Un rectangle de l'appareil, donné par son milieu et ses demi-côtés, `near` unités devant.
+    fn rect(&self, center: [f32; 2], half: [f32; 2], near: f32) -> Rect {
+        let unit = self.size[1] / (2.0 * self.half) * Self::DISTANCE / (Self::DISTANCE - near);
+        let x = self.size[0] / 2.0 + (center[0] - half[0] - Self::CENTER[0]) * unit;
+        let y = self.size[1] / 2.0 - (center[1] + half[1] - Self::CENTER[1]) * unit;
+        Rect::new(x, y, 2.0 * half[0] * unit, 2.0 * half[1] * unit)
+    }
+
+    /// De combien le menu est plus étiré en hauteur qu'en largeur : le jeu le dessine dans une
+    /// texture qu'il plaque sur le verre, plus haut que large. Sur sa capture, une ligne de 320 sur
+    /// 36 y occupe 270 pixels sur 42.
+    pub const TALL: f32 = 1.39;
+
+    /// Où poser le menu : son panneau, large de 340 et posé par le fichier en (930, 230), sur
+    /// l'écran de l'appareil. Rend l'origine et l'échelle ; l'étirement part du haut du verre.
+    pub fn panel(&self) -> ([f32; 2], f32) {
+        let (center, half, near) = Self::SCREEN;
+        let glass = self.rect(center, half, near);
+        let scale = glass.width / 340.0;
+        ([glass.x - 930.0 * scale, glass.y - PANEL_TOP * scale], scale)
+    }
+
+    /// Le haut du verre, d'où part l'étirement.
+    pub fn top(&self) -> f32 {
+        let (center, half, near) = Self::SCREEN;
+        self.rect(center, half, near).y
+    }
+
+    /// Ce qui se clique hors de l'écran : les boutons et le miroir.
+    fn hot(&self) -> impl Iterator<Item = (Rect, usize)> + '_ {
+        let (lamps, radius) = Self::LAMPS;
+        let lamps = lamps.into_iter().enumerate().map(move |(tab, at)| (self.rect(at, [radius; 2], 0.5), Hot::Tab(tab).code()));
+        lamps.chain([(self.rect(Self::MIRROR.0, Self::MIRROR.1, 0.0), Hot::Mirror.code())])
+    }
+}
+
+/// Où le panneau commence, dans les 960 de haut du fichier.
+const PANEL_TOP: f32 = 230.0;
+
+/// Une ligne affichée : son nœud, et pour un curseur ses zones cliquables.
+struct Item {
+    tile: TileId,
+    height: f32,
+    zones: Vec<(TileId, Hot)>,
 }
 
 /// L'écran du jeu, chargé.
@@ -389,24 +812,28 @@ pub struct ReflectronScreen {
     pub root: TileId,
     panel: TileId,
     header: Option<TileId>,
-    items: Vec<TileId>,
-    shown: Vec<Row>,
+    items: Vec<Item>,
+    /// Ce que montrent les lignes, hors la position des curseurs, qui change sans les refaire.
+    shown: Vec<(String, Option<bool>, bool)>,
     up: Option<TileId>,
     down: Option<TileId>,
     back: Option<TileId>,
-    done: Option<TileId>,
+    next: Option<TileId>,
 }
 
 impl ReflectronScreen {
     pub fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("race_sex_menu.xml")?;
         let panel = tiles.find(root, "RSM_Background")?;
-        // Le fichier pose le panneau en (930, 550), pour 500 unités de haut : lu comme un coin, il
-        // déborderait de 90 sous les 960 de l'écran. Le jeu le dessine comme un menu « rendu »,
-        // dont nous ne savons pas le cadre ; on le centre en hauteur, à la place que le fichier
-        // lui donne en largeur.
-        let height = tiles.num(panel, "height");
-        tiles.set(panel, "y", ((960.0 - height) / 2.0).max(0.0));
+        // Le fichier pose le panneau en (930, 550), pour 500 unités de haut : c'est un menu
+        // « rendu », que le jeu plaque sur l'écran de l'appareil. On le remonte pour qu'il tienne
+        // dans les 960 unités, et `Frame::panel` le met à sa place.
+        tiles.set(panel, "y", PANEL_TOP);
+        // Son fond est l'écran lui-même.
+        tiles.set(panel, "filename", "");
+        // Les deux flèches des curseurs, que le code fournit.
+        tiles.set(root, "user1", "<");
+        tiles.set(root, "user2", ">");
         Some(Self {
             root,
             panel,
@@ -416,8 +843,32 @@ impl ReflectronScreen {
             up: tiles.find(root, "RSM_scroll_up_target"),
             down: tiles.find(root, "RSM_scroll_down_target"),
             back: tiles.find(root, "RSM_back_button"),
-            done: tiles.find(root, "RSM_next_button"),
+            next: tiles.find(root, "RSM_next_button"),
         })
+    }
+
+    fn item(&self, tiles: &mut Tiles, rank: usize, row: &ViewRow) -> Option<Item> {
+        let template = if row.slider.is_some() { "RSM_slider_option_template" } else { "RSM_list_item_template" };
+        let tile = tiles.instantiate(self.panel, template)?;
+        tiles.set(tile, "string", row.label.as_str());
+        let mut zones = Vec::new();
+        if row.slider.is_some() {
+            let parts = [
+                ("RSM_slider_arrow_left", Hot::Less(rank)),
+                ("RSM_slider_arrow_right", Hot::More(rank)),
+                ("RSM_slider_marker", Hot::Grip(rank)),
+                ("RSM_slider_bar_left", Hot::Down(rank)),
+                ("RSM_slider_bar_right", Hot::Up(rank)),
+            ];
+            zones.extend(parts.into_iter().filter_map(|(name, hot)| Some((tiles.find(tile, name)?, hot))));
+        } else {
+            tiles.set(tile, "_selected", match row.chosen {
+                None => 0.0,
+                Some(false) => 1.0,
+                Some(true) => 2.0,
+            });
+        }
+        Some(Item { tile, height: tiles.num(tile, "height").max(1.0), zones })
     }
 
     pub fn update(&mut self, tiles: &mut Tiles, view: &ReflectronView) {
@@ -426,33 +877,18 @@ impl ReflectronScreen {
         tiles.set(self.root, "visible", true);
         tiles.set(self.root, "user0", LIST);
 
-        let rows: Vec<Row> = view
-            .rows
-            .iter()
-            .map(|(label, selected)| {
-                let selected = match selected {
-                    None => 0.0,
-                    Some(false) => 1.0,
-                    Some(true) => 2.0,
-                };
-                Row::new(label.as_str()).with("_selected", selected)
-            })
-            .collect();
+        let rows: Vec<_> = view.rows.iter().map(|row| (row.label.clone(), row.chosen, row.slider.is_some())).collect();
         if self.shown != rows || self.header.is_none() {
-            for item in self.items.drain(..).chain(self.header.take()) {
-                tiles.remove(item);
+            for tile in self.items.drain(..).map(|item| item.tile).chain(self.header.take()) {
+                tiles.remove(tile);
             }
             if let Some(header) = tiles.instantiate(self.panel, "RSM_list_item_template") {
                 tiles.set(header, "_is_header", true);
                 tiles.set(header, "target", false);
                 self.header = Some(header);
             }
-            for row in &rows {
-                let Some(item) = tiles.instantiate(self.panel, "RSM_list_item_template") else { break };
-                tiles.set(item, "string", row.label.as_str());
-                for (name, value) in &row.traits {
-                    tiles.set(item, name, value.clone());
-                }
+            for (rank, row) in view.rows.iter().enumerate() {
+                let Some(item) = self.item(tiles, rank, row) else { break };
                 self.items.push(item);
             }
             self.shown = rows;
@@ -460,48 +896,84 @@ impl ReflectronScreen {
         if let Some(header) = self.header {
             tiles.set(header, "string", view.header.as_str());
             tiles.set(header, "user0", LIST);
-            tiles.set(header, "y", 20.0);
+            tiles.set(header, "y", 29.0);
+        }
+        for (item, slider) in self.items.iter().zip(&view.rows).filter_map(|(item, row)| Some((item, row.slider?))) {
+            tiles.set(item.tile, "user2", slider.low);
+            tiles.set(item.tile, "user3", slider.high);
+            tiles.set(item.tile, "user1", slider.value);
+            // Un visage retouché n'est plus aucun des visages prédéfinis.
+            let shown = match slider.value {
+                0.0 if slider.step == 1.0 => "-".to_string(),
+                // Entre deux traits, un nombre ne dirait rien, et les noms longs prennent la ligne.
+                _ if slider.step < 1.0 => String::new(),
+                value => format!("{value:.0}"),
+            };
+            tiles.set(item.tile, "user5", shown.as_str());
         }
 
         // Le défilement : la ligne choisie reste entre les bornes.
         let top = tiles.num(self.panel, "_top_bound");
-        let bottom = tiles.num(self.panel, "_bot_bound");
-        let visible = (((bottom - top) / ROW).floor() as usize).max(1);
-        let first = view.cursor.saturating_sub(visible - 1).min(self.items.len().saturating_sub(visible));
-        for (index, &item) in self.items.iter().enumerate() {
-            tiles.set(item, "user0", LIST);
-            tiles.set(item, "y", top + (index as f32 - first as f32) * ROW);
-            tiles.set(item, "mouseover", if index == view.cursor { 1.0 } else { 0.0 });
+        let room = tiles.num(self.panel, "_bot_bound") - top;
+        let heights: Vec<f32> = self.items.iter().map(|item| item.height).collect();
+        let (first, last) = window(&heights, view.cursor, room);
+        let above: f32 = heights[..first].iter().sum();
+        let mut y = top - above;
+        for (index, item) in self.items.iter().enumerate() {
+            tiles.set(item.tile, "user0", LIST);
+            tiles.set(item.tile, "y", y);
+            tiles.set(item.tile, "mouseover", if index == view.cursor { 1.0 } else { 0.0 });
+            y += item.height;
         }
         if let Some(up) = self.up {
             tiles.set(up, "visible", first > 0);
         }
         if let Some(down) = self.down {
-            tiles.set(down, "visible", first + visible < self.items.len());
+            tiles.set(down, "visible", last < self.items.len());
         }
         if let Some(back) = self.back {
             tiles.set(back, "string", view.back.as_deref().unwrap_or(""));
             tiles.set(back, "visible", view.back.is_some());
         }
-        if let Some(done) = self.done {
-            tiles.set(done, "string", view.done.as_str());
+        if let Some(next) = self.next {
+            tiles.set(next, "string", view.next.as_str());
         }
     }
 
-    /// Les zones cliquables : chaque ligne par son rang, puis [`BACK`] et [`DONE`].
-    pub fn hot(&self, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
-        let mut out = Vec::new();
+    /// Les zones cliquables, codées par [`Hot`]. Celles d'un curseur passent avant sa ligne, qui
+    /// les contient.
+    pub fn hot(&self, hot: &[HotSpot], frame: &Frame) -> Vec<(Rect, usize)> {
+        let mut fine = Vec::new();
+        let mut rows = Vec::new();
+        let tall = |rect: Rect| Rect::new(rect.x, frame.top() + (rect.y - frame.top()) * Frame::TALL, rect.width, rect.height * Frame::TALL);
         for spot in hot {
-            if let Some(row) = self.items.iter().position(|&item| item == spot.tile) {
-                out.push((spot.rect, row));
+            let zone = self.items.iter().flat_map(|item| &item.zones).find(|zone| zone.0 == spot.tile);
+            if let Some((_, zone)) = zone {
+                // Le repère d'abord : il est posé sur la barre.
+                let at = if matches!(zone, Hot::Grip(_)) { 0 } else { fine.len() };
+                fine.insert(at, (tall(spot.rect), zone.code()));
+            } else if let Some(row) = self.items.iter().position(|item| item.tile == spot.tile) {
+                rows.push((tall(spot.rect), Hot::Row(row).code()));
             } else if Some(spot.tile) == self.back {
-                out.push((spot.rect, BACK));
-            } else if Some(spot.tile) == self.done {
-                out.push((spot.rect, DONE));
+                rows.push((tall(spot.rect), BACK));
+            } else if Some(spot.tile) == self.next {
+                rows.push((tall(spot.rect), NEXT));
             }
         }
-        out
+        fine.into_iter().chain(rows).chain(frame.hot()).collect()
     }
+}
+
+/// Les lignes à montrer dans `room` unités : la première et celle d'après la dernière. La ligne
+/// `cursor` en est toujours, et la liste ne laisse pas de vide en bas quand elle peut le remplir.
+fn window(heights: &[f32], cursor: usize, room: f32) -> (usize, usize) {
+    let fits = |first: usize| {
+        let mut left = room + 0.01;
+        first + heights[first..].iter().take_while(|&&h| { left -= h; left >= 0.0 }).count()
+    };
+    let cursor = cursor.min(heights.len().saturating_sub(1));
+    let first = (0..=cursor).find(|&first| fits(first) > cursor).unwrap_or(cursor);
+    (first, fits(first))
 }
 
 #[cfg(test)]
@@ -539,34 +1011,70 @@ mod tests {
         esm
     }
 
+    fn reflectron(esm: &EsmContents) -> Reflectron {
+        // Deux curseurs de forme et un de teinte, chacun sur son axe.
+        let axis = |rank: usize| (0..3).map(|i| if i == rank { 1.0f32 } else { 0.0 }).collect::<Vec<_>>();
+        let mut file = b"FRCTL001\0\0\0\0\0\0\0\0".to_vec();
+        for size in [3u32, 0, 3, 0] {
+            file.extend(size.to_le_bytes());
+        }
+        for names in [&["Nose - down / up", "Jaw - wide / thin"][..], &[], &["Skin Shade"], &[]] {
+            file.extend((names.len() as u32).to_le_bytes());
+            for (rank, name) in names.iter().enumerate() {
+                axis(rank).iter().for_each(|a| file.extend(a.to_le_bytes()));
+                file.extend((name.len() as u32).to_le_bytes());
+                file.extend(name.as_bytes());
+            }
+        }
+        Reflectron::new(Appearance::of_player(esm).unwrap(), Controls::read(&file).unwrap(), true)
+    }
+
+    /// Le même plugin, avec deux visages prédéfinis pour les hommes blancs et un pour les femmes.
+    fn plugin_with_faces() -> EsmContents {
+        let mut esm = plugin();
+        for (form, female, nose) in [(0x500, false, 4.0), (0x501, false, -4.0), (0x502, true, 1.0)] {
+            let face = FaceGen { shape: vec![nose, 0.0, 0.0], asymmetry: vec![], tint: vec![nose; 3] };
+            esm.actors.insert(form, Actor { race: 0x19, female, preset: true, face: Some(face), ..Actor::default() });
+        }
+        esm.texts.insert("srsmshapeoption01".into(), "Bas/Haut".into());
+        esm
+    }
+
     #[test]
-    fn resuming_the_mirror_keeps_the_selection_and_the_cursor_separate() {
-        let esm = plugin();
-        let initial = Appearance::of_player(&esm).unwrap();
-        let mut before = Reflectron::new(initial.clone(), true);
-        before.press(&esm, 4);
+    fn a_saved_edit_comes_back_where_it_was() {
+        let esm = plugin_with_faces();
+        let mut before = reflectron(&esm);
+        before.open(&esm, Page::Eyes);
         before.press(&esm, 1);
         before.move_cursor(&esm, -1);
-        let saved = serde_json::to_vec(&before.edit(&esm)).unwrap();
-        let mut after = Reflectron::new(initial, true);
+        before.controls.shape[0].set(&mut before.appearance.shape, 2.0);
+        let saved = serde_json::to_vec(&before.edit()).unwrap();
+        let mut after = reflectron(&esm);
         after.resume(&esm, serde_json::from_slice(&saved).unwrap());
-        assert_eq!(after.category, Some(Category::Eyes));
-        assert_eq!(after.cursor, 0);
-        assert_eq!(after.appearance.eyes, 0x201);
-        after.back();
-        assert_eq!(after.cursor, 4);
+        assert_eq!((after.page, after.cursor), (Page::Eyes, 0));
+        assert_eq!(after.appearance, before.appearance);
+        after.back(&esm);
+        assert_eq!(after.page, Page::Face);
+    }
+
+    #[test]
+    fn an_edit_from_before_the_sliders_keeps_its_choices() {
+        let esm = plugin();
+        let old = r#"{"values":[25,0,256,768,513],"category":"Eyes","focus":512}"#;
+        let mut after = reflectron(&esm);
+        after.resume(&esm, serde_json::from_str(old).unwrap());
+        assert_eq!((after.appearance.eyes, after.appearance.beard), (0x201, 0x300));
     }
 
     #[test]
     fn missing_feature_keeps_the_current_one() {
         let mut esm = plugin();
-        let initial = Appearance::of_player(&esm).unwrap();
-        let mut before = Reflectron::new(initial.clone(), false);
-        before.press(&esm, 4);
+        let mut before = reflectron(&esm);
+        before.open(&esm, Page::Eyes);
         before.press(&esm, 1);
-        let edit = before.edit(&esm);
+        let edit = before.edit();
         esm.eye_features.remove(&0x201);
-        let mut after = Reflectron::new(initial, false);
+        let mut after = reflectron(&esm);
         after.resume(&esm, edit);
         assert_eq!(after.appearance.eyes, 0x200);
         assert_eq!(after.cursor, 0);
@@ -606,20 +1114,87 @@ mod tests {
     }
 
     #[test]
-    fn navigating_categories_and_back() {
-        let esm = plugin();
-        let mut reflectron = Reflectron::new(Appearance::of_player(&esm).unwrap(), true);
-        assert_eq!(reflectron.press(&esm, 4), Outcome::Opened);
-        assert_eq!(reflectron.category, Some(Category::Eyes));
-        assert_eq!(reflectron.cursor, 0, "le curseur part du choix en cours");
-        assert_eq!(reflectron.press(&esm, 0), Outcome::Nothing, "déjà choisi");
-        assert_eq!(reflectron.press(&esm, 1), Outcome::Changed);
-        assert_eq!(reflectron.appearance.eyes, 0x201);
-        let view = reflectron.view(&esm);
-        assert_eq!(view.rows[1], ("Vert".to_string(), Some(true)));
-        assert!(view.back.is_some());
-        assert_eq!(reflectron.back(), Outcome::Closed);
-        assert_eq!(reflectron.cursor, 4, "retour sur la catégorie quittée");
-        assert!(reflectron.view(&esm).back.is_none());
+    fn the_four_buttons_follow_each_other() {
+        let esm = plugin_with_faces();
+        let mut it = reflectron(&esm);
+        assert!(it.view(&esm).back.is_none(), "rien avant la première page");
+        assert_eq!(it.back(&esm), Outcome::Nothing);
+        for tab in 1..4 {
+            assert_eq!(it.next(&esm), Outcome::Opened);
+            assert_eq!(it.view(&esm).tab, tab);
+        }
+        assert_eq!(it.view(&esm).header, "4. Style");
+        it.press(&esm, 0);
+        assert_eq!(it.page, Page::HairStyle);
+        assert_eq!(it.view(&esm).tab, 3, "le bouton reste allumé dans ses sous-pages");
+        assert_eq!(it.next(&esm), Outcome::Done);
+        assert_eq!(it.back(&esm), Outcome::Closed);
+        it.press(&esm, 1);
+        it.back(&esm);
+        assert_eq!((it.page, it.cursor), (Page::Hair, 1), "retour sur la ligne quittée");
+    }
+
+    #[test]
+    fn choosing_a_sex_takes_a_face_that_goes_with_it() {
+        let esm = plugin_with_faces();
+        let mut it = reflectron(&esm);
+        assert_eq!(it.press(&esm, 1), Outcome::Changed);
+        assert!(it.appearance.female);
+        assert_eq!(it.appearance.shape, vec![1.0, 0.0, 0.0]);
+        assert_eq!(it.press(&esm, 1), Outcome::Nothing, "déjà choisi");
+    }
+
+    #[test]
+    fn sliders_change_the_face_and_leave_the_preset() {
+        let esm = plugin_with_faces();
+        let mut it = reflectron(&esm);
+        it.open(&esm, Page::Face);
+        assert_eq!(it.nudge(&esm, 0, 1.0), Outcome::Changed, "premier visage prédéfini");
+        assert_eq!(it.appearance.shape[0], 4.0);
+        assert_eq!(it.nudge(&esm, 0, 1.0), Outcome::Changed);
+        assert_eq!(it.appearance.shape[0], -4.0);
+        assert_eq!(it.nudge(&esm, 0, 1.0), Outcome::Nothing, "il n'y en a que deux");
+        it.open(&esm, Page::ShapePart(4));
+        let view = it.view(&esm);
+        assert_eq!(view.rows.len(), 1, "un curseur sans nom ne se montre pas");
+        assert_eq!(it.slide(&esm, 0, 99.0), Outcome::Changed);
+        assert_eq!(it.appearance.shape[0], controls::REACH);
+        it.open(&esm, Page::Face);
+        assert_eq!(it.slider_of(&esm, 0).unwrap().value, 0.0, "ce n'est plus un visage prédéfini");
+        assert_eq!(it.press(&esm, 1), Outcome::Changed, "au hasard");
+        assert!(it.appearance.shape[0].abs() <= 4.0, "entre deux visages : {:?}", it.appearance.shape);
+        it.open(&esm, Page::HairColor);
+        assert_eq!(it.slide(&esm, 2, 200.0), Outcome::Changed);
+        assert_eq!(it.appearance.hair_color, Some([0, 0, 200]));
+    }
+
+    #[test]
+    fn the_list_scrolls_with_lines_of_different_heights() {
+        let sliders = [64.0; 6];
+        assert_eq!(window(&sliders, 0, 256.0), (0, 4));
+        assert_eq!(window(&sliders, 4, 256.0), (1, 5));
+        assert_eq!(window(&sliders, 5, 256.0), (2, 6));
+        assert_eq!(window(&[64.0, 36.0, 36.0], 2, 256.0), (0, 3));
+        assert_eq!(window(&[], 3, 256.0), (0, 0));
+    }
+
+    #[test]
+    fn hot_zones_survive_their_code() {
+        for hot in [Hot::Row(41), Hot::Less(3), Hot::More(0), Hot::Down(9), Hot::Up(1), Hot::Grip(7), Hot::Back, Hot::Next, Hot::Tab(3), Hot::Tab(0), Hot::Mirror] {
+            assert_eq!(Hot::from_code(hot.code()), hot);
+        }
+    }
+
+    /// Sur la capture du jeu, en 1 521 × 980 : l'ovale va de 385 à 848, l'écran de 930 à 1 205.
+    #[test]
+    fn the_device_is_framed_like_the_game() {
+        let frame = Frame::new(1521.0, 980.0);
+        let mirror = frame.rect(Frame::MIRROR.0, Frame::MIRROR.1, 1.7);
+        assert!((mirror.x - 385.0).abs() < 25.0 && (mirror.x + mirror.width - 848.0).abs() < 25.0, "{mirror:?}");
+        let ([left, _], scale) = frame.panel();
+        let (from, to) = (left + 930.0 * scale, left + 1270.0 * scale);
+        assert!((from - 930.0).abs() < 20.0 && (to - 1215.0).abs() < 20.0, "{from} {to}");
+        let narrow = Frame::new(1280.0, 1024.0);
+        assert!(narrow.field() > frame.field(), "on recule sur un écran étroit");
     }
 }

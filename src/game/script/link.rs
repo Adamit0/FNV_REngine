@@ -553,13 +553,13 @@ mod tests {
     /// comme telle noierait la vraie liste des manques.
     #[test]
     fn a_keyword_argument_is_not_a_missing_function() {
-        let (_, report) = link("scn S\nbegin GameMode\nPlayGroup Forward 1\nStopLook\nend\n");
+        let (_, report) = link("scn S\nbegin GameMode\nPlayGroup Forward 1\nSetUnconscious 1\nend\n");
         assert!(
             report.unknown.is_empty(),
             "`Forward` est un argument, pas un appel : {:?}",
             report.unknown
         );
-        assert_eq!(report.pending, 1, "StopLook, elle, est bien reconnue sans être tenue");
+        assert_eq!(report.pending, 1, "SetUnconscious, elle, est bien reconnue sans être tenue");
     }
 
     /// Mais un vrai inconnu en tête d'instruction doit se compter, sinon on ne saura jamais ce

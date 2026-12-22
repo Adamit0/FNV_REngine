@@ -208,6 +208,9 @@ pub struct Response {
     /// Intensité de l'émotion, en pourcentage (TRDT, deuxième mot).
     pub intensity: i32,
     pub text: String,
+    /// Le geste que le locuteur fait en la disant (`SNAM`), et celui de qui l'écoute (`LNAM`).
+    pub gesture: u32,
+    pub listener: u32,
 }
 
 /// Drapeaux d'une réplique (`INFO.DATA`, octets 2 et 3).
@@ -274,12 +277,20 @@ pub fn parse_info(body: &[u8], topic: u32) -> Info {
                 let sound = if data.len() >= 20 { u32_at(data, 16) } else { 0 };
                 pending = Some(Response {
                     number: data[12], sound, emotion: u32_at(data, 0),
-                    intensity: u32_at(data, 4) as i32, text: String::new(),
+                    intensity: u32_at(data, 4) as i32, ..Default::default()
                 });
             }
             b"NAM1" => {
                 if let Some(response) = pending.as_mut() {
                     response.text = decode_string(data);
+                }
+            }
+            b"SNAM" | b"LNAM" if data.len() >= 4 => {
+                if let Some(response) = pending.as_mut() {
+                    match sig {
+                        b"SNAM" => response.gesture = u32_at(data, 0),
+                        _ => response.listener = u32_at(data, 0),
+                    }
                 }
             }
             b"CTDA" => info.conditions.extend(parse_condition(data)),

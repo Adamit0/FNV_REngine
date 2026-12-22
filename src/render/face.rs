@@ -123,6 +123,12 @@ pub fn register_player(actor: Actor) -> u32 {
     owner
 }
 
+/// Ce chemin est-il la peau composée du visage `owner` ? Chaque retouche au Reflectron en compose une.
+pub fn is_skin_of(owner: u32, path: &str) -> bool {
+    let skin = path.strip_prefix(TEXTURE_PREFIX).and_then(|rest| rest.split_once(':'));
+    skin.is_some_and(|(of, _)| u32::from_str_radix(of, 16) == Ok(owner))
+}
+
 /// Le personnage dont `owner` désigne le visage : une version du joueur, ou un record.
 fn actor_of(contents: &EsmContents, owner: u32) -> Option<Actor> {
     if owner & 0xFF00_0000 == PLAYER_FACES {

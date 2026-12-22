@@ -1412,6 +1412,8 @@ pub struct Renderer {
     /// Correction de luminosité, en multiple de l'exposition que la météo commande. Au-dessus
     /// de 1 l'image s'éclaircit, en dessous elle s'assombrit ; 1 laisse décider l'heure.
     exposure_bias: f32,
+    /// Les effets d'image des scripts, à cet instant.
+    grade: crate::formats::esm::image::Grade,
     windows: windows::Windows,
     /// Ce qu'on voit par les fenêtres d'ici. `None` dans une pièce aveugle, et dans une rue dont
     /// aucune maison n'est assez proche.
@@ -1735,6 +1737,7 @@ impl Renderer {
             ao_strength: 1.0,
             ao_debug: false,
             exposure_bias: 1.0,
+            grade: Default::default(),
             windows,
             outlook: None,
             beyond: Vec::new(),
@@ -1807,6 +1810,18 @@ impl Renderer {
         self.streamed.remove(key);
     }
 
+    /// Une image RGBA à poser sur une pièce du casting, hors du cache des textures.
+    pub fn picture(&self, label: &str, width: u32, height: u32, pixels: &[u8]) -> Arc<wgpu::BindGroup> {
+        let (texture, group) = self.textures.streamed(&self.device, label, width, height);
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        group
+    }
+
     /// Remplace le contenu du calque 2D pour les images à venir.
     ///
     /// Séparé du rendu : une liste préparée sert aussi bien à l'image affichée qu'à une capture,
@@ -1846,6 +1861,15 @@ impl Renderer {
         self.exposure_bias = bias.max(0.0);
         self.bloom = bloom.max(0.0);
         self.write_camera_uniform();
+    }
+
+    /// Ce que les effets d'image des scripts font à l'image. Le reste de l'interface n'en sait rien :
+    /// elle se dessine après, et reste nette.
+    pub fn set_grade(&mut self, grade: crate::formats::esm::image::Grade) {
+        if self.grade != grade {
+            self.grade = grade;
+            self.write_camera_uniform();
+        }
     }
 
     pub fn tonemap(&self) -> (f32, f32) {
@@ -1933,11 +1957,22 @@ impl Renderer {
     /// comparer deux captures.
     pub fn set_camera_pose(&mut self, position: [f32; 3], yaw_degrees: f32, pitch_degrees: f32) {
         self.camera.position = position;
+        self.camera.up = [0.0, 0.0, 1.0];
         self.camera.yaw = yaw_degrees.to_radians();
         self.camera.pitch = pitch_degrees.to_radians().clamp(
             -std::f32::consts::FRAC_PI_2 + 0.01,
             std::f32::consts::FRAC_PI_2 - 0.01,
         );
+        self.write_camera_uniform();
+    }
+
+    /// Place la caméra comme une tête qui se penche : `up` est le haut du crâne. Seules les scènes
+    /// qui animent le corps du joueur en ont besoin ; [`Renderer::set_camera_pose`] la redresse.
+    pub fn set_camera_view(&mut self, position: [f32; 3], forward: [f32; 3], up: [f32; 3]) {
+        self.camera.position = position;
+        self.camera.yaw = forward[1].atan2(forward[0]);
+        self.camera.pitch = forward[2].clamp(-1.0, 1.0).asin();
+        self.camera.up = up;
         self.write_camera_uniform();
     }
 
@@ -2065,6 +2100,7 @@ impl Renderer {
         // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui
         // allait devenir blanc, et le coude prend le quart d'échelle qui le précède.
         uniform.tonemap = [self.exposure(sky, light), self.bloom, 1.0, 0.25];
+        uniform.set_grade(&self.grade);
         uniform.wind = self.wind_uniform();
         uniform.water = self.water.uniform(place, camera.position);
         if let Some(frame) = shadows {

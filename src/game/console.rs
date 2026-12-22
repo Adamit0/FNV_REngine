@@ -279,6 +279,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             .iter()
             .map(|raw| match raw.to_lowercase().as_str() {
                 "retour" | "back" => Ok(crate::game::reflectron::BACK),
+                "suite" | "next" => Ok(crate::game::reflectron::NEXT),
                 other => other.parse::<usize>().map_err(|_| format!("reflectron : ligne invalide '{raw}'")),
             })
             .collect::<Result<Vec<_>, _>>()

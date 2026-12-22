@@ -30,12 +30,13 @@ mod arms;
 mod body;
 mod combat;
 mod crime;
+mod image;
 mod talk;
 mod things;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
-pub use talk::{Menu, actor_value_code};
+pub use talk::{Menu, Situation, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
 ///
@@ -151,6 +152,12 @@ pub enum Effect {
     Group { form: u32, group: String },
     /// `PlaySound`, et `PlaySound3D` quand `at` désigne la référence qui sonne.
     Sound { sound: u32, at: u32 },
+    /// `PlayIdle` : quelqu'un joue un geste nommé.
+    Gesture { who: u32, idle: u32 },
+    /// `Look` : quelqu'un garde les yeux sur une référence, ou les rend à lui-même si `at` vaut 0.
+    Gaze { who: u32, at: u32 },
+    /// Le paquet que suit le corps du joueur, le temps d'une scène, ou 0 : il est rendu à lui-même.
+    PlayerPackage(u32),
     /// Un script active une référence, et rien ne retient le moteur de faire sa part.
     Activated { form: u32, by: u32 },
 }
@@ -322,6 +329,9 @@ pub struct MachineSave {
     /// La partie date d'après la régie : les enfants y suivent déjà leur parent.
     #[serde(default)]
     staged: bool,
+    /// Les effets d'image en cours : une partie enregistrée pendant un fondu le finit.
+    #[serde(default)]
+    visuals: Vec<image::Visual>,
 }
 
 /// La machine.
@@ -340,6 +350,8 @@ pub struct Machine {
     law: crime::Law,
     body: body::Body,
     things: things::Things,
+    image_effects: Arc<HashMap<u32, esm::image::ImageEffect>>,
+    visuals: Vec<image::Visual>,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
     routines: HashMap<u32, Rc<Routine>>,
     /// Le code des étapes de quête, par (quête, étape).
@@ -469,6 +481,8 @@ impl Machine {
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
+            image_effects: esm.image_effects.clone(),
+            visuals: Vec::new(),
             routines,
             stage_results,
             memory: HashMap::new(),
@@ -616,6 +630,7 @@ impl Machine {
             memory: self.memory.clone(), objects: self.objects.clone(),
             last_run: self.last_run.clone(), clock: self.clock, rng: self.rng.0,
             staged: true,
+            visuals: self.visuals.clone(),
         }
     }
 
@@ -642,6 +657,7 @@ impl Machine {
         self.last_run = saved.last_run;
         self.clock = saved.clock;
         if saved.rng != 0 { self.rng.0 = saved.rng; }
+        self.visuals = saved.visuals;
         self.effects.clear();
         self.refresh_body();
     }
@@ -1419,12 +1435,24 @@ impl Machine {
                 Value::ZERO
             }
 
+            // --- Les effets d'image : voir `image`. ---
+            Func::ApplyImageSpaceModifier => {
+                self.show_effect(form(0), if values.len() > 1 { num(1) } else { 1.0 });
+                Value::ZERO
+            }
+            Func::RemoveImageSpaceModifier => {
+                self.drop_effect(form(0));
+                Value::ZERO
+            }
+            Func::IsImagespaceActive => Value::of(self.shows_effect(form(0))),
+
             // --- Le dialogue, l'IA et la création du personnage : voir `talk`. ---
             Func::Say | Func::SayTo | Func::StartConversation | Func::EVP | Func::ResetAI
             | Func::AddScriptPackage | Func::RemoveScriptPackage | Func::IsCurrentFurnitureRef
             | Func::IsTalking | Func::IsPlayerTagSkill | Func::GetIsSex | Func::SexChange
             | Func::GetPlayerName | Func::ShowRaceMenu | Func::ShowLoveTesterMenu
-            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::HasPerk => {
+            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::HasPerk
+            | Func::PlayIdle | Func::Look | Func::StopLook => {
                 self.call_talk(func, on, values, raw, context)
             }
 

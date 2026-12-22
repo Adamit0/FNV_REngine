@@ -25,6 +25,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub mod dialogue;
+pub mod gestures;
+pub mod image;
 pub mod magic;
 pub mod map;
 pub mod radio;
@@ -868,6 +870,8 @@ pub struct Actor {
     pub face_owner: u32,
     /// Bit 0 de `ACBS` : le personnage est une femme.
     pub female: bool,
+    /// Bit 2 de `ACBS` : un visage que le Reflectron propose tout fait.
+    pub preset: bool,
     /// FormID du `NPC_` dont celui-ci hérite (`TPLT`), ou 0.
     ///
     /// Le jeu s'en sert massivement : la plupart des figurants ne déclarent ni race ni inventaire
@@ -1556,6 +1560,10 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
     pub magic: Arc<magic::Magic>,
+    /// Les gestes et ce qui les fait jouer, partagés avec la scène.
+    pub gestures: Arc<gestures::Gestures>,
+    /// Les effets d'image (`IMAD`), partagés avec la machine à scripts.
+    pub image_effects: Arc<HashMap<u32, image::ImageEffect>>,
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
     /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
     pub door_centres: HashMap<u32, [f32; 3]>,
@@ -2069,6 +2077,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
     let mut magic = magic::Magic::default();
+    let mut gestures = gestures::Gestures::default();
+    let mut image_effects = HashMap::new();
     let mut staged = stage::Notes::default();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
     let mut cell_owner = 0u32;
@@ -2409,10 +2419,17 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // Un paquet d'IA : ce qu'un personnage fait de sa journée.
             b"PACK" => {
                 out.packages.insert(form_id, parse_package(body));
+                gestures.read_routine(form_id, body);
                 let conditions = dialogue::parse_conditions(body);
                 if !conditions.is_empty() {
                     out.package_conditions.insert(form_id, conditions);
                 }
+            }
+
+            b"IDLE" => gestures.read_idle(form_id, body),
+            b"ANIO" => gestures.read_prop(body),
+            b"IMAD" => {
+                image_effects.insert(form_id, image::ImageEffect::read(body));
             }
 
             b"SCPT" => {
@@ -2834,6 +2851,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     }
     out.stores = Arc::new(stores);
     out.magic = Arc::new(magic);
+    gestures.settle();
+    out.gestures = Arc::new(gestures);
+    out.image_effects = Arc::new(image_effects);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
     // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le
@@ -3365,6 +3385,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         eyes: u32_subrecord(body, b"ENAM").unwrap_or(0),
         face_owner: 0,
         female: !creature && flags & ACBS_FEMALE != 0,
+        preset: !creature && flags & 4 != 0,
         template: u32_subrecord(body, b"TPLT").unwrap_or(0),
         // `CNTO` se répète, une fois par sorte d'objet : le FormID d'abord, la quantité ensuite.
         inventory: subrecords(body)

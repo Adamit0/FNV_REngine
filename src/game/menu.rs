@@ -606,13 +606,15 @@ impl Menu {
                 }
                 if let (Some(view), Some(screen)) = (&hud_state.reflectron, interface.reflectron.as_mut()) {
                     screen.update(tiles, view);
-                    // Mis en page pour un écran de 1 280 × 960, comme les autres menus de la
-                    // création du personnage, et centré : sur un écran large, la tête et le
-                    // panneau restent à leur place l'un par rapport à l'autre.
-                    let scale = height / 960.0;
-                    let placement = Placement { origin: [(width - 1280.0 * scale) / 2.0, 0.0], scale, alpha: 1.0 };
-                    let hot = tiles.draw(screen.root, list, &colors, placement);
-                    self.talk_hot = screen.hot(&hot);
+                    // Plaqué sur l'écran de l'appareil, que le monde dessine : voir `Frame`.
+                    let frame = super::reflectron::Frame::new(width, height);
+                    let (origin, scale) = frame.panel();
+                    // Le fichier demande la teinte des terminaux, mais le jeu y met celle du HUD.
+                    let colors = super::tile::draw::SystemColors { terminal: colors.hud_main, ..colors };
+                    let hot = list.stretched(frame.top(), super::reflectron::Frame::TALL, |list| {
+                        tiles.draw(screen.root, list, &colors, Placement { origin, scale, alpha: 1.0 })
+                    });
+                    self.talk_hot = screen.hot(&hot, &frame);
                 }
                 if let (Some(entry), Some(screen)) = (&hud_state.name_entry, interface.name.as_mut()) {
                     screen.update(tiles, entry);

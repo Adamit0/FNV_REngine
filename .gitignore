@@ -49,3 +49,6 @@ desktop.ini
 .env
 .env.*
 *.log
+
+# Site d'avancement, gardé en local
+/site/

@@ -488,6 +488,9 @@ struct Frame {
     water: array<vec4<f32>, 2>,
     // x = rapport d'exposition des fenêtres (-1 = vue à travers elles), y = leur ouverture
     opening: vec4<f32>,
+    // Les effets d'image : flou, vision double, flou radial, actif ; teinte ; voile ;
+    // saturation, contraste, luminosité
+    grade: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -2136,12 +2139,55 @@ fn aces(color: vec3<f32>) -> vec3<f32> {
     return clamp(ACES_OUT * (numerator / denominator), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Le flou d'un réveil ou d'un effort : quarante prélèvements en spirale dorée, qui couvrent un
+// disque sans motif visible. Le flou radial en agrandit le rayon vers les bords, et la vision
+// double écarte deux images de la même quantité de part et d'autre du regard.
+fn haze_of(uv: vec2<f32>, sharp: vec3<f32>) -> vec3<f32> {
+    let g = frame.grade[0];
+    let away = distance(uv, vec2<f32>(0.5)) * 1.414;
+    let radius = g.x + g.z * 0.012 * smoothstep(0.15, 1.0, away);
+    let shift = vec2<f32>(g.y * 0.25, 0.0);
+    if (radius < 0.0002 && abs(shift.x) < 0.0002) {
+        return sharp;
+    }
+    let shape = vec2<f32>(radius / frame.camera_up.w, radius);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 40; i++) {
+        let turn = f32(i) * 2.399963;
+        let reach = sqrt((f32(i) + 0.5) / 40.0);
+        let side = select(-1.0, 1.0, i % 2 == 0);
+        let at = uv + vec2<f32>(cos(turn), sin(turn)) * reach * shape + shift * side;
+        let c = textureSampleLevel(t_image, s_linear, clamp(at, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+        // Une ampoule ne doit pas parsemer le flou de points : on pèse par la clarté.
+        let w = 1.0 / (1.0 + max(c.r, max(c.g, c.b)) * frame.tonemap.x);
+        sum += c * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+// Les réglages du jeu s'appliquaient à des couleurs d'écran : on y passe, puis on en revient.
+fn graded(linear: vec3<f32>) -> vec3<f32> {
+    let g = frame.grade[3];
+    var c = pow(linear, vec3<f32>(1.0 / 2.2));
+    let level = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    c = mix(vec3<f32>(level), c, g.x);
+    c = mix(c, frame.grade[1].rgb * level, frame.grade[1].a);
+    c = (c * g.z - 0.3) * g.y + 0.3;
+    c = mix(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), frame.grade[2].rgb, frame.grade[2].a);
+    return pow(c, vec3<f32>(2.2));
+}
+
 fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
     var color = source;
     // Vue de contrôle : l'occlusion seule, déjà en niveaux de gris d'écran. La développer
     // reviendrait à mesurer une grandeur au travers de la courbe qu'on est en train de régler.
     if (frame.view_params.w > 0.5) {
         return vec4<f32>(color, 1.0);
+    }
+    if (frame.grade[0].w > 0.0) {
+        color = haze_of(in.uv, color);
     }
     color *= frame.tonemap.x;
     // Le bloom arrive déjà exposé : il s'ajoute, il ne remplace pas. Un fondu vers le flou
@@ -2155,6 +2201,9 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
         let dim = 1.0 - smoothstep(0.055, 0.32, max(color.r, max(color.g, color.b)));
         let cool = level * vec3<f32>(0.82, 0.99, 1.15);
         color = mix(color, cool, frame.horizon.w * dim * 0.60);
+    }
+    if (frame.grade[0].w > 0.0) {
+        return vec4<f32>(graded(aces(color)), 1.0);
     }
     return vec4<f32>(aces(color), 1.0);
 }

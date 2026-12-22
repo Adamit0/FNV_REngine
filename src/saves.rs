@@ -98,6 +98,9 @@ struct State {
     question: Option<QuestionSave>,
     #[serde(default)]
     in_bed: bool,
+    /// Où en est l'animation du réveil : le paquet, la séquence et son avancée.
+    #[serde(default)]
+    bed_pose: (u32, u32, f32),
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name_entry: Option<String>,
     center: Option<(i32, i32)>,
@@ -508,6 +511,7 @@ mod tests {
             grounded: false,
             question: Some(QuestionSave { owner: 3, message: 9, selected: 1, page: 0 }),
             in_bed: true,
+            bed_pose: (4, 5, 1.5),
             name_entry: Some(String::new()),
             center: Some((-1, 5)),
             world: "WastelandNV".into(),
@@ -709,7 +713,7 @@ impl App {
         // Seuls les écrans qui suspendent la quête et savent rouvrir sont sûrs.
         let choosing = view.is_some() || self.name_entry.is_some() || self.message_box.is_some();
         if !self.world_loaded
-            || self.wake.as_ref().is_some_and(|wake| !wake.risen() || !choosing)
+            || (self.wake.is_some() && !choosing)
             || !matches!(self.opts.command, Command::Map)
             || !matches!(self.menu.screen, Screen::Playing | Screen::Pause)
         {
@@ -754,6 +758,7 @@ impl App {
             grounded: self.player.on_ground,
             question: self.message_box.as_ref().map(QuestionSave::capture),
             in_bed: self.wake.is_some(),
+            bed_pose: self.wake.as_ref().map_or((0, 0, 0.0), |wake| wake.pose()),
             name_entry: self.name_entry.clone(),
             day: self.scene.sky.days().floor() as u32,
             hour: self.scene.sky.hour(),
@@ -1037,9 +1042,10 @@ impl App {
         if s.in_bed && !self.controls_allowed
             && let Some(stage) = crate::game::wake::Staging::find(&self.scene.contents)
             && stage.cell == s.cell
+            && let Some(vfs) = self.vfs.clone()
         {
-            self.wake = Some(crate::game::wake::Wake::resume(stage));
-            self.update_wake_camera();
+            self.wake = Some(crate::game::wake::Wake::resume(stage, s.bed_pose, &self.scene.contents, &vfs));
+            self.advance_wake(0.0);
         }
         if let Some(menu) = s.creation {
             menu.resume(self);

@@ -19,7 +19,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::formats::esm::dialogue::{self, Condition, Operand, RunOn};
+use crate::formats::esm::gestures::Gestures;
 use crate::formats::esm::EsmContents;
+use crate::game::people::SeatKind;
 
 use super::super::func::Func;
 use super::super::link::{Code, Linker, Routine, Step};
@@ -316,6 +318,47 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
     Some(code)
 }
 
+/// Ce que fait quelqu'un à qui l'on cherche un geste.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Situation {
+    /// L'émotion de la phrase qu'il dit, ou rien s'il se tait.
+    pub emotion: Option<u32>,
+    pub seat: Option<SeatKind>,
+    /// Le dernier geste qu'il a fait.
+    pub last: u32,
+}
+
+impl Situation {
+    fn answer(&self, condition: &Condition) -> Option<f32> {
+        /// Le numéro du menu de dialogue, tel que `MenuMode` le connaît.
+        const DIALOGUE_MENU: u32 = 1009;
+        let talking = self.emotion.is_some();
+        let of = |held: bool| Some(if held { 1.0 } else { 0.0 });
+        let a = condition.params[0];
+        match condition.function {
+            // MenuMode : celui qui parle au joueur, menu ouvert ou non.
+            36 => of(talking && a == DIALOGUE_MENU),
+            // GetCurrentAIProcedure : 4, il converse ; 12, il vaque.
+            143 => Some(if talking { 4.0 } else { 12.0 }),
+            // GetDialogueEmotion.
+            435 => Some(self.emotion.unwrap_or(0) as f32),
+            // GetSitting : 3, assis pour de bon. GetFurnitureMarkerID : par où il s'est assis.
+            159 => Some(if self.seat.is_some() { 3.0 } else { 0.0 }),
+            160 => Some(self.seat.map_or(0.0, |seat| match seat {
+                SeatKind::Left => 11.0,
+                SeatKind::Right => 12.0,
+                SeatKind::Back => 13.0,
+                SeatKind::Forward => 14.0,
+                SeatKind::Stool => 15.0,
+            })),
+            // IsMoving, IsWeaponOut : on ne cherche un geste qu'à qui est immobile, mains vides.
+            25 | 101 => Some(0.0),
+            451 => of(self.last == a),
+            _ => None,
+        }
+    }
+}
+
 impl Machine {
     // --- Ce que le jeu demande à la machine ----------------------------------------------------
 
@@ -324,6 +367,25 @@ impl Machine {
         let results: Vec<(bool, bool)> =
             conditions.iter().map(|c| (self.check(c, subject, target), c.or)).collect();
         dialogue::combine(results)
+    }
+
+    /// Descend l'arbre des gestes du jeu pour quelqu'un, dans la situation où il est.
+    ///
+    /// L'arbre interroge la situation par des fonctions que nulle réplique n'emploie : l'émotion de
+    /// la phrase, la sorte de siège, le dernier geste fait. Celles que nous ne tenons pas valent 0,
+    /// sans le signaler : ce sont des cas particuliers — une armure assistée, une bière à la main —
+    /// et l'arbre finit toujours par le cas général.
+    pub fn natural_idle(&mut self, gestures: &Gestures, branch: u32, who: u32, target: u32, at: Situation) -> Option<u32> {
+        gestures.choose(branch, &mut |conditions| {
+            let results: Vec<(bool, bool)> = conditions
+                .iter()
+                .map(|c| {
+                    let value = at.answer(c).or_else(|| self.measure(c, who, target)).unwrap_or(0.0);
+                    (self.compare(c, value), c.or)
+                })
+                .collect();
+            dialogue::combine(results)
+        })
     }
 
     /// Comme [`Machine::holds`], sauf qu'une fonction que le moteur ne tient pas fait échouer sa
@@ -747,8 +809,15 @@ impl Machine {
             Func::EVP | Func::ResetAI | Func::AddScriptPackage | Func::RemoveScriptPackage => {
                 if on != self.player_form {
                     self.effects.push(Effect::Reconsider(on));
+                } else if func == Func::AddScriptPackage {
+                    self.effects.push(Effect::PlayerPackage(form(0)));
+                } else if func == Func::RemoveScriptPackage {
+                    self.effects.push(Effect::PlayerPackage(0));
                 }
             }
+            Func::PlayIdle => self.effects.push(Effect::Gesture { who: on, idle: form(0) }),
+            Func::Look => self.effects.push(Effect::Gaze { who: on, at: form(0) }),
+            Func::StopLook => self.effects.push(Effect::Gaze { who: on, at: 0 }),
             Func::IsCurrentFurnitureRef => return Value::of(form(0) != 0 && self.furniture_of(on) == form(0)),
             Func::IsTalking => return Value::of(self.talk.talking != 0 && self.talk.talking == on),
             Func::IsPlayerTagSkill => {

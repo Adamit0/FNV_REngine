@@ -37,6 +37,8 @@ struct Piece {
     /// La texture que le moteur a posée à la place de celle du fichier : un chiffre, un bouton
     /// allumé. Voir [`Machine::set_texture`].
     replaced: Option<String>,
+    /// Cachée quoi qu'en dise la pose : une lampe éteinte. Voir [`Machine::conceal`].
+    concealed: bool,
     /// La texture a changé depuis le dernier envoi.
     stale: bool,
 }
@@ -100,6 +102,7 @@ impl Machine {
                     // comme un écran, couleurs franches.
                     flags: world::material_flags(&sub.material) | shaders::MATERIAL_UNLIT,
                     replaced: None,
+                    concealed: false,
                     stale: false,
                 })
             })
@@ -129,6 +132,45 @@ impl Machine {
         self.pieces.retain(|piece| piece.texture.is_some());
         self.skinned.truncate(self.pieces.len());
         self
+    }
+
+    /// Les pièces au repos, dans le repère du modèle : leur texture, leurs triangles et leurs
+    /// sommets, à la disposition de `each`. Sert à préparer un modèle une fois pour toutes : lui
+    /// retirer des morceaux, changer une texture, ou y cuire un éclairage.
+    pub fn prepare(&mut self, mut each: impl FnMut(&mut String, &mut Vec<u32>, &mut [ModelVertex])) {
+        let world = self.skeleton.to_world(&self.rest());
+        for piece in &mut self.pieces {
+            let palette = animation::palette(&piece.skin, &self.skeleton, &world);
+            let mut posed = piece.vertices.clone();
+            animation::deform_each(&piece.positions, &piece.normals, &piece.skin, &palette, |i, p, n| {
+                posed[i].position = p;
+                posed[i].normal = n;
+            });
+            let mut texture = piece.texture.take().unwrap_or_default();
+            each(&mut texture, &mut piece.indices, &mut posed);
+            piece.texture = (!texture.is_empty()).then_some(texture);
+            for (kept, posed) in piece.vertices.iter_mut().zip(posed) {
+                kept.color = posed.color;
+            }
+        }
+        self.pieces.retain(|piece| !piece.indices.is_empty());
+        self.skinned.truncate(self.pieces.len());
+    }
+
+    /// Cache ou montre les pièces que `hide` reconnaît à leur texture et à leur milieu, au repos.
+    pub fn conceal(&mut self, hide: impl Fn(&str, [f32; 3]) -> Option<bool>) {
+        let world = self.skeleton.to_world(&self.rest());
+        for piece in &mut self.pieces {
+            let palette = animation::palette(&piece.skin, &self.skeleton, &world);
+            let mut sum = [0.0f32; 3];
+            animation::deform_each(&piece.positions, &piece.normals, &piece.skin, &palette, |_, p, _| {
+                (0..3).for_each(|a| sum[a] += p[a]);
+            });
+            let middle = sum.map(|s| s / piece.positions.len().max(1) as f32);
+            if let Some(concealed) = hide(piece.texture.as_deref().unwrap_or_default(), middle) {
+                piece.concealed = concealed;
+            }
+        }
     }
 
     /// Rang d'une séquence par son nom.
@@ -206,7 +248,7 @@ impl Machine {
             let out = &mut self.skinned[number];
             out.clear();
             out.extend_from_slice(&piece.vertices);
-            if !shown.get(piece.bone).copied().unwrap_or(true) {
+            if piece.concealed || !shown.get(piece.bone).copied().unwrap_or(true) {
                 // Une pièce cachée garde son emplacement mais n'a plus d'aire : tous ses sommets
                 // sur un même point. Vider l'emplacement coûterait un nouvel envoi des indices
                 // chaque fois qu'une page tourne.

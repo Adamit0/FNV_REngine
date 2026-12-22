@@ -1,0 +1,114 @@
+//! Qui fait quel geste, et quand.
+//!
+//! Trois raisons d'en faire un, de la plus forte à la plus faible :
+//! - un script le commande (`PlayIdle`), ou la réplique qui se dit nomme le sien — Doc lève la main
+//!   en disant « Wouah, du calme » ;
+//! - quelqu'un parle : le jeu range ses gestes de parole par émotion et par posture dans un arbre de
+//!   conditions, et tire au sort dedans. Neuf fois sur dix, une voix neutre n'a qu'un léger
+//!   balancement, et une fois sur dix les mains s'en mêlent ;
+//! - personne ne parle ni ne bouge : le même arbre a de quoi changer d'appui ou s'enfoncer dans une
+//!   chaise.
+
+use std::collections::HashMap;
+
+use crate::App;
+use crate::game::people::SeatKind;
+use crate::game::script::Situation;
+
+/// Entre deux gestes d'un oisif, en secondes : cinq au moins, douze au plus.
+const PAUSE: (f32, u32) = (5.0, 7);
+
+/// Ce que les gestes demandent de retenir d'une image à l'autre.
+#[derive(Default)]
+pub(crate) struct Acting {
+    /// La phrase en cours : qui la dit, quelle réplique, quelle phrase.
+    line: Option<(u32, u32, usize)>,
+    /// Le dernier geste de chacun : l'arbre du jeu s'en sert pour ne pas se répéter.
+    last: HashMap<u32, u32>,
+    /// Le temps avant le prochain geste de chaque oisif.
+    waits: HashMap<u32, f32>,
+}
+
+impl App {
+    /// Fait faire un geste. Rend `false` si personne ne l'a fait.
+    pub(crate) fn act(&mut self, who: u32, idle: u32, ordered: bool) -> bool {
+        let contents = self.scene.contents.clone();
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.clone()) else { return false };
+        let Some(cast) = self.scene.cast_here() else { return false };
+        let done = cast.gesture(renderer, &vfs, &contents, who, idle, ordered);
+        if done {
+            self.acting.last.insert(who, idle);
+        }
+        done
+    }
+
+    /// Cherche dans l'arbre du jeu ce que `who` fait en ce moment.
+    fn act_naturally(&mut self, who: u32, target: u32, emotion: Option<u32>, seat: Option<SeatKind>) {
+        let contents = self.scene.contents.clone();
+        let branch = match (emotion, seat) {
+            (_, Some(_)) => "furnitureidles",
+            (Some(_), None) => "dialogueidles",
+            (None, None) => "generalidles",
+        };
+        let Some(&branch) = contents.forms_by_name.get(branch) else { return };
+        let last = self.acting.last.get(&who).copied().unwrap_or(0);
+        let situation = Situation { emotion, seat, last };
+        if let Some(idle) = self.scene.machine.natural_idle(&contents.gestures, branch, who, target, situation) {
+            self.act(who, idle, false);
+        }
+    }
+
+    /// Accorde les gestes à ce qui se dit et à ce qui se passe.
+    pub(crate) fn tick_acting(&mut self, dt: f32) {
+        let speech = self.dialogue.as_ref().and_then(|d| d.utterance());
+        let line = speech.map(|s| (s.speaker, s.info, s.response));
+        if line != self.acting.line {
+            let before = std::mem::replace(&mut self.acting.line, line);
+            if let Some((speaker, ..)) = before
+                && let Some(cast) = self.scene.cast_here()
+            {
+                cast.hush(speaker);
+            }
+            if let Some(speech) = speech {
+                let own = self.scene.contents.infos.get(&speech.info)
+                    .and_then(|info| info.responses.get(speech.response))
+                    .map_or(0, |phrase| phrase.gesture);
+                if own == 0 || !self.act(speech.speaker, own, true) {
+                    self.speak_with_hands(speech);
+                }
+            }
+        } else if let Some(speech) = speech.filter(|s| s.left > 1.5)
+            && self.scene.cast_here().is_some_and(|cast| !cast.gesturing(speech.speaker))
+        {
+            // La phrase dure plus longtemps que son geste : un autre prend la suite.
+            self.speak_with_hands(speech);
+        }
+        self.tick_idlers(dt, speech.map(|s| s.speaker));
+    }
+
+    fn speak_with_hands(&mut self, speech: crate::game::dialogue::Utterance) {
+        let seat = self.scene.cast_here().and_then(|cast| cast.seat_of(speech.speaker));
+        self.act_naturally(speech.speaker, speech.target, Some(speech.emotion), seat);
+    }
+
+    fn tick_idlers(&mut self, dt: f32, speaker: Option<u32>) {
+        let Some(cast) = self.scene.cast_here() else { return };
+        let idlers = cast.idlers();
+        let noises = cast.take_noises();
+        for (position, name) in noises {
+            self.audio.play_named_at(&name, position);
+        }
+        for idler in idlers.into_iter().filter(|i| Some(i.reference) != speaker) {
+            // Le premier geste vient au bout d'un temps propre à chacun : une salle entière ne
+            // change pas d'appui à la même seconde.
+            let own = PAUSE.0 + (idler.reference % PAUSE.1) as f32;
+            let wait = self.acting.waits.entry(idler.reference).or_insert(own);
+            *wait -= dt;
+            if *wait <= 0.0 {
+                *wait = own;
+                let player = self.scene.machine.player_form();
+                self.act_naturally(idler.reference, player, None, idler.seat);
+            }
+        }
+    }
+}

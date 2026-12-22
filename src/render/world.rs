@@ -24,6 +24,8 @@ use rayon::prelude::*;
 
 #[path = "ground.rs"]
 pub(in crate::render) mod ground;
+#[path = "acting.rs"]
+pub(super) mod acting;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
 
@@ -818,6 +820,8 @@ pub struct Cast {
     arsenal: HashMap<(usize, u32), Arc<arsenal::Kit>>,
     /// Ce que tiennent ceux qui se battent, par numéro d'habitant.
     drawn: HashMap<usize, arsenal::Drawn>,
+    /// Leurs gestes, et l'objet que certains mettent en main.
+    repertoire: acting::Repertoire,
     /// La bouche de leur arme dans le monde, par référence, relevée avec les poses.
     muzzles: Vec<(u32, [f32; 3])>,
     /// Où l'on a le droit de marcher.
@@ -1187,7 +1191,7 @@ impl Cast {
                     None => animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start),
                 };
                 let seat = who.sitting.and_then(|s| Some((s, self.crowd.seats().get(s.seat)?.kind)));
-                let pose = match seat.and_then(|(s, kind)| Some((s, rig.sits.pose(kind, s.stage, s.time, &rig.skeleton)?))) {
+                let mut pose = match seat.and_then(|(s, kind)| Some((s, rig.sits.pose(kind, s.stage, s.time, &rig.skeleton)?))) {
                     // Il quitte la pose debout en s'asseyant, et la retrouve en se levant.
                     Some((sitting, seated)) => match sitting.stage {
                         people::SitStage::Entering if sitting.time < SETTLE_FADE => {
@@ -1197,12 +1201,19 @@ impl Cast {
                     },
                     None => standing(),
                 };
-                let mut world = rig.skeleton.to_world(&pose);
-                // Un mort ne suit plus personne du regard, ni quelqu'un d'assis : son corps a fait
-                // demi-tour, et le regard se calcule sur le cap de ses pieds.
-                if rig.human && who.presence == people::Presence::Here && who.sitting.is_none() {
-                    self.glance(&mut world, person, eye);
+                if let Some((animator, _)) = self.animators.get(person) {
+                    let frame = seat.and_then(|(_, kind)| rig.sits.frame(kind, &rig.skeleton));
+                    animator.overlay_gestures(&mut pose, &rig.moves, &rig.skeleton, frame.as_ref());
                 }
+                let mut world = rig.skeleton.to_world(&pose);
+                // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
+                let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
+                if rig.human && who.presence == people::Presence::Here && settled {
+                    let aim = self.repertoire.gazes.get(&who.reference).and_then(|&at| self.head_position(at));
+                    self.glance(&mut world, person, aim.unwrap_or(eye));
+                }
+                let prop = self.prop_frame(person, &world);
+                world.push(prop);
                 if let Some(head) = rig.head.first().and_then(|&i| world.get(i)) {
                     self.heads.push((who.reference, transform_point(&matrix, head.translation)));
                 }
@@ -1232,7 +1243,10 @@ impl Cast {
         if dt <= 0.0 {
             return;
         }
-        for &person in self.crowd.on_stage() {
+        for person in self.crowd.on_stage().to_vec() {
+            if self.crowd.people()[person].presence == people::Presence::Here {
+                self.step_gestures(person, dt);
+            }
             let rig = &self.rigs.list[self.outfits[self.crowd.people()[person].body].rig];
             let build = match rig.human {
                 true => build_of(&self.crowd.people()[person]),
@@ -1283,14 +1297,28 @@ impl Cast {
         let who = &self.crowd.people()[person];
 
         // La direction du joueur, ramenée dans le repère du modèle. Le lacet de la référence
-        // tourne le personnage dans le monde ; le regard, lui, se calcule avant ce tour. La
-        // hauteur des yeux est celle de l'os de la tête, et non un chiffre écrit à la main : elle
-        // vaut alors pour un enfant comme pour un super-mutant.
-        let eyes = self.rig.rest[head].translation[2] * who.scale;
+        // tourne le personnage dans le monde ; le regard, lui, se calcule avant ce tour. Il part de
+        // l'os de la tête dans la pose du moment : il vaut alors pour un enfant comme pour un
+        // super-mutant. Assis, le corps est posé sur le siège et non où se tenaient ses pieds : Doc
+        // s'en écarte assez pour regarder à trente degrés à côté du joueur.
+        let origin = self.placed(person);
+        let head_at = world[head].translation.map(|v| v * who.scale);
         let to =
-            [eye[0] - who.position[0], eye[1] - who.position[1], eye[2] - who.position[2] - eyes];
+            [eye[0] - origin[0], eye[1] - origin[1], eye[2] - origin[2] - head_at[2]];
         let (sin, cos) = who.yaw.sin_cos();
-        let local = [to[0] * cos - to[1] * sin, to[0] * sin + to[1] * cos];
+        let local = [to[0] * cos - to[1] * sin - head_at[0], to[0] * sin + to[1] * cos - head_at[1]];
+        // Quelqu'un d'assis a fait un quart de tour ou un demi-tour sur ses pieds : son bassin dit
+        // de combien. Le regard droit devant est celui de ce corps-là.
+        let (local, right) = match who.sitting.and(self.rig.skeleton.find("Bip01 Pelvis")) {
+            Some(pelvis) => {
+                let turned = nif::NifTransform::combine(&world[pelvis], &self.rig.rest[pelvis].inverse());
+                let [x, y, _] = turned.apply_normal([0.0, 1.0, 0.0]);
+                let length = x.hypot(y).max(1e-4);
+                let (x, y) = (x / length, y / length);
+                ([local[0] * y - local[1] * x, local[0] * x + local[1] * y], [y, -x, 0.0])
+            }
+            None => (local, [1.0, 0.0, 0.0]),
+        };
 
         // Le personnage est rangé face au **+Y** de son modèle : l'écart au regard droit devant se
         // mesure donc depuis cet axe-là, et non depuis le +X qu'`atan2` prend d'ordinaire pour
@@ -1311,7 +1339,7 @@ impl Cast {
             &nif::NifTransform::combine(
                 &turn_about([0.0, 0.0, 1.0], turn),
                 &nif::NifTransform::combine(
-                    &turn_about([1.0, 0.0, 0.0], pitch),
+                    &turn_about(right, pitch),
                     &nif::NifTransform {
                         translation: [-pivot[0], -pivot[1], -pivot[2]],
                         ..nif::NifTransform::identity()
@@ -1357,6 +1385,12 @@ impl Cast {
                 if drawn.shown && slot + parts + drawn.kit.parts.len() <= self.filled.len() {
                     pieces.extend_from_slice(&drawn.kit.parts);
                 }
+            }
+            // Et ce que son geste lui met dans la main, sur les mêmes emplacements.
+            if let Some(prop) = self.repertoire.props.get(&person)
+                && slot + pieces.len() + prop.parts.len() <= self.filled.len()
+            {
+                pieces.extend_from_slice(&prop.parts);
             }
             let who = self.crowd.people()[person].clone();
             let placed = self.statue(person).0;
@@ -1562,6 +1596,7 @@ impl Cast {
             heads: Vec::new(),
             arsenal: HashMap::new(),
             drawn: HashMap::new(),
+            repertoire: Default::default(),
             muzzles: Vec::new(),
             navigation,
             slot_base: 0,

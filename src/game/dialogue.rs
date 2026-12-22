@@ -62,6 +62,19 @@ pub struct Line {
     intensity: i32,
 }
 
+/// Une phrase en train de se dire, pour ce que le corps en fait.
+#[derive(Clone, Copy, Debug)]
+pub struct Utterance {
+    pub speaker: u32,
+    pub target: u32,
+    pub info: u32,
+    /// Le rang de la phrase dans sa réplique.
+    pub response: usize,
+    pub emotion: u32,
+    /// Ce qu'il en reste, en secondes.
+    pub left: f32,
+}
+
 /// L'état du visage à cette image. La voix peut manquer alors que le
 /// plugin indique tout de même une émotion pour le sous-titre.
 #[derive(Clone, Copy, Debug, Default)]
@@ -243,6 +256,20 @@ impl Dialogue {
     pub fn expression(&self) -> Option<(u32, Expression)> {
         let current = self.current.as_ref()?;
         Some((current.speaker, current.line.as_ref()?.expression()))
+    }
+
+    /// La phrase qui se dit en ce moment, et par qui.
+    pub fn utterance(&self) -> Option<Utterance> {
+        let current = self.current.as_ref()?;
+        let line = current.line.as_ref()?;
+        Some(Utterance {
+            speaker: current.speaker,
+            target: current.target,
+            info: line.info,
+            response: line.response,
+            emotion: line.emotion,
+            left: line.duration - line.elapsed,
+        })
     }
 
     /// Range un `SayTo` : il se dira quand la phrase en cours sera finie.

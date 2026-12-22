@@ -53,12 +53,14 @@
 //!   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
 //! ```
 
+mod acting;
 mod arms;
 mod death;
 mod hostiles;
 mod impacts;
 mod interact;
 mod locks;
+mod mirror;
 mod third_person;
 mod audio;
 mod formats;
@@ -1537,6 +1539,8 @@ struct App {
     /// Seule une nouvelle partie demande le réveil, jamais une visite par console.
     new_game: bool,
     wake: Option<Wake>,
+    /// Les gestes des gens : voir `acting`.
+    acting: acting::Acting,
     /// La voix de la phrase dite en ce moment.
     voice: Option<u64>,
     /// Les conversations : qui parle, ce qui se dit, ce que le joueur peut répondre.
@@ -1557,7 +1561,9 @@ struct App {
     current: game::character::Current,
     applied: game::script::Modifiers,
     /// Le Reflectron ouvert, avec la tête qu'il montre.
-    mirror: Option<play::Mirror>,
+    mirror: Option<mirror::Mirror>,
+    /// L'appareil et la tête, gardés quand il est refermé.
+    mirror_parts: Option<mirror::Parts>,
     /// La détente : cadence, rechargement, feu continu.
     trigger: arms::Trigger,
     /// Les habitants qui se battent : leur arme, leur cadence, leur poursuite.
@@ -1619,6 +1625,7 @@ impl App {
             new_game: opts.skip_intro && matches!(opts.command, Command::Map),
             saves: saves::Session::default(),
             wake: None,
+            acting: Default::default(),
             voice: None,
             dialogue: None,
             message_box: None,
@@ -1630,6 +1637,7 @@ impl App {
             current: Default::default(),
             applied: Default::default(),
             mirror: None,
+            mirror_parts: None,
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
             death: None,
@@ -1889,11 +1897,6 @@ impl App {
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
         });
-        // Une boîte de dialogue arrête le redressement. Le fondu ne doit
-        // donc jamais masquer la question qui attend la réponse du joueur.
-        if let Some(wake) = &self.wake {
-            wake.draw_fade(&mut self.interface, size);
-        }
         // Le Pip-Boy montre les valeurs du moment, drogues et aptitudes comprises.
         let mut shown = self.character.clone();
         (shown.special, shown.skills) = (self.current.special, self.current.skills);
@@ -2095,7 +2098,7 @@ impl App {
     /// `VCG01` prend la main. C'est elle qui retire les commandes, fait parler Doc, demande le
     /// nom et ne rend les jambes qu'une fois le joueur examiné.
     fn begin_wake(&mut self) {
-        let Some(staging) = Staging::find(&self.scene.contents) else {
+        let (Some(staging), Some(vfs)) = (Staging::find(&self.scene.contents), self.vfs.clone()) else {
             eprintln!("[VCG01] Maison, marqueurs ou acteur absents, départ en extérieur.");
             return;
         };
@@ -2103,11 +2106,10 @@ impl App {
         if !self.go_to(staging.cell) {
             return;
         }
-        self.place_player_at(staging.bedside);
+        self.place_player_at(staging.bed);
         self.sync_player_values();
         let quest = staging.quest;
-        self.wake = Some(Wake::new(staging));
-        self.update_wake_camera();
+        self.wake = Some(Wake::new(staging, &vfs));
         // `VCG01` ne démarre pas d'elle-même : dans le jeu, c'est la fin de `VCG00`, la
         // cinématique, qui l'amène à l'étape 0.
         let started = self.scene.machine.quests().get(&quest).is_some_and(|q| q.stages_done.contains(&0));
@@ -2115,36 +2117,38 @@ impl App {
             self.scene.machine.set_stage(quest, 0);
         }
         self.apply_script_effects();
+        self.advance_wake(0.0);
         self.reconsider_all();
         self.last_frame = Instant::now();
     }
 
-    /// L'œil au lit : sa hauteur suit le redressement, et son orientation tant qu'il n'est pas
-    /// fini — ensuite, le regard est au joueur.
-    fn update_wake_camera(&mut self) {
-        let Some(wake) = &self.wake else { return };
-        let head = self.scene.interiors.get(&wake.staging.cell)
-            .and_then(|room| room.cast.as_ref())
-            .and_then(|cast| cast.head_position(wake.staging.doc));
-        let (eye, gaze) = wake.camera(self.scene.movement.eye_height, head);
-        let Some(renderer) = self.renderer.as_mut() else { return };
-        let (yaw, pitch) = gaze.unwrap_or_else(|| {
-            let camera = renderer.camera();
-            (camera.yaw.to_degrees(), camera.pitch.to_degrees())
-        });
-        renderer.set_camera_pose(eye, yaw, pitch);
+    /// Avance le réveil : l'animation du joueur, ses bruits, et la caméra au bout.
+    fn advance_wake(&mut self, dt: f32) {
+        let (Some(wake), Some(vfs)) = (self.wake.as_mut(), self.vfs.as_ref()) else { return };
+        let sounds = wake.advance(dt, &self.scene.contents, vfs);
+        let view = wake.view();
+        for name in sounds {
+            self.audio.play_named_at(&name, view.eye);
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_camera_view(view.eye, view.forward, view.up);
+        }
+        if self.wake.as_ref().is_some_and(Wake::over) {
+            self.end_wake();
+        }
     }
 
-    /// Le joueur quitte le lit : ses commandes lui sont rendues, il se tient au pied du lit.
+    /// Le joueur quitte le lit : ses commandes lui sont rendues, là où l'animation l'a mis debout.
     fn end_wake(&mut self) {
         let Some(wake) = self.wake.take() else { return };
         println!("[VCG01] Le joueur quitte le lit.");
         self.pressed.clear();
-        self.player.feet = wake.staging.bedside;
-        self.last_feet = wake.staging.bedside;
+        self.player.feet = wake.staging.bed;
+        self.last_feet = wake.staging.bed;
+        let view = wake.view();
         if let Some(renderer) = self.renderer.as_mut() {
-            let yaw = renderer.camera().yaw.to_degrees();
-            renderer.set_camera_pose(self.player.eye(&self.scene.movement), yaw, 0.0);
+            let (yaw, pitch) = (view.yaw().to_degrees(), view.pitch().to_degrees());
+            renderer.set_camera_pose(self.player.eye(&self.scene.movement), yaw, pitch);
         }
         if !self.talk_menu_open() {
             self.set_mouse_capture(true);
@@ -3218,9 +3222,9 @@ impl App {
                 }
                 game::script::Effect::PlayerControls(allowed) => {
                     self.controls_allowed = allowed;
-                    // `EnablePlayerControls` de l'étape 55 : le joueur sort du lit.
-                    if allowed && self.wake.is_some() {
-                        self.end_wake();
+                    // `EnablePlayerControls` de l'étape 55 : le joueur sort du lit, une fois debout.
+                    if let Some(wake) = self.wake.as_mut().filter(|_| allowed) {
+                        wake.leave();
                     }
                 }
                 game::script::Effect::StageReached { quest, stage } => {
@@ -3435,7 +3439,7 @@ impl App {
                 self.pose_residents_beyond();
                 self.aim_now();
                 self.tick_vigor(0.0);
-                self.tick_reflectron();
+                self.tick_reflectron(0.0);
                 self.refresh_interface();
                 if let Some(renderer) = self.renderer.as_mut() {
                     save_screenshot(renderer, &path, self.opts.size);
@@ -3521,8 +3525,15 @@ impl App {
         if moves {
             self.saves.tick(dt);
         }
-        if let Some(wake) = self.wake.as_mut().filter(|_| running) {
-            wake.advance(dt);
+        // Le flou du réveil et le corps du joueur continuent derrière une question de Doc : seuls les
+        // menus en pause les arrêtent.
+        if world {
+            self.scene.machine.advance_image(dt);
+            self.advance_wake(dt);
+            self.tick_acting(dt);
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_grade(self.scene.machine.grade());
         }
         // Assis : un pas suffit à se relever.
         let (mut f, mut r) = (f, r);
@@ -3690,9 +3701,6 @@ impl App {
                 self.hud_events.discover(name.clone());
                 self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
             }
-            if self.wake.is_some() {
-                self.update_wake_camera();
-            }
             let residents = self.residents();
             self.scene.machine.follow(residents);
             self.scene.machine.tick(frame);
@@ -3713,7 +3721,7 @@ impl App {
             self.tick_picking(dt);
             self.tick_dialogue(dt);
             self.tick_vigor(dt);
-            self.tick_reflectron();
+            self.tick_reflectron(dt);
         }
         if moves {
             self.tick_weapon(dt);
@@ -3879,7 +3887,7 @@ impl ApplicationHandler for App {
                     self.aim_now();
                     // Le Reflectron refait la tête à l'image suivante ; ses commandes de
                     // console ont pu la changer depuis qu'il l'a montrée.
-                    self.tick_reflectron();
+                    self.tick_reflectron(0.0);
                     self.refresh_interface();
                 }
             }
@@ -4019,6 +4027,7 @@ impl ApplicationHandler for App {
                 }
                 if state != ElementState::Pressed {
                     self.menu.options.release();
+                    self.reflectron_release();
                     self.trigger(false);
                     return;
                 }
@@ -4074,6 +4083,9 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if !self.console.open && self.message_box.is_none() && self.reflectron_wheel(amount) {
+                    return;
+                }
                 if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.levelup.is_some()) && amount != 0.0 {
                     let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
                     _ = self.level_key(code) || self.talk_key(code);
@@ -4126,12 +4138,15 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured || self.wake.as_ref().is_some_and(|w| !w.risen()) {
+        if !self.mouse_captured {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            if let Some(renderer) = self.renderer.as_mut() {
-                let (dx, dy) = self.menu.options.controls.current.motion(dx as f32, dy as f32);
+            let (dx, dy) = self.menu.options.controls.current.motion(dx as f32, dy as f32);
+            if let Some(wake) = &mut self.wake {
+                let gain = render::camera::MOUSE_SENSITIVITY;
+                wake.look(-dx * gain, -dy * gain);
+            } else if let Some(renderer) = self.renderer.as_mut() {
                 renderer.rotate_camera(dx, dy);
             }
         }

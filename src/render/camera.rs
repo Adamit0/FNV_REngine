@@ -201,6 +201,9 @@ pub struct FrameUniform {
     /// y = ouverture des vitres des façades, de 0 à 1. Dans la vue elle-même, yzw = la couleur
     /// du jour derrière les fenêtres du fond. Voir `render::windows`.
     pub opening: [f32; 4],
+    /// Les effets d'image des scripts : `[flou, vision double, flou radial, 1 s'il y en a]`, la
+    /// teinte, le voile, puis `[saturation, contraste, luminosité, 0]`. Voir [`Self::set_grade`].
+    pub grade: [[f32; 4]; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -278,7 +281,32 @@ impl FrameUniform {
             light_color: [[0.0; 4]; MAX_LIGHTS],
             water: [[0.0; 4]; 2],
             opening: [0.0; 4],
+            grade: [[0.0; 4]; 4],
         }
+    }
+
+    /// Reporte un effet d'image. L'exposition et le halo se règlent en amont, dans l'uniforme de
+    /// développement ; le reste se fait sur l'image développée.
+    ///
+    /// Le flou du jeu va de 0 à 5. Un rayon de 5 couvre ici 2,5 % de la hauteur, soit 27 pixels en
+    /// 1080p : on devine une silhouette au pied du lit, on ne lit pas un visage.
+    ///
+    /// L'éclat est modéré. Le jeu bornait la luminance avant de l'écrire dans une image à 8 bits ;
+    /// ici rien ne la borne, et l'effort pour se redresser — luminosité × 2,7, contraste × 2,
+    /// luminance × 2, halo × 3, tout ensemble — blanchissait l'écran pendant quatre secondes.
+    pub fn set_grade(&mut self, grade: &esm::image::Grade) {
+        if grade.is_plain() {
+            return;
+        }
+        let ease = |value: f32, part: f32| if value > 1.0 { 1.0 + (value - 1.0) * part } else { value.max(0.0) };
+        self.tonemap[0] *= ease(grade.exposure, 0.3);
+        self.tonemap[1] *= ease(grade.glow, 0.5);
+        self.grade = [
+            [grade.blur.max(0.0) * 0.005, grade.double, grade.radial.max(0.0), 1.0],
+            grade.tint,
+            grade.fade,
+            [grade.saturation, ease(grade.contrast, 0.25), ease(grade.brightness, 0.35), 0.0],
+        ];
     }
 
     /// Retient les lumières qui comptent pour cette image et les range dans l'uniforme.

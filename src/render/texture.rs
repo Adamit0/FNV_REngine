@@ -288,6 +288,17 @@ impl TextureManager {
         self.cache.keys().cloned().collect()
     }
 
+    /// Range une image faite par le programme sous un nom, comme si elle venait d'un fichier.
+    pub fn keep(&mut self, key: &str, image: Arc<wgpu::BindGroup>) {
+        self.cache.insert(key.to_string(), image);
+    }
+
+    /// Oublie les textures dont le chemin satisfait `which` : ce qui les dessine encore les garde,
+    /// et leur mémoire se libère avec lui.
+    pub fn forget(&mut self, which: impl Fn(&str) -> bool) {
+        self.cache.retain(|key, _| !which(key));
+    }
+
     pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
         self.cache.get(key).cloned()
     }

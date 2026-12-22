@@ -21,6 +21,7 @@ use std::collections::HashMap;
 
 use crate::formats::nif::{self, Animation, NifTransform, Skeleton};
 use crate::game::animation;
+use crate::game::gesture::Gesture;
 use crate::game::people::{SeatKind, SitStage};
 use crate::vfs::VirtualFileSystem;
 
@@ -594,17 +595,35 @@ impl Sits {
             SitStage::Entering => enter.sample(skeleton, time.min(enter.animation.duration())),
             SitStage::Seated => {
                 let mut pose = enter.sample(skeleton, enter.animation.duration());
-                // La racine reste où l'entrée l'a menée. L'assise la fige à l'identité, mais
-                // dans le jeu ce quart de tour est passé dans l'orientation du personnage et
-                // l'assise se joue par-dessus : l'écraser tournerait le corps face au dossier.
-                let root = self.root.as_deref().and_then(|name| skeleton.find(name));
-                let placed = |bone: usize| Some(bone) == root || (root.is_some() && skeleton.bones[bone].parent == root);
-                let mask: Vec<bool> = sit.bones.iter().enumerate().map(|(bone, &on)| on && !placed(bone)).collect();
-                overlay(&mut pose, &sit.sample(skeleton, looped(sit, time)), &mask);
+                let frame = self.frame(kind, skeleton)?;
+                let mask: Vec<bool> = sit.bones.iter().enumerate().map(|(bone, &on)| on && Some(bone) != frame.root).collect();
+                let mut played = sit.sample(skeleton, looped(sit, time));
+                frame.turn(&mut played, skeleton);
+                overlay(&mut pose, &played, &mask);
                 pose
             }
             SitStage::Leaving => exit.sample(skeleton, time.min(exit.animation.duration())),
         })
+    }
+
+    /// Dans quel sens cette place tourne les séquences jouées assis.
+    ///
+    /// Elles sont toutes dessinées de face. L'entrée, elle, finit le corps tourné vers l'avant du
+    /// siège : d'un quart de tour quand on l'aborde de côté, d'un demi-tour quand on l'aborde de
+    /// face. Le jeu fait passer ce tour dans l'orientation du personnage ; ici, on le mesure entre
+    /// la fin de l'entrée et la pose assise, qui sont la même à ce tour près.
+    ///
+    /// Figer le bassin sur la fin de l'entrée donnerait le bon sens aussi, mais collerait les gens
+    /// à leur chaise : Doc se soulève de onze unités pour tendre le miroir et s'avance de treize.
+    pub fn frame(&self, kind: SeatKind, skeleton: &Skeleton) -> Option<SeatFrame> {
+        let (enter, _, sit) = self.clips.get(&kind)?;
+        let root = self.root.as_deref().and_then(|name| skeleton.find(name));
+        let hips = skeleton.bones.iter().enumerate().find(|(bone, b)| root.is_some() && b.parent == root && sit.bones[*bone]);
+        let turn = hips.map_or_else(NifTransform::identity, |(hips, _)| {
+            let seated = enter.sample(skeleton, enter.animation.duration())[hips];
+            NifTransform::combine(&seated, &sit.sample(skeleton, 0.0)[hips].inverse())
+        });
+        Some(SeatFrame { root, turn })
     }
 
     /// De combien la racine s'est écartée du repère de la place, dans le repère du personnage
@@ -623,6 +642,23 @@ impl Sits {
             SitStage::Entering => minus(root(enter, time), root(enter, 0.0)),
             SitStage::Seated => minus(root(enter, enter.animation.duration()), root(enter, 0.0)),
             SitStage::Leaving => minus(root(exit, time), root(exit, exit.animation.duration())),
+        }
+    }
+}
+
+/// Le tour qu'un siège fait faire aux séquences jouées assis : voir [`Sits::frame`].
+pub struct SeatFrame {
+    root: Option<usize>,
+    turn: NifTransform,
+}
+
+impl SeatFrame {
+    /// Tourne une pose avec le siège, par les os que la racine porte.
+    fn turn(&self, pose: &mut [NifTransform], skeleton: &Skeleton) {
+        for (local, bone) in pose.iter_mut().zip(&skeleton.bones) {
+            if self.root.is_some() && bone.parent == self.root {
+                *local = NifTransform::combine(&self.turn, local);
+            }
         }
     }
 }
@@ -684,6 +720,19 @@ pub struct Animator {
     /// Une séquence propre à l'arme, jouée une fois par-dessus tout le reste : le tir, le
     /// rechargement. Voir [`Animator::perform`].
     once: Option<(std::sync::Arc<Clip>, f32)>,
+    /// Les gestes par-dessus la pose, le plus récent à la fin : voir [`Animator::gesture`].
+    gestures: Vec<Layer>,
+}
+
+/// Un geste et la part qu'il prend dans la pose.
+#[derive(Clone)]
+struct Layer {
+    gesture: Gesture,
+    weight: f32,
+    /// Il s'efface : fini, ou coupé.
+    leaving: bool,
+    /// Un script ou une réplique l'ont demandé.
+    ordered: bool,
 }
 
 impl Animator {
@@ -700,6 +749,77 @@ impl Animator {
             aim_time: 0.0,
             action: None,
             once: None,
+            gestures: Vec::new(),
+        }
+    }
+
+    /// Commence un geste, par-dessus celui qui se jouait.
+    pub fn gesture(&mut self, gesture: Gesture, ordered: bool) {
+        self.gestures.push(Layer { gesture, weight: 0.0, leaving: false, ordered });
+    }
+
+    /// Le geste en cours finit sa boucle, et un geste sans fin s'efface tout de suite.
+    pub fn hush(&mut self) {
+        for layer in &mut self.gestures {
+            layer.leaving |= layer.gesture.remaining().is_infinite();
+        }
+    }
+
+    fn acting(&self) -> Option<&Layer> {
+        self.gestures.last().filter(|layer| !layer.leaving)
+    }
+
+    pub fn gesturing(&self) -> bool {
+        self.acting().is_some()
+    }
+
+    /// Il joue un geste qu'on lui a demandé.
+    pub fn obeying(&self) -> bool {
+        self.acting().is_some_and(|layer| layer.ordered)
+    }
+
+    /// Le geste en cours.
+    pub fn playing(&self) -> Option<&Gesture> {
+        self.acting().map(|layer| &layer.gesture)
+    }
+
+    /// Avance les gestes, et rend les bruits qu'ils commandent.
+    pub fn step_gestures(&mut self, dt: f32) -> Vec<String> {
+        let mut heard = Vec::new();
+        for layer in &mut self.gestures {
+            heard.extend(layer.gesture.advance(dt));
+            // Il s'efface avant sa dernière image, pour ne pas y rester figé.
+            layer.leaving |= layer.gesture.remaining() <= FADE;
+            let step = if layer.leaving { -dt } else { dt } / FADE;
+            layer.weight = (layer.weight + step).clamp(0.0, 1.0);
+        }
+        self.gestures.retain(|layer| !layer.leaving || layer.weight > 0.0);
+        // Un geste recouvert entièrement par le suivant ne sert plus à rien.
+        if let Some(top) = self.gestures.iter().rposition(|layer| layer.weight >= 1.0) {
+            self.gestures.drain(..top);
+        }
+        heard
+    }
+
+    /// Pose les gestes sur la pose du moment. En marchant, les jambes gardent leur pas ; assis, le
+    /// geste entier — bassin compris — tourne avec le siège.
+    pub fn overlay_gestures(&self, pose: &mut Vec<NifTransform>, moves: &Moves, skeleton: &Skeleton, seat: Option<&SeatFrame>) {
+        let walking = self.current.group.moves() && seat.is_none();
+        for layer in &self.gestures {
+            let clip = &layer.gesture.clip;
+            let mask: Vec<bool> = clip
+                .bones
+                .iter()
+                .enumerate()
+                .map(|(bone, &on)| on && (!walking || moves.upper[bone]) && seat.is_none_or(|seat| Some(bone) != seat.root))
+                .collect();
+            let mut over = pose.clone();
+            let mut played = clip.sample(skeleton, layer.gesture.time);
+            if let Some(seat) = seat {
+                seat.turn(&mut played, skeleton);
+            }
+            overlay(&mut over, &played, &mask);
+            *pose = animation::blend(pose, &over, smooth(layer.weight));
         }
     }
 
@@ -1166,5 +1286,33 @@ mod tests {
             }
         }
     }
-}
 
+    /// Assis, les gestes gardent les pieds au sol et l'avant du siège, d'où qu'on s'y soit assis.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_seated_gestures_turn_with_the_seat() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let skeleton = nif::parse_skeleton(&vfs.read(r"meshes\characters\_male\skeleton.nif").unwrap()).unwrap();
+        let sits = Sits::load(&vfs, &skeleton);
+        let path = r"meshes\characters\_male\idleanims\specialidle_nvcg01docgivemirror.kf";
+        let give = std::sync::Arc::new(read_clip(&vfs, &skeleton, path).unwrap());
+        let moves = Moves::load(&vfs, &skeleton);
+        let (hips, foot) = (skeleton.find("Bip01 Pelvis").unwrap(), skeleton.find("Bip01 L Foot").unwrap());
+        for kind in [SeatKind::Left, SeatKind::Right, SeatKind::Back, SeatKind::Forward] {
+            let seated = sits.pose(kind, SitStage::Seated, 0.0, &skeleton).unwrap();
+            let rest = skeleton.to_world(&seated);
+            let mut animator = Animator::new(&moves, Build::Male, 0.0);
+            animator.gesture(Gesture::new(give.clone(), 0), true);
+            let mut lifted = 0.0f32;
+            for _ in 0..50 {
+                animator.step_gestures(0.05);
+                let mut pose = seated.clone();
+                animator.overlay_gestures(&mut pose, &moves, &skeleton, sits.frame(kind, &skeleton).as_ref());
+                let world = skeleton.to_world(&pose);
+                lifted = lifted.max(world[hips].translation[2] - rest[hips].translation[2]);
+                assert!((world[foot].translation[2] - rest[foot].translation[2]).abs() < 4.0, "{kind:?} : pied décollé");
+            }
+            assert!(lifted > 8.0, "{kind:?} : bassin collé au siège ({lifted:.1})");
+        }
+    }
+}
