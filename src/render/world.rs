@@ -420,6 +420,7 @@ pub struct Rig {
 }
 
 /// Les squelettes d'une scène : celui des humanoïdes, au rang 0, puis un par sorte de créature.
+#[derive(Clone)]
 pub struct Rigs {
     pub list: Vec<Arc<Rig>>,
     /// Le squelette de chaque pièce de créature, par chemin de modèle ; `None` quand il n'a pas
@@ -756,6 +757,34 @@ pub(super) struct Part {
     pub(super) emissive: f32,
 }
 
+/// Ce qu'un morceau de corps change quand la finesse des modèles change : sa géométrie, et
+/// rien de son matériau.
+pub(super) struct Shape {
+    /// Rang du sous-maillage dans son modèle.
+    sub: usize,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    vertices: Vec<ModelVertex>,
+    indices: Vec<u32>,
+    hold: Hold,
+    morphs: Option<face::motion::Shapes>,
+}
+
+impl Shape {
+    /// `sub` est la forme posée, `rest` la même dans sa posture d'origine.
+    pub(super) fn new(sub: &NifSubMesh, rest: RestShape) -> Self {
+        Self {
+            sub: rest.sub,
+            positions: rest.positions,
+            normals: rest.normals,
+            vertices: build_vertices_swaying(sub, Sway::None),
+            indices: sub.indices.clone(),
+            hold: rest.hold,
+            morphs: rest.morphs,
+        }
+    }
+}
+
 /// Une tenue : les morceaux qui la composent, et de quoi la borner.
 struct Outfit {
     /// Rang dans [`Rigs::list`] de son squelette.
@@ -792,6 +821,9 @@ pub struct Cast {
     complexions: Vec<super::skin::Complexion>,
     /// Tous les morceaux de corps rencontrés, sans doublon.
     parts: Vec<Part>,
+    /// D'où viennent les morceaux lus au chargement : rang du modèle dans son lieu, sous-maillage,
+    /// et rang dans `parts`.
+    origins: Vec<(usize, usize, usize)>,
     faces: face::motion::Stage,
     outfits: Vec<Outfit>,
     crowd: Crowd,
@@ -1462,11 +1494,12 @@ impl Cast {
         let mut faces = face::motion::Stage::default();
         let mut bounds: Vec<([f32; 3], [f32; 3])> = Vec::new();
         let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut origins = Vec::new();
         // Une pièce sans texture est écartée de la scène animée : l'habitant y perdrait sa tête
         // ou ses mains sans un mot. On le dit.
         let mut bare: Vec<String> = Vec::new();
 
-        for (path, submeshes, rest) in models {
+        for (number, (path, submeshes, rest)) in models.into_iter().enumerate() {
             let mut mine = Vec::new();
             // Une créature dont le squelette n'a pas pu être lu ne monte pas en scène : sa peau ne
             // saurait à quels os se tenir.
@@ -1482,6 +1515,7 @@ impl Cast {
                 let solid = sub.material.alpha >= 1.0
                     && sub.material.diffuse.as_ref().is_some_and(|p| without_alpha.contains(p));
                 mine.push(parts.len());
+                origins.push((number, shape.sub, parts.len()));
                 // La sphère se mesure sur le corps **posé**, pas sur la posture d'origine : c'est
                 // celle-là qui dit où l'habitant occupe la place, et une chevelure au repos est
                 // rangée autour de l'origine, à mille unités de la tête qui la porte.
@@ -1583,6 +1617,7 @@ impl Cast {
             synced: false,
             complexions: vec![super::skin::Complexion::healthy(); crowd.people().len()],
             parts,
+            origins,
             faces,
             outfits,
             animators,
@@ -1599,6 +1634,40 @@ impl Cast {
             muzzles: Vec::new(),
             navigation,
             slot_base: 0,
+        }
+    }
+
+    /// Les formes de cette scène : modèle, sous-maillage, et nombre d'indices.
+    pub(super) fn shapes(&self) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
+        self.origins.iter().map(|&(model, sub, part)| (model, sub, self.parts[part].indices.len() as u32))
+    }
+
+    /// Remplace la géométrie des morceaux du modèle `model`, et dit s'il y en avait. La scène se
+    /// redistribue à la prochaine image, ce qui réinstalle les emplacements à leur nouvelle taille.
+    pub(super) fn reshape(&mut self, model: usize, shapes: Vec<Shape>) -> bool {
+        let mut changed = false;
+        for shape in shapes {
+            let known = self.origins.iter().find(|&&(m, sub, _)| (m, sub) == (model, shape.sub));
+            let Some(&(_, _, part)) = known else { continue };
+            self.faces.parts[part] = shape.morphs;
+            let part = &mut self.parts[part];
+            part.positions = shape.positions;
+            part.normals = shape.normals;
+            part.vertices = shape.vertices;
+            part.indices = shape.indices;
+            part.hold = shape.hold;
+            changed = true;
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Adopte les textures qui ont remplacé les siennes, et libère ainsi les anciennes.
+    pub fn repaint(&mut self, renderer: &Renderer) {
+        for part in &mut self.parts {
+            if let Some(texture) = renderer.textures.current(&part.texture) {
+                part.texture = texture;
+            }
         }
     }
 
@@ -3235,6 +3304,12 @@ pub fn load_world(
     progress(renderer, 0.72, "Envoi de la géométrie");
     let t_gpu = Instant::now();
     renderer.clear_scene();
+    let recipes = prepared.iter().map(|model| super::quality::Recipe {
+        path: model.path.clone(),
+        on_head: on_head.contains(&model.path),
+        worn: people.wearers(&model.path).is_some(),
+    });
+    renderer.shelve(0, face::detail(), rigs.clone(), recipes.collect());
     // Après le nettoyage, qui vide aussi les lumières de la scène précédente.
     let outdoor_lights = lights.clone();
     renderer.set_lights(lights);
@@ -3494,6 +3569,7 @@ pub fn load_world(
                 // qu'on n'est entré nulle part.
                 location: 0,
             };
+            let from = renderer.groups.len();
             if stone {
                 rocks::split(renderer, &mut group);
             }
@@ -3501,6 +3577,7 @@ pub fn load_world(
                 Some(_) => renderer.add_glass(group, super::windows::triangles(sub)),
                 None => renderer.add_group(group),
             }
+            renderer.trace_groups(from, number, part, sway);
         }
 
         // Systèmes de particules : un lot par système et par référence. Contrairement à la

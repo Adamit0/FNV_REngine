@@ -14,7 +14,7 @@
 //!    uploadées qu'une fois par modèle.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::formats::dds::{self, DdsFormat};
 
@@ -162,11 +162,14 @@ pub struct TextureManager {
     default: Arc<wgpu::BindGroup>,
     supports_bc: bool,
     uploaded_bytes: u64,
-    // Appliquer le choix à la prochaine scène, une fois le cache vidé. Sinon
-    // deux objets chargés dans la même pièce pourraient avoir des qualités différentes.
+    // Le choix ne s'applique qu'en relisant tout le cache, ou en le vidant. Sinon
+    // deux objets chargés dans la même pièce pourraient garder des qualités différentes.
     mip_skip: u32,
     pub(super) next_mip_skip: u32,
     pub(super) upscale: upscale::Loader,
+    /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
+    /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
+    renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
 }
 
 impl TextureManager {
@@ -250,6 +253,71 @@ impl TextureManager {
             mip_skip: 0,
             next_mip_skip: 0,
             upscale: upscale::Loader::default(),
+            renewed: HashMap::new(),
+        }
+    }
+
+    /// La qualité choisie n'est pas celle des textures en mémoire.
+    pub(super) fn stale(&self) -> bool {
+        self.mip_skip != self.next_mip_skip || self.upscale.stale()
+    }
+
+    /// Adopte la qualité choisie, et rend les textures à relire. Le cache les garde en attendant ;
+    /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
+    pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
+        self.adopt_quality();
+        self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
+        self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
+    }
+
+    /// Remplace une texture du cache. Rend l'ancienne et la nouvelle.
+    pub(super) fn renew(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, image: PreparedTexture,
+    ) -> Option<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
+        let old = self.get(key)?;
+        let new = self.bind(device, queue, key, &image, None)?;
+        if let PreparedTexture::Dds(image) = &image {
+            self.upscale.offer(key, image);
+        }
+        self.cache.insert(key.to_owned(), new.clone());
+        self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
+        Some((old, new))
+    }
+
+    /// Remplace les bruits de l'eau, qui se lisent autrement que les matériaux. Il y en a trop peu
+    /// pour les confier à un fil.
+    pub(super) fn renew_water(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &crate::vfs::VirtualFileSystem,
+    ) -> Vec<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
+        let keys: Vec<String> = self.cache.keys().filter(|key| key.starts_with(WATER_PREFIX)).cloned().collect();
+        let mut renewed = Vec::new();
+        for key in keys {
+            let Some(old) = self.cache.remove(&key) else { continue };
+            match self.water_noise(device, queue, vfs, &key[WATER_PREFIX.len()..]) {
+                Some(new) => renewed.push((old, new)),
+                None => drop(self.cache.insert(key, old)),
+            }
+        }
+        renewed
+    }
+
+    /// Ce qui a remplacé cette texture, si elle l'a été, même plusieurs fois.
+    pub(super) fn current(&self, group: &Arc<wgpu::BindGroup>) -> Option<Arc<wgpu::BindGroup>> {
+        let mut found = None;
+        let mut at = Arc::as_ptr(group) as usize;
+        while let Some((_, new)) = self.renewed.get(&at) {
+            at = Arc::as_ptr(new) as usize;
+            found = Some(new.clone());
+        }
+        found
+    }
+
+    /// Range une carte de relief, sauf si une texture plus pressée l'a déjà fait lire.
+    pub(super) fn keep_normal(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str, image: Option<&PreparedTexture>,
+    ) {
+        if !self.normal_views.contains_key(path) {
+            self.insert_normal(device, queue, path, image);
         }
     }
 
@@ -313,7 +381,7 @@ impl TextureManager {
     pub(super) fn water_noise(
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &crate::vfs::VirtualFileSystem, path: &str,
     ) -> Option<Arc<wgpu::BindGroup>> {
-        let key = format!("water|{}", path.to_ascii_lowercase());
+        let key = format!("{WATER_PREFIX}{}", path.to_ascii_lowercase());
         if let Some(group) = self.get(&key) {
             return Some(group);
         }
@@ -528,6 +596,11 @@ impl TextureManager {
     /// de rendu restent valides grâce au comptage de références.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.renewed.clear();
+        self.adopt_quality();
+    }
+
+    fn adopt_quality(&mut self) {
         self.diffuse_views.clear();
         self.cube_views.clear();
         self.mask_views.clear();
@@ -537,6 +610,16 @@ impl TextureManager {
         self.mip_skip = self.next_mip_skip;
         self.upscale.clear(self.supports_bc && self.mip_skip == 0);
     }
+}
+
+/// Le bruit d'une eau, sous une clé à part : le même fichier peut servir d'image ordinaire.
+const WATER_PREFIX: &str = "water|";
+
+fn is_interface(key: &str) -> bool {
+    key.starts_with(UI_PREFIX)
+        || key
+            .split(['/', '\\'])
+            .any(|part| ["menus", "fonts", "interface"].iter().any(|name| part.eq_ignore_ascii_case(name)))
 }
 
 /// Seul le premier niveau doit avoir des dimensions multiples du bloc pour
@@ -550,12 +633,8 @@ fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Ran
             .count() as u32;
     }
     let last = aligned.checked_sub(1)?;
-    let interface = key.starts_with(UI_PREFIX)
-        || key
-            .split(['/', '\\'])
-            .any(|part| ["menus", "fonts", "interface"].iter().any(|name| part.eq_ignore_ascii_case(name)));
     // Les menus et les polices gardent exactement leur échantillonnage.
-    Some(if interface { 0..aligned } else { skip.min(last)..end })
+    Some(if is_interface(key) { 0..aligned } else { skip.min(last)..end })
 }
 
 fn write_level(
@@ -657,6 +736,16 @@ fn material_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_menu_images_keep_their_sampling_and_quality() {
+        for key in ["Interface/Pipboy/logo.dds", r"textures\menus\fond.dds"] {
+            assert!(is_interface(key), "{key}");
+        }
+        for key in [r"textures\architecture\mur.dds", r"textures\armor\interfaces.dds"] {
+            assert!(!is_interface(key), "{key}");
+        }
+    }
 
     #[test]
     fn one_diffuse_can_have_distinct_normal_maps_or_none() {

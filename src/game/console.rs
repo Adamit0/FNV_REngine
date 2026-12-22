@@ -91,6 +91,8 @@ pub enum Cmd {
     /// Aperçu du taux de perfusion, sans modifier la santé.
     Sang(Option<u8>),
     Models(Option<u8>),
+    /// Qualité des textures, de 0 (basse) à 3 (doublées).
+    Textures(Option<u32>),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
     Ombres(u32),
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
@@ -410,6 +412,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             },
             _ => Err("Utilisez modeles, ou modeles 0, 1 ou 2.".into()),
         },
+        "textures" => match args.as_slice() {
+            [] => Ok(Cmd::Textures(None)),
+            [s] => match s.parse() {
+                Ok(n @ 0..=3) => Ok(Cmd::Textures(Some(n))),
+                _ => Err("Utilisez textures 0, 1, 2 ou 3.".into()),
+            },
+            _ => Err("Utilisez textures, ou textures 0, 1, 2 ou 3.".into()),
+        },
         "reflets" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Reflets(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Reflets(false)),
@@ -508,7 +518,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
     ("matieres on|off", "réponse de chaque matière à la lumière : rugosité, métal, translucidité"),
-    ("modeles [0|1|2]", "lissage à la prochaine partie (non, moyen, élevé)"),
+    ("modeles [0|1|2]", "lissage des modèles, tout de suite (non, moyen, élevé)"),
+    ("textures [0..3]", "qualité des textures, tout de suite (basse, normale, élevée, doublée)"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
@@ -836,6 +847,9 @@ mod tests {
         assert_eq!(parse("models 0"), Ok(Cmd::Models(Some(0))));
         assert_eq!(parse("modèles 1"), Ok(Cmd::Models(Some(1))));
         assert_eq!(parse("modeles 2"), Ok(Cmd::Models(Some(2))));
+        assert_eq!(parse("textures 3"), Ok(Cmd::Textures(Some(3))));
+        assert_eq!(parse("textures"), Ok(Cmd::Textures(None)));
+        assert!(parse("textures 4").is_err());
         for cmd in ["modeles 3", "modeles -1", "modeles 1 2", "modeles ?"] {
             assert!(parse(cmd).is_err());
         }

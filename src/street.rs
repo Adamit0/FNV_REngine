@@ -113,14 +113,20 @@ impl App {
         let glass = self.scene.street.facade(cell).filter(|facade| facade.looks.is_none());
         let glass = glass.map(|facade| (facade.way, renderer.facade_glass(facade)));
         let (send, done) = mpsc::channel();
+        let detail = crate::render::face::detail();
         std::thread::spawn(move || {
-            let read = || Reading {
-                room: (!mounted)
-                    .then(|| interior::prepare(&vfs, &contents, rig.as_ref(), cell, world, &known, supports_bc)),
-                looks: glass.map(|(way, glass)| {
-                    let sight = interior::sight(&vfs, &contents, cell);
-                    sight.map_or_else(Vec::new, |sight| windows::looks(&sight, way, &glass))
-                }),
+            let read = || {
+                // Le réglage est propre à chaque fil : sans cela, une pièce lue d'avance gardait
+                // les modèles d'origine.
+                crate::render::face::set_detail(detail);
+                Reading {
+                    room: (!mounted)
+                        .then(|| interior::prepare(&vfs, &contents, rig.as_ref(), cell, world, &known, supports_bc)),
+                    looks: glass.map(|(way, glass)| {
+                        let sight = interior::sight(&vfs, &contents, cell);
+                        sight.map_or_else(Vec::new, |sight| windows::looks(&sight, way, &glass))
+                    }),
+                }
             };
             // Un quart des cœurs : le reste est au jeu, qui tourne pendant ce temps.
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());

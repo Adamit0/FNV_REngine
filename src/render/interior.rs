@@ -114,6 +114,9 @@ struct Prepared {
 pub struct Room {
     cell: u32,
     prepared: Vec<Prepared>,
+    /// Ceux de ses modèles qui coiffent quelqu'un, et la finesse à laquelle tous ont été lus.
+    on_head: HashSet<String>,
+    detail: u8,
     textures: Vec<(String, PreparedTexture)>,
     /// Celles de ses textures qui ne portent aucune transparence.
     opaque_textures: HashSet<String>,
@@ -319,6 +322,8 @@ pub fn prepare(
     Ok(Room {
         cell,
         prepared,
+        on_head,
+        detail: super::face::detail(),
         textures,
         opaque_textures,
         openables,
@@ -385,7 +390,7 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, opaque_textures, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
+    let Room { cell, prepared, on_head, detail, opaque_textures, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     if let Some(relief) = &relief {
@@ -446,7 +451,13 @@ pub fn install(
     // et des pièces déjà montées : c'est par eux que la scène animée les escamote.
     let handle_base = renderer.claim_bodies(people.population() as u32);
     let mut openings = Vec::new();
-    for model in &prepared {
+    let recipes = prepared.iter().map(|model| super::quality::Recipe {
+        path: model.path.clone(),
+        on_head: on_head.contains(&model.path),
+        worn: people.wearers(&model.path).is_some(),
+    });
+    renderer.shelve(location, detail, rigs.clone(), recipes.collect());
+    for (number, model) in prepared.iter().enumerate() {
         // Un modèle que la pièce pose *aussi* comme meuble romprait l'alignement entre instances
         // et porteurs : on renonce alors à l'escamotage plutôt que de cacher le mauvais objet.
         let bodies: Vec<u32> = people
@@ -496,6 +507,7 @@ pub fn install(
             stats.submeshes += 1;
             stats.triangles += sub.triangle_count() * instances.len();
 
+            let from = renderer.groups.len();
             renderer.add_group(GroupUpload {
                 vertices: world::build_vertices_swaying(sub, Sway::None),
                 indices: sub.indices.clone(),
@@ -518,6 +530,7 @@ pub fn install(
                 fade_band: super::LOD_FADE_BAND,
                 location,
             });
+            renderer.trace_groups(from, number, part, Sway::None);
         }
     }
 

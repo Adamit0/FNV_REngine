@@ -11,18 +11,20 @@ use std::collections::HashMap;
 type Point = [f32; 3];
 type Pair = [u32; 2];
 
+/// Le lissage peut-il toucher ce modèle ? Ses dossiers suffisent à écarter ceux qu'il ignore.
+pub fn reaches(path: &str) -> bool {
+    !path.split(['/', '\\']).any(|dir| {
+        ["trees", "landscape", "grass", "effects", "particles", "lod", "sky"]
+            .iter()
+            .any(|skip| dir.eq_ignore_ascii_case(skip))
+    })
+}
+
 /// Les formes de peau suivent le squelette. Pour le décor, réserver la
 /// seconde passe aux formes peu détaillées. Les particules et les plans de
 /// végétation ont leur propre géométrie, tout comme les lointains.
 pub fn model(model: &mut super::NifModel, path: &str, level: u8) {
-    if level == 0 || !model.particle_systems.is_empty() {
-        return;
-    }
-    if path.split(['/', '\\']).any(|dir| {
-        ["trees", "landscape", "grass", "effects", "particles", "lod", "sky"]
-            .iter()
-            .any(|skip| dir.eq_ignore_ascii_case(skip))
-    }) {
+    if level == 0 || !model.particle_systems.is_empty() || !reaches(path) {
         return;
     }
     let single = model.submeshes.len() == 1;

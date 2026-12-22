@@ -46,8 +46,7 @@ use std::sync::{Mutex, OnceLock};
 pub(super) mod motion;
 
 // Chaque lot prend la qualité de sa scène AVANT sa répartition entre les
-// tâches Rayon. Les cellules déjà montées, l'avatar et le Reflectron restent
-// ainsi sur le même réglage jusqu'au prochain chargement de partie.
+// tâches Rayon. Un changement en cours de partie relit ce qui est monté : voir `quality`.
 thread_local! {
     static DETAIL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }

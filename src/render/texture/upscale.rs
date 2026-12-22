@@ -38,6 +38,8 @@ struct Scene {
 #[derive(Default)]
 pub(in crate::render) struct Loader {
     pub(in crate::render) next_mib: Option<u32>,
+    /// Ce que `scene` applique, pour voir que le choix a changé depuis.
+    mib: Option<u32>,
     scene: Option<Scene>,
     worker: Option<Sender<Request>>,
 }
@@ -69,7 +71,12 @@ fn usable(g: &DrawGroup) -> bool {
 }
 
 impl Loader {
+    pub(super) fn stale(&self) -> bool {
+        self.mib != self.next_mib
+    }
+
     pub(super) fn clear(&mut self, supported: bool) {
+        self.mib = self.next_mib;
         self.scene = self.next_mib.filter(|_| supported).map(|mib| Scene {
             limit: u64::from(mib) * MIB as u64,
             remaining: 128 * MIB,

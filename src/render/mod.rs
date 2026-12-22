@@ -9,6 +9,7 @@ mod indices;
 mod materials;
 mod night;
 mod rocks;
+pub mod quality;
 pub mod interior;
 pub mod windows;
 pub mod avatar;
@@ -307,6 +308,8 @@ struct DrawGroup {
     unlit: bool,
     eye_point: Option<[f32; 3]>,
     two_sided: bool,
+    /// La forme de modèle dont vient la géométrie, pour la relire à une autre finesse.
+    origin: Option<quality::Origin>,
     /// Instances gardées côté CPU : le culling reconstruit chaque frame la liste de celles
     /// qui sont réellement visibles. Elles sont rangées par voisinage (cf. `build_clusters`).
     instances: Vec<InstanceRaw>,
@@ -1326,6 +1329,8 @@ pub struct Renderer {
     pub adapter_name: String,
 
     pub textures: TextureManager,
+    /// Les modèles et les textures en cours de remplacement.
+    quality: quality::Quality,
 
     // Pipeline de secours : un triangle vert tant qu'aucune géométrie n'est chargée, pour ne
     // jamais laisser un écran vide quand le chargement échoue.
@@ -1725,6 +1730,7 @@ impl Renderer {
             here: 0,
             mobile: Vec::new(),
             cast: Vec::new(),
+            quality: Default::default(),
             scene_epoch: 0,
             bodies_claimed: 0,
             instance_buffer,
@@ -2166,6 +2172,7 @@ impl Renderer {
         self.mobile.clear();
         self.cast.clear();
         self.bodies_claimed = 0;
+        self.forget_quality();
         self.textures.clear();
         self.lights.clear();
         self.scene_epoch += 1;
@@ -2297,6 +2304,7 @@ impl Renderer {
             alpha_tested: instances[0].alpha_threshold > 0.0,
             unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
             eye_point: None,
+            origin: None,
             two_sided: upload.two_sided,
             instances,
             instance_spheres,
@@ -2369,6 +2377,7 @@ impl Renderer {
                 alpha_tested: true,
                 unlit: false,
                 eye_point: None,
+                origin: None,
                 two_sided: false,
                 instances: vec![shaders::identity_instance(0.0, 0)],
                 instance_spheres: vec![([0.0; 3], 0.0)],
@@ -2450,7 +2459,8 @@ impl Renderer {
         );
 
         group.num_indices = part.indices.len() as u32;
-        group.texture = part.texture;
+        // L'arme ou la tenue gardent la texture avec laquelle elles ont été montées.
+        group.texture = self.textures.current(&part.texture).unwrap_or(part.texture);
         group.two_sided = part.two_sided;
         group.alpha_tested = part.instance.alpha_threshold > 0.0;
         group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
@@ -2884,6 +2894,10 @@ impl Renderer {
     }
 
     fn update_textures(&mut self, wait: bool) {
+        // Le ×2 classe les textures par distance à chaque nouvelle venue : attendre qu'elles y soient.
+        if self.quality.textures.is_some() {
+            return;
+        }
         self.textures.poll_upscale(&self.device, &self.queue, &mut self.groups, self.camera.position, self.here, wait);
     }
 

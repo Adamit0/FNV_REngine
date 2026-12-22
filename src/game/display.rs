@@ -111,6 +111,10 @@ impl Display {
         self.texture_level = step(&[0, 1, 2, 3], self.texture_level, direction);
     }
 
+    pub fn set_textures(&mut self, level: u32) {
+        self.texture_level = level.min(3);
+    }
+
     pub fn adjust_models(&mut self, direction: Option<i32>) {
         self.models = step(&[0, 1, 2], u32::from(self.models), direction) as u8;
     }

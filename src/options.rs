@@ -1,7 +1,14 @@
-//! Entrées de StartMenu. Les options ont la priorité sur les raccourcis de pause.
+//! Entrées de StartMenu. Les options ont la priorité sur les raccourcis de pause, et chacune
+//! s'applique dès qu'on la change, partie en cours comprise.
 
 use crate::game::menu::options::Input;
+use crate::render::quality;
 use crate::{App, KeyCode, Screen};
+use std::time::{Duration, Instant};
+
+/// Le temps de parcourir les choix d'un réglage aux flèches : on ne relit le monde que pour celui
+/// sur lequel le joueur s'arrête.
+const SETTLE: Duration = Duration::from_millis(300);
 
 impl App {
     /// Même accès aux rubriques par `--menu`, en fenêtre et en capture.
@@ -29,6 +36,20 @@ impl App {
         }
     }
 
+    /// Applique et enregistre l'affichage choisi à la console. Une capture essaie un réglage sans
+    /// toucher à celui du joueur.
+    pub(crate) fn keep_display(&mut self) {
+        let display = &mut self.menu.options.display;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_display(display.current);
+        }
+        if self.opts.screenshot.is_none()
+            && let Err(e) = display.save()
+        {
+            self.console.print(format!("Réglage non enregistré : {e}"));
+        }
+    }
+
     pub(crate) fn option_input(&mut self, input: Input) {
         let options = &mut self.menu.options;
         let previous = options.volumes.current;
@@ -40,10 +61,15 @@ impl App {
         if changed {
             self.audio.set_levels(options.volumes.current);
         }
-        if options.display.current != display
-            && let Some(renderer) = self.renderer.as_mut()
-        {
-            renderer.set_display(options.display.current);
+        if options.display.current != display {
+            // La ligne de commande valait pour le lancement, le menu a le dernier mot.
+            if options.display.current.models != display.models {
+                self.opts.models = None;
+            }
+            self.chosen_at = Some(Instant::now());
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.set_display(options.display.current);
+            }
         }
         if changed || options.controls.current != mouse || options.display.current != display {
             self.audio.play_interface("uimenuprevnext");
@@ -56,6 +82,53 @@ impl App {
             Input::Select if !editing => self.audio.play_interface("uimenuok"),
             Input::Move(_) => self.audio.play_interface("uimenufocus"),
             _ => {}
+        }
+    }
+
+    /// Amène les modèles et les textures déjà chargés à la qualité choisie, un peu par image, même
+    /// en pause. `wait` finit tout d'un coup : c'est ce que veut une capture.
+    pub(crate) fn tick_quality(&mut self, wait: bool) {
+        if !self.world_loaded || !wait && self.chosen_at.is_some_and(|at| at.elapsed() < SETTLE) {
+            return;
+        }
+        let budget = if self.menu.screen.world_runs() { quality::PLAYING } else { quality::PAUSED };
+        let budget = (!wait).then_some(budget);
+        let level = self.opts.models.unwrap_or(self.menu.options.display.current.models);
+        if crate::render::face::detail() != level {
+            crate::render::face::set_detail(level);
+            // Le corps et les bras du joueur se rhabillent à la prochaine image où on les voit.
+            (self.avatar_built, self.viewmodel_built) = (None, None);
+        }
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let contents = self.scene.contents.clone();
+        while let Some(location) = renderer.stale_models(level) {
+            let mut cast = match location {
+                0 => self.scene.cast.as_mut(),
+                _ => {
+                    let room = self.scene.interiors.values_mut().find(|room| room.location == location);
+                    room.and_then(|room| room.cast.as_mut())
+                }
+            };
+            let changed = renderer.refine_models(&contents, location, level, cast.as_deref_mut(), budget);
+            // En pause personne n'anime la scène : la rejouer sur place montre les nouveaux corps.
+            if changed && let Some(cast) = cast {
+                cast.animate(renderer, renderer.camera().position, self.scene.sky.hour(), 0.0);
+            }
+            if !wait {
+                break;
+            }
+        }
+        if renderer.stale_textures() {
+            let changed = renderer.textures_changed();
+            let done = renderer.renew_textures(&contents, budget);
+            // Les nuages et la lune ne passent pas par le cache. Après, une fois la qualité adoptée.
+            if changed && let Some(vfs) = &self.vfs {
+                renderer.load_sky(vfs, &self.scene.sky);
+            }
+            if done {
+                let rooms = self.scene.interiors.values_mut().filter_map(|room| room.cast.as_mut());
+                self.scene.cast.iter_mut().chain(rooms).for_each(|cast| cast.repaint(renderer));
+            }
         }
     }
 

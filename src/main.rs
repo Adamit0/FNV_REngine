@@ -1591,6 +1591,8 @@ struct App {
     avatar_built: Option<third_person::Look>,
     /// Les bras et l'arme en vue subjective, et l'apparence pour laquelle ils sont habillés.
     viewmodel: render::viewmodel::Viewmodel,
+    /// Le dernier changement d'un réglage d'affichage : voir `tick_quality`.
+    chosen_at: Option<Instant>,
     viewmodel_built: Option<third_person::Look>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
@@ -1658,6 +1660,7 @@ impl App {
             avatar: render::avatar::Avatar::new(),
             avatar_built: None,
             viewmodel: render::viewmodel::Viewmodel::new(),
+            chosen_at: None,
             viewmodel_built: None,
             vigor_machine: None,
             seated: None,
@@ -2414,16 +2417,21 @@ impl App {
             }
 
             Cmd::Models(level) => {
-                let display = &mut self.menu.options.display;
                 if let Some(next) = level {
                     self.opts.models = None;
-                    display.current.models = next;
-                    if let Err(e) = display.save() {
-                        self.console.print(format!("Réglage non enregistré : {e}"));
-                    }
+                    self.menu.options.display.current.models = next;
+                    self.keep_display();
                 }
-                let next = self.opts.models.unwrap_or(display.current.models);
-                self.console.print(format!("Modèles : niveau {}, prochaine partie : {next}.", render::face::detail()));
+                let level = self.opts.models.unwrap_or(self.menu.options.display.current.models);
+                self.console.print(format!("Modèles : niveau {level}."));
+            }
+            Cmd::Textures(level) => {
+                if let Some(next) = level {
+                    self.menu.options.display.current.set_textures(next);
+                    self.keep_display();
+                }
+                let level = self.menu.options.display.current.texture_level();
+                self.console.print(format!("Textures : niveau {level}."));
             }
             Cmd::Vitres(enabled) => {
                 let display = &mut self.menu.options.display.current;
@@ -3575,6 +3583,7 @@ impl App {
             }
         }
         self.console.tick(dt);
+        self.tick_quality(false);
         // Remplis pendant que le renderer est emprunté, consommés après : la machine à scripts a
         // besoin de `&mut self`, que l'emprunt interdit.
         let mut script_frame = None;
@@ -3919,6 +3928,7 @@ impl ApplicationHandler for App {
                 self.aim_now();
                 self.refresh_interface();
             }
+            self.tick_quality(true);
             if self.opts.screenshot.is_some() && self.wake.is_none() && !talking {
                 self.advance_third_person();
             }
