@@ -238,7 +238,11 @@ pub const MATERIAL_TINTED: u32 = 0x40;
 
 /// Une particule : un quad face caméra, sans normale propre. Éclairée, elle est traitée comme un
 /// petit volume plutôt qu'une surface (voir le shader).
-pub const MATERIAL_PARTICLE: u32 = 0x80;
+///
+/// Ce bit était le 7, celui de la peau : tous les visages étaient éclairés comme une fumée, sans
+/// normale, donc plats. Sur la peau, ce bit-ci appartient à l'état de santé : le shader ne le lit
+/// que sans elle.
+pub const MATERIAL_PARTICLE: u32 = 0x4000;
 
 /// Morceau du bâtiment dont on regarde par les fenêtres : effacé un peu au-delà de la vitre.
 /// Voir [`super::windows`]. Les bits 7 à 10 sont pris par la peau, les yeux et les roches.
@@ -787,7 +791,8 @@ const FLAG_BORDER: u32 = 16u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
-const FLAG_PARTICLE: u32 = 128u;
+const FLAG_SKIN: u32 = 128u;
+const FLAG_PARTICLE: u32 = 16384u;
 const FLAG_SHELL: u32 = 2048u;
 const FLAG_PAINTED: u32 = 8192u;
 
@@ -1170,7 +1175,7 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
     if (frame.opening.x >= 0.0) { return; }
     let opening = textureLoad(t_opening, vec2<i32>(clip.xy), 0);
     if (clip.z <= opening) { discard; }
-    if ((flags & FLAG_SHELL) != 0u) {
+    if ((flags & (FLAG_SHELL | FLAG_SKIN)) == FLAG_SHELL) {
         let nf = frame.view_params.xy;
         let pane = nf.x * nf.y / (nf.y - opening * (nf.y - nf.x));
         let here = nf.x * nf.y / (nf.y - clip.z * (nf.y - nf.x));
@@ -1257,7 +1262,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
-    } else if ((in.flags & FLAG_PARTICLE) != 0u) {
+    } else if ((in.flags & (FLAG_PARTICLE | FLAG_SKIN)) == FLAG_PARTICLE) {
         // Fumée, vapeur, poussière : un quad sans normale, qui figure un petit volume. Toute sa
         // surface voit le ciel, et la moitié environ voit l'astre — d'où une directionnelle à
         // demi, plus la diffusion avant qui allume une volute vue à contre-jour. Sans cela la

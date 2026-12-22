@@ -135,6 +135,20 @@ mod tests {
     use crate::formats::nif::{BlendMode, NifMaterial};
     use crate::render::world::material_flags;
 
+    /// La fumée a pris un jour le bit de la peau : tous les visages étaient éclairés comme un
+    /// volume sans normale, et rien ne le signalait.
+    #[test]
+    fn skin_is_never_shaded_as_smoke() {
+        use crate::render::shaders::{model_shader, MATERIAL_PARTICLE};
+        assert_eq!(MATERIAL_PARTICLE & (SKIN | FACE), 0);
+        // Une peau blessée se sert des bits 9 à 31 : le shader écarte donc la peau avant de lire
+        // celui des particules.
+        let shader = model_shader();
+        assert!(shader.contains(&format!("const FLAG_PARTICLE: u32 = {MATERIAL_PARTICLE}u;")));
+        assert!(shader.contains(&format!("const FLAG_SKIN: u32 = {SKIN}u;")));
+        assert!(shader.contains("(FLAG_PARTICLE | FLAG_SKIN)) == FLAG_PARTICLE"));
+    }
+
     #[test]
     fn only_opaque_skin_can_mark_scene_alpha() {
         let mut mat = NifMaterial {
