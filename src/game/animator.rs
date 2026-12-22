@@ -579,6 +579,16 @@ impl Moves {
         self.get(build, Group::FastForward).map_or(0.0, |c| c.pace).max(walk * 1.6)
     }
 
+    /// L'allure du pas de côté ou à reculons qui va dans cette direction, à la course s'il en a une.
+    /// `None` si ce corps ne sait pas faire ce pas : le gecko ne va que droit devant lui.
+    pub fn sidling_pace(&self, build: Build, stance: Stance, heading: f32) -> Option<f32> {
+        [true, false].into_iter().find_map(|fast| {
+            let group = Group::heading(heading, fast);
+            let clip = self.armed.get(&(stance, group)).or_else(|| self.clips.get(&(build, group)));
+            clip.or_else(|| self.clips.get(&(Build::Male, group))).map(|clip| clip.pace).filter(|&pace| pace > 0.0)
+        })
+    }
+
     /// Ce corps sait tenir une arme de cette sorte : il a la pose pour viser avec.
     pub fn can_hold(&self, stance: Stance) -> bool {
         self.actions.contains_key(&(stance, Action::Aim))
@@ -987,6 +997,10 @@ impl Animator {
     /// Porte l'arme à l'œil : `level` va de 0 (à la hanche) à 1.
     pub fn sight(&mut self, level: f32) {
         self.sighted = level.clamp(0.0, 1.0);
+    }
+
+    pub fn stance(&self) -> Stance {
+        self.stance
     }
 
     /// L'arme est sortie, ou en train de l'être.
@@ -1530,7 +1544,6 @@ mod tests {
             assert!(lifted > 8.0, "{kind:?} : bassin collé au siège ({lifted:.1})");
         }
     }
-}
 
     /// Un coup à la jambe met un genou à terre, il n'enfonce personne dans le sol : pendant toute la
     /// réaction, à l'arrêt comme en marchant, une jambe porte et rien ne passe dessous.
@@ -1573,3 +1586,4 @@ mod tests {
             }
         }
     }
+}

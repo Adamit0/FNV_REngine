@@ -25,6 +25,7 @@ use std::io::Read;
 use std::{io, path::Path};
 use std::sync::Arc;
 
+pub mod combat_style;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
@@ -951,6 +952,8 @@ pub struct Actor {
     pub karma: f32,
     /// À qui il prête main-forte (`AIDT`, octet 14) : 0 personne, 1 ses alliés, 2 ses amis aussi.
     pub assistance: u8,
+    /// Comment il se bat (`ZNAM`, un `CSTY`), ou 0.
+    pub combat_style: u32,
 }
 
 /// Ce qu'une faction change à un crime commis contre ses membres.
@@ -1188,6 +1191,9 @@ pub struct Weapon {
     pub vats_cost: Option<f32>,
     /// Portée au-delà de laquelle les dégâts tombent (`DNAM`+48), en unités du jeu.
     pub max_range: f32,
+    /// En deçà, un habitant recule plutôt que de tirer à bout portant (`DNAM`+44) : 256 pour le
+    /// pistolet 9 mm, 768 pour le fusil de service.
+    pub min_range: f32,
     /// Durée du rechargement, en secondes (`DNAM`+92).
     pub reload_time: f32,
     /// Le bruit du tir entendu par le tireur (`XNAM`), puis par les autres (premier `SNAM`).
@@ -1240,6 +1246,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         min_spread: float(16),
         hip_spread: float(20).clamp(0.0, 90.0),
         max_range: float(48),
+        min_range: float(44),
         reload_time: float(92),
         sound_2d: form(b"XNAM"),
         sound_3d: form(b"SNAM"),
@@ -1640,6 +1647,8 @@ pub struct EsmContents {
     pub weapons: HashMap<u32, Weapon>,
     /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
     pub body_parts: HashMap<u32, Vec<vats::Part>>,
+    /// Les styles de combat (`CSTY`), par FormID.
+    pub combat_styles: HashMap<u32, combat_style::CombatStyle>,
     /// Météos (`WTHR`) indexées par FormID.
     pub weathers: HashMap<u32, Weather>,
     /// Climats (`CLMT`) indexés par FormID.
@@ -2028,6 +2037,7 @@ impl EsmContents {
             if inherit & 0x10 != 0 {
                 resolved.aggression = parent.aggression;
                 resolved.assistance = parent.assistance;
+                resolved.combat_style = parent.combat_style;
             }
             if inherit & 0x04 != 0 {
                 resolved.factions.clone_from(&parent.factions);
@@ -2761,6 +2771,11 @@ fn parse_sources(
             // `match` ne saurait pas faire.
             b"BPTD" => {
                 out.body_parts.insert(form_id, vats::read(body));
+            }
+            b"CSTY" => {
+                if let Some(style) = combat_style::CombatStyle::read(body) {
+                    out.combat_styles.insert(form_id, style);
+                }
             }
             b"NPC_" | b"CREA" => {
                 out.actors.insert(form_id, parse_actor(body, sig == b"CREA"));
@@ -3710,6 +3725,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
         karma: subrecord(body, b"ACBS").filter(|d| d.len() >= 20).map_or(0.0, |d| f32_at(d, 16)),
         assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
+        combat_style: u32_subrecord(body, b"ZNAM").unwrap_or(0),
     }
 }
 

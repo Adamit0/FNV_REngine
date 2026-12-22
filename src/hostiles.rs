@@ -19,9 +19,10 @@
 //! [`Machine::fighters`]: crate::game::script::exec::Machine::fighters
 
 use crate::App;
-use crate::formats::esm::{EsmContents, vats::{HUMANOID, Part}};
+use crate::formats::esm::{EsmContents, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
+use crate::tactics::Reach;
 use std::collections::{HashMap, HashSet};
 
 /// Jusqu'où une créature agressive repère le joueur, si rien ne s'interpose.
@@ -69,6 +70,9 @@ struct Attack {
     damage: f32,
     projectiles: u32,
     reach: f32,
+    /// En deçà, l'arme veut du champ.
+    near: f32,
+    style: CombatStyle,
     interval: f32,
     sound: u32,
     ranged: bool,
@@ -96,6 +100,8 @@ pub(crate) struct Hostiles {
     claiming: HashSet<u32>,
     /// Ceux qu'un coup vient d'arrêter.
     pub(crate) flinches: crate::flinch::Flinches,
+    /// Ce qu'ils font entre deux coups.
+    pub(crate) tactics: crate::tactics::Tactics,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -240,7 +246,13 @@ impl App {
             *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor));
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
-            let reach = flat(feet, aim) <= attack.reach && (aim[2] - feet[2]).abs() <= CLIMB;
+            // Au bout de sa portée, un tireur ne court pas après chaque pas de sa cible : il tire
+            // encore un peu au-delà, et quand il se rapproche, il va jusqu'à la portée de son arme.
+            let limit = match attack.ranged && !self.hostiles.chasing.contains(&actor) {
+                true => attack.reach * self.scene.contents.setting("fCombatCurrentWeaponAbsoluteMaxRangeMult", 1.25),
+                false => attack.reach,
+            };
+            let reach = flat(feet, aim) <= limit && (aim[2] - feet[2]).abs() <= CLIMB;
             let blind = matches!(sought, Ok(Some(_)));
             if !blind && reach && self.in_sight(raise(feet), aim) {
                 if self.hostiles.chasing.remove(&actor)
@@ -248,8 +260,13 @@ impl App {
                 {
                     cast.hunt(actor, None);
                 }
-                let facing = self.scene.cast_here().is_some_and(|cast| cast.face(actor, aim, dt));
-                if facing && self.hostiles.cooldowns[&actor] <= 0.0 {
+                let span = attack.ranged.then_some(Reach { near: attack.near, far: attack.reach });
+                let wait = self.hostiles.cooldowns[&actor];
+                let moving = self.sidestep(actor, &attack.style, feet, aim, span, wait, &residents, dt);
+                // En se déplaçant, il se tourne déjà vers sa cible.
+                let turn = if moving { 0.0 } else { dt };
+                let facing = self.scene.cast_here().is_some_and(|cast| cast.face(actor, aim, turn));
+                if facing && wait <= 0.0 && (attack.ranged || !moving) {
                     let swing = self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default();
                     // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
                     let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
@@ -261,6 +278,7 @@ impl App {
                     }
                 }
             } else {
+                self.drop_footwork(actor);
                 // La cible bouge : le but de la poursuite la suit à chaque image.
                 self.hostiles.chasing.insert(actor);
                 // Le but est aux pieds de la cible, pas à son torse.
@@ -276,6 +294,8 @@ impl App {
         }
         self.tick_claimants(&residents, chest, exposed, dt);
         self.forget_searches(&still);
+        let stopped = self.hostiles.tactics.forget(&still);
+        self.hostiles.chasing.extend(stopped);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
         self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));
         let gone: Vec<u32> = self.hostiles.chasing.iter().filter(|a| !still.contains(a)).copied().collect();
@@ -441,7 +461,7 @@ impl App {
     }
 
     /// Rien de solide entre ces deux points.
-    fn in_sight(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+    pub(crate) fn in_sight(&self, from: [f32; 3], to: [f32; 3]) -> bool {
         let far = distance(from, to);
         if far < 1.0 {
             return true;
@@ -531,8 +551,11 @@ fn in_field(at: [f32; 3], yaw: f32, point: [f32; 3]) -> bool {
 fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> Attack {
     let actor = contents.bases.get(&reference).and_then(|&base| contents.resolved_actor(base));
     let name = actor.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{reference:08X}"));
+    let style = actor.as_ref().map_or(0, |a| a.combat_style);
+    let style = contents.combat_styles.get(&style).or_else(|| contents.combat_styles.get(&combat_style::DEFAULT));
+    let style = style.copied().unwrap_or_default();
     let bare = |damage: f32, name: String| Attack {
-        weapon: 0, damage, projectiles: 1, reach: REACH, interval: MELEE_INTERVAL, sound: 0, ranged: false, flash: false, name,
+        weapon: 0, damage, projectiles: 1, reach: REACH, near: 0.0, style, interval: MELEE_INTERVAL, sound: 0, ranged: false, flash: false, name,
     };
     let Some(actor) = actor else { return bare(FIST, name) };
     // Sans arme, un homme a ses poings et une créature ses crocs.
@@ -553,19 +576,27 @@ fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> b
     let kind = |form: &u32| Stance::of_weapon(contents.weapons[form].anim_type);
     let gun = |form: &&u32| kind(form).shoots();
     let blade = |form: &&u32| matches!(kind(form), Stance::OneHandMelee | Stance::TwoHandMelee);
-    let chosen = weapons.iter().find(gun).or_else(|| weapons.iter().find(blade));
+    // Son style peut lui interdire les unes ou les autres : `DefaultCombatMeleestyle` garde le
+    // couteau de qui porte aussi un pistolet.
+    let chosen = match style.allowed {
+        Allowed::Melee => weapons.iter().find(blade).or_else(|| weapons.iter().find(gun)),
+        _ => weapons.iter().find(gun).or_else(|| weapons.iter().find(blade)),
+    };
     let Some(&form) = chosen else { return bare(natural, name) };
     let weapon = &contents.weapons[&form];
     let ranged = gun(&&form);
+    let reach = match ranged {
+        true if weapon.max_range > 0.0 => (weapon.max_range * style.range.1).min(4_000.0),
+        true => DEFAULT_RANGE,
+        false => MELEE_REACH,
+    };
     Attack {
         weapon: form,
         damage: weapon.damage.max(1.0),
         projectiles: weapon.projectiles.max(1),
-        reach: match ranged {
-            true if weapon.max_range > 0.0 => weapon.max_range.min(4_000.0),
-            true => DEFAULT_RANGE,
-            false => MELEE_REACH,
-        },
+        reach,
+        near: if ranged { (weapon.min_range * style.range.0).min(reach * 0.5) } else { 0.0 },
+        style,
         interval: match weapon.shots_per_second > 0.0 {
             true => (1.0 / weapon.shots_per_second).max(AIMING),
             false => MELEE_INTERVAL,
@@ -578,11 +609,11 @@ fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> b
 }
 
 /// Les yeux d'un habitant debout sur `feet`.
-fn raise(feet: [f32; 3]) -> [f32; 3] {
+pub(crate) fn raise(feet: [f32; 3]) -> [f32; 3] {
     [feet[0], feet[1], feet[2] + EYE]
 }
 
-fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 

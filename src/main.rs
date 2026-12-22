@@ -67,6 +67,7 @@ mod loading;
 mod locks;
 mod mirror;
 mod passing;
+mod tactics;
 mod third_person;
 mod playback;
 mod vats;
