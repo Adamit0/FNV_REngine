@@ -76,9 +76,18 @@ impl std::error::Error for VfsError {}
 /// Les plugins et le fichier de réglages se lisent hors de l'index des fichiers
 /// libres. Une copie de l'installation peut avoir changé la casse de leur nom.
 pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
+    with_disk_file(path, |p| File::open(p))
+}
+
+/// La découverte des DLC et de leurs maîtres doit suivre les mêmes règles que l'ouverture.
+pub(crate) fn is_disk_file(path: &Path) -> bool {
+    with_disk_file(path, Path::metadata).is_ok_and(|m| m.is_file())
+}
+
+fn with_disk_file<T>(path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
     // Ne parcourir le dossier que si le nom exact manque. Une erreur de permission
     // sur le fichier demandé ne doit pas faire charger une autre variante.
-    let missing = match File::open(path) {
+    let missing = match read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => e,
         result => return result,
     };
@@ -92,7 +101,7 @@ pub(crate) fn open_disk_file(path: &Path) -> io::Result<File> {
         .map(|e| e.path())
         .filter(|p| p.is_file())
         .min();
-    File::open(actual.ok_or(missing)?)
+    read(&actual.ok_or(missing)?)
 }
 
 #[cfg_attr(test, derive(Default))]

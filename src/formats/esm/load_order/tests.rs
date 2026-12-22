@@ -52,6 +52,27 @@ fn merged(files: &[Vec<u8>]) -> EsmContents {
 }
 
 #[test]
+fn circular_masters_are_loaded_once_before_the_requested_file() {
+    let dir = std::env::temp_dir().join(format!("rengine-cycle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("A.esm"), header(&["B.esm", "Base.esm"])).unwrap();
+    std::fs::write(dir.join("B.esm"), header(&["A.esm", "Base.esm"])).unwrap();
+    std::fs::write(dir.join("Base.esm"), header(&[])).unwrap();
+    let order = LoadOrder::find(&dir, "A.esm", false);
+    std::fs::remove_dir_all(dir).unwrap();
+    let loaded: Vec<_> = order.plugins().iter().map(|p| (p.name.as_str(), p.rank)).collect();
+    assert_eq!(loaded, [("Base.esm", 0), ("B.esm", 10), ("A.esm", 11)]);
+}
+
+#[test]
+fn the_last_plugin_cannot_take_the_runtime_rank_or_wrap_to_zero() {
+    let mut order = LoadOrder::default();
+    order.plugins.push(Plugin { path: PathBuf::new(), name: "Fin.esm".into(), rank: 0xFE });
+    order.add(Path::new("."), "UnDeTrop.esm", 0, &mut HashSet::new());
+    assert_eq!(order.plugins().len(), 1);
+}
+
+#[test]
 fn each_dlc_keeps_its_rank_whatever_is_installed() {
     assert_eq!(official_rank("falloutnv.ESM"), Some(0));
     assert_eq!(official_rank("LONESOMEROAD.esm"), Some(4));
@@ -198,6 +219,25 @@ fn new_lines_find_their_place_in_a_topic() {
     let esm = merged(&[base.concat(), dlc.concat()]);
     assert_eq!(esm.topics[&0x10].infos, [0x11, 0x0100_0013, 0x12, 0x0100_0011, 0x0100_0012, 0x13]);
     assert_eq!(esm.topics[&0x0100_0010].infos, [0x0100_0020, 0x0100_0021], "l'ordre du fichier");
+}
+
+#[test]
+fn finds_mixed_case_dlc_and_their_masters() {
+    let dir = std::env::temp_dir().join(format!("rengine-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("falloutnv.ESM"), header(&[])).unwrap();
+    std::fs::write(dir.join("honestHEARTS.esm"), header(&["FalloutNV.esm"])).unwrap();
+    let ranks = |name, dlc| {
+        let esm = LoadOrder::find(&dir, name, dlc).load(None).unwrap();
+        esm.plugins.into_iter().map(|(rank, _)| rank).collect::<Vec<_>>()
+    };
+    let installed = ranks("FalloutNV.esm", true);
+    let named = ranks("HonestHearts.esm", false);
+    let alone = ranks("FALLOUTNV.ESM", false);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(installed, [0, 2]);
+    assert_eq!(named, [0, 2]);
+    assert_eq!(alone, [0]);
 }
 
 /// Un DLC illisible ne prive pas du jeu ; le jeu illisible, si.

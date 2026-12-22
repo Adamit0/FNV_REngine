@@ -1716,8 +1716,13 @@ impl EsmContents {
     /// rencontres en attente, n'est pas un endroit où aller. Ceux des DLC le sont tous dès qu'ils
     /// contiennent quelque chose : c'est un script, et non une porte, qui envoie à Dry Wells.
     pub fn open_worlds(&mut self, main: u32) {
-        let worlds: HashMap<u32, u32> =
-            self.references.iter().filter(|r| r.worldspace != main).map(|r| (r.form_id, r.worldspace)).collect();
+        // Un GRUP peut survivre au WRLD supprimé par un autre plugin. Sans
+        // déclaration du monde, il n'y aura ni lieu ni porte d'arrivée à y ranger.
+        let declared: HashSet<_> = self.worldspaces.iter().map(|w| w.form_id).collect();
+        let worlds: HashMap<u32, u32> = self.references.iter()
+            .filter(|r| r.worldspace != main && declared.contains(&r.worldspace))
+            .map(|r| (r.form_id, r.worldspace))
+            .collect();
         let doors = self.references.iter().chain(self.interiors.values().flat_map(|c| &c.references));
         let mut reached: HashSet<u32> = HashSet::new();
         for door in doors.filter_map(|r| r.teleport).map(|t| t.door) {
@@ -4887,6 +4892,26 @@ mod tests {
         note_moves("Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64", &mut moves);
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(moves, [pair("benny", "topsmarker"), pair("player", "fort")].into());
+    }
+
+    #[test]
+    fn a_missing_world_does_not_block_other_dlc_destinations() {
+        let mut file = Vec::new();
+        let (absent, valid) = (0x01000800, 0x01000801);
+        push_record(&mut file, b"WRLD", valid, 0, &[]);
+        for world in [absent, valid] {
+            let mut group = Vec::new();
+            push_record(&mut group, b"REFR", world + 2, 0, &refr_body(1, [0.; 3], None));
+            push_record(&mut group, b"ACHR", world + 4, 0, &refr_body(2, [0.; 3], None));
+            push_group(&mut file, GRUP_WORLD_CHILDREN, world, &group);
+        }
+        let mut esm = parse_groups(&file, None);
+        esm.open_worlds(1);
+        assert!(!esm.interiors.contains_key(&absent));
+        assert_eq!(esm.references[0].worldspace, absent);
+        assert_eq!(esm.actor_refs[0].worldspace, absent);
+        assert_eq!(esm.interiors[&valid].references[0].form_id, valid + 2);
+        assert_eq!(esm.interiors[&valid].actors[0].form_id, valid + 4);
     }
 
     /// Le Strip, Freeside et le Fort s'ouvrent comme des lieux ; la Mojave reste le dehors.
