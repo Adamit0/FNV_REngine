@@ -195,6 +195,7 @@ mod tests {
             root: root.into(),
             kind,
             value: 0,
+            health: 0,
             chance: 0,
             absolute: false,
         };
