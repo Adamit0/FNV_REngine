@@ -134,9 +134,18 @@ impl LoadOrder {
     /// Un DLC illisible est signalé et laissé de côté : le jeu de base se joue sans lui. Le premier
     /// plugin, lui, est indispensable.
     pub fn load(&self, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmContents> {
+        self.read(groups, None)
+    }
+
+    /// Monte tous les plugins, en limitant uniquement le relief à ce que l'on peut visiter.
+    pub fn load_region(&self, region: super::TerrainRegion<'_>) -> io::Result<EsmContents> {
+        self.read(None, Some(region))
+    }
+
+    fn read(&self, groups: Option<&[&[u8; 4]]>, region: Option<super::TerrainRegion<'_>>) -> io::Result<EsmContents> {
         let files = self.open()?;
         let sources: Vec<Source> = files.iter().map(|(plugin, map)| Source::new(map, plugin.rank, &self.plugins)).collect();
-        let mut contents = super::parse_sources(&sources, groups);
+        let mut contents = super::parse_sources(&sources, groups, region);
         contents.plugins = files.iter().map(|(plugin, _)| (plugin.rank, plugin.name.to_lowercase())).collect();
         Ok(contents)
     }
@@ -220,7 +229,7 @@ impl<'a> Source<'a> {
     }
 
     /// Ses FormID sont-ils déjà globaux ? C'est le cas du jeu de base, dont on ne recopie rien.
-    fn is_global(&self) -> bool {
+    pub(super) fn is_global(&self) -> bool {
         self.ranks.iter().enumerate().all(|(byte, rank)| *rank == Some(byte as u8))
     }
 
@@ -236,7 +245,7 @@ impl<'a> Source<'a> {
     }
 
     /// Traduit sur place tous les FormID d'un record.
-    fn translate(&self, record: &[u8], body: &mut [u8]) {
+    pub(super) fn translate(&self, record: &[u8], body: &mut [u8]) {
         each_form(record, body, |raw| {
             let form = u32::from_le_bytes(*raw);
             if let Some(global) = self.global(form) {
@@ -298,7 +307,7 @@ impl<'a> Merge<'a> {
         true
     }
 
-    fn source(&self) -> &'a Source<'a> {
+    pub(super) fn source(&self) -> &'a Source<'a> {
         &self.sources[self.next - 1]
     }
 

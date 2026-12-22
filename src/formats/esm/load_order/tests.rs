@@ -42,13 +42,17 @@ fn room(cell: Vec<u8>, form: u32, inside: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn merged(files: &[Vec<u8>]) -> EsmContents {
+    read_region(files, None)
+}
+
+fn read_region(files: &[Vec<u8>], region: Option<crate::formats::esm::TerrainRegion<'_>>) -> EsmContents {
     let names = ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm"];
     let order: Vec<Plugin> = names
         .iter()
         .map(|name| Plugin { path: name.into(), name: name.to_string(), rank: official_rank(name).unwrap() })
         .collect();
     let sources: Vec<Source> = files.iter().zip(&order).map(|(data, p)| Source::new(data, p.rank, &order)).collect();
-    parse_sources(&sources, None)
+    parse_sources(&sources, None, region)
 }
 
 #[test]
@@ -56,6 +60,37 @@ fn each_dlc_keeps_its_rank_whatever_is_installed() {
     assert_eq!(official_rank("falloutnv.ESM"), Some(0));
     assert_eq!(official_rank("LONESOMEROAD.esm"), Some(4));
     assert_eq!(official_rank("YUP.esm"), None);
+}
+
+#[test]
+fn a_dlc_keeps_its_own_relief_textures_and_water_outside_the_requested_region() {
+    use crate::formats::esm::{CELL_HAS_WATER, LAND_GRID, TerrainRegion};
+    let base = [header(&[]), record(b"WRLD", 1, 0, &[name("Carte")])].concat();
+    let mut cells = Vec::new();
+    for (i, x) in [-5i32, -4, 2, 3].into_iter().enumerate() {
+        let form = 0x0100_0100 + 2 * i as u32;
+        let grid = [x.to_le_bytes(), id(0)].concat();
+        cells.push(record(b"CELL", form, 0, &[sub(b"XCLC", &grid), sub(b"DATA", &[CELL_HAS_WATER])]));
+        let shape = sub(b"VHGT", &[0; 4 + LAND_GRID * LAND_GRID]);
+        let paint = sub(b"BTXT", &[id(0x0100_0010), id(0)].concat());
+        cells.push(record(b"LAND", form + 1, 0, &[shape, paint]));
+    }
+    // L'objet vient après les LAND. Son abscisse est dans la cellule -1.
+    cells.push(posed(0x0100_0200, 1, -0.5, 0));
+    let level = sub(b"DNAM", &[id(0), 8f32.to_le_bytes()].concat());
+    let dlc = [
+        header(&["FalloutNV.esm"]),
+        record(b"WRLD", 0x0100_0020, 0, &[name("Port"), level]),
+        group(&id(0x0100_0020), GRUP_WORLD_CHILDREN, &cells),
+    ].concat();
+    let region = TerrainRegion { worldspace: "Carte", center: (100, 0), radius: Some(0) };
+    let mut esm = read_region(&[base, header(&["FalloutNV.esm"]), dlc], Some(region));
+    esm.open_worlds(1);
+    assert!(esm.interiors[&0x0200_0020].open);
+    assert_eq!(esm.lands.iter().map(|l| l.grid.0).collect::<Vec<_>>(), [-4, 2]);
+    assert!(esm.lands.iter().all(|l| l.worldspace == 0x0200_0020 && l.base_textures[0] == Some(0x0200_0010)));
+    assert_eq!(esm.waters.len(), 2);
+    assert!(esm.waters.iter().all(|w| w.worldspace == 0x0200_0020 && w.height == 8.0));
 }
 
 /// Deux DLC donnent le même numéro à deux objets : ils ne doivent plus se confondre, ni dans leur
