@@ -79,6 +79,8 @@ pub enum Cmd {
     Reflets(bool),
     /// Réponse propre à chaque matière : rugosité, métal, Fresnel.
     Matieres(bool),
+    /// Les ombres que portent les lampes d'une pièce.
+    OmbresLampes(bool),
     /// La vue à travers les vitres, comme dans les options d'affichage.
     Vitres(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
@@ -434,6 +436,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez normales on ou normales off.".into()),
         },
 
+        "ombres" | "shadows" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("lampes")) => match args[1..] {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::OmbresLampes(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::OmbresLampes(false)),
+            _ => Err("Utilisez ombres lampes on ou ombres lampes off.".into()),
+        },
+
         "ombres" | "shadows" => {
             let side = number(0, "la finesse en texels")?;
             match side == 0.0 || (128.0..=8192.0).contains(&side) {
@@ -512,6 +520,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
+    ("ombres lampes on|off", "ombres portées par les lampes, à l'intérieur"),
     ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
     ("bloom <0-4>", "force du débordement des sources vives (0 l'éteint)"),
     ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
@@ -877,6 +886,10 @@ mod tests {
     fn shadow_resolution_accepts_zero_but_not_a_useless_map() {
         assert_eq!(parse("ombres 0"), Ok(Cmd::Ombres(0)));
         assert_eq!(parse("shadows 4096"), Ok(Cmd::Ombres(4096)));
+        assert_eq!(parse("ombres lampes off"), Ok(Cmd::OmbresLampes(false)));
+        assert_eq!(parse("ombres LAMPES on"), Ok(Cmd::OmbresLampes(true)));
+        assert!(parse("ombres lampes").is_err());
+        assert!(parse("ombres lampes on off").is_err());
         assert!(parse("ombres 16").unwrap_err().contains("128 à 8192"));
         assert!(parse("ombres").unwrap_err().contains("finesse"));
     }

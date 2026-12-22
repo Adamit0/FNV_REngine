@@ -115,15 +115,16 @@ fn glint(m: Matter, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> vec3<f32>
 // rasant, qui dessinerait sur un plafond la lampe de la pièce voisine. Un point
 // posait un disque blanc sur chaque porte de l'abri de Hidden Valley.
 // Rend l'intensité seule : la couleur du reflet est la même pour toutes.
-fn lamp_glint(a2: f32, nl: f32, nv: f32, el: f32) -> f32 {
+fn lamp_glint(a2: f32, nl: f32, nv: f32, el: f32, shadowed: f32) -> f32 {
     // |œil + lampe|² = 2 + 2 œil·lampe : le demi-vecteur n'a pas à être construit.
     let sum = nl + nv;
     let nh2 = min(sum * sum / max(2.0 + 2.0 * el, 1e-4), 1.0);
     let d = nh2 * (a2 - 1.0) + 1.0;
     // Une lampe sans ombre traverse les murs : sans borne ni extinction au ras, celle de
     // la salle posait un liseré jaune d'un pixel sur chaque arête de la réserve du saloon.
-    let facing = nl * smoothstep(0.0, 0.35, nl);
-    return min(a2 * facing * 0.5 / (d * d * max(mix(2.0 * nl * nv, sum, a2), 0.25)), 1.2);
+    // Une lampe qui porte son ombre s'arrête aux murs : ces deux garde-fous se desserrent.
+    let facing = nl * mix(smoothstep(0.0, 0.35, nl), 1.0, shadowed);
+    return min(a2 * facing * 0.5 / (d * d * max(mix(2.0 * nl * nv, sum, a2), 0.25)), mix(1.2, 1.8, shadowed));
 }
 
 // Une mèche est un faisceau de cylindres : elle reflète un cône autour de son

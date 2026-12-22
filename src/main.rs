@@ -2445,6 +2445,12 @@ impl App {
                 self.console.print(if enabled { "Matières actives." } else { "Matières désactivées." });
             }
 
+            Cmd::OmbresLampes(enabled) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.set_lamp_shadows(enabled);
+                self.console.print(if enabled { "Les lampes portent des ombres." } else { "Lampes sans ombre." });
+            }
+
             Cmd::Normales(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.normal_maps = enabled;
@@ -3842,6 +3848,8 @@ impl ApplicationHandler for App {
         renderer.sky_mode = self.opts.sky_mode;
         renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
         renderer.set_shadows(self.opts.shadows);
+        // `--ombres 0` les éteint toutes, celles des lampes comprises.
+        renderer.set_lamp_shadows(self.opts.shadows > 0);
         renderer.set_tonemap(self.opts.expo, self.opts.bloom);
         renderer.set_wind(self.opts.vent);
 

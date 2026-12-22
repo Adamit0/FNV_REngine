@@ -61,7 +61,7 @@ fn wet_glint(ray: vec3<f32>, light: vec3<f32>, pixel: f32) -> f32 {
     return exp(-d / width) * (0.004 / width) + 0.09 * exp(-d * 22.0);
 }
 
-fn tear_film(cornea: Cornea, world: vec3<f32>, view: vec3<f32>,
+fn tear_film(cornea: Cornea, world: vec3<f32>, geometric: vec3<f32>, view: vec3<f32>,
              shade: f32, pixel: f32) -> vec3<f32> {
     let ray = reflect(-view, cornea.normal);
     let grazing = 1.0 - clamp(dot(view, cornea.normal), 0.0, 1.0);
@@ -89,7 +89,8 @@ fn tear_film(cornea: Cornea, world: vec3<f32>, view: vec3<f32>,
         if (dist >= lamp.w) { continue; }
         let attenuation = 1.0 - (dist * dist) / (lamp.w * lamp.w);
         let source = frame.light_color[i];
-        reflected += source.rgb * (pow(attenuation, source.w)
+        // Une orbite à l'ombre n'a pas d'éclat.
+        reflected += source.rgb * (pow(attenuation, source.w) * lamp_shadow(i, world, geometric).x
             * wet_glint(ray,to_light/max(dist,0.001),pixel) * 0.52);
     }
     return reflected * cornea.wet;

@@ -195,6 +195,9 @@ pub struct FrameUniform {
     pub light_position: [[f32; 4]; MAX_LIGHTS],
     /// rgb = couleur déjà multipliée par son intensité, w = exposant d'atténuation.
     pub light_color: [[f32; 4]; MAX_LIGHTS],
+    /// Une valeur par lumière, quatre par vecteur : 0 = sans ombre, sinon le rang de sa carte plus
+    /// un, et le poids de l'ombre dans la partie fractionnaire. Voir `render::lamps`.
+    pub lamp_shadow: [[f32; 4]; MAX_LIGHTS / 4],
     /// Teinte de la colonne d'eau, puis cote, début et coefficient de brume.
     pub water: [[f32; 4]; 2],
     /// La vue par les fenêtres. x = rapport des deux expositions, ou −1 dans la vue elle-même ;
@@ -281,6 +284,7 @@ impl FrameUniform {
             light_count: [0.0; 4],
             light_position: [[0.0; 4]; MAX_LIGHTS],
             light_color: [[0.0; 4]; MAX_LIGHTS],
+            lamp_shadow: [[0.0; 4]; MAX_LIGHTS / 4],
             water: [[0.0; 4]; 2],
             opening: [0.0; 4],
             grade: [[0.0; 4]; 4],
