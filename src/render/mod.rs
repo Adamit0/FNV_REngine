@@ -2102,9 +2102,10 @@ impl Renderer {
         uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);
         uniform.view_params[3] = f32::from(self.ao_debug);
-        // Seuil et coude en unités d'écran, donc après exposition : 1 est exactement ce qui
-        // allait devenir blanc, et le coude prend le quart d'échelle qui le précède.
-        uniform.tonemap = [self.exposure(sky, light), self.bloom, 1.0, 0.25];
+        // Seuil et coude en unités d'écran, donc après exposition. Au soleil, le seuil monte à ce
+        // que vaut un mur blanc : voir [`night::Lighting::glow_threshold`].
+        let exposure = self.exposure(sky, light);
+        uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
         uniform.set_grade(&self.grade);
         uniform.wind = self.wind_uniform();
         uniform.water = self.water.uniform(place, camera.position);

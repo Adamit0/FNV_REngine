@@ -50,6 +50,24 @@ impl Lighting {
         KEY / light.max(1e-3).powf(ADAPTATION)
     }
 
+    /// Ce que vaut à l'écran la surface la plus claire que le soleil éclaire, `exposure` étant le
+    /// gain de l'image. En deçà, rien ne déborde : ni halo, ni traîne.
+    ///
+    /// Un seuil fixe de 1 prenait un mur blanc pour une lampe. À Zion à 14 h, le soleil et le ciel
+    /// donnent ensemble 3,2 à un blanc parfait et 1,9 au sable : la courbe filmique les rendait
+    /// à 94 et 87 % d'écran, puis leur propre halo les poussait au blanc pur sur dix mètres.
+    /// La nuit et dans une pièce, aucun soleil ne porte de surface au-delà de 1 : le seuil y reste.
+    pub fn glow_threshold(self, sky: &Atmosphere, exposure: f32) -> f32 {
+        /// Le blanc le plus clair des textures éclairées, une peinture fraîche.
+        const WHITEST: f32 = 0.9;
+        if sky.key.is_some() {
+            return 1.0;
+        }
+        let peak = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
+        let received = peak(sky.ambient) * self.ambient + peak(sky.sunlight) * sky.daylight() * SUN_GAIN;
+        (exposure * received * WHITEST).max(1.0)
+    }
+
     pub fn apply(self, frame: &mut FrameUniform) {
         frame.sunlight[3] = self.moon;
         frame.horizon[3] = self.night;
@@ -88,6 +106,34 @@ mod tests {
             let original = key.unwrap_or(0.5 + 0.4 * SUN_GAIN);
             assert!((light.exposure(&sky) - 1.5 / original.powf(0.8)).abs() < 1e-5);
         }
+    }
+
+    /// Une surface blanche en plein soleil n'est pas une source ; une pièce et la nuit gardent
+    /// leur seuil, et le crépuscule passe de l'un à l'autre sans saut.
+    #[test]
+    fn a_sunlit_white_wall_does_not_glow() {
+        let mut sky = Atmosphere { ambient: [0.45, 0.5, 0.63], sunlight: [0.95, 0.95, 0.62], ..Default::default() };
+        let threshold = |sky: &Atmosphere| {
+            let light = Lighting::new(sky);
+            let gain = light.exposure(sky);
+            (light.glow_threshold(sky, gain), gain)
+        };
+        sky.sun_direction = [0., 0., 1.];
+        let (noon, gain) = threshold(&sky);
+        let sand = 0.6 * gain * (0.63 + 0.95 * SUN_GAIN);
+        assert!(noon > sand + 0.25, "sable {sand}, seuil {noon}");
+        assert!(noon < 4.5, "le disque du soleil et les éclats débordent encore : {noon}");
+        sky.sun_direction = [0., 0., -1.];
+        assert_eq!(threshold(&sky).0, 1.0);
+        let mut previous = 1.0;
+        for i in -400..=400 {
+            sky.sun_direction[2] = i as f32 * 0.001;
+            let (now, _) = threshold(&sky);
+            assert!((now - previous).abs() < 0.05, "saut de {previous} à {now}");
+            previous = now;
+        }
+        sky.key = Some(0.35);
+        assert_eq!(threshold(&sky).0, 1.0);
     }
 
     #[test]

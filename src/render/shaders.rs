@@ -2115,8 +2115,9 @@ fn tap(uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
 
 /// Premier étage : l'image exposée, dont on ne retient que le dépassement.
 ///
-/// Le seuil s'applique **après** l'exposition, donc en unités d'écran : 1 est exactement ce qui
-/// allait devenir blanc. Régler la luminosité ne déplace ainsi jamais ce qui déborde.
+/// Le seuil s'applique **après** l'exposition, donc en unités d'écran : 1 dans une pièce ou la
+/// nuit, et ce que vaut un mur blanc en plein soleil le jour. Une surface éclairée n'est pas une
+/// source : seuls le disque du soleil, les éclats et les flammes débordent.
 ///
 /// Le coude évite la frontière franche. Sans lui, un dégradé qui traverse le seuil — le ciel
 /// autour du soleil, une joue éclairée — se coupe net sur une ligne de niveau, et cette ligne
