@@ -20,11 +20,13 @@
 //!   l'appelant (`render::world`), pas au parseur.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read};
-use std::path::Path;
+use std::io::Read;
+#[cfg(test)]
+use std::{io, path::Path};
 use std::sync::Arc;
 
 pub mod dialogue;
+pub mod load_order;
 pub mod magic;
 pub mod map;
 pub mod radio;
@@ -35,10 +37,10 @@ mod terrain;
 pub mod water;
 
 pub use dialogue::{Condition, Info, Topic};
+pub use load_order::LoadOrder;
 pub use stores::{Lock, Stores};
 
 use flate2::read::{DeflateDecoder, ZlibDecoder};
-use memmap2::Mmap;
 
 /// Bit du champ `flags` d'un record : les données sont compressées en zlib.
 const FLAG_COMPRESSED: u32 = 0x0004_0000;
@@ -1612,6 +1614,9 @@ pub struct EsmContents {
     /// `CraigBooneRef.AddItem …`. Sans cet index, aucun script n'est exécutable. 72 194 entrées,
     /// 1,6 Mio de texte, et aucune collision de casse dans tout le plugin.
     pub forms_by_name: HashMap<String, u32>,
+    /// Les autres porteurs d'un nom que deux plugins donnent à deux records : dix noms, tous entre
+    /// DLC. Voir [`Self::named`].
+    pub(crate) homonyms: HashMap<String, Vec<u32>>,
     /// Objet de base de chaque référence posée (`REFR`, `ACHR`, `ACRE`), par FormID.
     ///
     /// Distinct de [`Self::references`], qui ne garde que les placements extérieurs parce qu'eux
@@ -1662,6 +1667,9 @@ pub struct EsmContents {
     /// base : 761 placements sont ainsi renommés à la main. Comme tout est indexé par FormID dans
     /// la même table, il suffit d'interroger la référence avant son objet — voir [`Self::name_of`].
     pub names: HashMap<u32, String>,
+    /// Les plugins lus, par rang : l'octet haut de leurs FormID, et leur nom en minuscules. C'est
+    /// sous ce nom que le jeu range leurs voix et leurs visages.
+    pub plugins: Vec<(u8, String)>,
     pub stats: EsmStats,
 }
 
@@ -1675,7 +1683,8 @@ impl EsmContents {
     /// FormID de son `WRLD`.
     ///
     /// Seuls ceux où une porte mène sont rangés : l'enclos `FFEncounterWorld`, où le jeu garde ses
-    /// rencontres en attente, n'est pas un endroit où aller.
+    /// rencontres en attente, n'est pas un endroit où aller. Ceux des DLC le sont tous dès qu'ils
+    /// contiennent quelque chose : c'est un script, et non une porte, qui envoie à Dry Wells.
     pub fn open_worlds(&mut self, main: u32) {
         let worlds: HashMap<u32, u32> =
             self.references.iter().filter(|r| r.worldspace != main).map(|r| (r.form_id, r.worldspace)).collect();
@@ -1687,6 +1696,7 @@ impl EsmContents {
                 reached.insert(world);
             }
         }
+        reached.extend(worlds.values().filter(|&&world| world >> 24 != 0));
         for world in self.worldspaces.iter().filter(|w| reached.contains(&w.form_id)) {
             let place = Interior {
                 editor_id: world.editor_id.clone(),
@@ -1784,6 +1794,37 @@ impl EsmContents {
             .get(&reference.form_id)
             .or_else(|| self.names.get(&reference.base_id))
             .map(String::as_str)
+    }
+
+    fn christen(&mut self, name: String, form: u32) {
+        use std::collections::hash_map::Entry;
+        match self.forms_by_name.entry(name) {
+            Entry::Vacant(free) => {
+                free.insert(form);
+            }
+            Entry::Occupied(mut held) => {
+                let other = held.insert(form);
+                if other != form {
+                    self.homonyms.entry(held.key().clone()).or_default().push(other);
+                }
+            }
+        }
+    }
+
+    /// Le record qu'un nom désigne pour le script `asker` : celui de son propre plugin si plusieurs
+    /// le portent. Cinq DLC ont ainsi chacun leur `WeapNVDLC00Faderator`.
+    pub fn named(&self, name: &str, asker: u32) -> Option<u32> {
+        let name = name.to_ascii_lowercase();
+        let near = self.homonyms.get(&name).into_iter().flatten().find(|&&form| form >> 24 == asker >> 24);
+        let last = self.forms_by_name.get(&name).copied();
+        last.filter(|form| form >> 24 == asker >> 24).or(near.copied()).or(last)
+    }
+
+    /// Le nom du plugin qui déclare ce record, et son numéro **dans ce plugin** : c'est ainsi que
+    /// le jeu nomme les fichiers de voix et de visage, `honesthearts.esm\00008a38_0.dds`.
+    pub fn filed_under(&self, form: u32) -> (&str, u32) {
+        let owner = self.plugins.iter().find(|&&(rank, _)| u32::from(rank) == form >> 24);
+        (owner.map_or("falloutnv.esm", |(_, name)| name), form & 0x00FF_FFFF)
     }
 
     /// Valeur d'un `GMST`, ou `default` s'il est absent du plugin.
@@ -2014,7 +2055,8 @@ fn shuffle(seed: u32) -> u32 {
 /// deux millisecondes de plus, à comparer aux trois secondes du plugin entier.
 pub const INTERFACE_GROUPS: &[&[u8; 4]] = &[b"GMST", b"LSCR", b"AVIF", b"SOUN", b"MUSC", b"GLOB", b"PERK"];
 
-/// Lit et décode un plugin complet.
+/// Lit et décode un plugin complet, seul. Pour le jeu et ses DLC, voir [`LoadOrder::load`].
+#[cfg(test)]
 pub fn load(path: &Path) -> io::Result<EsmContents> {
     load_groups(path, None)
 }
@@ -2025,35 +2067,9 @@ pub fn load(path: &Path) -> io::Result<EsmContents> {
 /// on peut donc sauter d'un bond ceux qui ne servent pas, sans les lire ni les décompresser. Le
 /// menu principal doit s'afficher tout de suite, et il n'a besoin que de trois groupes minuscules
 /// au milieu des 246 Mo du plugin — le monde, lui, attendra que le joueur demande à y entrer.
+#[cfg(test)]
 pub fn load_groups(path: &Path, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmContents> {
-    let file = crate::vfs::open_disk_file(path)?;
-    // SÛRETÉ : comme pour les .bsa, on mappe en lecture seule un fichier d'installation que
-    // rien ne modifie pendant l'exécution.
-    let mmap = unsafe { Mmap::map(&file)? };
-    Ok(parse_groups(&mmap, groups))
-}
-
-/// Le plugin déclare-t-il ce worldspace ? Saute ce que les mondes contiennent, soit l'essentiel du
-/// fichier : c'est ce qui permet de le demander avant même d'avoir chargé la partie.
-pub fn declares_world(path: &Path, form: u32) -> io::Result<bool> {
-    let file = crate::vfs::open_disk_file(path)?;
-    // SÛRETÉ : comme plus haut, un fichier d'installation que rien ne modifie.
-    let data = unsafe { Mmap::map(&file)? };
-    let (mut pos, mut end) = (0usize, data.len());
-    while pos + HEADER_SIZE <= end {
-        let size = u32_at(&data, pos + 4) as usize;
-        match &data[pos..pos + 4] {
-            // Le groupe des mondes : on y entre, et rien ne nous intéresse après lui.
-            b"GRUP" if &data[pos + 8..pos + 12] == b"WRLD" && u32_at(&data, pos + 12) as i32 == GRUP_TOP => {
-                end = pos.saturating_add(size).min(data.len());
-                pos += HEADER_SIZE;
-            }
-            b"GRUP" => pos = pos.saturating_add(size.max(HEADER_SIZE)),
-            b"WRLD" if u32_at(&data, pos + 12) == form => return Ok(true),
-            _ => pos = pos.saturating_add(HEADER_SIZE + size),
-        }
-    }
-    Ok(false)
+    LoadOrder::single(path).load(groups)
 }
 
 /// Un GRUP ouvert : où il se termine, et de quel type il est.
@@ -2063,8 +2079,18 @@ struct OpenGroup {
     label: u32,
 }
 
-/// `groups` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
+/// Lit un plugin déjà en mémoire, seul.
+#[cfg(test)]
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
+    parse_sources(&[load_order::Source::alone(data)], groups_wanted)
+}
+
+/// Lit des plugins à la suite, chacun remplaçant les records des précédents : voir [`load_order`].
+///
+/// `groups_wanted` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
+fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
+    let mut merge = load_order::Merge::new(sources, groups_wanted);
+    let mut data: &[u8] = &[];
     let mut out = EsmContents::default();
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
@@ -2096,7 +2122,13 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     let mut light_templates: HashMap<u32, Lighting> = HashMap::new();
     let mut inherits: Vec<(u32, u32, u32)> = Vec::new();
 
-    while pos + HEADER_SIZE <= data.len() {
+    while merge.advance(&mut data, &mut pos) {
+        // Un nouveau fichier : rien de ce qui était ouvert dans le précédent ne vaut plus.
+        if pos == 0 {
+            groups.clear();
+            (worldspace, cell_coords, cell_form, cell_owner) = (0, None, 0, 0);
+            terrain = terrain::Batch::default();
+        }
         // On referme les GRUP dont on a dépassé la fin.
         while groups.last().is_some_and(|g| pos >= g.end) {
             let closed = groups.pop();
@@ -2112,8 +2144,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         let size = u32_at(data, pos + 4) as usize;
 
         if sig == b"GRUP" {
-            let label = u32_at(data, pos + 8);
             let kind = u32_at(data, pos + 12) as i32;
+            let label = merge.label(kind, u32_at(data, pos + 8));
             // `size` inclut l'en-tête ; on se protège d'une taille aberrante qui bouclerait.
             let end = header_start.saturating_add(size.max(HEADER_SIZE)).min(data.len());
 
@@ -2136,10 +2168,14 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
 
         let flags = u32_at(data, pos + 8);
-        let form_id = u32_at(data, pos + 12);
+        let form_id = merge.form(u32_at(data, pos + 12));
         pos += HEADER_SIZE;
 
-        let Some(raw) = data.get(pos..pos + size) else { break };
+        // Un fichier coupé net : ce qui suit est perdu, mais pas les plugins d'après.
+        let Some(raw) = data.get(pos..pos + size) else {
+            pos = data.len();
+            continue;
+        };
         pos += size;
         out.stats.records_total += 1;
 
@@ -2154,10 +2190,47 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 out.stats.decompression_failures += 1;
                 continue;
             }
+            if merge.is_translated() {
+                merge.translate(sig, &mut scratch);
+            }
+            &scratch
+        } else if merge.is_translated() {
+            scratch.clear();
+            scratch.extend_from_slice(raw);
+            merge.translate(sig, &mut scratch);
             &scratch
         } else {
             raw
         };
+
+        match merge.fate(form_id, flags) {
+            load_order::Fate::Read => {}
+            load_order::Fate::Dropped => continue,
+            // Il se lira dans sa dernière version. D'ici là, ce qui le suit a besoin de sa place, et
+            // son ancien nom reste valable : dix records changent de nom d'un plugin à l'autre.
+            load_order::Fate::Replaced => {
+                if let Some(name) = string_subrecord(body, b"EDID") {
+                    out.forms_by_name.entry(name.to_lowercase()).or_insert(form_id);
+                }
+                match sig {
+                    b"CELL" => {
+                        cell_coords = parse_grid(body);
+                        cell_form = form_id;
+                        cell_owner = u32_subrecord(body, b"XOWN").unwrap_or(0);
+                        if worldspace == 0 {
+                            out.interiors.entry(form_id).or_default();
+                        }
+                    }
+                    b"INFO" => {
+                        if let Some(group) = groups.last().filter(|g| g.kind == GRUP_TOPIC_CHILDREN) {
+                            out.topics.entry(group.label).or_default().infos.push(form_id);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+        }
 
         magic.read(sig, form_id, body);
 
@@ -2222,7 +2295,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             }
         }
         if let Some(name) = editor_id {
-            out.forms_by_name.insert(decode_string(name).to_lowercase(), form_id);
+            out.christen(decode_string(name).to_lowercase(), form_id);
         }
         if let Some(name) = display_name.filter(|d| !d.is_empty()) {
             let name = decode_string(name);
@@ -2269,9 +2342,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"CELL" => {
                 // `XCLC` ne figure que sur les cellules extérieures : son absence identifie un
                 // intérieur, dont les coordonnées locales n'ont rien à voir avec la carte.
-                cell_coords = subrecord(body, b"XCLC").and_then(|d| {
-                    (d.len() >= 8).then(|| (i32_at(d, 0), i32_at(d, 4)))
-                });
+                cell_coords = parse_grid(body);
                 cell_form = form_id;
 
                 if in_interior {
@@ -2282,6 +2353,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                             inherits.push((form_id, template, flags));
                         }
                     }
+                    // Un plugin précédent a pu déjà meubler cette pièce.
+                    let held = out.interiors.remove(&form_id).unwrap_or_default();
                     out.interiors.insert(
                         form_id,
                         Interior {
@@ -2290,7 +2363,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                             lighting: subrecord(body, b"XCLL")
                                 .and_then(parse_lighting)
                                 .unwrap_or_default(),
-                            ..Default::default()
+                            ..held
                         },
                     );
                 }
@@ -2600,8 +2673,11 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"INFO" => {
                 if let Some(group) = groups.last().filter(|g| g.kind == GRUP_TOPIC_CHILDREN) {
                     let topic = group.label;
-                    out.infos.insert(form_id, dialogue::parse_info(body, topic));
-                    out.topics.entry(topic).or_default().infos.push(form_id);
+                    let info = dialogue::parse_info(body, topic);
+                    if !merge.defer_line(form_id, topic, info.quest, body) {
+                        out.topics.entry(topic).or_default().infos.push(form_id);
+                    }
+                    out.infos.insert(form_id, info);
                 }
             }
 
@@ -2755,6 +2831,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
     }
 
+    merge.place_lines(&mut out);
+
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
     for (ltex_id, txst_id) in ltex_to_txst {
         if let Some((path, normal)) = txst_images.get(&txst_id) {
@@ -2890,6 +2968,11 @@ impl Lighting {
             self.fog_power = model.fog_power;
         }
     }
+}
+
+/// La place d'une cellule extérieure dans la grille de son monde (`XCLC`).
+fn parse_grid(body: &[u8]) -> Option<(i32, i32)> {
+    subrecord(body, b"XCLC").filter(|d| d.len() >= 8).map(|d| (i32_at(d, 0), i32_at(d, 4)))
 }
 
 fn parse_reference(
@@ -4734,9 +4817,9 @@ mod tests {
             println!("{name} : {} références, {} habitants", place.references.len(), place.actors.len());
             assert!(place.open && place.actors.len() >= least, "{name}");
             assert!(esm.door_cells.values().any(|&to| to == world), "aucune porte ne mène à {name}");
-            assert!(declares_world(&path, world).unwrap());
+            assert!(LoadOrder::single(&path).declares_place(world).unwrap());
         }
-        assert!(!esm.interiors.contains_key(&main) && !declares_world(&path, 0x14).unwrap());
+        assert!(!esm.interiors.contains_key(&main) && !LoadOrder::single(&path).declares_place(0x14).unwrap());
         let travellers: usize = esm.travellers.values().map(Vec::len).sum();
         println!("{travellers} venues prévues");
         assert!(travellers > 250);

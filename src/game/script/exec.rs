@@ -418,12 +418,14 @@ impl Machine {
 
         for (&form, script) in &esm.scripts {
             let Ok(program) = parse::parse_script(&script.source) else { continue };
+            linker.asker = form;
             routines.insert(form, Rc::new(linker.link(&program)));
         }
 
         // Le code des étapes s'exécute dans le contexte de la quête : il voit les variables du
         // script de celle-ci, et c'est ainsi que le plugin s'en sert.
         for (&quest_form, quest) in &esm.quests {
+            linker.asker = quest_form;
             let variables = esm
                 .object_scripts
                 .get(&quest_form)

@@ -229,6 +229,7 @@ impl Talk {
 pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, bool), Rc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, info) in &esm.infos {
+        linker.asker = id;
         for (end, source) in [(false, &info.begin), (true, &info.end)] {
             if source.trim().is_empty() {
                 continue;
@@ -244,6 +245,7 @@ pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> Ha
 pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, usize), Rc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, terminal) in &esm.terminals {
+        linker.asker = id;
         for (rank, entry) in terminal.entries.iter().enumerate() {
             if entry.script.trim().is_empty() {
                 continue;

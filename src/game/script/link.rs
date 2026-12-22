@@ -145,6 +145,8 @@ pub struct Linker<'a> {
     global_names: Vec<String>,
     global_index: HashMap<String, u16>,
     player: u32,
+    /// Le record qui porte le code qu'on lie : un nom que deux DLC emploient désigne celui du sien.
+    pub asker: u32,
     pub report: Report,
 }
 
@@ -156,6 +158,7 @@ impl<'a> Linker<'a> {
             global_names: Vec::new(),
             global_index: HashMap::new(),
             player: esm.forms_by_name.get("playerref").copied().unwrap_or(PLAYER),
+            asker: 0,
             report: Report::default(),
         }
     }
@@ -312,7 +315,7 @@ impl<'a> Linker<'a> {
             if name.eq_ignore_ascii_case("player") {
                 return Code::Form(self.player);
             }
-            if let Some(&form) = self.esm.forms_by_name.get(&name.to_ascii_lowercase()) {
+            if let Some(form) = self.esm.named(name, self.asker) {
                 return Code::Form(form);
             }
         }
@@ -348,8 +351,8 @@ impl<'a> Linker<'a> {
         if target.eq_ignore_ascii_case("player") {
             return Owner::Form(self.player);
         }
-        match self.esm.forms_by_name.get(&target.to_ascii_lowercase()) {
-            Some(&form) => Owner::Form(form),
+        match self.esm.named(target, self.asker) {
+            Some(form) => Owner::Form(form),
             None => Owner::Nobody,
         }
     }

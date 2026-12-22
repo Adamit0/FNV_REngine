@@ -16,7 +16,6 @@
 //! poignée de textures de béton et de sable est référencée par des centaines de modèles.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -2518,7 +2517,7 @@ pub type Progress<'a> = &'a mut dyn FnMut(&mut Renderer, f32, &str);
 pub fn load_world(
     renderer: &mut Renderer,
     vfs: &VirtualFileSystem,
-    esm_path: &Path,
+    plugins: &esm::LoadOrder,
     config: &WorldConfig,
     progress: Progress,
 ) -> Result<LoadedWorld, String> {
@@ -2541,11 +2540,11 @@ pub fn load_world(
     // --- 1. Plugin ---
     progress(renderer, 0.02, "Lecture du plugin");
     let t_esm = Instant::now();
-    let mut contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
+    let mut contents = plugins.load(None).map_err(|e| format!("lecture des plugins impossible : {e}"))?;
     println!(
-        "[World] '{}' lu en {:.2?} : {} objets de base, {} références extérieures, \
+        "[World] {} lu en {:.2?} : {} objets de base, {} références extérieures, \
          {} cellules de terrain dont {} en eau.",
-        esm_path.file_name().unwrap_or_default().to_string_lossy(),
+        contents.plugins.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(" + "),
         t_esm.elapsed(),
         contents.base_objects.len(),
         contents.references.len(),

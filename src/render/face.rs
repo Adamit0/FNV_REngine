@@ -560,9 +560,10 @@ fn skin_tint(vfs: &VirtualFileSystem, egt: &str, coefficients: &[f32]) -> Option
 
 /// La teinte de visage d'un personnage : le fichier précalculé du jeu s'il existe, sinon le calcul.
 fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> Option<Detail> {
-    // Seuls les personnages du plugin principal ont leur teinte rangée sous ce nom.
-    if owner >> 24 == 0 {
-        let path = format!("textures\\characters\\facemods\\falloutnv.esm\\{owner:08x}_0.dds");
+    // Les visages du joueur, eux, ne sont d'aucun plugin.
+    if owner < PLAYER_FACES {
+        let (plugin, form) = contents.filed_under(owner);
+        let path = format!("textures\\characters\\facemods\\{plugin}\\{form:08x}_0.dds");
         if let Some(image) = vfs.read_texture(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
             let image = image.to_rgb8();
             let (width, height) = image.dimensions();
