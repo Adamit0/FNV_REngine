@@ -33,6 +33,7 @@ pub struct EffectKind {
 impl EffectKind {
     pub const SCRIPT: u32 = 1;
     pub const STIMPAK: u32 = 34;
+    pub const RESTORE_LIMBS: u32 = 35;
 
     fn parse(body: &[u8]) -> Self {
         let Some(data) = subrecord(body, b"DATA").filter(|d| d.len() >= 72) else { return Self::default() };
