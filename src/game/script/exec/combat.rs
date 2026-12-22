@@ -5,6 +5,8 @@ use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Combat {
     pub(super) health: HashMap<u32, f32>,
+    /// Les points de vie que le joueur a pris à chacun.
+    pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
     player_max: f32,
     damage: HashMap<u32, f32>,
@@ -24,6 +26,7 @@ impl Combat {
     pub(super) fn new(esm: &EsmContents) -> Self {
         Self {
             health: HashMap::new(),
+            dealt: HashMap::new(),
             level: 1,
             player_max: 0.,
             damage: esm.weapons.iter().map(|(&id, w)| (id, w.damage)).collect(),
@@ -52,7 +55,7 @@ impl Machine {
         self.set_actor_value(16, current);
     }
 
-    fn max_health(&self, form: u32) -> Option<f32> {
+    pub(super) fn max_health(&self, form: u32) -> Option<f32> {
         if form == self.player_form {
             return (self.combat.player_max > 0.).then_some(self.combat.player_max);
         }
@@ -64,17 +67,7 @@ impl Machine {
         if actor.creature || base == 0. {
             return Some(base);
         }
-        let level = if s.player_mult {
-            let scaled = (self.combat.level as f32 * f32::from(s.level) / 1000.) as u32;
-            let upper = if s.max_level == 0 {
-                u32::MAX
-            } else {
-                u32::from(s.max_level)
-            };
-            scaled.min(upper).max(u32::from(s.min_level))
-        } else {
-            u32::from(s.level)
-        };
+        let level = self.actor_level(&s);
         // FalloutNV.esm : les deux GMST valent 5. Sunny (70, END 4, niv. 2,
         // auto) donne 90 PV. Doc et Easy Pete (50, END 4, manuels) en ont 65.
         // Calcul recoupé avec les mesures de NVForever, combat-rules.md, Health.
@@ -87,6 +80,16 @@ impl Machine {
             (base + f32::from(s.endurance.saturating_sub(1)) * self.combat.endurance_mult + bonus)
                 .max(1.),
         )
+    }
+
+    /// Le niveau d'un habitant : le sien, ou une part de celui du joueur, entre ses deux bornes.
+    pub(super) fn actor_level(&self, s: &crate::formats::esm::ActorStats) -> u32 {
+        if !s.player_mult {
+            return u32::from(s.level);
+        }
+        let scaled = (self.combat.level as f32 * f32::from(s.level) / 1000.) as u32;
+        let upper = if s.max_level == 0 { u32::MAX } else { u32::from(s.max_level) };
+        scaled.min(upper).max(u32::from(s.min_level))
     }
 
     pub(super) fn health_value(&self, form: u32, base: bool) -> f32 {
@@ -144,7 +147,11 @@ impl Machine {
 
     pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) {
         // App::fire appelle hit par projectile. TODO : localisation.
-        let damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
+        let mut damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
+        if attacker == self.player_form {
+            damage *= self.weapon_skill_factor(weapon);
+            damage = self.through_perks(super::point::WEAPON_DAMAGE, damage, weapon, target);
+        }
         self.apply_damage(target, attacker, damage);
     }
 
@@ -165,7 +172,7 @@ impl Machine {
 
     /// Ce qu'il reste d'un projectile de `damage` une fois l'armure du joueur traversée.
     pub fn through_player_armor(&self, damage: f32) -> f32 {
-        through_armor(damage, self.player_threshold(), self.combat.min_damage)
+        through_armor(damage * self.damage_resisted(), self.player_threshold(), self.combat.min_damage)
     }
 
     fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) {
@@ -177,6 +184,9 @@ impl Machine {
         let hp = self.health_value(target, false);
         if hp <= 0. {
             return;
+        }
+        if attacker == self.player_form {
+            *self.combat.dealt.entry(target).or_default() += damage.min(hp);
         }
         if damage >= hp {
             self.kill(target, attacker);
@@ -285,6 +295,8 @@ impl Machine {
 
     /// La commande `kill` de la console.
     pub fn slay(&mut self, target: u32) {
+        let hp = self.health_value(target, false);
+        *self.combat.dealt.entry(target).or_default() += hp;
         self.kill(target, self.player_form);
     }
 
@@ -307,6 +319,7 @@ impl Machine {
         self.combat.fighting.remove(&target);
         self.combat.deaths.push_back((target, killer, murder));
         self.combat_log(format!("{target:08X} meurt (0 PV)."));
+        self.reward_kill(target);
     }
 
     pub(super) fn resurrect(&mut self, target: u32) {
@@ -552,11 +565,13 @@ mod tests {
 
     #[test]
     fn essentials_survive_and_murder_requires_a_non_hostile_npc() {
+        // Chaque mort rapporte en plus ce que vaut son niveau : ici 5 points pour une personne, 1 pour
+        // une bête.
         for (creature, aggression, essential, xp) in [
             (false, 1, true, 0),
-            (false, 1, false, 11),
-            (false, 2, false, 1),
-            (true, 0, false, 1),
+            (false, 1, false, 16),
+            (false, 2, false, 6),
+            (true, 0, false, 2),
         ] {
             let mut m = fixture(
                 Actor {
@@ -605,7 +620,7 @@ mod tests {
             m.hit(TARGET, m.player_form(), GUN);
         }
         assert!(m.is_dead(TARGET));
-        assert_eq!(m.player().xp, 2);
+        assert_eq!(m.player().xp, 7, "2 du script, 5 du mort");
     }
 
     #[test]
@@ -617,6 +632,8 @@ mod tests {
         let mut m = Machine::load(&esm);
         let player = m.player_form();
         let rifle = id("weapnvvarmintrifle");
+        // Une compétence de cent : l'arme fait tous ses dégâts.
+        m.set_actor_value(41, 100.0);
         assert_eq!(esm.weapons[&rifle].damage, 18.);
         assert_eq!(esm.weapons[&id("weapnv9mmpistol")].damage, 16.);
         for (name, hp) in [

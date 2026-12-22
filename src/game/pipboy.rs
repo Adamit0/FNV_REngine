@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note};
 
 use super::character::{Character, SKILLS, SPECIAL};
-use super::script::{PlayerState, QuestState};
+use super::script::{xp_for, PlayerState, QuestState};
 use super::tile::{Placement, TileId, Tiles, Value};
 
 pub mod maps;
@@ -676,7 +676,10 @@ impl StatsPage {
         tiles.set(root, "user0", page);
         tiles.set(root, "user5", format!("{}/{}", character.health.round(), character.max_health.round()));
         tiles.set(root, "user6", format!("{}/{}", character.action_points.round(), character.action_points.round()));
-        tiles.set(root, "user7", "0");
+        // L'expérience, et ce qu'il en faut au total pour le niveau suivant.
+        let xp = carried.map_or(0, |c| c.player.xp);
+        let next = xp_for(carried.map_or(&esm.settings, |c| &c.contents.settings), character.level + 1);
+        tiles.set(root, "user7", format!("{xp}/{next}"));
         tiles.set(root, "user8", character.level as f32);
         if let Some(title) = tiles.find(root, "stats_title") {
             tiles.set(title, "string", esm.text("sStats", "Stats").to_uppercase());
@@ -729,9 +732,25 @@ impl StatsPage {
                 }
             }
             3 => {
-                // Pas encore d'aptitudes : le moteur ne les attribue pas.
+                // Les traits et les aptitudes, par ordre alphabétique, avec leur degré s'il compte.
+                let mut owned: Vec<(&crate::formats::esm::Perk, u8)> = carried
+                    .into_iter()
+                    .flat_map(|c| &c.player.perks)
+                    .filter_map(|(form, &rank)| Some((esm.perks.get(form)?, rank)))
+                    .filter(|(perk, _)| perk.playable && !perk.hidden && !perk.name.is_empty())
+                    .collect();
+                owned.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+                let lines: Vec<Row> = owned
+                    .iter()
+                    .map(|(perk, rank)| match perk.ranks {
+                        0 | 1 => Row::new(perk.name.as_str()),
+                        _ => Row::new(perk.name.as_str()).with("user1", f32::from(*rank)),
+                    })
+                    .collect();
                 if let Some(list) = self.perks.as_mut() {
-                    list.fill(tiles, &[], 0);
+                    let row = list.fill(tiles, &lines, view.row);
+                    described = owned.get(row).map(|(perk, _)| (perk.icon.clone(), perk.description.clone()));
+                    rows = lines.len();
                 }
             }
             4 => {

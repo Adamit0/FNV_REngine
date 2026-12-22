@@ -26,10 +26,12 @@ use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
 mod arms;
+mod body;
 mod combat;
 mod talk;
 mod things;
 
+pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use talk::{Menu, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
@@ -102,6 +104,16 @@ impl Value {
 pub enum Effect {
     /// Un texte à afficher au joueur.
     Message(String),
+    /// Le dernier effet passager d'un objet, par FormID, vient de cesser.
+    WornOff(u32),
+    /// Un gain définitif de S.P.E.C.I.A.L. ou de compétence, à reporter sur la fiche.
+    Raised { code: u32, by: f32 },
+    /// Le niveau que `SetLevel` impose au joueur.
+    Level(u32),
+    /// Une aptitude ou un trait que le joueur vient de perdre.
+    PerkLost(u32),
+    /// Tous les lieux du monde à révéler sur la carte.
+    AllMarkers,
     /// Une référence à faire apparaître ou disparaître.
     Shown { form: u32, visible: bool },
     /// Une référence à retirer définitivement de la scène.
@@ -202,8 +214,8 @@ pub struct PlayerState {
     /// Les caractéristiques du joueur, par FormID d'`AVIF` : ce que lit `GetActorValue`.
     #[serde(default)]
     pub values: HashMap<u32, f32>,
-    /// Les aptitudes du joueur et leur rang, par FormID de `PERK` : ce que lit `HasPerk`. Pour
-    /// l'instant, les traits choisis chez Doc.
+    /// Les aptitudes du joueur et leur rang, par FormID de `PERK` : ce que lit `HasPerk`. Les
+    /// traits choisis chez Doc en font partie.
     #[serde(default)]
     pub perks: HashMap<u32, u8>,
     /// L'arme équipée, par FormID de `WEAP`, ou 0 : les mains nues.
@@ -218,6 +230,17 @@ pub struct PlayerState {
     /// Les vêtements et armures portés, par FormID d'`ARMO`, le dernier enfilé d'abord.
     #[serde(default)]
     pub worn: Vec<u32>,
+    /// Ce qui agit encore sur lui : drogues, nourriture, scripts d'effet.
+    #[serde(default)]
+    pub effects: Vec<ActiveEffect>,
+    /// Les capacités permanentes (`SPEL`) qu'un script lui a données.
+    #[serde(default)]
+    pub spells: Vec<u32>,
+    /// Points de S.P.E.C.I.A.L. et compétences à marquer promis par une aptitude, pas encore placés.
+    #[serde(default)]
+    pub owed_special: u32,
+    #[serde(default)]
+    pub owed_tags: u32,
 }
 
 /// L'état d'une référence posée, pour ce que les scripts en font.
@@ -267,6 +290,9 @@ pub struct MachineSave {
     /// Les anciennes parties ne contiennent aucun acteur blessé.
     #[serde(default)]
     health: HashMap<u32, f32>,
+    /// Ce que le joueur a infligé à chacun, qui décide de l'expérience.
+    #[serde(default)]
+    dealt: HashMap<u32, f32>,
     /// Absent des parties d'avant les serrures et les coffres.
     #[serde(default)]
     things: things::Things,
@@ -283,6 +309,7 @@ pub struct MachineSave {
 /// La machine.
 pub struct Machine {
     combat: combat::Combat,
+    body: body::Body,
     things: things::Things,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
     routines: HashMap<u32, Rc<Routine>>,
@@ -399,6 +426,7 @@ impl Machine {
 
         let mut machine = Machine {
             combat: combat::Combat::new(esm),
+            body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
             routines,
             stage_results,
@@ -506,6 +534,7 @@ impl Machine {
     pub fn snapshot(&self) -> MachineSave {
         MachineSave {
             health: self.combat.health.clone(),
+            dealt: self.combat.dealt.clone(),
             things: self.things.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
@@ -517,6 +546,7 @@ impl Machine {
 
     pub fn restore(&mut self, saved: MachineSave) {
         self.combat.health = saved.health;
+        self.combat.dealt = saved.dealt;
         self.things.restore(saved.things);
         self.player = saved.player;
         self.quests.extend(saved.quests);
@@ -531,6 +561,7 @@ impl Machine {
         self.clock = saved.clock;
         if saved.rng != 0 { self.rng.0 = saved.rng; }
         self.effects.clear();
+        self.refresh_body();
     }
 
     pub fn instance_count(&self) -> usize {
@@ -634,6 +665,7 @@ impl Machine {
         self.now = frame;
         self.clock += frame.delta;
         self.budget = self.ceiling;
+        self.tick_body(frame.delta);
 
         let mut ran = 0;
         for index in 0..self.instances.len() {
@@ -1030,25 +1062,20 @@ impl Machine {
                     _ => Some(num(0) as u32),
                 };
                 match (on == self.player_form, code) {
+                    (_, Some(code)) if talk::LIMBS.contains(&code) => Value::Number(100.0),
                     (_, Some(16)) => Value::Number(self.health_value(on, func == Func::GetBaseAV)),
-                    (true, Some(code)) => Value::Number(self.player.values.get(&code).copied().unwrap_or(0.0)),
+                    (true, Some(code)) if func == Func::GetBaseAV => Value::Number(self.permanent(code)),
+                    (true, Some(code)) => Value::Number(self.player_value(code)),
                     // Un personnage du plugin a la moyenne : c'est ce que ses fiches
                     // donnent à peu près, et c'est ce qui ne déclenche aucune réplique de
                     // seuil.
                     _ => Value::Number(5.0),
                 }
             }
-            Func::SetAV | Func::ModAV => {
-                let code = match raw.first() {
-                    Some(Code::Word(name)) => talk::actor_value_code(name),
-                    _ => Some(num(0) as u32),
-                };
-                if let (true, Some(code)) = (on == self.player_form, code) {
-                    let value = self.player.values.entry(code).or_insert(0.0);
-                    *value = if func == Func::SetAV { num(1) } else { *value + num(1) };
-                }
-                Value::ZERO
-            }
+            Func::SetAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue | Func::AddPerk
+            | Func::RemovePerk | Func::AddSpell | Func::RemoveSpell | Func::CastImmediateOnSelf
+            | Func::GetXPForNextLevel | Func::AddTagSkills | Func::AddSpecialPoints
+            | Func::SetSpecialPoints | Func::SetLevel | Func::ResetXP | Func::ShowAllMapMarkers => self.call_body(func, on, values, raw),
             Func::GetSelf => Value::Ref(context.self_ref),
             Func::GetActionRef => Value::Ref(context.action),
             Func::IsActionRef => Value::of(context.action != 0 && context.action == form(0)),
@@ -1140,7 +1167,7 @@ impl Machine {
                 Value::Number(self.talk.buttons.remove(&context.self_ref).map_or(-1.0, |b| b as f32))
             }
             Func::RewardXP => {
-                self.player.xp += num(0) as i32;
+                self.gain_xp(num(0) as i32);
                 Value::ZERO
             }
             Func::RewardKarma => {

@@ -1,0 +1,828 @@
+//! Le corps du joueur : ce qu'il prend, ce qui agit encore sur lui, et ce que ses aptitudes changent.
+//!
+//! La fiche ([`crate::game::character::Character`]) garde ce qui est acquis. Ici vit ce qui passe :
+//! la Force du Buffout, les points de vie d'un steak qui remontent un à un, le bonus de nuit de
+//! « Noctambule ». Tout se résume en une table de [`Modifiers`], que le moteur ajoute à la fiche.
+//!
+//! Trois règles du jeu, relevées dans `FalloutNV.esm` :
+//!
+//! - un effet « qui se reprend » prête sa valeur le temps qu'il dure ; les autres la donnent, d'un
+//!   coup ou tant par seconde. Deux doses d'un même objet prolongent un prêt au lieu de l'additionner,
+//!   mais deux steaks soignent deux fois ;
+//! - la Médecine multiplie les remèdes et la Survie ce que rend la nourriture, par
+//!   1 + 2 × compétence / 100 (`fMagicMedicineSkillMult` et `fMagicSurvivalSkillMult`, 2) : un
+//!   stimpak de 30 PV en rend 39 à 15 de Médecine, 90 à 100. La Survie n'agit ici que sur les points
+//!   de vie, pas sur le point de Force d'un steak ;
+//! - le mode Hardcore n'existe pas encore : les effets qu'il conditionne (fonction 586) ne jouent pas.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::super::func::Func;
+use super::super::parse::Event;
+use super::{Code, Context, Effect, EsmContents, Machine, Value};
+use crate::formats::esm::magic::{Change, Dose, EffectKind, Magic, Maths};
+use crate::formats::esm::dialogue::Condition;
+
+const HEALTH: u32 = 16;
+const DAMAGE_RESISTANCE: u32 = 18;
+const RADIATION_RESISTANCE: u32 = 20;
+const MEDICINE: u32 = 37;
+const SURVIVAL: u32 = 44;
+/// Les radiations accumulées, de 0 à 1000.
+pub const RADS: u32 = 54;
+const DAMAGE_THRESHOLD: u32 = 76;
+
+/// Au-delà, une résistance ne protège plus davantage. La limite est celle de l'exécutable.
+const MAX_RESISTANCE: f32 = 85.0;
+
+/// Les calculs que les aptitudes savent changer ici, par numéro de point d'entrée.
+pub mod point {
+    pub const WEAPON_DAMAGE: u8 = 0;
+    pub const SPREAD: u8 = 8;
+    pub const EXPERIENCE: u8 = 9;
+    pub const SKILL_POINTS: u8 = 10;
+    pub const SKILL_BOOK: u8 = 11;
+    pub const CHEM_DURATION: u8 = 25;
+    pub const RELOAD_SPEED: u8 = 37;
+    pub const RUN_SPEED: u8 = 42;
+    pub const ATTACK_SPEED: u8 = 43;
+    pub const RADIATION: u8 = 44;
+    pub const THRESHOLD: u8 = 56;
+}
+
+/// Ce qui s'ajoute à la fiche, par numéro de caractéristique.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Modifiers([f32; 80]);
+
+impl Default for Modifiers {
+    fn default() -> Self {
+        Self([0.0; 80])
+    }
+}
+
+impl Modifiers {
+    pub fn get(&self, code: u32) -> f32 {
+        self.0.get(code as usize).copied().unwrap_or(0.0)
+    }
+
+    pub fn add(&mut self, code: u32, by: f32) {
+        if let Some(value) = self.0.get_mut(code as usize) {
+            *value += by;
+        }
+    }
+}
+
+/// L'expérience totale qu'il faut pour atteindre un niveau.
+///
+/// Le premier coûte 200 points et chacun 150 de plus que le précédent : 200, 550, 1050, 1700… Le pas
+/// est `iXPBumpBase` ; la base, `iXPBase`, manque dans `FalloutNV.esm` et vient de l'exécutable.
+pub fn xp_for(settings: &HashMap<String, f32>, level: u32) -> i32 {
+    let setting = |name: &str, default: f32| settings.get(name).copied().unwrap_or(default) as i32;
+    let n = level.saturating_sub(1) as i32;
+    n * setting("ixpbase", 200.0) + setting("ixpbumpbase", 150.0) * n * (n - 1) / 2
+}
+
+/// Comment un effet en cours agit.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Act {
+    /// Donne ou reprend tant par seconde.
+    PerSecond,
+    /// Prête sa valeur, et la reprend à la fin.
+    Lend,
+    /// Un script, dont le bloc `ScriptEffectFinish` attend.
+    Script(u32),
+}
+
+/// Un effet en cours sur le joueur.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActiveEffect {
+    /// L'objet ou la capacité d'où il vient.
+    source: u32,
+    /// L'effet de base (`MGEF`).
+    kind: u32,
+    /// La caractéristique touchée.
+    value: u32,
+    amount: f32,
+    /// Ce qu'il lui reste, en secondes.
+    left: f32,
+    act: Act,
+    /// Les variables du script, de son début à sa fin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slots: Vec<Value>,
+}
+
+/// Ce que donne un objet pris au Pip-Boy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Taken {
+    /// Pris : le bruit à jouer, ou 0.
+    Done { sound: u32 },
+    /// Rien à soigner : l'objet reste dans le sac.
+    FullHealth,
+    /// Un livre lu : la compétence, et de combien elle monte.
+    Read { skill: u32, by: u32 },
+}
+
+/// Le corps, côté machine. Rien ici ne se sauvegarde : tout se recalcule depuis `PlayerState` et la
+/// fiche.
+#[derive(Default)]
+pub(super) struct Body {
+    pub(super) magic: Arc<Magic>,
+    pub(super) modifiers: Modifiers,
+    /// Ce que la fiche donne sans aucun effet : ce que lisent les exigences des aptitudes.
+    permanent: HashMap<u32, f32>,
+    /// Ce que les aptitudes et les drogues ajoutent au seuil de dégâts des vêtements.
+    pub(super) threshold: f32,
+}
+
+impl Body {
+    pub(super) fn new(esm: &EsmContents) -> Self {
+        Self { magic: esm.magic.clone(), ..Default::default() }
+    }
+}
+
+impl Machine {
+    // --- Ce qu'on prend --------------------------------------------------------------------------
+
+    /// Le joueur mange, boit, s'injecte ou lit un objet de son sac. Rend `None` si l'objet ne se
+    /// consomme pas.
+    pub fn consume(&mut self, item: u32) -> Option<Taken> {
+        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 {
+            return None;
+        }
+        let magic = self.body.magic.clone();
+        if let Some(&skill) = magic.books.get(&item) {
+            let bonus = self.settings.get("fbookperkbonus").copied().unwrap_or(3.0);
+            let by = self.through_perks(point::SKILL_BOOK, bonus, 0, 0);
+            self.give(item, -1);
+            self.raise(skill, by);
+            return Some(Taken::Read { skill, by: by as u32 });
+        }
+        let consumable = magic.consumables.get(&item)?;
+        let doses: Vec<&Dose> = consumable.doses.iter().filter(|d| self.qualifies(&d.conditions)).collect();
+        let is_stimpak = |d: &&Dose| magic.kinds.get(&d.kind).is_some_and(|k| k.archetype == EffectKind::STIMPAK);
+        if doses.iter().any(is_stimpak) && self.health_fraction(self.player_form) >= 1.0 {
+            return Some(Taken::FullHealth);
+        }
+        self.give(item, -1);
+        self.budget = self.ceiling;
+        let skilled = |m: &Machine, skill: u32, setting: &str| {
+            let mult = m.settings.get(setting).copied().unwrap_or(2.0);
+            1.0 + mult * m.player.values.get(&skill).copied().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0
+        };
+        let medicine = skilled(self, MEDICINE, "fmagicmedicineskillmult");
+        let survival = skilled(self, SURVIVAL, "fmagicsurvivalskillmult");
+        for dose in doses {
+            let Some(&kind) = magic.kinds.get(&dose.kind) else { continue };
+            let mut dose = dose.clone();
+            if consumable.food {
+                if kind.value == HEALTH as i32 && !kind.harms && !kind.recovers {
+                    dose.magnitude *= survival;
+                }
+            } else {
+                if consumable.medicine && !kind.harms {
+                    dose.magnitude *= medicine;
+                }
+                if kind.recovers {
+                    dose.duration = self.through_perks(point::CHEM_DURATION, dose.duration, 0, 0);
+                }
+            }
+            self.dose(item, kind, &dose);
+        }
+        self.refresh_body();
+        Some(Taken::Done { sound: consumable.sound })
+    }
+
+    /// Applique au joueur les effets d'une capacité (`CastImmediateOnSelf`).
+    fn cast_on_player(&mut self, spell: u32) {
+        let magic = self.body.magic.clone();
+        for dose in magic.spells.get(&spell).into_iter().flatten() {
+            if self.qualifies(&dose.conditions) && let Some(&kind) = magic.kinds.get(&dose.kind) {
+                self.dose(spell, kind, dose);
+            }
+        }
+        self.refresh_body();
+    }
+
+    fn dose(&mut self, source: u32, kind: EffectKind, dose: &Dose) {
+        let signed = if kind.harms { -dose.magnitude } else { dose.magnitude };
+        let act = match kind.archetype {
+            EffectKind::SCRIPT => {
+                let slots = self.run_effect(kind.script, &Event::ScriptEffectStart, Vec::new());
+                if dose.duration <= 0.0 {
+                    self.run_effect(kind.script, &Event::ScriptEffectFinish, slots);
+                    return;
+                }
+                self.player.effects.push(ActiveEffect {
+                    source, kind: dose.kind, value: 0, amount: 0.0, left: dose.duration, act: Act::Script(kind.script), slots,
+                });
+                return;
+            }
+            0 | EffectKind::STIMPAK if kind.value >= 0 => match (kind.recovers, dose.duration > 0.0) {
+                (true, true) => Act::Lend,
+                (false, true) => Act::PerSecond,
+                (true, false) => return,
+                (false, false) => return self.change(kind.value as u32, signed),
+            },
+            _ => return,
+        };
+        let value = kind.value as u32;
+        if act == Act::Lend {
+            self.player.effects.retain(|e| (e.source, e.kind, e.act) != (source, dose.kind, Act::Lend));
+        }
+        self.player.effects.push(ActiveEffect {
+            source, kind: dose.kind, value, amount: signed, left: dose.duration, act, slots: Vec::new(),
+        });
+    }
+
+    /// Change pour de bon une réserve : les points de vie ou les radiations. Les besoins du mode
+    /// Hardcore (73 à 75) n'existent pas encore.
+    fn change(&mut self, value: u32, by: f32) {
+        match value {
+            HEALTH => {
+                let health = self.health_value(self.player_form, false);
+                // Un mort ne se soigne pas.
+                if health > 0.0 {
+                    let max = self.health_value(self.player_form, true).max(health);
+                    self.player.values.insert(HEALTH, (health + by).clamp(0.0, max));
+                }
+            }
+            // « Abîmer » le niveau de radiations, c'est l'augmenter : le steak de Bighorner le fait de
+            // 2, et un Rad-Away le « restaure » de 50.
+            RADS => {
+                let taken = match by < 0.0 {
+                    true => {
+                        let resisted = self.player_resistance(RADIATION_RESISTANCE);
+                        self.through_perks(point::RADIATION, -by * resisted, 0, 0)
+                    }
+                    false => -by,
+                };
+                let rads = self.player.values.entry(RADS).or_insert(0.0);
+                *rads = (*rads + taken).clamp(0.0, 1000.0);
+            }
+            _ => {}
+        }
+    }
+
+    /// La part de ce qu'il subit que le joueur garde, face à une résistance en pour cent.
+    pub(super) fn player_resistance(&self, code: u32) -> f32 {
+        1.0 - self.body.modifiers.get(code).min(MAX_RESISTANCE) / 100.0
+    }
+
+    pub(super) fn damage_resisted(&self) -> f32 {
+        self.player_resistance(DAMAGE_RESISTANCE)
+    }
+
+    /// Un bloc d'un script d'effet, au nom du joueur. Rend ses variables.
+    fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>) -> Vec<Value> {
+        let Some(routine) = self.routines.get(&script).cloned() else { return slots };
+        slots.resize(routine.variables.len(), Value::ZERO);
+        let Some(body) = routine.handler(event).map(|h| h.body.clone()) else { return slots };
+        // L'exécution range les variables sous le nom du porteur, ici le joueur : on les reprend, sans
+        // déranger celles qu'il aurait déjà.
+        let before = self.memory.remove(&self.player_form);
+        let context = Context { self_ref: self.player_form, action: self.player_form, slots, elapsed: 0.0, routine };
+        self.execute_body(&body, context);
+        let after = self.memory.remove(&self.player_form).unwrap_or_default();
+        if let Some(before) = before {
+            self.memory.insert(self.player_form, before);
+        }
+        after
+    }
+
+    // --- Le temps qui passe ----------------------------------------------------------------------
+
+    pub(super) fn tick_body(&mut self, dt: f32) {
+        let mut effects = std::mem::take(&mut self.player.effects);
+        for effect in &mut effects {
+            if effect.act == Act::PerSecond {
+                self.change(effect.value, effect.amount * dt.min(effect.left));
+            }
+            effect.left -= dt;
+        }
+        let (over, going): (Vec<_>, Vec<_>) = effects.into_iter().partition(|e| e.left <= 0.0);
+        self.player.effects = going;
+        let mut told = Vec::new();
+        for effect in over {
+            match effect.act {
+                Act::Script(script) => _ = self.run_effect(script, &Event::ScriptEffectFinish, effect.slots),
+                Act::Lend if !told.contains(&effect.source) => {
+                    told.push(effect.source);
+                    self.effects.push(Effect::WornOff(effect.source));
+                }
+                _ => {}
+            }
+        }
+        // « Énergie solaire » rend un point de vie par seconde, dehors et de jour.
+        let mut regained = 0.0;
+        self.each_ability(|kind, dose| {
+            if !kind.recovers && kind.value == HEALTH as i32 {
+                regained += if kind.harms { -dose.magnitude } else { dose.magnitude };
+            }
+        });
+        if regained != 0.0 {
+            self.change(HEALTH, regained * dt);
+        }
+        self.refresh_body();
+    }
+
+    /// Les effets constants des aptitudes et des capacités du joueur, ceux dont les conditions
+    /// tiennent en ce moment.
+    fn each_ability(&mut self, mut found: impl FnMut(EffectKind, &Dose)) {
+        if self.player.perks.is_empty() && self.player.spells.is_empty() {
+            return;
+        }
+        let magic = self.body.magic.clone();
+        let granted = self.player.perks.iter().flat_map(|(perk, &rank)| {
+            let changes = magic.perks.get(perk).map_or(&[][..], |p| &p.changes[..]);
+            changes.iter().filter_map(move |(at, _, change)| match change {
+                Change::Ability(spell) if at + 1 == rank => Some(*spell),
+                _ => None,
+            })
+        });
+        let spells: Vec<u32> = granted.chain(self.player.spells.iter().copied()).collect();
+        for dose in spells.iter().filter_map(|spell| magic.spells.get(spell)).flatten() {
+            if let Some(&kind) = magic.kinds.get(&dose.kind)
+                && kind.archetype == 0
+                && self.qualifies(&dose.conditions)
+            {
+                found(kind, dose);
+            }
+        }
+    }
+
+    /// Recalcule ce qui s'ajoute à la fiche.
+    pub(super) fn refresh_body(&mut self) {
+        let mut modifiers = Modifiers::default();
+        for effect in self.player.effects.iter().filter(|e| e.act == Act::Lend) {
+            modifiers.add(effect.value, effect.amount);
+        }
+        self.each_ability(|kind, dose| {
+            if kind.recovers && kind.value >= 0 {
+                modifiers.add(kind.value as u32, if kind.harms { -dose.magnitude } else { dose.magnitude });
+            }
+        });
+        self.body.threshold = self.through_perks(point::THRESHOLD, 0.0, 0, 0) + modifiers.get(DAMAGE_THRESHOLD);
+        self.body.modifiers = modifiers;
+    }
+
+    pub fn modifiers(&self) -> &Modifiers {
+        &self.body.modifiers
+    }
+
+    /// Les points de vie du joueur, dès que la fiche a été présentée à la machine.
+    pub fn player_vitals(&self) -> Option<f32> {
+        let max = self.max_health(self.player_form)?;
+        self.player.values.get(&HEALTH).map(|health| health.clamp(0.0, max))
+    }
+
+    pub fn player_rads(&self) -> f32 {
+        self.player.values.get(&RADS).copied().unwrap_or(0.0)
+    }
+
+    /// Ce que la fiche donne sans aucun effet passager.
+    pub fn set_permanent(&mut self, code: u32, value: f32) {
+        self.body.permanent.insert(code, value);
+    }
+
+    /// Une caractéristique du joueur en ce moment. Le karma et l'expérience ont leur propre compteur.
+    pub(super) fn player_value(&self, code: u32) -> f32 {
+        match code {
+            23 => self.player.karma as f32,
+            24 => self.player.xp as f32,
+            _ => self.player.values.get(&code).copied().unwrap_or(0.0),
+        }
+    }
+
+    pub(super) fn permanent(&self, code: u32) -> f32 {
+        self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or(0.0)
+    }
+
+    /// Un gain définitif sur la fiche, que le moteur y reporte.
+    fn raise(&mut self, code: u32, by: f32) {
+        *self.player.values.entry(code).or_insert(0.0) += by;
+        self.effects.push(Effect::Raised { code, by });
+    }
+
+    // --- L'expérience ----------------------------------------------------------------------------
+
+    pub fn max_level(&self) -> u32 {
+        self.settings.get("imaxcharacterlevel").copied().unwrap_or(30.0) as u32
+    }
+
+    /// Le joueur a de quoi passer au niveau suivant.
+    pub fn level_due(&self) -> bool {
+        self.combat.level < self.max_level() && self.player.xp >= xp_for(&self.settings, self.combat.level + 1)
+    }
+
+    /// Le niveau du joueur et l'expérience cumulée de ses deux bornes ; rien au dernier niveau.
+    pub fn level_bounds(&self) -> Option<(u32, [i32; 2])> {
+        let level = self.combat.level;
+        (level < self.max_level()).then(|| (level, [level, level + 1].map(|l| xp_for(&self.settings, l))))
+    }
+
+    /// Le joueur gagne de l'expérience. Rend ce qu'il a reçu, « Bon élève » compris.
+    pub fn gain_xp(&mut self, xp: i32) -> i32 {
+        let xp = match xp > 0 {
+            true => self.through_perks(point::EXPERIENCE, xp as f32, 0, 0).round() as i32,
+            false => xp,
+        };
+        self.player.xp += xp;
+        xp
+    }
+
+    /// Les points de compétence du niveau qu'on atteint.
+    ///
+    /// Le jeu en donne 10, plus la moitié de l'Intelligence, et garde le demi-point pour le niveau
+    /// d'après : à 9 d'Intelligence, 14 puis 15. `iLevelUpSkillPointsBase` vaut 11 dans le plugin,
+    /// un de plus que ce que rend la formule du jeu ; on le suit donc à un près.
+    pub fn skill_points(&mut self, level: u32) -> u32 {
+        let base = self.settings.get("ilevelupskillpointsbase").copied().unwrap_or(11.0) - 1.0;
+        let rate = base + self.permanent(9) * 0.5;
+        let steps = level.saturating_sub(1) as f32;
+        let points = (steps * rate).floor() - ((steps - 1.0).max(0.0) * rate).floor();
+        self.through_perks(point::SKILL_POINTS, points, 0, 0).max(0.0) as u32
+    }
+
+    /// L'expérience d'un mort que le joueur a tué ou presque : il faut lui avoir pris
+    /// `iXPDeathRewardHealthThreshold` pour cent de ses points de vie (40).
+    ///
+    /// Le plugin range les adversaires en cinq classes selon leur niveau, avec des seuils pour les
+    /// créatures (1, 3, 6, 9, 12) et d'autres pour les gens (0, 1, 7, 10, 13), et paie 1, 5, 10, 25 ou
+    /// 50 points.
+    pub(super) fn reward_kill(&mut self, target: u32) {
+        let dealt = self.combat.dealt.remove(&target).unwrap_or(0.0);
+        let Some(max) = self.max_health(target).filter(|&max| max > 0.0) else { return };
+        let setting = |name: String, default: f32| self.settings.get(&name).copied().unwrap_or(default);
+        if dealt * 100.0 < max * setting("ixpdeathrewardhealththreshold".into(), 40.0) {
+            return;
+        }
+        let Some(facts) = self.facts_of(target) else { return };
+        let level = facts.stats.map_or(1, |s| self.actor_level(&s)) as f32;
+        let (group, floors) = match facts.creature {
+            true => ("creature", [1.0, 3.0, 6.0, 9.0, 12.0]),
+            false => ("npc", [0.0, 1.0, 7.0, 10.0, 13.0]),
+        };
+        const CLASSES: [(&str, f32); 5] = [("veryeasy", 1.0), ("easy", 5.0), ("average", 10.0), ("hard", 25.0), ("veryhard", 50.0)];
+        let class = (0..CLASSES.len())
+            .rev()
+            .find(|&i| level >= setting(format!("ixplevelkill{group}{}", CLASSES[i].0), floors[i]))
+            .unwrap_or(0);
+        let xp = setting(format!("ixprewardkillopponent{}", CLASSES[class].0), CLASSES[class].1);
+        let xp = self.gain_xp(xp as i32);
+        println!("[Joueur] {xp} points d'expérience pour {target:08X}, niveau {level}.");
+    }
+
+    // --- Les aptitudes ---------------------------------------------------------------------------
+
+    /// Ces conditions tiennent-elles pour le joueur ? Voir [`Machine::holds_strictly`].
+    fn qualifies(&mut self, conditions: &[Condition]) -> bool {
+        self.holds_strictly(conditions, self.player_form, self.player_form)
+    }
+
+    /// Le joueur peut-il prendre cette aptitude à ce niveau, avec ces points en plus sur sa fiche ?
+    pub fn can_take(&mut self, perk: u32, level: u32, gains: &[(u32, f32)]) -> bool {
+        let magic = self.body.magic.clone();
+        let Some(rules) = magic.perks.get(&perk) else { return false };
+        if self.player.perks.get(&perk).copied().unwrap_or(0) >= rules.ranks.max(1) {
+            return false;
+        }
+        let permanent = self.body.permanent.clone();
+        let level = std::mem::replace(&mut self.combat.level, level);
+        for &(code, by) in gains {
+            *self.body.permanent.entry(code).or_insert(0.0) += by;
+        }
+        let open = self.qualifies(&rules.requirements);
+        self.body.permanent = permanent;
+        self.combat.level = level;
+        open
+    }
+
+    /// Donne au joueur un degré d'une aptitude, et franchit l'étape de quête qui l'accompagne.
+    pub fn add_perk(&mut self, perk: u32) {
+        let magic = self.body.magic.clone();
+        let Some(rules) = magic.perks.get(&perk) else { return };
+        let rank = self.player.perks.entry(perk).or_insert(0);
+        if *rank >= rules.ranks.max(1) {
+            return;
+        }
+        *rank += 1;
+        let rank = *rank;
+        self.budget = self.ceiling;
+        for (at, _, change) in &rules.changes {
+            if let Change::Stage { quest, stage } = change && at + 1 == rank {
+                self.set_stage(*quest, *stage);
+            }
+        }
+        self.refresh_body();
+    }
+
+    /// Fait passer une valeur par les aptitudes du joueur.
+    pub fn through_perks(&mut self, at: u8, base: f32, weapon: u32, target: u32) -> f32 {
+        if self.player.perks.is_empty() {
+            return base;
+        }
+        let magic = self.body.magic.clone();
+        let mut entries = Vec::new();
+        for (perk, &rank) in &self.player.perks {
+            for (degree, priority, change) in magic.perks.get(perk).map_or(&[][..], |p| &p.changes[..]) {
+                if let Change::Point { point, how, by, conditions } = change
+                    && *point == at
+                    && degree + 1 == rank
+                {
+                    entries.push((*priority, *perk, *how, *by, conditions));
+                }
+            }
+        }
+        entries.sort_by_key(|&(priority, perk, ..)| (priority, perk));
+        let mut value = base;
+        for (.., how, by, conditions) in entries {
+            let held = conditions.iter().all(|(tab, group)| {
+                let subject = match tab {
+                    0 => self.player_form,
+                    1 => weapon,
+                    _ => target,
+                };
+                self.holds_strictly(group, subject, target)
+            });
+            if held {
+                value = match how {
+                    Maths::Set => by,
+                    Maths::Add => value + by,
+                    Maths::Multiply => value * by,
+                };
+            }
+        }
+        value
+    }
+
+    /// Ce que la compétence du joueur laisse des dégâts d'une arme : la moitié à zéro, tout à cent
+    /// (`fDamageSkillBase` et `fDamageSkillMult`, 0,5 chacun).
+    pub(super) fn weapon_skill_factor(&self, weapon: u32) -> f32 {
+        let Some(&skill) = self.body.magic.weapon_skills.get(&weapon) else { return 1.0 };
+        let setting = |name: &str| self.settings.get(name).copied().unwrap_or(0.5);
+        let value = self.player.values.get(&skill).copied().unwrap_or(0.0).clamp(0.0, 100.0);
+        setting("fdamageskillbase") + setting("fdamageskillmult") * value / 100.0
+    }
+
+    // --- Les scripts -----------------------------------------------------------------------------
+
+    /// Les points promis par une aptitude et pas encore placés : « Entraînement intensif » en donne un
+    /// de S.P.E.C.I.A.L., « Marquer ! » une compétence marquée.
+    pub fn owed_points(&self) -> (u32, u32) {
+        (self.player.owed_special, self.player.owed_tags)
+    }
+
+    pub fn settle_points(&mut self, special: bool) {
+        match special {
+            true => self.player.owed_special = 0,
+            false => self.player.owed_tags = self.player.owed_tags.saturating_sub(1),
+        }
+    }
+
+    pub(super) fn call_body(&mut self, func: Func, on: u32, values: &[Value], raw: &[Code]) -> Value {
+        let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
+        let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
+        match func {
+            Func::GetXPForNextLevel => {
+                return Value::Number((xp_for(&self.settings, self.combat.level + 1) - self.player.xp).max(0) as f32);
+            }
+            Func::AddTagSkills => self.player.owed_tags += num(0).max(0.0) as u32,
+            Func::AddSpecialPoints => self.player.owed_special += num(0).max(0.0) as u32,
+            // La sortie de Goodsprings propose de refaire le personnage : niveau 1, expérience à zéro,
+            // aptitudes et traits retirés, puis les écrans de la création, et l'expérience rendue.
+            Func::SetSpecialPoints => self.effects.push(Effect::Open(super::talk::Menu::Special)),
+            Func::ResetXP => self.player.xp = 0,
+            Func::ShowAllMapMarkers => self.effects.push(Effect::AllMarkers),
+            // Les autres habitants n'ont ni aptitudes ni effets en cours.
+            _ if on != self.player_form => {}
+            Func::SetLevel => {
+                self.combat.level = (num(0) as u32).max(1);
+                self.effects.push(Effect::Level(self.combat.level));
+            }
+            Func::AddPerk => self.add_perk(form(0)),
+            Func::RemovePerk => {
+                if self.player.perks.remove(&form(0)).is_some() {
+                    self.effects.push(Effect::PerkLost(form(0)));
+                    self.refresh_body();
+                }
+            }
+            Func::AddSpell => {
+                let spell = form(0);
+                if spell != 0 && !self.player.spells.contains(&spell) {
+                    self.player.spells.push(spell);
+                    self.refresh_body();
+                }
+            }
+            Func::RemoveSpell => {
+                let spell = form(0);
+                self.player.spells.retain(|&s| s != spell);
+                self.player.effects.retain(|e| e.source != spell);
+                self.refresh_body();
+            }
+            Func::CastImmediateOnSelf => self.cast_on_player(form(0)),
+            Func::SetAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue => {
+                let code = match raw.first() {
+                    Some(Code::Word(name)) => super::talk::actor_value_code(name),
+                    _ => Some(num(0) as u32),
+                };
+                let Some(code) = code else { return Value::ZERO };
+                match func {
+                    Func::RestoreAV => self.change(code, num(1).abs()),
+                    Func::DamageActorValue => self.change(code, -num(1).abs()),
+                    // Le S.P.E.C.I.A.L. et les compétences appartiennent à la fiche : un implant y reste.
+                    _ if matches!(code, 5..=11 | 32..=45) => {
+                        let by = if func == Func::SetAV { num(1) - self.permanent(code) } else { num(1) };
+                        self.raise(code, by);
+                    }
+                    _ => {
+                        let value = self.player.values.entry(code).or_insert(0.0);
+                        *value = if func == Func::SetAV { num(1) } else { *value + num(1) };
+                    }
+                }
+            }
+            _ => {}
+        }
+        Value::ZERO
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::dialogue::{Compare, Operand, RunOn};
+    use crate::formats::esm::magic::{Consumable, PerkRules};
+    use super::super::Frame;
+
+    const FOOD: u32 = 0x10;
+    const CHEM: u32 = 0x11;
+    const STIMPAK: u32 = 0x12;
+    const PERK: u32 = 0x20;
+
+    fn condition(function: u16, a: u32, compare: Compare, value: f32) -> Condition {
+        Condition { compare, or: false, operand: Operand::Number(value), function, params: [a, 0], run_on: RunOn::Subject }
+    }
+
+    fn dose(kind: u32, magnitude: f32, duration: f32) -> Dose {
+        Dose { kind, magnitude, duration, conditions: Vec::new() }
+    }
+
+    /// Un joueur à 100 PV sur 200, et trois objets : un steak, une drogue de Force, un stimpak dont la
+    /// version Hardcore ne doit pas jouer.
+    fn machine() -> Machine {
+        let mut magic = Magic::default();
+        let kind = |value, recovers| EffectKind { value, recovers, ..Default::default() };
+        magic.kinds.insert(1, kind(16, false));
+        magic.kinds.insert(2, kind(5, true));
+        magic.kinds.insert(3, EffectKind { archetype: EffectKind::STIMPAK, ..kind(16, false) });
+        let hardcore = Dose { conditions: vec![condition(586, 0, Compare::Equal, 1.0)], ..dose(1, 5.0, 6.0) };
+        let object = |food, medicine, doses| Consumable { food, medicine, sound: 0, doses };
+        magic.consumables.insert(FOOD, object(true, false, vec![dose(1, 2.0, 10.0), dose(2, 1.0, 120.0)]));
+        magic.consumables.insert(CHEM, object(false, false, vec![dose(2, 2.0, 240.0)]));
+        magic.consumables.insert(STIMPAK, object(false, true, vec![hardcore, dose(3, 30.0, 0.0)]));
+        let point = |rank, by| (rank, 0, Change::Point { point: point::EXPERIENCE, how: Maths::Multiply, by, conditions: Vec::new() });
+        magic.perks.insert(PERK, PerkRules {
+            ranks: 2,
+            requirements: vec![condition(495, 41, Compare::GreaterOrEqual, 45.0)],
+            changes: vec![point(0, 1.1), point(1, 1.2)],
+            ..Default::default()
+        });
+        let mut m = Machine::load(&EsmContents { magic: Arc::new(magic), ..Default::default() });
+        m.sync_health(1, 100.0, 200.0);
+        for item in [FOOD, CHEM, STIMPAK] {
+            m.give(item, 3);
+        }
+        m
+    }
+
+    fn wait(m: &mut Machine, seconds: u32) {
+        for _ in 0..seconds {
+            m.tick(Frame { delta: 1.0, ..Default::default() });
+        }
+    }
+
+    #[test]
+    fn a_stimpak_heals_at_once_and_is_kept_at_full_health() {
+        let mut m = machine();
+        m.set_actor_value(MEDICINE, 50.0);
+        assert_eq!(m.consume(STIMPAK), Some(Taken::Done { sound: 0 }));
+        assert_eq!(m.player_vitals(), Some(160.0), "30 x (1 + 2 x 50 / 100)");
+        assert_eq!(m.player().inventory[&STIMPAK], 2);
+        m.sync_health(1, 200.0, 200.0);
+        assert_eq!(m.consume(STIMPAK), Some(Taken::FullHealth));
+        assert_eq!(m.player().inventory[&STIMPAK], 2);
+        assert_eq!(m.consume(0x99), None);
+    }
+
+    #[test]
+    fn meals_add_up_but_a_borrowed_point_does_not() {
+        let mut m = machine();
+        m.set_actor_value(SURVIVAL, 100.0);
+        m.consume(FOOD);
+        m.consume(FOOD);
+        assert_eq!(m.modifiers().get(5), 1.0, "deux steaks, un seul point de Force");
+        m.consume(CHEM);
+        assert_eq!(m.modifiers().get(5), 3.0);
+        wait(&mut m, 12);
+        assert_eq!(m.player_vitals(), Some(200.0), "le maximum arrête les 2 x 60 points");
+        m.drain_effects();
+        wait(&mut m, 120);
+        assert_eq!(m.modifiers().get(5), 2.0);
+        assert!(m.drain_effects().contains(&Effect::WornOff(FOOD)));
+    }
+
+    #[test]
+    fn effects_come_back_from_a_save() {
+        let mut m = machine();
+        m.consume(CHEM);
+        wait(&mut m, 200);
+        let saved = serde_json::to_string(&m.snapshot()).unwrap();
+        let mut m = machine();
+        m.restore(serde_json::from_str(&saved).unwrap());
+        assert_eq!(m.modifiers().get(5), 2.0);
+        wait(&mut m, 41);
+        assert_eq!(m.modifiers().get(5), 0.0);
+    }
+
+    #[test]
+    fn a_higher_degree_replaces_the_lower_one() {
+        let mut m = machine();
+        assert!(!m.can_take(PERK, 2, &[]));
+        assert!(m.can_take(PERK, 2, &[(41, 45.0)]), "les points qu'on vient de placer comptent");
+        m.add_perk(PERK);
+        assert_eq!(m.gain_xp(100), 110);
+        m.add_perk(PERK);
+        m.add_perk(PERK);
+        assert_eq!(m.player().perks[&PERK], 2);
+        assert_eq!(m.gain_xp(100), 120);
+        assert!(!m.can_take(PERK, 30, &[(41, 100.0)]));
+    }
+
+    #[test]
+    fn an_unknown_condition_silences_the_perk() {
+        let mut m = machine();
+        // Une fonction que le moteur ne tient pas vaut 0 en dialogue ; ici elle ne tient jamais.
+        assert!(!m.qualifies(&[condition(9999, 0, Compare::Equal, 0.0)]));
+    }
+
+    #[test]
+    fn levels_cost_more_and_half_points_carry_over() {
+        let settings = HashMap::new();
+        assert_eq!([1, 2, 3, 4].map(|level| xp_for(&settings, level)), [0, 200, 550, 1050]);
+        let mut m = machine();
+        m.set_permanent(9, 9.0);
+        assert_eq!([2, 3, 4].map(|level| m.skill_points(level)), [14, 15, 14]);
+        m.gain_xp(199);
+        assert!(!m.level_due());
+        m.gain_xp(1);
+        assert!(m.level_due());
+    }
+
+    /// Sur le vrai plugin : les conditions des aptitudes, l'étape de quête d'« Ici et maintenant », et
+    /// un personnage neuf que rien n'affaiblit.
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_perks_and_items() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let id = |name: &str| esm.forms_by_name[name];
+        let mut m = Machine::load(&esm);
+        let mut hero = crate::game::character::Character::new(&esm);
+        m.sync_health(1, 100.0, hero.max_health);
+        for code in 5..=11 {
+            m.set_permanent(code, 5.0);
+        }
+        for code in 32..=45 {
+            m.set_permanent(code, 15.0);
+            m.set_actor_value(code, 15.0);
+        }
+        wait(&mut m, 30);
+        assert_eq!(*m.modifiers(), Modifiers::default(), "personne n'est commotionné au réveil");
+        m.give(id("stimpak"), 1);
+        m.consume(id("stimpak"));
+        assert_eq!(m.player_vitals(), Some(139.0));
+
+        assert!(!m.can_take(id("cowboy"), 8, &[(41, 30.0)]), "45 en Armes à feu et 45 en corps à corps");
+        assert!(m.can_take(id("cowboy"), 8, &[(41, 30.0), (38, 30.0)]));
+        m.add_perk(id("toughness"));
+        assert_eq!(m.player_threshold(), 3.0);
+        m.add_perk(id("lifegiver"));
+        assert_eq!(m.modifiers().get(16), 30.0);
+        let after = hero.under(&esm, m.modifiers());
+        assert_eq!((after.special, hero.max_health), ([5; 7], 235.0));
+
+        m.gain_xp(50);
+        m.add_perk(id("hereandnow"));
+        assert_eq!(m.player().xp, 200, "de quoi monter aussitôt");
+        assert!(m.level_due());
+        m.add_perk(id("intensetraining"));
+        m.add_perk(id("tag"));
+        assert_eq!(m.owed_points(), (1, 1));
+
+        // « Cow-boy » ne vaut que pour les armes de sa liste, et `SprayAndPray` pour personne ici.
+        let (rifle, magnum) = (id("weapnvvarmintrifle"), id("weapnv357revolver"));
+        m.add_perk(id("cowboy"));
+        m.add_perk(id("sprayandpray"));
+        assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, rifle, 0), 100.0);
+        assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, magnum, 0), 125.0);
+    }
+}

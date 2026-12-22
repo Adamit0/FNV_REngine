@@ -18,6 +18,7 @@ pub mod dialogue;
 pub mod display;
 pub mod hacking;
 pub mod hud;
+pub mod levelup;
 pub mod lockpick;
 pub mod menu;
 pub mod movie;

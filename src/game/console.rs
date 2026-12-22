@@ -122,6 +122,12 @@ pub enum Cmd {
     /// `attendre <secondes>` : laisser passer le temps de jeu, image par image. Entre deux
     /// `--commande`, c'est ce qui laisse l'arme se réarmer et un mort tomber.
     Attendre(f32),
+    /// `xp <n>` : gagner de l'expérience, et monter de niveau s'il y a de quoi.
+    Experience(i32),
+    /// `utiliser <objet>` : prendre un remède, de la nourriture ou un livre, donné au besoin.
+    Utiliser(String),
+    /// `aptitude <EDID>` : recevoir un degré d'une aptitude, sans condition.
+    Aptitude(String),
     /// `pv <n>` : les points de vie du joueur, bornés à son maximum. À zéro, il meurt.
     Pv(f32),
     /// `playgroup <groupe>` : faire jouer un groupe d'animation (`forward`, `fastleft`…) à tous les
@@ -222,6 +228,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
+                ("f5", F5), ("f9", F9), ("r", KeyR),
             ]
             .into_iter()
             .find(|(known, _)| *known == name)
@@ -294,6 +301,9 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "equipitem" | "equiper" | "equip" => Ok(Cmd::Equiper(args.first().map(|n| n.to_string()))),
         "tirer" | "fire" => Ok(Cmd::Tirer),
         "attendre" | "wait" => Ok(Cmd::Attendre(number(0, "la durée")?.clamp(0.0, 60.0))),
+        "xp" | "rewardxp" => Ok(Cmd::Experience(number(0, "l'expérience")?.clamp(0.0, 1e6) as i32)),
+        "utiliser" | "use" => args.first().map(|n| Cmd::Utiliser(n.to_string())).ok_or("utiliser <EDID>".into()),
+        "aptitude" | "addperk" => args.first().map(|n| Cmd::Aptitude(n.to_string())).ok_or("aptitude <EDID>".into()),
         "pv" | "hp" => Ok(Cmd::Pv(number(0, "les points de vie")?.max(0.0))),
         "playgroup" | "animer" => Ok(Cmd::JouerGroupe(args.first().map(|n| n.to_string()))),
         "vue" | "pov" => match args.first() {
@@ -853,6 +863,9 @@ mod tests {
         assert_eq!(parse("tirer"), Ok(Cmd::Tirer));
         assert_eq!(parse("attendre 1.5"), Ok(Cmd::Attendre(1.5)));
         assert_eq!(parse("attendre 600"), Ok(Cmd::Attendre(60.0)));
+        assert_eq!(parse("player.rewardxp 250"), Ok(Cmd::Experience(250)));
+        assert_eq!(parse("utiliser Stimpak"), Ok(Cmd::Utiliser("Stimpak".into())));
+        assert!(parse("aptitude").is_err());
         assert_eq!(parse("pv 12"), Ok(Cmd::Pv(12.0)));
         assert_eq!(parse("pv -3"), Ok(Cmd::Pv(0.0)));
         assert!(parse("attendre").is_err());

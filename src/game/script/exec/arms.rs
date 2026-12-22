@@ -46,9 +46,10 @@ impl Machine {
         self.player.worn.retain(|&worn| worn != item);
     }
 
-    /// Le seuil de dégâts du joueur : la somme de ce qu'il porte.
+    /// Le seuil de dégâts du joueur : la somme de ce qu'il porte, de ses aptitudes et des drogues.
     pub fn player_threshold(&self) -> f32 {
-        self.player.worn.iter().filter_map(|item| self.armor_specs.get(item)).map(|s| s.1).sum()
+        let worn: f32 = self.player.worn.iter().filter_map(|item| self.armor_specs.get(item)).map(|s| s.1).sum();
+        (worn + self.body.threshold).max(0.0)
     }
 
     /// Remet les balles du chargeur dans le sac.

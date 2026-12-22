@@ -251,7 +251,7 @@ impl App {
             return true;
         }
         let terminal = &item.kind == b"TERM";
-        let skill = self.character.skills[if terminal { SCIENCE } else { LOCKPICK }];
+        let skill = self.current.skills[if terminal { SCIENCE } else { LOCKPICK }];
         let refusal = if terminal {
             if lock.needs_key() || machine.lock_is_broken(item.form) {
                 Some(self.text("sTerminalLocked", "Impossible de pirater cet ordinateur."))

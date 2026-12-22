@@ -12,6 +12,7 @@
 
 use crate::App;
 use crate::formats::esm::{ItemKind, Weapon};
+use crate::game::script::point;
 
 /// Cadence d'une arme dont le record ne dit rien : un tir par tiers de seconde.
 const DEFAULT_INTERVAL: f32 = 0.33;
@@ -54,14 +55,14 @@ impl App {
     }
 
     /// Entrée sur une ligne de l'onglet « Objets » du Pip-Boy : une arme s'équipe, ou se range
-    /// si on la tenait déjà. Rend `true` si la touche a servi.
+    /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
         let view = self.menu.pipboy_view();
         if view.tab != 1 || !self.world_loaded {
             return false;
         }
         let kind = crate::formats::esm::ITEM_KINDS[view.sub.min(crate::formats::esm::ITEM_KINDS.len() - 1)];
-        if !matches!(kind, ItemKind::Weapon | ItemKind::Apparel) {
+        if !matches!(kind, ItemKind::Weapon | ItemKind::Apparel | ItemKind::Aid) {
             return false;
         }
         let carried = crate::game::pipboy::Carried {
@@ -70,6 +71,9 @@ impl App {
             quests: self.scene.machine.quests(),
         };
         let Some(line) = carried.lines(kind).get(view.row).cloned() else { return false };
+        if kind == ItemKind::Aid {
+            return self.take(line.form);
+        }
         if kind == ItemKind::Apparel {
             match self.scene.machine.player().worn.contains(&line.form) {
                 true => self.scene.machine.take_off(line.form),
@@ -155,7 +159,9 @@ impl App {
         if player.clip >= weapon.clip || held <= 0 || self.trigger.reloading > 0.0 {
             return;
         }
-        self.trigger.reloading = weapon.reload_time.max(0.5);
+        let form = self.scene.machine.player().weapon;
+        let speed = self.scene.machine.through_perks(point::RELOAD_SPEED, 1.0, form, 0).max(0.1);
+        self.trigger.reloading = (weapon.reload_time / speed).max(0.5);
         self.viewmodel.reload();
     }
 
@@ -211,7 +217,8 @@ impl App {
         self.trigger.cooldown = match weapon.shots_per_second > 0.0 {
             true => 1.0 / weapon.shots_per_second,
             false => DEFAULT_INTERVAL,
-        };
+        } / self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
+        let spread = self.scene.machine.through_perks(point::SPREAD, weapon.min_spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
         self.viewmodel.fire();
@@ -219,7 +226,7 @@ impl App {
 
         let player = self.scene.machine.player_form();
         for shot in 0..weapon.projectiles {
-            let direction = self.scatter(forward, weapon.min_spread, shot);
+            let direction = self.scatter(forward, spread, shot);
             let struck = self.trace(eye, direction);
             match struck {
                 Struck::Reference(target, distance) => {

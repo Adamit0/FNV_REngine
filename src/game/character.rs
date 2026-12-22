@@ -11,6 +11,7 @@
 //! relie une compétence à sa caractéristique, et le terme constant des points de vie. Toutes deux
 //! vivent dans l'exécutable du jeu, et sont signalées comme telles.
 
+use super::script::{Modifiers, actor_value_code};
 use crate::formats::esm::EsmContents;
 
 /// Les sept caractéristiques du S.P.E.C.I.A.L., dans l'ordre où le Pip-Boy les affiche.
@@ -62,7 +63,7 @@ impl Special {
         }
     }
 
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         SPECIAL.iter().position(|&s| s == self).unwrap_or(0)
     }
 }
@@ -114,6 +115,13 @@ const SKILL_PER_LUCK: f32 = 0.5;
 /// (`fAVDHealthEnduranceMult` et `fAVDHealthLevelMult`) mais pas celui-ci.
 const BASE_HEALTH: f32 = 100.0;
 
+/// Le S.P.E.C.I.A.L. et les compétences du moment, effets passagers compris.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Current {
+    pub special: [u8; 7],
+    pub skills: [u8; 13],
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Character {
     pub name: String,
@@ -122,6 +130,12 @@ pub struct Character {
     pub special: [u8; 7],
     /// Les treize compétences, dans l'ordre de [`SKILLS`].
     pub skills: [u8; 13],
+    /// Ce que les niveaux et les livres ont ajouté à chaque compétence. Absent des parties d'avant
+    /// la montée de niveau.
+    #[serde(default)]
+    pub spent: [i16; 13],
+    /// Les points de vie et ce qui suit comptent les effets passagers, voir [`Character::derive`] ;
+    /// le S.P.E.C.I.A.L. et les compétences ci-dessus, non.
     pub health: f32,
     pub max_health: f32,
     pub action_points: f32,
@@ -131,9 +145,8 @@ pub struct Character {
     /// sauvegardes d'avant les compétences marquées, d'où la valeur par défaut.
     #[serde(default)]
     pub tags: Vec<usize>,
-    /// Les traits choisis chez Doc Mitchell, par FormID de `PERK`. Leurs effets ne sont pas
-    /// encore appliqués : seuls les scripts et les conditions de dialogue les voient, par
-    /// `HasPerk`.
+    /// Les traits choisis chez Doc Mitchell, par FormID de `PERK`. Les aptitudes gagnées ensuite
+    /// sont dans la machine à scripts, qui applique les unes et les autres.
     #[serde(default)]
     pub traits: Vec<u32>,
     /// Le visage choisi au Reflectron, ou `None` : celui du record du joueur.
@@ -158,31 +171,87 @@ impl Character {
             value.clamp(0.0, 100.0) as u8
         });
 
-        let value = |name: &str, default: f32| esm.setting(name, default);
-        let attribute = |s: Special| special[s.index()] as f32;
-
-        let max_health = BASE_HEALTH
-            + value("fAVDHealthEnduranceOffset", 0.0)
-            + attribute(Special::Endurance) * value("fAVDHealthEnduranceMult", 20.0)
-            + level as f32 * value("fAVDHealthLevelMult", 5.0);
-
-        Self {
+        let mut out = Self {
             name,
             level,
             special,
             skills,
-            health: max_health,
-            max_health,
-            action_points: value("fAVDActionPointsBase", 65.0)
-                + attribute(Special::Agility) * value("fAVDActionPointsMult", 3.0),
-            carry_weight: value("fAVDCarryWeightsBase", 150.0)
-                + attribute(Special::Strength) * value("fAVDCarryWeightMult", 10.0),
-            melee_damage: value("fAVDMeleeDamageStrengthOffset", 0.0)
-                + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5),
+            spent: [0; 13],
+            health: 0.0,
+            max_health: 0.0,
+            action_points: 0.0,
+            carry_weight: 0.0,
+            melee_damage: 0.0,
             tags: Vec::new(),
             traits: Vec::new(),
             appearance: None,
+        };
+        out.derive(esm, &special, &Modifiers::default());
+        out.health = out.max_health;
+        out
+    }
+
+    /// Recalcule les valeurs dérivées d'après un S.P.E.C.I.A.L. et ce que les effets en cours
+    /// ajoutent.
+    ///
+    /// Les blessures restent : quand le maximum monte de 60 avec du Buffout, les points de vie aussi,
+    /// et ils redescendent avec lui. Une fin d'effet ne tue pas, elle laisse au moins un point.
+    fn derive(&mut self, esm: &EsmContents, special: &[u8; 7], modifiers: &Modifiers) {
+        let value = |name: &str, default: f32| esm.setting(name, default);
+        let attribute = |s: Special| special[s.index()] as f32;
+        let max = BASE_HEALTH
+            + value("fAVDHealthEnduranceOffset", 0.0)
+            + attribute(Special::Endurance) * value("fAVDHealthEnduranceMult", 20.0)
+            + self.level as f32 * value("fAVDHealthLevelMult", 5.0)
+            + modifiers.get(16);
+        let max = max.max(1.0);
+        if max != self.max_health && self.health > 0.0 {
+            self.health = (self.health + max - self.max_health).clamp(1.0, max);
         }
+        self.max_health = max;
+        self.action_points = value("fAVDActionPointsBase", 65.0)
+            + attribute(Special::Agility) * value("fAVDActionPointsMult", 3.0)
+            + modifiers.get(12);
+        self.carry_weight = value("fAVDCarryWeightsBase", 150.0)
+            + attribute(Special::Strength) * value("fAVDCarryWeightMult", 10.0)
+            + modifiers.get(13);
+        self.melee_damage = value("fAVDMeleeDamageStrengthOffset", 0.0)
+            + attribute(Special::Strength) * value("fAVDMeleeDamageStrengthMult", 0.5)
+            + modifiers.get(17);
+    }
+
+    /// Applique les effets en cours : met à jour les valeurs dérivées, et rend le S.P.E.C.I.A.L. et
+    /// les compétences du moment, ceux que le Pip-Boy montre et que les serrures testent.
+    pub fn under(&mut self, esm: &EsmContents, modifiers: &Modifiers) -> Current {
+        let special: [u8; 7] = std::array::from_fn(|i| {
+            (f32::from(self.special[i]) + modifiers.get(5 + i as u32)).clamp(1.0, 10.0) as u8
+        });
+        let skills = std::array::from_fn(|i| {
+            let skill = &SKILLS[i];
+            let governed = |s: &[u8; 7]| {
+                SKILL_PER_ATTRIBUTE * f32::from(s[skill.governed_by.index()])
+                    + (SKILL_PER_LUCK * f32::from(s[Special::Luck.index()])).ceil()
+            };
+            let own = actor_value_code(skill.editor_id).map_or(0.0, |code| modifiers.get(code));
+            (f32::from(self.skills[i]) + governed(&special) - governed(&self.special) + own).clamp(0.0, 100.0) as u8
+        });
+        self.derive(esm, &special, modifiers);
+        Current { special, skills }
+    }
+
+    /// Un gain définitif sur une compétence : un niveau, un livre.
+    pub fn raise_skill(&mut self, rank: usize, by: i32) {
+        let before = i32::from(self.skills[rank]);
+        let after = (before + by).clamp(0, 100);
+        self.skills[rank] = after as u8;
+        self.spent[rank] += (after - before) as i16;
+    }
+
+    /// Un gain définitif sur une caractéristique, et les compétences qui en dépendent.
+    pub fn raise_special(&mut self, esm: &EsmContents, index: usize, by: i32) {
+        let mut special = self.special;
+        special[index] = (i32::from(special[index]) + by).clamp(1, 10) as u8;
+        *self = self.rebuilt(esm, special, &self.tags);
     }
 
     /// Le même personnage refait sur d'autres caractéristiques et d'autres compétences
@@ -195,6 +264,13 @@ impl Character {
         let bonus = esm.setting("fAVDTagSkillBonus", 15.0);
         for &tag in tags.iter().filter(|&&t| t < SKILLS.len()) {
             out.skills[tag] = (f32::from(out.skills[tag]) + bonus).min(100.0) as u8;
+        }
+        for (skill, &spent) in out.skills.iter_mut().zip(&self.spent) {
+            *skill = (i16::from(*skill) + spent).clamp(0, 100) as u8;
+        }
+        out.spent = self.spent;
+        if self.health < self.max_health {
+            out.health = (out.max_health - (self.max_health - self.health)).max(1.0);
         }
         out.tags = tags.to_vec();
         out.traits = self.traits.clone();
@@ -221,6 +297,42 @@ mod tests {
         assert_eq!(agile.skills[sneak], tagged.skills[sneak] + 8, "deux points de compétence par point d'Agilité");
         assert!(agile.action_points > tagged.action_points);
         assert_eq!(agile.name, hero.name);
+    }
+
+    /// Le Buffout prête deux points de Force, trois d'Endurance et soixante points de vie. Les
+    /// blessures ne bougent ni à la prise ni à la fin.
+    #[test]
+    fn passing_effects_never_reach_the_sheet() {
+        let esm = EsmContents::default();
+        let mut hero = Character::new(&esm);
+        hero.health -= 50.0;
+        let mut buffout = Modifiers::default();
+        for (code, by) in [(5, 2.0), (7, 3.0), (16, 60.0)] {
+            buffout.add(code, by);
+        }
+        let melee = SKILLS.iter().position(|s| s.editor_id == "AVMeleeWeapons").unwrap();
+        let now = hero.under(&esm, &buffout);
+        assert_eq!((now.special[0], now.special[2]), (7, 8));
+        assert_eq!(now.skills[melee], hero.skills[melee] + 4);
+        assert_eq!((hero.health, hero.max_health), (275.0, 325.0), "205 + 3 x 20 + 60, moins 50");
+        assert_eq!(hero.special, [5; 7]);
+        let after = hero.under(&esm, &Modifiers::default());
+        assert_eq!(after, Current { special: hero.special, skills: hero.skills });
+        assert_eq!((hero.health, hero.max_health), (155.0, 205.0));
+    }
+
+    /// Les points d'un niveau survivent à une fiche refaite, et une caractéristique relevée
+    /// entraîne ses compétences.
+    #[test]
+    fn spent_points_survive_a_rebuild() {
+        let esm = EsmContents::default();
+        let mut hero = Character::new(&esm);
+        hero.raise_skill(0, 12);
+        hero.raise_skill(1, 200);
+        assert_eq!((hero.skills[0], hero.skills[1], hero.spent[1]), (27, 100, 85));
+        hero.raise_special(&esm, Special::Charisma.index(), 1);
+        assert_eq!((hero.special[3], hero.skills[0]), (6, 29));
+        assert_eq!(hero.rebuilt(&esm, [5; 7], &[]).skills[0], 27);
     }
 
     /// Sans plugin, les valeurs de repli sont celles de New Vegas : 80 points d'action et 200 de

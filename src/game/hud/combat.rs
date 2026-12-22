@@ -4,6 +4,10 @@ use super::{AMMO_Y, EsmContents, HUD_ALT, HUD_MAIN, HudState, Message, TICK_WIDT
 
 const HIT_SLOTS: usize = 4;
 const HIT_DURATION: f32 = 1.0;
+/// Durée du déplacement du curseur d'expérience.
+const XP_MERGE: f32 = 0.75;
+/// « Niveau supérieur » paraît à une seconde ; en laisser autant pour le lire.
+const XP_READ: f32 = 2.5;
 
 #[derive(Debug, Clone)]
 pub struct Enemy {
@@ -24,6 +28,9 @@ pub struct Hit {
 pub struct Events {
     hits: Vec<Hit>,
     location: Option<(String, f32)>,
+    xp: Option<Experience>,
+    /// L'expérience à la dernière image ; inconnue après un chargement, qui n'est pas un gain.
+    seen_xp: Option<i32>,
     pub target: Option<(u32, f32)>,
     pub aimed: Option<u32>,
     pub markers: super::Landmarks,
@@ -89,7 +96,35 @@ impl Events {
         Some(Message { text: name.clone(), alpha: left.min(1.) })
     }
 
+    pub fn xp(&self) -> Option<Experience> {
+        self.xp
+    }
+
+    /// Annonce l'expérience gagnée depuis l'image précédente, quelle qu'en soit la source. Un gain qui
+    /// en suit un autre avant la fin de son animation s'y ajoute : une quête finie d'un coup de feu
+    /// montre un seul total.
+    pub fn observe_xp(&mut self, xp: i32, bounds: Option<(u32, [i32; 2])>) {
+        let before = self.seen_xp.replace(xp).unwrap_or(xp);
+        let Some((level, [start, next])) = bounds.filter(|_| xp > before) else { return };
+        let before = match self.xp {
+            Some(shown) if shown.age < XP_MERGE && shown.level == level => shown.before,
+            _ => before.max(0) as u32,
+        };
+        self.xp = Some(Experience { before, after: xp as u32, start: start as u32, next: next as u32, level, age: 0. });
+    }
+
+    /// Le panneau d'expérience est-il encore à lire ? L'écran de niveau attend qu'il le soit.
+    pub fn announcing_xp(&self) -> bool {
+        self.xp.is_some_and(|gain| gain.age < XP_READ)
+    }
+
     pub fn tick(&mut self, dt: f32) {
+        if let Some(gain) = &mut self.xp {
+            gain.age += dt;
+            if gain.age >= 4. {
+                self.xp = None;
+            }
+        }
         self.hits.retain_mut(|hit| {
             hit.left -= dt;
             hit.left > 0.
@@ -127,7 +162,7 @@ impl Experience {
             return None;
         }
         let value = self.before.saturating_sub(self.start) as f32
-            + (self.after - self.before) as f32 * (self.age / 0.75).min(1.);
+            + (self.after - self.before) as f32 * (self.age / XP_MERGE).min(1.);
         Some((value / (self.next - self.start) as f32).min(1.))
     }
 }
@@ -338,6 +373,28 @@ mod tests {
         assert_eq!(Experience { age: 4., ..gain }.progress(), None);
         assert_eq!(Experience { next: 100, ..gain }.progress(), None);
         assert_eq!(Experience { after: 149, ..gain }.progress(), None);
+    }
+
+    #[test]
+    fn gains_are_seen_from_the_total_but_a_loaded_game_is_not_one() {
+        let mut events = Events::default();
+        let bounds = Some((1, [0, 200]));
+        events.observe_xp(150, bounds);
+        assert!(events.xp().is_none(), "150 points viennent de la sauvegarde");
+        events.observe_xp(160, bounds);
+        events.tick(0.5);
+        events.observe_xp(210, bounds);
+        let gain = events.xp().unwrap();
+        assert_eq!((gain.before, gain.after, gain.level, gain.age), (150, 210, 1, 0.));
+        events.tick(2.);
+        assert!(events.announcing_xp());
+        events.tick(1.);
+        assert!(!events.announcing_xp());
+        events.observe_xp(0, bounds);
+        events.tick(1.);
+        assert!(events.xp().is_none());
+        events.observe_xp(40, None);
+        assert!(events.xp().is_none(), "rien à montrer au dernier niveau");
     }
 
     #[test]

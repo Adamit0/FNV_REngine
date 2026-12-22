@@ -152,6 +152,7 @@ pub struct Interface {
     name: Option<NameScreen>,
     tag_skills: Option<super::chargen::ChoiceScreen>,
     traits: Option<super::chargen::ChoiceScreen>,
+    levelup: Option<super::levelup::LevelScreen>,
     reflectron: Option<super::reflectron::ReflectronScreen>,
     terminal: Option<super::terminal::Panel>,
     container: Option<super::container::Panel>,
@@ -175,6 +176,7 @@ impl Interface {
         let terminal = super::terminal::Panel::build(&mut tiles);
         let container = super::container::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
+        let levelup = super::levelup::LevelScreen::build(&mut tiles);
         let hacking = super::hacking::Panel::build(&mut tiles);
         println!(
             "[Interface] Écrans d'origine : démarrage {}, chargement {}, HUD {}, Pip-Boy {}, dialogue {}, message {}, nom {}, compétences marquées {}, traits {}, Reflectron {}.",
@@ -189,7 +191,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, reflectron, terminal, container, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, lockpick, hacking }
     }
 }
 
@@ -217,6 +219,7 @@ pub struct Menu {
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub hack: Option<super::hacking::Hack>,
+    pub levelup: Option<super::levelup::LevelView>,
     /// Onglet courant du Pip-Boy.
     pipboy_tab: usize,
     /// Sous-onglet choisi dans chaque onglet : on retrouve « Aide » en revenant aux objets.
@@ -258,6 +261,7 @@ impl Menu {
             exchange: None,
             lockpick: None,
             hack: None,
+            levelup: None,
             pipboy_tab: 0,
             pipboy_sub: [0, 0, pipboy::QUESTS],
             chart: None,
@@ -541,6 +545,12 @@ impl Menu {
                 }
                 if let (Some(hack), Some(panel), Some(data)) = (&self.hack, &interface.hacking, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, hack);
+                    return;
+                }
+                if let (Some(view), Some(screen)) = (&self.levelup, interface.levelup.as_mut()) {
+                    screen.update(tiles, view);
+                    let hot = tiles.draw(screen.root(), list, &colors, Placement::default());
+                    self.talk_hot = screen.hot(tiles, &hot);
                     return;
                 }
                 if let (Some(view), Some(panel), Some(data)) = (&self.lockpick, &interface.lockpick, carried) {

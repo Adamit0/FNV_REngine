@@ -989,7 +989,7 @@ impl App {
                 }
             }
         }
-        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
+        self.sync_player_values();
         if let (Some(saved), Some(dialogue), Some(vfs)) = (s.dialogue, &mut self.dialogue, &self.vfs) {
             dialogue.restore(saved, &self.scene.contents, &mut self.scene.machine, vfs);
             // Le menu suspend les déplacements. Sans son siège, le locuteur

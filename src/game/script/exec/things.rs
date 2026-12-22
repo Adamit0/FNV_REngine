@@ -205,8 +205,7 @@ impl Machine {
 
     pub fn reward_xp(&mut self, setting: &str, fallback: f32) -> i32 {
         let xp = self.settings.get(&setting.to_ascii_lowercase()).copied().unwrap_or(fallback) as i32;
-        self.player.xp += xp;
-        xp
+        self.gain_xp(xp)
     }
 
     /// `Ref.Activate` depuis un script : le bloc `OnActivate` de la référence répond, puis le

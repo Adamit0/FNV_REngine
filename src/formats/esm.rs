@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub mod dialogue;
+pub mod magic;
 pub mod map;
 pub mod radio;
 pub mod stores;
@@ -1484,6 +1485,8 @@ pub struct EsmContents {
     pub terminals: HashMap<u32, terminal::Directory>,
     /// Serrures, coffres et propriétaires, partagés avec la machine à scripts.
     pub stores: Arc<Stores>,
+    /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
+    pub magic: Arc<magic::Magic>,
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
     /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
     pub door_centres: HashMap<u32, [f32; 3]>,
@@ -1855,6 +1858,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     let mut out = EsmContents::default();
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
+    let mut magic = magic::Magic::default();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
     let mut cell_owner = 0u32;
     let mut groups: Vec<OpenGroup> = Vec::new();
@@ -1943,6 +1947,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         } else {
             raw
         };
+
+        magic.read(sig, form_id, body);
 
         // Trois relevés qui n'appartiennent à aucune famille de records : n'importe quel record peut
         // porter un nom d'éditeur ou un nom affichable, et dix-huit signatures différentes portent
@@ -2424,8 +2430,8 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                 }
             }
 
-            // Les aptitudes et les traits. Les effets (`PRKE` et les `DATA` qui les suivent)
-            // ne sont pas encore lus : seul le premier `DATA`, celui du record, l'est ici.
+            // Les aptitudes et les traits, tels qu'ils se lisent. Ce qu'ils font (`PRKE` et ce qui
+            // suit) est dans `magic`.
             b"PERK" => {
                 let data = subrecord(body, b"DATA").unwrap_or_default();
                 let byte = |i: usize| data.get(i).copied().unwrap_or(0);
@@ -2582,6 +2588,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
     }
     out.stores = Arc::new(stores);
+    out.magic = Arc::new(magic);
 
     // La munition d'une arme (`NAM0`) est le plus souvent une liste de formes : la cartouche
     // ordinaire, puis ses variantes (perforante, à pointe creuse, de fabrication artisanale). Le

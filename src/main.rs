@@ -63,6 +63,7 @@ mod third_person;
 mod audio;
 mod formats;
 mod game;
+mod growth;
 mod render;
 mod play;
 mod options;
@@ -1529,6 +1530,11 @@ struct App {
     vigor: Option<play::VigorScreen>,
     /// Les compétences marquées ou les traits en cours de choix, quand la quête ouvre leur écran.
     choice: Option<game::chargen::Choice>,
+    /// L'écran de montée de niveau.
+    levelup: Option<game::levelup::LevelUp>,
+    /// La fiche, effets passagers compris, et les effets dont elle tient compte.
+    current: game::character::Current,
+    applied: game::script::Modifiers,
     /// Le Reflectron ouvert, avec la tête qu'il montre.
     mirror: Option<play::Mirror>,
     /// La détente : cadence, rechargement, feu continu.
@@ -1598,6 +1604,9 @@ impl App {
             name_entry: None,
             vigor: None,
             choice: None,
+            levelup: None,
+            current: Default::default(),
+            applied: Default::default(),
             mirror: None,
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
@@ -1771,7 +1780,7 @@ impl App {
             enemy,
             location: self.hud_events.location(),
             hits,
-            xp: None,
+            xp: self.hud_events.xp(),
             weapon_condition: drawn.then_some(1.),
             prompt,
             health: [self.character.health, self.character.max_health],
@@ -1816,6 +1825,7 @@ impl App {
     fn refresh_interface(&mut self) {
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();
+        let level = self.level_view();
         if self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().radio() {
             self.scan_stations();
         }
@@ -1861,7 +1871,11 @@ impl App {
         if let Some(wake) = &self.wake {
             wake.draw_fade(&mut self.interface, size);
         }
-        self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, carried.as_ref(), &hud);
+        // Le Pip-Boy montre les valeurs du moment, drogues et aptitudes comprises.
+        let mut shown = self.character.clone();
+        (shown.special, shown.skills) = (self.current.special, self.current.skills);
+        self.menu.levelup = level;
+        self.menu.draw(&mut self.interface, size, &self.game_data, &shown, carried.as_ref(), &hud);
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
         self.saves.overlay(renderer, &mut self.interface, self.menu.palette.pipboy);
@@ -2044,7 +2058,7 @@ impl App {
         self.discoveries.start(&self.scene.contents, &mut self.hidden);
         self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
         // Les cadrages explicites et les visites par console restent libres.
-        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
+        self.sync_player_values();
         if let Some(name) = self.opts.cellule.clone() {
             self.enter_command(Some(&name));
         } else if new_game && self.opts.camera_pos.is_none() && self.opts.camera_look.is_none() {
@@ -2238,7 +2252,8 @@ impl App {
                 self.apply_script_effects();
             }
             Cmd::Competence(rank, value) => {
-                self.character.skills[rank] = value;
+                self.character.raise_skill(rank, i32::from(value) - i32::from(self.character.skills[rank]));
+                self.sync_player_values();
                 self.console.print(format!("{} : {value}.", game::character::SKILLS[rank].editor_id));
             }
             Cmd::Touche(code, seconds) => {
@@ -2473,6 +2488,40 @@ impl App {
             Cmd::Attendre(seconds) => {
                 self.play_for(seconds);
                 self.console.print(format!("{seconds} s de jeu écoulées."));
+            }
+            Cmd::Experience(xp) => {
+                let xp = self.scene.machine.gain_xp(xp);
+                let total = self.scene.machine.player().xp;
+                self.console.print(format!("{xp} points d'expérience, {total} en tout."));
+            }
+            Cmd::Utiliser(name) => {
+                let contents = &self.scene.contents;
+                match contents.forms_by_name.get(&name.to_lowercase()).copied() {
+                    Some(form) => {
+                        if !self.scene.machine.has(form) {
+                            self.scene.machine.give(form, 1);
+                        }
+                        if !self.take(form) {
+                            self.console.print(format!("{name} ne se consomme pas."));
+                        }
+                    }
+                    None => self.console.print(format!("Aucun objet '{name}'.")),
+                }
+            }
+            Cmd::Aptitude(name) => {
+                match self.scene.contents.forms_by_name.get(&name.to_lowercase()).copied() {
+                    Some(form) if self.scene.contents.perks.contains_key(&form) => {
+                        // Un trait appartient à la fiche, une aptitude à la machine.
+                        if self.scene.contents.perks[&form].is_trait {
+                            self.character.traits.push(form);
+                            self.sync_player_values();
+                        }
+                        self.scene.machine.add_perk(form);
+                        self.apply_script_effects();
+                        self.settle_body();
+                    }
+                    _ => self.console.print(format!("Aucune aptitude '{name}'.")),
+                }
             }
             Cmd::Pv(health) => {
                 let character = &mut self.character;
@@ -3026,6 +3075,23 @@ impl App {
                 game::script::Effect::Removed(form) => {
                     self.hidden.insert(form);
                 }
+                game::script::Effect::WornOff(source) => {
+                    if let Some(name) = self.scene.contents.names.get(&source) {
+                        let text = self.game_data.text("sChemsWornOff", "%s - effet épuisé.").replace("%s", name);
+                        self.tell(text);
+                    }
+                }
+                game::script::Effect::Raised { code, by } => self.raise(code, by),
+                game::script::Effect::Level(level) => {
+                    self.settle_body();
+                    self.character.level = level;
+                    self.sync_player_values();
+                }
+                game::script::Effect::PerkLost(perk) => self.character.traits.retain(|&t| t != perk),
+                game::script::Effect::AllMarkers => {
+                    let known = self.scene.contents.markers.iter().filter(|m| !self.hidden.contains(&m.form));
+                    self.discoveries.known.extend(known.map(|m| m.form));
+                }
                 game::script::Effect::MapMarker(form) => {
                     self.discoveries.reveal(&self.scene.contents, form);
                 }
@@ -3093,6 +3159,12 @@ impl App {
             return;
         }
         if self.menu.screen == Screen::Playing && self.reflectron_key(code) {
+            return;
+        }
+        if self.menu.screen == Screen::Playing && self.level_key(code) {
+            return;
+        }
+        if self.pipboy_body_key(code) {
             return;
         }
         if self.menu.screen == Screen::Playing && self.choice_key(code) {
@@ -3319,6 +3391,8 @@ impl App {
         }
         if running {
             self.hud_events.tick(dt);
+            let machine = &self.scene.machine;
+            self.hud_events.observe_xp(machine.player().xp, machine.level_bounds());
         }
         let moves = running && self.in_control();
         if moves {
@@ -3369,12 +3443,18 @@ impl App {
                     let feet = self.player.feet;
                     let ground = self.scene.ground_under(feet);
                     let input = player::Input { forward: f, right: r, jump, sprint, walk };
+                    // Drogues et aptitudes : la vitesse est la caractéristique 21, en pour cent.
+                    let haste = 1.0 + self.applied.get(21) / 100.0;
+                    let haste = self.scene.machine.through_perks(game::script::point::RUN_SPEED, haste, 0, 0);
+                    let mut movement = self.scene.movement.clone();
+                    movement.walk *= haste;
+                    movement.run *= haste;
                     let eye = self.player.step(
                         ground,
                         self.scene.solid(),
                         yaw,
                         input,
-                        &self.scene.movement,
+                        &movement,
                         dt,
                     );
                     renderer.set_camera_position(eye);
@@ -3485,12 +3565,14 @@ impl App {
                 && let Some(name) = self.scene.contents.names.get(&form)
             {
                 self.hud_events.discover(name.clone());
+                self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
             }
             if self.wake.is_some() {
                 self.update_wake_camera();
             }
             self.scene.machine.tick(frame);
             self.apply_script_effects();
+            self.settle_body();
             // À la reprise, les quêtes retrouvent leurs étapes sans les rejouer.
             // Attendre que la machine connaisse le lieu et l'heure de la partie.
             if self.scene.refresh_packages {
@@ -3512,6 +3594,7 @@ impl App {
             self.tick_weapon(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);
+            self.tick_growth();
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
         if running && !self.talk_menu_open() {
@@ -3865,8 +3948,9 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
-                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some()) && amount != 0.0 {
-                    self.talk_key(if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown });
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.levelup.is_some()) && amount != 0.0 {
+                    let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
+                    _ = self.level_key(code) || self.talk_key(code);
                     return;
                 }
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {

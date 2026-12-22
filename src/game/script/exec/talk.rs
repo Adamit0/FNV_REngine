@@ -238,6 +238,11 @@ pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -
     out
 }
 
+/// L'état des membres, de 0 à 100. Les blessures localisées n'existent pas encore : tous sont intacts.
+/// Un 0 ne serait pas neutre : `GenericScript` y verrait une tête estropiée, et retirerait quatre points
+/// de Perception à un personnage neuf (`PlayerConcussed`).
+pub(super) const LIMBS: std::ops::RangeInclusive<u32> = 25..=31;
+
 /// Le numéro d'une caractéristique (`ActorValue`), tel que les conditions l'écrivent et que les
 /// scripts le nomment : `Player.GetActorValue Intelligence` et la condition `GetActorValue 9`
 /// désignent la même chose.
@@ -258,6 +263,12 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
         "actionpoints" => 12,
         "carryweight" => 13,
         "health" => 16,
+        "critchance" => 14,
+        "meleedamage" => 17,
+        "damageresistance" | "damageresist" => 18,
+        "poisonresist" | "poisonresistance" => 19,
+        "radresist" | "radresistance" => 20,
+        "speedmult" | "speedmultiplier" => 21,
         "karma" => 23,
         "experience" | "xp" => 24,
         "barter" => 32,
@@ -274,6 +285,15 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
         "speech" => 43,
         "survival" | "throwing" => 44,
         "unarmed" => 45,
+        "perceptioncondition" => 25,
+        "endurancecondition" => 26,
+        "leftattackcondition" => 27,
+        "rightattackcondition" => 28,
+        "leftmobilitycondition" => 29,
+        "rightmobilitycondition" => 30,
+        "braincondition" => 31,
+        "radiationrads" => 54,
+        "damagethreshold" => 76,
         _ => return None,
     };
     Some(code)
@@ -286,6 +306,17 @@ impl Machine {
     pub fn holds(&mut self, conditions: &[Condition], subject: u32, target: u32) -> bool {
         let results: Vec<(bool, bool)> =
             conditions.iter().map(|c| (self.check(c, subject, target), c.or)).collect();
+        dialogue::combine(results)
+    }
+
+    /// Comme [`Machine::holds`], sauf qu'une fonction que le moteur ne tient pas fait échouer sa
+    /// condition au lieu de valoir 0. Pour les aptitudes : `SprayAndPray` divise les dégâts par
+    /// quatre, et un 0 rendu à tort l'appliquerait à tout le monde.
+    pub(super) fn holds_strictly(&mut self, conditions: &[Condition], subject: u32, target: u32) -> bool {
+        let results: Vec<(bool, bool)> = conditions
+            .iter()
+            .map(|c| (self.measure(c, subject, target).is_some_and(|value| self.compare(c, value)), c.or))
+            .collect();
         dialogue::combine(results)
     }
 
@@ -363,9 +394,12 @@ impl Machine {
     }
 
     /// Les traits du joueur, par FormID de `PERK`, chacun au rang 1. Remplace les traits
-    /// précédents : le joueur n'a pas encore d'autres aptitudes.
+    /// précédents, et laisse les aptitudes gagnées depuis.
     pub fn set_traits(&mut self, traits: Vec<u32>) {
-        self.player.perks = traits.into_iter().map(|t| (t, 1)).collect();
+        let magic = self.body.magic.clone();
+        self.player.perks.retain(|perk, _| magic.perks.get(perk).is_some_and(|p| !p.is_trait));
+        self.player.perks.extend(traits.into_iter().map(|t| (t, 1)));
+        self.refresh_body();
     }
 
     /// Le sexe et l'ethnie que le joueur s'est choisis au Reflectron.
@@ -519,14 +553,46 @@ impl Machine {
     }
 
     fn global_value(&self, form: u32) -> f32 {
+        // `GameHour` et `GameDaysPassed` : l'horloge du moteur, pas la valeur figée du plugin.
+        match form {
+            0x38 => return self.now.hour,
+            0x39 => return self.now.days,
+            _ => {}
+        }
         match self.talk.global_rank.get(&form) {
             Some(&rank) => self.globals.get(rank).copied().unwrap_or(0.0),
             None => self.talk.global_fixed.get(&form).copied().unwrap_or(0.0),
         }
     }
 
-    /// Évalue une condition.
+    /// Évalue une condition. Une fonction que le moteur ne tient pas vaut 0, et se signale une fois.
     fn check(&mut self, condition: &Condition, subject: u32, target: u32) -> bool {
+        let value = self.measure(condition, subject, target).unwrap_or_else(|| {
+            let other = condition.function;
+            if self.talk.announced.insert(other) {
+                eprintln!("[Dialogue] Condition n° {other} non tenue — rend 0.");
+                self.missing.push(format!("condition n° {other}"));
+            }
+            0.0
+        });
+        self.compare(condition, value)
+    }
+
+    fn compare(&self, condition: &Condition, value: f32) -> bool {
+        let right = match condition.operand {
+            Operand::Number(n) => n,
+            Operand::Global(form) => self.global_value(form),
+        };
+        condition.compare.holds(value, right)
+    }
+
+    /// L'arme dont parle une condition : celle qu'on désigne, ou celle que tient le joueur.
+    fn weapon_of(&self, who: u32) -> u32 {
+        if who == self.player_form { self.player.weapon } else { who }
+    }
+
+    /// La valeur de la fonction d'une condition, ou `None` si le moteur ne la tient pas.
+    fn measure(&mut self, condition: &Condition, subject: u32, target: u32) -> Option<f32> {
         let who = match condition.run_on {
             RunOn::Subject => subject,
             RunOn::Target => target,
@@ -539,6 +605,35 @@ impl Machine {
         let value = match condition.function {
             // GetIsID, GetIsReference.
             72 => of(self.base_of(who) == a),
+            // GetLevel, GetPermanentActorValue.
+            80 => match who == self.player_form {
+                true => self.combat.level as f32,
+                false => self.facts_of(who).and_then(|f| f.stats).map_or(1.0, |s| self.actor_level(&s) as f32),
+            },
+            495 => match who == self.player_form {
+                true => self.permanent(a),
+                false => 5.0,
+            },
+            // IsHardcore : le mode n'existe pas encore.
+            586 => 0.0,
+            // IsInInterior.
+            300 => match who == self.player_form {
+                true => of(self.now.here != 0),
+                false => of(self.instance(who).is_some_and(|i| i.here != 0)),
+            },
+            // GetWeaponAnimType, GetWeaponSkillType, GetEquippedWeaponInList : de l'arme qu'on
+            // désigne, ou de celle que tient le joueur.
+            108 => self.weapon_specs.get(&self.weapon_of(who)).map_or(0.0, |s| f32::from(s.0)),
+            109 => of(self.body.magic.weapon_skills.get(&self.weapon_of(who)) == Some(&a)),
+            372 => of(self.talk.form_lists.get(&a).is_some_and(|l| l.contains(&self.weapon_of(who)))),
+            // GetIsCreatureType.
+            438 => of(self.body.magic.creature_types.get(&self.base_of(who)).is_some_and(|&t| u32::from(t) == a)),
+            // GetEquipped : un objet, ou l'un de ceux d'une liste.
+            182 if who == self.player_form => {
+                let list = self.talk.form_lists.get(&a);
+                let held = |item: u32| item == a || list.is_some_and(|l| l.contains(&item));
+                of(held(self.player.weapon) || self.player.worn.iter().any(|&item| held(item)))
+            }
             136 => of(who == a),
             // GetIsVoiceType : une voix, ou une liste de voix.
             427 => {
@@ -548,9 +643,11 @@ impl Machine {
             // GetQuestVariable, GetScriptVariable.
             79 | 53 => self.indexed_variable(a, b),
             // Même état pour les conditions de dialogue et le langage des scripts.
+            14 | 277 if LIMBS.contains(&a) => 100.0,
             14 | 277 if a == 16 => self.health_value(who, condition.function == 277),
             14 | 277 => match who == self.player_form {
-                true => self.player.values.get(&a).copied().unwrap_or(0.0),
+                true if condition.function == 277 => self.permanent(a),
+                true => self.player_value(a),
                 false => 5.0,
             },
             // GetInFaction, GetFactionRank.
@@ -603,19 +700,9 @@ impl Machine {
             46 => of(self.is_dead(who)),
             431 => self.health_fraction(who),
             84 | 289 | 365 | 182 | 430 => 0.0,
-            other => {
-                if self.talk.announced.insert(other) {
-                    eprintln!("[Dialogue] Condition n° {other} non tenue — rend 0.");
-                    self.missing.push(format!("condition n° {other}"));
-                }
-                0.0
-            }
+            _ => return None,
         };
-        let right = match condition.operand {
-            Operand::Number(n) => n,
-            Operand::Global(form) => self.global_value(form),
-        };
-        condition.compare.holds(value, right)
+        Some(value)
     }
 
     /// Les fonctions de script du dialogue, de l'IA et de la création du personnage.

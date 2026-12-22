@@ -166,6 +166,7 @@ impl App {
             || self.name_entry.is_some()
             || self.vigor.is_some()
             || self.choice.is_some()
+            || self.levelup.is_some()
             || self.mirror.is_some()
             || self.dialogue.as_ref().is_some_and(Dialogue::menu_open)
     }
@@ -175,6 +176,7 @@ impl App {
     pub(crate) fn cancel_creation(&mut self) {
         self.wake = None;
         self.choice = None;
+        self.levelup = None;
         self.close_picking();
         if let Some(mut mirror) = self.mirror.take() && let Some(r) = &mut self.renderer {
             mirror.bust.hide(r);
@@ -809,18 +811,27 @@ impl App {
     /// ce que Doc dira du testeur de VIGUEUR, le test psychologique pour pondérer les
     /// compétences, et les dialogues testent les traits par `HasPerk`.
     pub(crate) fn sync_player_values(&mut self) {
-        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
-        for (index, special) in SPECIAL.iter().enumerate() {
-            if let Some(code) = actor_value_code(special.editor_id()) {
-                self.scene.machine.set_actor_value(code, f32::from(self.character.special[index]));
-            }
+        let codes: Vec<(u32, usize, bool)> = SPECIAL
+            .iter()
+            .enumerate()
+            .map(|(index, special)| (special.editor_id(), index, true))
+            .chain(SKILLS.iter().enumerate().map(|(index, skill)| (skill.editor_id, index, false)))
+            .filter_map(|(name, index, special)| Some((actor_value_code(name)?, index, special)))
+            .collect();
+        let machine = &mut self.scene.machine;
+        for &(code, index, special) in &codes {
+            let value = if special { self.character.special[index] } else { self.character.skills[index] };
+            machine.set_permanent(code, f32::from(value));
         }
-        for (index, skill) in SKILLS.iter().enumerate() {
-            if let Some(code) = actor_value_code(skill.editor_id) {
-                self.scene.machine.set_actor_value(code, f32::from(self.character.skills[index]));
-            }
+        machine.set_traits(self.character.traits.clone());
+        // Puis ce que les effets en cours en font : c'est cela que `GetActorValue` rend.
+        self.applied = machine.modifiers().clone();
+        self.current = self.character.under(&self.game_data, &self.applied);
+        for &(code, index, special) in &codes {
+            let value = if special { self.current.special[index] } else { self.current.skills[index] };
+            machine.set_actor_value(code, f32::from(value));
         }
-        self.scene.machine.set_traits(self.character.traits.clone());
+        machine.sync_health(self.character.level, self.character.health, self.character.max_health);
     }
 
     fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {
@@ -864,7 +875,7 @@ impl App {
 
     /// Après un geste dans la parole : ce que les scripts des répliques ont demandé, et la
     /// souris rendue au regard si le dernier menu s'est refermé.
-    fn after_talk(&mut self, was_open: bool) {
+    pub(crate) fn after_talk(&mut self, was_open: bool) {
         self.play_cue();
         self.apply_script_effects();
         if was_open && !self.talk_menu_open() && self.wake.is_none() {
@@ -961,7 +972,7 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.exchange_click() || self.picking_click() || self.hacking_click() {
+        if self.level_click() || self.exchange_click() || self.picking_click() || self.hacking_click() {
             return true;
         }
         if self.menu.terminal.is_some() {
@@ -1026,7 +1037,7 @@ impl App {
     }
 
     pub(crate) fn talk_hover(&mut self) {
-        if self.vigor.is_some() || self.picking_hover() || self.hacking_hover() {
+        if self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.hacking_hover() {
             return;
         }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
