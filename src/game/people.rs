@@ -765,6 +765,26 @@ impl Crowd {
         &self.people
     }
 
+    /// Pose l'habitant de cette référence à un endroit, d'un coup, et rend son rang. Il quitte son
+    /// siège, oublie son chemin, et reprend ses occupations de là.
+    pub fn put(&mut self, reference: u32, position: [f32; 3], yaw: f32) -> Option<usize> {
+        let number = self.people.iter().position(|p| p.reference == reference && reference != 0)?;
+        self.release(number);
+        let hour = self.hour;
+        let who = &mut self.people[number];
+        (who.position, who.yaw) = (position, yaw);
+        (who.ground, who.rejoin, who.hunting) = (None, None, None);
+        (who.speed, who.wait) = (0.0, 0.0);
+        who.path.clear();
+        who.at = 0;
+        who.doing = usize::MAX;
+        who.errand = Errand::Still;
+        if !hour.is_nan() {
+            who.reconsider(hour);
+        }
+        Some(number)
+    }
+
     /// Envoie l'habitant de cette référence vers `goal`, ou le fixe sur place.
     ///
     /// Quand le plan de marche ne mène pas au but — un marqueur posé sur un meuble, hors du

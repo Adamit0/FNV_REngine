@@ -64,7 +64,8 @@ pub fn survey(
         .iter()
         .filter(|m| {
             if !outside {
-                return m.worldspace == 0 && m.cell == here;
+                // Une pièce, ou un petit monde dont le plan porte le numéro.
+                return m.worldspace == here || (m.worldspace == 0 && m.cell == here);
             }
             Some(m.worldspace) == world
                 && m.grid.is_none_or(|(x, y)| {

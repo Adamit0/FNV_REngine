@@ -30,11 +30,13 @@ use crate::game::collision::CollisionWorld;
 use crate::game::navigation::Navigation;
 use crate::game::script;
 use crate::game::sky::Atmosphere;
+use crate::game::terrain::HeightField;
 use crate::render::texture::PreparedTexture;
 use crate::vfs::VirtualFileSystem;
 
 use super::camera::SceneLight;
 use super::fixtures::{self, Fixtures};
+use super::props::{self, Props};
 use super::shaders;
 use super::world::{
     self, Cast, ModelPlacements, PeopleStats, Placement, RestShape, Rig, Sway, material_emissive,
@@ -48,6 +50,9 @@ use super::{GroupUpload, Layer, Renderer, windows};
 pub struct Mounted {
     /// Le numéro que portent ses lots dans le renderer. Jamais 0, qui est le monde extérieur.
     pub location: u16,
+    /// Son relief, si c'est un petit monde à ciel ouvert : le ciel, le soleil et ses ombres y sont
+    /// ceux du dehors. `None` pour une pièce.
+    pub relief: Option<HeightField>,
     /// Ce que le joueur doit lire du lieu — « Prospector Saloon » — déjà traduit.
     pub name: String,
     /// Les murs et les meubles de cette pièce, et rien d'autre : le décor de la Mojave n'y a pas
@@ -55,6 +60,8 @@ pub struct Mounted {
     pub collision: CollisionWorld,
     /// Ses portes, ses coffres et ses interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
+    /// Ce que les scripts y font paraître et disparaître.
+    pub props: Props,
     /// Ce qu'on peut viser ici. À part, pour la même raison que la collision.
     pub reachables: Reachables,
     pub lights: Vec<SceneLight>,
@@ -111,10 +118,12 @@ pub struct Room {
     /// Celles de ses textures qui ne portent aucune transparence.
     opaque_textures: HashSet<String>,
     openables: HashMap<(String, usize), u32>,
+    staged: props::Slots,
     mechanisms: HashMap<String, Arc<fixtures::Mechanism>>,
     people: PeopleStats,
     rigs: Option<world::Rigs>,
     seam: Option<windows::Seam>,
+    relief: Option<world::ground::Relief>,
     stats: MountStats,
     spent: Duration,
 }
@@ -161,14 +170,13 @@ pub fn prepare(
     // La référence de ce qui peut s'ouvrir, par modèle et par rang : la lecture parallèle réordonne
     // les modèles, jamais les poses de l'un d'eux.
     let mut openables: HashMap<(String, usize), u32> = HashMap::new();
+    let mut staged = props::Slots::new();
     let mut on_head: HashSet<String> = HashSet::new();
     let mut people = PeopleStats::default();
 
+    // Ceux qui sont éteints au départ y sont aussi, en coulisse : un script peut les appeler.
     for reference in &interior.references {
-        if reference.initially_disabled {
-            continue;
-        }
-        stats.references += 1;
+        stats.references += usize::from(!reference.initially_disabled);
         if contents.lights.contains_key(&reference.base_id) {
             continue;
         }
@@ -177,6 +185,9 @@ pub fn prepare(
                 let placements = by_model.entry(base.model.clone()).or_default();
                 if fixtures::may_move(contents, reference.base_id) {
                     openables.insert((base.model.clone(), placements.len()), reference.form_id);
+                }
+                if contents.stage.is_movable(reference.form_id) {
+                    staged.entry(base.model.clone()).or_default().push((placements.len(), reference.form_id));
                 }
                 placements.push((reference.position, reference.rotation, reference.scale));
             }
@@ -194,7 +205,8 @@ pub fn prepare(
         .chain(&interior.actors)
         .map(|reference| (reference.form_id, (reference.position, reference.linked)))
         .collect();
-    for actor_ref in &interior.actors {
+    // Et ceux qu'un script peut y faire venir, absents d'ici là.
+    for actor_ref in interior.actors.iter().chain(contents.travellers.get(&cell).into_iter().flatten()) {
         // Un désactivé au départ rejoint la foule, absent : c'est la machine qui dira quand il
         // paraît. Il n'est rien d'autre ici tant qu'il n'a pas paru.
         stats.references += usize::from(!actor_ref.initially_disabled);
@@ -281,6 +293,12 @@ pub fn prepare(
             }
         }
     }
+    let relief = interior.open.then(|| world::ground::relief(vfs, contents, cell, &interior.references));
+    for lot in relief.iter().flat_map(|relief| &relief.lots) {
+        if !known.contains(&lot.texture) {
+            wanted.insert(lot.texture.clone());
+        }
+    }
     stats.textures_new = wanted.len();
 
     let textures: Vec<(String, PreparedTexture)> = wanted
@@ -297,17 +315,19 @@ pub fn prepare(
     // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
     let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
-    let seam = windows::Seam::find(contents, interior, world);
+    let seam = windows::Seam::find(contents, interior, world).filter(|_| !interior.open);
     Ok(Room {
         cell,
         prepared,
         textures,
         opaque_textures,
         openables,
+        staged,
         mechanisms,
         people,
         rigs,
         seam,
+        relief,
         stats,
         spent: started.elapsed(),
     })
@@ -365,14 +385,18 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, opaque_textures, openables, mechanisms, people, rigs, seam, mut stats, spent, .. } = room;
+    let Room { cell, prepared, opaque_textures, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
+    if interior.open {
+        let everywhere = [f32::MIN, f32::MAX, f32::MIN, f32::MAX];
+        super::water::mount_world(renderer, vfs, contents, cell, location, everywhere);
+    }
 
     let mut lights = Vec::new();
     let mut emitters = Vec::new();
     let mut reachables = Reachables::new(contents);
-    for reference in interior.references.iter().chain(&interior.actors).filter(|r| !r.initially_disabled) {
+    for reference in interior.references.iter().chain(&interior.actors) {
         collect(contents, machine, reference, &mut reachables, &mut lights, &mut emitters, &mut stats);
     }
 
@@ -385,6 +409,8 @@ pub fn install(
     let mut collision = CollisionWorld::default();
     let mut fixtures = Fixtures::default();
     let mut fixture_base: HashMap<&str, u32> = HashMap::new();
+    let mut props = Props::default();
+    let mut prop_handles: HashMap<&str, Vec<u32>> = HashMap::new();
     for model in &prepared {
         if let Some(mechanism) = mechanisms.get(&model.path).filter(|m| m.parts() == model.submeshes.len()) {
             let shapes = Fixtures::shapes(mechanism, &mut collision);
@@ -395,14 +421,22 @@ pub fn install(
                 let form = openables.get(&(model.path.clone(), slot)).copied().unwrap_or(0);
                 fixtures.install(form, mechanism, &shapes, placement, base + parts * slot as u32, &mut collision);
             }
+            for &(_, form) in staged.get(&model.path).into_iter().flatten() {
+                props.fixture(form);
+            }
             continue;
         }
-        let Some(shape) = collision.add_shape(&model.collision.vertices, &model.collision.triangles)
-        else {
-            continue;
-        };
-        for &(position, rotation, scale) in &model.placements {
-            collision.place(shape, position, shaders::placement_rotation(rotation), scale);
+        let solids: Option<Vec<u32>> = collision
+            .add_shape(&model.collision.vertices, &model.collision.triangles)
+            .map(|shape| {
+                let place = |&(position, rotation, scale): &Placement| {
+                    collision.place(shape, position, shaders::placement_rotation(rotation), scale)
+                };
+                model.placements.iter().map(place).collect()
+            });
+        if let Some(slots) = staged.get(&model.path) {
+            let handles = props.still(renderer, slots, &model.placements, &model.submeshes, solids.as_ref());
+            prop_handles.insert(&model.path, handles);
         }
     }
     stats.solid_bodies = collision.body_count();
@@ -474,7 +508,7 @@ pub fn install(
                 instance_spheres: spheres,
                 mobile: match fixture_base.get(model.path.as_str()) {
                     Some(&base) => world::part_handles(base, model.submeshes.len(), part, model.placements.len()),
-                    None => bodies.clone(),
+                    None => prop_handles.get(model.path.as_str()).unwrap_or(&bodies).clone(),
                 },
                 particles: None,
                 animation: sub.animation.clone(),
@@ -488,9 +522,37 @@ pub fn install(
         }
     }
 
+    // Le relief d'un petit monde, déjà en coordonnées du lieu : une instance à l'identité par lot.
+    let relief = relief.map(|relief| {
+        for lot in relief.lots {
+            stats.triangles += lot.indices.len() / 3;
+            let texture = renderer.textures.get(&lot.texture).unwrap_or_else(|| renderer.textures.default_bind_group());
+            renderer.add_group(GroupUpload {
+                vertices: lot.vertices,
+                indices: lot.indices,
+                texture,
+                blend: if lot.decal { nif::BlendMode::Alpha } else { nif::BlendMode::Opaque },
+                layer: if lot.decal { Layer::GroundDecal } else { Layer::Solid },
+                two_sided: false,
+                instances: vec![shaders::identity_instance(0.0, lot.flags)],
+                instance_spheres: vec![lot.sphere],
+                mobile: Vec::new(),
+                particles: None,
+                animation: nif::SubMeshAnimation::default(),
+                visible_from: 0.0,
+                visible_to: f32::INFINITY,
+                fade_band: super::LOD_FADE_BAND,
+                location,
+            });
+        }
+        relief.heights
+    });
+
     // La scène animée, dont les emplacements se réservent avant le tri des lots, qui est aussi ce
-    // qui construit leur index. Pas de plan de marche : les maillages de navigation des pièces ne
-    // sont pas lus, et leurs habitants respirent à leur place en suivant le joueur du regard.
+    // qui construit leur index. Un petit monde a son plan de marche, comme la Mojave ; celui des
+    // pièces n'est pas lu, et leurs habitants respirent à leur place en suivant le joueur du regard.
+    let walkable: Vec<&esm::NavMesh> =
+        contents.nav_meshes.iter().filter(|mesh| interior.open && mesh.worldspace == cell).collect();
     let cast = match rigs {
         Some(rigs) if people.population() > 0 => {
             let textures = &renderer.textures;
@@ -503,7 +565,7 @@ pub fn install(
                 handle_base,
                 // Aucun fondu, comme pour le reste de la pièce.
                 &|_| (f32::INFINITY, super::LOD_FADE_BAND),
-                Arc::new(Navigation::build(&[])),
+                Arc::new(Navigation::build(&walkable)),
             );
             cast.set_seats(world::seats_of(vfs, contents, &interior.references));
             cast.reserve(renderer, location);
@@ -543,9 +605,11 @@ pub fn install(
 
     Ok(Mounted {
         location,
+        relief,
         name,
         collision,
         fixtures,
+        props,
         reachables,
         lights,
         emitters,
@@ -618,6 +682,6 @@ fn collect(
             contents.object_sounds.get(&reference.base_id).map(|s| s.looping).filter(|&s| s != 0)
         });
     if let Some(sound) = emitted {
-        emitters.push(Emitter { sound, position: reference.position });
+        emitters.push(Emitter { sound, position: reference.position, form: reference.form_id });
     }
 }

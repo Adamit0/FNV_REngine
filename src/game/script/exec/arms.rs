@@ -124,6 +124,14 @@ impl Machine {
                 let item = form(0);
                 Value::of(player && item != 0 && (item == self.player.weapon || self.player.worn.contains(&item)))
             }
+            Func::UnequipItem => {
+                let item = form(0);
+                self.take_off(item);
+                if item != 0 && self.player.weapon == item {
+                    self.equip_weapon(0);
+                }
+                Value::ZERO
+            }
             // Doc Mitchell habille le joueur ainsi. L'objet doit être dans le sac.
             Func::EquipItem => {
                 let item = form(0);
@@ -196,6 +204,10 @@ mod tests {
         for reference in &bottles {
             machine.place(reference, script);
         }
+        // Elles n'y sont pas d'avance : une réplique de Sunny les pose, en allumant leur parent.
+        assert!(bottles.iter().all(|r| !machine.is_present(r.form_id)));
+        machine.show(id("vcg02bottlemarkerref"), true);
+        assert!(bottles.iter().all(|r| machine.is_present(r.form_id)));
         let (quest, player) = (id("vcg02"), machine.player_form());
         machine.set_stage(quest, 10);
         let done = |m: &Machine| m.quests()[&quest].objectives_completed.contains(&10);

@@ -129,11 +129,15 @@ struct Fixture {
     handles: u32,
     /// Ses corps solides : numéro dans le décor, nœud porteur.
     solids: Vec<(u32, usize)>,
+    /// Ceux qui ne suivent aucun nœud : le chambranle, le corps du coffre.
+    still: Vec<u32>,
     pose: Vec<NifTransform>,
     /// Séquence en cours, et l'instant où elle en est.
     playing: Option<(usize, f32)>,
     /// A quitté sa pose d'origine.
     displaced: bool,
+    /// Un script l'a retirée de la scène.
+    absent: bool,
 }
 
 /// Un son qu'une séquence demande au passage (`Sound: DRSMetalOfficeSingle01Open`).
@@ -169,12 +173,13 @@ impl Fixtures {
     ) {
         let (translation, rotation, scale) = placement;
         let placement = NifTransform { rotation: shaders::placement_rotation(rotation), translation, scale };
-        let mut solids = Vec::new();
+        let (mut solids, mut still) = (Vec::new(), Vec::new());
         for (&shape, (bone, _)) in shapes.iter().zip(&mechanism.solids) {
             let Some(shape) = shape else { continue };
             let body = collision.place(shape, translation, placement.rotation, scale);
-            if let Some(bone) = *bone {
-                solids.push((body, bone));
+            match *bone {
+                Some(bone) => solids.push((body, bone)),
+                None => still.push(body),
             }
         }
         if form == 0 {
@@ -186,9 +191,11 @@ impl Fixtures {
             placement,
             handles,
             solids,
+            still,
             pose: mechanism.skeleton.bones.iter().map(|b| b.rest).collect(),
             playing: None,
             displaced: false,
+            absent: false,
             mechanism: mechanism.clone(),
         });
     }
@@ -196,6 +203,17 @@ impl Fixtures {
     /// Enregistre une fois pour toutes les coques d'un modèle.
     pub fn shapes(mechanism: &Mechanism, collision: &mut CollisionWorld) -> Vec<Option<usize>> {
         mechanism.solids.iter().map(|(_, mesh)| collision.add_shape(&mesh.vertices, &mesh.triangles)).collect()
+    }
+
+    /// Fait paraître ou disparaître une pièce, dans la pose où elle était.
+    pub fn set_present(&mut self, form: u32, present: bool, renderer: &mut Renderer, collision: &mut CollisionWorld) {
+        let Some(&index) = self.by_form.get(&form) else { return };
+        let fixture = &mut self.list[index];
+        fixture.absent = !present;
+        for &body in fixture.still.iter().chain(fixture.solids.iter().map(|(body, _)| body)) {
+            collision.set_present(body, present);
+        }
+        fixture.apply(renderer, collision);
     }
 
     pub fn len(&self) -> usize {
@@ -337,8 +355,12 @@ impl Fixture {
             NifTransform::combine(&self.placement, &NifTransform::combine(&world[bone], &mechanism.unrest[bone]))
         };
         for (part, (bone, &(centre, radius))) in mechanism.bones.iter().zip(&mechanism.spheres).enumerate() {
-            let Some(bone) = *bone else { continue };
-            let at = placed(bone);
+            let at = bone.map_or(self.placement, placed);
+            if self.absent {
+                let [x, y, z] = at.translation;
+                super::props::vanish(renderer, self.handles + part as u32, [x, y, z, 1.0]);
+                continue;
+            }
             let sphere = (at.apply_point(centre), radius * at.scale.abs().max(1e-3));
             renderer.move_body(self.handles + part as u32, matrix(&at), sphere);
         }

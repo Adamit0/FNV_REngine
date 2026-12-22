@@ -65,6 +65,8 @@ struct Body {
     scale: f32,
     /// Rayon de la coque une fois mise à l'échelle, autour de `position`.
     radius: f32,
+    /// Un script l'a retiré de la scène : on passe au travers.
+    absent: bool,
 }
 
 /// Le décor solide de la zone chargée.
@@ -104,7 +106,7 @@ impl CollisionWorld {
         let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
         let radius = source.radius * scale.abs();
         let index = self.bodies.len() as u32;
-        self.bodies.push(Body { shape, position, rotation, scale, radius });
+        self.bodies.push(Body { shape, position, rotation, scale, radius, absent: false });
 
         let (lo, hi) = cell_range(position, radius);
         for gx in lo.0..=hi.0 {
@@ -138,6 +140,13 @@ impl CollisionWorld {
             for gy in new.0.1..=new.1.1 {
                 self.grid.entry((gx, gy)).or_default().push(index);
             }
+        }
+    }
+
+    /// Retire un objet du décor, ou l'y remet.
+    pub fn set_present(&mut self, index: u32, present: bool) {
+        if let Some(body) = self.bodies.get_mut(index as usize) {
+            body.absent = !present;
         }
     }
 
@@ -244,7 +253,7 @@ impl CollisionWorld {
     /// Où un rayon touche un objet précis, s'il le touche : le battant d'une porte, et non le vide
     /// qu'elle laisse en s'ouvrant.
     pub fn ray_body(&self, index: u32, origin: [f32; 3], direction: [f32; 3], range: f32) -> Option<f32> {
-        let body = self.bodies.get(index as usize)?;
+        let body = self.bodies.get(index as usize).filter(|body| !body.absent)?;
         let mut best = None;
         ray_shape(&self.shapes[body.shape], body, origin, direction, range, &mut best);
         best.map(|hit| hit.0)
@@ -289,7 +298,7 @@ impl CollisionWorld {
                     let body = &self.bodies[index as usize];
                     let span = body.radius + reach;
                     let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
-                    if d2 <= span * span {
+                    if d2 <= span * span && !body.absent {
                         visit(&self.shapes[body.shape], body);
                     }
                 }
@@ -614,6 +623,17 @@ mod tests {
             ],
             vec![[0, 1, 2], [0, 2, 3]],
         )
+    }
+
+    #[test]
+    fn a_body_taken_off_stage_no_longer_stops_anyone() {
+        let mut world = world_with(wall(400.0), [0.0; 3]);
+        let ray = |world: &CollisionWorld| world.ray([-50.0, 0.0, 60.0], [1.0, 0.0, 0.0], 100.0);
+        assert!(ray(&world).is_some());
+        world.set_present(0, false);
+        assert!(ray(&world).is_none() && world.ray_body(0, [-50.0, 0.0, 60.0], [1.0, 0.0, 0.0], 100.0).is_none());
+        world.set_present(0, true);
+        assert!(ray(&world).is_some());
     }
 
     fn world_with(shape: (Vec<[f32; 3]>, Vec<[u32; 3]>), at: [f32; 3]) -> CollisionWorld {

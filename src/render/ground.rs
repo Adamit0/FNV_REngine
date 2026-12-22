@@ -31,6 +31,100 @@ pub(super) fn materials(c: &esm::EsmContents) -> HashMap<u32, String> {
         .collect()
 }
 
+/// Un lot de relief prêt à téléverser : sa texture, son maillage et sa sphère.
+pub(in crate::render) struct Lot {
+    pub texture: String,
+    pub vertices: Vec<super::ModelVertex>,
+    pub indices: Vec<u32>,
+    /// Une couche peinte ou une bande de transition, posée sur la base.
+    pub decal: bool,
+    pub flags: u32,
+    pub sphere: ([f32; 3], f32),
+}
+
+/// Le relief d'un petit monde : de quoi le dessiner, et de quoi y marcher.
+#[derive(Default)]
+pub(in crate::render) struct Relief {
+    pub heights: super::HeightField,
+    pub lots: Vec<Lot>,
+}
+
+/// Cellules de relief gardées autour de ce qui est posé dans un petit monde.
+///
+/// Le Strip en déclare 4 096 pour un décor qui tient dans cent vingt : le reste est un désert
+/// plat que ses murs cachent.
+const MARGIN: i32 = 3;
+
+/// Lit le relief d'un petit monde. Il est petit : tout y reste détaillé, sans version lointaine.
+pub(in crate::render) fn relief(
+    vfs: &crate::vfs::VirtualFileSystem,
+    contents: &esm::EsmContents,
+    world: u32,
+    placed: &[esm::Reference],
+) -> Relief {
+    let cell = |v: f32| (v / super::CELL_SIZE).floor() as i32;
+    let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for reference in placed {
+        for a in 0..2 {
+            low[a] = low[a].min(cell(reference.position[a]) - MARGIN);
+            high[a] = high[a].max(cell(reference.position[a]) + MARGIN);
+        }
+    }
+    let mut lands: Vec<&esm::Land> = contents
+        .lands
+        .iter()
+        .filter(|land| land.worldspace == world)
+        .filter(|land| (low[0]..=high[0]).contains(&land.grid.0) && (low[1]..=high[1]).contains(&land.grid.1))
+        .collect();
+    lands.sort_by_key(|land| land.grid);
+    let settings = super::game_settings(vfs);
+    let tile = super::ground_tile_size(&settings);
+    let keys = materials(contents);
+    let map = Map::new(&lands, &keys, super::fallback_terrain_texture(vfs, &settings).as_deref());
+
+    let mut found = Relief::default();
+    for land in lands {
+        let grid = map.grid(land, tile);
+        found.heights.insert(land.grid, &grid.heights);
+        found.heights.set_materials(
+            land.grid,
+            std::array::from_fn(|q| {
+                land.base_textures[q]
+                    .and_then(|id| contents.land_materials.get(&id).copied())
+                    .unwrap_or(super::DEFAULT_MATERIAL)
+            }),
+        );
+        let mut push = |texture: &str, mesh: TerrainMesh, decal: bool, flags: u32| {
+            let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+            super::terrain_bounds(&mesh, &mut min, &mut max);
+            found.lots.push(Lot {
+                texture: texture.to_owned(),
+                vertices: mesh.vertices,
+                indices: mesh.indices,
+                decal,
+                flags: super::shaders::MATERIAL_GROUND | flags,
+                sphere: super::bounding_sphere_of(min, max),
+            });
+        };
+        let paths = map.paths(land.grid);
+        for (quadrant, mesh) in super::build_terrain_base(&grid, paths) {
+            push(paths[quadrant].as_deref().unwrap_or_default(), mesh, false, 0);
+        }
+        // Les bandes de transition d'abord, les peintures par-dessus, comme dans la Mojave.
+        let mut strips = Strips::new();
+        map.strips(land.grid, &grid, &mut strips);
+        for (texture, mesh) in strips {
+            push(texture, mesh, true, super::shaders::MATERIAL_BORDER);
+        }
+        for layer in super::build_terrain_layers(land, &grid) {
+            if let Some(texture) = keys.get(&layer.texture) {
+                push(texture, layer.mesh, true, 0);
+            }
+        }
+    }
+    found
+}
+
 const HALF: usize = QUADRANT_SIDE - 1;
 // Deux intervalles de la grille de chaque côté (voir ground_weights dans ground.wgsl).
 const BAND: usize = 2;

@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 
 use crate::formats::esm::{self, CELL_SIZE};
+use crate::formats::nif::NifTransform;
 
 /// Rotation du seuil XTEL en radians, puis lacet et tangage de la caméra en degrés.
 /// Comme dans une sauvegarde du jeu, le cap part du nord vers l'est. La caméra
@@ -87,6 +88,44 @@ pub(crate) fn resident_action(machine: &crate::game::script::Machine, form: u32)
 /// Portée de repli si le plugin ne dit rien, en unités.
 const DEFAULT_REACH: f32 = 152.0;
 
+/// Une porte large, qu'on vise sur toute sa surface : sa boîte dans le repère du modèle, et sa pose.
+#[derive(Debug, Clone, Copy)]
+pub struct Leaf {
+    pub placed: NifTransform,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+}
+
+impl Leaf {
+    /// Une sphère qui la contient, pour la ranger dans la grille.
+    fn sphere(&self) -> ([f32; 3], f32) {
+        let centre = std::array::from_fn(|k| (self.low[k] + self.high[k]) * 0.5);
+        let half: f32 = (0..3).map(|k| (self.high[k] - self.low[k]).powi(2)).sum::<f32>().sqrt() * 0.5;
+        (self.placed.apply_point(centre), half * self.placed.scale)
+    }
+
+    /// Distance à laquelle le rayon entre dans la boîte, comme [`ray_hits_sphere`].
+    fn hit(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+        let back = self.placed.inverse();
+        let from = back.apply_point(origin);
+        let to = back.apply_point(std::array::from_fn(|k| origin[k] + direction[k]));
+        // Le pas local vaut une unité du monde : la distance trouvée se lit donc telle quelle.
+        let (mut enter, mut leave) = (0.0f32, f32::INFINITY);
+        for k in 0..3 {
+            let step = to[k] - from[k];
+            if step.abs() < 1e-6 {
+                if !(self.low[k]..=self.high[k]).contains(&from[k]) {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((self.low[k] - from[k]) / step, (self.high[k] - from[k]) / step);
+            (enter, leave) = (enter.max(a.min(b)), leave.min(a.max(b)));
+        }
+        (enter <= leave).then_some(enter)
+    }
+}
+
 /// Un objet du monde qu'on peut activer.
 #[derive(Debug, Clone)]
 pub struct Activatable {
@@ -95,6 +134,8 @@ pub struct Activatable {
     /// Le milieu de ce qu'on regarde, quand on le connaît mieux que par `position` : celui d'une
     /// porte, dont l'origine est souvent sur ses gonds.
     pub centre: Option<[f32; 3]>,
+    /// Sa boîte, si c'est une porte trop large pour une sphère.
+    pub leaf: Option<Leaf>,
     /// Le nom que le joueur doit lire, déjà traduit. Vide si l'objet n'en porte pas.
     pub name: String,
     /// La signature de l'objet de base : `DOOR`, `ACTI`, `CONT`, `TERM`.
@@ -134,6 +175,9 @@ impl Activatable {
 
     /// La sphère qu'on vise : son centre et son rayon.
     fn sphere(&self) -> ([f32; 3], f32) {
+        if let Some(leaf) = &self.leaf {
+            return leaf.sphere();
+        }
         if let Some(centre) = self.centre {
             return (centre, PICK_RADIUS);
         }
@@ -343,7 +387,11 @@ impl Reachables {
                     if hidden(item.form) {
                         continue;
                     }
-                    let Some(along) = ray_hits_sphere(eye, forward, target, radius) else {
+                    let struck = match &item.leaf {
+                        Some(leaf) => leaf.hit(eye, forward),
+                        None => ray_hits_sphere(eye, forward, target, radius),
+                    };
+                    let Some(along) = struck else {
                         continue;
                     };
                     if along > reach {
@@ -477,6 +525,7 @@ mod tests {
     fn item(form: u32, position: [f32; 3], kind: &[u8; 4], name: &str) -> Activatable {
         Activatable {
             centre: None,
+            leaf: None,
             form,
             position,
             name: name.into(),

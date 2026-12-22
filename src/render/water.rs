@@ -135,7 +135,8 @@ impl Level {
 
 #[derive(Default)]
 pub(super) struct Levels {
-    grid: HashMap<(i32, i32), Level>,
+    /// Par lieu à ciel ouvert, puis par cellule.
+    grid: HashMap<(u16, (i32, i32)), Level>,
     rooms: HashMap<u16, Level>,
     patches: HashMap<u16, Vec<Patch>>,
 }
@@ -160,15 +161,15 @@ impl Levels {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        let mut best = if here == 0 {
-            self.grid.get(&(
-                (x / CELL_SIZE).floor() as i32,
-                (y / CELL_SIZE).floor() as i32,
-            ))
-        } else {
-            self.rooms.get(&here)
-        }
-        .copied();
+        let cell = (
+            (x / CELL_SIZE).floor() as i32,
+            (y / CELL_SIZE).floor() as i32,
+        );
+        let mut best = self
+            .rooms
+            .get(&here)
+            .or_else(|| self.grid.get(&(here, cell)))
+            .copied();
         if let Some(patches) = self.patches.get(&here) {
             for patch in patches {
                 if let Some(h) = patch
@@ -359,6 +360,7 @@ pub(super) fn mount_world(
     vfs: &VirtualFileSystem,
     c: &esm::EsmContents,
     world: u32,
+    location: u16,
     [x0, x1, y0, y1]: [f32; 4],
 ) -> usize {
     let fallback = Profile::default();
@@ -380,25 +382,28 @@ pub(super) fn mount_world(
         let p = c.water.types.get(&kind).unwrap_or(&fallback);
         r.water
             .grid
-            .insert(cell.grid, Level::new(cell.height, p, true));
+            .insert((location, cell.grid), Level::new(cell.height, p, true));
         let batch = batches
             .entry((kind, noise))
-            .or_insert_with(|| Batch::new(Mesh::plane(), p, noise, 0));
+            .or_insert_with(|| Batch::new(Mesh::plane(), p, noise, location));
         batch.push(pos, [0.; 3], CELL_SIZE, None);
         count += 1;
     }
     for batch in batches.into_values() {
         batch.upload(r, vfs)
     }
-    placed(
-        r,
-        vfs,
-        c,
-        0,
-        c.references
-            .iter()
-            .filter(|a| a.worldspace == world && inside(a.position)),
-    );
+    // Les bassins posés d'un petit monde sont ceux de son lieu, que `mount_room` pose déjà.
+    if location == 0 {
+        placed(
+            r,
+            vfs,
+            c,
+            0,
+            c.references
+                .iter()
+                .filter(|a| a.worldspace == world && inside(a.position)),
+        );
+    }
     count
 }
 
@@ -488,7 +493,7 @@ mod tests {
     fn immersion_follows_negative_cells_and_room_transitions() {
         let mut levels = Levels::default();
         let p = Profile::default();
-        levels.grid.insert((-1, 0), Level::new(0., &p, true));
+        levels.grid.insert((0, (-1, 0)), Level::new(0., &p, true));
         assert_eq!(levels.at(0, -CELL_SIZE, 1.).unwrap().height, 0.);
         assert!(levels.at(0, 0., 1.).is_none());
         assert!(levels.at(0, f32::NAN, 1.).is_none());

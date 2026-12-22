@@ -275,7 +275,7 @@ impl App {
     fn trace(&self, eye: [f32; 3], direction: [f32; 3]) -> Struck {
         // Le décor et, dehors, le relief : les deux arrêtent les balles. Le rayon contre les
         // triangles du terrain est celui d'Adamit0 (`CollisionWorld::ray_surface`).
-        let ground = (self.scene.here == 0).then_some(&self.scene.heights);
+        let ground = self.scene.relief();
         let wall = self.scene.solid().ray_surface(eye, direction, SHOT_RANGE, ground);
         let range = wall.map_or(SHOT_RANGE, |hit| hit.0);
         let hidden = &self.hidden;

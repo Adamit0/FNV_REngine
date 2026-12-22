@@ -28,6 +28,7 @@ pub mod dialogue;
 pub mod magic;
 pub mod map;
 pub mod radio;
+pub mod stage;
 pub mod stores;
 pub mod terminal;
 mod terrain;
@@ -100,6 +101,16 @@ fn door_centre(body: &[u8]) -> Option<[f32; 3]> {
         widest = widest.max(high - low);
     }
     (1.0..=600.0).contains(&widest).then_some(centre)
+}
+
+/// La boîte d'une porte trop large pour la sphère qu'on vise d'ordinaire : les grilles de Freeside
+/// et du Strip, les battants doubles, le pan de la tente de Caesar.
+fn wide_door(body: &[u8]) -> Option<[[f32; 3]; 2]> {
+    const WIDE: f32 = 200.0;
+    let bounds = subrecord(body, b"OBND").filter(|b| b.len() >= 12)?;
+    let corner = |at: usize| std::array::from_fn(|i| f32::from(i16::from_le_bytes([bounds[at + 2 * i], bounds[at + 2 * i + 1]])));
+    let (low, high): ([f32; 3], [f32; 3]) = (corner(0), corner(6));
+    (0..2).any(|axis| high[axis] - low[axis] > WIDE).then_some([low, high])
 }
 
 /// Une instance d'objet placée dans le monde (`REFR`).
@@ -284,6 +295,14 @@ pub struct Lighting {
     pub fog_power: f32,
 }
 
+/// Où se tient une référence : son lieu — 0 pour la Mojave —, sa place et son cap.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Standing {
+    pub place: u32,
+    pub position: [f32; 3],
+    pub yaw: f32,
+}
+
 /// Une cellule intérieure : un lieu clos, avec son repère, son éclairage et ses habitants.
 ///
 /// Elle porte ses propres références au lieu de les verser dans [`EsmContents::references`], et
@@ -300,6 +319,9 @@ pub struct Interior {
     pub references: Vec<Reference>,
     /// Les habitants (`ACHR`, `ACRE`).
     pub actors: Vec<Reference>,
+    /// C'est un petit monde à ciel ouvert — Freeside, le Strip — et non une pièce : voir
+    /// [`EsmContents::open_worlds`].
+    pub open: bool,
 }
 
 /// Une herbe (`GRAS`) : un buisson que le moteur sème lui-même sur le sol.
@@ -1537,6 +1559,8 @@ pub struct EsmContents {
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
     /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
     pub door_centres: HashMap<u32, [f32; 3]>,
+    /// La boîte des portes larges, par objet de base, dans le repère du modèle : voir `wide_door`.
+    pub door_boxes: HashMap<u32, [[f32; 3]; 2]>,
     /// Le verbe que certains objets substituent à « Ouvrir » ou « Activer » (`XATO`), sur l'objet
     /// de base ou sur la référence : « Cueillir la fleur de broc », « Jouer au blackjack ».
     pub action_texts: HashMap<u32, String>,
@@ -1601,6 +1625,15 @@ pub struct EsmContents {
     pub bases: HashMap<u32, u32>,
     /// État initial des acteurs pour les scripts, même hors des cellules montées.
     pub disabled_actors: Vec<u32>,
+    /// Qui les scripts déplacent, et vers où (`MoveTo`), par identifiants d'éditeur en minuscules.
+    pub(crate) moves: HashSet<(String, String)>,
+    /// Ce que les scripts font paraître et disparaître.
+    pub stage: Arc<stage::Stage>,
+    /// Où sont posées les références qu'un script peut nommer ou atteindre par un lien.
+    pub places: Arc<HashMap<u32, Standing>>,
+    /// Les habitants qu'un script peut faire venir dans un lieu où ils ne vivent pas, posés là où il
+    /// les enverrait : voir [`EsmContents::plan_moves`].
+    pub travellers: HashMap<u32, Vec<Reference>>,
     /// Les cellules closes du jeu et tout ce qu'elles contiennent, par FormID de cellule.
     ///
     /// Elles ne rejoignent pas [`Self::references`] parce qu'elles ne se chargent pas comme le
@@ -1633,6 +1666,108 @@ pub struct EsmContents {
 }
 
 impl EsmContents {
+    /// Range les petits mondes parmi les lieux où l'on entre par une porte.
+    ///
+    /// New Vegas n'est pas dans la Mojave : Freeside, le Strip, le Fort et les ruines de Boulder
+    /// City sont des `WRLD` à part, chacun avec son repère, et l'histoire passe par tous. Le plus
+    /// peuplé tient en 6 400 références, là où la Mojave en compte 148 000 : c'est la taille d'une
+    /// grande pièce, et on les monte comme telle, à la première porte franchie. Un tel lieu porte le
+    /// FormID de son `WRLD`.
+    ///
+    /// Seuls ceux où une porte mène sont rangés : l'enclos `FFEncounterWorld`, où le jeu garde ses
+    /// rencontres en attente, n'est pas un endroit où aller.
+    pub fn open_worlds(&mut self, main: u32) {
+        let worlds: HashMap<u32, u32> =
+            self.references.iter().filter(|r| r.worldspace != main).map(|r| (r.form_id, r.worldspace)).collect();
+        let doors = self.references.iter().chain(self.interiors.values().flat_map(|c| &c.references));
+        let mut reached: HashSet<u32> = HashSet::new();
+        for door in doors.filter_map(|r| r.teleport).map(|t| t.door) {
+            if let Some(&world) = worlds.get(&door) {
+                self.door_cells.insert(door, world);
+                reached.insert(world);
+            }
+        }
+        for world in self.worldspaces.iter().filter(|w| reached.contains(&w.form_id)) {
+            let place = Interior {
+                editor_id: world.editor_id.clone(),
+                name: self.names.get(&world.form_id).cloned().unwrap_or_default(),
+                open: true,
+                ..Default::default()
+            };
+            self.interiors.insert(world.form_id, place);
+        }
+        for (list, actors) in [(&mut self.references, false), (&mut self.actor_refs, true)] {
+            let (moved, kept) = std::mem::take(list).into_iter().partition(|r| reached.contains(&r.worldspace));
+            *list = kept;
+            for reference in moved {
+                let place = self.interiors.get_mut(&reference.worldspace).expect("rangé juste au-dessus");
+                if actors { place.actors.push(reference) } else { place.references.push(reference) }
+            }
+        }
+        self.plan_moves(main);
+    }
+
+    /// Prépare les déplacements que les scripts commandent.
+    ///
+    /// Une histoire se joue rarement où ses personnages habitent : Benny est au Tops puis au Fort,
+    /// les gardes du King descendent dans la rue, et le jeu les y met d'un `MoveTo`. Or un corps se
+    /// lit et se place avec son lieu. Chaque lieu apprend donc d'avance qui peut y venir — 311
+    /// venues, pour 171 habitants — et les garde absents jusque-là.
+    ///
+    /// Les destinations tenues dans une variable échappent à ce relevé : ce sont surtout des
+    /// rencontres au hasard, qui restent dans leur propre lieu.
+    fn plan_moves(&mut self, main: u32) {
+        let named: HashSet<u32> = self.forms_by_name.values().copied().collect();
+        let mut linked: HashSet<u32> = HashSet::new();
+        let outside = self.references.iter().chain(&self.actor_refs).filter(|r| r.worldspace == main);
+        let all = || {
+            let inside = self.interiors.iter();
+            let inside = inside.flat_map(|(&place, c)| c.references.iter().chain(&c.actors).map(move |r| (place, r)));
+            outside.clone().map(|r| (0, r)).chain(inside)
+        };
+        linked.extend(all().map(|(_, r)| r.linked));
+        let mut places = HashMap::new();
+        for (place, r) in all() {
+            if named.contains(&r.form_id) || linked.contains(&r.form_id) {
+                places.insert(r.form_id, Standing { place, position: r.position, yaw: r.rotation[2] });
+            }
+        }
+        let mut venues: HashMap<u32, HashMap<u32, Standing>> = HashMap::new();
+        for (who, to) in &self.moves {
+            let (Some(who), Some(to)) = (self.forms_by_name.get(who), self.forms_by_name.get(to)) else { continue };
+            if let (Some(home), Some(&target)) = (places.get(who), places.get(to))
+                && home.place != target.place
+            {
+                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            }
+        }
+        let mut travellers: HashMap<u32, Vec<Reference>> = HashMap::new();
+        let actors = self.actor_refs.iter().chain(self.interiors.values().flat_map(|c| &c.actors));
+        for actor in actors {
+            for (&place, target) in venues.get(&actor.form_id).into_iter().flatten() {
+                let open = place == 0 || self.interiors.get(&place).is_some_and(|c| c.open);
+                travellers.entry(place).or_default().push(Reference {
+                    position: target.position,
+                    rotation: [0.0, 0.0, target.yaw],
+                    worldspace: match place {
+                        0 => main,
+                        place if open => place,
+                        _ => 0,
+                    },
+                    cell_form: place,
+                    initially_disabled: true,
+                    ..actor.clone()
+                });
+            }
+        }
+        // Le même ordre à chaque lancement : c'est lui qui numérote les habitants d'un lieu.
+        for list in travellers.values_mut() {
+            list.sort_by_key(|r| r.form_id);
+        }
+        self.places = Arc::new(places);
+        self.travellers = travellers;
+    }
+
     /// Retrouve un worldspace par son identifiant d'éditeur (insensible à la casse).
     pub fn worldspace_by_editor_id(&self, editor_id: &str) -> Option<&Worldspace> {
         self.worldspaces.iter().find(|w| w.editor_id.eq_ignore_ascii_case(editor_id))
@@ -1898,6 +2033,29 @@ pub fn load_groups(path: &Path, groups: Option<&[&[u8; 4]]>) -> io::Result<EsmCo
     Ok(parse_groups(&mmap, groups))
 }
 
+/// Le plugin déclare-t-il ce worldspace ? Saute ce que les mondes contiennent, soit l'essentiel du
+/// fichier : c'est ce qui permet de le demander avant même d'avoir chargé la partie.
+pub fn declares_world(path: &Path, form: u32) -> io::Result<bool> {
+    let file = crate::vfs::open_disk_file(path)?;
+    // SÛRETÉ : comme plus haut, un fichier d'installation que rien ne modifie.
+    let data = unsafe { Mmap::map(&file)? };
+    let (mut pos, mut end) = (0usize, data.len());
+    while pos + HEADER_SIZE <= end {
+        let size = u32_at(&data, pos + 4) as usize;
+        match &data[pos..pos + 4] {
+            // Le groupe des mondes : on y entre, et rien ne nous intéresse après lui.
+            b"GRUP" if &data[pos + 8..pos + 12] == b"WRLD" && u32_at(&data, pos + 12) as i32 == GRUP_TOP => {
+                end = pos.saturating_add(size).min(data.len());
+                pos += HEADER_SIZE;
+            }
+            b"GRUP" => pos = pos.saturating_add(size.max(HEADER_SIZE)),
+            b"WRLD" if u32_at(&data, pos + 12) == form => return Ok(true),
+            _ => pos = pos.saturating_add(HEADER_SIZE + size),
+        }
+    }
+    Ok(false)
+}
+
 /// Un GRUP ouvert : où il se termine, et de quel type il est.
 struct OpenGroup {
     end: usize,
@@ -1911,6 +2069,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
     let mut magic = magic::Magic::default();
+    let mut staged = stage::Notes::default();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
     let mut cell_owner = 0u32;
     let mut groups: Vec<OpenGroup> = Vec::new();
@@ -2081,6 +2240,15 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             .iter()
             .any(|g| g.kind == GRUP_INTERIOR_CELL_BLOCK || g.kind == GRUP_INTERIOR_CELL_SUB_BLOCK);
 
+        // Les déplacements que les scripts commandent, quel que soit le record qui les porte.
+        if groups_wanted.is_none() && matches!(sig, b"SCPT" | b"INFO" | b"PACK" | b"QUST" | b"TERM") {
+            for (_, source) in subrecords(body).filter(|(kind, _)| *kind == b"SCTX") {
+                let source = decode_string(source);
+                note_moves(&source, &mut out.moves);
+                staged.script(form_id, &source);
+            }
+        }
+
         match sig {
             b"WATR" => {
                 out.water.types.insert(form_id, water::Profile::read(body));
@@ -2161,6 +2329,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                     stores.owners.insert(form_id, cell_owner);
                     stores.owned_cells.insert(form_id, cell_form);
                 }
+                staged.reference(form_id, body, flags);
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
                 {
@@ -2542,6 +2711,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
                         if let Some(centre) = door_centre(body).filter(|_| sig == b"DOOR") {
                             out.door_centres.insert(form_id, centre);
                         }
+                        if let Some(bounds) = wide_door(body).filter(|_| sig == b"DOOR") {
+                            out.door_boxes.insert(form_id, bounds);
+                        }
                         out.base_objects.insert(
                             form_id,
                             BaseObject {
@@ -2602,6 +2774,21 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
         }
     }
 
+    // Une boîte laissée vide vaut celle d'une porte du même modèle : la grille du Strip vers Freeside
+    // n'en déclare pas, ses trois sœurs si.
+    let boxes: HashMap<String, [[f32; 3]; 2]> = out
+        .door_boxes
+        .iter()
+        .filter_map(|(door, &bounds)| Some((out.base_objects.get(door)?.model.to_lowercase(), bounds)))
+        .collect();
+    for (&door, base) in out.base_objects.iter().filter(|(_, base)| &base.kind == b"DOOR") {
+        if !out.door_centres.contains_key(&door)
+            && let Some(&bounds) = boxes.get(&base.model.to_lowercase())
+        {
+            out.door_boxes.entry(door).or_insert(bounds);
+        }
+    }
+
     // Où se trouve chaque porte d'arrivée. On ne l'établit que pour les portes réellement
     // désignées : les chercher toutes ferait un index de 460 000 entrées pour en servir 1 108.
     let destinations: HashSet<u32> = out
@@ -2617,6 +2804,7 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
     }
 
     out.stations = radio.finish(&out);
+    staged.settle(&mut out);
 
     // Les coffres posés, et la chance des listes que le plugin confie à une globale.
     let placed = out.references.iter().chain(out.interiors.values().flat_map(|cell| &cell.references));
@@ -3601,6 +3789,25 @@ fn subrecords(body: &[u8]) -> Subrecords<'_> {
     Subrecords { body, pos: 0, override_size: None }
 }
 
+/// Relève les `Untel.MoveTo Repère` d'un source de script.
+fn note_moves(source: &str, moves: &mut HashSet<(String, String)>) {
+    for line in source.lines() {
+        let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+        if !line.contains("moveto") {
+            continue;
+        }
+        let words: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '"' | '(' | ')'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        for three in words.windows(3) {
+            if matches!(three[1], "moveto" | "movetomarkerwithfade" | "movetofade") {
+                moves.insert((three[0].to_string(), three[2].to_string()));
+            }
+        }
+    }
+}
+
 /// Cherche le premier sous-record portant cette signature.
 fn subrecord<'a>(body: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
     subrecords(body).find(|(sig, _)| *sig == target).map(|(_, data)| data)
@@ -4500,6 +4707,39 @@ mod tests {
         assert_eq!(esm.load_screens.len(), 1);
         assert_eq!(esm.load_screens[0].texture, "interface\\loading\\loading_billboard01.dds");
         assert!(esm.load_screens[0].text.ends_with("indépendance."));
+    }
+
+    #[test]
+    fn a_script_names_who_moves_and_where() {
+        let mut moves = HashSet::new();
+        note_moves("Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64", &mut moves);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(moves, [pair("benny", "topsmarker"), pair("player", "fort")].into());
+    }
+
+    /// Le Strip, Freeside et le Fort s'ouvrent comme des lieux ; la Mojave reste le dehors.
+    #[test]
+    #[ignore]
+    fn the_small_worlds_of_the_game_become_places() {
+        let path = crate::vfs::installed_data().join(crate::DEFAULT_ESM);
+        let mut esm = load(&path).unwrap();
+        let main = esm.worldspace_by_editor_id("WastelandNV").unwrap().form_id;
+        let before = esm.references.len() + esm.interiors.values().map(|c| c.references.len()).sum::<usize>();
+        esm.open_worlds(main);
+        let after = esm.references.len() + esm.interiors.values().map(|c| c.references.len()).sum::<usize>();
+        assert_eq!(before, after, "aucune référence ne se perd en route");
+        for (name, least) in [("TheStripWorldNew", 80), ("FreesideNorthWorld", 40), ("TheFortWorld", 10), ("BoulderCityWorld", 5)] {
+            let world = esm.worldspace_by_editor_id(name).unwrap().form_id;
+            let place = &esm.interiors[&world];
+            println!("{name} : {} références, {} habitants", place.references.len(), place.actors.len());
+            assert!(place.open && place.actors.len() >= least, "{name}");
+            assert!(esm.door_cells.values().any(|&to| to == world), "aucune porte ne mène à {name}");
+            assert!(declares_world(&path, world).unwrap());
+        }
+        assert!(!esm.interiors.contains_key(&main) && !declares_world(&path, 0x14).unwrap());
+        let travellers: usize = esm.travellers.values().map(Vec::len).sum();
+        println!("{travellers} venues prévues");
+        assert!(travellers > 250);
     }
 
     /// Un parcours filtré saute les groupes de premier niveau non demandés, sans les lire.

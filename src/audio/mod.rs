@@ -21,7 +21,7 @@ pub mod mixer;
 pub mod music;
 pub mod settings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
@@ -60,6 +60,8 @@ pub struct Emitter {
     /// FormID du record `SOUN`.
     pub sound: u32,
     pub position: [f32; 3],
+    /// La référence qui le pose, qu'un script peut faire taire.
+    pub form: u32,
 }
 
 /// Ce que l'audio retient du plugin, extrait au chargement d'une zone.
@@ -119,6 +121,8 @@ pub struct Audio {
     /// Sons indexés par identifiant d'éditeur en minuscules — c'est ainsi qu'on retrouve les pas.
     by_name: HashMap<String, u32>,
     emitters: Vec<Emitter>,
+    /// Ceux qui ne sont pas en scène.
+    hushed: HashSet<u32>,
     active: Vec<Active>,
     jukebox: Jukebox,
     /// Aucune station, station entre deux morceaux (0) ou numéro de la voix en cours.
@@ -171,6 +175,7 @@ impl Audio {
             sounds: HashMap::new(),
             by_name: HashMap::new(),
             emitters: Vec::new(),
+            hushed: HashSet::new(),
             active: Vec::new(),
             jukebox: Jukebox::default(),
             radio: None,
@@ -219,6 +224,11 @@ impl Audio {
         self.jukebox.set_catalogue(&data.music);
         self.sounds = data.sounds;
         self.by_name = data.by_name;
+    }
+
+    /// Fait taire les émetteurs que `present` dit absents, et rend leur voix aux autres.
+    pub fn hush(&mut self, present: impl Fn(u32) -> bool) {
+        self.hushed = self.emitters.iter().map(|e| e.form).filter(|&form| !present(form)).collect();
     }
 
     /// Installe les sons posés par une zone qui vient d'être chargée.
@@ -419,6 +429,7 @@ impl Audio {
             .emitters
             .iter()
             .enumerate()
+            .filter(|(_, e)| !self.hushed.contains(&e.form))
             .filter_map(|(i, e)| {
                 let sound = self.sounds.get(&e.sound)?;
                 let d2 = distance_squared(e.position, position);

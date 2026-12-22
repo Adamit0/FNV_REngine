@@ -23,7 +23,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 #[path = "ground.rs"]
-mod ground;
+pub(in crate::render) mod ground;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
 
@@ -31,7 +31,7 @@ use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
 use crate::formats::ini;
 use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
-use crate::game::activate::{Activatable, Reachables};
+use crate::game::activate::{Activatable, Leaf, Reachables};
 use crate::game::{animation, animator};
 use crate::game::navigation;
 use crate::game::people::{self, Crowd, Person};
@@ -46,6 +46,7 @@ use crate::render::texture::{self, PreparedTexture};
 use crate::vfs::VirtualFileSystem;
 
 use super::fixtures::{self, Fixtures};
+use super::props::{self, Props};
 use super::{face, rocks};
 use super::shaders::{self, ModelVertex};
 use super::{GroupUpload, Renderer};
@@ -132,6 +133,7 @@ pub(super) fn scene_light(light: &esm::Light, reference: &esm::Reference) -> sup
         flicker,
         flicker_speed: speed,
         phase: hash_position(reference.position),
+        form: reference.form_id,
     }
 }
 
@@ -1039,6 +1041,17 @@ impl Cast {
         self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
     }
 
+    /// Pose un habitant ailleurs, comme `MoveTo`. Rend `false` si ce lieu ne le connaît pas.
+    pub fn put(&mut self, renderer: &mut Renderer, reference: u32, at: &esm::Standing) -> bool {
+        let Some(person) = self.crowd.put(reference, at.position, at.yaw) else { return false };
+        if !self.hidden.contains(&person) {
+            let (matrix, sphere) = self.statue(person);
+            renderer.move_body(self.handle_base + person as u32, matrix, sphere);
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Envoie un habitant vers un but, ou le fixe sur place : voir [`Crowd::direct`].
     pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
         self.crowd.direct(reference, goal, &self.navigation)
@@ -1757,14 +1770,16 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
     if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"FURN") {
         return None;
     }
-    let centre = contents.door_centres.get(&r.base_id).map(|&centre| {
-        let rotation = shaders::placement_rotation(r.rotation);
-        crate::formats::nif::NifTransform { rotation, translation: r.position, scale: r.scale }.apply_point(centre)
-    });
+    let rotation = shaders::placement_rotation(r.rotation);
+    let placed = nif::NifTransform { rotation, translation: r.position, scale: r.scale };
+    let centre = contents.door_centres.get(&r.base_id).map(|&centre| placed.apply_point(centre));
+    // Une porte qui mène ailleurs ne s'ouvre jamais sur place : sa boîte ne bouge pas.
+    let leaf = r.teleport.and(contents.door_boxes.get(&r.base_id)).map(|&[low, high]| Leaf { placed, low, high });
     Some(Activatable {
         form: r.form_id,
         position: r.position,
         centre,
+        leaf,
         name: contents.name_of(r).unwrap_or_default().to_string(),
         kind: base.kind,
         teleport: r.teleport,
@@ -2018,7 +2033,8 @@ fn place_actors(
     let mut census: HashMap<String, usize> = HashMap::new();
     let mut wardrobe: Vec<Vec<String>> = Vec::new();
 
-    for actor_ref in &contents.actor_refs {
+    // Et ceux qu'un script peut faire venir d'ailleurs.
+    for actor_ref in contents.actor_refs.iter().chain(contents.travellers.get(&0).into_iter().flatten()) {
         if actor_ref.worldspace != worldspace_id || !in_region(&actor_ref.position) {
             continue;
         }
@@ -2459,6 +2475,8 @@ pub struct LoadedWorld {
     pub physics: PhysicsWorld,
     /// Les portes, coffres et interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
+    /// Ce que les scripts font paraître et disparaître.
+    pub props: Props,
     /// Les constantes de déplacement lues dans les `GMST` du plugin.
     pub movement: Movement,
     /// Le ciel de la carte : son climat, sa météo, et l'horloge qui les anime.
@@ -2523,7 +2541,7 @@ pub fn load_world(
     // --- 1. Plugin ---
     progress(renderer, 0.02, "Lecture du plugin");
     let t_esm = Instant::now();
-    let contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
+    let mut contents = esm::load(esm_path).map_err(|e| format!("lecture de '{}' impossible : {e}", esm_path.display()))?;
     println!(
         "[World] '{}' lu en {:.2?} : {} objets de base, {} références extérieures, \
          {} cellules de terrain dont {} en eau.",
@@ -2554,6 +2572,8 @@ pub fn load_world(
             ));
         }
     };
+
+    contents.open_worlds(worldspace_id);
 
     let (cx, cy) = config.center_cell;
     let r = config.radius_cells.map(|r| r.max(0));
@@ -2586,6 +2606,8 @@ pub fn load_world(
     let mut portables = HashMap::new();
     // De même pour ce qui peut s'ouvrir, qu'il faudra retrouver par sa référence.
     let mut openables: HashMap<(String, usize), u32> = HashMap::new();
+    // Et ce qu'un script montre ou cache. Ceux qui sont éteints au départ y sont, en coulisse.
+    let mut staged = props::Slots::new();
     // Modèles dont au moins un objet de base porte le bit « visible de loin » : ceux-là gardent
     // toute la portée du décor fin, les autres s'effacent selon leur taille.
     let mut distant_models: HashSet<String> = HashSet::new();
@@ -2606,10 +2628,7 @@ pub fn load_world(
         if r.worldspace != worldspace_id || !in_region(&r.position) {
             continue;
         }
-        if r.initially_disabled && !config.include_disabled {
-            continue;
-        }
-        stats.references_in_region += 1;
+        stats.references_in_region += usize::from(!r.initially_disabled);
 
         // Le script d'une référence vient toujours de son objet de base : sur les 314 133
         // références du plugin, aucune n'en porte un en propre. Une seule table à consulter.
@@ -2636,7 +2655,7 @@ pub fn load_world(
             .then_some(r.base_id)
             .or_else(|| contents.object_sounds.get(&r.base_id).map(|s| s.looping).filter(|&s| s != 0));
         if let Some(sound) = emitted {
-            emitters.push(Emitter { sound, position: r.position });
+            emitters.push(Emitter { sound, position: r.position, form: r.form_id });
         }
 
         if contents.lights.contains_key(&r.base_id) {
@@ -2658,6 +2677,9 @@ pub fn load_world(
                     }
                     if fixtures::may_move(&contents, r.base_id) {
                         openables.insert((base.model.clone(), placements.len()), r.form_id);
+                    }
+                    if contents.stage.is_movable(r.form_id) && !config.include_disabled {
+                        staged.entry(base.model.clone()).or_default().push((placements.len(), r.form_id));
                     }
                     placements.push((r.position, r.rotation, r.scale));
                 }
@@ -2892,6 +2914,8 @@ pub fn load_world(
     let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
     let mut fixtures = Fixtures::default();
     let mut fixture_shapes: HashMap<usize, Vec<Option<usize>>> = HashMap::new();
+    let mut props = Props::default();
+    let mut prop_solids: HashMap<usize, Vec<u32>> = HashMap::new();
     for (number, model) in prepared.iter().enumerate() {
         // Ce qui bouge n'est pas du décor. Un objet libre laissé dans le monde solide y
         // abandonnerait sa coque : le joueur buterait sur la boîte de conserve qu'il vient
@@ -2914,6 +2938,9 @@ pub fn load_world(
                         })
                         .collect(),
                 );
+                for &(slot, form) in staged.get(&model.path).into_iter().flatten() {
+                    props.loose(form, mobile_bodies[&number][slot]);
+                }
                 continue;
             }
         }
@@ -2936,8 +2963,12 @@ pub fn load_world(
                 drift.push(gap / size);
             }
         }
-        for &(position, rotation, scale) in &model.placements {
-            collision.place(shape, position, shaders::placement_rotation(rotation), scale);
+        let place = |&(position, rotation, scale): &Placement| {
+            collision.place(shape, position, shaders::placement_rotation(rotation), scale)
+        };
+        let bodies: Vec<u32> = model.placements.iter().map(place).collect();
+        if staged.contains_key(&model.path) {
+            prop_solids.insert(number, bodies);
         }
     }
     stats.solid_bodies = collision.body_count();
@@ -3224,8 +3255,20 @@ pub fn load_world(
 
     // Chaque exemplaire d'un mécanisme prend autant de numéros qu'il a de sous-maillages.
     let mut fixture_base: HashMap<usize, u32> = HashMap::new();
+    let mut prop_handles: HashMap<usize, Vec<u32>> = HashMap::new();
     for (number, model) in prepared.iter().enumerate() {
-        let Some(shapes) = fixture_shapes.get(&number) else { continue };
+        let slots = staged.get(&model.path).filter(|_| !mobile_bodies.contains_key(&number));
+        let Some(shapes) = fixture_shapes.get(&number) else {
+            if let Some(slots) = slots {
+                let solids = prop_solids.get(&number);
+                let handles = props.still(renderer, slots, &model.placements, &model.submeshes, solids);
+                prop_handles.insert(number, handles);
+            }
+            continue;
+        };
+        for &(_, form) in slots.into_iter().flatten() {
+            props.fixture(form);
+        }
         let mechanism = &mechanisms[&model.path];
         let parts = mechanism.parts() as u32;
         let base = renderer.claim_bodies(parts * model.placements.len() as u32);
@@ -3241,6 +3284,7 @@ pub fn load_world(
         fixtures.len(),
         fixture_shapes.len()
     );
+    println!("[World] Accessoires : {} référence(s) qu'un script peut montrer ou cacher.", props.len());
 
     let mut rocky = Vec::new();
     for (number, model) in prepared.iter().enumerate() {
@@ -3331,7 +3375,10 @@ pub fn load_world(
                 && blend == nif::BlendMode::Opaque && alpha_threshold == 0.;
             if stone {
                 flags |= rocks::ROCK;
-                rocky.push((sub, &model.placements[..], texture.clone()));
+                // Pas de gravier autour d'une roche qu'un script peut retirer.
+                if !prop_handles.contains_key(&number) {
+                    rocky.push((sub, &model.placements[..], texture.clone()));
+                }
             }
             if !matches!(sway, Sway::None) {
                 flags |= shaders::MATERIAL_SWAY;
@@ -3394,7 +3441,7 @@ pub fn load_world(
                 instance_spheres: spheres,
                 mobile: match fixture_base.get(&number) {
                     Some(&base) => part_handles(base, model.submeshes.len(), part, model.placements.len()),
-                    None => bodies.cloned().unwrap_or_default(),
+                    None => bodies.or_else(|| prop_handles.get(&number)).cloned().unwrap_or_default(),
                 },
                 particles: None,
                 animation: sub.animation.clone(),
@@ -3425,7 +3472,12 @@ pub fn load_world(
                 continue;
             };
 
-            for &(pos, rot, scale) in &model.placements {
+            for (slot, &(pos, rot, scale)) in model.placements.iter().enumerate() {
+                // L'effet s'éteint avec l'objet qui le porte.
+                let bearer = match fixture_base.get(&number) {
+                    Some(&base) => Some(base + (slot * model.submeshes.len()) as u32),
+                    None => mobile_bodies.get(&number).or_else(|| prop_handles.get(&number)).map(|list| list[slot]),
+                };
                 let matrix = shaders::create_instance_raw(pos, rot, scale, 0.0, 0).model_matrix;
                 let simulation = particles::ParticleSystem::instantiate(system, &matrix);
                 let sphere = simulation.bounds(system);
@@ -3453,7 +3505,7 @@ pub fn load_world(
                     two_sided: true,
                     instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
                     instance_spheres: vec![sphere; capacity],
-                    mobile: Vec::new(),
+                    mobile: bearer.into_iter().collect(),
                     particles: Some(simulation),
                     animation: SubMeshAnimation::default(),
                     visible_from: 0.0,
@@ -3665,7 +3717,7 @@ pub fn load_world(
 
     rocks::Footprints::gather(&heights, &rocky).mount(renderer, heights.clone());
 
-    stats.water_cells = super::water::mount_world(renderer, vfs, &contents, worldspace_id, [min_x, max_x, min_y, max_y]);
+    stats.water_cells = super::water::mount_world(renderer, vfs, &contents, worldspace_id, 0, [min_x, max_x, min_y, max_y]);
 
     // Le plan de marche : les maillages de navigation de la zone, recousus en une seule surface.
     let t_nav = Instant::now();
@@ -3869,6 +3921,7 @@ pub fn load_world(
         collision,
         physics,
         fixtures,
+        props,
         movement,
         sky,
         emitters,

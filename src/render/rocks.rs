@@ -445,7 +445,7 @@ pub(super) fn split(renderer: &mut Renderer, group: &mut GroupUpload) {
         two_sided: group.two_sided,
         instances: group.instances.clone(),
         instance_spheres: group.instance_spheres.clone(),
-        mobile: vec![],
+        mobile: group.mobile.clone(),
         particles: None,
         animation: SubMeshAnimation::default(),
         visible_from: 0.,

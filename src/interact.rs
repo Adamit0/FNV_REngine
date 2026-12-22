@@ -94,6 +94,32 @@ impl crate::Scene {
         }
     }
 
+    /// Montre et cache ce que les scripts ont montré et caché dans un lieu : tout, ou la seule
+    /// référence `only`.
+    pub(crate) fn settle_props(&mut self, place: u32, only: Option<u32>, renderer: &mut crate::Renderer) {
+        let machine = &self.machine;
+        let (props, collision, fixtures, physics) = match self.interiors.get_mut(&place) {
+            Some(m) => (&mut m.props, &mut m.collision, &mut m.fixtures, None),
+            None => (&mut self.props, &mut self.collision, &mut self.fixtures, Some(&mut self.physics)),
+        };
+        let mut set = crate::render::props::Set { renderer, collision, fixtures, physics };
+        props.settle(only, &|form| machine.is_present(form), &mut set);
+    }
+
+    /// De même pour toutes les pièces montées et pour le dehors.
+    pub(crate) fn settle_all_props(&mut self, only: Option<u32>, renderer: &mut crate::Renderer) {
+        let places: Vec<u32> = std::iter::once(0).chain(self.interiors.keys().copied()).collect();
+        for place in places {
+            self.settle_props(place, only, renderer);
+        }
+    }
+
+    /// Les lumières allumées d'un lieu.
+    pub(crate) fn lights_of(&self, place: u32) -> Vec<crate::render::camera::SceneLight> {
+        let lights = self.interiors.get(&place).map_or(&self.lights, |mounted| &mounted.lights);
+        lights.iter().filter(|light| self.machine.is_present(light.form)).copied().collect()
+    }
+
     /// Joue une séquence là où se trouve la référence. Ailleurs que sous les yeux du joueur, elle
     /// prend directement sa pose finale. Rend `true` si le joueur peut la voir bouger.
     fn play_group(&mut self, form: u32, group: &str, renderer: &mut crate::Renderer) -> bool {

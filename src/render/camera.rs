@@ -226,6 +226,8 @@ pub struct SceneLight {
     /// Décalage de phase, tiré de la position : deux feux de camp voisins ne doivent pas
     /// vaciller à l'unisson.
     pub phase: f32,
+    /// La référence qui la pose, qu'un script peut éteindre.
+    pub form: u32,
 }
 
 impl SceneLight {

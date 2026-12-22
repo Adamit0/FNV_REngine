@@ -273,6 +273,26 @@ impl PhysicsWorld {
         Some(index as u32)
     }
 
+    /// Retire un corps du monde, ou l'y remet, endormi, là où le plugin le pose.
+    pub fn set_present(&mut self, body: u32, present: bool) {
+        let index = body as usize;
+        if index >= self.bodies.len() {
+            return;
+        }
+        if !present && !self.bodies[index].retired {
+            self.wake_above(index);
+        }
+        let body = &mut self.bodies[index];
+        body.retired = !present;
+        body.awake = false;
+        body.still = 0.0;
+        body.velocity = [0.0; 3];
+        body.spin = [0.0; 3];
+        if present {
+            (body.position, body.rotation) = body.origin;
+        }
+    }
+
     pub fn awake_count(&self) -> usize {
         self.bodies.iter().filter(|b| b.awake).count()
     }
@@ -728,6 +748,20 @@ mod tests {
         }
         ground
     }
+    /// Une caisse qu'un script fait paraître se pose où le plugin la met, et n'arrête rien avant.
+    #[test]
+    fn a_body_comes_on_stage_where_it_was_placed() {
+        let mut world = PhysicsWorld::new(GRAVITY);
+        let id = crate_at(&mut world, 5.0, 2.0);
+        world.bodies[0].position = [90.0, 0.0, 5.0];
+        world.set_present(id, false);
+        assert!(!world.impulse(id, [90.0, 2.0, 5.0], [60.0, 0.0, 0.0]));
+        world.set_present(id, true);
+        assert_eq!((world.bodies[0].position, world.awake_count()), ([0.0, 0.0, 5.0], 0));
+        assert!(world.impulse(id, [0.0, 2.0, 5.0], [60.0, 0.0, 0.0]));
+        world.set_present(99, true);
+    }
+
     #[test]
     fn an_off_centre_shot_turns_only_the_body_that_was_hit() {
         let mut world = PhysicsWorld::new(0.0);
@@ -824,6 +858,7 @@ mod tests {
         use crate::game::activate::{Activatable, Reachables};
         let mut targets = Reachables::new(&crate::formats::esm::EsmContents::default());
         targets.add(Activatable {
+            leaf: None,
             centre: None,
             form: 7,
             position: [0.0, 0.0, 5.0],

@@ -605,6 +605,8 @@ struct Scene {
     physics: PhysicsWorld,
     /// Les portes, les couvercles et les leviers du dehors.
     fixtures: render::fixtures::Fixtures,
+    /// Ce que les scripts y font paraître et disparaître.
+    props: render::props::Props,
     movement: Movement,
     /// L'heure du jeu et la météo : c'est de là que le rendu tire toutes ses couleurs.
     sky: Sky,
@@ -667,7 +669,7 @@ impl Scene {
             cast.speaking(dialogue.and_then(game::dialogue::Dialogue::expression));
             cast.sync(
                 renderer,
-                |reference| machine.is_present(reference),
+                |reference| machine.is_present(reference) && machine.is_at(reference, place),
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
@@ -694,14 +696,24 @@ impl Scene {
         }
     }
 
+    /// Le relief d'ici : celui de la Mojave, celui d'un petit monde, ou rien sous un toit.
+    pub(crate) fn relief(&self) -> Option<&HeightField> {
+        self.relief_of(self.here)
+    }
+
+    pub(crate) fn relief_of(&self, place: u32) -> Option<&HeightField> {
+        match self.interiors.get(&place) {
+            Some(mounted) => mounted.relief.as_ref(),
+            None => Some(&self.heights),
+        }
+    }
+
     /// Comment le sol porte le joueur ici.
     fn ground_under(&self, feet: [f32; 3]) -> player::Ground {
-        if self.here != 0 {
-            // Une pièce close n'a pas de relief : son plancher est un maillage, et c'est la
-            // collision qui rattrape la chute.
-            return player::Ground::Solid;
-        }
-        match self.heights.height_at(feet[0], feet[1]) {
+        // Une pièce close n'a pas de relief : son plancher est un maillage, et c'est la collision qui
+        // rattrape la chute.
+        let Some(heights) = self.relief() else { return player::Ground::Solid };
+        match heights.height_at(feet[0], feet[1]) {
             Some(altitude) => player::Ground::Terrain(altitude),
             None => player::Ground::Void,
         }
@@ -792,6 +804,7 @@ fn load_scene(
                         collision: loaded.collision,
                         physics: loaded.physics,
                         fixtures: loaded.fixtures,
+                        props: loaded.props,
                         movement: loaded.movement,
                         sky: loaded.sky,
                         emitters: loaded.emitters,
@@ -804,6 +817,8 @@ fn load_scene(
                     };
                     // Les portes que le plugin veut entrebâillées.
                     world.settle_fixtures(0, renderer);
+                    world.settle_props(0, None, renderer);
+                    renderer.set_lights(world.lights_of(0));
                 }
                 Err(e) => eprintln!("[Main] Chargement de la carte impossible : {e}"),
             }
@@ -2023,6 +2038,7 @@ impl App {
         // départage la musique de jour de celle de nuit. Les émetteurs sont copiés et non pris :
         // ressortir d'une cellule close doit pouvoir les remettre.
         self.audio.set_emitters(self.scene.emitters.clone());
+        self.audio.hush(|form| self.scene.machine.is_present(form));
         self.audio.set_hour(self.scene.sky.hour());
         self.last_feet = self.player.feet;
 
@@ -2831,7 +2847,7 @@ impl App {
             return;
         };
         let solid = self.scene.solid();
-        let ground = (cell == 0).then_some(&self.scene.heights);
+        let ground = self.scene.relief_of(cell);
         let eyes = self.player.eye(&self.scene.movement)[2] - self.player.feet[2];
         let around = (0..48).find_map(|i| {
             let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_8).sin_cos();
@@ -2868,6 +2884,64 @@ impl App {
             self.player.settle(self.scene.solid());
         }
         self.last_feet = self.player.feet;
+    }
+
+    /// Un script change quelqu'un de place : le joueur, qui passe alors dans le lieu voulu, ou un
+    /// habitant, que son nouveau lieu attendait.
+    fn move_to(&mut self, form: u32, at: esm::Standing) {
+        if form == self.scene.machine.player_form() {
+            let from_outside = self.scene.here == 0;
+            if !self.go_to(at.place) {
+                return;
+            }
+            if from_outside && at.place != 0 {
+                self.outdoor_feet = self.player.feet;
+            }
+            self.relocate(at.position);
+            let eye = self.player.eye(&self.scene.movement);
+            if let Some(renderer) = self.renderer.as_mut() {
+                let (yaw, pitch) = game::activate::arrival_angles([0.0, 0.0, at.yaw]);
+                renderer.set_camera_pose(eye, yaw, pitch);
+            }
+            return;
+        }
+        // Sa consigne valait là où il était.
+        self.directed.remove(&form);
+        self.scene.refresh_packages |= at.place == self.scene.here;
+        if let Some(renderer) = self.renderer.as_mut()
+            && let Some(cast) = self.scene.cast_of(at.place)
+        {
+            cast.put(renderer, form, &at);
+        }
+    }
+
+    /// Met le décor, les lumières et les sons d'accord avec ce que les scripts montrent et cachent :
+    /// partout, ou pour la seule référence `only`.
+    pub(crate) fn settle_stage(&mut self, only: Option<u32>) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        self.scene.settle_all_props(only, renderer);
+        let esm = &self.scene.contents;
+        let base = only.and_then(|form| esm.bases.get(&form));
+        if base.is_none_or(|base| esm.lights.contains_key(base)) {
+            renderer.set_lights(self.scene.lights_of(self.scene.here));
+        }
+        if base.is_none_or(|base| esm.sounds.contains_key(base) || esm.object_sounds.contains_key(base)) {
+            let machine = &self.scene.machine;
+            self.audio.hush(|form| machine.is_present(form));
+        }
+    }
+
+    /// Met à leur nouvelle place ceux que les scripts ont déplacés avant que ce lieu soit monté.
+    pub(crate) fn settle_posts(&mut self, place: u32) {
+        let posts = self.scene.machine.posts();
+        let here: Vec<_> = posts.iter().filter(|(_, at)| at.place == place).map(|(&form, &at)| (form, at)).collect();
+        if let Some(renderer) = self.renderer.as_mut()
+            && let Some(cast) = self.scene.cast_of(place)
+        {
+            for (form, at) in here {
+                cast.put(renderer, form, &at);
+            }
+        }
     }
 
     /// Pose le joueur à un endroit, le dégage du décor, et y amène la caméra.
@@ -2912,17 +2986,26 @@ impl App {
         self.scene.refresh_packages = true;
         self.menu.chart = None;
         self.hide_collected();
+        let open = self.scene.relief().is_some();
+        if open {
+            let world = if cell == 0 { self.world_form() } else { cell };
+            if self.scene.sky.travel(&self.scene.contents, world)
+                && let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref())
+            {
+                renderer.load_sky(vfs, &self.scene.sky);
+            }
+        }
         let (location, lights, emitters, name, air) = match self.scene.interiors.get(&cell) {
             Some(mounted) => (
                 mounted.location,
-                mounted.lights.clone(),
+                self.scene.lights_of(cell),
                 mounted.emitters.clone(),
                 mounted.name.clone(),
-                mounted.atmosphere,
+                if open { self.scene.sky.atmosphere() } else { mounted.atmosphere },
             ),
             None => (
                 0,
-                self.scene.lights.clone(),
+                self.scene.lights_of(0),
                 self.scene.emitters.clone(),
                 String::new(),
                 self.scene.sky.atmosphere(),
@@ -2936,13 +3019,13 @@ impl App {
                 amount: 1.0,
                 looks: vec![render::windows::Look { seam: mounted.seam?, openings: mounted.openings.clone() }],
                 atmosphere: self.scene.sky.atmosphere(),
-                lights: self.scene.lights.clone(),
+                lights: self.scene.lights_of(0),
             })
             .filter(|outlook| outlook.looks.iter().any(|look| !look.openings.is_empty()))
         });
         let looks_out = outlook.is_some();
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.enter(location);
+            renderer.enter(location, open);
             if let Some(outlook) = outlook {
                 renderer.look_out(outlook);
             }
@@ -2956,7 +3039,7 @@ impl App {
             // parfaitement plats. Lui faire projeter des ombres dessinerait dans le saloon
             // l'ombre franche d'un soleil qui n'existe pas — et paierait trois cascades pour ça.
             // Une pièce à fenêtres garde les cartes : ce sont celles du dehors qu'elle montre.
-            renderer.set_shadows(match cell == 0 || looks_out {
+            renderer.set_shadows(match open || looks_out {
                 true => shadows,
                 false => 0,
             });
@@ -2964,6 +3047,7 @@ impl App {
         // Le décor sonore change de lieu avec le reste : le vent du désert n'a rien à faire dans
         // une cave, et le générateur de la cave rien à faire dehors.
         self.audio.set_emitters(emitters);
+        self.audio.hush(|form| self.scene.machine.is_present(form));
         let where_to = match name.is_empty() {
             true => "Retour à l'extérieur.".to_string(),
             false => format!("Vous entrez : {name}."),
@@ -2982,7 +3066,8 @@ impl App {
         let camera = renderer.camera();
         let (eye, forward) = (camera.position, camera.forward());
         let hidden = &self.hidden;
-        let found = self.scene.reach_for(eye, forward, &|form| hidden.contains(&form));
+        let machine = &self.scene.machine;
+        let found = self.scene.reach_for(eye, forward, &|form| hidden.contains(&form) || !machine.is_present(form));
         self.aimed = found;
         self.aim_resident(eye, forward);
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
@@ -3094,17 +3179,17 @@ impl App {
                         self.script_notices.push(line);
                     }
                 }
-                // La référence cesse d'être visable et de penser — la machine s'en charge — mais
-                // son maillage reste dessiné : le renderer groupe ses instances par modèle et ne
-                // sait pas encore en retrouver une par son FormID.
+                // La machine s'est déjà chargée de la faire penser, ou taire.
                 game::script::Effect::Shown { form, visible } => {
                     match visible {
                         true => self.hidden.remove(&form),
                         false => self.hidden.insert(form),
                     };
+                    self.settle_stage(Some(form));
                 }
                 game::script::Effect::Removed(form) => {
                     self.hidden.insert(form);
+                    self.settle_stage(Some(form));
                 }
                 game::script::Effect::WornOff(source) => {
                     if let Some(name) = self.scene.contents.names.get(&source) {
@@ -3153,15 +3238,12 @@ impl App {
                     // quand `VCG01` passe à 80, à la porte quand elle passe à 110.
                     self.reconsider_all();
                 }
-                // Reconnu, pas appliqué. On ne le dit qu'une fois par nature d'effet, sans quoi
-                // un script bavard remplirait la console.
-                other => {
-                    let label = match other {
-                        game::script::Effect::Moved { .. } => "déplacer un objet",
-                        _ => "un effet",
-                    };
-                    if self.unapplied.insert(label.to_string()) {
-                        self.console.print(format!("Les scripts demandent : {label} — pas encore fait."));
+                game::script::Effect::Moved { form, at } => self.move_to(form, at),
+                // Reconnu, pas appliqué. On ne le dit qu'une fois, sans quoi un script bavard
+                // remplirait la console.
+                _ => {
+                    if self.unapplied.insert("un effet".to_string()) {
+                        self.console.print("Les scripts demandent un effet qui n'est pas encore fait.".to_string());
                     }
                 }
             }
@@ -3581,8 +3663,8 @@ impl App {
             self.scene.sky.advance(dt);
             renderer.set_outside_atmosphere(self.scene.sky.atmosphere());
             renderer.set_atmosphere(match self.scene.interiors.get(&self.scene.here) {
-                Some(mounted) => mounted.atmosphere,
-                None => self.scene.sky.atmosphere(),
+                Some(mounted) if mounted.relief.is_none() => mounted.atmosphere,
+                _ => self.scene.sky.atmosphere(),
             });
         }
 
@@ -3611,6 +3693,8 @@ impl App {
             if self.wake.is_some() {
                 self.update_wake_camera();
             }
+            let residents = self.residents();
+            self.scene.machine.follow(residents);
             self.scene.machine.tick(frame);
             self.apply_script_effects();
             self.settle_body();
@@ -3661,16 +3745,13 @@ impl App {
                 on_ground: self.player.on_ground,
                 sprinting: sprint,
                 sneaking: walk,
-                material: self.scene.heights.material_at(feet[0], feet[1]),
+                material: self.scene.relief().and_then(|relief| relief.material_at(feet[0], feet[1])),
             };
             // Les pas des habitants, posés par leurs séquences de marche pendant l'image.
             let footfalls = self.scene.cast_here().map(|cast| cast.take_footfalls()).unwrap_or_default();
             for (position, footfall) in footfalls {
                 // Sous un toit, le relief du dehors ne dit rien du plancher.
-                let material = match self.scene.here {
-                    0 => self.scene.heights.material_at(position[0], position[1]),
-                    _ => None,
-                };
+                let material = self.scene.relief().and_then(|relief| relief.material_at(position[0], position[1]));
                 let gait = if footfall.running { "Run" } else { "Walk" };
                 self.audio.footstep(position, material, gait, footfall.left);
             }

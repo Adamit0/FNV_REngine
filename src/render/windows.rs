@@ -294,7 +294,7 @@ pub fn facades(contents: &esm::EsmContents, world: u32, glass: &[([f32; 3], f32)
     let rooms: Vec<Footprint> = contents
         .interiors
         .iter()
-        .filter(|(_, interior)| !is_underground(contents, interior))
+        .filter(|(_, interior)| !interior.open && !is_underground(contents, interior))
         .filter_map(|(&cell, interior)| {
             let way = Seam::among(contents, interior, &doors)?.reversed();
             let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);

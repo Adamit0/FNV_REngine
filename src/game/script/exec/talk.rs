@@ -87,7 +87,7 @@ pub(in super::super) struct Talk {
     actors: HashMap<u32, ActorFacts>,
     /// L'objet de base de chaque référence posée.
     refs: HashMap<u32, u32>,
-    form_lists: HashMap<u32, Vec<u32>>,
+    pub(super) form_lists: HashMap<u32, Vec<u32>>,
     /// (script, index `SLSD`) -> rang de la variable dans la routine liée.
     var_slots: HashMap<(u32, u32), u16>,
     /// Le script de chaque objet de base, pour les personnages qu'aucune instance ne porte.
@@ -634,10 +634,10 @@ impl Machine {
             // IsHardcore : le mode n'existe pas encore.
             586 => 0.0,
             // IsInInterior.
-            300 => match who == self.player_form {
-                true => of(self.now.here != 0),
-                false => of(self.instance(who).is_some_and(|i| i.here != 0)),
-            },
+            300 => of(self.is_indoors(who)),
+            // GetInWorldspace, GetHasNote.
+            310 => of(self.is_in_world(who, a)),
+            382 => of(self.player.notes.contains(&a)),
             // GetWeaponAnimType, GetWeaponSkillType, GetEquippedWeaponInList : de l'arme qu'on
             // désigne, ou de celle que tient le joueur.
             108 => self.weapon_specs.get(&self.weapon_of(who)).map_or(0.0, |s| f32::from(s.0)),
@@ -696,11 +696,10 @@ impl Machine {
             130 => of(self.race_of(self.player_form) == a),
             131 => of(self.player.female == (a == 1)),
             // GetInCell.
-            67 => match who == self.player_form {
-                true => of(self.now.here == a),
-                false => of(self.instance(who).is_some_and(|i| i.here == a)),
-            },
-            35 => of(self.objects.get(&who).is_some_and(|o| !o.enabled)),
+            67 => of(self.place_of(who) == Some(a)),
+            // GetInCellParam : la même question sur une référence nommée.
+            230 => of(self.place_of(b) == Some(a)),
+            35 => of(!self.is_enabled(who)),
             // GetTalkedToPC, IsTalking.
             50 => of(self.player.talked.contains(&who)),
             141 => of(self.talk.talking != 0 && self.talk.talking == who),

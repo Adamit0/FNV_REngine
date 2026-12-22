@@ -166,7 +166,9 @@ impl App {
         self.scene.next_location = location + 1;
         self.scene.interiors.insert(cell, mounted);
         self.scene.settle_fixtures(cell, renderer);
+        self.scene.settle_props(cell, None, renderer);
         self.hide_collected_in(cell);
+        self.settle_posts(cell);
         Ok(())
     }
 

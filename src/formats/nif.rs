@@ -2084,6 +2084,8 @@ struct BlockIndex {
     /// deux — le débit d'émission et la visibilité — et n'en garder qu'une revient à tirer à pile
     /// ou face.
     sequenced: HashMap<usize, Vec<i32>>,
+    /// Les contrôleurs qu'une séquence au moins pilote en boucle : les autres attendent leur heure.
+    looping: HashSet<usize>,
 
     // --- Animation de nœud ---
     /// Nom d'un nœud -> son bloc. Le premier trouvé gagne : les doublons de nom sont des
@@ -2484,6 +2486,10 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             if let Some(sequence) = parse_controller_sequence(c, header) {
                 for &(controller, interpolator, _) in &sequence.controlled {
                     if let Ok(controller) = usize::try_from(controller) {
+                        // 2 : jouée une seule fois.
+                        if sequence.cycle != 2 {
+                            idx.looping.insert(controller);
+                        }
                         idx.sequenced.entry(controller).or_default().push(interpolator);
                     }
                 }
@@ -4640,8 +4646,12 @@ fn resolve_float_track(
     controller: &FloatController,
     controller_index: usize,
 ) -> Option<FloatTrack> {
+    // Une séquence qui ne se joue qu'une fois attend qu'on la demande : le champ de force qui garde
+    // les portes de New Vegas n'a que l'éclair d'un impact, et reste invisible d'ici là. Seule dans
+    // son fichier, elle garde le sens d'une ambiance, comme les effets que rien ne commande.
+    let waiting = idx.sequences.len() > 1 && !idx.looping.contains(&controller_index);
     std::iter::once(controller.interpolator)
-        .chain(idx.sequenced.get(&controller_index).into_iter().flatten().copied())
+        .chain(idx.sequenced.get(&controller_index).into_iter().flatten().copied().filter(|_| !waiting))
         .filter_map(|r| usize::try_from(r).ok())
         .filter_map(|interpolator| idx.float_interpolators.get(&interpolator))
         .filter_map(|&(_value, data)| usize::try_from(data).ok())

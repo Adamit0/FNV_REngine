@@ -15,6 +15,7 @@ pub mod viewmodel;
 pub mod bust;
 pub mod machine;
 pub mod particles;
+pub mod props;
 pub mod shaders;
 pub mod sightline;
 pub(crate) mod skin;
@@ -322,6 +323,8 @@ struct DrawGroup {
     /// renderer parce que les lots se font **réordonner** au tri de l'ordre de dessin : l'index
     /// se refait à partir de ces listes, qui voyagent avec leur lot.
     mobile: Vec<u32>,
+    /// Un effet dont l'objet n'est pas en scène : ni simulé, ni montré.
+    muted: bool,
     /// Emplacement de casting occupé par ce lot, pour les seuls lots de personnage animé.
     ///
     /// Ces lots-là ne sont pas remplis au chargement mais **réattribués** en cours de partie : la
@@ -1392,6 +1395,8 @@ pub struct Renderer {
     /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
     shadows: Shadows,
     shadow_frame: Option<ShadowFrame>,
+    /// Le lieu dessiné est sous le ciel : la Mojave, ou un petit monde comme Freeside.
+    open_air: bool,
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
@@ -1723,6 +1728,7 @@ impl Renderer {
             shadow_scratch: std::array::from_fn(|_| Vec::new()),
             shadows,
             shadow_frame: None,
+            open_air: true,
             post,
             targets: Default::default(),
             scale: Scale::default(),
@@ -1996,7 +2002,7 @@ impl Renderer {
 
     fn write_camera_uniform(&self) -> FrameUniform {
         // Les ombres sont toujours celles du dehors, même calculées depuis une pièce.
-        let shadows = self.shadow_frame.as_ref().filter(|_| self.here == 0);
+        let shadows = self.shadow_frame.as_ref().filter(|_| self.open_air);
         let mut uniform = self.frame_uniform(&self.camera, &self.atmosphere, &self.lights, self.here, shadows);
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
@@ -2256,6 +2262,7 @@ impl Renderer {
             clusters,
             cluster_of,
             mobile,
+            muted: false,
             cast: None,
             ranges: std::array::from_fn(|_| 0..0),
             glass: None,
@@ -2332,6 +2339,7 @@ impl Renderer {
                 }],
                 cluster_of: Vec::new(),
                 mobile: Vec::new(),
+                muted: false,
                 cast: Some(slot as u32),
                 ranges: std::array::from_fn(|_| 0..0),
                 glass: None,
@@ -2496,6 +2504,14 @@ impl Renderer {
         let Some(slots) = self.mobile.get(body as usize) else { return };
         for &(group, instance) in slots {
             let group = &mut self.groups[group as usize];
+            // Les instances d'un effet sont ses particules : on ne fait que l'éteindre.
+            if group.particles.is_some() {
+                group.muted = sphere.1 <= 0.0;
+                if group.muted {
+                    group.active = 0;
+                }
+                continue;
+            }
             let instance = instance as usize;
             // Une animation repart de la dernière pose de la physique, y compris
             // lorsqu'un ramassage a réduit le corps à un seul point.
@@ -2586,7 +2602,7 @@ impl Renderer {
             let Some(((right, up), eye)) = seen else { continue };
             if let Some(system) = group.particles.as_mut() {
                 let (center, radius) = group.instance_spheres[0];
-                if distance2(center, eye) > (cutoff + radius) * (cutoff + radius) {
+                if group.muted || distance2(center, eye) > (cutoff + radius) * (cutoff + radius) {
                     continue;
                 }
                 system.step(dt);
@@ -2689,7 +2705,7 @@ impl Renderer {
         self.mobile.clear();
         self.cast.clear();
         for (number, group) in self.groups.iter().enumerate() {
-            for (slot, &body) in group.mobile.iter().enumerate() {
+            for (slot, &body) in group.mobile.iter().enumerate().filter(|(_, body)| **body != props::FIXED) {
                 let body = body as usize;
                 if self.mobile.len() <= body {
                     self.mobile.resize(body + 1, Vec::new());
@@ -2711,11 +2727,14 @@ impl Renderer {
     /// Rien n'est libéré ni retéléversé — les lots de l'ancien lieu restent en mémoire vidéo et
     /// cessent simplement d'être soumis. C'est ce qui rend le retour instantané : ressortir du
     /// saloon ne recharge pas la Mojave, alors que la reconstruire coûterait dix secondes.
-    pub fn enter(&mut self, location: u16) {
+    ///
+    /// `open` dit qu'on y est à ciel ouvert : le soleil y porte ses ombres.
+    pub fn enter(&mut self, location: u16, open: bool) {
         if location != self.here {
             self.effects.bursts.clear();
         }
         self.here = location;
+        self.open_air = open;
         self.close_windows();
     }
 
@@ -2848,7 +2867,7 @@ impl Renderer {
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
         self.shadow_frame = match (self.beyond.last(), &self.outlook) {
-            _ if self.here == 0 => self.fit_shadows(&self.camera, &self.atmosphere),
+            _ if self.open_air => self.fit_shadows(&self.camera, &self.atmosphere),
             (Some(view), Some(outlook)) => self.fit_shadows(&view.camera, &outlook.atmosphere),
             _ => None,
         };

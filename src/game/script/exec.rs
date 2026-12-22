@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::formats::esm::{self, EsmContents};
 
@@ -127,7 +128,7 @@ pub enum Effect {
     /// Une référence à retirer définitivement de la scène.
     Removed(u32),
     /// Une référence à déplacer devant une autre.
-    Moved { form: u32, to: u32, offset: [f32; 3] },
+    Moved { form: u32, at: esm::Standing },
     /// Un lieu à révéler sur la carte.
     MapMarker(u32),
     /// Les commandes du joueur à rendre ou à retirer.
@@ -307,6 +308,9 @@ pub struct MachineSave {
     /// Les crimes, les factions et les propriétés que la partie a changés.
     #[serde(default)]
     law: Option<crime::Record>,
+    /// Ceux que les scripts ont changés de place.
+    #[serde(default)]
+    posts: HashMap<u32, esm::Standing>,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -315,10 +319,23 @@ pub struct MachineSave {
     last_run: HashMap<u32, f32>,
     clock: f32,
     rng: u64,
+    /// La partie date d'après la régie : les enfants y suivent déjà leur parent.
+    #[serde(default)]
+    staged: bool,
 }
 
 /// La machine.
 pub struct Machine {
+    /// Les petits mondes à ciel ouvert, et le lieu de chaque habitant qui ne vit pas dans la Mojave.
+    open_worlds: HashSet<u32>,
+    dwellings: HashMap<u32, u32>,
+    /// Qui se montre au départ, et qui suit qui.
+    stage: Arc<esm::stage::Stage>,
+    /// Où le plugin pose les références que les scripts nomment, où les scripts les ont mises
+    /// depuis, et où se tiennent à cet instant les habitants du lieu où est le joueur.
+    places: Arc<HashMap<u32, esm::Standing>>,
+    posts: HashMap<u32, esm::Standing>,
+    residents: HashMap<u32, [f32; 3]>,
     combat: combat::Combat,
     law: crime::Law,
     body: body::Body,
@@ -437,6 +454,17 @@ impl Machine {
         let report = linker.report.clone();
 
         let mut machine = Machine {
+            open_worlds: esm.interiors.iter().filter(|(_, c)| c.open).map(|(&form, _)| form).collect(),
+            dwellings: esm
+                .interiors
+                .iter()
+                .flat_map(|(&place, c)| c.actors.iter().map(move |r| (r.form_id, place)))
+                .chain(esm.actor_refs.iter().map(|r| (r.form_id, 0)))
+                .collect(),
+            stage: esm.stage.clone(),
+            places: esm.places.clone(),
+            posts: HashMap::new(),
+            residents: HashMap::new(),
             combat: combat::Combat::new(esm),
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
@@ -513,14 +541,17 @@ impl Machine {
             return;
         }
         self.by_form.insert(reference.form_id, self.instances.len());
+        let post = self.posts.get(&reference.form_id).copied();
         self.instances.push(Instance {
             form: reference.form_id,
             script,
-            position: reference.position,
+            position: post.map_or(reference.position, |at| at.position),
             base: reference.base_id,
             linked: reference.linked,
             here: match reference.worldspace {
+                _ if post.is_some() => post.map_or(0, |at| at.place),
                 0 => reference.cell_form,
+                world if self.open_worlds.contains(&world) => world,
                 _ => 0,
             },
             awake: false,
@@ -539,9 +570,37 @@ impl Machine {
     // premier changement de visibilité, même s'il est loin de la cellule active.
     fn object_or_actor(&mut self, form: u32) -> Option<&mut ObjectState> {
         if form != self.player_form && self.facts_of(form).is_some() {
-            return Some(self.objects.entry(form).or_insert(ObjectState { enabled: true, deleted: false }));
+            let enabled = !self.stage.is_dormant(form);
+            return Some(self.objects.entry(form).or_insert(ObjectState { enabled, deleted: false }));
+        }
+        if self.stage.is_movable(form) {
+            self.register_object(form, !self.stage.is_dormant(form));
         }
         self.objects.get_mut(&form)
+    }
+
+    /// Une partie d'avant la régie a laissé des enfants allumés sous un parent éteint, et l'inverse.
+    /// Chacun reprend l'état que son parent lui donne.
+    fn reconcile(&mut self) {
+        let stage = self.stage.clone();
+        // De proche en proche : aucun fil du jeu n'a plus de trois maillons.
+        for _ in 0..4 {
+            for (parent, form, opposite) in stage.ties() {
+                let lit = self.is_enabled(parent);
+                let enabled = match lit == !stage.is_dormant(parent) {
+                    true => !stage.is_dormant(form),
+                    false => lit != opposite,
+                };
+                if self.is_enabled(form) != enabled {
+                    self.objects.entry(form).or_insert(ObjectState { enabled, deleted: false }).enabled = enabled;
+                }
+            }
+        }
+    }
+
+    /// La référence est-elle allumée ? Tant qu'aucun script n'y a touché, c'est le plugin qui le dit.
+    pub(super) fn is_enabled(&self, form: u32) -> bool {
+        self.objects.get(&form).map_or(!self.stage.is_dormant(form), |o| o.enabled)
     }
 
     pub fn snapshot(&self) -> MachineSave {
@@ -550,11 +609,13 @@ impl Machine {
             dealt: self.combat.dealt.clone(),
             law: Some(self.law.record.clone()),
             things: self.things.clone(),
+            posts: self.posts.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
             memory: self.memory.clone(), objects: self.objects.clone(),
             last_run: self.last_run.clone(), clock: self.clock, rng: self.rng.0,
+            staged: true,
         }
     }
 
@@ -564,6 +625,9 @@ impl Machine {
         self.things.restore(saved.things);
         self.player = saved.player;
         self.restore_law(saved.law);
+        for (form, at) in saved.posts {
+            self.post(form, at);
+        }
         self.quests.extend(saved.quests);
         for (name, value) in self.global_names.iter().zip(&mut self.globals) {
             if let Some(v) = saved.globals.get(name) {
@@ -572,6 +636,9 @@ impl Machine {
         }
         self.memory = saved.memory;
         self.objects.extend(saved.objects);
+        if !saved.staged {
+            self.reconcile();
+        }
         self.last_run = saved.last_run;
         self.clock = saved.clock;
         if saved.rng != 0 { self.rng.0 = saved.rng; }
@@ -640,18 +707,90 @@ impl Machine {
             true => self.learn_note(item),
             false => self.give(item, count.max(1)),
         }
-        if let Some(state) = self.objects.get_mut(&form) {
+        if let Some(state) = self.object_or_actor(form) {
             state.deleted = true;
         }
     }
 
-    /// `Enable` et `Disable` : la référence entre en scène ou en sort.
+    /// `Enable` et `Disable` : la référence entre en scène ou en sort, et celles qui la suivent avec
+    /// elle.
     pub fn show(&mut self, form: u32, visible: bool) {
-        if let Some(state) = self.object_or_actor(form)
-            && state.enabled != visible
-        {
-            state.enabled = visible;
-            self.effects.push(Effect::Shown { form, visible });
+        let stage = self.stage.clone();
+        let mut pending = std::collections::VecDeque::from([(form, visible)]);
+        let mut seen = HashSet::from([form]);
+        while let Some((form, visible)) = pending.pop_front() {
+            if let Some(state) = self.object_or_actor(form)
+                && state.enabled != visible
+            {
+                state.enabled = visible;
+                self.effects.push(Effect::Shown { form, visible });
+            }
+            let followers = stage.followers(form).iter().filter(|(follower, _)| seen.insert(*follower));
+            pending.extend(followers.map(|&(follower, opposite)| (follower, visible != opposite)));
+        }
+    }
+
+    /// Où se trouve une référence : 0 dans la Mojave, sinon le FormID de sa pièce ou de son monde.
+    fn place_of(&self, form: u32) -> Option<u32> {
+        if form == self.player_form {
+            return Some(self.now.here);
+        }
+        self.posts
+            .get(&form)
+            .map(|at| at.place)
+            .or_else(|| self.instance(form).map(|i| i.here))
+            .or_else(|| self.dwellings.get(&form).copied())
+            .or_else(|| self.places.get(&form).map(|at| at.place))
+    }
+
+    /// Cet habitant est-il en ce moment dans ce lieu ? Un script a pu l'envoyer ailleurs, ou l'y
+    /// faire venir.
+    pub fn is_at(&self, form: u32, place: u32) -> bool {
+        self.place_of(form).is_none_or(|at| at == place)
+    }
+
+    /// Note où en sont les habitants du lieu où est le joueur : les scripts mesurent leur distance.
+    pub fn follow(&mut self, residents: Vec<(u32, [f32; 3])>) {
+        self.residents.clear();
+        for (form, position) in residents {
+            match self.by_form.get(&form) {
+                Some(&index) => self.instances[index].position = position,
+                None => _ = self.residents.insert(form, position),
+            }
+        }
+    }
+
+    /// Ceux que les scripts ont changés de place.
+    pub fn posts(&self) -> &HashMap<u32, esm::Standing> {
+        &self.posts
+    }
+
+    fn post(&mut self, form: u32, at: esm::Standing) {
+        self.posts.insert(form, at);
+        self.residents.remove(&form);
+        if let Some(&index) = self.by_form.get(&form) {
+            let instance = &mut self.instances[index];
+            (instance.here, instance.position, instance.awake) = (at.place, at.position, false);
+        }
+    }
+
+    /// Où se tient une référence, avec son lieu et son cap.
+    fn whereabouts(&self, form: u32) -> Option<esm::Standing> {
+        let position = self.where_is(form)?;
+        let yaw = [self.posts.get(&form), self.places.get(&form)].into_iter().flatten().next().map_or(0.0, |at| at.yaw);
+        Some(esm::Standing { place: self.place_of(form)?, position, yaw })
+    }
+
+    /// Freeside et le Strip sont des lieux à part, mais on y est dehors.
+    fn is_indoors(&self, form: u32) -> bool {
+        self.place_of(form).is_some_and(|place| place != 0 && !self.open_worlds.contains(&place))
+    }
+
+    /// `GetInWorldspace` : le monde où l'on est. Sous un toit, on n'est dans aucun.
+    fn is_in_world(&self, form: u32, world: u32) -> bool {
+        match self.place_of(form) {
+            Some(0) => !self.open_worlds.contains(&world),
+            place => place == Some(world),
         }
     }
 
@@ -1111,7 +1250,7 @@ impl Machine {
                 self.show(on, func == Func::Enable);
                 Value::ZERO
             }
-            Func::GetDisabled => Value::of(self.objects.get(&on).is_some_and(|o| !o.enabled)),
+            Func::GetDisabled => Value::of(!self.is_enabled(on)),
             Func::MarkForDelete => {
                 if let Some(state) = self.object_or_actor(on) {
                     state.deleted = true;
@@ -1120,19 +1259,26 @@ impl Machine {
                 Value::ZERO
             }
             Func::GetIsID => Value::of(self.base_of(on) == form(0)),
-            Func::IsInInterior => Value::of(self.instance(on).is_some_and(|i| i.here != 0)),
+            Func::IsInInterior => Value::of(self.is_indoors(on)),
             // « Cette référence est-elle dans cette cellule-là ? » L'argument est le nom
             // d'éditeur d'une `CELL`, que le liage a déjà résolu en FormID. Seules les cellules
             // closes en portent un ici : une référence du dehors répond donc toujours faux, ce qui
             // est correct — les 30 096 cellules extérieures de la Mojave n'ont pas de nom, et
             // aucun script du jeu n'en nomme une.
-            Func::GetInCell => Value::of(
-                form(0) != 0 && self.instance(on).is_some_and(|i| i.here == form(0)),
-            ),
+            Func::GetInWorldspace => Value::of(self.is_in_world(on, form(0))),
+            Func::GetParentRef => Value::Ref(self.stage.parent(on)),
+            // Une liste range des objets de base, parfois des références.
+            Func::IsInList => {
+                let base = self.base_of(on);
+                Value::of(self.talk.form_lists.get(&form(0)).is_some_and(|list| list.contains(&on) || list.contains(&base)))
+            }
+            Func::GetInCell => Value::of(form(0) != 0 && self.place_of(on) == Some(form(0))),
             Func::GetDistance => {
                 let here = self.where_is(on);
                 let there = self.where_is(form(0));
                 match (here, there) {
+                    // Deux lieux ont chacun leur repère : rien n'y est proche de l'autre.
+                    _ if !self.place_of(form(0)).is_none_or(|place| self.is_at(on, place)) => Value::Number(1.0e9),
                     (Some(a), Some(b)) => Value::Number(distance(a, b)),
                     _ => Value::ZERO,
                 }
@@ -1148,11 +1294,17 @@ impl Machine {
             }
             Func::SetPos => Value::ZERO,
             Func::MoveTo => {
-                self.effects.push(Effect::Moved {
-                    form: on,
-                    to: form(0),
-                    offset: [num(1), num(2), num(3)],
-                });
+                if let Some(mut at) = self.whereabouts(form(0)) {
+                    for (axis, value) in at.position.iter_mut().enumerate() {
+                        *value += num(axis + 1);
+                    }
+                    // Sur-le-champ : la ligne suivante demande souvent qu'un autre le rejoigne.
+                    match on == self.player_form {
+                        true => (self.now.here, self.now.player) = (at.place, at.position),
+                        false => self.post(on, at),
+                    }
+                    self.effects.push(Effect::Moved { form: on, at });
+                }
                 Value::ZERO
             }
 
@@ -1208,6 +1360,15 @@ impl Machine {
             }
             Func::AddNote => {
                 self.learn_note(form(0));
+                Value::ZERO
+            }
+            Func::RemoveNote => {
+                self.player.notes.retain(|&note| note != form(0));
+                Value::ZERO
+            }
+            Func::GetHasNote => Value::of(self.player.notes.contains(&form(0))),
+            Func::ResetHealth => {
+                self.reset_health(on);
                 Value::ZERO
             }
             Func::ShowMap => {
@@ -1268,9 +1429,9 @@ impl Machine {
             }
 
             // --- Les armes : voir `arms`. ---
-            Func::EquipItem if on != self.player_form => self.unmet(func),
+            Func::EquipItem | Func::UnequipItem if on != self.player_form => self.unmet(func),
             Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc
-            | Func::EquipItem => {
+            | Func::EquipItem | Func::UnequipItem => {
                 self.call_arms(func, on, values)
             }
 
@@ -1330,7 +1491,11 @@ impl Machine {
         if form == self.player_form {
             return Some(self.now.player);
         }
-        self.instance(form).map(|instance| instance.position)
+        self.instance(form)
+            .map(|instance| instance.position)
+            .or_else(|| self.residents.get(&form).copied())
+            .or_else(|| self.posts.get(&form).map(|at| at.position))
+            .or_else(|| self.places.get(&form).map(|at| at.position))
     }
 
     /// Les fonctions reconnues mais non tenues rencontrées jusqu'ici.
@@ -1584,6 +1749,82 @@ mod tests {
         assert_eq!(machine.variable(0x101, 0), Value::ZERO, "une autre cellule répond non");
     }
 
+    /// Une régie : 0x200 commande 0x201, qui le suit, et 0x202, qui fait l'inverse ; 0x203 suit 0x201.
+    fn staged(source: &str) -> EsmContents {
+        let mut esm = plugin(source, &["x"]);
+        esm.forms_by_name.insert("camp".into(), 0x200);
+        let ties = [(0x200, 0x201, false), (0x200, 0x202, true), (0x201, 0x203, false)];
+        esm.stage = Arc::new(esm::stage::Stage::sample(&[0x200, 0x201, 0x203], &ties));
+        esm
+    }
+
+    #[test]
+    fn enabling_a_parent_brings_its_followers_and_dismisses_the_others() {
+        let mut machine = Machine::load(&staged("scn S\nshort x\nbegin GameMode\nCamp.Enable\nset x to Camp.GetDisabled\nend\n"));
+        let lit = |m: &Machine| [0x200, 0x201, 0x202, 0x203, 0x999].map(|form| m.is_present(form));
+        assert_eq!(lit(&machine), [false, false, true, false, true], "le plugin dit qui se montre au départ");
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.tick(here());
+        assert_eq!(lit(&machine), [true, true, false, true, true]);
+        assert_eq!(machine.variable(0x100, 0), Value::ZERO);
+        let shown: Vec<(u32, bool)> = machine
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Shown { form, visible } => Some((*form, *visible)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [(0x200, true), (0x201, true), (0x202, false), (0x203, true)]);
+
+        // Et la partie s'en souvient.
+        let mut again = Machine::load(&staged("scn S\nshort x\nbegin GameMode\nend\n"));
+        again.restore(machine.snapshot());
+        assert_eq!(lit(&again), [true, true, false, true, true]);
+    }
+
+    /// Une partie d'avant la régie ne savait pas que les enfants suivent : elle a pu en laisser
+    /// d'allumés sous un parent éteint.
+    #[test]
+    fn an_older_save_puts_followers_back_behind_their_parent() {
+        let mut machine = Machine::load(&staged("scn S\nshort x\nbegin GameMode\nend\n"));
+        for (form, enabled) in [(0x201, true), (0x202, true)] {
+            machine.objects.insert(form, ObjectState { enabled, deleted: false });
+        }
+        let mut old = machine.snapshot();
+        old.staged = false;
+        machine.restore(old);
+        assert_eq!([0x201, 0x202, 0x203].map(|form| machine.is_present(form)), [false, true, false]);
+    }
+
+    /// Un `MoveTo` change de lieu, et la ligne suivante le voit déjà.
+    #[test]
+    fn a_script_sends_someone_to_another_world() {
+        let mut esm = plugin(
+            "scn S\nshort x\nbegin GameMode\nLaPorte.MoveTo Strip 0 0 8\nset x to LaPorte.GetInWorldspace StripWorld\nend\n",
+            &["x"],
+        );
+        esm.forms_by_name.insert("strip".into(), 0x300);
+        esm.forms_by_name.insert("stripworld".into(), 0x400);
+        esm.interiors.insert(0x400, esm::Interior { open: true, ..Default::default() });
+        let at = |place, position| esm::Standing { place, position, yaw: 1.5 };
+        esm.places = Arc::new([(DOOR, at(0, [0.0; 3])), (0x300, at(0x400, [10.0, 20.0, 30.0]))].into());
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        assert!(machine.is_at(DOOR, 0));
+        machine.tick(here());
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
+        assert!(machine.is_at(DOOR, 0x400) && !machine.is_indoors(DOOR));
+        let moved = machine.effects.iter().find_map(|e| match e {
+            Effect::Moved { form, at } => Some((*form, at.place, at.position)),
+            _ => None,
+        });
+        assert_eq!(moved, Some((DOOR, 0x400, [10.0, 20.0, 38.0])));
+        let mut again = Machine::load(&esm);
+        again.restore(machine.snapshot());
+        assert!(again.is_at(DOOR, 0x400));
+    }
+
     /// Ce que la machine doit savoir faire de plus simple : compter, d'une image sur l'autre.
     #[test]
     fn a_gamemode_block_runs_every_frame_and_remembers() {
@@ -1731,7 +1972,7 @@ mod tests {
     /// Une fonction non tenue rend 0 — et le dit une fois, pas à chaque image.
     #[test]
     fn an_unmet_function_answers_zero_and_says_so_once() {
-        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to GetParentRef\nend\n", &["x"]);
+        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to ShowBarterMenu\nend\n", &["x"]);
         let mut machine = Machine::load(&esm);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
 
@@ -1740,7 +1981,7 @@ mod tests {
         }
         assert_eq!(machine.variable(0x100, 0), Value::ZERO);
         assert_eq!(machine.unmet_functions().len(), 1, "signalée une fois pour cinq images");
-        assert!(machine.unmet_functions()[0].contains("getparentref"));
+        assert!(machine.unmet_functions()[0].contains("showbartermenu"));
     }
 
     /// Une quête ne tourne pas à l'image : elle a sa cadence, et `GetSecondsPassed` doit la

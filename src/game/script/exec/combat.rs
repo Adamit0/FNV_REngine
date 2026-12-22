@@ -110,6 +110,16 @@ impl Machine {
         self.max_health(form).unwrap_or(0.)
     }
 
+    /// `ResetHealth` : un vivant retrouve toute sa santé. Un mort reste mort.
+    pub(super) fn reset_health(&mut self, form: u32) {
+        if form == self.player_form {
+            let full = self.combat.player_max;
+            self.player.values.insert(16, full);
+        } else if !self.is_dead(form) {
+            self.combat.health.remove(&form);
+        }
+    }
+
     pub(crate) fn health_fraction(&self, form: u32) -> f32 {
         match self.max_health(form) {
             Some(max) if max > 0. => (self.health_value(form, false) / max).clamp(0., 1.),
@@ -131,9 +141,7 @@ impl Machine {
     }
 
     pub fn is_present(&self, form: u32) -> bool {
-        self.objects
-            .get(&form)
-            .is_none_or(|o| o.enabled && !o.deleted)
+        self.is_enabled(form) && !self.objects.get(&form).is_some_and(|o| o.deleted)
     }
 
     pub fn can_target(&self, form: u32) -> bool {

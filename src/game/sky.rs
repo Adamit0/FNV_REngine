@@ -265,16 +265,7 @@ impl Sky {
     /// réserve à la nuit — en plein midi, avec sa couche de nuages unique dont la texture
     /// `NVWastelandStarfieldSky.dds` n'existe dans aucune archive du jeu.
     pub fn new(esm: &EsmContents, worldspace: u32, wind_range: (f32, f32)) -> Self {
-        let climate = esm.climate_of(worldspace);
-        let pick = |conditional: bool| {
-            climate
-                .weathers
-                .iter()
-                .filter(|entry| (entry.global != 0) == conditional)
-                .find_map(|entry| esm.weathers.get(&entry.weather))
-                .cloned()
-        };
-        let weather = pick(false).or_else(|| pick(true));
+        let (climate, weather) = Self::over(esm, worldspace);
 
         let sky = Self {
             climate,
@@ -305,6 +296,29 @@ impl Sky {
             None => println!("[Ciel] Aucune météo dans le plugin : couleurs de repli."),
         }
         sky
+    }
+
+    fn over(esm: &EsmContents, worldspace: u32) -> (Climate, Option<Weather>) {
+        let climate = esm.climate_of(worldspace);
+        let pick = |conditional: bool| {
+            climate
+                .weathers
+                .iter()
+                .filter(|entry| (entry.global != 0) == conditional)
+                .find_map(|entry| esm.weathers.get(&entry.weather))
+                .cloned()
+        };
+        let weather = pick(false).or_else(|| pick(true));
+        (climate, weather)
+    }
+
+    /// Passe sous le ciel d'un autre monde, sans toucher à l'horloge. Rend `true` si le climat
+    /// change : ses nuages sont alors à charger.
+    pub fn travel(&mut self, esm: &EsmContents, worldspace: u32) -> bool {
+        let (climate, weather) = Self::over(esm, worldspace);
+        let changed = climate.editor_id != self.climate.editor_id;
+        (self.climate, self.weather) = (climate, weather);
+        changed
     }
 
     /// Impose une heure, par exemple pour comparer deux captures au même instant.

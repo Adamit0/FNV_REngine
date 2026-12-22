@@ -633,6 +633,7 @@ mod tests {
         for (form, kind) in [(42, *b"FURN"), (43, *b"CONT")] {
             app.scene.reachables.add(crate::game::activate::Activatable {
                 centre: None,
+                leaf: None,
                 form, kind, position: pos, name: String::new(), open_sound: 0, close_sound: 0, verb: None,
                 teleport: None, item: 0, count: 1,
             });
@@ -677,6 +678,7 @@ mod tests {
         for (form, kind) in [(48, *b"FURN"), (49, *b"CONT")] {
             app.scene.reachables.add(crate::game::activate::Activatable {
                 centre: None,
+                leaf: None,
                 form, kind, position: [0.; 3], name: String::new(), open_sound: 0, close_sound: 0, verb: None,
                 teleport: None, item: 0, count: 1,
             });
@@ -856,12 +858,14 @@ impl App {
                     return Err("cellule intérieure absente".into());
                 }
             } else {
-                let cells = crate::esm::load_groups(
-                    &self.opts.data_path.join(&self.opts.esm),
-                    Some(&[b"CELL"]),
-                )
-                .map_err(err)?;
-                if !cells.interiors.contains_key(&s.cell) {
+                let plugin = self.opts.data_path.join(&self.opts.esm);
+                // Un petit monde comme Freeside, ou une pièce.
+                let known = crate::esm::declares_world(&plugin, s.cell).map_err(err)?
+                    || crate::esm::load_groups(&plugin, Some(&[b"CELL"]))
+                        .map_err(err)?
+                        .interiors
+                        .contains_key(&s.cell);
+                if !known {
                     return Err("cellule intérieure absente".into());
                 }
             }
@@ -914,7 +918,7 @@ impl App {
             }
         }
         if let Some(r) = &mut self.renderer {
-            r.enter(0);
+            r.enter(0, true);
             r.set_shadows(self.opts.shadows);
         }
     }
@@ -971,6 +975,11 @@ impl App {
         self.scene.machine.restore(s.machine);
         if let Some(renderer) = self.renderer.as_mut() {
             self.scene.settle_all_fixtures(renderer);
+        }
+        self.settle_stage(None);
+        let places: Vec<u32> = std::iter::once(0).chain(self.scene.interiors.keys().copied()).collect();
+        for place in places {
+            self.settle_posts(place);
         }
         self.scene.refresh_packages = true;
         // On retrouve la station, pas le curseur du décodeur. La portée est
