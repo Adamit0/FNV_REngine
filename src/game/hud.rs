@@ -263,6 +263,12 @@ impl Hud {
     /// Charge l'écran et crée, à partir de ses modèles, tout ce que le code du jeu y crée.
     pub fn build(tiles: &mut Tiles, esm: &EsmContents) -> Option<Hud> {
         let root = tiles.load_menu("hud_main_menu.xml")?;
+        Some(Self::on_menu(tiles, esm, root, true))
+    }
+
+    /// Les deux écrans incluent HUDTemplates.xml. Le V.A.T.S. reprend les
+    /// jauges et la cible, sans la boussole ni les munitions du jeu libre.
+    pub(super) fn on_menu(tiles: &mut Tiles, esm: &EsmContents, root: TileId, full: bool) -> Self {
         // Les cadres que le code place sur l'écran. Le fichier ne leur donne que leur taille :
         // sans `locus`, ce qu'on y crée se positionnerait depuis le coin du menu, et tout le HUD
         // s'empilerait en haut à gauche.
@@ -287,19 +293,19 @@ impl Hud {
 
         // Les munitions sous la ligne du crochet des points d'action, en miroir de la boussole
         // sous celle des points de vie : un texte du jeu, aligné à droite sur le libellé « PA ».
-        let ammo = action_points.as_ref().and_then(|g| tiles.instantiate(g.rect, "template_justify_right_text"));
+        let ammo = action_points.as_ref().filter(|_| full).and_then(|g| tiles.instantiate(g.rect, "template_justify_right_text"));
         if let Some(ammo) = ammo {
             tiles.set(ammo, "x", ACTION_POINTS_WIDTH - 34.0);
             tiles.set(ammo, "y", AMMO_Y);
             tiles.set(ammo, "alpha", 255.0);
         }
 
-        let weapon = action_points.as_ref().and_then(|g| WeaponPanel::build(tiles, root, g.rect, esm));
+        let weapon = action_points.as_ref().filter(|_| full).and_then(|g| WeaponPanel::build(tiles, root, g.rect, esm));
         let panels = Panels::build(tiles, root, esm);
 
         // La boussole se loge sous la ligne du crochet des points de vie. La bande fait le tour
         // complet de l'horizon : elle doit boucler, d'où la répétition.
-        let compass = health.as_ref().and_then(|g| Compass::build(tiles, g.rect));
+        let compass = health.as_ref().filter(|_| full).and_then(|g| Compass::build(tiles, g.rect));
 
         let reticle_rect = tiles.find(root, "ReticleCenter");
         let reticle = reticle_rect.and_then(|r| tiles.instantiate(r, "template_reticle_center"));
@@ -369,7 +375,7 @@ impl Hud {
         });
 
         let reminder = Panel::build(tiles, root);
-        Some(Hud { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles })
+        Self { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles }
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
