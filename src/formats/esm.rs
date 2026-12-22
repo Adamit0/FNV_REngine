@@ -3831,7 +3831,10 @@ fn decompress(raw: &[u8], out: &mut Vec<u8>) -> Option<()> {
     }
     let expected = u32_at(raw, 0) as usize;
     out.clear();
-    out.reserve(expected);
+    // La taille annoncée n'est qu'un indice. Un en-tête abîmé ne doit pas
+    // réserver jusqu'à 4 Gio avant même d'avoir lu le premier octet. Les
+    // grands records valides grandissent ensuite au fil de la lecture.
+    out.try_reserve(expected.min(64 * 1024)).ok()?;
     // `read_to_end` plutôt que `read_exact` : quelques records de FalloutNV.esm annoncent une
     // taille légèrement différente de ce que produit réellement le flux. Tant qu'on obtient des
     // données exploitables, autant les garder.
@@ -4246,6 +4249,21 @@ mod tests {
         let mut raw = (data.len() as u32).to_le_bytes().to_vec();
         raw.extend(encoder.finish().unwrap());
         raw
+    }
+
+    #[test]
+    fn a_record_grows_with_its_contents_not_with_a_bad_size_hint() {
+        let mut raw = compressed(b"court");
+        raw[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut out = Vec::new();
+        assert!(decompress(&raw, &mut out).is_some());
+        assert_eq!(out, b"court");
+        assert!(out.capacity() < 1024 * 1024);
+
+        // La limite ne porte que sur la réservation initiale.
+        let data = vec![7; 128 * 1024];
+        assert!(decompress(&compressed(&data), &mut out).is_some());
+        assert_eq!(out, data);
     }
 
     #[test]
