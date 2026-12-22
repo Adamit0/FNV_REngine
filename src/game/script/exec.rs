@@ -39,7 +39,7 @@ mod things;
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use slumber::Limp;
-pub use talk::{Menu, Situation, actor_value_code};
+pub use talk::{Menu, Situation, Swing, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
 ///

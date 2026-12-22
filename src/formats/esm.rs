@@ -1146,9 +1146,11 @@ fn parse_item(sig: &[u8], body: &[u8]) -> Option<Item> {
 pub struct Weapon {
     /// Le type d'animation (`DNAM`+0) : 0 mains nues, 1 et 2 corps à corps, 3 et 4 pistolets,
     /// 5 à 7 fusils, 8 poignée, 9 lance-roquettes, au-delà les armes lancées et les mines. C'est
-    /// ce que rend `GetWeaponAnimType`, et le tutoriel de Sunny Smiles n'accepte que les
-    /// valeurs 4 à 8.
+    /// ce que rend `GetWeaponAnimType`, à un près : le jeu y compte à partir de 1.
     pub anim_type: u8,
+    /// L'allonge d'une arme de mêlée (`DNAM`+8), que `fCombatDistance` multiplie : 0,5 pour un
+    /// couteau, 1,3 pour un pieu. Zéro quand le record ne dit rien, comme pour les poings.
+    pub reach: f32,
     /// Dégâts de base d'un projectile.
     pub damage: f32,
     /// Balles par chargeur.
@@ -1203,6 +1205,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     let damage = (data.len() >= 14).then(|| i16::from_le_bytes([data[12], data[13]]) as f32).unwrap_or(0.0);
     Weapon {
         anim_type: byte(dnam, 0),
+        reach: float(8),
         vats_chance: byte(dnam, 40),
         vats_cost: (byte(dnam, 56) & 8 != 0 && dnam.len() >= 72)
             .then(|| f32_at(dnam, 68)).filter(|n| n.is_finite() && *n > 0.),

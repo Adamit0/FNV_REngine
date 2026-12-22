@@ -8,7 +8,7 @@ use super::{
     character::SKILLS,
     script::{self, Machine, point},
 };
-use crate::formats::esm::{EsmContents, vats::Part};
+use crate::formats::esm::{EsmContents, Weapon, vats::Part};
 use crate::render::{camera::Mat4, ui::Rect};
 
 /// Projection dans la portion visible de l'écran, de (0,0) en haut à gauche à (1,1).
@@ -39,19 +39,62 @@ pub fn price(data: &EsmContents, machine: &mut Machine, ap: f32) -> Option<f32> 
     cost::Budget::for_weapon(data, machine, ap).map(|b| b.cost)
 }
 
+/// Le record réservé aux mains vides.
+pub const FISTS: u32 = 0x1f4;
+
+/// Avec quoi le joueur attaque : l'arme équipée, ou ses poings.
+pub fn in_hand(machine: &Machine) -> u32 {
+    match machine.player().weapon {
+        0 => FISTS,
+        weapon => weapon,
+    }
+}
+
+/// Les distances d'un coup, d'un corps à l'autre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach {
+    /// Jusqu'où l'attaque peut se choisir : le joueur s'élance pour la porter.
+    pub strike: f32,
+    /// Où il s'arrête pour frapper.
+    pub stand: f32,
+}
+
+/// L'allonge d'une arme de mêlée, ou rien pour les autres.
+///
+/// L'exécutable garde sa formule. On prend celle que ses réglages dessinent : `fCombatDistance` (128)
+/// fois l'allonge de l'arme, doublée dans le V.A.T.S. par `fVATSMeleeReachMult`. Le joueur s'arrête à
+/// `fVATS…WarpDistanceMult` d'une allonge ordinaire, soit 69 unités pour un poing et 82 pour une
+/// lame. Les animations le confirment : à l'instant du coup, la main est de 46 à 64 unités devant le
+/// corps, et le corps d'en face en fait 24 de rayon.
+pub fn reach(data: &EsmContents, weapon: &Weapon) -> Option<Reach> {
+    let warp = match weapon.anim_type {
+        0 => data.setting("fVATSH2HWarpDistanceMult", 0.27),
+        1 | 2 => data.setting("fVATSMeleeWarpDistanceMult", 0.32),
+        _ => return None,
+    };
+    let span = data.setting("fCombatDistance", 128.) * data.setting("fVATSMeleeReachMult", 2.);
+    let own = if weapon.reach > 0. { weapon.reach } else { 1. };
+    Some(Reach { strike: span * own, stand: span * warp })
+}
+
 pub struct Aim {
     weapon: u32,
     base: f32,
     loss: f32,
+    /// L'allonge d'une arme de mêlée. Au-delà, aucune chance ; en deçà, la distance ne compte pas.
+    pub reach: Option<f32>,
 }
 
 impl Aim {
-    /// Estimation pour une arme de tir. Le plugin fournit la chance du membre et
+    /// Estimation pour l'arme en main. Le plugin fournit la chance du membre et
     /// celle de l'arme, mais pas la formule de l'exécutable. On déduit du total
     /// le rayon du cône de dispersion à cette distance, pondéré par le GMST.
     pub fn new(data: &EsmContents, machine: &mut Machine, skills: &[u8]) -> Option<Self> {
-        let weapon = machine.player().weapon;
+        let weapon = in_hand(machine);
         let gun = data.weapons.get(&weapon)?;
+        if let Some(reach) = reach(data, gun) {
+            return Some(Self { weapon, base: f32::from(gun.vats_chance), loss: 0., reach: Some(reach.strike) });
+        }
         if !(3..=9).contains(&gun.anim_type) {
             return None;
         }
@@ -62,10 +105,13 @@ impl Aim {
         let spread = machine.through_perks(point::SPREAD, gun.min_spread + penalty.max(0.), weapon, 0);
         let degrees = (spread * data.setting("fVATSSpreadMult", 1.1)).clamp(0., 179.);
         let loss = (0.5 * degrees).to_radians().tan() * data.setting("fVATSDistanceFactor", 2.).max(0.);
-        loss.is_finite().then_some(Self { weapon, base: f32::from(gun.vats_chance), loss })
+        loss.is_finite().then_some(Self { weapon, base: f32::from(gun.vats_chance), loss, reach: None })
     }
 
     pub fn estimate(&self, machine: &mut Machine, target: u32, part: &Part, distance: f32) -> u8 {
+        if self.reach.is_some_and(|reach| distance > reach) {
+            return 0;
+        }
         let chance = f32::from(part.chance);
         // Les hologrammes invulnérables déclarent zéro. Une arme précise
         // ne les rend pas vulnérables.
@@ -143,7 +189,7 @@ pub enum Refusal {
     LowPoints,
     NoAmmo,
     NoChance,
-    /// Mains nues, armes de mêlée et de jet : le moteur ne sait pas encore les jouer ici.
+    /// Armes de jet et mines : le moteur ne sait pas encore les jouer ici.
     NoGun,
 }
 
@@ -370,7 +416,7 @@ mod tests {
     #[test]
     fn absolute_chance_and_ceiling() {
         let mut m = Machine::load(&EsmContents::default());
-        let aim = Aim { weapon: 7, base: 20., loss: 0.01 };
+        let mut aim = Aim { weapon: 7, base: 20., loss: 0.01, reach: None };
         let mut part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 1, value: 25, health: 20, chance: 80, absolute: false };
         assert_eq!(aim.estimate(&mut m, 1, &part, 10.), 95);
         assert_eq!(aim.estimate(&mut m, 1, &part, 2000.), 80);
@@ -381,5 +427,20 @@ mod tests {
         part.absolute = true;
         assert_eq!(aim.estimate(&mut m, 1, &part, 1.), 80);
         assert_eq!(aim.estimate(&mut m, 1, &part, 9999.), 80);
+        // Une lame ne perd rien avec la distance, mais ne va pas plus loin que son allonge.
+        (aim.loss, aim.reach, part.absolute) = (0., Some(256.), false);
+        part.chance = 50;
+        assert_eq!([10., 256., 257.].map(|far| aim.estimate(&mut m, 1, &part, far)), [70, 70, 0]);
+    }
+
+    #[test]
+    fn a_blow_reaches_further_than_where_it_lands() {
+        let data = EsmContents::default();
+        let of = |anim_type, reach_| reach(&data, &Weapon { anim_type, reach: reach_, ..Default::default() });
+        assert_eq!(of(0, 0.).unwrap().strike, 256., "les poings n'ont pas d'allonge écrite");
+        assert!((of(0, 0.).unwrap().stand - 69.12).abs() < 0.01);
+        assert_eq!(of(1, 0.5).unwrap().strike, 128.);
+        assert!((of(2, 1.2).unwrap().stand - 81.92).abs() < 0.01);
+        assert_eq!(of(3, 1.), None);
     }
 }

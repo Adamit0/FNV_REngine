@@ -174,9 +174,11 @@ impl App {
         let mut targets = Vec::new();
         for (form, name, bones) in poses {
             let mut limbs = Vec::new();
+            // Un coup se mesure d'un corps à l'autre, une balle de l'œil au membre.
+            let apart = aim.as_ref().and_then(|a| a.reach).map(|_| self.apart(form));
             for (part, position) in bones {
                 let Some(distance) = self.visible_distance(eye, position) else { continue };
-                let chance = aim.as_ref().map(|a| a.estimate(&mut self.scene.machine, form, part, distance));
+                let chance = aim.as_ref().map(|a| a.estimate(&mut self.scene.machine, form, part, apart.unwrap_or(distance)));
                 let condition = self.scene.machine.limb(form, u32::from(part.value)) / 100.;
                 limbs.push(Limb { name: part.name.clone(), kind: part.kind, world: position, point: [0.5; 2], chance, condition });
             }
@@ -191,6 +193,17 @@ impl App {
         let ap = self.scene.machine.action_points();
         view.price(&data, &mut self.scene.machine, ap);
         Some(view)
+    }
+
+    /// Ce qui sépare le joueur d'un habitant au sol, ou l'infini s'ils ne sont pas au même niveau.
+    pub(crate) fn apart(&self, form: u32) -> f32 {
+        /// De quoi se battre dans un escalier, pas d'un étage à l'autre.
+        const LEVEL: f32 = 90.;
+        let [x, y, z] = self.player.feet;
+        match self.residents().into_iter().find(|&(id, _)| id == form) {
+            Some((_, at)) if (at[2] - z).abs() <= LEVEL => (at[0] - x).hypot(at[1] - y),
+            _ => f32::INFINITY,
+        }
     }
 
     /// Comme un tir, le rayon s'arrête au premier mur ou à la première crête.
@@ -277,7 +290,7 @@ impl App {
                     Refusal::LowPoints => format!("{} {}", text("sStatsAP", "PA"), text("sVATSMessageLowAP", "Limités").to_lowercase()),
                     Refusal::NoAmmo => text("sVATSMessageNoAmmo", "Vous n'avez pas assez de munitions."),
                     Refusal::NoChance => text("sVATSMessageZeroChance", "Aucune chance de frapper."),
-                    Refusal::NoGun => "il faut une arme à feu en main".into(),
+                    Refusal::NoGun => "les armes de jet ne s'y utilisent pas encore".into(),
                 };
                 self.console.print(format!("V.A.T.S. — {reason}"));
             }

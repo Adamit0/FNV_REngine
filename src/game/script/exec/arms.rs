@@ -102,6 +102,35 @@ impl Machine {
         self.apply_impact(target, attacker, weapon)
     }
 
+    /// `GetWeaponAnimType` : 1 pour les poings, 4 pour un pistolet. C'est le type du record, plus un.
+    ///
+    /// Les aptitudes le montrent : « As de la gâchette » demande 4 et ne vaut que pour les armes de
+    /// poing, « Super Slam » 3 et les armes de mêlée à deux mains. L'arbre des gestes du V.A.T.S.
+    /// range de même ses coups de poing sous 1.
+    pub(super) fn weapon_kind(&self, who: u32) -> f32 {
+        let weapon = if who == self.player_form { self.player.weapon } else { who };
+        match self.weapon_specs.get(&weapon) {
+            Some(specs) => f32::from(specs.0) + 1.0,
+            None if weapon == 0 => 1.0,
+            None => 0.0,
+        }
+    }
+
+    /// Ce que le corps ajoute aux dégâts d'une arme de mêlée : la force pour une lame ou une masse,
+    /// la compétence « Mains nues » pour un poing. C'est tout ce que font des poings vides, dont le
+    /// record vaut zéro.
+    pub fn brawn(&self, weapon: u32) -> f32 {
+        const STRENGTH: u32 = 5;
+        const UNARMED: u32 = 45;
+        let setting = |name: &str| self.settings.get(name).copied().unwrap_or(0.0);
+        let value = |code: u32| self.player.values.get(&code).copied().unwrap_or(0.0).max(0.0);
+        match self.weapon_specs.get(&weapon).map(|s| s.0) {
+            Some(0) => setting("favdunarmeddamagebase") + setting("favdunarmeddamagemult") * value(UNARMED),
+            Some(1 | 2) => setting("favdmeleedamagestrengthoffset") + setting("favdmeleedamagestrengthmult") * value(STRENGTH),
+            _ => 0.0,
+        }
+    }
+
     /// Les fonctions de script des armes. Seul le joueur en tient une pour l'instant.
     pub(super) fn call_arms(&mut self, func: Func, on: u32, values: &[Value]) -> Value {
         let player = on == self.player_form;
@@ -109,11 +138,7 @@ impl Machine {
         match func {
             Func::IsWeaponOut => Value::of(player && self.player.weapon_out),
             Func::GetWeaponAnimType => {
-                let anim = match player {
-                    true => self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.0),
-                    false => 0,
-                };
-                Value::Number(f32::from(anim))
+                Value::Number(if player { self.weapon_kind(on) } else { 0.0 })
             }
             // L'état de l'arme tenue, en pour cent. Le moteur n'use pas encore les armes : elles
             // sont toutes neuves. Rendre 0, comme une fonction inconnue, ferait croire au script
@@ -230,5 +255,56 @@ mod tests {
         // Une même bouteille ne compte qu'une fois (`bDoneOnce`).
         machine.hit(bottles[2].form_id, player, rifle);
         assert!(done(&machine), "trois bouteilles touchées valident l'objectif");
+    }
+
+    #[test]
+    fn weapon_kinds_count_from_one_and_muscle_adds_to_blows_only() {
+        let mut data = crate::formats::esm::EsmContents::default();
+        for (form, anim_type) in [(1, 0), (2, 2), (3, 3)] {
+            data.weapons.insert(form, crate::formats::esm::Weapon { anim_type, damage: 10., ..Default::default() });
+        }
+        let mut m = Machine::load(&data);
+        for (name, value) in [("favdunarmeddamagebase", 0.5), ("favdunarmeddamagemult", 0.05), ("favdmeleedamagestrengthmult", 0.5)] {
+            m.settings.insert(name.into(), value);
+        }
+        m.player.values.insert(45, 40.);
+        m.player.values.insert(5, 6.);
+        let mut kind = |weapon| {
+            m.equip_weapon(weapon);
+            m.weapon_kind(m.player_form)
+        };
+        assert_eq!([0, 1, 2, 3].map(&mut kind), [1., 1., 3., 4.]);
+        assert_eq!([1, 2, 3].map(|weapon| m.brawn(weapon)), [2.5, 3., 0.]);
+    }
+
+    /// Chaque arme de mêlée trouve un geste, bas ou au corps, dont l'animation dit quand elle touche.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_blows_have_a_gesture_that_lands() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let bones = vfs.read(crate::render::world::SKELETON_MESH).unwrap();
+        let skeleton = crate::formats::nif::parse_skeleton(&bones).unwrap();
+        let mut m = Machine::load(&esm);
+        let mut path = |weapon: u32, height: f32, draw: f32| {
+            let swing = super::super::Swing { weapon, height, ..Default::default() };
+            let idle = m.vats_swing(&esm.gestures, &swing, &mut || draw).unwrap();
+            let path = esm.gestures.idles[&idle].path.clone();
+            let clip = crate::game::animator::read_clip(&vfs, &skeleton, &path).unwrap();
+            assert!((0.2..2.).contains(&clip.hit()), "{path} : {}", clip.hit());
+            path.to_lowercase().rsplit('_').next().unwrap().to_owned()
+        };
+        let fists = crate::game::vats::FISTS;
+        assert_eq!(path(fists, 100., 0.1), "midsection.kf");
+        assert_eq!(path(fists, 30., 0.9), "low.kf");
+        assert_eq!(path(esm.forms_by_name["weapripper"], 30., 0.5), "ripperlow.kf");
+        assert_eq!(path(esm.forms_by_name["weappowerfist"], 100., 0.1), "powerfistmid.kf");
+        for name in ["weapknife", "weapbaseballbat", "weapsupersledge", "weapbrassknuckles"] {
+            for height in [30., 100.] {
+                for draw in [0.1, 0.3, 0.6, 0.9] {
+                    path(esm.forms_by_name[name], height, draw);
+                }
+            }
+        }
     }
 }

@@ -8,7 +8,7 @@
 //! lecteur d'animation reçoit sa vraie vitesse, la direction de son pas par rapport au regard, et
 //! sa vitesse de rotation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::shaders::{self, ModelVertex};
@@ -54,6 +54,8 @@ pub struct Avatar {
     /// Les gestes d'attaque, et l'arme pour laquelle ils ont été lus.
     attacks: Option<(u32, Vec<Arc<Clip>>)>,
     blows: usize,
+    /// Les coups du V.A.T.S. déjà lus, par fichier.
+    swings: HashMap<String, Option<Arc<Clip>>>,
     /// La bouche de l'arme dans le monde, à la dernière pose montrée.
     muzzle: Option<[f32; 3]>,
 }
@@ -77,6 +79,7 @@ impl Avatar {
             weapon_parts: 0,
             attacks: None,
             blows: 0,
+            swings: HashMap::new(),
             muzzle: None,
         }
     }
@@ -231,6 +234,22 @@ impl Avatar {
         let (_, clips) = self.attacks.as_ref()?;
         let clip = clips.get(self.blows % clips.len().max(1))?.clone();
         self.blows += 1;
+        let timing = (clip.hit(), clip.animation.duration());
+        animator.perform(clip);
+        Some(timing)
+    }
+
+    /// Joue un geste nommé par le plugin : un coup du V.A.T.S. Rend les mêmes instants.
+    pub fn swing(&mut self, vfs: &VirtualFileSystem, path: &str) -> Option<(f32, f32)> {
+        let (rig, animator) = (self.rig.as_ref()?, self.animator.as_mut()?);
+        let clip = match self.swings.get(path) {
+            Some(clip) => clip.clone(),
+            None => {
+                let clip = animator::read_clip(vfs, &rig.skeleton, path).map(Arc::new);
+                self.swings.insert(path.to_owned(), clip.clone());
+                clip
+            }
+        }?;
         let timing = (clip.hit(), clip.animation.duration());
         animator.perform(clip);
         Some(timing)

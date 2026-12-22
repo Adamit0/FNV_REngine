@@ -10,6 +10,10 @@
 //! V.A.T.S., où la dispersion de l'arme n'est comptée que dans cette chance. Celles qui manquent
 //! passent à côté et s'arrêtent où elles peuvent, décor ou voisin. Chaque attaque paie ses PA et
 //! ses munitions au moment où elle part : une cible morte entre-temps ne coûte rien.
+//!
+//! Un coup se porte de près. Le joueur s'élance pendant que son bras s'arme, et arrive à portée quand
+//! le geste touche ; il reste ensuite là où il a frappé. Le geste vient de l'arbre du plugin, qui
+//! baisse le bras pour une jambe et sépare le poing du gantelet.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -20,7 +24,8 @@ use crate::formats::esm::cameras::{Moment, Shot, Who};
 use crate::formats::esm::dialogue::Condition;
 use crate::formats::esm::{Weapon, vats::Part};
 use crate::formats::nif::camera::Path;
-use crate::game::vats::{Order, rounds};
+use crate::game::script::Swing;
+use crate::game::vats::{self, Order, rounds};
 use crate::hostiles::roll;
 use crate::render::camera::vec3_dot;
 
@@ -34,6 +39,9 @@ const AIMING: f32 = 0.35;
 const LATEST: f32 = 2.2;
 /// Entre deux balles d'une rafale, en temps réel : plus court, elles se confondraient.
 const BURST_GAP: f32 = 0.16;
+/// Un coup siffle un peu avant de toucher, dans le temps du corps. Les séquences placent leur repère
+/// `Sound` de 0,07 à 0,17 s avant `Hit`.
+const WHOOSH: f32 = 0.13;
 
 type Point = [f32; 3];
 
@@ -64,6 +72,9 @@ struct Attack {
     body: f32,
     /// Quand le geste lâche son coup, dans le temps du tireur.
     release: f32,
+    /// Où s'arrêter devant la cible, pour un coup ; et si son sifflement est parti.
+    stand: Option<f32>,
+    whooshed: bool,
     /// Une ligne par coup de détente : lesquels de ses projectiles touchent.
     volleys: VecDeque<Vec<bool>>,
     next: f32,
@@ -84,6 +95,8 @@ pub(crate) struct Playback {
     /// La dernière image filmée : position, regard, haut.
     view: Option<[Point; 3]>,
     count: u32,
+    /// Le geste du dernier coup, que le jeu ne répète pas.
+    swing: u32,
 }
 
 impl Playback {
@@ -92,8 +105,14 @@ impl Playback {
     }
 
     pub(crate) fn pace(&self) -> Pace {
-        match self.attack.as_ref().and_then(|a| a.reels.get(a.current)) {
-            Some(Reel { shot, .. }) => Pace { world: shot.world * shot.target, body: shot.world * shot.player },
+        match self.attack.as_ref().and_then(|a| Some((a, a.reels.get(a.current)?))) {
+            Some((attack, Reel { shot, .. })) => {
+                let body = shot.world * shot.player;
+                // Un coup s'arme bien plus longtemps qu'une détente ne se presse : au centième de la
+                // vitesse, il n'arriverait jamais. Il part à temps, quitte à ralentir moins.
+                let least = if attack.stand.is_some() && attack.landed.is_none() { attack.release / LATEST } else { 0. };
+                Pace { world: shot.world * shot.target, body: body.max(least) }
+            }
             None => Pace { world: 0.3, body: 1. },
         }
     }
@@ -148,7 +167,7 @@ impl Attack {
     fn fires(&self) -> bool {
         !self.volleys.is_empty()
             && match self.landed {
-                None => self.real >= LATEST || self.real >= AIMING && self.body >= self.release,
+                None => self.real >= LATEST && self.stand.is_none() || self.real >= AIMING && self.body >= self.release,
                 Some(since) => since >= self.next,
             }
     }
@@ -177,9 +196,9 @@ impl App {
             while let Some(order) = play.orders.pop_front() {
                 if let Some(attack) = self.begin_attack(order, &mut play) {
                     self.enter_shot(None, &attack.reels[0].shot);
+                    self.film_reel(&attack, &mut play);
                     play.attack = Some(attack);
                     self.playback = Some(play);
-                    self.film_attack();
                     return;
                 }
             }
@@ -216,9 +235,27 @@ impl App {
             self.playback = Some(play);
             return;
         }
+        self.film_reel(&attack, &mut play);
+        self.lunge(&mut attack, body);
         play.attack = Some(attack);
         self.playback = Some(play);
-        self.film_attack();
+    }
+
+    /// Rapproche le joueur pendant que le coup s'arme. Le corps se dessine à l'image suivante, après
+    /// que le décor l'a retenu.
+    fn lunge(&mut self, attack: &mut Attack, body: f32) {
+        let Some(stand) = attack.stand.filter(|_| attack.landed.is_none()) else { return };
+        if !attack.whooshed && attack.body + WHOOSH >= attack.release {
+            attack.whooshed = true;
+            let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
+            let weapon = self.scene.contents.weapons.get(&vats::in_hand(&self.scene.machine));
+            let sound = weapon.map_or(0, |w| if w.sound_3d != 0 { w.sound_3d } else { w.sound_2d });
+            self.audio.play_at(sound, chest);
+        }
+        let Some((_, there)) = self.residents().into_iter().find(|&(id, _)| id == attack.order.form) else { return };
+        // Le pas porte jusqu'au dernier dixième du geste.
+        let left = (attack.release * 0.9 - (attack.body - body)).max(0.);
+        self.player.feet = approach(self.player.feet, there, stand, body, left);
     }
 
     /// L'effet d'image du plan remplace celui du précédent.
@@ -275,13 +312,19 @@ impl App {
             return None;
         }
         let data = self.scene.contents.clone();
-        let form = self.scene.machine.player().weapon;
+        let form = vats::in_hand(&self.scene.machine);
         let weapon = data.weapons.get(&form)?;
+        let reach = vats::reach(&data, weapon);
+        // La cible a pu s'éloigner depuis le choix. L'élan rattrape un peu, pas une fuite.
+        if reach.is_some_and(|r| self.apart(order.form) > r.strike * 1.25) {
+            println!("[V.A.T.S.] {} est hors de portée : attaque annulée.", order.name);
+            return None;
+        }
         let body = data.resolved_actor(self.scene.machine.base_of(order.form))?.body_data;
         let part = data.body_parts.get(&body)?.iter().find(|p| p.kind == order.kind)?.clone();
         let points = self.scene.machine.action_points();
         let cost = crate::game::vats::price(&data, &mut self.scene.machine, points)?;
-        let (_, heart) = self.limb_place(order.form, &part.bone)?;
+        let (limb, heart) = self.limb_place(order.form, &part.bone)?;
 
         let seed = self.scene.machine.clock().to_bits() ^ order.form.rotate_left(7) ^ play.count.wrapping_mul(0x9E37);
         let volleys: VecDeque<Vec<bool>> = (0..rounds(weapon))
@@ -296,21 +339,41 @@ impl App {
         play.yaw = (heart[1] - feet[1]).atan2(heart[0] - feet[0]);
         play.target = Some(heart);
         self.avatar.face_now();
-        let reels = self.choose_reels(&order, weapon, form, hits, lift(feet, CORE), heart, seed);
+        // Un coup se filme d'où il sera porté.
+        let there = self.residents().into_iter().find(|&(id, _)| id == order.form)?.1;
+        let spot = reach.map_or(feet, |r| approach(feet, there, r.stand, 1., 0.));
+        let damage = hits as f32 * (weapon.damage + self.scene.machine.brawn(form));
+        let fatal = damage >= self.scene.machine.health_fraction(order.form) * 100.;
+        let reels = self.choose_reels(&order, weapon, form, hits, fatal, lift(spot, CORE), heart, seed);
         let vfs = self.vfs.clone()?;
-        let release = self.avatar.attack(&vfs, &data).map_or(0., |(hit, _)| hit);
+        let mut swing = None;
+        if reach.is_some() {
+            let blow = Swing { weapon: form, target: order.form, height: limb[2] - there[2], fatal, last: play.swing };
+            let mut draws = 0;
+            let mut draw = || {
+                draws += 1;
+                roll(seed ^ 0xB10, draws)
+            };
+            if let Some(idle) = self.scene.machine.vats_swing(&data.gestures, &blow, &mut draw) {
+                play.swing = idle;
+                let path = &data.gestures.idles[&idle].path;
+                println!("[V.A.T.S.] Geste : {path}.");
+                swing = self.avatar.swing(&vfs, path);
+            }
+        }
+        let release = swing.or_else(|| self.avatar.attack(&vfs, &data)).map_or(0., |(hit, _)| hit);
         println!(
-            "[V.A.T.S.] {} : {}, {} % — {hits} projectile(s) au but ; caméra {}.",
-            order.name, order.limb, order.chance, reels[0].shot.model,
+            "[V.A.T.S.] {} : {}, {} % — {hits} {} au but ; caméra {}.",
+            order.name, order.limb, order.chance, if reach.is_some() { "coup" } else { "projectile(s)" }, reels[0].shot.model,
         );
         let (shown, film, real, body, next) = (0., 0., 0., 0., 0.);
-        Some(Attack { order, part, cost, reels, current: 0, shown, film, real, body, release, volleys, next, landed: None })
+        Some(Attack { order, part, cost, reels, current: 0, shown, film, real, body, release, stand: reach.map(|r| r.stand), whooshed: false, volleys, next, landed: None })
     }
 
     /// Interroge l'arbre des caméras. Un plan bouché par un mur laisse la place au suivant ; s'il
     /// n'en reste aucun, une vue par-dessus l'épaule.
     fn choose_reels(
-        &self, order: &Order, weapon: &Weapon, form: u32, hits: usize, from: Point, to: Point, seed: u32,
+        &self, order: &Order, weapon: &Weapon, form: u32, hits: usize, fatal: bool, from: Point, to: Point, seed: u32,
     ) -> Vec<Reel> {
         let machine = &self.scene.machine;
         let data = &self.scene.contents;
@@ -319,7 +382,6 @@ impl App {
         // La place libre d'un côté, jusqu'à dix mètres.
         let room = |at: Point, way: Point| solid.ray(at, way, 700.).unwrap_or(700.);
         let sides = [right, right.map(|v| -v), ahead.map(|v| -v), ahead];
-        let fatal = hits as f32 * weapon.damage >= machine.health_fraction(order.form) * 100.;
         let mut draws = 0;
         let mut value = |condition: &Condition| {
             let [what, which] = condition.params;
@@ -386,20 +448,23 @@ impl App {
     /// Un coup de détente. Rend `false` si le chargeur est vide.
     fn fire_volley(&mut self, attack: &mut Attack, count: u32) -> bool {
         let Some(volley) = attack.volleys.pop_front() else { return false };
-        let form = self.scene.machine.player().weapon;
+        let form = vats::in_hand(&self.scene.machine);
         let data = self.scene.contents.clone();
         let Some(weapon) = data.weapons.get(&form) else { return false };
+        let blow = attack.stand.is_some();
         let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
         if weapon.ammo != 0 && !self.scene.machine.spend(weapon.ammo_use) {
             self.audio.play_at(weapon.sound_empty, chest);
             return false;
         }
         let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
-        let muzzle = self.avatar.muzzle();
+        let muzzle = self.avatar.muzzle().filter(|_| !blow);
         let from = muzzle.unwrap_or(chest);
-        let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
-        self.audio.play_at(sound, from);
-        self.resident_muzzle(muzzle, chest, limb);
+        if !blow {
+            let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
+            self.audio.play_at(sound, from);
+            self.resident_muzzle(muzzle, chest, limb);
+        }
 
         let player = self.scene.machine.player_form();
         let way = unit(sub(limb, from));
@@ -413,6 +478,10 @@ impl App {
                 }
                 let struck = Struck::Reference(attack.order.form, length(sub(limb, from)));
                 self.show_impact(from, way, &struck);
+                continue;
+            }
+            // Un coup manqué ne va nulle part.
+            if blow {
                 continue;
             }
             // À côté : assez loin du corps pour que l'œil ne s'y trompe pas.
@@ -431,8 +500,7 @@ impl App {
     }
 
     /// Place la caméra du plan en cours.
-    fn film_attack(&mut self) {
-        let Some(attack) = self.playback.as_ref().and_then(|p| p.attack.as_ref()) else { return };
+    fn film_reel(&mut self, attack: &Attack, play: &mut Playback) {
         let (reel, film) = (attack.reels[attack.current].clone(), attack.film);
         let (form, bone) = (attack.order.form, attack.part.bone.clone());
         let Some((limb, heart)) = self.limb_place(form, &bone) else { return };
@@ -449,9 +517,7 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         renderer.set_field_of_view((half.atan() * 2.).to_degrees());
         renderer.set_camera_view(eye, forward, top);
-        if let Some(play) = &mut self.playback {
-            play.view = Some([eye, forward, top]);
-        }
+        play.view = Some([eye, forward, top]);
     }
 
     /// Entre deux attaques la dernière image reste ; avant la première, celle du choix des cibles.
@@ -470,6 +536,18 @@ impl App {
             None => eye,
         }
     }
+}
+
+/// Avance vers `there` jusqu'à `stand` unités, au rythme qui y mène en `left` secondes. Ne recule
+/// jamais. La hauteur suit : on frappe au niveau de la cible.
+fn approach(feet: Point, there: Point, stand: f32, dt: f32, left: f32) -> Point {
+    let way = sub(there, feet);
+    let far = way[0].hypot(way[1]);
+    if far <= stand || dt <= 0. {
+        return feet;
+    }
+    let part = (dt / left.max(dt)).min(1.) * (far - stand) / far;
+    along(feet, way, part)
 }
 
 /// Le plan de secours, quand tous les autres sont bouchés.
@@ -560,7 +638,7 @@ mod tests {
         let part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 0, value: 26, health: 20, chance: 50, absolute: false };
         let order = Order { form: 1, name: String::new(), limb: String::new(), kind: 0, chance: 50 };
         Attack {
-            order, part, cost: 17., reels, current: 0, shown: 0., film: 0., real: 0., body: 0., release: 0.2,
+            order, part, cost: 17., reels, current: 0, shown: 0., film: 0., real: 0., body: 0., release: 0.2, stand: None, whooshed: false,
             volleys: vec![vec![true]; volleys].into(), next: BURST_GAP, landed: None,
         }
     }
@@ -586,6 +664,34 @@ mod tests {
         assert!(!slow.fires());
         slow.step(LATEST, 0.01);
         assert!(slow.fires());
+    }
+
+    #[test]
+    fn a_blow_waits_for_its_gesture_and_the_camera_lets_it_arrive() {
+        let slow = Reel { shot: Shot { world: 0.05, player: 1., longest: 5., ..Default::default() }, path: Arc::default() };
+        let mut a = attack(vec![slow], 1);
+        (a.stand, a.release) = (Some(69.), 1.1);
+        a.step(LATEST + 1., 0.5);
+        assert!(!a.fires(), "le poing n'est pas arrivé");
+        let mut play = Playback { attack: Some(a), ..Default::default() };
+        assert!((play.pace().body - 1.1 / LATEST).abs() < 1e-6);
+        let a = play.attack.as_mut().unwrap();
+        a.step(0.1, 0.7);
+        assert!(a.fires());
+        a.landed = Some(0.);
+        assert!((play.pace().body - 0.05).abs() < 1e-6, "le coup porté, le ralenti reprend");
+    }
+
+    #[test]
+    fn the_lunge_ends_at_arms_length_when_the_gesture_does() {
+        let there = [300., 0., 20.];
+        let mut feet = [0.; 3];
+        for step in 0..10 {
+            feet = approach(feet, there, 80., 0.1, 1. - step as f32 * 0.1);
+        }
+        assert!((feet[0] - 220.).abs() < 0.01 && feet[2] > 10., "{feet:?}");
+        assert_eq!(approach(feet, there, 80., 0.1, 0.), feet, "arrivé");
+        assert_eq!(approach([290., 0., 0.], there, 80., 0.1, 1.), [290., 0., 0.], "trop près : on ne recule pas");
     }
 
     #[test]

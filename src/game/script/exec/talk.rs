@@ -333,6 +333,18 @@ pub struct Situation {
     pub last: u32,
 }
 
+/// Un coup que le V.A.T.S. va porter, tel que l'arbre des gestes l'interroge.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Swing {
+    pub weapon: u32,
+    pub target: u32,
+    /// La hauteur du membre visé au-dessus des pieds de la cible.
+    pub height: f32,
+    pub fatal: bool,
+    /// Le geste du coup précédent.
+    pub last: u32,
+}
+
 impl Situation {
     fn answer(&self, condition: &Condition) -> Option<f32> {
         /// Le numéro du menu de dialogue, tel que `MenuMode` le connaît.
@@ -377,11 +389,46 @@ impl Machine {
     /// sans le signaler : ce sont des cas particuliers — une armure assistée, une bière à la main —
     /// et l'arbre finit toujours par le cas général.
     pub fn natural_idle(&mut self, gestures: &Gestures, branch: u32, who: u32, target: u32, at: Situation) -> Option<u32> {
+        self.search_idle(gestures, branch, who, target, &mut |_, c| at.answer(c))
+    }
+
+    /// Le geste d'un coup du V.A.T.S. : bas ou au corps, propre à l'arme, et jamais deux fois le même
+    /// de suite. `roll` tire de 0 à 1.
+    pub fn vats_swing(&mut self, gestures: &Gestures, blow: &Swing, roll: &mut dyn FnMut() -> f32) -> Option<u32> {
+        /// `VATSMeleeAttacks`, la branche de tous ces gestes.
+        const ATTACKS: u32 = 0x1ea38;
+        self.search_idle(gestures, ATTACKS, self.player_form, blow.target, &mut |machine, c| {
+            let [a, b] = c.params;
+            let of = |held: bool| Some(if held { 1.0 } else { 0.0 });
+            let listed = |list: u32, form: u32| of(machine.talk.form_lists.contains(list, form));
+            match c.function {
+                77 => Some((roll() * 100.0).floor()),
+                108 => Some(machine.weapon_specs.get(&blow.weapon).map_or(1.0, |s| f32::from(s.0) + 1.0)),
+                // GetVATSMode : 4, les attaques se jouent.
+                224 => Some(4.0),
+                // GetTargetHeight : la hauteur visée, depuis les pieds de la cible.
+                235 => Some(blow.height),
+                399 => listed(a, blow.weapon),
+                451 => of(blow.last == a),
+                408 => match a {
+                    3 => listed(b, machine.base_of(blow.target)),
+                    11 => of(blow.fatal),
+                    _ => Some(0.0),
+                },
+                _ => None,
+            }
+        })
+    }
+
+    fn search_idle(
+        &mut self, gestures: &Gestures, branch: u32, who: u32, target: u32,
+        answer: &mut dyn FnMut(&Machine, &Condition) -> Option<f32>,
+    ) -> Option<u32> {
         gestures.choose(branch, &mut |conditions| {
             let results: Vec<(bool, bool)> = conditions
                 .iter()
                 .map(|c| {
-                    let value = at.answer(c).or_else(|| self.measure(c, who, target)).unwrap_or(0.0);
+                    let value = answer(self, c).or_else(|| self.measure(c, who, target)).unwrap_or(0.0);
                     (self.compare(c, value), c.or)
                 })
                 .collect();
@@ -748,7 +795,7 @@ impl Machine {
             382 => of(self.player.notes.contains(&a)),
             // GetWeaponAnimType, GetWeaponSkillType, GetEquippedWeaponInList : de l'arme qu'on
             // désigne, ou de celle que tient le joueur.
-            108 => self.weapon_specs.get(&self.weapon_of(who)).map_or(0.0, |s| f32::from(s.0)),
+            108 => self.weapon_kind(who),
             109 => of(self.body.magic.weapon_skills.get(&self.weapon_of(who)) == Some(&a)),
             372 => of(self.talk.form_lists.contains(a, self.weapon_of(who))),
             // GetIsCreatureType.
