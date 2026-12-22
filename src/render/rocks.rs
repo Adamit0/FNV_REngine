@@ -269,11 +269,11 @@ const SHAPES: usize = 3;
 /// Éclat irrégulier : un icosaèdre aplati, bosselé sommet par sommet, le tiers bas enterré. Les
 /// normales par face gardent les cassures franches.
 fn pebble(shape: u32) -> (Vec<ModelVertex>, Vec<u32>) {
-    const T: f32 = 1.618034;
-    const CORNERS: [Vec3; 12] = [
-        [-1., T, 0.], [1., T, 0.], [-1., -T, 0.], [1., -T, 0.],
-        [0., -1., T], [0., 1., T], [0., -1., -T], [0., 1., -T],
-        [T, 0., -1.], [T, 0., 1.], [-T, 0., -1.], [-T, 0., 1.],
+    let phi = (1. + 5.0_f32.sqrt()) / 2.;
+    let vertices: [Vec3; 12] = [
+        [-1., phi, 0.], [1., phi, 0.], [-1., -phi, 0.], [1., -phi, 0.],
+        [0., -1., phi], [0., 1., phi], [0., -1., -phi], [0., 1., -phi],
+        [phi, 0., -1.], [phi, 0., 1.], [-phi, 0., -1.], [-phi, 0., 1.],
     ];
     const FACES: [[usize; 3]; 20] = [
         [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
@@ -281,7 +281,7 @@ fn pebble(shape: u32) -> (Vec<ModelVertex>, Vec<u32>) {
         [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
         [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
     ];
-    let corners: Vec<Vec3> = CORNERS
+    let corners: Vec<Vec3> = vertices
         .iter()
         .enumerate()
         .map(|(i, &c)| {
