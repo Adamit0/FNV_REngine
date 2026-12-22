@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::slumber::Change as Own;
+use super::{limbs::LIMBS, slumber::Change as Own};
 
 use super::super::func::Func;
 use super::super::parse::Event;
@@ -41,6 +41,7 @@ const MAX_RESISTANCE: f32 = 85.0;
 /// Les calculs que les aptitudes savent changer ici, par numéro de point d'entrée.
 pub mod point {
     pub const WEAPON_DAMAGE: u8 = 0;
+    pub const LIMB_DAMAGE: u8 = 6;
     // Valeurs PERK distinctes : Tir rapide augmente la dispersion en abaissant
     // la chance de toucher dans le V.A.T.S. Discipline fait l'inverse.
     pub const TO_HIT: u8 = 8;
@@ -244,6 +245,7 @@ impl Machine {
     /// Hardcore (73 à 75) n'existent pas encore.
     fn change(&mut self, value: u32, by: f32) {
         match value {
+            _ if LIMBS.contains(&value) => self.change_limb(self.player_form, value, Own::Heal(by)),
             HEALTH => {
                 let health = self.health_value(self.player_form, false);
                 // Un mort ne se soigne pas.
@@ -393,6 +395,7 @@ impl Machine {
     /// Une caractéristique du joueur en ce moment. Le karma et l'expérience ont leur propre compteur.
     pub(super) fn player_value(&self, code: u32) -> f32 {
         match code {
+            _ if LIMBS.contains(&code) => self.player.limb(code),
             23 => self.player.karma as f32,
             24 => self.player.xp as f32,
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
@@ -400,6 +403,9 @@ impl Machine {
     }
 
     pub(super) fn permanent(&self, code: u32) -> f32 {
+        if LIMBS.contains(&code) {
+            return 100.;
+        }
         self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or(0.0)
     }
 
@@ -622,7 +628,11 @@ impl Machine {
                     _ => Own::Heal(-num(1).abs()),
                 };
                 if let Some(code) = code {
-                    self.change_own(on, code, change);
+                    if LIMBS.contains(&code) {
+                        self.change_limb(on, code, change);
+                    } else {
+                        self.change_own(on, code, change);
+                    }
                 }
             }
             // Les autres habitants n'ont ni aptitudes ni effets en cours.
@@ -661,6 +671,10 @@ impl Machine {
                 match func {
                     Func::RestoreAV => self.change(code, num(1).abs()),
                     Func::DamageActorValue => self.change(code, -num(1).abs()),
+                    _ if LIMBS.contains(&code) => {
+                        let change = if func == Func::ModAV { Own::Add(num(1)) } else { Own::Set(num(1)) };
+                        self.change_limb(on, code, change);
+                    }
                     // Le S.P.E.C.I.A.L. et les compétences appartiennent à la fiche : un implant y reste.
                     _ if matches!(code, 5..=11 | 32..=45) => {
                         let by = if matches!(func, Func::SetAV | Func::ForceAV) { num(1) - self.permanent(code) } else { num(1) };

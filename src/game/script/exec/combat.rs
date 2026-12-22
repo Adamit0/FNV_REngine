@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Combat {
     pub(super) health: HashMap<u32, f32>,
+    pub(super) limbs: HashMap<u32, [f32; 7]>,
     /// Les points de vie que le joueur a pris à chacun.
     pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
@@ -27,6 +28,7 @@ impl Combat {
     pub(super) fn new(esm: &EsmContents) -> Self {
         Self {
             health: HashMap::new(),
+            limbs: HashMap::new(),
             dealt: HashMap::new(),
             level: 1,
             player_max: 0.,
@@ -112,6 +114,9 @@ impl Machine {
 
     /// `ResetHealth` : un vivant retrouve toute sa santé. Un mort reste mort.
     pub(super) fn reset_health(&mut self, form: u32) {
+        if !self.is_dead(form) {
+            self.mend_limbs(form);
+        }
         if form == self.player_form {
             let full = self.combat.player_max;
             self.player.values.insert(16, full);
@@ -154,29 +159,28 @@ impl Machine {
         self.effects.push(Effect::Message(line));
     }
 
-    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) {
-        // App::fire appelle hit par projectile. TODO : localisation.
+    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32) -> f32 {
         let mut damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
         if attacker == self.player_form {
             damage *= self.weapon_skill_factor(weapon);
             damage = self.through_perks(super::point::WEAPON_DAMAGE, damage, weapon, target);
         }
-        self.apply_damage(target, attacker, damage);
+        self.apply_damage(target, attacker, damage)
     }
 
     /// Un coup porté par un habitant : son arme, ou ses crocs quand `weapon` vaut 0, avec les
     /// dégâts que le moteur a comptés. Les blocs `OnHit` et `OnHitWith` partent comme pour un
     /// tir du joueur.
-    pub fn strike(&mut self, target: u32, attacker: u32, weapon: u32, damage: f32) {
+    pub fn strike(&mut self, target: u32, attacker: u32, weapon: u32, damage: f32) -> f32 {
         if !self.can_target(target) {
-            return;
+            return 0.;
         }
         self.budget = self.budget.max(1);
         self.fire_matching(target, Event::OnHit, attacker, attacker);
         if weapon != 0 {
             self.fire_matching(target, Event::OnHitWith, weapon, attacker);
         }
-        self.apply_damage(target, attacker, damage);
+        self.apply_damage(target, attacker, damage)
     }
 
     /// Ce qu'il reste d'un projectile de `damage` une fois l'armure du joueur traversée.
@@ -184,15 +188,15 @@ impl Machine {
         through_armor(damage * self.damage_resisted(), self.player_threshold(), self.combat.min_damage)
     }
 
-    fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) {
+    fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) -> f32 {
         if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
-            return;
+            return 0.;
         }
         let threshold = self.facts_of(target).map_or(0., |f| f.threshold);
         let damage = through_armor(damage, threshold, self.combat.min_damage);
         let hp = self.health_value(target, false);
         if hp <= 0. {
-            return;
+            return 0.;
         }
         if attacker == self.player_form {
             *self.combat.dealt.entry(target).or_default() += damage.min(hp);
@@ -215,6 +219,7 @@ impl Machine {
         if attacker != 0 && self.can_target(target) {
             self.start_combat(target, attacker);
         }
+        damage.min(hp)
     }
 
     /// Ceux qui se battent, et contre qui : `(acteur, cible)`, dans un ordre stable.
@@ -306,6 +311,7 @@ impl Machine {
             && self.max_health(target).is_some_and(|v| v > 0.)
         {
             self.combat.health.remove(&target);
+            self.mend_limbs(target);
             self.combat_log(format!("{target:08X} revient à la vie."));
         }
     }
@@ -470,8 +476,17 @@ mod tests {
         );
         esm.actors.insert(BASE, Actor { inventory: vec![VEST], ..npc() });
         let mut m = Machine::load(&esm);
-        m.strike(TARGET, m.player_form(), 0, 5.);
+        let damage = m.strike(TARGET, m.player_form(), 0, 5.);
+        assert_eq!(damage, 2.);
+        let arm = crate::formats::esm::vats::Part {
+            name: String::new(), bone: String::new(), root: String::new(),
+            kind: 3, value: 27, health: 50, chance: 45, absolute: false,
+        };
+        m.wound(TARGET, &arm, damage, 0, m.player_form());
         assert_eq!(m.health_value(TARGET, false), 6., "8 PV, 5 de dégâts moins 3 de seuil");
+        assert_eq!(m.limb(TARGET, 27), 50., "les 2 dégâts retirent la moitié des 4 PV du bras");
+        assert_eq!(m.limb(TARGET, 28), 100.);
+        assert_eq!(m.limb(SECOND, 27), 100.);
     }
 
     #[test]
@@ -496,6 +511,107 @@ mod tests {
         esm.faction_reactions.insert((55, 44), 1);
         let m = Machine::load(&esm);
         assert!(m.hostile_to(TARGET, m.player_form()));
+    }
+
+    #[test]
+    fn an_impact_counts_the_projectile_only_once_and_skips_invalid_parts() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\ndamageav leftmobilitycondition 10\nend");
+        let p = m.player_form();
+        let dealt = m.hit(TARGET, p, GUN);
+        assert_eq!(dealt, 4.);
+        assert_eq!(m.health_value(TARGET, false), 4.);
+        assert_eq!(m.limb(TARGET, 29), 90., "le script OnHit a déjà blessé la jambe");
+        let mut leg = crate::formats::esm::vats::Part {
+            name: String::new(), bone: String::new(), root: String::new(),
+            kind: 5, value: 29, health: 0, chance: 40, absolute: false,
+        };
+        m.wound(TARGET, &leg, dealt, GUN, p);
+        leg.health = 100;
+        m.wound(TARGET, &leg, f32::NAN, GUN, p);
+        m.wound(TARGET, &leg, -1., GUN, p);
+        assert_eq!(m.limb(TARGET, 29), 90.);
+        m.wound(TARGET, &leg, dealt, GUN, p);
+        assert_eq!(m.limb(TARGET, 29), 40.);
+        assert_eq!(m.health_value(TARGET, false), 4.);
+        leg.health = 20;
+        m.wound(TARGET, &leg, dealt, GUN, p);
+        assert_eq!(m.limb(TARGET, 29), 0.);
+        m.kill(SECOND, p);
+        m.wound(SECOND, &leg, dealt, GUN, p);
+        assert_eq!(m.limb(SECOND, 29), 100.);
+    }
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_adamantium_skeleton_halves_limb_damage_only_for_the_player() {
+        let path = crate::vfs::installed_data();
+        let esm = crate::formats::esm::load(&path.join("FalloutNV.esm")).unwrap();
+        let mut m = Machine::load(&esm);
+        let p = m.player_form();
+        m.sync_health(1, 200., 200.);
+        let parts = &esm.body_parts[&crate::formats::esm::vats::HUMANOID];
+        let head = parts.iter().find(|part| part.value == 25).unwrap();
+        assert_eq!(head.health, 20);
+        m.wound(p, head, 20., 0, SECOND);
+        assert_eq!(m.limb(p, 25), 75.);
+        m.add_perk(0x94ec4);
+        m.wound(p, head, 20., 0, SECOND);
+        assert_eq!(m.limb(p, 25), 62.5);
+        assert_eq!(m.health_value(p, false), 200.);
+    }
+
+    #[test]
+    fn scripts_and_conditions_agree_on_wounded_limbs() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\n\
+            damageav leftattackcondition 70\n\
+            player.damageav perceptioncondition 150\n\
+            if getav leftattackcondition == 30 && getbaseav leftattackcondition == 100\n\
+            player.restoreav perceptioncondition 12\nendif\nend");
+        let p = m.player_form();
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.limb(TARGET, 27), 30.);
+        assert_eq!(m.limb(SECOND, 27), 100.);
+        assert_eq!(m.limb(TARGET, 28), 100.);
+        assert_eq!(m.player().limb(25), 12.);
+        let condition = |function, code, n| Condition {
+            compare: Compare::Equal, or: false, operand: Operand::Number(n), function,
+            params: [code, 0], run_on: RunOn::Subject,
+        };
+        assert!(m.holds(&[condition(14, 27, 30.), condition(277, 27, 100.)], TARGET, p));
+        assert!(m.holds(&[condition(14, 25, 12.), condition(277, 25, 100.)], p, TARGET));
+        m.reset_health(TARGET);
+        assert_eq!(m.limb(TARGET, 27), 100.);
+        assert_eq!(m.limb(p, 25), 12.);
+    }
+
+    #[test]
+    fn limbs_survive_saves_without_crippling_old_characters() {
+        use super::super::slumber::Change;
+        let mut m = fixture(npc(), "");
+        let p = m.player_form();
+        let old = serde_json::to_value(m.snapshot()).unwrap();
+        assert!(old.get("limbs").is_none());
+        m.change_limb(TARGET, 29, Change::Set(10.));
+        m.change_limb(TARGET, 29, Change::Add(-30.));
+        m.change_limb(TARGET, 29, Change::Heal(f32::NAN));
+        m.change_limb(SECOND, 31, Change::Force(52.5));
+        m.change_limb(p, 25, Change::Heal(-100.));
+        let saved = serde_json::to_vec(&m.snapshot()).unwrap();
+        m.restore(serde_json::from_value(old).unwrap());
+        for who in [p, TARGET, SECOND] {
+            for code in 25..=31 {
+                assert_eq!(m.limb(who, code), 100.);
+            }
+        }
+        m.restore(serde_json::from_slice(&saved).unwrap());
+        assert_eq!((m.limb(p, 25), m.limb(TARGET, 29), m.limb(SECOND, 31)), (0., 0., 52.5));
+        m.change_limb(SECOND, 31, Change::Heal(200.));
+        assert!(!m.combat.limbs.contains_key(&SECOND));
+        m.slay(TARGET);
+        m.resurrect(TARGET);
+        assert_eq!(m.limb(TARGET, 29), 100.);
+        m.reset_health(p);
+        assert_eq!(m.limb(p, 25), 100.);
     }
 
     #[test]

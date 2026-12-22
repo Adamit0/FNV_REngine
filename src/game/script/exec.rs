@@ -30,6 +30,7 @@ mod body;
 mod combat;
 mod crime;
 mod image;
+mod limbs;
 mod lists;
 mod slumber;
 mod talk;
@@ -310,6 +311,9 @@ pub struct MachineSave {
     /// Les anciennes parties ne contiennent aucun acteur blessé.
     #[serde(default)]
     health: HashMap<u32, f32>,
+    /// Membres blessés des habitants, par référence. Ceux du joueur sont dans ses valeurs.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    limbs: HashMap<u32, [f32; 7]>,
     /// Ce que le joueur a infligé à chacun, qui décide de l'expérience.
     #[serde(default)]
     dealt: HashMap<u32, f32>,
@@ -639,6 +643,7 @@ impl Machine {
     pub fn snapshot(&self) -> MachineSave {
         MachineSave {
             health: self.combat.health.clone(),
+            limbs: self.combat.limbs.clone(),
             dealt: self.combat.dealt.clone(),
             law: Some(self.law.record.clone()),
             things: self.things.clone(),
@@ -657,6 +662,7 @@ impl Machine {
 
     pub fn restore(&mut self, saved: MachineSave) {
         self.combat.health = saved.health;
+        self.combat.limbs = saved.limbs;
         self.combat.dealt = saved.dealt;
         self.slumber = saved.slumber;
         self.things.restore(saved.things);
@@ -1291,7 +1297,9 @@ impl Machine {
                     _ => Some(num(0) as u32),
                 };
                 match (on == self.player_form, code) {
-                    (_, Some(code)) if talk::LIMBS.contains(&code) => Value::Number(100.0),
+                    (_, Some(code)) if limbs::LIMBS.contains(&code) => {
+                        Value::Number(if func == Func::GetBaseAV { 100. } else { self.limb(on, code) })
+                    }
                     (_, Some(16)) => Value::Number(self.health_value(on, func == Func::GetBaseAV)),
                     (_, Some(23)) => Value::Number(self.karma_of(on)),
                     (true, Some(code)) if func == Func::GetBaseAV => Value::Number(self.permanent(code)),
