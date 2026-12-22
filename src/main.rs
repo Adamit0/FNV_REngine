@@ -678,7 +678,7 @@ impl Scene {
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
-                |reference| machine.limp(reference),
+                |reference| (machine.limp(reference), machine.stride_factor(reference)),
             );
         }
     }
@@ -3702,6 +3702,7 @@ impl App {
                     // Drogues et aptitudes : la vitesse est la caractéristique 21, en pour cent.
                     let haste = 1.0 + self.applied.get(21) / 100.0;
                     let haste = self.scene.machine.through_perks(game::script::point::RUN_SPEED, haste, 0, 0);
+                    let haste = haste * self.scene.machine.stride_factor(self.scene.machine.player_form());
                     let mut movement = self.scene.movement.clone();
                     movement.walk *= haste;
                     movement.run *= haste;
