@@ -52,6 +52,27 @@ fn merged(files: &[Vec<u8>]) -> EsmContents {
 }
 
 #[test]
+fn circular_masters_are_loaded_once_before_the_requested_file() {
+    let dir = std::env::temp_dir().join(format!("rengine-cycle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("A.esm"), header(&["B.esm", "Base.esm"])).unwrap();
+    std::fs::write(dir.join("B.esm"), header(&["A.esm", "Base.esm"])).unwrap();
+    std::fs::write(dir.join("Base.esm"), header(&[])).unwrap();
+    let order = LoadOrder::find(&dir, "A.esm", false);
+    std::fs::remove_dir_all(dir).unwrap();
+    let loaded: Vec<_> = order.plugins().iter().map(|p| (p.name.as_str(), p.rank)).collect();
+    assert_eq!(loaded, [("Base.esm", 0), ("B.esm", 10), ("A.esm", 11)]);
+}
+
+#[test]
+fn the_last_plugin_cannot_take_the_runtime_rank_or_wrap_to_zero() {
+    let mut order = LoadOrder::default();
+    order.plugins.push(Plugin { path: PathBuf::new(), name: "Fin.esm".into(), rank: 0xFE });
+    order.add(Path::new("."), "UnDeTrop.esm", 0, &mut HashSet::new());
+    assert_eq!(order.plugins().len(), 1);
+}
+
+#[test]
 fn each_dlc_keeps_its_rank_whatever_is_installed() {
     assert_eq!(official_rank("falloutnv.ESM"), Some(0));
     assert_eq!(official_rank("LONESOMEROAD.esm"), Some(4));

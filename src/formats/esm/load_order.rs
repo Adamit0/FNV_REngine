@@ -23,7 +23,7 @@
 //! dernière version**. Effacer après coup les traces de l'ancienne aurait demandé de les connaître
 //! toutes : un script retiré, une serrure ôtée, une réplique changée de sujet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -79,22 +79,23 @@ impl LoadOrder {
     /// que le plugin en attend manquera.
     pub fn find(data: &Path, main: &str, dlc: bool) -> Self {
         let mut order = Self::default();
-        order.add(data, main, 0);
+        let mut seen = HashSet::new();
+        order.add(data, main, 0, &mut seen);
         if dlc {
             for name in DLC {
                 if crate::vfs::is_disk_file(&data.join(name)) {
-                    order.add(data, name, 0);
+                    order.add(data, name, 0, &mut seen);
                 }
             }
         }
         order
     }
 
-    fn add(&mut self, data: &Path, name: &str, depth: usize) {
-        /// Des maîtres qui se citent en rond ne doivent pas nous y enfermer.
+    fn add(&mut self, data: &Path, name: &str, depth: usize, seen: &mut HashSet<String>) {
         const DEPTH: usize = 8;
-
-        if depth > DEPTH || self.plugins.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+        // Marquer le plugin dès la descente. Si deux maîtres se citent en
+        // rond, aucun des deux ne figure encore dans la liste à cet instant.
+        if depth > DEPTH || !seen.insert(name.to_ascii_lowercase()) {
             return;
         }
         let path = data.join(name);
@@ -106,13 +107,22 @@ impl LoadOrder {
                 eprintln!("[Plugins] '{name}' demande '{master}', qui est absent.");
                 continue;
             }
-            self.add(data, master, depth + 1);
+            self.add(data, master, depth + 1, seen);
         }
         // Seul, un plugin inconnu garde le rang 0 : ses FormID restent ceux de son fichier.
-        let rank = official_rank(name).unwrap_or_else(|| match self.plugins.is_empty() {
-            true => 0,
-            false => self.plugins.iter().map(|p| p.rank).max().unwrap_or(0).max(DLC.len() as u8) + 1,
-        });
+        let rank = match official_rank(name) {
+            Some(rank) => rank,
+            None if self.plugins.is_empty() => 0,
+            None => {
+                // Le rang FF est réservé aux formes créées en partie.
+                let last = self.plugins.iter().map(|p| p.rank).max().unwrap_or(0);
+                if last >= 0xFE {
+                    eprintln!("[Plugins] Plus de rang disponible pour '{name}', ignoré.");
+                    return;
+                }
+                last.max(DLC.len() as u8) + 1
+            }
+        };
         self.plugins.push(Plugin { path, name: name.to_string(), rank });
     }
 
