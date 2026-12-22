@@ -2342,6 +2342,13 @@ impl App {
                 self.scene.machine.slay(form);
                 self.apply_script_effects();
             }
+            Cmd::Membre(code, value) => {
+                let machine = &mut self.scene.machine;
+                if let Some(n) = value {
+                    machine.set_actor_value(code, n);
+                }
+                self.console.print(format!("Santé du membre {code} : {} %.", machine.player().limb(code)));
+            }
             Cmd::Competence(rank, value) => {
                 self.character.raise_skill(rank, i32::from(value) - i32::from(self.character.skills[rank]));
                 self.sync_player_values();
