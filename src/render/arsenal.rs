@@ -64,6 +64,19 @@ impl Cast {
         self.resident(reference).is_some_and(|person| self.rig_of(person).moves.can_hold(stance))
     }
 
+    /// Le dossier de ses séquences, et s'il marche.
+    pub fn gait(&self, reference: u32) -> Option<(&str, bool)> {
+        let person = self.resident(reference)?;
+        let (animator, _) = self.animators.get(person)?;
+        Some((&self.rig_of(person).folder, animator.group().moves()))
+    }
+
+    /// Ce qu'il reste du geste qu'il joue.
+    pub fn gesture_left(&self, reference: u32) -> f32 {
+        let gesture = self.resident(reference).and_then(|person| self.animators.get(person)?.0.playing());
+        gesture.map_or(0.0, |gesture| gesture.remaining())
+    }
+
     /// Fait sortir son arme à cet habitant, ou lever les poings si `weapon` vaut 0. Rend le temps
     /// qu'il lui faut, ou `None` s'il la tient déjà ou n'est pas d'ici.
     pub fn draw_weapon(

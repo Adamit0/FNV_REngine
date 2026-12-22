@@ -17,6 +17,7 @@ use super::{bust, face, CastPart, Renderer};
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
+use crate::game::ragdoll::{Doll, Surroundings};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : un corps habillé en compte une quinzaine, le Pip-Boy une trentaine
@@ -49,6 +50,9 @@ pub struct Avatar {
     pub head_height: f32,
     /// Où en est la chute du joueur mort, de 0 (debout) à 1 (au sol). Voir `death`.
     fall: f32,
+    /// Sa poupée de chiffon, et le dernier coup reçu : un point et une quantité de mouvement.
+    doll: Option<Doll>,
+    blow: Option<([f32; 3], [f32; 3], std::time::Instant)>,
     /// Un groupe imposé par la console, gardé d'un assemblage à l'autre.
     forced: Option<crate::game::animator::Group>,
     /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
@@ -67,6 +71,8 @@ impl Avatar {
     pub fn new() -> Self {
         Self {
             fall: 0.0,
+            doll: None,
+            blow: None,
             rig: None,
             sneaking: None,
             crouch: 0.0,
@@ -273,6 +279,49 @@ impl Avatar {
     /// Couche le corps : `progress` va de 0 (debout) à 1 (au sol), comme pour un habitant mort.
     pub fn fall(&mut self, progress: f32) {
         self.fall = progress.clamp(0.0, 1.0);
+        if self.fall <= 0.0 {
+            (self.doll, self.blow) = (None, None);
+        }
+    }
+
+    /// Le dernier coup reçu, au cas où ce serait le dernier. Voir `Cast::shove`.
+    pub fn shove(&mut self, point: [f32; 3], momentum: [f32; 3]) {
+        self.blow = Some((point, momentum, std::time::Instant::now()));
+    }
+
+    /// Fait tomber le corps du joueur mort, comme celui d'un habitant : la même poupée, contre le
+    /// même décor. `velocity` est celle qu'il avait.
+    pub fn tumble(&mut self, feet: [f32; 3], yaw: f32, velocity: [f32; 3], dt: f32, around: Surroundings) {
+        const FRAME: f32 = 1.0 / 60.0;
+        let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_ref()) else { return };
+        if self.fall <= 0.0 {
+            return;
+        }
+        if self.doll.is_none() {
+            let placed = shaders::create_instance_raw(feet, [0.0, 0.0, std::f32::consts::FRAC_PI_2 - yaw], 1.0, 0.0, 0).model_matrix;
+            let placed = world::corpse::frame_of(&placed, 1.0);
+            let pose = rig.skeleton.to_world(&self.stance(rig, animator));
+            let pose: Vec<_> = pose.iter().map(|bone| nif::NifTransform::combine(&placed, bone)).collect();
+            let earlier: Vec<_> = pose
+                .iter()
+                .map(|bone| nif::NifTransform {
+                    translation: std::array::from_fn(|a| bone.translation[a] - velocity[a] * FRAME),
+                    ..*bone
+                })
+                .collect();
+            let Some(mut doll) = Doll::new(&rig.ragdoll, &rig.skeleton, &pose, Some((&earlier, FRAME))) else { return };
+            if animator.holding() {
+                let weapon = &self.parts[self.parts.len() - self.weapon_parts..];
+                world::corpse::drop_weapon(&mut doll, rig, &pose, weapon.iter().flat_map(|part| &part.positions));
+            }
+            if let Some((point, momentum, _)) = self.blow.take().filter(|(.., when)| when.elapsed().as_secs_f32() < 0.5) {
+                doll.push(point, momentum);
+            }
+            self.doll = Some(doll);
+        }
+        if let Some(doll) = &mut self.doll {
+            doll.step(dt, around);
+        }
     }
 
     /// Baisse le corps : `level` va de 0 (debout) à 1 (accroupi).
@@ -306,6 +355,16 @@ impl Avatar {
         animator.step(moves, self.build, motion, dt);
     }
 
+    /// La pose du moment, debout, accroupi ou entre les deux.
+    fn stance(&self, rig: &Rig, animator: &Animator) -> Vec<nif::NifTransform> {
+        let pose = |moves| animator.pose(moves, self.build, &rig.skeleton);
+        match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
+            Some(low) if self.crouch >= 1.0 => pose(low),
+            Some(low) => crate::game::animation::blend(&pose(&rig.moves), &pose(low), self.crouch),
+            None => pose(&rig.moves),
+        }
+    }
+
     /// Montre le corps debout en `feet`, face au cap `yaw` (radians, depuis +X vers +Y).
     pub fn show(&mut self, renderer: &mut Renderer, feet: [f32; 3], yaw: f32) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_ref()) else { return };
@@ -323,25 +382,19 @@ impl Avatar {
             }
         };
 
-        let pose = match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
-            Some(low) if self.crouch >= 1.0 => animator.pose(low, self.build, &rig.skeleton),
-            Some(low) => crate::game::animation::blend(
-                &animator.pose(&rig.moves, self.build, &rig.skeleton),
-                &animator.pose(low, self.build, &rig.skeleton),
-                self.crouch,
-            ),
-            None => animator.pose(&rig.moves, self.build, &rig.skeleton),
-        };
-        let world = rig.skeleton.to_world(&pose);
         // Les personnages sont rangés face au +Y de leur modèle, et le lacet des références tourne
         // dans le sens des aiguilles d'une montre : pour regarder vers `yaw`, mesuré depuis +X
         // dans l'autre sens, il faut ce quart de tour-là.
         let turn = std::f32::consts::FRAC_PI_2 - yaw;
+        let placed = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, 0.0, 0).model_matrix;
+        let world = match &self.doll {
+            Some(doll) => doll.pose(&rig.skeleton, &world::corpse::frame_of(&placed, 1.0)),
+            None => rig.skeleton.to_world(&self.stance(rig, animator)),
+        };
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
-        let sphere = (center, RADIUS);
+        let sphere = self.doll.as_ref().map_or((center, RADIUS), |doll| (doll.heart(), doll.extent()));
         let holding = animator.holding();
         let first_weapon_part = self.parts.len() - self.weapon_parts;
-        let placed = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, 0.0, 0).model_matrix;
         self.muzzle = arsenal::tip(self.parts[first_weapon_part..].iter().flat_map(|part| &part.positions))
             .filter(|_| holding)
             .and_then(|tip| Some(world.get(rig.skeleton.find(arsenal::WEAPON_BONE)?)?.apply_point(tip)))
@@ -356,7 +409,7 @@ impl Avatar {
             }
             let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
             renderer.player_skin.apply(&mut instance);
-            if self.fall > 0.0 {
+            if self.fall > 0.0 && self.doll.is_none() {
                 // Relevé d'un sixième de la taille, comme les habitants : le flanc pose sur le sol.
                 instance.model_matrix = world::topple(instance.model_matrix, self.fall, self.head_height / 6.0);
             }

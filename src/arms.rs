@@ -266,6 +266,7 @@ impl App {
                 Struck::Reference(target, distance) => {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
                     let damage = self.scene.machine.hit(target, player, form);
+                    self.shove(target, std::array::from_fn(|k| eye[k] + direction[k] * distance), direction, form, damage);
                     if damage > 0. && !self.scene.machine.is_dead(target) {
                         let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
                         if let Some(part) = along_ray(eye, direction, pose) {
@@ -347,6 +348,7 @@ impl App {
             println!("[Armes] Coup porté : 0x{target:08X} à {distance:.0} unités.");
             let data = self.scene.contents.clone();
             let damage = self.scene.machine.hit(target, player, form);
+            self.shove(target, std::array::from_fn(|k| eye[k] + forward[k] * distance), forward, form, damage);
             if damage > 0. && !self.scene.machine.is_dead(target) {
                 let pose = self.pose_of(&data, target, eye);
                 if let Some(part) = along_ray(eye, forward, &pose) {

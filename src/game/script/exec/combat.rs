@@ -26,6 +26,8 @@ pub(super) struct Combat {
     ambush: Option<(u32, f32)>,
     /// Ce que le jeu en dit, avant et après le multiplicateur.
     ambush_text: [String; 2],
+    /// Les membres touchés depuis la dernière image : qui, et `GetHitLocation`.
+    pub(super) struck: Vec<(u32, u8)>,
 }
 
 /// Combien de temps après une attaque furtive sa victime n'est plus surprise.
@@ -52,6 +54,7 @@ impl Combat {
                 esm.text("sSuccessfulSneakAttackMain", "Attaque furtive - ").to_string(),
                 esm.text("sSuccessfulSneakAttackEnd", "X : dégâts !").to_string(),
             ],
+            struck: Vec::new(),
         }
     }
 }

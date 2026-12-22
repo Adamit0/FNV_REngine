@@ -29,6 +29,7 @@ mod arms;
 mod body;
 mod combat;
 mod crime;
+mod flinch;
 mod image;
 mod limbs;
 mod lists;
@@ -822,7 +823,8 @@ impl Machine {
         &self.posts
     }
 
-    fn post(&mut self, form: u32, at: esm::Standing) {
+    /// Dit où se tient désormais cette référence.
+    pub fn post(&mut self, form: u32, at: esm::Standing) {
         self.posts.insert(form, at);
         self.residents.remove(&form);
         if let Some(&index) = self.by_form.get(&form) {

@@ -28,6 +28,8 @@ pub(super) mod acting;
 pub(crate) use acting::Idler;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
+#[path = "corpse.rs"]
+pub(super) mod corpse;
 
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
@@ -410,6 +412,8 @@ pub struct Rig {
     pub moves: animator::Moves,
     /// S'asseoir, rester assis, se lever : vide pour une créature.
     pub sits: animator::Sits,
+    /// Comment ce corps tombe : voir [`crate::game::ragdoll`]. Vide pour trois créatures du jeu.
+    pub ragdoll: nif::ragdoll::Ragdoll,
     /// La pose de repos en coordonnées monde, calculée une fois. Elle est relue à chaque coiffure
     /// de chaque habitant et de chaque image : la recalculer y ferait soixante-six compositions
     /// de matrices et une allocation pour rien.
@@ -550,7 +554,8 @@ impl Rig {
         if sits.len() < people::SeatKind::ALL.len() {
             eprintln!("[World] {} sorte(s) de place sur {} ont leurs séquences d'assise.", sits.len(), people::SeatKind::ALL.len());
         }
-        Some(Rig { human: true, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, neck, skeleton, idle, moves, sits })
+        let ragdoll = ragdoll_of(&bones, SKELETON_MESH);
+        Some(Rig { human: true, ragdoll, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, neck, skeleton, idle, moves, sits })
     }
 
     /// Le squelette des bras en vue subjective (`_1stperson\skeleton.nif`) et ses séquences.
@@ -566,6 +571,7 @@ impl Rig {
         let head = skeleton.descendants(HEAD_BONE);
         Some(Rig {
             human: false,
+            ragdoll: Default::default(),
             folder: animator::FIRST_PERSON.to_string(),
             rest: skeleton.rest_pose(),
             head,
@@ -594,7 +600,8 @@ impl Rig {
             return None;
         };
         let head = skeleton.descendants(HEAD_BONE);
-        Some(Rig { human: false, folder, rest: skeleton.rest_pose(), head, neck: Vec::new(), skeleton, idle, moves, sits: Default::default() })
+        let ragdoll = ragdoll_of(&bones, skeleton_path);
+        Some(Rig { human: false, ragdoll, folder, rest: skeleton.rest_pose(), head, neck: Vec::new(), skeleton, idle, moves, sits: Default::default() })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -907,6 +914,8 @@ pub struct Cast {
     drawn: HashMap<usize, arsenal::Drawn>,
     /// Leurs gestes, et l'objet que certains mettent en main.
     repertoire: acting::Repertoire,
+    /// Ses morts.
+    morgue: corpse::Morgue,
     /// La bouche de leur arme dans le monde, par référence, relevée avec les poses.
     muzzles: Vec<(u32, [f32; 3])>,
     /// Où l'on a le droit de marcher.
@@ -981,6 +990,13 @@ pub(super) fn seats_of<'a>(
     seats
 }
 
+/// La poupée de chiffon d'un squelette, vide s'il n'en a pas de lisible.
+fn ragdoll_of(bytes: &[u8], path: &str) -> nif::ragdoll::Ragdoll {
+    nif::ragdoll::Ragdoll::read(bytes)
+        .inspect_err(|e| eprintln!("[World] Poupée de chiffon illisible ({path}) : {e}"))
+        .unwrap_or_default()
+}
+
 /// Combien de temps met un mort pour s'effondrer, en secondes.
 const FALL: f32 = 0.6;
 
@@ -994,8 +1010,9 @@ fn fallen(presence: people::Presence) -> Option<f32> {
 
 /// Couche un corps sur le flanc : une rotation d'un quart de tour autour de l'axe du regard (le
 /// +Y du modèle), au ras des pieds, relevée de `lift` pour que le flanc repose sur le sol au lieu
-/// de s'y enfoncer. `progress` va de 0 (debout) à 1 (couché). Le moteur d'origine confie la chute
-/// à la physique ; en attendant un ragdoll, le corps bascule d'un bloc, dans la pose où il était.
+/// de s'y enfoncer. `progress` va de 0 (debout) à 1 (couché). En scène, un mort tombe en poupée de
+/// chiffon (voir [`corpse`]) : cette bascule d'un bloc est celle des statues, loin du joueur, et des
+/// rares corps sans poupée.
 pub(crate) fn topple(matrix: [[f32; 4]; 4], progress: f32, lift: f32) -> [[f32; 4]; 4] {
     // Une chute accélère : lente au départ, rapide à l'arrivée.
     let eased = progress * progress;
@@ -1182,6 +1199,7 @@ impl Cast {
     /// Pose un habitant ailleurs, comme `MoveTo`. Rend `false` si ce lieu ne le connaît pas.
     pub fn put(&mut self, renderer: &mut Renderer, reference: u32, at: &esm::Standing) -> bool {
         let Some(person) = self.crowd.put(reference, at.position, at.yaw) else { return false };
+        self.morgue.forget(person);
         if !self.hidden.contains(&person) {
             let (matrix, sphere) = self.statue(person);
             renderer.move_body(self.handle_base + person as u32, matrix, sphere);
@@ -1296,12 +1314,18 @@ impl Cast {
         // Puis la déformation, en parallèle : les emplacements sont indépendants, et trente mille
         // sommets par image sont le poste dominant du coût de la scène animée.
         self.faces.advance(dt, &self.crowd);
+        let stage: Vec<usize> = self.crowd.on_stage().to_vec();
+        // Un mort endormi garde la peau de l'image d'avant : ni déformation, ni téléversement.
+        let still: Vec<bool> = stage.iter().map(|&person| self.morgue.is_still(person)).collect();
         let Cast { parts, rigs, filled, skinned, faces, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
             .for_each_init(Vec::new, |scratch, (out, filled)| {
                 let Some((rank, part)) = *filled else { return };
+                if still[rank] {
+                    return;
+                }
                 let source = &parts[part];
                 let rest = faces.positions(rank, part, &source.positions, scratch);
                 skin_at(source, rest, &rigs.list[source.rig], &poses[rank], out);
@@ -1309,12 +1333,14 @@ impl Cast {
 
         // Le téléversement, lui, reste en série : il passe par la file du GPU. La matrice suit les
         // sommets : un habitant qui marche change de place et de cap dans la même image.
-        let stage: Vec<usize> = self.crowd.on_stage().to_vec();
         for (slot, filled) in self.filled.iter().enumerate() {
             let Some((rank, _)) = *filled else { continue };
             let matrix = stage.get(rank).map(|&person| self.statue(person).0);
             if let Some(&person) = stage.get(rank) {
                 renderer.cast_skin(self.slot_base + slot, self.complexions[person]);
+            }
+            if still[rank] {
+                continue;
             }
             renderer.reskin_cast(
                 self.slot_base + slot,
@@ -1323,7 +1349,16 @@ impl Cast {
                 matrix,
             );
         }
-        self.crowd.on_stage().len()
+        let seen = stage
+            .iter()
+            .zip(poses)
+            .map(|(&person, pose)| {
+                let scale = self.crowd.people()[person].scale.abs().max(1e-3);
+                (person, corpse::frame_of(&self.statue(person).0, scale), pose)
+            })
+            .collect();
+        self.morgue.remember(seen, dt);
+        stage.len()
     }
 
     /// Fait suivre sa statue à chaque habitant qui marche hors de la scène.
@@ -1363,26 +1398,10 @@ impl Cast {
                 self.spheres.push(sphere);
                 let who = &self.crowd.people()[person];
                 let rig = self.rig_of(person);
-                let standing = || match self.animators.get(person) {
-                    Some((animator, _)) => animator.pose(&rig.moves, self.build(person), &rig.skeleton),
-                    None => animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start),
+                let mut world = match self.morgue.pose(person) {
+                    Some(pose) => pose.clone(),
+                    None => self.standing_pose(person),
                 };
-                let seat = who.sitting.and_then(|s| Some((s, self.crowd.seats().get(s.seat)?.kind)));
-                let mut pose = match seat.and_then(|(s, kind)| Some((s, rig.sits.pose(kind, s.stage, s.time, &rig.skeleton)?))) {
-                    // Il quitte la pose debout en s'asseyant, et la retrouve en se levant.
-                    Some((sitting, seated)) => match sitting.stage {
-                        people::SitStage::Entering if sitting.time < SETTLE_FADE => {
-                            animation::blend(&standing(), &seated, sitting.time / SETTLE_FADE)
-                        }
-                        _ => seated,
-                    },
-                    None => standing(),
-                };
-                if let Some((animator, _)) = self.animators.get(person) {
-                    let frame = seat.and_then(|(_, kind)| rig.sits.frame(kind, &rig.skeleton));
-                    animator.overlay_gestures(&mut pose, &rig.moves, &rig.skeleton, frame.as_ref());
-                }
-                let mut world = rig.skeleton.to_world(&pose);
                 // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated) && !self.crowd.is_asleep(person);
                 if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
@@ -1392,8 +1411,10 @@ impl Cast {
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
                     self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
                 }
-                let prop = self.prop_frame(person, &world);
-                world.push(prop);
+                if world.len() == rig.skeleton.bones.len() {
+                    let prop = self.prop_frame(person, &world);
+                    world.push(prop);
+                }
                 if let Some(head) = rig.head.first().and_then(|&i| world.get(i)) {
                     let at = transform_point(&matrix, head.translation);
                     let front = nif::NifTransform::combine(head, &rig.rest[rig.head[0]].inverse()).apply_normal([0.0, 1.0, 0.0]);
@@ -1407,6 +1428,32 @@ impl Cast {
             .collect();
         self.gazes = gazes;
         poses
+    }
+
+    /// La pose que joue un habitant, debout ou assis, sans son regard.
+    fn standing_pose(&self, person: usize) -> Vec<nif::NifTransform> {
+        let who = &self.crowd.people()[person];
+        let rig = self.rig_of(person);
+        let standing = || match self.animators.get(person) {
+            Some((animator, _)) => animator.pose(&rig.moves, self.build(person), &rig.skeleton),
+            None => animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start),
+        };
+        let seat = who.sitting.and_then(|s| Some((s, self.crowd.seats().get(s.seat)?.kind)));
+        let mut pose = match seat.and_then(|(s, kind)| Some((s, rig.sits.pose(kind, s.stage, s.time, &rig.skeleton)?))) {
+            // Il quitte la pose debout en s'asseyant, et la retrouve en se levant.
+            Some((sitting, seated)) => match sitting.stage {
+                people::SitStage::Entering if sitting.time < SETTLE_FADE => {
+                    animation::blend(&standing(), &seated, sitting.time / SETTLE_FADE)
+                }
+                _ => seated,
+            },
+            None => standing(),
+        };
+        if let Some((animator, _)) = self.animators.get(person) {
+            let frame = seat.and_then(|(_, kind)| rig.sits.frame(kind, &rig.skeleton));
+            animator.overlay_gestures(&mut pose, &rig.moves, &rig.skeleton, frame.as_ref());
+        }
+        rig.skeleton.to_world(&pose)
     }
 
     /// Fait jouer un groupe à tous les habitants, sur place, ou les rend à leur allure ; renvoie
@@ -1565,6 +1612,10 @@ impl Cast {
             // dont aucun morceau n'a de texture ne monte pas du tout, faute de quoi on lui
             // retirerait sa statue sans rien mettre à la place.
             if parts == 0 || slot + parts > self.filled.len() {
+                if self.morgue.pose(person).is_some() {
+                    let (matrix, sphere) = self.block(person);
+                    renderer.move_body(self.handle_base + person as u32, matrix, sphere);
+                }
                 continue;
             }
             // L'arme en plus, s'il la tient et s'il reste de la place.
@@ -1778,6 +1829,7 @@ impl Cast {
             dirty: true,
             footfalls: Vec::new(),
             synced: false,
+            morgue: Default::default(),
             complexions: vec![super::skin::Complexion::healthy(); crowd.people().len()],
             parts,
             origins,
@@ -1849,19 +1901,35 @@ impl Cast {
     /// Un absent est écrasé sur place, un mort couché sur le flanc.
     fn statue(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
         let who = &self.crowd.people()[person];
-        let instance =
-            shaders::create_instance_raw(self.placed(person), [0.0, 0.0, who.yaw], who.scale, 0.0, 0);
+        // Sa poupée est déjà couchée : c'est la pose qui le dit, pas la matrice.
+        if self.crowd.on_stage().binary_search(&person).is_ok()
+            && who.presence != people::Presence::Absent
+            && let Some(sphere) = self.morgue.sphere(person, who.position)
+        {
+            return (self.standing(person).0, sphere);
+        }
+        self.block(person)
+    }
+
+    /// Sa matrice et sa sphère, debout à sa place.
+    fn standing(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
+        let who = &self.crowd.people()[person];
+        let matrix = shaders::create_instance_raw(self.placed(person), [0.0, 0.0, who.yaw], who.scale, 0.0, 0).model_matrix;
         let outfit = &self.outfits[who.body];
-        let sphere = (
-            transform_point(&instance.model_matrix, outfit.center),
-            outfit.radius * who.scale.abs().max(1e-3),
-        );
+        (matrix, (transform_point(&matrix, outfit.center), outfit.radius * who.scale.abs().max(1e-3)))
+    }
+
+    /// Les mêmes pour la statue d'un bloc : un mort y est couché sur le flanc.
+    fn block(&self, person: usize) -> ([[f32; 4]; 4], ([f32; 3], f32)) {
+        let who = &self.crowd.people()[person];
+        let (standing, sphere) = self.standing(person);
+        let outfit = &self.outfits[who.body];
         let down = self.repertoire.toppled.get(&person).copied();
         let matrix = match (who.presence, fallen(who.presence).or(down)) {
             (people::Presence::Absent, _) => crushed(who.position),
             // La levée : de quoi poser le flanc sur le sol, un sixième de la hauteur du corps.
-            (_, Some(progress)) => topple(instance.model_matrix, progress, outfit.center[2] / 3.0),
-            _ => instance.model_matrix,
+            (_, Some(progress)) => topple(standing, progress, outfit.center[2] / 3.0),
+            _ => standing,
         };
         // Couché, le corps s'étend sur le côté : la sphère grandit d'autant.
         let sphere = match who.presence {
@@ -1959,6 +2027,10 @@ impl Cast {
                 let (matrix, sphere) = self.statue(person);
                 renderer.move_body(self.handle_base + person as u32, matrix, sphere);
             }
+        }
+        if first {
+            // Ceux qui l'étaient à l'arrivée n'ont pas à tomber sous nos yeux.
+            self.crowd.lay_the_dead();
         }
         if changed > 0 {
             self.dirty = true;

@@ -29,6 +29,7 @@ pub mod physics;
 pub mod pipboy;
 pub mod player;
 pub mod radio;
+pub mod ragdoll;
 pub mod reflectron;
 pub mod script;
 pub mod sky;

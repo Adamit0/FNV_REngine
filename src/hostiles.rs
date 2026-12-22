@@ -94,6 +94,8 @@ pub(crate) struct Hostiles {
     look: f32,
     /// Ceux qui viennent réclamer leur bien, tant qu'ils marchent.
     claiming: HashSet<u32>,
+    /// Ceux qu'un coup vient d'arrêter.
+    pub(crate) flinches: crate::flinch::Flinches,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -235,7 +237,7 @@ impl App {
             let attack = self.attack_by(actor);
             let ready = self.draw(actor, attack.weapon);
             let cooldown = self.hostiles.cooldowns.entry(actor).or_insert(attack.interval * 0.5);
-            *cooldown = (*cooldown - dt).max(ready);
+            *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor));
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
             let reach = flat(feet, aim) <= attack.reach && (aim[2] - feet[2]).abs() <= CLIMB;
@@ -396,6 +398,9 @@ impl App {
         for blow in &mut self.hostiles.blows {
             blow.left -= dt;
         }
+        // Celui qu'on vient d'arrêter n'achève pas son geste.
+        let Hostiles { blows, flinches, .. } = &mut self.hostiles;
+        blows.retain(|blow| flinches.busy(blow.actor) <= 0.0);
         let (landing, coming) = self.hostiles.blows.drain(..).partition(|blow| blow.left <= 0.0);
         self.hostiles.blows = coming;
         let player = self.scene.machine.player_form();
@@ -475,13 +480,16 @@ impl App {
         if target != player {
             // Projectile par projectile : l'armure de la cible retient sa part de chacun, et une
             // décharge de chevrotine ne se résume pas à une seule grosse balle.
+            let mut worst = 0.0f32;
             for shot in 0..landed as u32 {
                 let dealt = machine.strike(target, actor, attack.weapon, attack.damage);
+                worst = worst.max(dealt);
                 if let Some(p) = part(shot) {
                     machine.wound(target, p, dealt, attack.weapon, actor);
                 }
             }
             self.resident_wound(aim, raise(feet));
+            self.shove(target, aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), attack.weapon, worst);
             return;
         }
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
@@ -499,6 +507,7 @@ impl App {
         let character = &mut self.character;
         if damage > 0. {
             self.hud_events.hit(feet, self.player.feet);
+            self.avatar.shove(aim, crate::corpses::push(&self.scene.contents, attack.weapon, per_shot, raise(feet), aim));
         }
         character.health = (character.health - damage).max(0.0);
         println!(

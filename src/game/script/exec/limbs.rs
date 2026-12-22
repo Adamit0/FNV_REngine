@@ -46,6 +46,7 @@ impl Machine {
             if old > 0. && self.limb(who, code) == 0. {
                 println!("[Combat] {who:08X} perd l'usage du membre {}.", part.name);
             }
+            self.combat.struck.push((who, part.kind));
         }
     }
 
