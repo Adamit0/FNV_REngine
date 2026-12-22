@@ -9,6 +9,7 @@ mod indices;
 mod lamps;
 mod materials;
 mod night;
+mod offscreen;
 mod rocks;
 pub mod quality;
 pub mod interior;
@@ -1340,6 +1341,7 @@ pub struct FrameStats {
 pub struct Renderer {
     pub surface: Arc<wgpu::Surface<'static>>,
     pub device: Arc<wgpu::Device>,
+    offscreen: offscreen::Progress,
     pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
     pub size: winit::dpi::PhysicalSize<u32>,
@@ -1717,6 +1719,7 @@ impl Renderer {
 
         Self {
             surface: Arc::new(surface),
+            offscreen: offscreen::Progress::track(&device),
             device: Arc::new(device),
             queue: Arc::new(queue),
             config,
@@ -3743,20 +3746,36 @@ impl Renderer {
         Ok(())
     }
 
-    /// Rend une frame hors écran et renvoie l'image en RGBA8.
-    ///
-    /// Sert au mode `--screenshot` : il permet de vérifier le rendu (et de comparer deux
-    /// versions du moteur) sans ouvrir de fenêtre ni faire de capture manuelle.
+    /// Conserver le cadrage de la partie même si la lecture de la miniature
+    /// ou la mesure échoue. Ne plus soumettre de travail à une carte perdue.
+    fn outside_view<T>(
+        &mut self, width: u32, height: u32,
+        draw: impl FnOnce(&mut Self) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        self.offscreen.check()?;
+        let previous = self.camera.aspect;
+        self.camera.aspect = width as f32 / height as f32;
+        self.write_camera_uniform();
+        let result = draw(self);
+        self.camera.aspect = previous;
+        if self.offscreen.check().is_ok() {
+            self.write_camera_uniform();
+        }
+        result
+    }
+
     /// Temps moyen par image, mesuré hors écran.
     ///
     /// Comparer deux réglages de niveau de détail demande un chiffre, pas une impression : sans
     /// ça on choisit une distance de bascule à l'intuition. Tout le travail d'une vraie image est
     /// refait à chaque tour — sélection des instances, envoi au GPU, encodage, dessin ; seule la
     /// présentation à l'écran manque.
-    pub fn frame_time(&mut self, frames: u32, width: u32, height: u32) -> std::time::Duration {
+    pub fn frame_time(&mut self, frames: u32, width: u32, height: u32) -> Result<std::time::Duration, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
-        let frames = frames.max(1);
+        self.outside_view(width, height, |r| r.measure(frames.max(1), width, height))
+    }
 
+    fn measure(&mut self, frames: u32, width: u32, height: u32) -> Result<std::time::Duration, &'static str> {
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Cible de mesure"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -3772,15 +3791,15 @@ impl Renderer {
         // donnerait un chiffre qui ne correspond à rien de ce que le joueur voit.
         let targets = self.make_targets(width, height);
 
-        let previous_aspect = self.camera.aspect;
-        self.camera.aspect = width as f32 / height as f32;
-        self.write_camera_uniform();
+        use std::time::{Duration, Instant};
 
-        let cull_total = std::cell::Cell::new(std::time::Duration::ZERO);
+        // Un rappel par soumission, dans l'ordre de la file. Le canal sert
+        // pour toute la série, y compris si le pilote finit deux images d'un coup.
+        let (send, done) = std::sync::mpsc::channel();
         let run = |renderer: &mut Self| {
-            let t = std::time::Instant::now();
+            let start = Instant::now();
             renderer.cull_and_upload_instances();
-            cull_total.set(cull_total.get() + t.elapsed());
+            let selected = Instant::now();
             let mut encoder = renderer
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mesure") });
@@ -3788,40 +3807,68 @@ impl Renderer {
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
             renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
-            renderer.queue.submit(std::iter::once(encoder.finish()))
+            let commands = encoder.finish();
+            let encoded = Instant::now();
+            renderer.queue.submit(std::iter::once(commands));
+            let send = send.clone();
+            renderer.queue.on_submitted_work_done(move || {
+                let _ = send.send(());
+            });
+            [selected - start, encoded - selected, encoded.elapsed()]
         };
 
         // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
         run(self);
-        self.device.poll(wgpu::Maintain::Wait);
+        self.offscreen.wait(&self.device, &done)?;
 
-        cull_total.set(std::time::Duration::ZERO);
-        let start = std::time::Instant::now();
+        // Le processeur et la carte travaillent en parallèle. Isoler les attentes
+        // explicites évite de les imputer à l'encodage. La soumission peut elle
+        // aussi bloquer dans le pilote. Ces durées ne mesurent pas le temps GPU.
+        let mut costs = [Duration::ZERO; 3];
+        let mut wait = Duration::ZERO;
+        let mut peak = (Duration::ZERO, 1);
+        let start = Instant::now();
         // Deux images en vol au plus, comme la chaîne d'affichage du jeu. Sans cette attente, mille
         // images s'empilaient d'un coup dans la file de la carte, qui ne répondait plus à personne.
-        let mut in_flight = std::collections::VecDeque::with_capacity(2);
-        for _ in 0..frames {
-            if in_flight.len() == 2 {
-                let oldest = in_flight.pop_front().expect("la file contient deux images");
-                self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(oldest));
+        for frame in 1..=frames {
+            if frame > 2 {
+                let t = Instant::now();
+                self.offscreen.wait(&self.device, &done)?;
+                wait += t.elapsed();
             }
-            in_flight.push_back(run(self));
+            let sample = run(self);
+            for (total, part) in costs.iter_mut().zip(sample) {
+                *total += part;
+            }
+            let work = sample.iter().sum::<Duration>();
+            if work > peak.0 {
+                peak = (work, frame);
+            }
         }
-        self.device.poll(wgpu::Maintain::Wait);
+        let t = Instant::now();
+        for _ in 0..frames.min(2) {
+            self.offscreen.wait(&self.device, &done)?;
+        }
+        wait += t.elapsed();
         let elapsed = start.elapsed();
+        let average = |cost: Duration| cost.as_secs_f64() * 1000.0 / f64::from(frames);
+        let [selection, encoding, submit] = costs.map(average);
         println!(
-            "[Mesure] Sélection des instances : {:.2} ms par image ; le reste, c'est l'encodage des commandes de dessin.",
-            cull_total.get().as_secs_f64() * 1000.0 / frames as f64
+            "[Mesure] Temps en ms/image, sélection et envoi {selection:.3}, encodage {encoding:.3}, \
+             soumission {submit:.3}, attente explicite {:.3}. Pic hors attente explicite de {:.3} ms à l'image {}.",
+            average(wait), peak.0.as_secs_f64() * 1000.0, peak.1,
         );
 
-        self.camera.aspect = previous_aspect;
-        self.write_camera_uniform();
-        elapsed / frames
+        Ok(elapsed / frames)
     }
 
-    pub fn render_to_image(&mut self, width: u32, height: u32) -> Vec<u8> {
+    /// Rend une image hors écran pour `--screenshot` et renvoie ses pixels RGBA8.
+    pub fn render_to_image(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
+        self.outside_view(width, height, |r| r.capture(width, height))
+    }
 
+    fn capture(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         // On réutilise le format de la surface pour que les pipelines déjà compilés
         // s'appliquent tels quels ; la conversion vers RGBA se fait à la lecture.
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -3837,9 +3884,6 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let targets = self.make_targets(width, height);
 
-        let previous_aspect = self.camera.aspect;
-        self.camera.aspect = width as f32 / height as f32;
-        self.write_camera_uniform();
         self.cull_and_upload_instances();
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
@@ -3886,8 +3930,7 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().expect("mapping du buffer de capture interrompu").expect("mapping échoué");
+        self.offscreen.wait(&self.device, &rx)?.map_err(|_| "lecture du tampon de capture impossible")?;
 
         let mapped = slice.get_mapped_range();
         let bgra = self.config.format == wgpu::TextureFormat::Bgra8UnormSrgb
@@ -3909,10 +3952,7 @@ impl Renderer {
         drop(mapped);
         buffer.unmap();
 
-        self.camera.aspect = previous_aspect;
-        self.write_camera_uniform();
-
-        pixels
+        Ok(pixels)
     }
 }
 
