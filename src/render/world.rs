@@ -1878,7 +1878,7 @@ impl Cast {
         dead: impl Fn(u32) -> bool,
         health: impl Fn(u32) -> f32,
         seated: impl Fn(u32) -> u32,
-        limp: impl Fn(u32) -> Option<Limp>,
+        mobility: impl Fn(u32) -> (Option<Limp>, f32),
     ) -> usize {
         // Assis ou debout selon les scripts. Ceux qui s'assoient d'eux-mêmes ne sont pas concernés :
         // les scripts ne les ont assis sur rien, et un zéro ne les fait pas lever.
@@ -1903,7 +1903,8 @@ impl Cast {
                 continue;
             }
             self.complexions[person].health = health(reference);
-            self.crowd.set_limp(person, limp(reference));
+            let (limp, stride) = mobility(reference);
+            self.crowd.set_mobility(person, limp, stride);
             let moved = self.crowd.set_presence(person, present(reference), dead(reference));
             let standing = self.crowd.people()[person].presence == people::Presence::Here;
             if !moved && !(first && !standing) {
