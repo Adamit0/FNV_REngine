@@ -4634,7 +4634,7 @@ fn is_plant(path: &str) -> bool {
     // Le premier segment n'a pas de barre devant lui dans le chemin du plugin : `trees\...` est
     // aussi courant que `landscape\trees\...`.
     let path = format!("\\{path}");
-    PLANT_DIRECTORIES.iter().any(|dir| path.contains(dir))
+    path.ends_with(".spt") || PLANT_DIRECTORIES.iter().any(|dir| path.contains(dir))
 }
 
 /// Traduit le matériau d'un sous-maillage en drapeaux pour le shader.

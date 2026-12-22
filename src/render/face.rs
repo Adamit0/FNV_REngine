@@ -236,6 +236,9 @@ pub fn read_model(
     key: &str,
     tints: &SkinTints,
 ) -> Result<NifModel, String> {
+    if let Some(&size) = contents.tree_sizes.get(key) {
+        return super::trees::read(vfs, key, size);
+    }
     let parse = |path: &str| {
         vfs.read_mesh(path)
             .map_err(|e| e.to_string())
