@@ -2835,8 +2835,7 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
     }
 
     merge.place_lines(&mut out);
-    let settled = out.water.settle(&out.lands);
-    out.waters.extend(settled);
+    out.water.settle(&out.lands, &mut out.waters);
 
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
     for (ltex_id, txst_id) in ltex_to_txst {
@@ -3047,8 +3046,9 @@ impl Primitive {
         if self.sphere {
             return d.iter().map(|v| v * v).sum::<f32>() <= self.half[0] * self.half[0];
         }
-        // Ramené dans le repère de la boîte : la rotation inverse de la sienne.
-        let (s, c) = (-yaw).sin_cos();
+        // Ramené dans le repère de la boîte : la rotation inverse de la sienne. Le jeu tourne dans
+        // le sens des aiguilles d'une montre, comme `shaders::placement_rotation`.
+        let (s, c) = yaw.sin_cos();
         let local = [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
         (0..3).all(|a| local[a].abs() <= self.half[a])
     }
@@ -4368,6 +4368,20 @@ mod tests {
 
     /// Un figurant qui ne déclare ni race ni inventaire hérite des deux de son modèle : sans ce
     /// lien, l'immense majorité des habitants de la Mojave n'aurait pas de corps.
+    /// La porte du Passage nord et l'un des volumes qui la flanquent, pour ramener au dehors qui
+    /// se coince dans la roche. Tourné à l'envers, il englobe la porte.
+    #[test]
+    fn a_trigger_turns_with_its_reference() {
+        let half = [289.3, 698.9, 285.2];
+        let volume = Primitive { half, sphere: false };
+        let (center, yaw) = ([-21597.8, 132582.5, 5373.5], 5.59);
+        assert!(!volume.contains(center, yaw, [-21940.3, 132341.8, 5233.0]), "la porte est dehors");
+        let turn = crate::render::shaders::placement_rotation([0.0, 0.0, yaw]);
+        let corner = |x: f32, y: f32| std::array::from_fn(|a| center[a] + turn[a][0] * x + turn[a][1] * y);
+        assert!(volume.contains(center, yaw, corner(half[0] - 1.0, half[1] - 1.0)));
+        assert!(!volume.contains(center, yaw, corner(half[0] + 1.0, 0.0)));
+    }
+
     #[test]
     fn an_actor_inherits_from_its_template() {
         let mut modele = Vec::new();

@@ -1769,6 +1769,12 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
     if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"FURN") {
         return None;
     }
+    // Un activateur sans nom ni script est un décor qu'animent les scripts des autres : 72 dans le
+    // jeu, les halos d'enseigne et les pupitres. Le projecteur du satellite d'Old World Blues,
+    // posé au même point que lui, le dérobait au réticule.
+    if &base.kind == b"ACTI" && !scripted && contents.name_of(r).is_none_or(|name| name.trim().is_empty()) {
+        return None;
+    }
     let rotation = shaders::placement_rotation(r.rotation);
     let placed = nif::NifTransform { rotation, translation: r.position, scale: r.scale };
     let centre = contents.door_centres.get(&r.base_id).map(|&centre| placed.apply_point(centre));

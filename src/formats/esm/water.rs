@@ -1,7 +1,7 @@
 //! Eau du plugin. Les références restent des FormID jusqu'au montage, car CELL
 //! et WRLD peuvent précéder WATR. Format vérifié dans wbDefinitionsFNV de xEdit.
 use super::{Land, WaterCell, f32_at, string_subrecord, subrecord, u32_at, u32_subrecord};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
 pub struct Water {
@@ -33,20 +33,23 @@ impl Water {
     /// donnent une cote. Les autres sont à celle du monde, que leur relief dépasse le plus
     /// souvent. On ne garde donc que celles dont un point du sol passe dessous : la rivière Virgin
     /// de Zion (124 cellules à 5 000), le bas du Colorado (421 à −2 300), Dry Wells (25 à 550).
-    pub(super) fn settle(&mut self, lands: &[Land]) -> Vec<WaterCell> {
+    ///
+    /// La cellule des objets persistants d'un monde se dit aussi en (0, 0), par-dessus la vraie :
+    /// une nappe par case suffit.
+    pub(super) fn settle(&mut self, lands: &[Land], waters: &mut Vec<WaterCell>) {
         let lowest: HashMap<_, f32> = lands
             .iter()
             .filter(|land| self.levels.contains_key(&land.worldspace))
             .map(|land| ((land.worldspace, land.grid), lowest_point(land)))
             .collect();
-        std::mem::take(&mut self.unlevelled)
-            .into_iter()
-            .filter_map(|(worldspace, grid, source)| {
-                let height = *self.levels.get(&worldspace)?;
-                let floods = lowest.get(&(worldspace, grid)).is_some_and(|&ground| ground < height);
-                floods.then_some(WaterCell { source, worldspace, grid, height })
-            })
-            .collect()
+        let mut wet: HashSet<_> = waters.iter().map(|w| (w.worldspace, w.grid)).collect();
+        for (worldspace, grid, source) in std::mem::take(&mut self.unlevelled) {
+            let Some(&height) = self.levels.get(&worldspace) else { continue };
+            let floods = lowest.get(&(worldspace, grid)).is_some_and(|&ground| ground < height);
+            if floods && wet.insert((worldspace, grid)) {
+                waters.push(WaterCell { source, worldspace, grid, height });
+            }
+        }
     }
 }
 
@@ -209,11 +212,12 @@ mod tests {
         field(&mut world, b"DNAM", &[0f32.to_le_bytes(), 800f32.to_le_bytes()].concat());
         let mut water = Water::default();
         water.world(1, &world);
-        for (world, grid) in [(1, (0, 0)), (1, (1, 0)), (1, (2, 0)), (2, (0, 0))] {
+        for (world, grid) in [(1, (0, 0)), (1, (1, 0)), (1, (1, 0)), (1, (2, 0)), (2, (0, 0))] {
             water.unlevelled(world, grid, Source::default());
         }
         // 101 et 101 − 2, à huit unités le cran : seule la seconde passe sous 800.
-        let found = water.settle(&[land((0, 0), 101., 0), land((1, 0), 101., -2)]);
+        let mut found = vec![];
+        water.settle(&[land((0, 0), 101., 0), land((1, 0), 101., -2)], &mut found);
         assert_eq!(found.iter().map(|w| (w.worldspace, w.grid, w.height)).collect::<Vec<_>>(), [(1, (1, 0), 800.)]);
     }
     #[test]
