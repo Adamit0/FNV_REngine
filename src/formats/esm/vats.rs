@@ -17,6 +17,8 @@ pub struct Part {
     pub kind: u8,
     /// Valeur d'acteur de ce membre pour GetVATSValue (tête, tronc, bras…).
     pub value: u8,
+    /// BPND + 6, réserve du membre en pourcentage des PV maximum de l'acteur.
+    pub health: u8,
     pub chance: u8,
     /// Le bit 6 de BPND impose la chance du membre, indépendamment de l'arme.
     pub absolute: bool,
@@ -40,7 +42,7 @@ pub(super) fn read(body: &[u8]) -> Vec<Part> {
                 let root = std::mem::take(&mut root);
                 // Un nom absent ou un BPND tronqué ne doit rien léguer au membre suivant.
                 if data.len() >= 9 && !name.is_empty() && !bone.is_empty() {
-                    parts.push(Part { name, bone, root, kind: data[5], value: data[7], chance: data[8], absolute: data[4] & 64 != 0 });
+                    parts.push(Part { name, bone, root, kind: data[5], health: data[6], value: data[7], chance: data[8], absolute: data[4] & 64 != 0 });
                 }
             }
             _ => {}
@@ -76,7 +78,7 @@ mod tests {
         field(&mut b, b"BPND", &data);
         field(&mut b, b"BPTN", b"Sans os\0");
         field(&mut b, b"BPND", &data);
-        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), root: "Neck".into(), kind: 1, value: 25, chance: 30, absolute: true }]);
+        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), root: "Neck".into(), kind: 1, value: 25, health: 20, chance: 30, absolute: true }]);
     }
 
     #[test]

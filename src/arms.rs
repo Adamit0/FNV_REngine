@@ -11,7 +11,9 @@
 //! quelqu'un. La machine reçoit un impact par projectile et applique les dégâts de l'arme.
 
 use crate::App;
-use crate::formats::esm::{ItemKind, Weapon};
+use crate::formats::esm::{ItemKind, Weapon, vats::Part};
+use crate::render::camera::vec3_dot;
+use std::collections::HashMap;
 use crate::game::script::point;
 
 /// Cadence d'une arme dont le record ne dit rien : un tir par tiers de seconde.
@@ -225,13 +227,36 @@ impl App {
         self.muzzle_flash(eye, forward);
 
         let player = self.scene.machine.player_form();
+        // Un seul relevé par victime, même pour une décharge de chevrotine.
+        let data = self.scene.contents.clone();
+        let mut poses = HashMap::new();
         for shot in 0..weapon.projectiles {
             let direction = self.scatter(forward, spread, shot);
             let struck = self.trace(eye, direction);
             match struck {
                 Struck::Reference(target, distance) => {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
-                    self.scene.machine.hit(target, player, form);
+                    let damage = self.scene.machine.hit(target, player, form);
+                    if damage > 0. && !self.scene.machine.is_dead(target) {
+                        let pose = poses.entry(target).or_insert_with(|| {
+                            let base = self.scene.machine.base_of(target);
+                            let body = data.resolved_actor(base).map(|actor| actor.body_data);
+                            let mut pose = Vec::new();
+                            if let Some(parts) = body.and_then(|id| data.body_parts.get(&id))
+                                && let Some(cast) = self.scene.cast_here()
+                            {
+                                cast.visit_bones(eye, |who, position| {
+                                    if who == target {
+                                        pose.extend(parts.iter().filter_map(|part| Some((part, position(&part.bone)?))));
+                                    }
+                                });
+                            }
+                            pose
+                        });
+                        if let Some(part) = along_ray(eye, direction, pose) {
+                            self.scene.machine.wound(target, part, damage, form, player);
+                        }
+                    }
                 }
                 Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
                 Struck::Nothing => {}
@@ -340,6 +365,18 @@ fn hits_upright(eye: [f32; 3], direction: [f32; 3], feet: [f32; 3], radius: f32,
     [near.max(0.0), far].into_iter().find(|&t| t >= 0.0 && t <= far && inside_at(t))
 }
 
+/// Le cylindre du tir a déjà désigné la victime. On approche le membre
+/// touché par l'os de visée le plus proche du rayon, sur la pose actuelle.
+fn along_ray<'a>(eye: [f32; 3], dir: [f32; 3], pose: &[(&'a Part, [f32; 3])]) -> Option<&'a Part> {
+    pose.iter().filter_map(|&(part, p)| {
+        let v = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        let t = vec3_dot(v, dir);
+        let off = [v[0] - t * dir[0], v[1] - t * dir[1], v[2] - t * dir[2]];
+        let d = vec3_dot(off, off);
+        (t > 0. && d.is_finite()).then_some((d, part))
+    }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, part)| part)
+}
+
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
@@ -352,6 +389,19 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impact_prefers_the_bone_on_the_ray_even_when_the_arm_is_closer_to_the_eye() {
+        let head = Part { name: String::new(), bone: String::new(), root: String::new(),
+            kind: 1, value: 25, health: 20, chance: 30, absolute: false };
+        let arm = Part { value: 27, ..head.clone() };
+        let bones = [(&arm, [50., 3., 1.]), (&head, [65., 1., 1.]), (&arm, [-1., 1., 1.])];
+        let dir = [1., 0., 0.];
+        assert_eq!(along_ray([1.; 3], dir, &bones), Some(&head));
+        assert_eq!(along_ray([1., 3., 1.], dir, &bones), Some(&arm));
+        assert_eq!(along_ray([66., 1., 1.], dir, &bones), None);
+        assert_eq!(along_ray([0.; 3], dir, &[]), None);
+    }
 
     #[test]
     fn a_ray_enters_an_upright_body_at_its_side() {

@@ -41,6 +41,7 @@ const MAX_RESISTANCE: f32 = 85.0;
 /// Les calculs que les aptitudes savent changer ici, par numéro de point d'entrée.
 pub mod point {
     pub const WEAPON_DAMAGE: u8 = 0;
+    pub const LIMB_DAMAGE: u8 = 6;
     // Valeurs PERK distinctes : Tir rapide augmente la dispersion en abaissant
     // la chance de toucher dans le V.A.T.S. Discipline fait l'inverse.
     pub const TO_HIT: u8 = 8;

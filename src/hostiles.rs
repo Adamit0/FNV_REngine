@@ -19,7 +19,7 @@
 //! [`Machine::fighters`]: crate::game::script::exec::Machine::fighters
 
 use crate::App;
-use crate::formats::esm::EsmContents;
+use crate::formats::esm::{EsmContents, vats::{HUMANOID, Part}};
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
 use std::collections::{HashMap, HashSet};
@@ -441,17 +441,35 @@ impl App {
             println!("[Combat] {} manque {}.", attack.name, if target == player { "le joueur" } else { "sa cible" });
             return;
         }
+        let data = &self.scene.contents;
+        let machine = &mut self.scene.machine;
+        let body = if target == player {
+            Some(HUMANOID)
+        } else {
+            data.resolved_actor(machine.base_of(target)).map(|actor| actor.body_data)
+        };
+        let parts = body.and_then(|id| data.body_parts.get(&id)).map(Vec::as_slice).unwrap_or_default();
+        let part = |shot| struck_part(parts, roll(seed ^ 0xB017, shot));
         if target != player {
             // Projectile par projectile : l'armure de la cible retient sa part de chacun, et une
             // décharge de chevrotine ne se résume pas à une seule grosse balle.
-            for _ in 0..landed as u32 {
-                self.scene.machine.strike(target, actor, attack.weapon, attack.damage);
+            for shot in 0..landed as u32 {
+                let dealt = machine.strike(target, actor, attack.weapon, attack.damage);
+                if let Some(p) = part(shot) {
+                    machine.wound(target, p, dealt, attack.weapon, actor);
+                }
             }
             self.resident_wound(aim, raise(feet));
             return;
         }
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
-        let damage = self.scene.machine.through_player_armor(attack.damage) * landed;
+        let per_shot = machine.through_player_armor(attack.damage);
+        let damage = per_shot * landed;
+        for shot in 0..landed as u32 {
+            if let Some(p) = part(shot) {
+                machine.wound(player, p, per_shot, attack.weapon, actor);
+            }
+        }
         let character = &mut self.character;
         if damage > 0. {
             self.hud_events.hit(feet, self.player.feet);
@@ -537,6 +555,19 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// Les habitants n'ont pas de rayon individuel. En attendant, on approche
+/// la surface de chaque membre par sa réserve relative dans le BPTD.
+/// Ce second tirage ne change jamais la réussite ni les dégâts du coup.
+fn struck_part(parts: &[Part], draw: f32) -> Option<&Part> {
+    let mut valid = parts.iter().filter(|p| (25..=31).contains(&p.value) && p.health != 0);
+    let total: f32 = valid.clone().map(|p| f32::from(p.health)).sum();
+    let mut ticket = draw * total;
+    valid.find(|p| {
+        ticket -= f32::from(p.health);
+        ticket < 0.
+    })
+}
+
 /// Un tirage dans [0, 1[, reproductible : la graine du coup, le rang du projectile.
 fn roll(seed: u32, shot: u32) -> f32 {
     let mut x = u64::from(seed) ^ (u64::from(shot) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -549,6 +580,18 @@ fn roll(seed: u32, shot: u32) -> f32 {
 mod tests {
     use super::*;
     use crate::formats::esm::{Actor, ActorStats, Weapon};
+
+    #[test]
+    fn a_blow_without_a_ray_draws_only_from_the_victims_present_limbs() {
+        let head = Part { name: String::new(), bone: String::new(), root: String::new(),
+            kind: 1, value: 25, health: 20, chance: 30, absolute: false };
+        let parts = [Part { value: 255, ..head.clone() }, Part { health: 0, ..head.clone() },
+            head.clone(), Part { value: 26, health: 60, ..head }];
+        assert_eq!(struck_part(&parts[..2], 0.), None);
+        assert_eq!(struck_part(&parts, 0.249), Some(&parts[2]));
+        assert_eq!(struck_part(&parts, 0.25), Some(&parts[3]));
+        assert_eq!(struck_part(&parts, 0.999), Some(&parts[3]));
+    }
 
     #[test]
     fn a_creature_bites_with_its_own_damage() {
