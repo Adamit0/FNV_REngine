@@ -3411,7 +3411,7 @@ pub fn load_world(
             let see_through = sub.material.diffuse.as_ref().is_some_and(|path| !textures_without_alpha.contains(path));
             let glass = super::windows::glass_flags(sub).filter(|&painted| painted != 0 || see_through);
             flags |= glass.unwrap_or(0);
-            let stone = rock && rocks::is_stone(&sub.material) && flags == 0 && sub.animation.is_empty()
+            let stone = rock && rocks::is_stone(&sub.material) && flags & !super::materials::PACKED == 0 && sub.animation.is_empty()
                 && blend == nif::BlendMode::Opaque && alpha_threshold == 0.;
             if stone {
                 flags |= rocks::ROCK;
@@ -4470,7 +4470,7 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     if material.tint.is_some() {
         flags |= shaders::MATERIAL_TINTED;
     }
-    flags
+    flags | super::materials::pack(material)
 }
 
 /// Intensité d'auto-illumination d'un matériau, telle qu'elle part avec chaque instance.

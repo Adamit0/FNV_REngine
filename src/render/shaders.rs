@@ -491,6 +491,8 @@ struct Frame {
     // Les effets d'image : flou, vision double, flou radial, actif ; teinte ; voile ;
     // saturation, contraste, luminosité
     grade: array<vec4<f32>, 4>,
+    // x = réponse des matières
+    materials: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -913,9 +915,10 @@ fn highlight(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> f32 {
     return pow(cosine, 32.0) * max(dot(n, light), 0.0);
 }
 
-fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32, skin: Skin) -> Lighting {
+fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32, skin: Skin, matter: Matter) -> Lighting {
     var specular = vec3<f32>(0.0);
     var total = vec3<f32>(0.0);
+    let nv = max(dot(n, eye), 1e-3);
     let count = u32(frame.light_count.x);
     for (var i = 0u; i < count; i = i + 1u) {
         let light = frame.light_position[i];
@@ -937,10 +940,25 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: 
             specular += radiance * skin_highlight(skin, n, eye, direction);
         } else {
             total += radiance * lambert;
-            if (gloss > 0.0) {
+            if (matter.kind == KIND_HAIR) {
+                specular += radiance * hair_glint(matter, n, eye, direction);
+            } else if (matter.kind != KIND_MATTE) {
+                let nl = dot(n, direction);
+                if (nl > 0.0) {
+                    let size = clamp(0.1 * light.w / max(distance, 1.0), 0.32, 0.7);
+                    let a2 = min(matter.a * matter.a + size * size, 1.0);
+                    specular += radiance * lamp_glint(a2, nl, nv, dot(eye, direction));
+                }
+            } else if (gloss > 0.0) {
                 specular += radiance * highlight(n, eye, direction);
             }
         }
+    }
+    if (matter.kind != KIND_MATTE) {
+        if (matter.kind != KIND_HAIR) { specular *= matter.f0; }
+        // Dix lampes sans ombre s'additionnent là où une pièce n'en montrerait que deux ou trois :
+        // le reflet plafonne au niveau d'une surface blanche.
+        return Lighting(total, specular / (1.0 + 1.6 * luminance(specular)));
     }
     return Lighting(total, select(specular * gloss, specular, skin.quality > 0.0));
 }
@@ -1252,7 +1270,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let sun_seen = clamp(frame.sun_direction.z * 5.0 + 0.5, 0.0, 1.0);
         let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
         let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.sunlight.w * moon_seen;
-        let lamps = local_lights(in.world_position, -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let lamps = local_lights(in.world_position, -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(base.rgb));
         ambient_term = base.rgb * frame.ambient.rgb;
         lit = ambient_term + base.rgb * (frame.sunlight.rgb * direct * SUN_GAIN + lamps.diffuse);
     } else {
@@ -1260,6 +1278,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         var n = geometric;
         var gloss = 0.0;
         var normal_alpha = 0.0;
+        // Longueur de la normale filtrée : elle raccourcit quand le relief se disperse.
+        var evenness = 1.0;
         // La normale de repli 1×1 reprend exactement le rendu sans carte.
         if (has_normal && is_ground && relief > 0.0) {
             let sample = vec4<f32>(ground_slope * 0.5 + 0.5, 0.0);
@@ -1270,13 +1290,14 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
             n = surface.xyz;
             normal_alpha = texel.a;
+            evenness = clamp(length(texel.xyz * 2.0 - 1.0), 0.5, 1.0);
             // Les lampes de la maison de Doc se cumulent. À 0,25 les plis
             // du tissu viraient au blanc malgré le masque de brillance.
             gloss = surface.w * 0.035;
         }
         var rock_ao = 1.0;
         let dist = distance(frame.camera_pos.xyz, in.world_position);
-        if (in.flags == 1024u) {
+        if ((in.flags & 0xFFFFu) == 1024u) {
             let stone = stone_surface(in.world_position, geometric, n, base.rgb,
                                       px, py, in.emissive, has_normal, dist);
             base = vec4<f32>(stone.color, base.a);
@@ -1318,21 +1339,87 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // le droit de la retirer. Les lampes, elles, ont leur propre position et le recoin
         // qu'elles éclairent est éclairé.
         // La pente de la géométrie seule règle le décalage de la carte d'ombre.
-        let shade = sun_shadow(in.world_position, geometric);
+        // Une feuille éclairée par derrière se cherche du côté de l'astre.
+        let leaf = (in.flags & FLAG_SWAY) != 0u && frame.materials.x > 0.0;
+        let lee = select(1.0, sign(dot(geometric, frame.shadow_light.xyz)), leaf);
+        let shade = sun_shadow(in.world_position, geometric * lee);
         let eye = normalize(frame.camera_pos.xyz - in.world_position);
         let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
         let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
-        let lamps = local_lights(in.world_position, n, eye, gloss, skin);
-        ambient_term = skin.albedo * bounce * rock_ao;
+        var spec_mask = normal_alpha;
+        if (all(textureDimensions(t_mask, 0) == vec2<u32>(1u)) && textureLoad(t_mask, vec2<i32>(0), 0).a > 0.5) {
+            // Carte sans masque : la réflectance ordinaire, partout la même.
+            spec_mask = 0.14;
+        }
+        let bend = (dot(nx, nx) + dot(ny, ny)) / max(dot(in.world_normal, in.world_normal), 1e-8);
+        let spread = min(0.25 * bend + 1.5 * (1.0 - evenness), 0.25);
+        var matter = surface_matter(in.flags, skin.albedo, spec_mask, spread);
+        if (matter.kind == KIND_HAIR) {
+            // Les cartes de cheveux suivent la mèche dans leur axe vertical.
+            let along = cross(py, n) * ddx.y + cross(n, px) * ddy.y;
+            matter.strand = along * inverseSqrt(max(dot(along, along), 1e-20));
+        }
+        // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
+        if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
+        let lamps = local_lights(in.world_position, n, eye, gloss, skin, matter);
+        ambient_term = matter.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
+        if (frame.materials.x > 0.0 && skin.quality == 0.0) {
+            // Le sol n'a pas de matière propre : c'est de la terre, la plus rugueuse de toutes.
+            let rough = select(matter.rough, 0.95, is_ground);
+            if (leaf) {
+                // Une feuille laisse passer à peu près autant qu'elle renvoie, en plus jaune.
+                let d = max(-dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
+                let m = max(-dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
+                direct += (d + m) * vec3<f32>(0.46, 0.50, 0.22);
+            } else {
+                direct = vec3<f32>(sun * rough_diffuse(rough, n, eye, frame.sun_direction.xyz) + moon);
+            }
+        }
         if (skin.quality > 0.0) {
             let d = frame.sun_direction.xyz;
             let m = frame.moon.xyz;
             direct = skin_diffuse(skin, dot(n, d), max(dot(n, d), 0.0), max(-dot(eye, d), 0.0)) * frame.sun_direction.w
                    + skin_diffuse(skin, dot(n, m), max(dot(n, m), 0.0), max(-dot(eye, m), 0.0)) * frame.sunlight.w;
         }
-        lit = ambient_term + skin.albedo * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse);
-        if (skin.quality > 0.0) {
+        lit = ambient_term + matter.albedo * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse);
+        if (matter.kind != KIND_MATTE) {
+            // L'astre le plus haut mène ; à l'instant du relais les deux s'annulent.
+            let by_day = frame.sun_direction.w >= frame.sunlight.w;
+            let star = select(frame.moon.xyz, frame.sun_direction.xyz, by_day);
+            let power = abs(frame.sun_direction.w - frame.sunlight.w) * shade * SUN_GAIN;
+            var reflected = lamps.specular;
+            if (power > 0.0) { reflected += frame.sunlight.rgb * glint(matter, n, eye, star) * power; }
+
+            let nv = clamp(dot(n, eye), 0.0, 1.0);
+            let share = reflected_share(matter, nv);
+            let ray = unit_or(mix(reflect(-eye, n), n, matter.a * matter.a), n);
+            // La pièce que ses lampes éclairent se reflète elle aussi.
+            let around = surroundings(matter, ray, mix(0.4, 1.0, shade), lamps.diffuse);
+            // Ce que la surface reflète, elle ne le diffuse plus.
+            let kept = vec3<f32>(1.0) - share;
+            ambient_term = ambient_term * kept + share * around * rock_ao;
+            lit = matter.albedo * kept * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse) + ambient_term;
+            if (matter.kind == KIND_CLOTH) {
+                // Le duvet des fibres accroche la lumière sur la silhouette.
+                let rim = (1.0 - nv) * (1.0 - nv);
+                lit += lit * (0.35 * rim * rim);
+            }
+            var mirror_mask = spec_mask;
+            if (any(textureDimensions(t_mask, 0) > vec2<u32>(1u))) {
+                mirror_mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
+            }
+            let received = luminance(bounce + 0.5 * lamps.diffuse);
+            reflected += painted_mirror(matter, in.flags, ray, nv, mirror_mask, received);
+            lit += reflected;
+            if (matter.kind == KIND_GLASS) {
+                // Le reflet d'une vitre ne s'efface pas avec elle : il la rend opaque.
+                let veil = clamp(luminance(reflected + share * around) , 0.0, 1.0);
+                let whole = 1.0 - (1.0 - opacity) * (1.0 - veil);
+                lit = (lit - reflected) * (opacity / max(whole, 1e-3)) + reflected / max(whole, 1e-3);
+                opacity = whole;
+            }
+        } else if (skin.quality > 0.0) {
             let spec = skin_highlight(skin, n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
             let highlight_rgb = lamps.specular + frame.sunlight.rgb * (spec * shade * SUN_GAIN);
             // Seule la peau opaque remplace l'alpha HDR par un marqueur négatif.
@@ -1351,7 +1438,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             lit += tear_film(cornea, in.world_position, eye, shade, pixel);
         }
         // Un cube noir de 1×1 distingue les matériaux sans environnement.
-        if (frame.light_count.z > 0.0 && textureDimensions(t_environment, 0).x > 1u) {
+        if (matter.kind == KIND_MATTE && (frame.materials.x == 0.0 || eye_enabled(in.flags))
+            && frame.light_count.z > 0.0 && textureDimensions(t_environment, 0).x > 1u) {
             var mask = normal_alpha;
             if (any(textureDimensions(t_mask, 0) > vec2<u32>(1u))) {
                 mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
@@ -1483,10 +1571,11 @@ pub fn model_shader() -> String {
     let water = include_str!("water.wgsl");
     let ground = include_str!("ground.wgsl");
     let rocks = include_str!("rocks.wgsl");
+    let materials = include_str!("materials.wgsl");
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::windows::PANE_SHADER,

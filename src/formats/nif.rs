@@ -184,6 +184,14 @@ pub struct NifMaterial {
     pub glow: Option<String>,
     /// Intensité de l'auto-illumination (`NiMaterialProperty.Emissive Mult`), 1 par défaut.
     pub emissive: f32,
+    /// Exposant de brillance (`NiMaterialProperty.Glossiness`).
+    pub gloss: f32,
+    /// Premier mot de `BSShaderFlags`.
+    pub shader_flags: u32,
+    /// `Environment Map Scale` du shader.
+    pub environment_scale: f32,
+    /// Matières Havok des coques du fichier, un bit par numéro : voir `render::materials`.
+    pub matters: u32,
 }
 
 impl Default for NifMaterial {
@@ -206,6 +214,10 @@ impl Default for NifMaterial {
             alpha: 1.0,
             glow: None,
             emissive: 1.0,
+            gloss: 10.0,
+            shader_flags: 0,
+            environment_scale: 1.0,
+            matters: 0,
         }
     }
 }
@@ -1927,7 +1939,7 @@ fn skip_niobjectnet(c: &mut Cursor) -> Result<(), NifError> {
 enum Property {
     /// `BSShaderPPLightingProperty` : pointe vers un `BSShaderTextureSet`, avec le premier mot de
     /// drapeaux du shader (`BSShaderFlags`).
-    ShaderTextureSet(i32, u32),
+    ShaderTextureSet(i32, u32, f32),
     /// `BSShaderNoLightingProperty` : porte directement son chemin de texture, et se dessine
     /// sans éclairage.
     ShaderTextureFile(String),
@@ -1943,7 +1955,7 @@ enum Property {
     /// `NiStencilProperty` : mode de dessin (face avant / arrière / les deux).
     Stencil { flags: u16 },
     /// `NiMaterialProperty` : l'opacité, et l'intensité de l'auto-illumination.
-    Material { alpha: f32, emissive: f32 },
+    Material { alpha: f32, emissive: f32, gloss: f32 },
 }
 
 /// Ce qu'un contrôleur scalaire fait varier.
@@ -2147,6 +2159,8 @@ struct BlockIndex {
     convex_shapes: HashMap<usize, TriangleSoup>,
     /// `bhkConvexTransformShape` et `bhkTransformShape` : index -> la forme et où elle la pose.
     placed_shapes: HashMap<usize, (i32, NifTransform)>,
+    /// Matières Havok de toutes les coques, un bit par numéro.
+    matters: u32,
 }
 
 struct ShapeRef {
@@ -2340,10 +2354,14 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
                 idx.shape_wrappers.insert(i, shape);
             }
         } else if type_name == "bhkConvexVerticesShape" {
+            idx.matters |= peek_matter(c);
             if let Some(hull) = parse_convex_vertices(c) {
                 idx.convex_shapes.insert(i, hull);
             }
+        } else if type_name == "bhkSphereShape" || type_name == "bhkCapsuleShape" {
+            idx.matters |= peek_matter(c);
         } else if type_name == "bhkBoxShape" {
+            idx.matters |= peek_matter(c);
             if let Some(hull) = parse_box_shape(c) {
                 idx.convex_shapes.insert(i, hull);
             }
@@ -2368,6 +2386,7 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
         } else if type_name == "hkPackedNiTriStripsData" {
             if let Some(soup) = parse_packed_data(c) {
                 idx.packed_data.insert(i, soup);
+                idx.matters |= packed_matters(c).unwrap_or(0);
             }
         } else if PARTICLE_SYSTEM_TYPES.contains(&type_name) {
             if let Some(system) = parse_particle_system(c, header, i) {
@@ -3022,9 +3041,9 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
     let controller = parse_niobjectnet(c).ok()?;
     let property = match type_name {
         "BSShaderPPLightingProperty" => {
-            let flags = read_bsshader_common(c, header, true).ok()?;
+            let (flags, environment) = read_bsshader_common(c, header, true).ok()?;
             let texture_set = c.read_i32().ok()?;
-            Property::ShaderTextureSet(texture_set, flags)
+            Property::ShaderTextureSet(texture_set, flags, environment)
         }
         // Les deux portent leur chemin de texture au même endroit, juste après les champs
         // communs des `BSShaderProperty` ; seul l'éclairage les sépare.
@@ -3057,9 +3076,11 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
                     c.read_f32().ok()?;
                 }
             }
-            for _ in 0..7 {
-                c.read_f32().ok()?; // spéculaire (3), émissif (3), brillance (1)
+            // Couleurs spéculaire et émissive : la première est noire 92 fois sur cent.
+            for _ in 0..6 {
+                c.read_f32().ok()?;
             }
+            let gloss = c.read_f32().ok()?;
             let alpha = c.read_f32().ok()?;
             // Absent des versions anciennes : son absence ne doit pas invalider la propriété.
             let emissive = match header.bs_version >= 22 {
@@ -3069,6 +3090,7 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
             Property::Material {
                 alpha: alpha.clamp(0.0, 1.0),
                 emissive: emissive.clamp(0.0, 16.0),
+                gloss: if gloss.is_finite() { gloss } else { 10.0 },
             }
         }
         "NiTexturingProperty" => {
@@ -3574,6 +3596,29 @@ fn parse_convex_vertices(c: &mut Cursor) -> Option<TriangleSoup> {
     (!triangles.is_empty()).then_some((vertices, triangles))
 }
 
+/// Matière Havok d'une coque simple : le premier champ du bloc. Les valeurs 32 et plus sont les
+/// mêmes matières posées sur une plateforme ou un escalier.
+fn peek_matter(c: &mut Cursor) -> u32 {
+    let start = c.pos;
+    let matter = c.read_u32().ok().filter(|&m| m < 128);
+    match c.seek(start) {
+        Ok(()) => matter.map_or(0, |m| 1 << (m & 31)),
+        Err(_) => 0,
+    }
+}
+
+/// Matières d'une soupe de triangles, rangées derrière ses sommets : pour chaque sous-forme un
+/// filtre de collision, un nombre de sommets et la matière.
+fn packed_matters(c: &mut Cursor) -> Option<u32> {
+    let count = c.read_u16().ok()?;
+    (0..count).try_fold(0, |matters, _| {
+        let _filter = c.read_u32().ok()?;
+        let _vertices = c.read_u32().ok()?;
+        let matter = c.read_u32().ok().filter(|&m| m < 128)?;
+        Some(matters | 1 << (matter & 31))
+    })
+}
+
 /// Lit un `bhkBoxShape` : une boîte centrée, par ses demi-dimensions.
 fn parse_box_shape(c: &mut Cursor) -> Option<TriangleSoup> {
     let _material = c.read_u32().ok()?;
@@ -3926,7 +3971,7 @@ fn parse_controller_sequence(c: &mut Cursor, header: &NifHeader) -> Option<Seque
 /// `BSShaderProperty` et n'a pas ce champ : lui lire quatre octets de trop faisait tomber la
 /// longueur du chemin de texture sur du bruit, la propriété était rejetée, et toute l'herbe du
 /// jeu se retrouvait sans diffuse — donc jamais dessinée.
-fn read_bsshader_common(c: &mut Cursor, header: &NifHeader, lighting: bool) -> Result<u32, NifError> {
+fn read_bsshader_common(c: &mut Cursor, header: &NifHeader, lighting: bool) -> Result<(u32, f32), NifError> {
     if header.bs_version <= 34 {
         let _flags = c.read_u16()?; // NiShadeProperty
     }
@@ -3943,11 +3988,11 @@ fn read_bsshader_common(c: &mut Cursor, header: &NifHeader, lighting: bool) -> R
     // façades compris, dont les couleurs portent pourtant l'occlusion : il ne décide de rien.
     let shader_flags = c.read_u32()?;
     let _shader_flags_2 = c.read_u32()?;
-    let _env_map_scale = c.read_f32()?;
+    let env_map_scale = c.read_f32()?;
     if lighting && header.bs_version <= 34 {
         let _texture_clamp_mode = c.read_u32()?; // BSShaderLightingProperty
     }
-    Ok(shader_flags)
+    Ok((shader_flags, env_map_scale))
 }
 
 /// `BSShaderFlags` bit 18 : le shader de cheveux.
@@ -4444,7 +4489,9 @@ fn resolve_material(idx: &BlockIndex, properties: &[i32]) -> NifMaterial {
         let Some(prop) = idx.properties.get(&(prop_ref as usize)) else { continue };
 
         match prop {
-            Property::ShaderTextureSet(set_ref, flags) if *set_ref >= 0 => {
+            Property::ShaderTextureSet(set_ref, flags, environment) if *set_ref >= 0 => {
+                mat.shader_flags = *flags;
+                mat.environment_scale = *environment;
                 if let Some(textures) = idx.texture_sets.get(&(*set_ref as usize)) {
                     // Goodsprings, 7 matériaux avec un cube dans le slot 4.
                     // Les deux masques de la boîte Mojave Express réutilisent la diffuse.
@@ -4483,9 +4530,10 @@ fn resolve_material(idx: &BlockIndex, properties: &[i32]) -> NifMaterial {
                 let draw_mode = (flags & 0x0C00) >> 10;
                 mat.two_sided = draw_mode == 2 || draw_mode == 3;
             }
-            Property::Material { alpha, emissive } => {
+            Property::Material { alpha, emissive, gloss } => {
                 mat.alpha = *alpha;
                 mat.emissive = *emissive;
+                mat.gloss = *gloss;
             }
             _ => {}
         }
@@ -4777,6 +4825,7 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
 
         let properties = inherited_properties(&idx, shape);
         sub.material = resolve_material(&idx, &properties);
+        sub.material.matters = idx.matters;
         sub.animation = resolve_animation(&idx, &properties);
         sub.animation.motion = node_motion_chain(&idx, shape.index);
         sub.name = usize::try_from(shape.name)

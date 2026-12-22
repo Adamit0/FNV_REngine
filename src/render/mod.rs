@@ -6,6 +6,7 @@ mod eyes;
 pub mod fixtures;
 pub mod face;
 mod indices;
+mod materials;
 mod night;
 mod rocks;
 pub mod interior;
@@ -1430,6 +1431,8 @@ pub struct Renderer {
     see_through: bool,
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
+    /// Réponse propre à chaque matière (voir [`materials`]).
+    pub(crate) materials: bool,
     pub(crate) eyes: eyes::Eyes,
     pub(crate) skin_quality: u8,
     pub(crate) preview_blood: Option<u8>,
@@ -1746,6 +1749,7 @@ impl Renderer {
             see_through: false,
             normal_maps: true,
             reflections: true,
+            materials: true,
             eyes: eyes::Eyes::default(),
             skin_quality: 2,
             preview_blood: None,
@@ -2093,6 +2097,7 @@ impl Renderer {
         uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.light_count[2] = f32::from(self.reflections);
         uniform.light_count[3] = f32::from(self.skin_quality);
+        uniform.materials[0] = f32::from(self.materials);
         uniform.ambient[3] = self.eyes.setting();
         uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);

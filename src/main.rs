@@ -2439,6 +2439,12 @@ impl App {
                 self.console.print(if enabled { "Reflets actifs." } else { "Reflets désactivés." });
             }
 
+            Cmd::Matieres(enabled) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.materials = enabled;
+                self.console.print(if enabled { "Matières actives." } else { "Matières désactivées." });
+            }
+
             Cmd::Normales(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.normal_maps = enabled;

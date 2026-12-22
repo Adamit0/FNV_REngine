@@ -204,6 +204,8 @@ pub struct FrameUniform {
     /// Les effets d'image des scripts : `[flou, vision double, flou radial, 1 s'il y en a]`, la
     /// teinte, le voile, puis `[saturation, contraste, luminosité, 0]`. Voir [`Self::set_grade`].
     pub grade: [[f32; 4]; 4],
+    /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme).
+    pub materials: [f32; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -282,6 +284,7 @@ impl FrameUniform {
             water: [[0.0; 4]; 2],
             opening: [0.0; 4],
             grade: [[0.0; 4]; 4],
+            materials: [1.0, 0.0, 0.0, 0.0],
         }
     }
 
