@@ -2332,7 +2332,7 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
                 }
             }
             b"WRLD" => {
-                out.water.worlds.insert(form_id, water::Source::read(body, b"NAM2"));
+                out.water.world(form_id, body);
                 let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
                 let climate = u32_subrecord(body, b"CNAM").unwrap_or(0);
                 let map = map::world_map(body);
@@ -2372,7 +2372,8 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
                 // et `XCLW` la cote de sa surface. Les deux sont nécessaires : beaucoup de
                 // cellules sèches portent quand même un `XCLW` — le jeu y écrit une valeur
                 // sentinelle, souvent le plus grand flottant représentable, et la prendre au mot
-                // poserait une nappe d'eau à cent millions d'unités au-dessus du désert.
+                // poserait une nappe d'eau à cent millions d'unités au-dessus du désert. Elle
+                // renvoie au niveau du monde (cf. `water::Water::settle`).
                 let has_water = subrecord(body, b"DATA")
                     .and_then(|d| d.first())
                     .is_some_and(|f| f & CELL_HAS_WATER != 0);
@@ -2388,6 +2389,8 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
                         } else if let Some(grid) = cell_coords.filter(|_| worldspace != 0) {
                             out.waters.push(WaterCell { worldspace, grid, height, source });
                         }
+                    } else if let Some(grid) = cell_coords.filter(|_| worldspace != 0 && !in_interior) {
+                        out.water.unlevelled(worldspace, grid, water::Source::read(body, b"XCWT"));
                     }
                 }
             }
@@ -2832,6 +2835,8 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
     }
 
     merge.place_lines(&mut out);
+    let settled = out.water.settle(&out.lands);
+    out.waters.extend(settled);
 
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
     for (ltex_id, txst_id) in ltex_to_txst {

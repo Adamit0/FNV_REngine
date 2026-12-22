@@ -47,6 +47,8 @@ pub(in crate::render) struct Lot {
 pub(in crate::render) struct Relief {
     pub heights: super::HeightField,
     pub lots: Vec<Lot>,
+    /// L'étendue gardée : ouest, est, sud, nord. L'eau s'y arrête aussi.
+    pub bounds: [f32; 4],
 }
 
 /// Cellules de relief gardées autour de ce qui est posé dans un petit monde.
@@ -82,7 +84,11 @@ pub(in crate::render) fn relief(
     let keys = materials(contents);
     let map = Map::new(&lands, &keys, super::fallback_terrain_texture(vfs, &settings).as_deref());
 
-    let mut found = Relief::default();
+    let edge = |cell: i32| cell as f32 * super::CELL_SIZE;
+    let mut found = Relief {
+        bounds: [edge(low[0]), edge(high[0].saturating_add(1)), edge(low[1]), edge(high[1].saturating_add(1))],
+        ..Default::default()
+    };
     for land in lands {
         let grid = map.grid(land, tile);
         found.heights.insert(land.grid, &grid.heights);
