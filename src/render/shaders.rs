@@ -197,6 +197,14 @@ pub const MATERIAL_TINTED: u32 = 0x40;
 /// petit volume plutôt qu'une surface (voir le shader).
 pub const MATERIAL_PARTICLE: u32 = 0x80;
 
+/// Morceau du bâtiment dont on regarde par les fenêtres : effacé un peu au-delà de la vitre.
+/// Voir [`super::windows`]. Les bits 7 à 10 sont pris par la peau, les yeux et les roches.
+pub const MATERIAL_SHELL: u32 = 0x800;
+/// Vitre d'une façade qui montre en ce moment la pièce derrière elle.
+pub const MATERIAL_PANE: u32 = 0x1000;
+/// Vitre dont le verre est peint, sans transparence : c'est sa couleur qui le distingue du cadre.
+pub const MATERIAL_PAINTED: u32 = 0x2000;
+
 /// Une instance à dessiner : sa transformation monde, plus les réglages de son matériau.
 ///
 /// Faire voyager ces réglages avec l'instance plutôt que dans un uniform par matériau évite un
@@ -435,6 +443,8 @@ struct Frame {
     // rgb = couleur x intensité, w = exposant d'atténuation
     light_color: array<vec4<f32>, MAX_LIGHTS>,
     water: array<vec4<f32>, 2>,
+    // x = rapport d'exposition des fenêtres (-1 = vue à travers elles), y = leur ouverture
+    opening: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -730,6 +740,8 @@ const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
 const FLAG_PARTICLE: u32 = 128u;
+const FLAG_SHELL: u32 = 2048u;
+const FLAG_PAINTED: u32 = 8192u;
 
 // Bruit commun au brouillard et au terrain (ground.wgsl).
 fn hash21(p: vec2<f32>) -> f32 {
@@ -926,6 +938,8 @@ fn mapped_surface(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>,
 // qu'il lit, et rend la moyenne bilinéaire des quatre comparaisons. Un seul accès donne donc
 // déjà un filtrage 2 x 2, gratuitement.
 @group(2) @binding(1) var s_shadow: sampler_comparison;
+// La profondeur des panneaux de fenêtre, pour la vue du dehors depuis une pièce.
+@group(2) @binding(2) var t_opening: texture_depth_2d;
 
 /// Interroge une cascade. Rend la part de lumière qui parvient au point, de 0 à 1.
 fn shadow_in_cascade(slice: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -1086,6 +1100,20 @@ fn fs_particle(in: VertexOutput) -> SceneOutput {
     return out;
 }
 
+// Le dehors vu par une fenêtre : rejeter ce qui se trouve entre l'œil et la vitre, et tout ce qui
+// n'est derrière aucune vitre, où la profondeur est restée à 1.
+fn beyond_opening(clip: vec4<f32>, flags: u32) {
+    if (frame.opening.x >= 0.0) { return; }
+    let opening = textureLoad(t_opening, vec2<i32>(clip.xy), 0);
+    if (clip.z <= opening) { discard; }
+    if ((flags & FLAG_SHELL) != 0u) {
+        let nf = frame.view_params.xy;
+        let pane = nf.x * nf.y / (nf.y - opening * (nf.y - nf.x));
+        let here = nf.x * nf.y / (nf.y - clip.z * (nf.y - nf.x));
+        if (here < pane + SHELL_MARGIN) { discard; }
+    }
+}
+
 fn shade_model(in: VertexOutput) -> SceneOutput {
     // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
     // de sens que si les quatre du bloc les évaluent.
@@ -1095,6 +1123,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     let py = dpdy(in.world_position);
     let nx = dpdx(in.world_normal);
     let ny = dpdy(in.world_normal);
+
+    beyond_opening(in.clip_position, in.flags);
 
     if (in.lod_fade < 1.0) {
         let threshold = dither_threshold(in.clip_position.xy);
@@ -1409,8 +1439,11 @@ pub fn model_shader() -> String {
     let rocks = include_str!("rocks.wgsl");
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}",
+         const SHELL_MARGIN: f32 = {:?};\n\
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{}",
         frame_uniform(),
+        super::windows::SHELL_MARGIN,
+        super::windows::PANE_SHADER,
     )
 }
 

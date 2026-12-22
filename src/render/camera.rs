@@ -197,6 +197,10 @@ pub struct FrameUniform {
     pub light_color: [[f32; 4]; MAX_LIGHTS],
     /// Teinte de la colonne d'eau, puis cote, début et coefficient de brume.
     pub water: [[f32; 4]; 2],
+    /// La vue par les fenêtres. x = rapport des deux expositions, ou −1 dans la vue elle-même ;
+    /// y = ouverture des vitres des façades, de 0 à 1. Dans la vue elle-même, yzw = la couleur
+    /// du jour derrière les fenêtres du fond. Voir `render::windows`.
+    pub opening: [f32; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -271,6 +275,7 @@ impl FrameUniform {
             light_position: [[0.0; 4]; MAX_LIGHTS],
             light_color: [[0.0; 4]; MAX_LIGHTS],
             water: [[0.0; 4]; 2],
+            opening: [0.0; 4],
         }
     }
 
@@ -446,6 +451,7 @@ fn normalize_plane(p: [f32; 4]) -> [f32; 4] {
 
 /// Caméra libre façon spectateur : position + yaw/pitch, déplacement clavier, orientation
 /// souris. Pas de collision — c'est du vol libre, pas une marche au sol.
+#[derive(Clone)]
 pub struct Camera {
     pub position: [f32; 3],
     pub yaw: f32,
@@ -524,6 +530,12 @@ impl Camera {
         cam.move_speed = (radius * 0.8).max(10.0);
         cam.fog_density = 0.0; // pas de brouillard quand on inspecte un objet isolé
         cam
+    }
+
+    /// Règle le brouillard sur celui de la météo, sans dépasser la portée du regard.
+    pub fn set_fog(&mut self, air: &crate::game::sky::Atmosphere) {
+        self.fog_end = air.fog_range.1.max(1.0).min(self.zfar);
+        self.fog_start = air.fog_range.0.clamp(0.0, self.fog_end * 0.75);
     }
 
     /// Vecteur « avant », dérivé de yaw/pitch.

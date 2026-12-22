@@ -3313,6 +3313,10 @@ pub fn load_world(
                 (false, _) => Sway::None,
             };
             let mut flags = material_flags(&sub.material);
+            // Une vitre sans aucune transparence n'a rien à montrer, sauf si son verre est peint.
+            let see_through = sub.material.diffuse.as_ref().is_some_and(|path| !textures_without_alpha.contains(path));
+            let glass = super::windows::glass_flags(sub).filter(|&painted| painted != 0 || see_through);
+            flags |= glass.unwrap_or(0);
             let stone = rock && rocks::is_stone(&sub.material) && flags == 0 && sub.animation.is_empty()
                 && blend == nif::BlendMode::Opaque && alpha_threshold == 0.;
             if stone {
@@ -3396,7 +3400,10 @@ pub fn load_world(
             if stone {
                 rocks::split(renderer, &mut group);
             }
-            renderer.add_group(group);
+            match glass {
+                Some(_) => renderer.add_glass(group, super::windows::triangles(sub)),
+                None => renderer.add_group(group),
+            }
         }
 
         // Systèmes de particules : un lot par système et par référence. Contrairement à la

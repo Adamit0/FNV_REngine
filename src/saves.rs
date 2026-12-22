@@ -1061,16 +1061,19 @@ impl App {
     }
 
     pub(crate) fn hide_collected(&mut self) {
+        self.hide_collected_in(self.scene.here);
+    }
+
+    /// Retire d'un lieu monté ce que le joueur y a déjà pris.
+    pub(crate) fn hide_collected_in(&mut self, cell: u32) {
         let Some(r) = self.renderer.as_mut() else {
             return;
         };
-        let location = self
-            .scene
-            .interiors
-            .get(&self.scene.here)
-            .map_or(0, |m| m.location);
+        let mounted = self.scene.interiors.get(&cell);
+        let location = mounted.map_or(0, |m| m.location);
+        let reachables = mounted.map_or(&self.scene.reachables, |m| &m.reachables);
         for id in &self.hidden {
-            let Some(item) = self.scene.reachables().get(*id).filter(|i| i.is_portable()) else {
+            let Some(item) = reachables.get(*id).filter(|i| i.is_portable()) else {
                 continue;
             };
             let pos = item.position;

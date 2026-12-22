@@ -69,12 +69,15 @@ pub struct Display {
     pub scale: Scale,
     texture_level: u32,
     pub models: u8,
+    /// Voir à travers les vitres : le dehors depuis une pièce, une pièce depuis la rue. Éteint
+    /// par défaut : le jeu d'origine ne le fait pas, et un intérieur ne tombe jamais juste.
+    pub windows: bool,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false }
     }
 }
 
@@ -143,6 +146,11 @@ impl Settings for Display {
         if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
             value.models = n;
         }
+        match ini.get(Self::SECTION, "bSeeThroughWindows") {
+            Some("1") => value.windows = true,
+            Some("0") => value.windows = false,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -164,6 +172,7 @@ impl Settings for Display {
             ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
             ("iTextureCacheMiB", self.cache_mib.to_string()),
             ("iModelDetail", self.models.to_string()),
+            ("bSeeThroughWindows", u8::from(self.windows).to_string()),
         ]
     }
 }
@@ -258,6 +267,16 @@ mod tests {
         for bad in ["-1", "3", "2.5", "haut"] {
             assert_eq!(personal(&format!("[Display]\niModelDetail={bad}"), display), display);
         }
+    }
+
+    #[test]
+    fn windows_stay_as_the_game_painted_them_until_asked() {
+        let mut display = Display::default();
+        assert!(!display.windows);
+        assert!(!personal("[Display]\nbSeeThroughWindows=oui", display).windows);
+        display.windows = true;
+        assert_eq!(personal(&updated("", display), Display::default()), display);
+        assert!(!personal("[Display]\nbSeeThroughWindows=0", display).windows);
     }
 
     #[test]

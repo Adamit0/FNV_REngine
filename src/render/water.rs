@@ -1,5 +1,5 @@
 //! Montage des nappes et lecture du fond opaque. Aucun tampon plein écran supplémentaire.
-use super::{GroupUpload, Layer, Renderer, SCENE_FORMAT, Targets, shaders, world::transform_point};
+use super::{GroupUpload, Layer, Layers, Renderer, SCENE_FORMAT, shaders, world::transform_point};
 use crate::formats::{
     esm::{
         self, CELL_SIZE,
@@ -11,7 +11,7 @@ use crate::vfs::VirtualFileSystem;
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Background {
-    scene: wgpu::Texture,
+    pub scene: wgpu::Texture,
     scratch: wgpu::Texture,
     pub bind: wgpu::BindGroup,
 }
@@ -76,7 +76,7 @@ impl Background {
 
 pub(super) fn resume<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
-    targets: &'a Targets,
+    targets: &'a Layers,
 ) -> wgpu::RenderPass<'a> {
     let background = &targets.water;
     encoder.copy_texture_to_texture(

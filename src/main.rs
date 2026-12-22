@@ -68,6 +68,7 @@ mod play;
 mod options;
 mod preferences;
 mod saves;
+mod street;
 mod vfs;
 
 use std::collections::{HashMap, HashSet};
@@ -627,6 +628,8 @@ struct Scene {
     refresh_packages: bool,
     /// Prochain numéro de lieu à attribuer à une cellule montée. Jamais 0, qui est le dehors.
     next_location: u16,
+    /// Les maisons dont on voit l'intérieur par les vitres.
+    street: street::Street,
 }
 
 impl Scene {
@@ -646,8 +649,12 @@ impl Scene {
     /// Met les habitants d'ici dans l'état que les scripts leur donnent : là ou absents, vivants
     /// ou morts. À faire avant de les animer.
     fn sync_cast(&mut self, renderer: &mut Renderer, dialogue: Option<&game::dialogue::Dialogue>) {
+        self.sync_cast_of(self.here, renderer, dialogue);
+    }
+
+    fn sync_cast_of(&mut self, place: u32, renderer: &mut Renderer, dialogue: Option<&game::dialogue::Dialogue>) {
         let machine = &self.machine;
-        let cast = match self.here {
+        let cast = match place {
             0 => self.cast.as_mut(),
             cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
         };
@@ -664,7 +671,11 @@ impl Scene {
     }
 
     fn cast_here(&mut self) -> Option<&mut render::world::Cast> {
-        match self.here {
+        self.cast_of(self.here)
+    }
+
+    fn cast_of(&mut self, place: u32) -> Option<&mut render::world::Cast> {
+        match place {
             0 => self.cast.as_mut(),
             cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
         }
@@ -2325,6 +2336,14 @@ impl App {
                 let next = self.opts.models.unwrap_or(display.current.models);
                 self.console.print(format!("Modèles : niveau {}, prochaine partie : {next}.", render::face::detail()));
             }
+            Cmd::Vitres(enabled) => {
+                let display = &mut self.menu.options.display.current;
+                display.windows = enabled;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(if enabled { "On voit à travers les vitres." } else { "Vitres d'origine." });
+            }
             Cmd::Reflets(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.reflections = enabled;
@@ -2774,34 +2793,12 @@ impl App {
         }
         // Monter la cellule si c'est la première fois qu'on y entre. Les suivantes sont gratuites :
         // sa géométrie n'a jamais quitté la mémoire vidéo.
-        if cell != 0 && !self.scene.interiors.contains_key(&cell) {
-            let Some(renderer) = self.renderer.as_mut() else { return false };
-            let location = self.scene.next_location.max(1);
-            let rig = self.scene.cast.as_ref().map(|cast| cast.rig());
-            let Some(vfs) = self.vfs.clone() else { return false };
-            let contents = self.scene.contents.clone();
-            let mounted = render::interior::mount(
-                renderer,
-                &vfs,
-                &contents,
-                &mut self.scene.machine,
-                rig,
-                cell,
-                location,
-            );
-            match mounted {
-                Ok(mounted) => {
-                    self.scene.next_location = location + 1;
-                    self.scene.interiors.insert(cell, mounted);
-                    self.scene.settle_fixtures(cell, renderer);
-                }
-                Err(reason) => {
-                    self.console.print(format!("Cette porte ne mène nulle part : {reason}."));
-                    eprintln!("[Main] Cellule 0x{cell:08X} non montée : {reason}");
-                    return false;
-                }
-            }
+        if cell != 0 && let Err(reason) = self.ensure_mounted(cell) {
+            self.console.print(format!("Cette porte ne mène nulle part : {reason}."));
+            eprintln!("[Main] Cellule 0x{cell:08X} non montée : {reason}");
+            return false;
         }
+        self.scene.street.leave();
 
         self.scene.here = cell;
         self.scene.refresh_packages = true;
@@ -2824,8 +2821,23 @@ impl App {
             ),
         };
         let shadows = self.opts.shadows;
+        // Les fenêtres ne montrent que ce qui est chargé, et le dehors l'est toujours.
+        let outlook = self.scene.interiors.get(&cell).and_then(|mounted| {
+            Some(render::windows::Outlook {
+                place: 0,
+                amount: 1.0,
+                looks: vec![render::windows::Look { seam: mounted.seam?, openings: mounted.openings.clone() }],
+                atmosphere: self.scene.sky.atmosphere(),
+                lights: self.scene.lights.clone(),
+            })
+            .filter(|outlook| outlook.looks.iter().any(|look| !look.openings.is_empty()))
+        });
+        let looks_out = outlook.is_some();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.enter(location);
+            if let Some(outlook) = outlook {
+                renderer.look_out(outlook);
+            }
             renderer.set_lights(lights);
             // Tout de suite, et pas à l'image suivante : une capture d'écran ne passe pas par la
             // boucle de jeu, et montrerait sinon le ciel de la Mojave au plafond du saloon.
@@ -2835,9 +2847,10 @@ impl App {
             // trajectoire, que le moteur d'origine emploie pour que les murs ne soient pas
             // parfaitement plats. Lui faire projeter des ombres dessinerait dans le saloon
             // l'ombre franche d'un soleil qui n'existe pas — et paierait trois cascades pour ça.
-            renderer.set_shadows(match cell {
-                0 => shadows,
-                _ => 0,
+            // Une pièce à fenêtres garde les cartes : ce sont celles du dehors qu'elle montre.
+            renderer.set_shadows(match cell == 0 || looks_out {
+                true => shadows,
+                false => 0,
             });
         }
         // Le décor sonore change de lieu avec le reste : le vent du désert n'a rien à faire dans
@@ -3195,6 +3208,8 @@ impl App {
                 // montrerait le monde sans rien de ce qui se dessine par-dessus, et ne pourrait
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
                 self.advance_third_person();
+                self.tick_street(0.0, true);
+                self.pose_residents_beyond();
                 self.aim_now();
                 self.tick_vigor(0.0);
                 self.tick_reflectron();
@@ -3384,6 +3399,10 @@ impl App {
                     cast.animate(renderer, renderer.camera().position, hour, dt);
                 }
             }
+            // Et ceux de l'autre côté d'une fenêtre, le temps qu'elle les montre.
+            if let Some(eye) = renderer.eye_beyond() {
+                self.scene.animate_beyond(renderer, eye, dt);
+            }
 
             // Les scripts du jeu. Ils tournent après le déplacement, pour que ce qu'ils lisent de
             // la position du joueur soit celle de l'image en cours et non de la précédente.
@@ -3408,6 +3427,7 @@ impl App {
             // mais elle n'y change rien de ce qu'on voit : une pièce close a son éclairage à elle,
             // fixe, que le plugin range dans son `XCLL`.
             self.scene.sky.advance(dt);
+            renderer.set_outside_atmosphere(self.scene.sky.atmosphere());
             renderer.set_atmosphere(match self.scene.interiors.get(&self.scene.here) {
                 Some(mounted) => mounted.atmosphere,
                 None => self.scene.sky.atmosphere(),
@@ -3423,6 +3443,7 @@ impl App {
         if running {
             self.tick_death(dt);
             self.tick_third_person(dt);
+            self.tick_street(dt, false);
         }
         self.aim_now();
         if let Some(frame) = script_frame {
@@ -3536,7 +3557,10 @@ impl App {
 
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.save_options();
+        // Une capture ou une mesure règle l'affichage pour elle : le profil du joueur n'en garde rien.
+        if self.opts.screenshot.is_none() && self.opts.bench.is_none() {
+            self.save_options();
+        }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -3633,6 +3657,8 @@ impl ApplicationHandler for App {
             if self.opts.screenshot.is_some() && self.wake.is_none() && !talking {
                 self.advance_third_person();
             }
+            self.tick_street(0.0, true);
+            self.pose_residents_beyond();
             let Some(renderer) = self.renderer.as_mut() else {
                 event_loop.exit();
                 return;

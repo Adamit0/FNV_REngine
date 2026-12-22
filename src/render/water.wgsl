@@ -94,6 +94,7 @@ fn mirror(pos: vec3<f32>, ray: vec3<f32>, size: vec2<f32>, z: f32, trace: bool) 
 
 @fragment
 fn fs_water(v: WaterVertex) -> SceneOutput {
+    beyond_opening(v.clip, 0u);
     let size = vec2<f32>(textureDimensions(water_scene));
     let coord = vec2<i32>(v.clip.xy);
     let eye = frame.camera_pos.xyz - v.pos;

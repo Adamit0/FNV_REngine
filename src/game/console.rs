@@ -74,6 +74,8 @@ pub enum Cmd {
     Normales(bool),
     /// Reflets des cartes d’environnement des matériaux.
     Reflets(bool),
+    /// La vue à travers les vitres, comme dans les options d'affichage.
+    Vitres(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
     Ciel(SkyMode),
@@ -384,6 +386,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez reflets on ou reflets off.".into()),
         },
 
+        "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
+            _ => Err("Utilisez vitres on ou vitres off.".into()),
+        },
+
         "normales" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Normales(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Normales(false)),
@@ -461,6 +469,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
     ("modeles [0|1|2]", "lissage à la prochaine partie (non, moyen, élevé)"),
+    ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("expo <0.05-8>", "corriger la luminosité, en multiple de l'exposition de l'heure"),
@@ -798,6 +807,13 @@ mod tests {
         assert_eq!(parse("reflets ON"), Ok(Cmd::Reflets(true)));
         assert!(parse("reflets").is_err());
         assert!(parse("reflets on off").is_err());
+    }
+
+    #[test]
+    fn windows_require_a_single_switch() {
+        assert_eq!(parse("vitres on"), Ok(Cmd::Vitres(true)));
+        assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Vitres(false)));
+        assert!(parse("vitres").is_err());
     }
 
     #[test]

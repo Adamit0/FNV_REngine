@@ -47,7 +47,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models],
+            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows],
         }
     }
 }
@@ -64,6 +64,7 @@ enum Field {
     Fsr,
     Textures,
     Models,
+    Windows,
 }
 
 impl Field {
@@ -86,6 +87,7 @@ impl Field {
             Self::Fsr => ("sFSR1", "FSR 1"),
             Self::Textures => ("sTextureSize", "Textures"),
             Self::Models => ("sModelDetail", "Qualité des modèles"),
+            Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -183,6 +185,7 @@ impl Options {
         match self.field(self.selected) {
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
+            Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(Field::Textures) => self.display.current.adjust_textures(step),
@@ -522,10 +525,11 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Fsr) => {
+                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Fsr => state.display.current.scale.fsr(),
+                            Field::Windows => state.display.current.windows,
                             _ => state.display.current.vsync,
                         };
                         tiles.set(row, "user0", self.values[usize::from(on)].as_str());

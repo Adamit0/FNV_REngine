@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
@@ -41,7 +41,8 @@ use super::world::{
     material_flags, material_opacity, scene_light, skip_reason, submesh_bounding_sphere,
     surface_layer, transform_point,
 };
-use super::{GroupUpload, Renderer};
+use super::sightline::Sight;
+use super::{GroupUpload, Layer, Renderer, windows};
 
 /// Une cellule close montée, prête à être habitée.
 pub struct Mounted {
@@ -59,6 +60,10 @@ pub struct Mounted {
     pub lights: Vec<SceneLight>,
     pub emitters: Vec<Emitter>,
     pub atmosphere: Atmosphere,
+    /// Où la pièce se trouve dans la carte. `None` si aucune de ses portes n'y mène.
+    pub seam: Option<windows::Seam>,
+    /// Les panneaux de ses fenêtres, que la vue du dehors remplace.
+    pub openings: Vec<[[f32; 3]; 3]>,
     /// Les habitants de la pièce, et de quoi faire respirer ceux qui sont près du joueur.
     ///
     /// Une scène à part de celle du dehors, avec ses propres emplacements de rendu : les deux ne
@@ -95,34 +100,67 @@ struct Prepared {
     rest: Vec<RestShape>,
 }
 
-/// Lit une cellule close et l'installe dans le renderer sous son propre numéro de lieu.
+/// Une cellule close lue et décodée, qu'il ne reste qu'à installer.
+///
+/// Lire une pièce prend de 60 à 380 ms, et rien de cela ne touche à la carte graphique : cette
+/// moitié se fait dans un fil à part quand on approche d'une maison, et l'image ne s'arrête pas.
+pub struct Room {
+    cell: u32,
+    prepared: Vec<Prepared>,
+    textures: Vec<(String, PreparedTexture)>,
+    /// Celles de ses textures qui ne portent aucune transparence.
+    opaque_textures: HashSet<String>,
+    openables: HashMap<(String, usize), u32>,
+    mechanisms: HashMap<String, Arc<fixtures::Mechanism>>,
+    people: PeopleStats,
+    rigs: Option<world::Rigs>,
+    seam: Option<windows::Seam>,
+    stats: MountStats,
+    spent: Duration,
+}
+
+impl Room {
+    /// Téléverse les textures de la pièce pendant au plus `budget`, et dit si elles y sont toutes.
+    ///
+    /// C'est l'essentiel de ce qu'il reste à faire : 62 des 75 ms que coûte l'installation du
+    /// Prospector Saloon sur la carte entière. Réparties sur les images qui précèdent, elles ne se
+    /// voient pas.
+    pub fn upload(&mut self, renderer: &mut Renderer, budget: Duration) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < budget {
+            let Some((path, image)) = self.textures.pop() else { return true };
+            renderer.textures.insert(&renderer.device, &renderer.queue, &path, image);
+        }
+        self.textures.is_empty()
+    }
+}
+
+/// Lit une cellule close, sans rien installer.
 ///
 /// `rig` sert à mettre les habitants dans leur pose de repos, puis à les animer ; sans lui ils
 /// restent bras écartés et immobiles, ce qui reste préférable à ne pas les montrer du tout.
-pub fn mount(
-    renderer: &mut Renderer,
+/// `world` est le monde extérieur chargé, celui que ses fenêtres peuvent montrer. `known` est la
+/// liste des textures déjà en mémoire vidéo.
+pub fn prepare(
     vfs: &VirtualFileSystem,
     contents: &esm::EsmContents,
-    machine: &mut script::Machine,
     rig: Option<&Arc<Rig>>,
     cell: u32,
-    location: u16,
-) -> Result<Mounted, String> {
+    world: u32,
+    known: &HashSet<String>,
+    supports_bc: bool,
+) -> Result<Room, String> {
     let interior = contents
         .interiors
         .get(&cell)
         .ok_or_else(|| format!("la cellule 0x{cell:08X} n'est pas une cellule close du plugin"))?;
     let started = Instant::now();
 
-    super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     let mut stats = MountStats::default();
     let mut by_model: ModelPlacements = HashMap::new();
     // La référence de ce qui peut s'ouvrir, par modèle et par rang : la lecture parallèle réordonne
     // les modèles, jamais les poses de l'un d'eux.
     let mut openables: HashMap<(String, usize), u32> = HashMap::new();
-    let mut lights = Vec::new();
-    let mut emitters = Vec::new();
-    let mut reachables = Reachables::new(contents);
     let mut on_head: HashSet<String> = HashSet::new();
     let mut people = PeopleStats::default();
 
@@ -131,8 +169,6 @@ pub fn mount(
             continue;
         }
         stats.references += 1;
-        collect(contents, machine, reference, &mut reachables, &mut lights, &mut emitters, &mut stats);
-
         if contents.lights.contains_key(&reference.base_id) {
             continue;
         }
@@ -161,10 +197,7 @@ pub fn mount(
     for actor_ref in &interior.actors {
         // Un désactivé au départ rejoint la foule, absent : c'est la machine qui dira quand il
         // paraît. Il n'est rien d'autre ici tant qu'il n'a pas paru.
-        if !actor_ref.initially_disabled {
-            stats.references += 1;
-            collect(contents, machine, actor_ref, &mut reachables, &mut lights, &mut emitters, &mut stats);
-        }
+        stats.references += usize::from(!actor_ref.initially_disabled);
         world::enlist(contents, cell, actor_ref, &landmarks, &mut by_model, &mut on_head, &mut people);
     }
     stats.actors = people.population();
@@ -240,7 +273,7 @@ pub fn mount(
     for model in &prepared {
         for sub in &model.submeshes {
             if let Some(path) = sub.material.diffuse.as_ref() {
-                if renderer.textures.get(path).is_none() {
+                if !known.contains(path) {
                     wanted.insert(path.clone());
                 } else {
                     stats.textures_reused += 1;
@@ -250,8 +283,7 @@ pub fn mount(
     }
     stats.textures_new = wanted.len();
 
-    let supports_bc = renderer.textures.supports_bc();
-    let decoded: Vec<(String, PreparedTexture)> = wanted
+    let textures: Vec<(String, PreparedTexture)> = wanted
         .into_par_iter()
         .filter_map(|path| {
             super::face::read_texture(vfs, contents, &path, supports_bc).map(|prepared| (path, prepared))
@@ -260,12 +292,88 @@ pub fn mount(
 
     // Quelles textures ne portent aucune transparence : un matériau qui demande un mélange alpha
     // sur une image pleine donne le même pixel qu'un opaque, et coûte le tri en moins.
-    let mut opaque_textures: HashSet<String> = HashSet::new();
-    for (path, image) in decoded {
-        if !image.has_alpha() {
-            opaque_textures.insert(path.clone());
+    let opaque_textures = textures.iter().filter(|(_, image)| !image.has_alpha()).map(|(path, _)| path.clone()).collect();
+
+    // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
+    let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
+    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
+    let seam = windows::Seam::find(contents, interior, world);
+    Ok(Room {
+        cell,
+        prepared,
+        textures,
+        opaque_textures,
+        openables,
+        mechanisms,
+        people,
+        rigs,
+        seam,
+        stats,
+        spent: started.elapsed(),
+    })
+}
+
+/// Relit les murs et les meubles d'une cellule close, pour y caler les vitres de sa façade.
+///
+/// Les habitants n'en sont pas : ils se déplacent. Les vitres et les voiles non plus, on voit à
+/// travers.
+pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) -> Option<Sight> {
+    let interior = contents.interiors.get(&cell)?;
+    let mut by_model: HashMap<&str, Vec<&esm::Reference>> = HashMap::new();
+    for reference in interior.references.iter().filter(|r| !r.initially_disabled) {
+        if contents.lights.contains_key(&reference.base_id) {
+            continue;
         }
-        renderer.textures.insert(&renderer.device, &renderer.queue, &path, image);
+        if let Some(base) = contents.base_objects.get(&reference.base_id).filter(|b| skip_reason(&b.model).is_none()) {
+            by_model.entry(&base.model).or_default().push(reference);
+        }
+    }
+    let tints = super::face::SkinTints::new(std::iter::empty());
+    let read: Vec<(Vec<_>, Vec<_>)> = by_model
+        .into_par_iter()
+        .filter_map(|(path, placed)| {
+            let model = super::face::read_model(vfs, contents, path, &tints).ok()?;
+            let glazed = windows::is_glazed(&model.submeshes);
+            let (mut walls, mut panes) = (Vec::new(), Vec::new());
+            for part in model.submeshes.iter().filter(|s| s.material.blend == nif::BlendMode::Opaque) {
+                let backdrop = windows::is_backdrop(part, glazed);
+                for r in &placed {
+                    let raw = shaders::create_instance_raw(r.position, r.rotation, r.scale, 0.0, 0);
+                    let triangles = windows::world_triangles(part, &raw.model_matrix);
+                    if backdrop {
+                        panes.extend(&triangles);
+                    }
+                    walls.extend(triangles.into_iter().map(|t| (t, part.material.two_sided)));
+                }
+            }
+            Some((walls, panes))
+        })
+        .collect();
+    let (walls, panes): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+    let panes: Vec<_> = panes.into_iter().flatten().collect();
+    Some(Sight::new(walls.into_iter().flatten().collect(), windows::bays(&panes).0))
+}
+
+/// Installe une pièce lue dans le renderer, sous son propre numéro de lieu.
+pub fn install(
+    renderer: &mut Renderer,
+    vfs: &VirtualFileSystem,
+    contents: &esm::EsmContents,
+    machine: &mut script::Machine,
+    mut room: Room,
+    location: u16,
+) -> Result<Mounted, String> {
+    let started = Instant::now();
+    room.upload(renderer, Duration::MAX);
+    let Room { cell, prepared, opaque_textures, openables, mechanisms, people, rigs, seam, mut stats, spent, .. } = room;
+    let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
+    super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
+
+    let mut lights = Vec::new();
+    let mut emitters = Vec::new();
+    let mut reachables = Reachables::new(contents);
+    for reference in interior.references.iter().chain(&interior.actors).filter(|r| !r.initially_disabled) {
+        collect(contents, machine, reference, &mut reachables, &mut lights, &mut emitters, &mut stats);
     }
 
     // --- Décor solide ---
@@ -275,9 +383,6 @@ pub fn mount(
     // assumé — la physique numérote ses corps pour un seul monde à la fois, et deux mondes montés
     // ensemble se disputeraient ces numéros.
     let mut collision = CollisionWorld::default();
-    // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
-    let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
-    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
     let mut fixtures = Fixtures::default();
     let mut fixture_base: HashMap<&str, u32> = HashMap::new();
     for model in &prepared {
@@ -307,6 +412,7 @@ pub fn mount(
     // Les statues des habitants reçoivent des numéros de corps, pris à la suite de ceux du dehors
     // et des pièces déjà montées : c'est par eux que la scène animée les escamote.
     let handle_base = renderer.claim_bodies(people.population() as u32);
+    let mut openings = Vec::new();
     for model in &prepared {
         // Un modèle que la pièce pose *aussi* comme meuble romprait l'alignement entre instances
         // et porteurs : on renonce alors à l'escamotage plutôt que de cacher le mauvais objet.
@@ -315,16 +421,15 @@ pub fn mount(
             .filter(|wearers| wearers.len() == model.placements.len())
             .map(|wearers| wearers.iter().map(|&who| handle_base + who as u32).collect())
             .unwrap_or_default();
+        let glazed = windows::is_glazed(&model.submeshes);
         for (part, sub) in model.submeshes.iter().enumerate() {
             if sub.dismember_cap {
                 continue;
             }
-            let Some(texture) = sub
-                .material
-                .diffuse
-                .as_ref()
-                .and_then(|path| renderer.textures.get(path))
-            else {
+            // Sans dehors à montrer, le panneau reste ce que le jeu en a fait.
+            let backdrop = seam.is_some() && windows::is_backdrop(sub, glazed);
+            let texture = sub.material.diffuse.as_ref().and_then(|path| renderer.textures.get(path));
+            let Some(texture) = texture.or_else(|| backdrop.then(|| renderer.textures.default_bind_group())) else {
                 continue;
             };
 
@@ -349,6 +454,9 @@ pub fn mount(
                 raw.emissive = emissive;
                 let center = transform_point(&raw.model_matrix, local_center);
                 let radius = local_radius * scale.abs().max(1e-3);
+                if backdrop {
+                    openings.extend(windows::world_triangles(sub, &raw.model_matrix));
+                }
                 instances.push(raw);
                 spheres.push((center, radius));
             }
@@ -360,7 +468,7 @@ pub fn mount(
                 indices: sub.indices.clone(),
                 texture,
                 blend,
-                layer: surface_layer(blend, alpha_threshold),
+                layer: if backdrop { Layer::Opening } else { surface_layer(blend, alpha_threshold) },
                 two_sided: sub.material.two_sided,
                 instances,
                 instance_spheres: spheres,
@@ -413,7 +521,7 @@ pub fn mount(
         false => interior.name.clone(),
     };
     println!(
-        "[Cellule] « {name} » montée en {:.2?} : {} référence(s), {} modèle(s) ({} illisible(s)), \
+        "[Cellule] « {name} » lue en {spent:.2?} et montée en {:.2?} : {} référence(s), {} modèle(s) ({} illisible(s)), \
          {} sous-maillage(s), {} triangle(s), {} texture(s) neuve(s) et {} déjà là, \
          {} coque(s) solide(s), {} habitant(s) ({} sans corps), {} script(s), {} lumière(s), \
          lumière moyenne {:.2} contre 0,46 dehors à midi.",
@@ -442,6 +550,8 @@ pub fn mount(
         lights,
         emitters,
         atmosphere,
+        seam,
+        openings,
         cast,
     })
 }

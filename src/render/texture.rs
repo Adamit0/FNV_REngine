@@ -283,6 +283,11 @@ impl TextureManager {
     }
 
     /// Récupère un bind group déjà en cache.
+    /// Les chemins déjà en mémoire vidéo.
+    pub fn known(&self) -> std::collections::HashSet<String> {
+        self.cache.keys().cloned().collect()
+    }
+
     pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
         self.cache.get(key).cloned()
     }
