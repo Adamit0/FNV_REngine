@@ -58,8 +58,17 @@ mod tests {
         m.wound(who, &arm, 10_000.0, 0, 0);
         let idle = m.flinch(&esm.gestures, &branches, who, arm.kind, false).unwrap();
         let path = esm.gestures.idles[&idle].path.to_ascii_lowercase();
-        assert!(path.contains("mt_hitarmleft"), "{path}");
+        assert!(path.contains(r"\mt_hitarmleft"), "{path}");
         // L'autre bras va bien.
         assert_eq!(m.flinch(&esm.gestures, &branches, who, 5, false), None);
+        // Où que le coup porte, les gestes de la vue subjective restent au joueur : ils ne posent que
+        // sa caméra.
+        for part in &esm.body_parts[&HUMANOID] {
+            m.wound(who, part, 10_000.0, 0, 0);
+            for idle in [false, true].into_iter().filter_map(|moving| m.flinch(&esm.gestures, &branches, who, part.kind, moving)) {
+                let path = esm.gestures.idles[&idle].path.to_ascii_lowercase();
+                assert!(path.contains(r"\mt_hit"), "{} : {path}", part.kind);
+            }
+        }
     }
 }

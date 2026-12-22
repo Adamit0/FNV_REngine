@@ -1531,3 +1531,45 @@ mod tests {
         }
     }
 }
+
+    /// Un coup à la jambe met un genou à terre, il n'enfonce personne dans le sol : pendant toute la
+    /// réaction, à l'arrêt comme en marchant, une jambe porte et rien ne passe dessous.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_blows_leave_the_legs_on_the_ground() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
+        let moves = Moves::load(&vfs, &skeleton);
+        let joints: Vec<usize> = ["L Calf", "R Calf", "L Foot", "R Foot", "L Toe0", "R Toe0", "Pelvis"]
+            .iter()
+            .map(|name| skeleton.find(&format!("Bip01 {name}")).unwrap())
+            .collect();
+        let lowest = |pose: &[NifTransform]| {
+            let world = skeleton.to_world(pose);
+            joints.iter().map(|&joint| world[joint].translation[2]).fold(f32::MAX, f32::min)
+        };
+        let paths = vfs.find(r"meshes\characters\_male\idleanims\mt_hit");
+        assert_eq!(paths.len(), 18);
+        for path in paths {
+            let clip = std::sync::Arc::new(read_clip(&vfs, &skeleton, &path).unwrap());
+            for (stance, speed) in [(Stance::Pistol, 0.0), (Stance::HandToHand, 0.0), (Stance::Pistol, 85.0)] {
+                let mut animator = Animator::new(&moves, Build::Male, 0.0);
+                animator.arm(&moves, stance, true);
+                for _ in 0..120 {
+                    animator.step(&moves, Build::Male, walking(speed, 0.0), 1.0 / 60.0);
+                }
+                animator.gesture(Gesture::new(clip.clone(), 0), true);
+                let mut range = (f32::MAX, f32::MIN);
+                for _ in 0..(clip.animation.duration() * 30.0) as u32 {
+                    animator.step(&moves, Build::Male, walking(speed, 0.0), 1.0 / 30.0);
+                    animator.step_gestures(1.0 / 30.0);
+                    let mut pose = animator.pose(&moves, Build::Male, &skeleton);
+                    animator.overlay_gestures(&mut pose, &moves, &skeleton, None);
+                    let low = lowest(&pose);
+                    range = (range.0.min(low), range.1.max(low));
+                }
+                // Le genou d'une jambe pliée descend de quatre unités, l'épaisseur du mollet.
+                assert!(range.0 > -6.0 && range.1 < 6.0, "{path} {stance:?} à {speed} u/s : {range:.1?}");
+            }
+        }
+    }
