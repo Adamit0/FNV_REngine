@@ -3743,10 +3743,32 @@ impl Renderer {
         Ok(())
     }
 
-    /// Rend une frame hors écran et renvoie l'image en RGBA8.
-    ///
-    /// Sert au mode `--screenshot` : il permet de vérifier le rendu (et de comparer deux
-    /// versions du moteur) sans ouvrir de fenêtre ni faire de capture manuelle.
+    /// Une première image lourde peut prendre plus de cinq secondes sur un
+    /// pilote logiciel. Dans wgpu-core 0.19.4, `Maintain::Wait` traite alors la
+    /// soumission comme terminée, même si Vulkan a signalé un délai dépassé.
+    /// Interroger la progression réelle jusqu'au rappel de la file ou du tampon.
+    fn wait_offscreen<T>(&self, done: &std::sync::mpsc::Receiver<T>) -> T {
+        use std::sync::mpsc::TryRecvError;
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        loop {
+            self.device.poll(wgpu::Maintain::Poll);
+            match done.try_recv() {
+                Ok(value) => return value,
+                Err(TryRecvError::Disconnected) => panic!("Lecture hors écran interrompue"),
+                Err(TryRecvError::Empty) => {}
+            }
+            // Ne pas ajouter un délai fixe aux images courtes de `--bench`,
+            // ni occuper un cœur entier pour une longue capture.
+            if start.elapsed() < Duration::from_millis(2) {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        }
+    }
+
     /// Temps moyen par image, mesuré hors écran.
     ///
     /// Comparer deux réglages de niveau de détail demande un chiffre, pas une impression : sans
@@ -3819,6 +3841,7 @@ impl Renderer {
         elapsed / frames
     }
 
+    /// Rend une image hors écran pour `--screenshot` et renvoie ses pixels RGBA8.
     pub fn render_to_image(&mut self, width: u32, height: u32) -> Vec<u8> {
         let (width, height) = (width.max(1), height.max(1));
 
@@ -3886,8 +3909,7 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().expect("mapping du buffer de capture interrompu").expect("mapping échoué");
+        self.wait_offscreen(&rx).expect("mapping du buffer de capture échoué");
 
         let mapped = slice.get_mapped_range();
         let bgra = self.config.format == wgpu::TextureFormat::Bgra8UnormSrgb
