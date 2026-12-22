@@ -19,6 +19,8 @@ const COWARDLY: u8 = 0;
 const FOOLHARDY: u8 = 4;
 /// Un refuge ne vaut le trajet que s'il éloigne d'autant.
 const GAIN: f32 = 150.0;
+/// Il fait ce détour pour rejoindre quelqu'un des siens.
+const COMPANY: f32 = 500.0;
 /// Acculé et l'adversaire à cette distance, il se défend.
 const AT_BAY: f32 = 400.0;
 /// Le temps qu'il fait face avant de chercher de nouveau une issue, en secondes.
@@ -91,7 +93,7 @@ impl App {
             if !self.breaks(actor, foe, feet, personal) {
                 return Nerve::Holds;
             }
-            if self.refuge(feet, at).is_none() && flat(feet, at) < AT_BAY {
+            if self.refuge(actor, feet, at).is_none() && flat(feet, at) < AT_BAY {
                 self.hostiles.flights.bay.insert(actor, DEFIANCE);
                 return Nerve::Holds;
             }
@@ -120,7 +122,7 @@ impl App {
         let mut goal = if there { None } else { flight.goal };
         if goal.is_none() && !settled && flight.rethink <= 0.0 {
             flight.rethink = RETHINK;
-            goal = self.refuge(feet, at);
+            goal = self.refuge(actor, feet, at);
             if goal.is_none() && far < AT_BAY {
                 // Plus d'issue : il fait face.
                 self.hostiles.flights.away.remove(&actor);
@@ -137,14 +139,23 @@ impl App {
         Nerve::Runs
     }
 
-    /// Un point du plan de marche plus loin de `foe`, qu'on rejoint sans passer près de lui.
-    fn refuge(&mut self, feet: [f32; 3], foe: [f32; 3]) -> Option<[f32; 3]> {
+    /// Un point du plan de marche plus loin de `foe`, qu'on rejoint sans passer près de lui, et auprès des
+    /// siens s'il y en a.
+    fn refuge(&mut self, actor: u32, feet: [f32; 3], foe: [f32; 3]) -> Option<[f32; 3]> {
         let span = self.scene.contents.setting("fCombatFleeNormalDistance", 1_400.0) * 2.0;
         let far = flat(feet, foe);
+        let machine = &self.scene.machine;
+        let friends: Vec<[f32; 3]> = self
+            .residents()
+            .into_iter()
+            .filter(|&(who, _)| who != actor && machine.can_act(who) && machine.helps(who, actor))
+            .map(|(_, at)| at)
+            .collect();
         let cast = self.scene.cast_here()?;
         let places = cast.within(feet, span, |at| flat(at, foe) > far * 0.7);
         // Le plus loin de lui ; à distance égale, le moins de chemin.
-        let worth = |&(at, way): &([f32; 3], f32)| flat(at, foe) - way * 0.25;
+        let friendly = |at: [f32; 3]| friends.iter().any(|&friend| flat(friend, at) < COMPANY);
+        let worth = |&(at, way): &([f32; 3], f32)| flat(at, foe) - way * 0.25 + if friendly(at) { COMPANY } else { 0.0 };
         let best = places.into_iter().max_by(|a, b| worth(a).total_cmp(&worth(b)))?;
         (flat(best.0, foe) > far + GAIN).then_some(best.0)
     }

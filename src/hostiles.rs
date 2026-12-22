@@ -37,6 +37,10 @@ const FIELD: f32 = 95.0;
 const HEARING: f32 = 250.0;
 /// La portée d'un appel à l'aide lancé par un script (`SendAssaultAlarm`).
 const ALARM: f32 = 1_900.0;
+/// Sans se voir, on s'entend crier d'une pièce à l'autre.
+const NEXT_ROOM: f32 = 600.0;
+/// Le temps de comprendre ce qui arrive avant d'appeler, en secondes.
+const STARTLED: f32 = 0.5;
 /// Le propriétaire qui réclame son bien s'arrête à cette distance du voleur…
 const CLAIM: f32 = 130.0;
 /// …et cesse de réclamer s'il s'éloigne autant : c'est une fuite.
@@ -105,6 +109,8 @@ pub(crate) struct Hostiles {
     pub(crate) tactics: crate::tactics::Tactics,
     pub(crate) magazines: crate::magazines::Magazines,
     pub(crate) flights: crate::flight::Flights,
+    /// Depuis combien de temps chacun se bat sans avoir appelé à l'aide ; l'infini une fois que c'est fait.
+    calls: HashMap<u32, f32>,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -247,6 +253,9 @@ impl App {
             };
             let attack = self.attack_by(actor);
             let foe = if target == player { chest } else { aim };
+            if matches!(sought, Ok(None)) {
+                self.call_allies(actor, target, feet, &residents, dt);
+            }
             if matches!(sought, Ok(None)) || self.hostiles.flights.away(actor) {
                 match self.nerve(actor, target, feet, foe, attack.style.personal, dt) {
                     Nerve::Holds => {}
@@ -323,6 +332,7 @@ impl App {
         self.forget_searches(&still);
         self.hostiles.magazines.forget(&still);
         self.hostiles.flights.forget(&still);
+        self.hostiles.calls.retain(|actor, _| still.contains(actor));
         let stopped = self.hostiles.tactics.forget(&still);
         self.hostiles.chasing.extend(stopped);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
@@ -376,6 +386,32 @@ impl App {
                 self.back_to_routine(actor);
             }
         }
+    }
+
+    /// `actor` vient d'être pris dans un combat : il appelle les siens. Ceux qui accourent n'appellent pas
+    /// à leur tour, sans quoi une ville entière viendrait de proche en proche.
+    fn call_allies(&mut self, actor: u32, foe: u32, feet: [f32; 3], residents: &[(u32, [f32; 3])], dt: f32) {
+        let since = self.hostiles.calls.entry(actor).or_insert(0.0);
+        if since.is_infinite() {
+            return;
+        }
+        *since += dt;
+        if *since < STARTLED {
+            return;
+        }
+        self.hostiles.calls.insert(actor, f32::INFINITY);
+        let near: Vec<u32> = residents
+            .iter()
+            .filter(|&&(who, at)| who != actor && !self.hidden.contains(&who) && distance(at, feet) <= ALARM)
+            .filter(|&&(who, _)| self.scene.machine.helps(who, actor))
+            .filter(|&&(_, at)| distance(at, feet) <= NEXT_ROOM || self.in_sight(raise(at), raise(feet)))
+            .map(|&(who, _)| who)
+            .collect();
+        let coming = self.scene.machine.call_for_help(actor, foe, &near);
+        if !coming.is_empty() {
+            println!("[Combat] {actor:08X} appelle à l'aide : {coming:08X?}.");
+        }
+        self.hostiles.calls.extend(coming.into_iter().map(|who| (who, f32::INFINITY)));
     }
 
     /// Ceux qui voient le joueur en ce moment, le plus proche d'abord.

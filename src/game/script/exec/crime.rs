@@ -400,18 +400,54 @@ impl Machine {
         self.base_of(actor) == owner || self.in_faction(actor, owner)
     }
 
-    /// `actor` tient à `victim` : c'est elle, un ami ou un allié, quelqu'un de sa faction.
-    fn cares_for(&self, actor: u32, victim: u32) -> bool {
+    /// Ce qui lie `actor` à `victim` : `ALLY` si c'est elle, un allié ou quelqu'un de sa faction,
+    /// `FRIEND` pour un ami, `NEUTRAL` pour les autres.
+    fn bond(&self, actor: u32, victim: u32) -> u32 {
         if actor == victim {
-            return true;
+            return ALLY;
         }
         let (own, others) = (self.ranks_of(actor), self.ranks_of(victim));
-        matches!(self.regard(&own, &others), ALLY | FRIEND)
-            || own.iter().any(|&(a, r)| {
-                r >= 0
-                    && self.law.factions.get(&a).is_some_and(|f| f.tracks_crime || f.reputation != 0)
-                    && others.iter().any(|&(b, s)| a == b && s >= 0)
-            })
+        let kin = own.iter().any(|&(a, r)| {
+            r >= 0
+                && self.law.factions.get(&a).is_some_and(|f| f.tracks_crime || f.reputation != 0)
+                && others.iter().any(|&(b, s)| a == b && s >= 0)
+        });
+        match self.regard(&own, &others) {
+            _ if kin => ALLY,
+            verdict @ (ALLY | FRIEND) => verdict,
+            _ => NEUTRAL,
+        }
+    }
+
+    /// `actor` tient à `victim` : c'est elle, un ami ou un allié, quelqu'un de sa faction.
+    fn cares_for(&self, actor: u32, victim: u32) -> bool {
+        self.bond(actor, victim) != NEUTRAL
+    }
+
+    /// `actor` prête main-forte à `friend` (`AIDT`+14) : jamais, à ses alliés, ou à ses amis aussi.
+    pub fn helps(&self, actor: u32, friend: u32) -> bool {
+        match self.facts_of(actor).map_or(0, |f| f.assistance) {
+            0 => false,
+            1 => self.bond(actor, friend) == ALLY,
+            _ => self.cares_for(actor, friend),
+        }
+    }
+
+    /// `actor`, aux prises avec `foe`, appelle à l'aide ceux qui l'entendent. Rend ceux qui arrivent.
+    ///
+    /// Qui tient aussi à l'adversaire ne s'en mêle pas. Ils n'en garderont pas rancune : c'est le combat
+    /// d'un autre, et non un crime — ceux-là passent par [`Machine::judge`].
+    pub fn call_for_help(&mut self, actor: u32, foe: u32, within_earshot: &[u32]) -> Vec<u32> {
+        let coming: Vec<u32> = within_earshot
+            .iter()
+            .copied()
+            .filter(|&who| who != actor && who != foe && self.can_act(who) && self.combat_target(who).is_none())
+            .filter(|&who| self.helps(who, actor) && !self.cares_for(who, foe))
+            .collect();
+        for &who in &coming {
+            self.start_combat(who, foe);
+        }
+        coming
     }
 
     /// Rend compte d'un crime devant ceux qui voyaient le joueur, le plus proche d'abord.
@@ -497,7 +533,7 @@ impl Machine {
         let friends: Vec<u32> = witnesses
             .into_iter()
             .filter(|&who| who != victim && self.cares_for(who, victim))
-            .filter(|&who| self.facts_of(who).is_some_and(|f| f.assistance > 0 || line.is_some()))
+            .filter(|&who| line.is_some() || self.helps(who, victim))
             .collect();
         let fresh = friends.iter().copied().find(|&who| self.combat_target(who).is_none());
         if let Some(line) = line {
@@ -936,6 +972,20 @@ mod tests {
         settle(&mut m, &[CHET, TRUDY, RAIDER]);
         assert_eq!(m.fighters(), vec![(CHET, player), (TRUDY, player)]);
         assert_eq!(m.player().karma, 0, "frapper ne coûte rien");
+    }
+
+    #[test]
+    fn a_fighter_only_calls_those_who_would_help_him() {
+        let mut m = village();
+        // Trudy n'a rien vu, mais elle entend Chet ; le pillard n'est pas des leurs.
+        assert_eq!(m.call_for_help(CHET, m.player_form, &[CHET, TRUDY, RAIDER]), [TRUDY]);
+        assert_eq!(m.combat_target(TRUDY), Some(m.player_form));
+        // Déjà au combat, elle n'est pas rappelée, et personne ne se dresse contre l'un des siens.
+        assert!(m.call_for_help(CHET, m.player_form, &[TRUDY]).is_empty());
+        m.stop_combat(TRUDY);
+        assert!(m.call_for_help(RAIDER, CHET, &[TRUDY]).is_empty());
+        // Le combat fini, elle n'en veut plus au joueur.
+        assert!(!m.hostile_to_player(TRUDY));
     }
 
     #[test]
