@@ -51,15 +51,19 @@ fn lamp_shadow(light: u32, world: vec3<f32>, geometric: vec3<f32>) -> vec2<f32> 
     let blur = 0.6 + 0.010 * distance;
     let start = -gap + outward * (0.4 + slope * (texel + blur)) + toward * (wrap + 0.4 + texel);
     let k = planes.w / (planes.w - planes.z);
+    // Quatre prélèvements d'accord entre eux suffisent : seule la pénombre, quelques pour cent de
+    // l'image, paie les autres.
     var room = 0.0;
     for (var i = 0u; i < LAMP_TAPS / 2u; i++) {
-        let tap = lamp_maps.disk[i].zw * blur;
+        if (i == 4u && (room <= 0.0 || room >= 4.0)) { room *= 2.0; break; }
+        let tap = lamp_maps.disk[LAMP_TAPS / 2u - 1u - i].zw * blur;
         let ray = start + t * tap.x + b * tap.y;
         let a = abs(ray);
         let major = max(max(a.x, max(a.y, a.z)), 1e-3);
         room += textureSampleCompareLevel(t_lamp_room, s_shadow, ray, i32(slot), k - k * planes.z / major);
     }
     var lit = room * 2.0 / f32(LAMP_TAPS);
+    if (lit <= 0.0) { return vec2<f32>(1.0 - weight, weight); }
 
     // --- Les personnages ---
     let first = u32(planes.x);
@@ -79,7 +83,8 @@ fn lamp_shadow(light: u32, world: vec3<f32>, geometric: vec3<f32>) -> vec2<f32> 
         let high = place.xy + LAMP_TILE - 1.0 / LAMP_ATLAS;
         var seen = 0.0;
         for (var j = 0u; j < LAMP_TAPS; j++) {
-            let uv = clamp(at + lamp_maps.disk[j].xy * reach, low, high);
+            if (j == 5u && (seen <= 0.0 || seen >= 5.0)) { seen *= f32(LAMP_TAPS) / 5.0; break; }
+            let uv = clamp(at + lamp_maps.disk[(j * 7u + 15u) % LAMP_TAPS].xy * reach, low, high);
             seen += textureSampleCompareLevel(t_lamp_people, s_shadow, uv, min(ndc.z, 1.0));
         }
         lit = min(lit, mix(1.0, seen / f32(LAMP_TAPS), place.z));

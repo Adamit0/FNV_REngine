@@ -557,8 +557,12 @@ impl Lamps {
         }
     }
 
-    /// Les lots viennent d'être renumérotés, et il y en a peut-être de nouveaux.
-    pub(super) fn renumbered(&mut self) {
+    /// Refait tout le décor, quelques faces par image : les lots viennent d'être renumérotés, ou
+    /// leur géométrie ou leur texture remplacée. L'ancienne ombre reste montrée en attendant.
+    ///
+    /// À appeler une fois le remplacement fini, pas à chaque image : sinon les dernières faces de
+    /// la liste n'auraient jamais leur tour.
+    pub(super) fn redraw(&mut self) {
         self.moved.clear();
         for slot in self.roster.slots.iter_mut().flatten() {
             slot.stale = ALL_FACES;
@@ -568,7 +572,7 @@ impl Lamps {
     /// L'image préparée n'a pas été dessinée (fenêtre redimensionnée) : les faces qu'elle devait
     /// refaire manquent encore, et une carte vide éteindrait sa lampe.
     pub(super) fn not_drawn(&mut self) {
-        self.renumbered();
+        self.redraw();
         self.roster.eye = None;
     }
 
@@ -1007,6 +1011,24 @@ mod tests {
         assert!(shared.windows(2).all(|w| w[0].slot <= w[1].slot));
         assert!(shared.iter().all(|pair| pair.weight == 1.0));
         assert!(pairs(9.9).iter().all(|pair| pair.weight < 0.05), "presque à égalité, presque effacées");
+    }
+
+    /// Le monde se charge sur un autre fil, et le moteur de rendu l'y suit tout entier.
+    #[test]
+    fn lamp_shadows_can_change_thread() {
+        fn sent<T: Send>() {}
+        sent::<Lamps>();
+        sent::<Maps>();
+    }
+
+    #[test]
+    fn replaced_models_keep_the_old_shadow_until_redrawn() {
+        let mut lamps = Lamps::default();
+        lamps.roster.update(&[lamp(1, [0.0; 3], 100.0, 1.0)], [0.0; 3], &[], 0.0);
+        assert_eq!(lamps.roster.take_faces(6).len(), 6);
+        lamps.redraw();
+        assert_eq!(lamps.roster.slots.iter().flatten().next().unwrap().weight, 1.0);
+        assert_eq!(lamps.roster.take_faces(12).len(), 6);
     }
 
     /// Le shader de remplissage passe la validation, comme celui des modèles.

@@ -945,7 +945,8 @@ fn local_lights(world_position: vec3<f32>, geometric: vec3<f32>, n: vec3<f32>, e
         let lambert = clamp((dot(n, direction) + 0.2) / 1.2, 0.0, 1.0);
         var radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
         var shadow = vec2<f32>(1.0, 0.0);
-        if (shaded && (lambert > 0.0 || skin.quality > 0.0)) {
+        // Sous un millième, l'ombre ne se verrait pas : c'est le bord de la portée d'une lampe.
+        if (shaded && (lambert > 0.0 || skin.quality > 0.0) && max(radiance.r, max(radiance.g, radiance.b)) > 0.001) {
             shadow = lamp_shadow(i, world_position, geometric);
             if (shadow.x <= 0.0) { continue; }
         }

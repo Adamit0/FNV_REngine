@@ -2772,7 +2772,7 @@ impl Renderer {
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
         // seul qui touche à l'ordre des lots.
-        self.lamps.renumbered();
+        self.lamps.redraw();
         self.mobile.clear();
         self.cast.clear();
         for (number, group) in self.groups.iter().enumerate() {
