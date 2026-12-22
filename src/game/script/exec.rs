@@ -234,6 +234,9 @@ pub struct PlayerState {
     /// Les caractéristiques du joueur, par FormID d'`AVIF` : ce que lit `GetActorValue`.
     #[serde(default)]
     pub values: HashMap<u32, f32>,
+    /// Le manque survit aux sauvegardes et aux changements de plafond.
+    #[serde(default)]
+    pub(crate) ap_spent: f32,
     /// Les aptitudes du joueur et leur rang, par FormID de `PERK` : ce que lit `HasPerk`. Les
     /// traits choisis chez Doc en font partie.
     #[serde(default)]

@@ -730,6 +730,7 @@ impl App {
             machine.set_actor_value(code, f32::from(value));
         }
         machine.sync_health(self.character.level, self.character.health, self.character.max_health);
+        machine.sync_action_points(self.character.base_action_points(&self.game_data), self.character.action_points);
     }
 
     fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {

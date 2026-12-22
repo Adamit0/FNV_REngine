@@ -682,7 +682,8 @@ impl StatsPage {
         // Les valeurs de l'en-tête : le menu les lit dans ses traits `user5` à `user8`.
         tiles.set(root, "user0", page);
         tiles.set(root, "user5", format!("{}/{}", character.health.round(), character.max_health.round()));
-        tiles.set(root, "user6", format!("{}/{}", character.action_points.round(), character.action_points.round()));
+        let ap = carried.map_or(character.action_points, |c| c.player.available_ap(character.action_points));
+        tiles.set(root, "user6", format!("{}/{}", ap.round(), character.action_points.round()));
         // L'expérience, et ce qu'il en faut au total pour le niveau suivant.
         let xp = carried.map_or(0, |c| c.player.xp);
         let next = xp_for(carried.map_or(&esm.settings, |c| &c.contents.settings), character.level + 1);

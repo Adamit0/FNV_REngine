@@ -26,6 +26,7 @@ use super::{Code, Context, Effect, EsmContents, Machine, Value};
 use crate::formats::esm::magic::{Change, Dose, EffectKind, Magic, Maths};
 use crate::formats::esm::dialogue::Condition;
 
+const AP: u32 = 12;
 const HEALTH: u32 = 16;
 const DAMAGE_RESISTANCE: u32 = 18;
 const RADIATION_RESISTANCE: u32 = 20;
@@ -50,6 +51,7 @@ pub mod point {
     pub const SKILL_BOOK: u8 = 11;
     pub const CHEM_DURATION: u8 = 25;
     pub const RELOAD_SPEED: u8 = 37;
+    pub const AP_REGEN: u8 = 39;
     pub const VATS_COST: u8 = 40;
     pub const RUN_SPEED: u8 = 42;
     pub const ATTACK_SPEED: u8 = 43;
@@ -137,6 +139,8 @@ pub(super) struct Body {
     pub(super) modifiers: Modifiers,
     /// Ce que la fiche donne sans aucun effet : ce que lisent les exigences des aptitudes.
     permanent: HashMap<u32, f32>,
+    /// Plafond actuel, effets compris. Recalculé au chargement de la fiche.
+    max_ap: f32,
     /// Ce que les aptitudes et les drogues ajoutent au seuil de dégâts des vêtements.
     pub(super) threshold: f32,
 }
@@ -147,7 +151,44 @@ impl Body {
     }
 }
 
+impl super::PlayerState {
+    /// Une ancienne partie commence au plafond. Seuls les PA manquants sont
+    /// mémorisés, pour que le Jet donne aussi ses 15 PA à un joueur fatigué.
+    pub fn available_ap(&self, max_ap: f32) -> f32 {
+        (max_ap - self.ap_spent).clamp(0., max_ap.max(0.))
+    }
+}
+
 impl Machine {
+    pub fn sync_action_points(&mut self, base: f32, maximum: f32) {
+        self.set_permanent(AP, base);
+        self.body.max_ap = maximum.max(0.);
+        self.player.ap_spent = self.player.ap_spent.clamp(0., self.body.max_ap);
+    }
+
+    pub fn action_points(&self) -> f32 {
+        self.player.available_ap(self.body.max_ap)
+    }
+
+    fn set_ap(&mut self, n: f32) {
+        if !n.is_finite() {
+            return;
+        }
+        self.player.ap_spent = self.body.max_ap - n.clamp(0., self.body.max_ap);
+    }
+
+    fn recover_ap(&mut self, dt: f32) {
+        let max = self.body.max_ap;
+        if !dt.is_finite() || dt <= 0. || max <= 0. || self.player.ap_spent <= 0. || self.is_dead(self.player_form) {
+            return;
+        }
+        // Le réglage donne une fraction du plafond par seconde. À 80 PA,
+        // 0,06 donne 4,8 PA par seconde et Nerfs d'acier multiplie par 1,2.
+        let rate = self.settings.get("factionpointsrestorerate").copied().unwrap_or(0.06);
+        let rate = self.through_perks(point::AP_REGEN, rate, self.player.weapon, 0);
+        self.change(AP, rate.max(0.) * max * dt);
+    }
+
     // --- Ce qu'on prend --------------------------------------------------------------------------
 
     /// Le joueur mange, boit, s'injecte ou lit un objet de son sac. Rend `None` si l'objet ne se
@@ -253,6 +294,7 @@ impl Machine {
                     self.player.values.insert(HEALTH, (health + by).clamp(0.0, max));
                 }
             }
+            AP => self.set_ap(self.action_points() + by),
             // « Abîmer » le niveau de radiations, c'est l'augmenter : le steak de Bighorner le fait de
             // 2, et un Rad-Away le « restaure » de 50.
             RADS => {
@@ -299,6 +341,7 @@ impl Machine {
     // --- Le temps qui passe ----------------------------------------------------------------------
 
     pub(super) fn tick_body(&mut self, dt: f32) {
+        self.recover_ap(dt);
         let mut effects = std::mem::take(&mut self.player.effects);
         for effect in &mut effects {
             if effect.act == Act::PerSecond {
@@ -396,6 +439,7 @@ impl Machine {
         match code {
             23 => self.player.karma as f32,
             24 => self.player.xp as f32,
+            AP => self.action_points(),
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
         }
     }
@@ -660,6 +704,8 @@ impl Machine {
                 };
                 let Some(code) = code else { return Value::ZERO };
                 match func {
+                    Func::SetAV | Func::ForceAV if code == AP => self.set_ap(num(1)),
+                    Func::ModAV if code == AP => self.change(AP, num(1)),
                     Func::RestoreAV => self.change(code, num(1).abs()),
                     Func::DamageActorValue => self.change(code, -num(1).abs()),
                     // Le S.P.E.C.I.A.L. et les compétences appartiennent à la fiche : un implant y reste.
@@ -693,6 +739,64 @@ mod tests {
 
     fn condition(function: u16, a: u32, compare: Compare, value: f32) -> Condition {
         Condition { compare, or: false, operand: Operand::Number(value), function, params: [a, 0], run_on: RunOn::Subject }
+    }
+
+    #[test]
+    fn action_points_keep_the_missing_amount_across_effects_and_saves() {
+        let mut m = machine();
+        m.sync_action_points(80., 80.);
+        assert_eq!(m.player_value(AP), 80.);
+        m.change(AP, -34.);
+        m.sync_action_points(80., 95.);
+        assert_eq!(m.player_value(AP), 61.);
+        assert_eq!(m.permanent(AP), 80.);
+        let save = serde_json::to_value(m.snapshot()).unwrap();
+        let mut m = machine();
+        m.restore(serde_json::from_value(save.clone()).unwrap());
+        m.sync_action_points(80., 95.);
+        assert_eq!(m.action_points(), 61.);
+        m.sync_action_points(80., 80.);
+        assert_eq!(m.action_points(), 46.);
+        m.change(AP, -300.);
+        assert_eq!(m.action_points(), 0.);
+        m.change(AP, 500.);
+        assert_eq!(m.action_points(), 80.);
+        let mut old = save;
+        old["player"].as_object_mut().unwrap().remove("ap_spent").unwrap();
+        m.restore(serde_json::from_value(old).unwrap());
+        m.sync_action_points(80., 80.);
+        assert_eq!(m.action_points(), 80.);
+    }
+
+    #[test]
+    fn ap_recovery_follows_game_time_and_its_setting() {
+        let mut m = machine();
+        m.settings.insert("factionpointsrestorerate".into(), 0.1);
+        m.sync_action_points(100., 100.);
+        m.change(AP, -50.);
+        for dt in [0., -2., f32::NAN] {
+            m.recover_ap(dt);
+            assert_eq!(m.action_points(), 50.);
+        }
+        m.tick(Frame { delta: 0.5, ..Default::default() });
+        assert_eq!(m.action_points(), 55.);
+        m.tick(Frame { delta: 10., ..Default::default() });
+        assert_eq!(m.action_points(), 100.);
+    }
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_action_points_regenerate_faster_with_nerves_of_steel() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let mut m = Machine::load(&esm);
+        m.sync_health(1, 100., 100.);
+        m.sync_action_points(80., 80.);
+        m.change(AP, -34.);
+        m.recover_ap(1.);
+        assert!((m.action_points() - 50.8).abs() < 0.001);
+        m.add_perk(0xe2c49);
+        m.recover_ap(1.);
+        assert!((m.action_points() - 56.56).abs() < 0.001);
     }
 
     fn dose(kind: u32, magnitude: f32, duration: f32) -> Dose {

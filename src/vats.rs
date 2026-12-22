@@ -74,7 +74,8 @@ impl App {
             targets.push(Target { form, name, health, limbs });
         }
         let mut view = Selection::new(targets)?;
-        view.price(&data, &mut self.scene.machine, self.character.action_points);
+        let ap = self.scene.machine.action_points();
+        view.price(&data, &mut self.scene.machine, ap);
         Some(view)
     }
 
