@@ -55,8 +55,11 @@ pub struct Viewmodel {
     eye: [f32; 3],
     weapon: u32,
     weapon_parts: usize,
-    /// Tirer et recharger avec l'arme tenue.
-    attack: Option<Arc<Clip>>,
+    /// Attaquer et recharger avec l'arme tenue : un seul geste de tir, ou les coups à enchaîner.
+    attacks: Vec<Arc<Clip>>,
+    blows: usize,
+    /// L'arme dont les séquences sont lues. Rien au départ, et zéro pour les poings.
+    ready: Option<u32>,
     reload: Option<Arc<Clip>>,
     /// Une séquence demandée avant que l'arme soit prête — le tir qui suit `equipitem` dans la
     /// même image —, jouée dès qu'elle l'est.
@@ -83,7 +86,9 @@ impl Viewmodel {
             eye: [0.0, -3.741, 118.0],
             weapon: 0,
             weapon_parts: 0,
-            attack: None,
+            attacks: Vec::new(),
+            blows: 0,
+            ready: None,
             reload: None,
             pending: None,
         }
@@ -193,33 +198,45 @@ impl Viewmodel {
             self.skinned = vec![Vec::new(); self.parts.len()];
             self.weapon = weapon;
             self.shown = false;
-
+        }
+        if self.ready != Some(weapon) {
+            self.ready = Some(weapon);
             let clip = |stem: String| {
                 let path = format!(r"{}\{}{stem}.kf", animator::FIRST_PERSON, stance.prefix());
                 animator::read_clip(vfs, &rig.skeleton, &path).map(Arc::new)
             };
             let attack = record.map_or(255, |w| w.attack_anim);
-            self.attack = animator::attack_stems(attack).into_iter().find_map(|stem| clip(stem.to_string()));
+            self.attacks = animator::read_attacks(vfs, &rig.skeleton, animator::FIRST_PERSON, stance, attack)
+                .into_iter()
+                .map(Arc::new)
+                .collect();
+            self.blows = 0;
             self.reload = record.and_then(|w| clip(format!("reload{}", reload_letter(w.reload_anim))));
             let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
-            println!("[Joueur] Séquences de l'arme : tir {}, rechargement {}.", seconds(&self.attack), seconds(&self.reload));
+            println!("[Joueur] Séquences de l'arme : {} attaque(s), rechargement {}.", self.attacks.len(), seconds(&self.reload));
         }
         if let Some(animator) = self.animator.as_mut() {
             animator.arm(&rig.moves, stance, out);
         }
         match self.pending.take() {
-            Some(Pending::Fire) => self.fire(),
+            Some(Pending::Fire) => _ = self.fire(),
             Some(Pending::Reload) => self.reload(),
             None => {}
         }
     }
 
-    /// Un coup de feu : le recul de l'arme et des bras.
-    pub fn fire(&mut self) {
-        match (self.animator.as_mut(), self.attack.clone()) {
-            (Some(animator), Some(clip)) => animator.perform(clip),
-            _ => self.pending = Some(Pending::Fire),
-        }
+    /// Un coup de feu, ou un coup tout court. Rend l'instant où il porte et la durée du geste, si
+    /// l'arme est prête.
+    pub fn fire(&mut self) -> Option<(f32, f32)> {
+        let clip = self.attacks.get(animator::alternate(self.blows, self.attacks.len())).cloned();
+        let (Some(animator), Some(clip)) = (self.animator.as_mut(), clip) else {
+            self.pending = Some(Pending::Fire);
+            return None;
+        };
+        self.blows += 1;
+        let timing = (clip.hit(), clip.animation.duration());
+        animator.perform(clip);
+        Some(timing)
     }
 
     /// Le rechargement.

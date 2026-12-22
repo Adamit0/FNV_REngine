@@ -95,8 +95,7 @@ impl App {
         }
 
         let weapon = self.scene.machine.player().weapon;
-        // Sans arme, la machine n'a rien à sortir : les poings se lèvent pour le V.A.T.S.
-        let out = self.scene.machine.player().weapon_out || played.is_some();
+        let out = self.scene.machine.player().weapon_out;
         self.avatar.arm(renderer, &vfs, &contents, weapon, out);
 
         let camera = renderer.camera();

@@ -2,8 +2,8 @@
 //!
 //! Le premier script du jeu qui s'en soucie est celui des bouteilles de Sunny Smiles, à la sortie
 //! de chez Doc Mitchell (`VCG02TargetSCRIPT`). Il ne compte une bouteille touchée que si le
-//! joueur a son arme sortie, que c'est une arme à feu tenue à deux mains ou un pistolet à
-//! énergie (`GetWeaponAnimType` entre 4 et 8), et que ce n'est pas l'appareil photo d'une quête
+//! joueur a son arme sortie, que c'est un pistolet, un fusil ou une arme à énergie
+//! (`GetWeaponAnimType` entre 4 et 8), et que ce n'est pas l'appareil photo d'une quête
 //! de Dead Money. Trois questions, toutes posées ici.
 
 use super::super::func::Func;
@@ -22,9 +22,11 @@ impl Machine {
         self.player.weapon_out = weapon != 0;
     }
 
-    /// Sort l'arme équipée, ou la rengaine.
+    /// Sort l'arme équipée, ou la rengaine. Sans arme, ce sont les poings qui se lèvent : le jeu les
+    /// compte aussi, puisque la sécurité du Gomorrah doit écarter le type 1 pour les tolérer
+    /// (`IsWeaponOut == 1 && GetWeaponAnimType != 1`).
     pub fn set_weapon_out(&mut self, out: bool) {
-        self.player.weapon_out = out && self.player.weapon != 0;
+        self.player.weapon_out = out;
     }
 
     /// Enfile un vêtement ou une armure du sac, et retire ce qui couvrait les mêmes emplacements :
@@ -214,8 +216,8 @@ mod tests {
     }
 
     /// Le tutoriel de Sunny Smiles sur les vraies données : trois bouteilles touchées au fusil à
-    /// vermines remplissent l'objectif 10 de `VCG02`. Au pistolet 9 mm, rien ne compte — le
-    /// script n'accepte que les types d'animation 4 à 8 —, et pas davantage arme rangée.
+    /// vermines ou au pistolet remplissent l'objectif 10 de `VCG02` : le script accepte les types 4 à
+    /// 8. Au couteau ou arme rangée, rien ne compte.
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_sunny_counts_three_bottles() {
@@ -238,20 +240,27 @@ mod tests {
         machine.set_stage(quest, 10);
         let done = |m: &Machine| m.quests()[&quest].objectives_completed.contains(&10);
 
-        let (rifle, pistol) = (id("weapnvvarmintrifle"), id("weapnv9mmpistol"));
-        machine.give(pistol, 1);
-        machine.equip_weapon(pistol);
-        machine.hit(bottles[0].form_id, player, pistol);
+        let (rifle, pistol, knife) = (id("weapnvvarmintrifle"), id("weapnv9mmpistol"), id("weapknife"));
+        machine.give(knife, 1);
+        machine.equip_weapon(knife);
+        for reference in &bottles[..3] {
+            machine.hit(reference.form_id, player, knife);
+        }
         machine.give(rifle, 1);
         machine.equip_weapon(rifle);
         machine.set_weapon_out(false);
         machine.hit(bottles[1].form_id, player, rifle);
-        assert!(!done(&machine), "ni au pistolet, ni arme rangée");
+        assert!(!done(&machine), "ni au couteau, ni arme rangée");
 
         machine.set_weapon_out(true);
-        for reference in &bottles[2..5] {
+        for reference in &bottles[2..4] {
             machine.hit(reference.form_id, player, rifle);
         }
+        assert!(!done(&machine), "deux ne suffisent pas");
+        machine.give(pistol, 1);
+        machine.equip_weapon(pistol);
+        assert_eq!(machine.weapon_kind(player), 4.);
+        machine.hit(bottles[4].form_id, player, pistol);
         // Une même bouteille ne compte qu'une fois (`bDoneOnce`).
         machine.hit(bottles[2].form_id, player, rifle);
         assert!(done(&machine), "trois bouteilles touchées valident l'objectif");

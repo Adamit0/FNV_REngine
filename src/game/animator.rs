@@ -320,6 +320,27 @@ pub fn attack_stems(code: u8) -> Vec<&'static str> {
     stems
 }
 
+/// Le coup qu'une arme de mêlée impose, ou rien quand le jeu choisit (255). Même rangement que les
+/// tirs, prolongé des deux rotations.
+fn own_swing(code: u8) -> Option<&'static str> {
+    const NAMES: [&str; 11] = [
+        "attackleft", "attackright", "attack3", "attack4", "attack5", "attack6", "attack7", "attack8", "attackloop",
+        "attackspin", "attackspin2",
+    ];
+    code.checked_sub(26).filter(|n| n % 6 == 0).and_then(|n| NAMES.get(usize::from(n / 6)).copied())
+}
+
+/// L'ordre où enchaîner `count` coups lus par ordre alphabétique : ceux de droite et de gauche
+/// alternent, au lieu de frapper deux fois du même côté.
+pub fn alternate(blow: usize, count: usize) -> usize {
+    let half = count.div_ceil(2);
+    let turn = blow % count.max(1);
+    match turn % 2 {
+        0 => turn / 2,
+        _ => half + turn / 2,
+    }
+}
+
 /// Un coup ordinaire de corps à corps, d'après ce qui suit `attack` dans le nom du fichier :
 /// `right_a`, `left_midbite`, `right_slash`. Ni les coups puissants, ni les variantes vers le
 /// haut ou le bas, que le jeu réserve à d'autres moments.
@@ -336,6 +357,15 @@ pub fn read_attacks(vfs: &VirtualFileSystem, skeleton: &Skeleton, folder: &str, 
     if stance.shoots() {
         let clip = |stem: &str| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{stem}.kf"));
         return attack_stems(code).into_iter().find_map(clip).into_iter().collect();
+    }
+    // Certaines armes imposent leur coup : l'éventreur tourne (80), le gantelet balistique porte
+    // toujours le direct d'`Attack5` (50), qui n'a parfois que sa variante `_a`.
+    if let Some(stem) = own_swing(code) {
+        let own = ["", "_a", "_b"].iter().filter_map(|tail| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{stem}{tail}.kf")));
+        let own: Vec<Clip> = own.collect();
+        if !own.is_empty() {
+            return own;
+        }
     }
     let start = format!(r"{folder}\{prefix}attack").to_lowercase();
     vfs.find(&start)
@@ -1279,6 +1309,14 @@ mod tests {
         assert!(animator.holding(), "l'arme reste visible le temps de la rengainer");
         animator.step(&m, Build::Male, Motion::default(), 0.6);
         assert!(!animator.holding());
+    }
+
+    #[test]
+    fn blows_alternate_sides_and_some_weapons_have_their_own() {
+        assert_eq!([0, 1, 2, 3, 4].map(|n| alternate(n, 4)), [0, 2, 1, 3, 0]);
+        assert_eq!([0, 1, 2].map(|n| alternate(n, 3)), [0, 2, 1]);
+        assert_eq!(alternate(5, 1), 0);
+        assert_eq!([80, 50, 38, 255].map(own_swing), [Some("attackspin"), Some("attack5"), Some("attack3"), None]);
     }
 
     #[test]

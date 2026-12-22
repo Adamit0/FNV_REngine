@@ -9,12 +9,16 @@
 //! On lance donc un rayon depuis l'œil, le long du regard écarté de la dispersion de l'arme, et
 //! le premier obstacle rencontré l'arrête : le décor solide, un objet qu'on pourrait prendre, ou
 //! quelqu'un. La machine reçoit un impact par projectile et applique les dégâts de l'arme.
+//!
+//! **Un coup porte quand le geste arrive**, au repère `Hit` de la séquence, et seulement à longueur
+//! de bras. Il n'a pas besoin de viser juste : ce qui est devant soi et assez près le reçoit.
 
 use crate::App;
-use crate::formats::esm::{ItemKind, Weapon, vats::Part};
+use crate::formats::esm::{EsmContents, ItemKind, Weapon, vats::Part};
 use crate::render::camera::vec3_dot;
 use std::collections::HashMap;
 use crate::game::script::point;
+use crate::game::vats::in_hand;
 
 /// Cadence d'une arme dont le record ne dit rien : un tir par tiers de seconde.
 const DEFAULT_INTERVAL: f32 = 0.33;
@@ -25,6 +29,13 @@ const SHOT_RANGE: f32 = 8_000.0;
 /// Demi-largeur d'un habitant vu par une balle, et hauteur de sa tête.
 const BODY_RADIUS: f32 = 24.0;
 const BODY_HEIGHT: f32 = 128.0;
+/// L'allonge d'une arme de mêlée de portée 1 (`fCombatDistance`), entre les surfaces de deux corps.
+const BLOW_REACH: f32 = 128.0;
+/// Un coup balaie devant soi : on touche quelqu'un jusqu'à cet écart du regard, en degrés. La valeur
+/// de l'exécutable n'est pas dans le plugin, celle-ci est une approximation.
+const SWEEP: f32 = 35.0;
+/// Quand un geste n'a pas de repère, le coup porte au bout de ce temps.
+const LANDING: f32 = 0.3;
 
 /// Ce que la détente devient d'une image à l'autre.
 #[derive(Debug, Default)]
@@ -35,6 +46,8 @@ pub(crate) struct Trigger {
     cooldown: f32,
     /// Temps de rechargement restant.
     reloading: f32,
+    /// Temps avant que le coup parti ne porte.
+    blow: Option<f32>,
 }
 
 /// Ce qu'une balle a touché.
@@ -49,9 +62,9 @@ pub(crate) enum Struck {
 }
 
 impl App {
-    /// L'arme équipée et son record, s'il y en a une.
+    /// L'arme équipée et son record, ou les poings.
     fn weapon(&self) -> Option<(u32, Weapon)> {
-        let form = self.scene.machine.player().weapon;
+        let form = in_hand(&self.scene.machine);
         let weapon = self.scene.contents.weapons.get(&form)?.clone();
         Some((form, weapon))
     }
@@ -183,6 +196,12 @@ impl App {
     /// automatique.
     pub(crate) fn tick_weapon(&mut self, dt: f32) {
         self.trigger.cooldown = (self.trigger.cooldown - dt).max(0.0);
+        if let Some(left) = self.trigger.blow {
+            self.trigger.blow = Some(left - dt).filter(|&left| left > 0.0);
+            if self.trigger.blow.is_none() {
+                self.land_blow();
+            }
+        }
         if self.trigger.reloading > 0.0 {
             self.trigger.reloading -= dt;
             if self.trigger.reloading <= 0.0 {
@@ -207,9 +226,10 @@ impl App {
         if self.trigger.cooldown > 0.0 || self.trigger.reloading > 0.0 {
             return;
         }
-        let Some(renderer) = self.renderer.as_ref() else { return };
-        let camera = renderer.camera();
-        let (eye, forward) = (camera.position, camera.forward());
+        if weapon.anim_type <= 2 {
+            return self.swing(form, &weapon);
+        }
+        let Some((eye, forward)) = self.sight() else { return };
 
         let uses_ammo = weapon.ammo != 0;
         if uses_ammo && !self.scene.machine.spend(weapon.ammo_use) {
@@ -226,7 +246,7 @@ impl App {
         let spread = self.scene.machine.through_perks(point::SPREAD, weapon.min_spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
-        self.viewmodel.fire();
+        self.gesture();
         self.muzzle_flash(eye, forward);
 
         let player = self.scene.machine.player_form();
@@ -241,21 +261,7 @@ impl App {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
                     let damage = self.scene.machine.hit(target, player, form);
                     if damage > 0. && !self.scene.machine.is_dead(target) {
-                        let pose = poses.entry(target).or_insert_with(|| {
-                            let base = self.scene.machine.base_of(target);
-                            let body = data.resolved_actor(base).map(|actor| actor.body_data);
-                            let mut pose = Vec::new();
-                            if let Some(parts) = body.and_then(|id| data.body_parts.get(&id))
-                                && let Some(cast) = self.scene.cast_here()
-                            {
-                                cast.visit_bones(eye, |who, position| {
-                                    if who == target {
-                                        pose.extend(parts.iter().filter_map(|part| Some((part, position(&part.bone)?))));
-                                    }
-                                });
-                            }
-                            pose
-                        });
+                        let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
                         if let Some(part) = along_ray(eye, direction, pose) {
                             self.scene.machine.wound(target, part, damage, form, player);
                         }
@@ -271,6 +277,103 @@ impl App {
         if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
             self.start_reload(&weapon);
         }
+    }
+
+    /// D'où le joueur regarde, et vers où. À la troisième personne, la caméra est derrière lui.
+    fn sight(&self) -> Option<([f32; 3], [f32; 3])> {
+        let camera = self.renderer.as_ref()?.camera();
+        Some((camera.position, camera.forward()))
+    }
+
+    /// Joue le geste d'attaque, vu de l'intérieur ou de l'extérieur.
+    fn gesture(&mut self) -> Option<(f32, f32)> {
+        if self.third_person
+            && let Some(vfs) = self.vfs.clone()
+        {
+            let data = self.scene.contents.clone();
+            return self.avatar.attack(&vfs, &data);
+        }
+        self.viewmodel.fire()
+    }
+
+    /// Un coup de poing ou d'arme de mêlée : le geste part, et portera plus tard.
+    fn swing(&mut self, form: u32, weapon: &Weapon) {
+        let (hit, _) = self.gesture().unwrap_or((LANDING, LANDING));
+        let hit = if hit > 0.0 { hit } else { LANDING };
+        self.trigger.blow = Some(hit);
+        let pace = if weapon.shots_per_second > 0.0 { 1.0 / weapon.shots_per_second } else { 0.0 };
+        let speed = self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
+        // Le coup suivant attend au moins que celui-ci ait porté.
+        self.trigger.cooldown = (pace / speed).max(hit + 0.05);
+        let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
+        let chest = [self.player.feet[0], self.player.feet[1], self.player.feet[2] + self.scene.movement.eye_height * 0.75];
+        self.audio.play_at(sound, chest);
+    }
+
+    /// Le geste arrive : ce qui est devant, à portée, le reçoit.
+    fn land_blow(&mut self) {
+        let (Some((form, weapon)), Some((eye, forward))) = (self.weapon(), self.sight()) else { return };
+        if weapon.anim_type > 2 || !self.scene.machine.player().weapon_out {
+            return;
+        }
+        let own = if weapon.reach > 0.0 { weapon.reach } else { 1.0 };
+        let reach = self.scene.contents.setting("fCombatDistance", BLOW_REACH) * own;
+        let feet = self.player.feet;
+        let head = [feet[0], feet[1], feet[2] + self.scene.movement.eye_height];
+        let machine = &self.scene.machine;
+        let near: Vec<_> = self
+            .residents()
+            .into_iter()
+            .filter(|(who, _)| !self.hidden.contains(who) && machine.can_target(*who))
+            .collect();
+        let struck = match in_front(feet, forward, reach + 2.0 * BODY_RADIUS, &near) {
+            Some((who, at)) if self.clear_between(head, at) => {
+                Struck::Reference(who, (at[0] - eye[0]).hypot(at[1] - eye[1]))
+            }
+            // Personne : une porte, une bouteille, un mur. La caméra peut être loin derrière.
+            _ => {
+                let behind = (eye[0] - feet[0]).hypot(eye[1] - feet[1]);
+                self.trace_within(eye, forward, 0, behind + BODY_RADIUS + reach)
+            }
+        };
+        let player = self.scene.machine.player_form();
+        if let Struck::Reference(target, distance) = struck {
+            println!("[Armes] Coup porté : 0x{target:08X} à {distance:.0} unités.");
+            let data = self.scene.contents.clone();
+            let damage = self.scene.machine.hit(target, player, form);
+            if damage > 0. && !self.scene.machine.is_dead(target) {
+                let pose = self.pose_of(&data, target, eye);
+                if let Some(part) = along_ray(eye, forward, &pose) {
+                    self.scene.machine.wound(target, part, damage, form, player);
+                }
+            }
+        }
+        // Le sang jaillit du corps, là où passe le regard, et non du bout d'un rayon qui le manque.
+        self.show_impact(eye, forward, &struck);
+        self.apply_script_effects();
+    }
+
+    /// Rien de solide entre l'œil et le torse de quelqu'un.
+    fn clear_between(&self, head: [f32; 3], feet: [f32; 3]) -> bool {
+        let to = [feet[0] - head[0], feet[1] - head[1], feet[2] + BODY_HEIGHT * 0.6 - head[2]];
+        let far = vec3_dot(to, to).sqrt();
+        far < 1.0 || self.scene.solid().ray(head, normalize(to), far - 1.0).is_none()
+    }
+
+    /// Où sont les membres de `target` dans sa pose actuelle.
+    fn pose_of<'a>(&mut self, data: &'a EsmContents, target: u32, eye: [f32; 3]) -> Vec<(&'a Part, [f32; 3])> {
+        let body = data.resolved_actor(self.scene.machine.base_of(target)).map(|actor| actor.body_data);
+        let mut pose = Vec::new();
+        if let Some(parts) = body.and_then(|id| data.body_parts.get(&id))
+            && let Some(cast) = self.scene.cast_here()
+        {
+            cast.visit_bones(eye, |who, position| {
+                if who == target {
+                    pose.extend(parts.iter().filter_map(|part| Some((part, position(&part.bone)?))));
+                }
+            });
+        }
+        pose
     }
 
     /// Écarte le regard de la dispersion de l'arme, au hasard mais de façon reproductible.
@@ -306,11 +409,15 @@ impl App {
 
     /// Le même rayon, qui ignore quelqu'un : la balle qu'on sait l'avoir manqué.
     pub(crate) fn trace_past(&self, eye: [f32; 3], direction: [f32; 3], spared: u32) -> Struck {
+        self.trace_within(eye, direction, spared, SHOT_RANGE)
+    }
+
+    fn trace_within(&self, eye: [f32; 3], direction: [f32; 3], spared: u32, limit: f32) -> Struck {
         // Le décor et, dehors, le relief : les deux arrêtent les balles. Le rayon contre les
         // triangles du terrain est celui d'Adamit0 (`CollisionWorld::ray_surface`).
         let ground = self.scene.relief();
-        let wall = self.scene.solid().ray_surface(eye, direction, SHOT_RANGE, ground);
-        let range = wall.map_or(SHOT_RANGE, |hit| hit.0);
+        let wall = self.scene.solid().ray_surface(eye, direction, limit, ground);
+        let range = wall.map_or(limit, |hit| hit.0);
         let hidden = &self.hidden;
         let mut best = self
             .scene
@@ -346,6 +453,23 @@ impl App {
         let reserve = player.inventory.get(&weapon.ammo).copied().unwrap_or(0).max(0);
         Some(format!("{}/{}", player.clip, reserve))
     }
+}
+
+/// Celui qu'un coup atteint : le mieux placé devant soi, à moins de `reach` d'un corps à l'autre. À la
+/// verticale, un corps de haut suffit : on frappe ce qui est au sol comme ce qui est une marche plus haut.
+fn in_front(feet: [f32; 3], forward: [f32; 3], reach: f32, near: &[(u32, [f32; 3])]) -> Option<(u32, [f32; 3])> {
+    let ahead = normalize([forward[0], forward[1], 0.0]);
+    near.iter()
+        .filter_map(|&(who, at)| {
+            let (dx, dy) = (at[0] - feet[0], at[1] - feet[1]);
+            let far = dx.hypot(dy);
+            // Tout contre soi, l'angle ne veut plus rien dire.
+            let cos = if far > BODY_RADIUS { (dx * ahead[0] + dy * ahead[1]) / far } else { 1.0 };
+            let level = (at[2] - feet[2]).abs() <= BODY_HEIGHT;
+            (far <= reach && level && cos >= SWEEP.to_radians().cos()).then_some((far * (2.0 - cos), who, at))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, who, at)| (who, at))
 }
 
 /// La distance à laquelle un rayon entre dans un cylindre vertical posé sur `feet`.
@@ -409,6 +533,17 @@ mod tests {
         assert_eq!(along_ray([1., 3., 1.], dir, &bones), Some(&arm));
         assert_eq!(along_ray([66., 1., 1.], dir, &bones), None);
         assert_eq!(along_ray([0.; 3], dir, &[]), None);
+    }
+
+    #[test]
+    fn a_blow_takes_whoever_stands_in_front_and_close_enough() {
+        let forward = normalize([1., 0., -0.6]);
+        let people = [(1, [150., 0., 0.]), (2, [90., 40., 10.]), (3, [-60., 0., 0.]), (4, [100., 0., 300.])];
+        assert_eq!(in_front([0.; 3], forward, 176., &people).unwrap().0, 2, "le plus proche, même un peu de côté");
+        assert_eq!(in_front([0.; 3], forward, 80., &people), None);
+        assert_eq!(in_front([0.; 3], [-1., 0., 0.], 80., &people).unwrap().0, 3);
+        assert_eq!(in_front([0.; 3], [0., -1., 0.], 500., &people), None, "ni de côté, ni à l'étage");
+        assert_eq!(in_front([0.; 3], [0., 1., 0.], 500., &[(5, [10., -3., 0.])]).unwrap().0, 5, "tout contre soi");
     }
 
     #[test]

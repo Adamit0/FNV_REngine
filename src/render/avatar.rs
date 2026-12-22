@@ -232,7 +232,7 @@ impl Avatar {
             self.attacks = Some((self.weapon, clips.into_iter().map(Arc::new).collect()));
         }
         let (_, clips) = self.attacks.as_ref()?;
-        let clip = clips.get(self.blows % clips.len().max(1))?.clone();
+        let clip = clips.get(animator::alternate(self.blows, clips.len()))?.clone();
         self.blows += 1;
         let timing = (clip.hit(), clip.animation.duration());
         animator.perform(clip);
