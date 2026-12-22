@@ -99,8 +99,10 @@ pub(crate) struct Directed {
     target: u32,
     /// Le but est un meuble : il s'y assoit en arrivant.
     furniture: bool,
-    /// Un paquet de dialogue : il engage la conversation quand le joueur est à portée.
+    /// Un paquet de dialogue : il engage la conversation quand celui à qui il parle est à portée.
     talk: bool,
+    /// À qui il parle, et de quoi. Sans précision, au joueur, pour le saluer.
+    address: Option<esm::Address>,
     arrived: bool,
 }
 
@@ -108,6 +110,11 @@ impl Directed {
     /// Il vient engager la conversation.
     pub(crate) fn will_talk(&self) -> bool {
         self.talk
+    }
+
+    /// Une quête l'a envoyé quelque part, et il n'y est pas encore.
+    pub(crate) fn on_the_way(&self) -> bool {
+        !self.arrived
     }
 }
 
@@ -745,6 +752,7 @@ impl App {
     }
 
     fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {
+        self.break_up();
         let Some(vfs) = self.vfs.clone() else { return false };
         let Some(dialogue) = self.dialogue.as_mut() else { return false };
         let contents = self.scene.contents.clone();
@@ -779,7 +787,11 @@ impl App {
             self.audio.stop_voice(id);
         }
         if let Cue::Play(Some(clip)) = cue {
-            self.voice = self.audio.play_clip(clip, crate::audio::mixer::Bus::Speech);
+            let aside = self.dialogue.as_ref().and_then(|d| d.aside()).and_then(|(speaker, _)| self.position_of(speaker));
+            self.voice = match aside {
+                Some([x, y, z]) => self.audio.play_voice_at(clip, [x, y, z + HEAD]),
+                None => self.audio.play_clip(clip, crate::audio::mixer::Bus::Speech),
+            };
         }
     }
 
@@ -1118,6 +1130,7 @@ impl App {
             target,
             furniture,
             talk,
+            address: pack.address,
             arrived: seated || goal.is_none(),
         });
     }
@@ -1175,12 +1188,13 @@ impl App {
         self.scene.contents.base_objects.get(&reference.base_id).map(|b| b.kind)
     }
 
-    /// Les personnages arrivés : s'asseoir, ou aborder le joueur.
+    /// Les personnages arrivés : s'asseoir, ou aborder celui à qui leur paquet les envoie parler.
     pub(crate) fn arrivals(&mut self, player: [f32; 3]) {
         self.handle_arrivals(player, &self.residents());
     }
 
     fn handle_arrivals(&mut self, player: [f32; 3], residents: &[(u32, [f32; 3])]) {
+        let player_form = self.scene.machine.player_form();
         let mut talk = Vec::new();
         for (&actor, directed) in self.directed.iter_mut() {
             // Le paquet peut précéder la perte de connaissance. Garder la
@@ -1200,16 +1214,32 @@ impl App {
                 }
             }
             if directed.talk {
-                let d = (position[0] - player[0]).hypot(position[1] - player[1]);
-                if d < ADDRESS {
+                let esm::Address { to, topic } = directed.address.unwrap_or(esm::Address { to: player_form, topic: 0 });
+                // Absent d'ici, on ne lui parle pas : les survivants de Nipton visent quelqu'un du 188.
+                let at = match to == player_form {
+                    true => Some(player),
+                    // Ni hors de portée d'oreille : la zone chargée couvre tout le désert, et l'on entendrait
+                    // le 188 depuis Primm.
+                    false => residents
+                        .iter()
+                        .find(|(r, _)| *r == to)
+                        .map(|&(_, at)| at)
+                        .filter(|_| (position[0] - player[0]).hypot(position[1] - player[1]) < crate::chatter::EARSHOT),
+                };
+                if at.is_some_and(|at| (position[0] - at[0]).hypot(position[1] - at[1]) < ADDRESS) {
                     directed.talk = false;
-                    talk.push((actor, directed.package));
+                    talk.push((actor, directed.package, to, topic));
                 }
             }
         }
-        for (actor, package) in talk {
-            let player = self.scene.machine.player_form();
-            if self.converse(actor, player, 0) {
+        for (actor, package, to, topic) in talk {
+            if to != player_form {
+                // Entre eux, sans menu : le joueur n'a rien à répondre.
+                if let Some(dialogue) = self.dialogue.as_mut() {
+                    dialogue.say(actor, topic, to);
+                }
+                self.greeted.insert(actor, package);
+            } else if self.converse(actor, to, topic) {
                 self.greeted.insert(actor, package);
             }
         }
@@ -1346,7 +1376,7 @@ mod tests {
             data.bases.insert(who, 20);
             let chair = who == 102;
             app.directed.insert(who, Directed {
-                package: 70, goal: here, target: 45, furniture: chair, talk: !chair, arrived: !chair,
+                package: 70, goal: here, target: 45, furniture: chair, talk: !chair, address: None, arrived: !chair,
             });
         }
         app.scene.machine = crate::game::script::Machine::load(&data);
@@ -1364,6 +1394,25 @@ mod tests {
         app.handle_arrivals(here, &residents);
         assert!(!app.directed[&101].talk && app.directed[&103].talk);
         assert_eq!(app.scene.machine.furniture_of(102), 45);
+    }
+
+    #[test]
+    fn a_word_to_a_neighbour_waits_for_the_player_to_be_in_earshot() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = esm::EsmContents::default();
+        let stats = esm::ActorStats { base_health: 50, endurance: 1, level: 1, ..Default::default() };
+        data.actors.insert(20, esm::Actor { stats: Some(stats), ..Default::default() });
+        data.bases.insert(101, 20);
+        let here = [0.; 3];
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.directed.insert(101, Directed {
+            package: 70, goal: here, target: 0, furniture: false, talk: true,
+            address: Some(esm::Address { to: 101, topic: 5 }), arrived: true,
+        });
+        app.handle_arrivals([36_000.0, 0.0, 0.0], &[(101, here)]);
+        assert!(app.directed[&101].talk);
+        app.handle_arrivals([600.0, 0.0, 0.0], &[(101, here)]);
+        assert!(!app.directed[&101].talk);
     }
 
     #[test]

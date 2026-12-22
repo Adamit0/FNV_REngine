@@ -74,6 +74,23 @@ const GET_UP: [&str; 13] = [
 pub struct Idler {
     pub reference: u32,
     pub seat: Option<people::SeatKind>,
+    /// Le repère (`IDLM`) où il se tient.
+    pub post: Option<u32>,
+}
+
+/// La séquence est dans le dossier de ce squelette.
+fn plays(rig: &Rig, path: &str) -> bool {
+    path.get(..rig.folder.len()).is_some_and(|head| head.eq_ignore_ascii_case(&rig.folder)) && path[rig.folder.len()..].starts_with('\\')
+}
+
+/// Un geste fait avec une arme en main : `2hrLoiter`, `3rdP_1HP_Search`. Le nom du fichier le dit, comme
+/// pour tous les groupes d'animation du jeu.
+///
+/// Les gens d'ici gardent leur arme au râtelier tant qu'ils ne se battent pas, et ces gestes-là se
+/// feraient avec un fusil invisible. On les passe : c'est une approximation.
+fn needs_weapon(path: &str) -> bool {
+    let name = path.rsplit('\\').next().unwrap_or(path).to_ascii_lowercase();
+    ["1hp", "1hm", "1md", "1gt", "2hr", "2ha", "2hh", "2hl", "2hm"].iter().any(|stance| name.contains(stance))
 }
 
 impl Prop {
@@ -241,6 +258,11 @@ impl Cast {
         };
     }
 
+    /// Un script lui fait-il regarder quelque chose ?
+    pub fn gazing(&self, reference: u32) -> bool {
+        self.repertoire.gazes.contains_key(&reference)
+    }
+
     /// Sur quelle place cet habitant est assis, s'il l'est pour de bon.
     pub fn seat_of(&self, reference: u32) -> Option<people::SeatKind> {
         self.seat_kind(self.resident(reference)?)
@@ -252,7 +274,54 @@ impl Cast {
         Some(self.crowd.seats().get(sitting.seat)?.kind)
     }
 
-    /// Les humains en scène, immobiles et les mains libres, qui ne jouent aucun geste.
+    /// Donne à la scène les repères posés dans sa zone, que son plan de marche relie aux chaises.
+    pub(in crate::render) fn set_posts<'a>(&mut self, contents: &esm::EsmContents, references: impl IntoIterator<Item = &'a esm::Reference>) {
+        let gestures = &contents.gestures;
+        let rigs = &self.rigs.list;
+        // L'éditeur pose parfois le repère un peu au-dessus du plancher.
+        let floor = |at: [f32; 3]| {
+            let height = self.navigation.locate(at).and_then(|triangle| self.navigation.step(triangle, at)).map(|(_, height)| height);
+            [at[0], at[1], height.filter(|height| (height - at[2]).abs() < 64.0).unwrap_or(at[2])]
+        };
+        let posts: Vec<people::Post> = references
+            .into_iter()
+            .filter(|r| !r.initially_disabled)
+            .filter_map(|r| {
+                let pastime = gestures.markers.get(&r.base_id)?;
+                let paths: Vec<&str> = pastime.idles.iter().filter_map(|id| Some(gestures.idles.get(id)?.path.as_str())).collect();
+                Some(people::Post {
+                    marker: r.base_id,
+                    entry: floor(r.position),
+                    yaw: r.rotation[2],
+                    pause: gestures.halts.get(&r.form_id).copied(),
+                    rigs: (0..rigs.len()).filter(|&rig| paths.iter().any(|path| plays(&rigs[rig], path))).collect(),
+                    taken: false,
+                })
+            })
+            // Les 13 repères sans geste, et ceux dont nul ici n'a le corps.
+            .filter(|post| !post.rigs.is_empty())
+            .collect();
+        if !posts.is_empty() {
+            println!("[World] {} repère(s) où s'occuper.", posts.len());
+        }
+        let bodies = self.outfits.iter().map(|outfit| outfit.rig).collect();
+        self.crowd.set_posts(posts, bodies);
+    }
+
+    /// Ceux qui se tiennent à un repère : leur référence, le repère, et où ils sont.
+    /// Et s'ils sont en plein geste.
+    pub fn posted(&self) -> impl Iterator<Item = (u32, u32, [f32; 3], bool)> + '_ {
+        let people = self.crowd.people();
+        (0..people.len()).filter_map(|n| Some((people[n].reference, self.crowd.post_of(n)?, people[n].position, people[n].gesturing)))
+    }
+
+    /// Ce geste est-il fait pour ce corps, et pour des mains vides ?
+    pub fn can_play(&self, reference: u32, path: &str) -> bool {
+        self.resident(reference).is_some_and(|person| plays(self.rig_of(person), path)) && !needs_weapon(path)
+    }
+
+    /// Les humains en scène, immobiles et les mains libres, qui ne jouent aucun geste. Et les créatures à
+    /// leur repère : le chien de Rex s'y assoit.
     pub fn idlers(&self) -> Vec<Idler> {
         self.crowd
             .on_stage()
@@ -260,10 +329,16 @@ impl Cast {
             .filter(|&&person| {
                 let who = &self.crowd.people()[person];
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
-                who.presence == people::Presence::Here && who.limp.is_none() && who.speed < 1.0 && settled && self.rig_of(person).human
+                who.presence == people::Presence::Here && who.limp.is_none() && who.speed < 1.0 && settled
+                    && !who.is_leaving_post()
+                    && (self.rig_of(person).human || self.crowd.post_of(person).is_some())
                     && self.animators.get(person).is_some_and(|(a, _)| !a.gesturing() && !a.holding())
             })
-            .map(|&person| Idler { reference: self.crowd.people()[person].reference, seat: self.seat_kind(person) })
+            .map(|&person| Idler {
+                reference: self.crowd.people()[person].reference,
+                seat: self.seat_kind(person),
+                post: self.crowd.post_of(person),
+            })
             .collect()
     }
 
@@ -277,6 +352,12 @@ impl Cast {
         let Some((animator, _)) = self.animators.get_mut(person) else { return };
         self.repertoire.postures.entry(person).or_insert((None, 0.0)).1 += dt;
         self.crowd.set_rising(person, animator.rising());
+        // On ne part pas à genoux : le geste sans fin d'un repère s'achève avant le premier pas.
+        let who = &self.crowd.people()[person];
+        if who.is_leaving_post() || who.speed > 1.0 && !animator.obeying() {
+            animator.hush();
+        }
+        self.crowd.set_gesturing(person, animator.gesturing());
         // Sans séquence pour se relever, le corps bascule d'un bloc, et se redresse de même.
         if let Some(progress) = self.repertoire.toppled.get_mut(&person) {
             let down = self.crowd.people()[person].limp == Some(Limp::Down);

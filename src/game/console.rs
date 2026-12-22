@@ -163,6 +163,11 @@ pub enum Cmd {
     /// Engager la conversation avec quelqu'un, par le nom d'éditeur de sa référence : ce que
     /// fait `StartConversation`, sans attendre que la quête le demande.
     Parler(String, Option<String>),
+    /// `aparte <numéro> <numéro>` : envoyer le premier habitant parler au second, sans attendre qu'il
+    /// en ait envie.
+    Aparte(u32, u32),
+    /// `postes` : qui se tient à un repère dans ce lieu, et lequel.
+    Postes,
     /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
     /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
     Vigueur(usize),
@@ -334,6 +339,16 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             let name = args.first().ok_or("parler <référence> [sujet], par exemple parler DocMitchellREF.")?;
             Ok(Cmd::Parler(name.to_string(), args.get(1).map(|t| t.to_string())))
         }
+
+        "aparte" | "aparté" => {
+            let form = |rank: usize| {
+                let raw = args.get(rank).ok_or("aparte <numéro> <numéro> : deux références d'habitants.")?;
+                u32::from_str_radix(raw.trim_start_matches("0x"), 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))
+            };
+            Ok(Cmd::Aparte(form(0)?, form(1)?))
+        }
+
+        "postes" => Ok(Cmd::Postes),
 
         "cellule" | "cell" => Ok(Cmd::Cellule(args.first().map(|n| n.to_string()))),
 

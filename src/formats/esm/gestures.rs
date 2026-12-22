@@ -1,5 +1,5 @@
 //! Les gestes : les animations que le plugin nomme (`IDLE`), l'objet que chacune met dans la main
-//! (`ANIO`), et celles qu'un paquet d'IA fait jouer.
+//! (`ANIO`), et celles qu'un paquet d'IA ou un repère (`IDLM`) font jouer.
 //!
 //! Le jeu décrit 1 597 gestes. Les uns sont commandés un par un — `PlayIdle VCG01DocGiveMirror`, ou
 //! la colonne « geste » d'une réplique (333 répliques, 115 gestes) —, les autres sont rangés dans un
@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use super::dialogue::{Compare, Condition, Operand};
-use super::{string_subrecord, subrecord, subrecords, u32_at};
+use super::{f32_at, string_subrecord, subrecord, subrecords, u32_at};
 
 /// Une animation nommée du plugin.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -31,6 +31,32 @@ impl Idle {
     }
 }
 
+/// Des gestes à enchaîner sur place, tels qu'un repère ou un paquet les donne (`IDLA`, `IDLF`, `IDLT`).
+///
+/// Sur 211 repères, 187 tirent au sort, 18 suivent l'ordre de la liste et 6 ne la jouent qu'une fois.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pastime {
+    pub idles: Vec<u32>,
+    /// Le temps entre deux gestes, en secondes : zéro pour 76 repères, seize pour 29 autres.
+    pub pause: f32,
+    pub in_order: bool,
+    pub once: bool,
+}
+
+impl Pastime {
+    fn read(&mut self, sig: &[u8], data: &[u8]) {
+        match sig {
+            b"IDLA" => self.idles = data.chunks_exact(4).map(|d| u32_at(d, 0)).collect(),
+            b"IDLF" => {
+                let flags = data.first().copied().unwrap_or(0);
+                (self.in_order, self.once) = (flags & 0x01 != 0, flags & 0x04 != 0);
+            }
+            b"IDLT" if data.len() >= 4 => self.pause = f32_at(data, 0).max(0.0),
+            _ => {}
+        }
+    }
+}
+
 /// Ce qu'un paquet d'IA fait jouer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Routine {
@@ -38,8 +64,8 @@ pub struct Routine {
     pub begin: u32,
     pub end: u32,
     pub change: u32,
-    /// Puis ceux-ci, dans l'ordre ou au hasard.
-    pub idles: Vec<u32>,
+    /// Puis ceux-ci.
+    pub pastime: Pastime,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,6 +74,11 @@ pub struct Gestures {
     /// L'objet que montre un geste, par FormID d'`IDLE` : le Reflectron que tend Doc.
     pub props: HashMap<u32, String>,
     pub routines: HashMap<u32, Routine>,
+    /// Ce qu'on fait à chaque sorte de repère (`IDLM`). 13 des 211 sont vides : on s'y tient, sans plus.
+    pub markers: HashMap<u32, Pastime>,
+    /// Combien de temps une ronde s'arrête à un repère posé (`XPRD`), par référence. 556 le disent, de
+    /// une seconde à deux minutes.
+    pub halts: HashMap<u32, f32>,
     /// Les gestes de chaque branche, dans l'ordre où le jeu les essaie.
     branches: HashMap<u32, Vec<u32>>,
     /// Les poses d'inconscience : celles que leur propre condition réserve à qui a perdu conscience.
@@ -116,13 +147,22 @@ impl Gestures {
                     b"POCA" => routine.change = u32_at(data, 0),
                     _ => {}
                 },
-                b"IDLA" => routine.idles = data.chunks_exact(4).map(|d| u32_at(d, 0)).collect(),
-                _ => {}
+                _ => routine.pastime.read(sig, data),
             }
+        }
+        // Un temps d'attente sans geste à attendre n'est rien.
+        if routine.pastime.idles.is_empty() {
+            routine.pastime = Pastime::default();
         }
         if routine != Routine::default() {
             self.routines.insert(package, routine);
         }
+    }
+
+    pub(super) fn read_marker(&mut self, form: u32, body: &[u8]) {
+        let mut pastime = Pastime::default();
+        subrecords(body).for_each(|(sig, data)| pastime.read(sig, data));
+        self.markers.insert(form, pastime);
     }
 
     /// Range les branches une fois tout lu : chaque geste nomme celui qui le précède.
@@ -217,8 +257,28 @@ mod tests {
             (b"POEA", vec![]), (b"INAM", form(0)),
             (b"POCA", vec![]), (b"INAM", form(4)),
         ]));
-        assert_eq!(gestures.routines[&9], Routine { begin: 3, end: 0, change: 4, idles: vec![1, 2] });
-        gestures.read_routine(10, &body(&[]));
+        assert_eq!(gestures.routines[&9], Routine {
+            begin: 3,
+            end: 0,
+            change: 4,
+            pastime: Pastime { idles: vec![1, 2], ..Default::default() },
+        });
+        gestures.read_routine(10, &body(&[(b"IDLT", 5f32.to_le_bytes().to_vec())]));
         assert!(!gestures.routines.contains_key(&10));
+    }
+
+    #[test]
+    fn a_marker_says_what_to_do_there_and_how_often() {
+        let mut gestures = Gestures::default();
+        let list = [5u32, 6].map(u32::to_le_bytes).concat();
+        let marker = |flags: u8| body(&[
+            (b"IDLF", vec![flags]), (b"IDLC", vec![2]), (b"IDLT", 16f32.to_le_bytes().to_vec()), (b"IDLA", list.clone()),
+        ]);
+        gestures.read_marker(1, &marker(0));
+        gestures.read_marker(2, &marker(1));
+        gestures.read_marker(3, &marker(4));
+        gestures.read_marker(4, &body(&[]));
+        let told = |form| { let p: &Pastime = &gestures.markers[&form]; (p.idles.len(), p.pause, p.in_order, p.once) };
+        assert_eq!([1, 2, 3, 4].map(told), [(2, 16.0, false, false), (2, 16.0, true, false), (2, 16.0, false, true), (0, 0.0, false, false)]);
     }
 }

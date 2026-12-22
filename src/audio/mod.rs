@@ -310,13 +310,27 @@ impl Audio {
 
     /// Une réplique et une vidéo partagent le lecteur, mais pas le curseur des voix.
     pub fn play_clip(&mut self, clip: Arc<Clip>, bus: Bus) -> Option<u64> {
+        self.start_clip(clip, bus, [0.0; 3], None)
+    }
+
+    /// La voix de quelqu'un qui ne s'adresse pas au joueur : elle vient de lui, et se perd avec la
+    /// distance.
+    ///
+    /// Les deux bornes sont `fDialogMinDistance` et `fDialogMaxDistance` de `Fallout_default.ini`. La
+    /// courbe n'y est pas : c'est celle de 2 423 des bruits du plugin, la plus répandue de loin.
+    pub fn play_voice_at(&mut self, clip: Arc<Clip>, position: [f32; 3]) -> Option<u64> {
+        let falloff = Falloff { min: 600.0, max: 2000.0, curve: [100, 50, 20, 5, 0], fixed: 1.0 };
+        self.start_clip(clip, Bus::Speech, position, Some(falloff))
+    }
+
+    fn start_clip(&mut self, clip: Arc<Clip>, bus: Bus, position: [f32; 3], falloff: Option<Falloff>) -> Option<u64> {
         let id = self.next_voice;
         self.next_voice += 1;
         let start = Start {
             id,
             clip,
-            position: [0.0; 3],
-            falloff: None,
+            position,
+            falloff,
             gain: 1.0,
             pitch: 1.0,
             looping: false,

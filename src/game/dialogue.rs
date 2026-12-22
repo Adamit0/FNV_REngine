@@ -13,6 +13,10 @@
 //!
 //! Dans les deux cas, la réplique dite est **la première du sujet dont les conditions tiennent**,
 //! sa quête étant en cours et la réplique n'ayant pas déjà été dite si elle ne se dit qu'une fois.
+//!
+//! Une troisième s'y ajoute, sans le joueur : **l'aparté**, où deux habitants se renvoient la parole.
+//! Il n'ouvre rien et cède à tout : voir [`Dialogue::chat`].
+//!
 //! Le reste — avancer la quête, donner le Pip-Boy, ouvrir la porte — est dans le code des
 //! répliques, que la machine de script exécute. Ce module ne connaît aucune quête.
 
@@ -20,7 +24,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::audio::decode::{self, Clip};
-use crate::formats::esm::dialogue::{info_flags, topic_kind};
+use crate::formats::esm::dialogue::{Info, RunOn, info_flags, topic_kind};
 use crate::formats::esm::EsmContents;
 use crate::formats::lip;
 use crate::vfs::VirtualFileSystem;
@@ -112,6 +116,18 @@ pub struct Conversation {
     pub selected: usize,
 }
 
+/// Où en est un aparté.
+#[derive(Debug, Clone, Default)]
+struct Aside {
+    /// Les répliques déjà dites : personne ne répète ce qu'on vient de lui dire.
+    said: Vec<u32>,
+}
+
+/// Le plus de répliques qu'échangent deux habitants. Les suites que le plugin relie en comptent trois
+/// chez les Kings et cinq au plus, à Nellis ; celles des enfants reviennent sur `HELLO`, et tourneraient
+/// en rond.
+const ASIDE_TURNS: usize = 6;
+
 /// Le dialogue de la partie.
 pub struct Dialogue {
     greeting: u32,
@@ -125,6 +141,8 @@ pub struct Dialogue {
     /// Les `SayTo` en attente : (locuteur, sujet, cible).
     pending: VecDeque<(u32, u32, u32)>,
     pub current: Option<Conversation>,
+    /// `current` est un aparté entre deux habitants.
+    aside: Option<Aside>,
     /// Ce que le son doit faire à la prochaine image.
     pub cue: Option<Cue>,
 }
@@ -178,18 +196,21 @@ impl Dialogue {
             known: HashSet::new(),
             pending: VecDeque::new(),
             current: None,
+            aside: None,
             cue: None,
         }
     }
 
     pub(crate) fn snapshot(&self) -> Option<DialogueSave> {
-        if self.current.is_none() && self.pending.is_empty() && self.known.is_empty() {
+        // Deux passants qui causent ne reprennent pas leur phrase au chargement.
+        let current = self.current.as_ref().filter(|_| self.aside.is_none());
+        if current.is_none() && self.pending.is_empty() && self.known.is_empty() {
             return None;
         }
         Some(DialogueSave {
             known: self.known.clone(),
             pending: self.pending.clone(),
-            current: self.current.as_ref().map(|c| SavedTurn {
+            current: current.map(|c| SavedTurn {
                 speaker: c.speaker, target: c.target, menu: c.menu,
                 line: c.line.as_ref().map(|l| (l.info, l.response)),
                 choices: c.choices.iter().map(|v| (v.topic, v.info)).collect(),
@@ -275,6 +296,86 @@ impl Dialogue {
         })
     }
 
+    /// Fait parler deux habitants entre eux : `speaker` salue `other`, qui lui répond, et ainsi de
+    /// suite. Rend `false` si quelqu'un parle déjà ou si `speaker` n'a rien à lui dire.
+    ///
+    /// Le salut est un `HELLO`, le même sujet que pour le joueur : la Confrérie de l'Acier y salue
+    /// chacun par son grade (« Paladin. », « Salutations, Aîné. »), ce que nulle réplique ne ferait
+    /// pour le joueur. 27 de ces saluts nomment les sujets de la réponse ; à un Kings qui demande
+    /// « Alors, des projets ? », l'autre dit les siens.
+    ///
+    /// Après un salut sans suite, l'autre rend le sien, et l'on se quitte là. Ce dernier point est une
+    /// approximation : nous ne savons pas comment l'exécutable enchaîne quand le plugin ne dit rien.
+    pub fn chat(&mut self, speaker: u32, other: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        if self.current.is_some() || !self.pending.is_empty() {
+            return false;
+        }
+        self.aside = Some(Aside::default());
+        let spoke = self
+            .pick_aside(self.hello, speaker, other, contents, machine)
+            .is_some_and(|id| self.take_turn(speaker, other, id, contents, machine, vfs));
+        if !spoke {
+            self.aside = None;
+        }
+        spoke
+    }
+
+    /// Les deux habitants en aparté : celui qui parle, et celui qui écoute.
+    pub fn aside(&self) -> Option<(u32, u32)> {
+        self.aside.as_ref().and(self.current.as_ref()).map(|c| (c.speaker, c.target))
+    }
+
+    /// Coupe court à l'aparté, au milieu d'un mot s'il le faut.
+    pub fn break_off(&mut self, machine: &mut Machine) {
+        if self.aside.is_some() {
+            self.end(machine);
+        }
+    }
+
+    /// Une réplique que `speaker` peut dire à un autre habitant.
+    fn pick_aside(&self, topic: u32, speaker: u32, other: u32, contents: &EsmContents, machine: &mut Machine) -> Option<u32> {
+        let said = self.aside.as_ref().map_or(&[][..], |a| &a.said);
+        let heard = |info: &Info| said.iter().filter_map(|id| contents.infos.get(id)).any(|past| same_words(past, info));
+        let player = machine.player_form();
+        self.pick_among(topic, speaker, other, contents, machine, &|_, info| suits_aside(info, player) && !heard(info))
+    }
+
+    fn take_turn(&mut self, speaker: u32, other: u32, id: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        if let Some(aside) = self.aside.as_mut() {
+            aside.said.push(id);
+        }
+        self.current = Some(Conversation {
+            speaker,
+            target: other,
+            name: speaker_name(contents, machine, speaker),
+            menu: false,
+            line: None,
+            choices: Vec::new(),
+            selected: 0,
+        });
+        if self.begin(id, contents, machine, vfs) {
+            return true;
+        }
+        self.end(machine);
+        false
+    }
+
+    /// Dans un aparté, à l'autre de parler. Rend `false` quand tout est dit.
+    fn answer(&mut self, links: &[u32], contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        let (Some(aside), Some(current)) = (&self.aside, &self.current) else { return false };
+        let (speaker, other, turns) = (current.speaker, current.target, aside.said.len());
+        let hello = [self.hello];
+        let topics = match links {
+            [] if turns == 1 => &hello[..],
+            links => links,
+        };
+        if turns >= ASIDE_TURNS {
+            return false;
+        }
+        let ready: Vec<u32> = topics.iter().filter_map(|&topic| self.pick_aside(topic, other, speaker, contents, machine)).collect();
+        machine.draw(&ready).is_some_and(|id| self.take_turn(other, speaker, id, contents, machine, vfs))
+    }
+
     /// Range un `SayTo` : il se dira quand la phrase en cours sera finie.
     pub fn say(&mut self, speaker: u32, topic: u32, target: u32) {
         self.pending.push_back((speaker, topic, target));
@@ -294,6 +395,7 @@ impl Dialogue {
             return false;
         }
         let topic = if topic != 0 { topic } else { self.greeting };
+        self.aside = None;
         self.current = Some(Conversation {
             speaker,
             target,
@@ -317,6 +419,10 @@ impl Dialogue {
 
     /// Avance le temps : la phrase en cours se termine-t-elle, un `SayTo` attend-il ?
     pub fn update(&mut self, dt: f32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
+        // Une quête a quelque chose à faire dire : les bavards se taisent.
+        if !self.pending.is_empty() {
+            self.break_off(machine);
+        }
         let mut finished = false;
         if let Some(line) = self.current.as_mut().and_then(|c| c.line.as_mut()) {
             line.elapsed += dt;
@@ -414,6 +520,13 @@ impl Dialogue {
     /// sa marque de fin, à la première réplique ordinaire, ou à la quête suivante : les
     /// salutations de remplissage ne se mêlent pas à celles d'un personnage.
     fn pick(&self, topic: u32, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine) -> Option<u32> {
+        self.pick_among(topic, speaker, target, contents, machine, &|_, _| true)
+    }
+
+    /// La même, parmi les seules répliques que `keep` retient.
+    fn pick_among(
+        &self, topic: u32, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine, keep: &dyn Fn(u32, &Info) -> bool,
+    ) -> Option<u32> {
         let topic = contents.topics.get(&topic)?;
         // Une quête vaut pour toutes ses répliques, qui se suivent : on ne l'interroge qu'une fois.
         let mut open: HashMap<u32, bool> = HashMap::new();
@@ -437,6 +550,7 @@ impl Dialogue {
                 }
             };
             let held = allowed
+                && keep(id, info)
                 && !(info.has(info_flags::SAY_ONCE) && machine.said(id))
                 && machine.holds(&info.conditions, speaker, target);
             if held && !random {
@@ -493,7 +607,8 @@ impl Dialogue {
         let Some(speaker) = self.current.as_ref().map(|c| c.speaker) else { return false };
         // Un « Salut. » lancé en passant n'est pas une conversation : `GetTalkedToPC` reste faux, et
         // la première vraie rencontre garde ses présentations.
-        let passing = self.hello != 0 && contents.infos.get(&id).is_some_and(|info| info.topic == self.hello);
+        let passing = self.aside.is_some()
+            || self.hello != 0 && contents.infos.get(&id).is_some_and(|info| info.topic == self.hello);
         machine.mark_said(id, if passing { 0 } else { speaker });
         machine.set_talking(speaker);
         machine.run_info(id, false, speaker);
@@ -554,13 +669,24 @@ impl Dialogue {
             }
         }
 
+        // Presque tous les `HELLO` portent la marque d'adieu, même ceux qui nomment leur réponse : elle
+        // ne vaut que pour le menu du joueur.
+        if self.aside.is_some() {
+            if !self.answer(&info.choices, contents, machine, vfs) {
+                self.end(machine);
+            }
+            return;
+        }
         if info.has(info_flags::GOODBYE) {
             if menu || self.pending.is_empty() {
                 self.end(machine);
             }
             return;
         }
-        if !info.choices.is_empty() {
+        // Ce qui se dit à un autre habitant n'attend rien du joueur. Jerry du 188 cherche ses rimes tout
+        // seul, et chacune de ses 7 phrases en nomme une autre : elles lui auraient ouvert un menu.
+        let to_player = menu || target == 0 || target == machine.player_form();
+        if to_player && !info.choices.is_empty() {
             let choices = self.offer(&info.choices, contents, machine);
             if let Some(c) = self.current.as_mut() {
                 // Des réponses à choisir ouvrent le menu, même après un `SayTo`.
@@ -623,9 +749,28 @@ impl Dialogue {
 
     fn end(&mut self, machine: &mut Machine) {
         self.current = None;
+        self.aside = None;
         self.cue = Some(Cue::Silence);
         machine.set_talking(0);
     }
+}
+
+/// Une réplique que l'on peut dire à un autre que le joueur.
+///
+/// 165 des 1 074 `HELLO` interrogent le joueur lui-même : sa réputation, son sexe, sa race, ou s'il a
+/// déjà parlé à celui-ci. Leurs conditions tiendraient aussi face à un voisin, et un garde de la RNC
+/// féliciterait le cuisinier de ses exploits. Celles qui ne se disent qu'une fois l'attendent aussi :
+/// 33, dont 14 font avancer une quête. Une quinzaine n'a qu'un espace pour texte.
+fn suits_aside(info: &Info, player: u32) -> bool {
+    /// `GetTalkedToPC`, `GetPCIsRace`, `GetPCIsSex`, `GetReputation`, `GetReputationPct`.
+    const OF_PLAYER: [u16; 5] = [50, 130, 131, 573, 575];
+    !info.has(info_flags::SAY_ONCE)
+        && info.responses.first().is_some_and(|phrase| phrase.text.chars().any(char::is_alphanumeric))
+        && !info.conditions.iter().any(|c| OF_PLAYER.contains(&c.function) || c.run_on == RunOn::Reference(player))
+}
+
+fn same_words(a: &Info, b: &Info) -> bool {
+    a.responses.iter().map(|r| &r.text).eq(b.responses.iter().map(|r| &r.text))
 }
 
 fn speaker_name(contents: &EsmContents, machine: &Machine, speaker: u32) -> String {
@@ -778,6 +923,142 @@ mod tests {
         assert!(dialogue.hail(player, player, &esm, &mut machine, &vfs));
         assert!(!dialogue.menu_open() && !machine.player().talked.contains(&player));
         assert!(!dialogue.hail(player, player, &esm, &mut machine, &vfs));
+    }
+
+    /// Deux voisins (40 et 41) et de quoi se dire : un salut qui appelle une réponse, un salut réservé
+    /// au joueur, et un autre qu'on ne dit qu'une fois.
+    fn neighbours() -> (EsmContents, Machine, Dialogue) {
+        use crate::formats::esm::{Topic, dialogue::{Compare, Condition, Operand, Response}};
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.insert("hello".into(), 1);
+        let talked = Condition {
+            function: 50, params: [0, 0], compare: Compare::Equal, operand: Operand::Number(0.0), run_on: RunOn::Subject, or: false,
+        };
+        let mut say = |id: u32, topic: u32, text: &str, flags: u16, conditions: Vec<Condition>, choices: Vec<u32>| {
+            esm.topics.entry(topic).or_insert_with(Topic::default).infos.push(id);
+            let responses = vec![Response { text: text.into(), ..Default::default() }];
+            esm.infos.insert(id, Info { topic, flags, conditions, choices, responses, ..Default::default() });
+        };
+        let hello = info_flags::RANDOM | info_flags::GOODBYE;
+        say(10, 1, "Vous, je vous connais.", hello, vec![talked], vec![]);
+        say(11, 1, "Une seule fois.", hello | info_flags::SAY_ONCE, vec![], vec![]);
+        say(12, 1, " ", hello, vec![], vec![]);
+        say(13, 1, "Alors, des projets ?", hello, vec![], vec![2]);
+        say(20, 2, "Rien. Et toi ?", info_flags::GOODBYE, vec![], vec![3]);
+        say(30, 3, "Rien non plus.", info_flags::GOODBYE, vec![], vec![]);
+        let machine = Machine::load(&esm);
+        let dialogue = Dialogue::new(&esm);
+        (esm, machine, dialogue)
+    }
+
+    #[test]
+    fn two_neighbours_answer_each_other_until_nothing_is_left_to_say() {
+        let (esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        assert!(!dialogue.menu_open() && dialogue.snapshot().is_none());
+        // Chacun son tour, et l'adieu de la première réplique n'empêche pas la réponse.
+        let mut heard = Vec::new();
+        while let Some((speaker, listener)) = dialogue.aside() {
+            heard.push((speaker, listener, dialogue.subtitle().unwrap().1.to_string()));
+            dialogue.skip(&esm, &mut machine, &vfs);
+        }
+        let heard: Vec<_> = heard.iter().map(|(a, b, text)| (*a, *b, text.as_str())).collect();
+        assert_eq!(heard, [(40, 41, "Alors, des projets ?"), (41, 40, "Rien. Et toi ?"), (40, 41, "Rien non plus.")]);
+        assert!(dialogue.current.is_none());
+        // Ils n'ont pas parlé au joueur.
+        assert!(machine.player().talked.is_empty());
+    }
+
+    #[test]
+    fn a_greeting_without_a_reply_is_returned_in_other_words() {
+        let (mut esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        esm.infos.get_mut(&13).unwrap().choices.clear();
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        dialogue.skip(&esm, &mut machine, &vfs);
+        assert_eq!(dialogue.aside(), None, "il n'a que les mêmes mots à rendre");
+        let mut other = esm.infos[&13].clone();
+        other.responses[0].text = "Salut.".into();
+        esm.infos.insert(14, other);
+        esm.topics.get_mut(&1).unwrap().infos.push(14);
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        dialogue.skip(&esm, &mut machine, &vfs);
+        assert_eq!(dialogue.aside(), Some((41, 40)));
+        dialogue.skip(&esm, &mut machine, &vfs);
+        assert_eq!(dialogue.aside(), None);
+    }
+
+    #[test]
+    fn a_quest_and_the_player_cut_neighbours_short() {
+        let (esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        dialogue.say(42, 3, 41);
+        assert!(!dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        dialogue.update(0.01, &esm, &mut machine, &vfs);
+        assert_eq!((dialogue.aside(), dialogue.current.as_ref().map(|c| c.speaker)), (None, Some(42)));
+        dialogue.skip(&esm, &mut machine, &vfs);
+        assert!(dialogue.current.is_none());
+
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        let player = machine.player_form();
+        assert!(dialogue.converse(41, player, 3, &esm, &mut machine, &vfs));
+        assert!(dialogue.menu_open() && dialogue.aside().is_none());
+    }
+
+    #[test]
+    fn what_is_said_to_a_neighbour_never_opens_the_players_menu() {
+        let (mut esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        // Sans la marque d'adieu, « Rien. Et toi ? » appelle une réponse.
+        esm.infos.get_mut(&20).unwrap().flags = 0;
+        // Au voisin, à soi-même, puis au joueur : seul le dernier a de quoi répondre.
+        for (target, answers) in [(41, false), (40, false), (machine.player_form(), true)] {
+            dialogue.say(40, 2, target);
+            dialogue.update(0.01, &esm, &mut machine, &vfs);
+            assert_eq!(dialogue.current.as_ref().map(|c| c.speaker), Some(40));
+            dialogue.skip(&esm, &mut machine, &vfs);
+            assert_eq!((dialogue.menu_open(), dialogue.current.is_some()), (answers, answers), "{target}");
+        }
+    }
+
+    /// Un Kings demande à un autre s'il a des projets, et l'autre lui répond sur les siens. À cent
+    /// tirages, aucun des deux ne parle du joueur.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_kings_talk_about_tonight() {
+        let data = crate::vfs::installed_data();
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let vfs = VirtualFileSystem::mount(data).unwrap();
+        let mut machine = Machine::load(&contents);
+        let mut dialogue = Dialogue::new(&contents);
+        // Pacer, et l'un des Kings de l'école.
+        let (pacer, king) = (0x10e0ce, 0x11849a);
+        let hello = contents.forms_by_name["hello"];
+        let (mut replies, mut longest) = (HashSet::new(), 0);
+        for _ in 0..100 {
+            assert!(dialogue.chat(pacer, king, &contents, &mut machine, &vfs));
+            let mut turns = 0;
+            while let Some((speaker, _)) = dialogue.aside() {
+                let line = dialogue.current.as_ref().unwrap().line.as_ref().unwrap();
+                let info = &contents.infos[&line.info];
+                assert!(suits_aside(info, machine.player_form()), "« {} »", line.text);
+                if line.response == 0 {
+                    assert_eq!(speaker, if turns % 2 == 0 { pacer } else { king });
+                    turns += 1;
+                    if info.topic != hello {
+                        replies.insert(contents.topics[&info.topic].editor_id.clone());
+                    }
+                }
+                dialogue.skip(&contents, &mut machine, &vfs);
+            }
+            longest = longest.max(turns);
+        }
+        println!("{replies:?}, {longest} répliques au plus");
+        assert!(replies.contains("KingsUpTo") && replies.contains("WranglerResponses"));
+        assert_eq!(longest, 3);
+        assert!(!machine.player().talked.contains(&pacer));
     }
 
     #[test]

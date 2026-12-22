@@ -562,10 +562,13 @@ pub fn install(
     });
 
     // La scène animée, dont les emplacements se réservent avant le tri des lots, qui est aussi ce
-    // qui construit leur index. Un petit monde a son plan de marche, comme la Mojave ; celui des
-    // pièces n'est pas lu, et leurs habitants respirent à leur place en suivant le joueur du regard.
-    let walkable: Vec<&esm::NavMesh> =
-        contents.nav_meshes.iter().filter(|mesh| interior.open && mesh.worldspace == cell).collect();
+    // qui construit leur index. Un petit monde a son plan de marche, comme la Mojave, et 358 des 388 pièces
+    // aussi. Sans lui, leurs 2 809 habitants restaient plantés à leur place toute la journée.
+    let own = |mesh: &&esm::NavMesh| match interior.open {
+        true => mesh.worldspace == cell,
+        false => mesh.worldspace == 0 && mesh.cell == cell,
+    };
+    let walkable: Vec<&esm::NavMesh> = contents.nav_meshes.iter().filter(own).collect();
     let cast = match rigs {
         Some(rigs) if people.population() > 0 => {
             let textures = &renderer.textures;
@@ -581,6 +584,7 @@ pub fn install(
                 Arc::new(Navigation::build(&walkable)),
             );
             cast.set_seats(world::seats_of(vfs, contents, &interior.references));
+            cast.set_posts(contents, &interior.references);
             cast.reserve(renderer, location);
             Some(cast)
         }

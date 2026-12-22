@@ -4,8 +4,7 @@
 //! et l'avancée des quêtes. Rien ne s'ouvre : la phrase se dit en sous-titre, avec sa voix, ses
 //! lèvres et son geste, et le joueur garde la main.
 //!
-//! Les habitants ne se saluent pas encore entre eux. 837 de ces répliques ne précisent pas à qui
-//! elles parlent, et presque toutes s'adressent au joueur.
+//! Le même sujet sert aux habitants entre eux : voir `chatter`.
 
 use std::collections::HashMap;
 

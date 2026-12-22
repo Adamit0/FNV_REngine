@@ -533,6 +533,21 @@ impl Machine {
         }
     }
 
+    /// Un tirage au sort, sur cent.
+    pub fn percent(&mut self) -> f32 {
+        self.rng.percent()
+    }
+
+    /// Le paquet que suit un personnage, ou 0.
+    pub fn package_of(&self, who: u32) -> u32 {
+        self.talk.packages.get(&who).copied().unwrap_or(0)
+    }
+
+    /// L'un des deux tient l'autre pour un ennemi.
+    pub fn at_odds(&self, a: u32, b: u32) -> bool {
+        self.hostile_to(a, b) || self.hostile_to(b, a)
+    }
+
     pub fn player_form(&self) -> u32 {
         self.player_form
     }

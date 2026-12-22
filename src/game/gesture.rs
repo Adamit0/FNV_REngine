@@ -211,7 +211,7 @@ impl Body {
         };
         let first = if again { routine.change } else { routine.begin };
         let waits = |form: &&u32| gestures.idles.get(form).is_some_and(|idle| idle.endless());
-        self.next = std::iter::once(first).filter(|&f| f != 0).chain(routine.idles.iter().filter(waits).copied()).collect();
+        self.next = std::iter::once(first).filter(|&f| f != 0).chain(routine.pastime.idles.iter().filter(waits).copied()).collect();
         self.play_next(gestures, vfs);
     }
 
