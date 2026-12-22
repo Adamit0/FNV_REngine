@@ -683,7 +683,10 @@ impl Dialogue {
             }
             return;
         }
-        if !info.choices.is_empty() {
+        // Ce qui se dit à un autre habitant n'attend rien du joueur. Jerry du 188 cherche ses rimes tout
+        // seul, et chacune de ses 7 phrases en nomme une autre : elles lui auraient ouvert un menu.
+        let to_player = menu || target == 0 || target == machine.player_form();
+        if to_player && !info.choices.is_empty() {
             let choices = self.offer(&info.choices, contents, machine);
             if let Some(c) = self.current.as_mut() {
                 // Des réponses à choisir ouvrent le menu, même après un `SayTo`.
@@ -922,7 +925,7 @@ mod tests {
         assert!(!dialogue.hail(player, player, &esm, &mut machine, &vfs));
     }
 
-    /// Deux voisins (20 et 21) et de quoi se dire : un salut qui appelle une réponse, un salut réservé
+    /// Deux voisins (40 et 41) et de quoi se dire : un salut qui appelle une réponse, un salut réservé
     /// au joueur, et un autre qu'on ne dit qu'une fois.
     fn neighbours() -> (EsmContents, Machine, Dialogue) {
         use crate::formats::esm::{Topic, dialogue::{Compare, Condition, Operand, Response}};
@@ -952,7 +955,7 @@ mod tests {
     fn two_neighbours_answer_each_other_until_nothing_is_left_to_say() {
         let (esm, mut machine, mut dialogue) = neighbours();
         let vfs = VirtualFileSystem::default();
-        assert!(dialogue.chat(20, 21, &esm, &mut machine, &vfs));
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
         assert!(!dialogue.menu_open() && dialogue.snapshot().is_none());
         // Chacun son tour, et l'adieu de la première réplique n'empêche pas la réponse.
         let mut heard = Vec::new();
@@ -961,7 +964,7 @@ mod tests {
             dialogue.skip(&esm, &mut machine, &vfs);
         }
         let heard: Vec<_> = heard.iter().map(|(a, b, text)| (*a, *b, text.as_str())).collect();
-        assert_eq!(heard, [(20, 21, "Alors, des projets ?"), (21, 20, "Rien. Et toi ?"), (20, 21, "Rien non plus.")]);
+        assert_eq!(heard, [(40, 41, "Alors, des projets ?"), (41, 40, "Rien. Et toi ?"), (40, 41, "Rien non plus.")]);
         assert!(dialogue.current.is_none());
         // Ils n'ont pas parlé au joueur.
         assert!(machine.player().talked.is_empty());
@@ -972,16 +975,16 @@ mod tests {
         let (mut esm, mut machine, mut dialogue) = neighbours();
         let vfs = VirtualFileSystem::default();
         esm.infos.get_mut(&13).unwrap().choices.clear();
-        assert!(dialogue.chat(20, 21, &esm, &mut machine, &vfs));
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
         dialogue.skip(&esm, &mut machine, &vfs);
         assert_eq!(dialogue.aside(), None, "il n'a que les mêmes mots à rendre");
         let mut other = esm.infos[&13].clone();
         other.responses[0].text = "Salut.".into();
         esm.infos.insert(14, other);
         esm.topics.get_mut(&1).unwrap().infos.push(14);
-        assert!(dialogue.chat(20, 21, &esm, &mut machine, &vfs));
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
         dialogue.skip(&esm, &mut machine, &vfs);
-        assert_eq!(dialogue.aside(), Some((21, 20)));
+        assert_eq!(dialogue.aside(), Some((41, 40)));
         dialogue.skip(&esm, &mut machine, &vfs);
         assert_eq!(dialogue.aside(), None);
     }
@@ -990,17 +993,34 @@ mod tests {
     fn a_quest_and_the_player_cut_neighbours_short() {
         let (esm, mut machine, mut dialogue) = neighbours();
         let vfs = VirtualFileSystem::default();
-        assert!(dialogue.chat(20, 21, &esm, &mut machine, &vfs));
-        dialogue.say(22, 3, 21);
-        assert!(!dialogue.chat(20, 21, &esm, &mut machine, &vfs));
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        dialogue.say(42, 3, 41);
+        assert!(!dialogue.chat(40, 41, &esm, &mut machine, &vfs));
         dialogue.update(0.01, &esm, &mut machine, &vfs);
-        assert_eq!((dialogue.aside(), dialogue.current.as_ref().map(|c| c.speaker)), (None, Some(22)));
+        assert_eq!((dialogue.aside(), dialogue.current.as_ref().map(|c| c.speaker)), (None, Some(42)));
         dialogue.skip(&esm, &mut machine, &vfs);
+        assert!(dialogue.current.is_none());
 
-        assert!(dialogue.chat(20, 21, &esm, &mut machine, &vfs));
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
         let player = machine.player_form();
-        assert!(dialogue.converse(21, player, 3, &esm, &mut machine, &vfs));
+        assert!(dialogue.converse(41, player, 3, &esm, &mut machine, &vfs));
         assert!(dialogue.menu_open() && dialogue.aside().is_none());
+    }
+
+    #[test]
+    fn what_is_said_to_a_neighbour_never_opens_the_players_menu() {
+        let (mut esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        // Sans la marque d'adieu, « Rien. Et toi ? » appelle une réponse.
+        esm.infos.get_mut(&20).unwrap().flags = 0;
+        // Au voisin, à soi-même, puis au joueur : seul le dernier a de quoi répondre.
+        for (target, answers) in [(41, false), (40, false), (machine.player_form(), true)] {
+            dialogue.say(40, 2, target);
+            dialogue.update(0.01, &esm, &mut machine, &vfs);
+            assert_eq!(dialogue.current.as_ref().map(|c| c.speaker), Some(40));
+            dialogue.skip(&esm, &mut machine, &vfs);
+            assert_eq!((dialogue.menu_open(), dialogue.current.is_some()), (answers, answers), "{target}");
+        }
     }
 
     /// Un Kings demande à un autre s'il a des projets, et l'autre lui répond sur les siens. À cent

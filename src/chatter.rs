@@ -16,7 +16,7 @@ use crate::game::people::TALKING;
 
 /// De si loin que l'on puisse lancer la conversation sans que le joueur soit là pour l'entendre, en
 /// unités : une quinzaine de mètres, où sa voix s'est perdue aux deux tiers.
-const EARSHOT: f32 = 1000.0;
+pub(crate) const EARSHOT: f32 = 1000.0;
 /// Au-delà, il n'entend plus rien (`fDialogMaxDistance`), et la conversation s'arrête.
 const OUT_OF_EARSHOT: f32 = 2000.0;
 /// Jusqu'où deux personnes se parlent sans bouger : d'un bout à l'autre d'une table. C'est aussi ce qui

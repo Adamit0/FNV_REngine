@@ -116,10 +116,6 @@ impl Directed {
     pub(crate) fn on_the_way(&self) -> bool {
         !self.arrived
     }
-
-    pub(crate) fn package(&self) -> u32 {
-        self.package
-    }
 }
 
 /// Un voisin réexamine ses paquets toutes les 150 ms : trois secondes pour les vingt d'un saloon.
@@ -1222,7 +1218,13 @@ impl App {
                 // Absent d'ici, on ne lui parle pas : les survivants de Nipton visent quelqu'un du 188.
                 let at = match to == player_form {
                     true => Some(player),
-                    false => residents.iter().find(|(r, _)| *r == to).map(|&(_, at)| at),
+                    // Ni hors de portée d'oreille : la zone chargée couvre tout le désert, et l'on entendrait
+                    // le 188 depuis Primm.
+                    false => residents
+                        .iter()
+                        .find(|(r, _)| *r == to)
+                        .map(|&(_, at)| at)
+                        .filter(|_| (position[0] - player[0]).hypot(position[1] - player[1]) < crate::chatter::EARSHOT),
                 };
                 if at.is_some_and(|at| (position[0] - at[0]).hypot(position[1] - at[1]) < ADDRESS) {
                     directed.talk = false;
@@ -1392,6 +1394,25 @@ mod tests {
         app.handle_arrivals(here, &residents);
         assert!(!app.directed[&101].talk && app.directed[&103].talk);
         assert_eq!(app.scene.machine.furniture_of(102), 45);
+    }
+
+    #[test]
+    fn a_word_to_a_neighbour_waits_for_the_player_to_be_in_earshot() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = esm::EsmContents::default();
+        let stats = esm::ActorStats { base_health: 50, endurance: 1, level: 1, ..Default::default() };
+        data.actors.insert(20, esm::Actor { stats: Some(stats), ..Default::default() });
+        data.bases.insert(101, 20);
+        let here = [0.; 3];
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.directed.insert(101, Directed {
+            package: 70, goal: here, target: 0, furniture: false, talk: true,
+            address: Some(esm::Address { to: 101, topic: 5 }), arrived: true,
+        });
+        app.handle_arrivals([36_000.0, 0.0, 0.0], &[(101, here)]);
+        assert!(app.directed[&101].talk);
+        app.handle_arrivals([600.0, 0.0, 0.0], &[(101, here)]);
+        assert!(!app.directed[&101].talk);
     }
 
     #[test]
