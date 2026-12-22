@@ -31,6 +31,9 @@ impl App {
     }
 
     pub(crate) fn save_options(&mut self) {
+        if self.opts.headless() {
+            return;
+        }
         let options = &mut self.menu.options;
         for (name, result) in [
             ("des volumes", options.volumes.save()),
@@ -45,14 +48,13 @@ impl App {
         }
     }
 
-    /// Applique et enregistre l'affichage choisi à la console. Une capture essaie un réglage sans
-    /// toucher à celui du joueur.
+    /// Même un essai ponctuel applique le réglage au rendu en cours.
     pub(crate) fn keep_display(&mut self) {
         let display = &mut self.menu.options.display;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_display(display.current);
         }
-        if self.opts.screenshot.is_none()
+        if !self.opts.headless()
             && let Err(e) = display.save()
         {
             self.console.print(format!("Réglage non enregistré : {e}"));
@@ -155,5 +157,43 @@ impl App {
             _ => return,
         };
         self.option_input(input);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Options, formats::ini::Ini, preferences::Profile};
+    use std::{fs, time::SystemTime};
+
+    #[test]
+    fn headless_display_settings_never_reach_the_player_profile() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rengine-display-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("Display.ini");
+        let original = "[Display]\r\niModelDetail=0\r\n";
+        fs::write(&path, original).unwrap();
+        let mut app = App::new(Options::default());
+        app.menu.options.display = Profile::from_path(&Ini::default(), Some(path.clone()));
+        app.menu.options.display.current.models = 1;
+        for mode in 0..4 {
+            app.opts = Options::default();
+            match mode {
+                0 => app.opts.bench = Some(1),
+                1 => app.opts.screenshot = Some("vue.png".into()),
+                2 => app.opts.saves.save = Some("essai.sav".into()),
+                _ => app.opts.saves.export = Some("essai.fos".into()),
+            }
+            app.keep_display();
+            app.save_options();
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(app.menu.options.display.current.models, 1);
+        }
+        app.opts = Options::default();
+        app.keep_display();
+        assert!(fs::read_to_string(&path).unwrap().contains("iModelDetail=1"));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

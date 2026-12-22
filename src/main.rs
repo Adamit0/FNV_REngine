@@ -214,6 +214,12 @@ struct Options {
 }
 
 impl Options {
+    /// Une opération sans fenêtre peut essayer d'autres réglages sans les
+    /// imposer au joueur à la partie suivante.
+    fn headless(&self) -> bool {
+        self.screenshot.is_some() || self.bench.is_some() || self.saves.save.is_some() || self.saves.export.is_some()
+    }
+
     /// Les plugins de cette partie : celui qu'on a demandé, ses maîtres, et les DLC installés.
     fn load_order(&self) -> esm::LoadOrder {
         esm::LoadOrder::find(&self.data_path, &self.esm, self.dlc)
@@ -3901,10 +3907,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        // Une capture ou une mesure règle l'affichage pour elle : le profil du joueur n'en garde rien.
-        if self.opts.screenshot.is_none() && self.opts.bench.is_none() {
-            self.save_options();
-        }
+        self.save_options();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -3912,8 +3915,7 @@ impl ApplicationHandler for App {
             return; // `resumed` peut être appelé plusieurs fois (retour au premier plan)
         }
 
-        let headless = self.opts.screenshot.is_some() || self.opts.bench.is_some()
-            || self.opts.saves.save.is_some() || self.opts.saves.export.is_some();
+        let headless = self.opts.headless();
         let attrs = Window::default_attributes()
             .with_title("Fallout: New Vegas - REngine")
             .with_inner_size(winit::dpi::PhysicalSize::new(self.opts.size.0, self.opts.size.1))
