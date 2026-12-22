@@ -233,6 +233,7 @@ impl App {
                     }
                 }
             }
+            Effect::Resume(form) => self.use_default(form),
             Effect::Open(menu) => self.open_menu(menu),
             _ => return false,
         }

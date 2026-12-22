@@ -30,6 +30,7 @@ mod arms;
 mod body;
 mod combat;
 mod crime;
+mod lists;
 mod talk;
 mod things;
 
@@ -143,6 +144,8 @@ pub enum Effect {
     Reconsider(u32),
     /// Une boîte à boutons, dont la réponse reviendra par [`Machine::answer`].
     Ask { message: u32, owner: u32 },
+    /// Un script reprend l'activation qu'il avait retenue : à ce que fait le moteur par défaut.
+    Resume(u32),
     /// Un écran de création du personnage.
     Open(Menu),
     /// Une porte s'ouvre ou se ferme, poussée par le joueur ou par un script.
@@ -311,6 +314,9 @@ pub struct MachineSave {
     /// Ceux que les scripts ont changés de place.
     #[serde(default)]
     posts: HashMap<u32, esm::Standing>,
+    /// Ce que les scripts ont versé dans les listes d'objets.
+    #[serde(default)]
+    lists: lists::Added,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -391,6 +397,8 @@ pub struct Machine {
     clock: f32,
     /// Compteur d'appels à `Activate`, qui sert à savoir si un script a relayé l'activation.
     activations: u32,
+    /// Ce dont le bloc `OnActivate` tourne, ou 0.
+    activating: u32,
     /// Plafond d'instructions par image, remis en jeu à chaque tour.
     ceiling: u32,
     budget: u32,
@@ -497,6 +505,7 @@ impl Machine {
             now: Frame::default(),
             clock: 0.0,
             activations: 0,
+            activating: 0,
             ceiling: BUDGET,
             budget: BUDGET,
             starved: false,
@@ -612,6 +621,7 @@ impl Machine {
             law: Some(self.law.record.clone()),
             things: self.things.clone(),
             posts: self.posts.clone(),
+            lists: self.talk.form_lists.added.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -627,6 +637,7 @@ impl Machine {
         self.things.restore(saved.things);
         self.player = saved.player;
         self.restore_law(saved.law);
+        self.talk.form_lists.added = saved.lists;
         for (form, at) in saved.posts {
             self.post(form, at);
         }
@@ -889,7 +900,10 @@ impl Machine {
     /// Le joueur active une référence.
     pub fn activate(&mut self, form: u32, by: u32) -> Activation {
         let before = self.activations;
-        if !self.fire(form, &Event::OnActivate, by) {
+        let outer = std::mem::replace(&mut self.activating, form);
+        let answered = self.fire(form, &Event::OnActivate, by);
+        self.activating = outer;
+        if !answered {
             return Activation::Default;
         }
         match self.activations > before {
@@ -1209,6 +1223,12 @@ impl Machine {
                 // On ne relance pas le script : compter suffit. C'est ce compteur que lit
                 // `activate` pour savoir si le script a relayé l'activation au moteur.
                 self.activations += 1;
+                // Hors de son `OnActivate`, un script qui s'active lui-même reprend un geste qu'il
+                // avait retenu : 23 le font après avoir lu un bouton, dont la grille de la Sierra
+                // Madre et l'ascenseur du Bison Steve.
+                if on == context.self_ref && self.activating != on {
+                    self.effects.push(Effect::Resume(on));
+                }
                 Value::ZERO
             }
             Func::GetDead => Value::of(self.is_dead(on)),
@@ -1272,7 +1292,11 @@ impl Machine {
             // Une liste range des objets de base, parfois des références.
             Func::IsInList => {
                 let base = self.base_of(on);
-                Value::of(self.talk.form_lists.get(&form(0)).is_some_and(|list| list.contains(&on) || list.contains(&base)))
+                Value::of([on, base].iter().any(|&it| self.talk.form_lists.contains(form(0), it)))
+            }
+            Func::AddFormToFormList => {
+                self.talk.form_lists.add(form(0), form(1));
+                Value::ZERO
             }
             Func::GetInCell => Value::of(form(0) != 0 && self.place_of(on) == Some(form(0))),
             Func::GetDistance => {
@@ -1661,6 +1685,20 @@ mod tests {
 
     fn here() -> Frame {
         Frame { delta: 1.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0 }
+    }
+
+    /// La porte de la Ligne de partage : elle demande, puis s'ouvre au second bouton.
+    #[test]
+    fn an_answer_reaches_the_menu_block_and_may_resume_the_activation() {
+        let source = "scn S\nshort iPick\nbegin MenuMode 1001\nset iPick to GetButtonPressed\n\
+                      if iPick == 1\nActivate\nendif\nend\nbegin GameMode\nend\n";
+        let mut machine = Machine::load(&plugin(source, &["iPick"]));
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.answer(0x100, 0);
+        assert!(machine.drain_effects().is_empty(), "« Partir » laisse la porte fermée");
+        machine.answer(0x100, 1);
+        assert_eq!(machine.drain_effects(), [Effect::Resume(0x100)]);
+        assert_eq!(machine.variable(0x100, 0), Value::Number(1.0));
     }
 
     /// Une référence d'une cellule close, au même endroit qu'une du dehors.

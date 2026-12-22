@@ -446,6 +446,9 @@ impl Dialogue {
         let speaker = self.current.as_ref().map_or(0, |c| c.speaker);
         self.known.extend(info.adds.iter().copied());
         machine.run_info(line.info, true, speaker);
+        if !self.menu_open() {
+            machine.has_spoken(speaker, info.topic);
+        }
 
         // Une relance : le locuteur continue sans attendre.
         let (target, menu) = self.current.as_ref().map_or((0, false), |c| (c.target, c.menu));
