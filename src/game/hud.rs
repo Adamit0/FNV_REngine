@@ -38,6 +38,8 @@ pub struct Prompt {
     pub count: i32,
     /// Poids et valeur, pour un objet qu'on peut emporter.
     pub stats: Option<(f32, i32)>,
+    /// S'en servir serait un crime : l'invite est rouge.
+    pub crime: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -47,6 +49,11 @@ pub enum Mood {
     Neutral,
     Sad,
     Pain,
+    /// Le karma monte ou baisse, de peu ou de beaucoup : les images de `sKarma…Image`.
+    KarmaUp,
+    KarmaHigh,
+    KarmaDown,
+    KarmaLow,
 }
 
 impl Mood {
@@ -56,6 +63,10 @@ impl Mood {
             Self::Neutral => r"Interface\Icons\Mood\glow_messages_neutral.dds",
             Self::Sad => r"Interface\Icons\Mood\glow_messages_sad.dds",
             Self::Pain => r"Interface\Icons\Mood\glow_messages_pain.dds",
+            Self::KarmaUp => r"Interface\Icons\PipboyImages_small\Karma icons\glow_karma_good.dds",
+            Self::KarmaHigh => r"Interface\Icons\PipboyImages_small\Karma icons\glow_karma_saintly.dds",
+            Self::KarmaDown => r"Interface\Icons\PipboyImages_small\Karma icons\glow_karma_bad.dds",
+            Self::KarmaLow => r"Interface\Icons\PipboyImages_small\Karma icons\glow_karma_evil.dds",
         }
     }
 }
@@ -72,7 +83,11 @@ pub struct Message {
 /// Le compteur ne tourne que pendant les images où le conseil peut se lire.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-pub struct Notices(std::collections::VecDeque<(String, f32)>);
+pub struct Notices(
+    std::collections::VecDeque<(String, f32)>,
+    /// L'image de ceux qui n'ont pas le visage neutre. Une sauvegarde s'en passe.
+    #[serde(skip)] std::collections::HashMap<String, Mood>,
+);
 
 impl Notices {
     pub fn is_empty(&self) -> bool {
@@ -84,6 +99,15 @@ impl Notices {
         self.0.retain(|(line, left)| !line.trim().is_empty() && *left > 0.0 && *left <= 14.0);
         self.0.truncate(8);
         self
+    }
+
+    pub fn push_with(&mut self, text: String, mood: Mood) {
+        self.1.insert(text.clone(), mood);
+        self.push(text);
+    }
+
+    pub fn mood(&self) -> Mood {
+        self.0.front().and_then(|(text, _)| self.1.get(text)).copied().unwrap_or_default()
     }
 
     pub fn push(&mut self, text: String) {
@@ -102,8 +126,10 @@ impl Notices {
     pub fn advance(&mut self, dt: f32) {
         if let Some((_, left)) = self.0.front_mut() {
             *left -= dt;
-            if *left <= 0.0 {
-                self.0.pop_front();
+            if *left <= 0.0
+                && let Some((text, _)) = self.0.pop_front()
+            {
+                self.1.remove(&text);
             }
         }
     }
@@ -409,7 +435,8 @@ impl Hud {
             // Le réticule se remplit quand il désigne quelque chose : ses deux images sont
             // rangées par le modèle dans `user0` et `user1`.
             let hostile = state.enemy.as_ref().is_some_and(|e| e.aimed);
-            tiles.set(reticle, "systemcolor", if hostile { HUD_ALT } else { HUD_MAIN });
+            let crime = state.prompt.as_ref().is_some_and(|p| p.crime);
+            tiles.set(reticle, "systemcolor", if hostile || crime { HUD_ALT } else { HUD_MAIN });
             let which = if state.prompt.is_some() && !hostile { "user1" } else { "user0" };
             let file = tiles.get(reticle, which);
             tiles.set(reticle, "filename", file);
@@ -417,7 +444,8 @@ impl Hud {
 
         if let Some(info) = &self.info {
             let hostile = state.enemy.as_ref().is_some_and(|e| e.aimed);
-            tiles.set(info.rect, "systemcolor", if hostile { HUD_ALT } else { HUD_MAIN });
+            let crime = state.prompt.as_ref().is_some_and(|p| p.crime);
+            tiles.set(info.rect, "systemcolor", if hostile || crime { HUD_ALT } else { HUD_MAIN });
             self.update_info(tiles, info, state.prompt.as_ref(), screen.width, bottom);
         }
         if let Some(messages) = &self.messages {
@@ -588,7 +616,7 @@ mod tests {
             let state = HudState {
                 health: [100., 100.], action_points: [50., 100.],
                 xp: Some(gain), weapon_condition: Some(0.5), ammo: Some("1/41".into()),
-                prompt: Some(Prompt { name: "Porte".into(), verb: "Fermer".into(), count: 1, stats: None }),
+                prompt: Some(Prompt { name: "Porte".into(), verb: "Fermer".into(), count: 1, stats: None, crime: false }),
                 enemy: Some(Enemy { name: "Poudrier".into(), aimed: true, health: 0.25, alpha: 1. }),
                 ..Default::default()
             };

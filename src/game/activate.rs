@@ -158,6 +158,8 @@ pub struct Target {
     /// L'objet de base qui entrerait dans le sac, ou 0 : le HUD en affiche le poids et la valeur.
     pub item: u32,
     pub distance: f32,
+    /// S'en servir serait un crime : l'invite passe à la couleur d'alerte du HUD.
+    pub crime: bool,
 }
 
 /// Le centre de visée suit le corps. La référence conserve la position du plugin, qui sert
@@ -290,6 +292,7 @@ impl Reachables {
             count: item.count,
             item: item.item,
             distance,
+            crime: false,
         }
     }
 

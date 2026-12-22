@@ -1,6 +1,6 @@
 //! Les PV appartiennent à la référence placée. Deux geckos d'une même base
 //! partagent leurs statistiques, jamais leurs blessures.
-use super::{Context, Effect, EsmContents, Event, Func, Machine, Step, Value};
+use super::{Context, Effect, EsmContents, Event, Machine, Step, Value};
 use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Combat {
@@ -10,7 +10,8 @@ pub(super) struct Combat {
     pub(super) level: u32,
     player_max: f32,
     damage: HashMap<u32, f32>,
-    reactions: HashMap<(u32, u32), u32>,
+    /// Ce que chaque faction pense des autres, d'après le plugin ; voir `Machine::regard`.
+    pub(super) reactions: HashMap<(u32, u32), u32>,
     endurance_mult: f32,
     level_mult: f32,
     /// La part d'un coup que l'armure laisse toujours passer (`fMinDamMultiplier`, 0,2).
@@ -187,6 +188,9 @@ impl Machine {
         }
         if attacker == self.player_form {
             *self.combat.dealt.entry(target).or_default() += damage.min(hp);
+            if self.is_innocent(target) {
+                self.assault(target);
+            }
         }
         if damage >= hp {
             self.kill(target, attacker);
@@ -216,12 +220,6 @@ impl Machine {
         self.combat.fighting.get(&actor).copied()
     }
 
-    /// Cet habitant attaque le joueur à vue : une créature agressive, un membre d'une faction
-    /// ennemie du joueur. Voir [`Machine::hostile_to`].
-    pub fn hostile_to_player(&self, actor: u32) -> bool {
-        self.hostile_to(actor, self.player_form)
-    }
-
     /// `actor` se met à attaquer `target`. Le bloc `OnStartCombat` de son script part la
     /// première fois, pas quand il change de cible.
     pub fn start_combat(&mut self, actor: u32, target: u32) {
@@ -248,49 +246,12 @@ impl Machine {
         self.fire_matching(actor, Event::OnCombatEnd, 0, 0);
     }
 
-    /// `StartCombat` et `StopCombat`. Sans cible, `StartCombat` vise le joueur : c'est l'usage
-    /// des scripts du jeu (`StartCombat player`), et le seul sens d'un appel nu.
-    pub(super) fn call_combat(&mut self, func: Func, on: u32, values: &[Value]) -> Value {
-        match func {
-            Func::StartCombat => {
-                let target = values.first().map(|v| v.form()).filter(|&f| f != 0).unwrap_or(self.player_form);
-                self.start_combat(on, target);
-            }
-            Func::StopCombat => self.stop_combat(on),
-            _ => {}
-        }
+    /// `StartCombat`. Sans cible, il vise le joueur : c'est l'usage des scripts du jeu
+    /// (`StartCombat player`), et le seul sens d'un appel nu.
+    pub(super) fn call_start_combat(&mut self, on: u32, values: &[Value]) -> Value {
+        let target = values.first().map(|v| v.form()).filter(|&f| f != 0).unwrap_or(self.player_form);
+        self.start_combat(on, target);
         Value::ZERO
-    }
-
-    // AIDT et FACT/XNAM donnent la relation initiale. Par exemple la faction
-    // VJackalsGangFaction est ennemie (1) de PlayerFaction et celle de Victor
-    // est alliée (2). TODO : intégrer les changements de faction en cours de jeu.
-    fn hostile_to(&self, target: u32, killer: u32) -> bool {
-        let Some(actor) = self.facts_of(target) else {
-            return false;
-        };
-        if actor.aggression == 3 {
-            return true;
-        }
-        let mut allied = false;
-        if let Some(other) = self.facts_of(killer) {
-            for &(a, rank) in &actor.factions {
-                if rank < 0 {
-                    continue;
-                }
-                for &(b, rank) in &other.factions {
-                    if rank < 0 {
-                        continue;
-                    }
-                    match self.combat.reactions.get(&(a, b)) {
-                        Some(1) => return true,
-                        Some(2 | 3) => allied = true,
-                        _ => allied |= a == b,
-                    }
-                }
-            }
-        }
-        actor.aggression == 2 && !allied
     }
 
     /// La commande `kill` de la console.
@@ -312,13 +273,22 @@ impl Machine {
             self.combat_log(format!("{target:08X} est essentiel, maintenu à 1 PV."));
             return;
         }
-        let murder =
-            !actor.creature && killer != 0 && killer != target && !self.hostile_to(target, killer);
+        let murder = match killer == self.player_form {
+            true => self.is_innocent(target),
+            false => !actor.creature && killer != 0 && killer != target && !self.hostile_to(target, killer),
+        };
+        if killer == self.player_form {
+            let aware = self.saw_it_coming(target);
+            self.effects.push(Effect::Crime(super::Crime::Killing { victim: target, murder, aware }));
+        }
         self.combat.health.insert(target, 0.);
         // Un mort ne se bat plus ; ceux qui le visaient s'en rendront compte à leur tour.
         self.combat.fighting.remove(&target);
         self.combat.deaths.push_back((target, killer, murder));
         self.combat_log(format!("{target:08X} meurt (0 PV)."));
+        if killer == self.player_form {
+            self.judge_kill(target);
+        }
         self.reward_kill(target);
     }
 
@@ -709,11 +679,11 @@ mod tests {
     fn scripts_start_and_stop_combat() {
         let mut m = fixture(npc(), "");
         let player = m.player_form();
-        m.call_combat(Func::StartCombat, TARGET, &[]);
+        m.call_start_combat(TARGET, &[]);
         assert_eq!(m.combat_target(TARGET), Some(player));
-        m.call_combat(Func::StartCombat, TARGET, &[Value::Ref(SECOND)]);
+        m.call_start_combat(TARGET, &[Value::Ref(SECOND)]);
         assert_eq!(m.combat_target(TARGET), Some(SECOND), "il change de cible");
-        m.call_combat(Func::StopCombat, TARGET, &[]);
+        m.call_law(crate::game::script::func::Func::StopCombat, TARGET, &[]);
         assert!(m.fighters().is_empty());
         // Le joueur ne figure jamais comme acteur, ni un mort comme cible.
         m.start_combat(player, TARGET);

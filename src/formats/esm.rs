@@ -872,6 +872,50 @@ pub struct Actor {
     pub factions: Vec<(u32, i8)>,
     /// La classe (`CNAM`).
     pub class: u32,
+    /// Son karma (`ACBS`, flottant à l'octet 16) : 900 pour Sunny Smiles, −500 pour un Poudrier.
+    pub karma: f32,
+    /// À qui il prête main-forte (`AIDT`, octet 14) : 0 personne, 1 ses alliés, 2 ses amis aussi.
+    pub assistance: u8,
+}
+
+/// Ce qu'une faction change à un crime commis contre ses membres.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Faction {
+    /// Voler ces gens-là ne coûte pas de karma (`DATA`, bit 1) : 44 factions sur 682.
+    pub evil: bool,
+    /// Elle poursuit les crimes (`DATA`, bit 8) : 188 factions, dont celle de Goodsprings.
+    pub tracks_crime: bool,
+    /// La communauté (`REPU`) dont ses membres font partie (`WMI1`), ou 0.
+    pub reputation: u32,
+}
+
+impl Faction {
+    fn parse(body: &[u8]) -> Self {
+        let flags = subrecord(body, b"DATA").unwrap_or_default();
+        let bit = |byte: usize, mask: u8| flags.get(byte).is_some_and(|&b| b & mask != 0);
+        Self { evil: bit(0, 2), tracks_crime: bit(1, 1), reputation: u32_subrecord(body, b"WMI1").unwrap_or(0) }
+    }
+}
+
+/// Une communauté auprès de qui le joueur se fait un nom.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Reputation {
+    pub name: String,
+    /// L'emblème que montre le Pip-Boy.
+    pub icon: String,
+    /// La renommée ou l'infamie qu'il faut pour atteindre le dernier palier : de 10 pour la Société
+    /// du Gant blanc à 100 pour la Légion.
+    pub scale: f32,
+}
+
+impl Reputation {
+    fn parse(body: &[u8]) -> Self {
+        Self {
+            name: string_subrecord(body, b"FULL").unwrap_or_default(),
+            icon: string_subrecord(body, b"ICON").unwrap_or_default(),
+            scale: subrecord(body, b"DATA").filter(|d| d.len() >= 4).map_or(0.0, |d| f32_at(d, 0)),
+        }
+    }
 }
 
 /// Bit d'`ACBS.template_flags` : reprendre les paquets d'IA du patron.
@@ -1470,6 +1514,9 @@ pub struct EsmContents {
     pub actor_refs: Vec<Reference>,
     /// Personnages et créatures de base (`NPC_`, `CREA`), indexés par FormID.
     pub actors: HashMap<u32, Actor>,
+    /// Les factions (`FACT`) et les communautés dont le joueur se fait connaître (`REPU`).
+    pub factions: HashMap<u32, Faction>,
+    pub reputations: HashMap<u32, Reputation>,
     /// Relations de combat statiques, ordonnées de la faction vers sa cible.
     pub faction_reactions: HashMap<(u32, u32), u32>,
     /// Les patrons peuvent désigner une liste de créatures ou de PNJ.
@@ -1674,6 +1721,7 @@ impl EsmContents {
             }
             if inherit & 0x10 != 0 {
                 resolved.aggression = parent.aggression;
+                resolved.assistance = parent.assistance;
             }
             if inherit & 0x04 != 0 {
                 resolved.factions.clone_from(&parent.factions);
@@ -1683,6 +1731,10 @@ impl EsmContents {
                 resolved.allow_pc_dialogue = parent.allow_pc_dialogue;
             }
             inherit &= parent.template_flags;
+            // Le karma fait partie des traits, pour une créature comme pour une personne.
+            if inherit & TEMPLATE_TRAITS != 0 {
+                resolved.karma = parent.karma;
+            }
             if traits && parent.race != 0 {
                 resolved.race = parent.race;
                 resolved.female = parent.female;
@@ -2105,8 +2157,9 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             // Les `ACRE` — Rex, ED-E et les bêtes de la Mojave sont des créatures pour le plugin —
             // rejoignent les habitants, dedans comme dehors.
             b"REFR" | b"ACHR" | b"ACRE" => {
-                if sig == b"REFR" && cell_owner != 0 {
-                    stores.owners.entry(form_id).or_insert(cell_owner);
+                if sig == b"REFR" && cell_owner != 0 && !stores.owners.contains_key(&form_id) {
+                    stores.owners.insert(form_id, cell_owner);
+                    stores.owned_cells.insert(form_id, cell_form);
                 }
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
@@ -2171,7 +2224,11 @@ pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmConte
             b"LVLN" | b"LVLC" => {
                 out.leveled_actors.insert(form_id, parse_leveled_list(body));
             }
+            b"REPU" => {
+                out.reputations.insert(form_id, Reputation::parse(body));
+            }
             b"FACT" => {
+                out.factions.insert(form_id, Faction::parse(body));
                 // xEdit, wbFactionRelations : faction, modificateur, réaction.
                 for (sig, d) in subrecords(body) {
                     if sig == b"XNAM" && d.len() >= 12 {
@@ -3149,6 +3206,8 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             .map(|(_, data)| (u32_at(data, 0), data[4] as i8))
             .collect(),
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
+        karma: subrecord(body, b"ACBS").filter(|d| d.len() >= 20).map_or(0.0, |d| f32_at(d, 16)),
+        assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
     }
 }
 

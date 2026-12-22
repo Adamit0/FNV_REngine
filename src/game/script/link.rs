@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn coverage_counts_calls_not_functions() {
         let (_, report) = link(
-            "scn S\nbegin GameMode\nSetStage VMS38 10\nSetStage VMS38 20\nStopCombatAlarmOnActor\nend\n",
+            "scn S\nbegin GameMode\nSetStage VMS38 10\nSetStage VMS38 20\nSetPlayerTeammate 1\nend\n",
         );
         assert_eq!(report.kept, 2);
         assert_eq!(report.pending, 1);

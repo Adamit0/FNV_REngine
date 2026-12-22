@@ -229,6 +229,8 @@ pub struct Menu {
     /// Longueur de cette liste à la dernière image : de quoi borner la sélection au clavier sans
     /// avoir à reconstruire la liste.
     pipboy_rows: usize,
+    /// La page « Général » montre les réputations au lieu du karma.
+    reputation: bool,
     pub chart: Option<pipboy::maps::Chart>,
     pub stations: Vec<u32>,
     pub radio: super::radio::Radio,
@@ -270,6 +272,7 @@ impl Menu {
             tape: Default::default(),
             pipboy_row: 0,
             pipboy_rows: 0,
+            reputation: false,
             progress: 0.0,
             progress_label: String::new(),
             load_screen: None,
@@ -480,6 +483,16 @@ impl Menu {
         }
     }
 
+    /// Le bouton de la page « Général » : du karma aux réputations, et retour.
+    pub fn toggle_reputation(&mut self) -> bool {
+        let here = self.pipboy_tab == 0 && self.pipboy_sub[0] == pipboy::GENERAL;
+        if here {
+            self.reputation = !self.reputation;
+            self.pipboy_row = 0;
+        }
+        here
+    }
+
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.chart = None;
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
@@ -673,6 +686,7 @@ impl Menu {
                         chart: self.chart.as_ref(), stations: &self.stations,
                         tuned: self.radio.tuned, caption: &self.radio.caption,
                         tape: Some(&self.tape),
+                        reputation: self.reputation,
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);

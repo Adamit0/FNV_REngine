@@ -46,8 +46,11 @@ pub struct Exchange {
     pub title: String,
     /// Ce que le plugin met sur un corps. Un coffre connaît le sien.
     pub stock: Vec<(u32, i32)>,
-    /// Le contenu appartient à quelqu'un : le prendre est un vol.
-    pub owned: bool,
+    /// Celui à qui appartient le contenu : le prendre est un vol.
+    pub owner: Option<u32>,
+    /// Ce qu'on lui a pris depuis l'ouverture. Le vol se juge en refermant : remettre tout en place
+    /// avant de partir n'en est pas un.
+    pub stolen: BTreeMap<u32, i32>,
     /// Les deux colonnes : le sac, puis le coffre.
     sides: [Vec<Line>; 2],
     selected: [usize; 2],
@@ -57,12 +60,13 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    pub fn new(form: u32, title: String, stock: Vec<(u32, i32)>, owned: bool) -> Self {
+    pub fn new(form: u32, title: String, stock: Vec<(u32, i32)>, owner: Option<u32>) -> Self {
         Self {
             form,
             title,
             stock,
-            owned,
+            owner,
+            stolen: BTreeMap::new(),
             sides: Default::default(),
             selected: [0; 2],
             side: 1,
@@ -320,7 +324,7 @@ mod tests {
     #[test]
     fn a_stack_asks_how_many_and_a_single_item_does_not() {
         let esm = contents();
-        let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), false);
+        let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), None);
         x.refresh(&esm, std::iter::empty(), &BTreeMap::from([(1, 2), (2, 30)]));
         assert_eq!(x.confirm(), Wish::Take { item: 1, count: 1 });
         x.step(1);
@@ -340,7 +344,7 @@ mod tests {
     #[test]
     fn an_empty_side_hands_over_to_the_other() {
         let esm = contents();
-        let mut x = Exchange::new(9, String::new(), Vec::new(), false);
+        let mut x = Exchange::new(9, String::new(), Vec::new(), None);
         x.refresh(&esm, [(3, 1), (1, 1)].into_iter(), &BTreeMap::new());
         assert_eq!(x.confirm(), Wish::Put { item: 3, count: 1 }, "rangés par nom");
         x.turn(1);
@@ -361,7 +365,7 @@ mod tests {
         let mut esm = contents();
         let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
         let mut panel = Panel::build(&mut tiles).unwrap();
-        let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), false);
+        let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), None);
         x.refresh(&esm, [(3, 1)].into_iter(), &BTreeMap::from([(1, 1), (2, 30)]));
         let mut list = DrawList::default();
         panel.draw(&mut tiles, &mut list, &Default::default(), &esm, &x, 12);

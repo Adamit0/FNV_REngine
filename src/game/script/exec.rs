@@ -28,10 +28,12 @@ use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 mod arms;
 mod body;
 mod combat;
+mod crime;
 mod talk;
 mod things;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
+pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use talk::{Menu, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
@@ -114,6 +116,12 @@ pub enum Effect {
     PerkLost(u32),
     /// Tous les lieux du monde à révéler sur la carte.
     AllMarkers,
+    /// Le karma du joueur vient de monter ou de baisser, de beaucoup ou de peu.
+    Karma { gained: bool, major: bool },
+    /// Sa renommée (`fame`) ou son infamie auprès d'une communauté a changé, et peut-être son titre.
+    Reputation { form: u32, fame: bool, gained: bool, retitled: bool },
+    /// Un crime dont le moteur doit chercher les témoins, pour [`Machine::judge`].
+    Crime(Crime),
     /// Une référence à faire apparaître ou disparaître.
     Shown { form: u32, visible: bool },
     /// Une référence à retirer définitivement de la scène.
@@ -189,7 +197,7 @@ pub struct QuestState {
 pub struct PlayerState {
     pub xp: i32,
     pub karma: i32,
-    /// Réputation par faction : (bonne, mauvaise), comme le jeu les compte séparément.
+    /// Réputation par communauté (`REPU`) : (renommée, infamie), que le jeu compte séparément.
     pub reputation: HashMap<u32, (f32, f32)>,
     /// Ce que le joueur porte, par FormID d'objet.
     pub inventory: HashMap<u32, i32>,
@@ -296,6 +304,9 @@ pub struct MachineSave {
     /// Absent des parties d'avant les serrures et les coffres.
     #[serde(default)]
     things: things::Things,
+    /// Les crimes, les factions et les propriétés que la partie a changés.
+    #[serde(default)]
+    law: Option<crime::Record>,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -309,6 +320,7 @@ pub struct MachineSave {
 /// La machine.
 pub struct Machine {
     combat: combat::Combat,
+    law: crime::Law,
     body: body::Body,
     things: things::Things,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
@@ -426,6 +438,7 @@ impl Machine {
 
         let mut machine = Machine {
             combat: combat::Combat::new(esm),
+            law: crime::Law::new(esm),
             body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
             routines,
@@ -535,6 +548,7 @@ impl Machine {
         MachineSave {
             health: self.combat.health.clone(),
             dealt: self.combat.dealt.clone(),
+            law: Some(self.law.record.clone()),
             things: self.things.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
@@ -549,6 +563,7 @@ impl Machine {
         self.combat.dealt = saved.dealt;
         self.things.restore(saved.things);
         self.player = saved.player;
+        self.restore_law(saved.law);
         self.quests.extend(saved.quests);
         for (name, value) in self.global_names.iter().zip(&mut self.globals) {
             if let Some(v) = saved.globals.get(name) {
@@ -630,6 +645,16 @@ impl Machine {
         }
     }
 
+    /// `Enable` et `Disable` : la référence entre en scène ou en sort.
+    pub fn show(&mut self, form: u32, visible: bool) {
+        if let Some(state) = self.object_or_actor(form)
+            && state.enabled != visible
+        {
+            state.enabled = visible;
+            self.effects.push(Effect::Shown { form, visible });
+        }
+    }
+
     /// La valeur d'une variable d'instance, par son rang.
     ///
     /// Surface d'inspection : c'est par elle que les tests constatent qu'un script a réellement
@@ -666,6 +691,7 @@ impl Machine {
         self.clock += frame.delta;
         self.budget = self.ceiling;
         self.tick_body(frame.delta);
+        self.tick_law(frame.delta);
 
         let mut ran = 0;
         for index in 0..self.instances.len() {
@@ -1064,6 +1090,7 @@ impl Machine {
                 match (on == self.player_form, code) {
                     (_, Some(code)) if talk::LIMBS.contains(&code) => Value::Number(100.0),
                     (_, Some(16)) => Value::Number(self.health_value(on, func == Func::GetBaseAV)),
+                    (_, Some(23)) => Value::Number(self.karma_of(on)),
                     (true, Some(code)) if func == Func::GetBaseAV => Value::Number(self.permanent(code)),
                     (true, Some(code)) => Value::Number(self.player_value(code)),
                     // Un personnage du plugin a la moyenne : c'est ce que ses fiches
@@ -1081,13 +1108,7 @@ impl Machine {
             Func::IsActionRef => Value::of(context.action != 0 && context.action == form(0)),
             Func::GetLinkedRef => Value::Ref(self.instance(on).map_or(0, |i| i.linked)),
             Func::Enable | Func::Disable => {
-                let visible = func == Func::Enable;
-                if let Some(state) = self.object_or_actor(on) {
-                    if state.enabled != visible {
-                        state.enabled = visible;
-                        self.effects.push(Effect::Shown { form: on, visible });
-                    }
-                }
+                self.show(on, func == Func::Enable);
                 Value::ZERO
             }
             Func::GetDisabled => Value::of(self.objects.get(&on).is_some_and(|o| !o.enabled)),
@@ -1170,30 +1191,15 @@ impl Machine {
                 self.gain_xp(num(0) as i32);
                 Value::ZERO
             }
-            Func::RewardKarma => {
-                self.player.karma += num(0) as i32;
-                Value::ZERO
-            }
-            Func::AddReputation | Func::SetReputation => {
-                let (faction, infamy, amount) = (form(0), num(1) != 0.0, num(2));
-                let entry = self.player.reputation.entry(faction).or_insert((0.0, 0.0));
-                let slot = match infamy {
-                    true => &mut entry.1,
-                    false => &mut entry.0,
-                };
-                *slot = match func {
-                    Func::AddReputation => *slot + amount,
-                    _ => amount,
-                };
-                Value::ZERO
-            }
-            Func::GetReputation => {
-                let entry = self.player.reputation.get(&form(0)).copied().unwrap_or((0.0, 0.0));
-                Value::Number(match num(1) != 0.0 {
-                    true => entry.1,
-                    false => entry.0,
-                })
-            }
+            // --- Le karma, la réputation, les factions et le crime : voir `crime`. ---
+            Func::RewardKarma | Func::AddReputation | Func::AddReputationExact | Func::RemoveReputation
+            | Func::SetReputation | Func::GetReputation | Func::GetReputationThreshold | Func::SetEnemy
+            | Func::SetAlly | Func::AddToFaction | Func::RemoveFromFaction | Func::SetFactionRank
+            | Func::RemoveFromAllFactions | Func::GetInFaction | Func::SetPCEnemyOfFaction
+            | Func::ClearFactionPlayerEnemyFlag | Func::GetPCEnemyOfFaction | Func::SetOwnership
+            | Func::SetCellOwnership | Func::ClearOwnership | Func::IgnoreCrime | Func::SendAssaultAlarm
+            | Func::SendTrespassAlarm | Func::StopCombatAlarmOnActor | Func::StopCombat
+            | Func::GetDetected => self.call_law(func, on, values),
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
@@ -1269,7 +1275,7 @@ impl Machine {
             }
 
             // --- Le combat : voir `combat`. ---
-            Func::StartCombat | Func::StopCombat => self.call_combat(func, on, values),
+            Func::StartCombat => self.call_start_combat(on, values),
 
             // Reconnue, pas tenue : rend 0, et le dit une fois.
             other => self.unmet(other),
@@ -1906,7 +1912,7 @@ mod tests {
     #[test]
     fn the_report_measures_coverage_over_real_calls() {
         let esm = plugin(
-            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nStopCombatAlarmOnActor\nend\n",
+            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nSetPlayerTeammate 1\nend\n",
             &[],
         );
         let machine = Machine::load(&esm);

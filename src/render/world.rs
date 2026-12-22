@@ -1025,6 +1025,16 @@ impl Cast {
             .collect()
     }
 
+    /// Les mêmes, avec l'endroit où chacun regarde : le lacet, zéro au nord, dans le sens horaire.
+    pub fn onlookers(&self) -> Vec<(u32, [f32; 3], f32)> {
+        self.crowd
+            .people()
+            .iter()
+            .filter(|who| who.presence != people::Presence::Absent)
+            .map(|who| (who.reference, who.position, who.yaw))
+            .collect()
+    }
+
     pub fn head_position(&self, reference: u32) -> Option<[f32; 3]> {
         self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
     }

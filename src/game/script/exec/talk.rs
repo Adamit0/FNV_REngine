@@ -67,9 +67,15 @@ pub struct ActorFacts {
     pub(super) aggression: u8,
     pub female: bool,
     pub voice: u32,
-    pub factions: Vec<(u32, i8)>,
+    /// Celles de sa fiche ; `Machine::ranks_of` y ajoute ce que les scripts ont changé.
+    pub(super) factions: Vec<(u32, i8)>,
     pub race: u32,
     pub class: u32,
+    /// Son karma, hérité de son patron avec le reste de ses traits, et celui de sa propre fiche.
+    pub(super) karma: f32,
+    pub(super) own_karma: f32,
+    /// À qui il prête main-forte : 0 personne, 1 ses alliés, 2 ses amis aussi.
+    pub(super) assistance: u8,
     /// Le seuil de dégâts de ce qu'il porte, voir `EsmContents::worn_threshold`.
     pub(super) threshold: f32,
 }
@@ -113,6 +119,14 @@ pub(in super::super) struct Talk {
 }
 
 impl Talk {
+    pub(super) fn karma_of_base(&self, base: u32) -> f32 {
+        self.actors.get(&base).map_or(0.0, |facts| facts.karma)
+    }
+
+    pub(super) fn factions_of_base(&self, base: u32) -> Vec<(u32, i8)> {
+        self.actors.get(&base).map(|facts| facts.factions.clone()).unwrap_or_default()
+    }
+
     pub(in super::super) fn load(
         esm: &EsmContents,
         routines: &HashMap<u32, Rc<Routine>>,
@@ -138,6 +152,9 @@ impl Talk {
                         factions: actor.factions,
                         race: actor.race,
                         class: actor.class,
+                        karma: actor.karma,
+                        own_karma: esm.actors[&base].karma,
+                        assistance: actor.assistance,
                         threshold,
                     },
                 ))
@@ -645,17 +662,20 @@ impl Machine {
             // Même état pour les conditions de dialogue et le langage des scripts.
             14 | 277 if LIMBS.contains(&a) => 100.0,
             14 | 277 if a == 16 => self.health_value(who, condition.function == 277),
+            14 | 277 if a == 23 => self.karma_of(who),
             14 | 277 => match who == self.player_form {
                 true if condition.function == 277 => self.permanent(a),
                 true => self.player_value(a),
                 false => 5.0,
             },
             // GetInFaction, GetFactionRank.
-            71 => of(self.facts_of(who).is_some_and(|f| f.factions.iter().any(|&(x, rank)| x == a && rank >= 0))),
-            73 => self
-                .facts_of(who)
-                .and_then(|f| f.factions.iter().find(|&&(x, _)| x == a))
-                .map_or(-1.0, |&(_, rank)| f32::from(rank)),
+            71 => of(self.in_faction(who, a)),
+            73 => self.rank_in(who, a).map_or(-1.0, f32::from),
+            // GetReputation, GetReputationThreshold : 1 581 répliques et paquets en dépendent.
+            573 => self.reputation_value(a, b),
+            575 => self.reputation_threshold(a, b),
+            // GetDetected.
+            45 => of(self.detects(who, a)),
             74 => self.global_value(a),
             // Les quêtes.
             56 => of(quest(self).running),

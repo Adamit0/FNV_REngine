@@ -239,6 +239,71 @@ impl App {
         true
     }
 
+    /// Annonce un changement de karma : le message du jeu, son image et son bruit.
+    pub(crate) fn announce_karma(&mut self, gained: bool, major: bool) {
+        use crate::game::hud::Mood;
+        let (setting, mood, fallback) = match (gained, major) {
+            (true, false) => ("sKarmaMinorGained", Mood::KarmaUp, "Votre karma a augmenté !"),
+            (true, true) => ("sKarmaMajorGained", Mood::KarmaHigh, "Votre karma a augmenté !"),
+            (false, false) => ("sKarmaMinorLost", Mood::KarmaDown, "Votre karma a diminué !"),
+            (false, true) => ("sKarmaMajorLost", Mood::KarmaLow, "Votre karma a diminué !"),
+        };
+        let text = self.text(setting, fallback);
+        self.console.print(text.clone());
+        self.script_notices.push_with(text, mood);
+        self.audio.play_interface(if gained { "UIKarmaUp" } else { "UIKarmaDown" });
+    }
+
+    /// Annonce un changement de réputation. Un nouveau titre ouvre la boîte de message du jeu ; une
+    /// simple hausse passe par un message en haut à gauche.
+    pub(crate) fn announce_reputation(&mut self, form: u32, fame: bool, gained: bool, retitled: bool) {
+        use crate::game::hud::Mood;
+        let contents = self.scene.contents.clone();
+        let Some(community) = contents.reputations.get(&form) else { return };
+        let good = fame == gained;
+        if !retitled {
+            let (setting, fallback) = match (fame, gained) {
+                (true, true) => ("sRepPositiveGain", "Bonne réputation accrue !"),
+                (true, false) => ("sRepPositiveLoss", "Bonne réputation perdue"),
+                (false, true) => ("sRepNegativeGain", "Mauvaise réputation accrue !"),
+                (false, false) => ("sRepNegativeLoss", "Mauvaise réputation perdue"),
+            };
+            let text = format!("{} : {}", community.name, contents.text(setting, fallback));
+            self.console.print(text.clone());
+            return self.script_notices.push_with(text, if good { Mood::Happy } else { Mood::Sad });
+        }
+        let (fame, infamy) = self.scene.machine.standing(form);
+        let (title, text) = crate::game::script::standing_title(&contents, (fame, infamy));
+        let face = match fame.cmp(&infamy) {
+            std::cmp::Ordering::Greater => "very_happy",
+            std::cmp::Ordering::Less => "sad",
+            std::cmp::Ordering::Equal => "neutral",
+        };
+        self.console.print(format!("{} : {title}.", community.name));
+        self.audio.play_interface(if good { "UIRepGood" } else { "UIRepBad" });
+        // Deux changements de suite auprès des mêmes gens : seul le dernier titre compte.
+        self.announcements.retain(|view| view.title != community.name);
+        self.announcements.push_back(MessageView {
+            title: community.name.clone(),
+            text: format!("{title}\n\n{text}"),
+            buttons: vec![contents.text("sOK", "OK").to_owned()],
+            icon: format!(r"Interface\Icons\Message Icons\glow_message_vaultboy_{face}.dds"),
+            ..Default::default()
+        });
+    }
+
+    /// Ouvre la prochaine annonce, quand rien d'autre n'occupe l'écran.
+    pub(crate) fn tick_announcements(&mut self) {
+        if !self.talk_menu_open()
+            && let Some(view) = self.announcements.pop_front()
+        {
+            self.message_box = Some((0, view));
+            self.pressed.clear();
+            self.trigger(false);
+            self.set_mouse_capture(false);
+        }
+    }
+
     /// Un écran de création du personnage : le nom, le visage, le S.P.E.C.I.A.L., les compétences
     /// marquées et les traits passent par les écrans du jeu. En capture, personne ne choisit :
     /// l'écran se referme aussitôt, ce qui laisse la quête reprendre exactement comme si le
@@ -966,7 +1031,10 @@ impl App {
     fn answer_box(&mut self, owner: u32, index: usize) {
         self.message_box = None;
         self.audio.play_interface("uimenuok");
-        self.scene.machine.answer(owner, index);
+        // Les annonces du moteur n'ont pas de script qui attende une réponse.
+        if owner != 0 {
+            self.scene.machine.answer(owner, index);
+        }
         self.after_talk(true);
     }
 
@@ -1315,6 +1383,7 @@ impl App {
             count: 1,
             item: 0,
             distance,
+            crime: false,
         });
     }
 

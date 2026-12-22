@@ -49,6 +49,9 @@ pub enum Cmd {
     Ou,
     /// Tuer un habitant, par son numéro.
     Tuer(u32),
+    /// `enable <numéro>` et `disable <numéro>` : faire venir ou disparaître une référence, comme
+    /// le font les scripts des quêtes.
+    Montrer(u32, bool),
     /// Fixer une compétence, par un morceau de son nom interne.
     Competence(usize, u8),
     /// Tenir une touche enfoncée un moment, comme au clavier.
@@ -124,6 +127,10 @@ pub enum Cmd {
     Attendre(f32),
     /// `xp <n>` : gagner de l'expérience, et monter de niveau s'il y a de quoi.
     Experience(i32),
+    /// `karma <n>` : ce qu'un acte ajoute au karma, ou lui retire.
+    Karma(i32),
+    /// `renommee <REPU> <n>` et `infamie <REPU> <n>` : la réputation auprès d'une communauté.
+    Renommee { community: String, fame: bool, by: f32 },
     /// `utiliser <objet>` : prendre un remède, de la nourriture ou un livre, donné au besoin.
     Utiliser(String),
     /// `aptitude <EDID>` : recevoir un degré d'une aptitude, sans condition.
@@ -204,11 +211,16 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(2, "l'altitude Z")?,
         ])),
 
-        "devant" | "moveto" | "tuer" | "kill" => {
-            let raw = args.first().ok_or("devant ou tuer <numéro hexadécimal d'une référence>.")?;
+        "devant" | "moveto" | "tuer" | "kill" | "enable" | "disable" => {
+            let raw = args.first().ok_or("devant, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
             let digits = raw.trim_start_matches("0x");
             let form = u32::from_str_radix(digits, 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))?;
-            Ok(if verb.to_lowercase().starts_with(['t', 'k']) { Cmd::Tuer(form) } else { Cmd::Devant(form) })
+            Ok(match verb.to_lowercase().as_str() {
+                "tuer" | "kill" => Cmd::Tuer(form),
+                "enable" => Cmd::Montrer(form, true),
+                "disable" => Cmd::Montrer(form, false),
+                _ => Cmd::Devant(form),
+            })
         }
 
         "setav" => {
@@ -302,6 +314,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "tirer" | "fire" => Ok(Cmd::Tirer),
         "attendre" | "wait" => Ok(Cmd::Attendre(number(0, "la durée")?.clamp(0.0, 60.0))),
         "xp" | "rewardxp" => Ok(Cmd::Experience(number(0, "l'expérience")?.clamp(0.0, 1e6) as i32)),
+        "karma" | "rewardkarma" => Ok(Cmd::Karma(number(0, "le karma")?.clamp(-2000.0, 2000.0) as i32)),
+        "renommee" | "renommée" | "infamie" => {
+            let community = args.first().ok_or("renommee ou infamie <REPU> <n>, par exemple infamie RepNVNCR 20.")?;
+            Ok(Cmd::Renommee { community: community.to_string(), fame: verb.to_lowercase() != "infamie", by: number(1, "la valeur")? })
+        }
         "utiliser" | "use" => args.first().map(|n| Cmd::Utiliser(n.to_string())).ok_or("utiliser <EDID>".into()),
         "aptitude" | "addperk" => args.first().map(|n| Cmd::Aptitude(n.to_string())).ok_or("aptitude <EDID>".into()),
         "pv" | "hp" => Ok(Cmd::Pv(number(0, "les points de vie")?.max(0.0))),
@@ -465,6 +482,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
     ("tuer <numéro>", "tuer un habitant"),
+    ("enable | disable <numéro>", "faire venir ou disparaître une référence"),
+    ("karma <n>", "gagner ou perdre du karma"),
+    ("renommee | infamie <REPU> <n>", "réputation : infamie RepNVNCR 20"),
     ("where", "position, cellule et heure courantes"),
     ("look <lacet> <tangage>", "tourner le regard, en degrés"),
     ("activate", "activer ce qui est sous le réticule (touche E)"),

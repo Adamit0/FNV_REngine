@@ -174,6 +174,20 @@ pub enum Func {
     ShowTraitMenu,
     SetHardcore,
 
+    // --- Le crime, la propriété et les factions. ---
+    AddReputationExact,
+    RemoveReputation,
+    SetFactionRank,
+    RemoveFromAllFactions,
+    SetPCEnemyOfFaction,
+    ClearFactionPlayerEnemyFlag,
+    GetPCEnemyOfFaction,
+    SetOwnership,
+    SetCellOwnership,
+    ClearOwnership,
+    SendTrespassAlarm,
+    GetDetected,
+
     // --- Les armes du joueur. ---
     IsWeaponOut,
     GetWeaponAnimType,
@@ -269,17 +283,17 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("getglobalvalue", Func::GetGlobalValue, Support::Kept),
     ("setglobalvalue", Func::SetGlobalValue, Support::Kept),
     // Reconnues seulement.
-    ("setenemy", Func::SetEnemy, Support::Pending("les factions ne s'affrontent pas encore")),
-    ("setally", Func::SetAlly, Support::Pending("les factions ne s'affrontent pas encore")),
+    ("setenemy", Func::SetEnemy, Support::Kept),
+    ("setally", Func::SetAlly, Support::Kept),
     ("startcombat", Func::StartCombat, Support::Kept),
     ("stopcombat", Func::StopCombat, Support::Kept),
     ("getdead", Func::GetDead, Support::Kept),
     ("gethealthpercentage", Func::GetHealthPercentage, Support::Kept),
     ("kill", Func::Kill, Support::Kept),
     ("resurrect", Func::Resurrect, Support::Kept),
-    ("sendassaultalarm", Func::SendAssaultAlarm, Support::Pending("pas de crime")),
+    ("sendassaultalarm", Func::SendAssaultAlarm, Support::Kept),
     ("setrestrained", Func::SetRestrained, Support::Pending("l'IA n'obéit pas encore")),
-    ("getinfaction", Func::GetInFaction, Support::Pending("les factions ne sont pas lues")),
+    ("getinfaction", Func::GetInFaction, Support::Kept),
     // Tenues pour le joueur seulement, dont la fiche existe ; un PNJ répond 0.
     ("setav", Func::SetAV, Support::Kept),
     ("setactorvalue", Func::SetAV, Support::Kept),
@@ -304,7 +318,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("removeme", Func::RemoveMe, Support::Pending("un objet dans un sac ne porte pas de script")),
     ("evp", Func::EVP, Support::Kept),
     ("showbartermenu", Func::ShowBarterMenu, Support::Pending("pas d'échange")),
-    ("getreputationthreshold", Func::GetReputationThreshold, Support::Pending("seuils de réputation non lus")),
+    ("getreputationthreshold", Func::GetReputationThreshold, Support::Kept),
     ("setlevel", Func::SetLevel, Support::Kept),
     ("say", Func::Say, Support::Kept),
     ("sayto", Func::SayTo, Support::Kept),
@@ -315,8 +329,8 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("addscriptpackage", Func::AddScriptPackage, Support::Kept),
     ("removescriptpackage", Func::RemoveScriptPackage, Support::Kept),
     ("resetai", Func::ResetAI, Support::Kept),
-    ("addtofaction", Func::AddToFaction, Support::Pending("les factions ne sont pas lues")),
-    ("removefromfaction", Func::RemoveFromFaction, Support::Pending("les factions ne sont pas lues")),
+    ("addtofaction", Func::AddToFaction, Support::Kept),
+    ("removefromfaction", Func::RemoveFromFaction, Support::Kept),
     ("placeatme", Func::PlaceAtMe, Support::Pending("rien ne peut apparaître en cours de partie")),
     ("look", Func::Look, Support::Pending("le regard ne se commande pas au script")),
     ("stoplook", Func::StopLook, Support::Pending("le regard ne se commande pas au script")),
@@ -331,9 +345,9 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("additemhealthpercent", Func::AddItemHealthPercent, Support::Pending("les objets n'ont pas d'usure")),
     ("dropme", Func::DropMe, Support::Pending("un objet dans un sac ne porte pas de script")),
     ("movetomarkerwithfade", Func::MoveToMarkerWithFade, Support::Pending("pas de fondu au noir")),
-    ("ignorecrime", Func::IgnoreCrime, Support::Pending("pas de crime")),
+    ("ignorecrime", Func::IgnoreCrime, Support::Kept),
     ("killactor", Func::KillActor, Support::Kept),
-    ("stopcombatalarmonactor", Func::StopCombatAlarmOnActor, Support::Pending("pas de combat")),
+    ("stopcombatalarmonactor", Func::StopCombatAlarmOnActor, Support::Kept),
     ("setunconscious", Func::SetUnconscious, Support::Pending("pas d'état d'inconscience")),
     ("setplayerteammate", Func::SetPlayerTeammate, Support::Pending("pas de compagnons")),
     ("startconversation", Func::StartConversation, Support::Kept),
@@ -353,6 +367,18 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("showallmapmarkers", Func::ShowAllMapMarkers, Support::Kept),
     ("enablefasttravel", Func::EnableFastTravel, Support::Pending("pas de voyage rapide")),
     ("showwarning", Func::ShowWarning, Support::Kept),
+    ("addreputationexact", Func::AddReputationExact, Support::Kept),
+    ("removereputation", Func::RemoveReputation, Support::Kept),
+    ("setfactionrank", Func::SetFactionRank, Support::Kept),
+    ("removefromallfactions", Func::RemoveFromAllFactions, Support::Kept),
+    ("setpcenemyoffaction", Func::SetPCEnemyOfFaction, Support::Kept),
+    ("clearfactionplayerenemyflag", Func::ClearFactionPlayerEnemyFlag, Support::Kept),
+    ("getpcenemyoffaction", Func::GetPCEnemyOfFaction, Support::Kept),
+    ("setownership", Func::SetOwnership, Support::Kept),
+    ("setcellownership", Func::SetCellOwnership, Support::Kept),
+    ("clearownership", Func::ClearOwnership, Support::Kept),
+    ("sendtrespassalarm", Func::SendTrespassAlarm, Support::Kept),
+    ("getdetected", Func::GetDetected, Support::Kept),
     // `Do` ouvre une boucle `do … while` de NVSE, que l'analyseur ne reconnaît pas encore et
     // traite comme un appel. La nommer ici évite qu'elle passe pour une fonction manquante — mais
     // c'est bien l'analyseur qu'il faudra étendre, pas cette table.
@@ -458,8 +484,8 @@ mod tests {
     #[test]
     fn a_pending_function_says_what_is_missing() {
         let vocabulary = Vocabulary::default();
-        let Some((_, Support::Pending(reason))) = vocabulary.look_up("StopCombatAlarmOnActor") else {
-            panic!("StopCombatAlarmOnActor ne devrait pas être tenue tant que l'alarme n'existe pas");
+        let Some((_, Support::Pending(reason))) = vocabulary.look_up("SetPlayerTeammate") else {
+            panic!("SetPlayerTeammate ne devrait pas être tenue tant que les compagnons n'existent pas");
         };
         assert!(!reason.is_empty());
     }

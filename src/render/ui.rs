@@ -428,7 +428,8 @@ impl UiRenderer {
                     let mode = match command {
                         Command::Image { path, .. } if path.ends_with("comp_direction_strip.dds") => 2.,
                         Command::Image { path, .. } if path.ends_with("hitgradientleft.dds") => 4.,
-                        Command::Image { path, .. } if path.contains(r"\icons\mood\glow_messages_")
+                        Command::Image { path, .. } if (path.contains(r"\icons\mood\glow_messages_")
+                            || path.contains(r"\karma icons\glow_karma_"))
                             && !path.ends_with("seperator_left.dds") => 5.,
                         Command::Image { path, .. } if path.ends_with(r"\hud\hud_tick_mark.dds") => 6.,
                         _ => 1.,

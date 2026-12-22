@@ -135,9 +135,15 @@ impl App {
         };
         let machine = &self.scene.machine;
         let stolen = machine.owner_of(item.form).is_some();
+        let locked = machine.lock_of(item.form);
+        target.crime = stolen
+            && match locked {
+                Some(lock) => !machine.has(lock.key),
+                None => item.is_portable() || &item.kind == b"CONT",
+            };
         let esm = &self.scene.contents;
         let mut detail = String::new();
-        if let Some(lock) = machine.lock_of(item.form) {
+        if let Some(lock) = locked {
             if machine.has(lock.key) {
                 target.verb = esm.text("sHUDUseKey", "Utiliser clé").into();
             } else if &item.kind != b"TERM" {
@@ -191,14 +197,16 @@ impl App {
             b"TERM" => self.open_terminal(form),
             b"FURN" => self.sit_on(form, item.position),
             _ if item.is_portable() => {
-                if self.scene.machine.owner_of(form).is_some() {
-                    self.scene.machine.pay_for_theft();
-                }
+                let owner = self.scene.machine.owner_of(form);
                 self.pick_up(form, item.item, item.count, item.position);
+                if let Some(owner) = owner {
+                    self.scene.machine.report_theft(owner, &[(item.item, item.count.max(1))]);
+                    self.apply_script_effects();
+                }
             }
             b"CONT" => {
-                let owned = self.scene.machine.owner_of(form).is_some();
-                self.open_container(Exchange::new(form, item.name.clone(), Vec::new(), owned));
+                let owner = self.scene.machine.owner_of(form);
+                self.open_container(Exchange::new(form, item.name.clone(), Vec::new(), owner));
             }
             b"DOOR" if item.teleport.is_none() => self.push_door(&item),
             _ => {
@@ -309,6 +317,8 @@ impl App {
         let xp = self.scene.machine.reward_xp(&format!("{deed}{suffix}"), xp);
         self.tell(format!("{} : {xp}", self.text("sRewardXP", "Points d'expérience acquis")));
         self.release(&item);
+        self.scene.machine.report_break_in(form);
+        self.apply_script_effects();
         self.use_default(form);
     }
 
@@ -333,7 +343,8 @@ impl App {
         let contents = &self.scene.contents;
         let name = contents.names.get(&base).cloned().unwrap_or_default();
         let stock = contents.resolved_actor(base).map(|actor| actor.stock).unwrap_or_default();
-        self.open_container(Exchange::new(form, name, stock, false));
+        // Les affaires d'un mort ne sont plus à personne.
+        self.open_container(Exchange::new(form, name, stock, None));
         true
     }
 
@@ -413,15 +424,18 @@ impl App {
         self.menu.clear_talk_hits();
         let Some(mut exchange) = self.menu.exchange.take() else { return };
         let form = exchange.form;
-        let mut taken = 0;
         match wish {
             Wish::Nothing => {}
             Wish::Take { item, count } => {
-                taken = self.scene.machine.take_from(form, item, count);
+                let taken = self.scene.machine.take_from(form, item, count);
+                *exchange.stolen.entry(item).or_insert(0) += taken;
                 self.item_sound(item);
             }
             Wish::Put { item, count } => {
-                self.scene.machine.put_into(form, item, count);
+                let given = self.scene.machine.put_into(form, item, count);
+                if let Some(stolen) = exchange.stolen.get_mut(&item) {
+                    *stolen -= given;
+                }
                 self.item_sound(item);
             }
             Wish::TakeAll | Wish::Close => {
@@ -432,19 +446,19 @@ impl App {
                         self.item_sound(item);
                     }
                     for (item, count) in all {
-                        taken += self.scene.machine.take_from(form, item, count);
+                        let taken = self.scene.machine.take_from(form, item, count);
+                        *exchange.stolen.entry(item).or_insert(0) += taken;
                     }
-                }
-                if exchange.owned && taken > 0 {
-                    self.scene.machine.pay_for_theft();
                 }
                 self.lid(form, false);
                 self.set_mouse_capture(true);
+                let stolen: Vec<(u32, i32)> = exchange.stolen.into_iter().filter(|&(_, n)| n > 0).collect();
+                if let Some(owner) = exchange.owner.filter(|_| !stolen.is_empty()) {
+                    self.scene.machine.report_theft(owner, &stolen);
+                    self.apply_script_effects();
+                }
                 return;
             }
-        }
-        if exchange.owned && taken > 0 {
-            self.scene.machine.pay_for_theft();
         }
         if wish != Wish::Nothing {
             self.refresh_exchange(&mut exchange);

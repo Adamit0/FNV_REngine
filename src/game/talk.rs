@@ -33,6 +33,8 @@ pub struct MessageView {
     pub buttons: Vec<String>,
     pub selected: usize,
     pub page: usize,
+    /// Le visage du Vault Boy à gauche du texte, ou rien.
+    pub icon: String,
 }
 
 impl MessageView {
@@ -172,6 +174,7 @@ pub struct MessageScreen {
     panel: Option<TileId>,
     title: Option<TileId>,
     text: Option<TileId>,
+    icon: Option<TileId>,
     buttons: Option<(TileId, List)>,
 }
 
@@ -195,6 +198,7 @@ impl MessageScreen {
             panel,
             title: tiles.find(root, "MM_Title"),
             text: tiles.find(root, "MM_MessageText"),
+            icon: tiles.find(root, "MM_MessageIcon"),
             buttons,
         })
     }
@@ -204,6 +208,10 @@ impl MessageScreen {
         if let Some(title) = self.title {
             tiles.set(title, "string", view.title.as_str());
             tiles.set(title, "visible", !view.title.is_empty());
+        }
+        if let Some(icon) = self.icon {
+            tiles.set(icon, "filename", view.icon.as_str());
+            tiles.set(icon, "visible", !view.icon.is_empty());
         }
         if let Some(text) = self.text {
             tiles.set(text, "string", view.text.as_str());

@@ -28,6 +28,17 @@ use std::collections::{HashMap, HashSet};
 const SIGHT: f32 = 2_000.0;
 /// Le repérage ne se refait que deux fois par seconde : il lance un rayon par habitant.
 const LOOK_EVERY: f32 = 0.5;
+/// Un habitant voit devant lui et sur les côtés : 95° de part et d'autre de son regard, l'ouverture
+/// que documente le wiki du GECK pour `GetLineOfSight`.
+const FIELD: f32 = 95.0;
+/// Dans son dos, il n'entend venir que de près.
+const HEARING: f32 = 250.0;
+/// La portée d'un appel à l'aide lancé par un script (`SendAssaultAlarm`).
+const ALARM: f32 = 1_900.0;
+/// Le propriétaire qui réclame son bien s'arrête à cette distance du voleur…
+const CLAIM: f32 = 130.0;
+/// …et cesse de réclamer s'il s'éloigne autant : c'est une fuite.
+const FLIGHT: f32 = 1_200.0;
 /// Au-delà, l'habitant renonce : sa cible lui a échappé.
 const GIVE_UP: f32 = 6_000.0;
 /// L'allonge d'une morsure ou d'un coup de poing, depuis les pieds de l'attaquant.
@@ -81,6 +92,8 @@ pub(crate) struct Hostiles {
     blows: Vec<Blow>,
     /// Temps avant le prochain repérage.
     look: f32,
+    /// Ceux qui viennent réclamer leur bien, tant qu'ils marchent.
+    claiming: HashSet<u32>,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -180,6 +193,8 @@ impl App {
         self.hostiles.look -= dt;
         if exposed && self.hostiles.look <= 0.0 {
             self.hostiles.look = LOOK_EVERY;
+            let watchers = self.onlookers().into_iter().collect();
+            self.scene.machine.set_watchers(watchers);
             for &(reference, feet) in &residents {
                 let machine = &self.scene.machine;
                 if self.hidden.contains(&reference)
@@ -251,6 +266,7 @@ impl App {
                 }
             }
         }
+        self.tick_claimants(&residents, chest, exposed, dt);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
         self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));
         let gone: Vec<u32> = self.hostiles.chasing.iter().filter(|a| !still.contains(a)).copied().collect();
@@ -265,6 +281,84 @@ impl App {
             }
         }
         self.apply_script_effects();
+    }
+
+    /// Les propriétaires qui réclament leur bien : ils viennent au voleur et lui font face, sans
+    /// arme, le temps de leur sursis. S'il s'enfuit, ou change de pièce, ils n'attendent plus.
+    fn tick_claimants(&mut self, residents: &[(u32, [f32; 3])], chest: [f32; 3], exposed: bool, dt: f32) {
+        let claimants = self.scene.machine.claimants();
+        for &actor in &claimants {
+            let feet = residents.iter().find(|(r, _)| *r == actor).map(|&(_, feet)| feet);
+            let Some(feet) = feet.filter(|&feet| !exposed || distance(feet, chest) <= FLIGHT) else {
+                self.scene.machine.lose_patience(actor);
+                continue;
+            };
+            let goal = self.player.feet;
+            let far = flat(feet, goal) > CLAIM;
+            let Some(cast) = self.scene.cast_here() else { continue };
+            if far {
+                cast.hunt(actor, Some(goal));
+                self.hostiles.claiming.insert(actor);
+            } else {
+                if self.hostiles.claiming.remove(&actor) {
+                    cast.hunt(actor, None);
+                }
+                cast.face(actor, goal, dt);
+            }
+        }
+        // L'affaire est close : ils reprennent leurs occupations, ou leur poursuite.
+        let done: Vec<u32> = self.hostiles.claiming.iter().filter(|a| !claimants.contains(a)).copied().collect();
+        for actor in done {
+            self.hostiles.claiming.remove(&actor);
+            if !self.hostiles.chasing.contains(&actor)
+                && let Some(cast) = self.scene.cast_here()
+            {
+                cast.hunt(actor, None);
+            }
+        }
+    }
+
+    /// Ceux qui voient le joueur en ce moment, le plus proche d'abord.
+    pub(crate) fn onlookers(&self) -> Vec<u32> {
+        if self.player.mode != Mode::FirstPerson {
+            return Vec::new();
+        }
+        let feet = self.player.feet;
+        let chest = [feet[0], feet[1], feet[2] + self.scene.movement.eye_height * 0.75];
+        let cast = match self.scene.here {
+            0 => self.scene.cast.as_ref(),
+            cell => self.scene.interiors.get(&cell).and_then(|m| m.cast.as_ref()),
+        };
+        let mut seen: Vec<(f32, u32)> = cast
+            .map(|cast| cast.onlookers())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&(who, at, yaw)| {
+                let far = distance(at, chest);
+                far <= SIGHT
+                    && !self.hidden.contains(&who)
+                    && (far <= HEARING || in_field(at, yaw, chest))
+                    && self.scene.machine.can_target(who)
+                    && self.in_sight(raise(at), chest)
+            })
+            .map(|(who, at, _)| (distance(at, chest), who))
+            .collect();
+        seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+        seen.into_iter().map(|(_, who)| who).collect()
+    }
+
+    /// Un crime vient d'être commis : on cherche qui l'a vu, et la machine en tire les suites.
+    pub(crate) fn witness(&mut self, crime: crate::game::script::Crime) {
+        let witnesses = match crime {
+            // Un appel lancé par un script porte à travers les murs.
+            crate::game::script::Crime::Alarm { .. } => {
+                let feet = self.player.feet;
+                self.residents().into_iter().filter(|&(_, at)| distance(at, feet) <= ALARM).map(|(who, _)| who).collect()
+            }
+            _ => self.onlookers(),
+        };
+        println!("[Crime] {crime:?}, {} témoin(s).", witnesses.len());
+        self.scene.machine.judge(crime, &witnesses);
     }
 
     fn attack_by(&mut self, actor: u32) -> Attack {
@@ -370,6 +464,13 @@ impl App {
         self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
         // À zéro, c'est `death` qui prend la suite, à l'image suivante.
     }
+}
+
+/// `point` est dans le champ de vision de quelqu'un qui se tient en `at` et regarde vers `yaw`.
+fn in_field(at: [f32; 3], yaw: f32, point: [f32; 3]) -> bool {
+    let bearing = (point[0] - at[0]).atan2(point[1] - at[1]);
+    let turn = (bearing - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    turn.abs() <= FIELD.to_radians()
 }
 
 /// Ce que cet habitant a pour se battre : l'arme de son inventaire, ou ses crocs. Une créature ne

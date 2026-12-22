@@ -94,6 +94,9 @@ pub struct Stores {
     pub lists: HashMap<u32, LootList>,
     /// À qui appartient une référence (`XOWN`) : un personnage ou une faction.
     pub owners: HashMap<u32, u32>,
+    /// La cellule dont une référence tient son propriétaire, quand elle n'en déclare pas : louer une
+    /// chambre (`SetCellOwnership`) donne d'un coup tout ce qu'elle contient.
+    pub owned_cells: HashMap<u32, u32>,
     /// Les portes ouvertes au départ (`XACT`, bit 3).
     pub open: HashSet<u32>,
     /// Les notes (`NOTE`) ne se rangent pas dans le sac comme le reste.

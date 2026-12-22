@@ -187,22 +187,6 @@ impl Machine {
         given
     }
 
-    /// Le propriétaire de cette référence, si prendre ce qui s'y trouve est un vol.
-    ///
-    /// Une chambre d'hôtel louée ou la planque du joueur lui appartiennent : leur propriétaire est
-    /// alors le joueur lui-même, sous l'un de ses deux FormID.
-    pub fn owner_of(&self, form: u32) -> Option<u32> {
-        const PLAYER_BASE: u32 = 7;
-        const PLAYER_FACTION: u32 = 0x0001_B2A4;
-        let owner = *self.things.stores.owners.get(&form)?;
-        (![0, PLAYER_BASE, PLAYER_FACTION, self.player_form].contains(&owner)).then_some(owner)
-    }
-
-    /// Prendre le bien d'autrui coûte du karma (`fKarmaModStealing`, −5).
-    pub fn pay_for_theft(&mut self) {
-        self.player.karma += self.settings.get("fkarmamodstealing").copied().unwrap_or(-5.0) as i32;
-    }
-
     pub fn reward_xp(&mut self, setting: &str, fallback: f32) -> i32 {
         let xp = self.settings.get(&setting.to_ascii_lowercase()).copied().unwrap_or(fallback) as i32;
         self.gain_xp(xp)

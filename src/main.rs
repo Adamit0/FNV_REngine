@@ -197,6 +197,8 @@ struct Options {
     pipboy_tab: i32,
     /// Rubrique de cet onglet : `--menu special` ouvre la deuxième page de « Stats ».
     pipboy_sub: i32,
+    /// La page « Général » s'ouvre sur les réputations.
+    pipboy_reputation: bool,
     /// Secondes d'animation à jouer avant la capture.
     ///
     /// Une capture rend la scène telle qu'elle est au chargement. C'est ce qu'il faut pour
@@ -239,6 +241,7 @@ impl Default for Options {
             screen: None,
             pipboy_tab: 0,
             pipboy_sub: 0,
+            pipboy_reputation: false,
             advance: 0.0,
         }
     }
@@ -318,10 +321,11 @@ fn parse_args() -> Result<Options, String> {
                     "pause" => Screen::Pause,
                     "cinematique" | "cinématique" | "intro" => Screen::Cinematic,
                     "pipboy" | "pip-boy" | "etat" | "état" => Screen::Pipboy,
-                    "special" | "competences" | "compétences" | "general" | "général" => {
+                    "special" | "competences" | "compétences" | "general" | "général" | "reputation" | "réputation" => {
+                        opts.pipboy_reputation = name.to_lowercase().starts_with("r");
                         opts.pipboy_sub = match name.to_lowercase().as_str() {
                             "special" => 1,
-                            "general" | "général" => 4,
+                            "general" | "général" | "reputation" | "réputation" => 4,
                             _ => 2,
                         };
                         Screen::Pipboy
@@ -1524,6 +1528,8 @@ struct App {
     dialogue: Option<game::dialogue::Dialogue>,
     /// Une boîte à boutons ouverte par un script, et la référence qui attend la réponse.
     message_box: Option<(u32, game::talk::MessageView)>,
+    /// Les nouveaux titres de réputation qui attendent leur tour à l'écran.
+    announcements: std::collections::VecDeque<game::talk::MessageView>,
     /// Le nom en cours de saisie, quand `GetPlayerName` le demande.
     name_entry: Option<String>,
     /// Le testeur de VIGUEUR, quand `ShowLoveTesterMenu` l'ouvre.
@@ -1601,6 +1607,7 @@ impl App {
             voice: None,
             dialogue: None,
             message_box: None,
+            announcements: Default::default(),
             name_entry: None,
             vigor: None,
             choice: None,
@@ -1747,6 +1754,7 @@ impl App {
             name: target.name.clone(),
             count: target.count,
             stats: self.scene.contents.items.get(&target.item).map(|item| (item.weight, item.value)),
+            crime: target.crime,
         });
         // Un message reste trois secondes, puis s'efface en une.
         let message = self.notice.as_ref().and_then(|(text, since)| {
@@ -1759,7 +1767,7 @@ impl App {
         } else if !hits.is_empty() {
             game::hud::Mood::Pain
         } else {
-            game::hud::Mood::Neutral
+            self.script_notices.mood()
         };
         let message = match message {
             None if !self.talk_menu_open() && !self.console.open => self.script_notices.current(),
@@ -2026,6 +2034,7 @@ impl App {
         // Une partie neuve ou chargée repart sans conversation ni personnage en route.
         self.dialogue = Some(game::dialogue::Dialogue::new(&self.scene.contents));
         self.message_box = None;
+        self.announcements.clear();
         self.menu.terminal = None;
         self.menu.exchange = None;
         self.menu.hack = None;
@@ -2155,6 +2164,9 @@ impl App {
             self.open_requested_screen(screen);
             self.menu.next_pipboy_tab(self.opts.pipboy_tab);
             self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
+            if self.opts.pipboy_reputation {
+                self.menu.toggle_reputation();
+            }
         }
     }
 
@@ -2247,6 +2259,10 @@ impl App {
             }
 
             Cmd::Devant(form) => self.stand_before(form),
+            Cmd::Montrer(form, visible) => {
+                self.scene.machine.show(form, visible);
+                self.apply_script_effects();
+            }
             Cmd::Tuer(form) => {
                 self.scene.machine.slay(form);
                 self.apply_script_effects();
@@ -2488,6 +2504,21 @@ impl App {
             Cmd::Attendre(seconds) => {
                 self.play_for(seconds);
                 self.console.print(format!("{seconds} s de jeu écoulées."));
+            }
+            Cmd::Karma(by) => {
+                self.scene.machine.change_karma(by);
+                self.apply_script_effects();
+                self.console.print(format!("Karma : {}.", self.scene.machine.player().karma));
+            }
+            Cmd::Renommee { community, fame, by } => {
+                let form = self.scene.contents.forms_by_name.get(&community.to_lowercase()).copied();
+                match form.filter(|form| self.scene.contents.reputations.contains_key(form)) {
+                    Some(form) => {
+                        self.scene.machine.add_reputation(form, fame, by);
+                        self.apply_script_effects();
+                    }
+                    None => self.console.print(format!("Aucune communauté ne s'appelle '{community}'.")),
+                }
             }
             Cmd::Experience(xp) => {
                 let xp = self.scene.machine.gain_xp(xp);
@@ -3081,6 +3112,11 @@ impl App {
                         self.tell(text);
                     }
                 }
+                game::script::Effect::Karma { gained, major } => self.announce_karma(gained, major),
+                game::script::Effect::Reputation { form, fame, gained, retitled } => {
+                    self.announce_reputation(form, fame, gained, retitled)
+                }
+                game::script::Effect::Crime(crime) => self.witness(crime),
                 game::script::Effect::Raised { code, by } => self.raise(code, by),
                 game::script::Effect::Level(level) => {
                     self.settle_body();
@@ -3236,6 +3272,11 @@ impl App {
                 }
                 // Depuis un écran de jeu, on revient au monde ; depuis le menu principal, il n'y
                 // a nulle part où revenir.
+                KeyCode::KeyR if self.menu.screen == Screen::Pipboy => {
+                    if self.menu.toggle_reputation() {
+                        self.audio.play_interface("uipipboytab");
+                    }
+                }
                 KeyCode::Escape | KeyCode::Tab
                     if self.world_loaded && matches!(self.menu.screen, Screen::Pause | Screen::Pipboy) =>
                 {
@@ -3595,6 +3636,7 @@ impl App {
             self.tick_hostiles(dt);
             self.tick_doormen(dt);
             self.tick_growth();
+            self.tick_announcements();
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
         if running && !self.talk_menu_open() {
@@ -3739,6 +3781,9 @@ impl ApplicationHandler for App {
                     }
                     self.menu.next_pipboy_tab(self.opts.pipboy_tab);
                     self.menu.next_pipboy_sub_tab(self.opts.pipboy_sub);
+                    if self.opts.pipboy_reputation {
+                        self.menu.toggle_reputation();
+                    }
                     if screen == Screen::Loading {
                         self.menu.set_progress(0.42, "Lecture des maillages");
                     }

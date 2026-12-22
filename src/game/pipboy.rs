@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note};
 
 use super::character::{Character, SKILLS, SPECIAL};
-use super::script::{xp_for, PlayerState, QuestState};
+use super::script::{PlayerState, QuestState, alignment, standing_in, standing_title, xp_for};
 use super::tile::{Placement, TileId, Tiles, Value};
 
 pub mod maps;
@@ -269,11 +269,15 @@ pub struct DataView<'a> {
     pub tuned: Option<u32>,
     pub caption: &'a str,
     pub tape: Option<&'a tape::Player>,
+    /// La page « Général » de « Stats » montre les réputations.
+    pub reputation: bool,
 }
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
 /// aptitudes, général. Le menu les sélectionne par son trait `user0`.
 pub const STATS_PAGES: usize = 5;
+/// La dernière : le karma, et les réputations derrière la touche R.
+pub const GENERAL: usize = 4;
 
 /// Le nombre de rubriques d'un onglet du Pip-Boy.
 pub fn sub_tab_count(tab: usize) -> usize {
@@ -373,7 +377,7 @@ impl PipboyScreens {
     ) -> Shown {
         let (root, rows) = match view.tab {
             0 => match self.stats.as_mut() {
-                Some(page) => (page.root, page.update(tiles, view, esm, character, carried)),
+                Some(page) => (page.root, page.update(tiles, view, esm, character, carried, data.reputation)),
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             1 => match self.items.as_mut() {
@@ -611,6 +615,7 @@ struct StatsPage {
     skills: Option<List>,
     perks: Option<List>,
     general: Option<List>,
+    reputations: Option<List>,
     icon: Option<TileId>,
     description: Option<TileId>,
     body_ready: bool,
@@ -637,6 +642,7 @@ impl StatsPage {
             skills: List::find(tiles, root, "stats_skills_container", template),
             perks: List::find(tiles, root, "stats_perks_container", template),
             general: List::find(tiles, root, "stats_general_container", template),
+            reputations: List::find(tiles, root, "stats_reputation_container", template),
             icon: {
                 // Les descriptions tiennent dans leur cadre : leur ascenseur reste caché.
                 if let Some(scrollbar) = tiles.find(root, "stats_description_scrollbar") {
@@ -656,6 +662,7 @@ impl StatsPage {
         esm: &EsmContents,
         character: &Character,
         carried: Option<&Carried>,
+        reputation: bool,
     ) -> usize {
         let root = self.root;
         let page = view.sub.min(STATS_PAGES - 1);
@@ -753,7 +760,11 @@ impl StatsPage {
                     rows = lines.len();
                 }
             }
-            4 => {
+            GENERAL => {
+                general_header(tiles, root, esm, character, carried, reputation);
+                if reputation {
+                    return self.show_reputations(tiles, view.row, esm, carried);
+                }
                 let lines = vec![
                     Row::new(esm.text("sStatsLVLAbbrev", "Niveau")).with("user1", character.level as f32),
                     Row::new(esm.actor_value("AVHealth", "Santé")).with("user1", character.max_health.round()),
@@ -778,6 +789,69 @@ impl StatsPage {
             tiles.set(tile, "string", text);
         }
         rows
+    }
+}
+
+impl StatsPage {
+    /// Les communautés où le joueur s'est fait un nom, et ce qu'on y dit de lui.
+    fn show_reputations(&mut self, tiles: &mut Tiles, row: usize, esm: &EsmContents, carried: Option<&Carried>) -> usize {
+        let mut known: Vec<(&crate::formats::esm::Reputation, (f32, f32))> = carried
+            .into_iter()
+            .flat_map(|c| c.player.reputation.iter().filter_map(|(form, &held)| Some((c.contents.reputations.get(form)?, held))))
+            .filter(|(_, held)| *held != (0.0, 0.0))
+            .collect();
+        known.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        let lines: Vec<Row> = known.iter().map(|(community, _)| Row::new(community.name.as_str())).collect();
+        let Some(list) = self.reputations.as_mut() else { return 0 };
+        let row = list.fill(tiles, &lines, row);
+        let chosen = known.get(row);
+        let (title, _) = chosen.map(|(r, held)| standing_title(esm, standing_in(r, *held))).unwrap_or_default();
+        for (name, value) in [
+            ("stats_reputation_title", title),
+            ("stats_reputation_rep_title", chosen.map(|(r, _)| r.name.clone()).unwrap_or_default()),
+        ] {
+            if let Some(tile) = tiles.find(self.root, name) {
+                tiles.set(tile, "string", value);
+            }
+        }
+        if let Some(image) = tiles.find(self.root, "stats_reputation_image") {
+            tiles.set(image, "filename", chosen.map(|(r, _)| r.icon.clone()).unwrap_or_default());
+            tiles.set(image, "visible", chosen.is_some());
+        }
+        for tile in [self.icon, self.description].into_iter().flatten() {
+            tiles.set(tile, "visible", false);
+        }
+        lines.len()
+    }
+}
+
+/// Le karma, à droite de la page « Général » : son côté, son image, et le titre que le jeu donne à
+/// ce niveau — « Rôdeur » pour un inconnu de niveau 1, « Messie » pour un saint de niveau 30.
+fn general_header(tiles: &mut Tiles, root: TileId, esm: &EsmContents, character: &Character, carried: Option<&Carried>, reputation: bool) {
+    let karma = carried.map_or(0, |c| c.player.karma) as f32;
+    let (setting, fallback, image, band) = match alignment(karma) {
+        2 => ("sAlignVeryGood", "Très bon", "saintly", "Good"),
+        1 => ("sAlignGood", "Bon", "good", "Good"),
+        -1 => ("sAlignEvil", "Mauvais", "bad", "Evil"),
+        -2 => ("sAlignVeryEvil", "Très mauvais", "evil", "Evil"),
+        _ => ("sAlignNeutral", "Neutre", "neutral", "Neutral"),
+    };
+    let title = esm.text(&format!("sKarmicTitle{band}{:02}", character.level.clamp(1, 30)), "").to_string();
+    for (name, value) in [("stats_karma_alignment", format!("Karma : {}", esm.text(setting, fallback))), ("stats_karma_title", title)] {
+        if let Some(tile) = tiles.find(root, name) {
+            tiles.set(tile, "string", value);
+        }
+    }
+    if let Some(tile) = tiles.find(root, "stats_karma_image") {
+        tiles.set(tile, "filename", format!(r"Interface\Icons\PipboyImages\Karma icons\karma_{image}.dds"));
+    }
+    if let Some(tile) = tiles.find(root, "stats_genrep_container") {
+        tiles.set(tile, "user0", if reputation { 1.0 } else { 0.0 });
+    }
+    // Le bouton nomme la page où il mène.
+    if let Some(tile) = tiles.find(root, "stats_genrep_button") {
+        let label = if reputation { esm.text("sStatsGeneral", "Général") } else { esm.text("sReputationButton", "Réputation") };
+        tiles.set(tile, "string", label.to_string());
     }
 }
 
