@@ -302,6 +302,7 @@ impl Extras {
                     ("Tab", "Pip-Boy"),
                     ("E", "Interagir"),
                     ("R", "Arme / Recharger"),
+                    ("Clic droit", "Viser"),
                     ("F", "Changer de vue"),
                     ("Espace", "Sauter"),
                     ("Maj", "Courir"),

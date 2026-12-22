@@ -617,6 +617,9 @@ impl Menu {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, view);
                     return;
                 }
+                if let Some(scope) = &hud_state.scope {
+                    scope.draw(list, canvas);
+                }
                 // En conversation, le jeu retire le HUD : la liste des sujets occupe le bas de
                 // l'écran, là où sont les jauges.
                 if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine && hud_state.choice.is_none()) {

@@ -76,6 +76,7 @@ mod play;
 mod options;
 mod preferences;
 mod saves;
+mod sights;
 mod stealth;
 mod street;
 mod vfs;
@@ -1590,6 +1591,8 @@ struct App {
     hostiles: hostiles::Hostiles,
     /// Accroupi, repéré, cherché.
     stealth: stealth::Stealth,
+    /// L'arme à l'œil.
+    sights: sights::Sights,
     /// Marcher plutôt que courir (Verr. Maj).
     strolling: bool,
     /// Le joueur est mort : sa chute, la caméra qui tourne, puis le rechargement.
@@ -1679,6 +1682,7 @@ impl App {
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
             stealth: Default::default(),
+            sights: Default::default(),
             strolling: false,
             death: None,
             playback: None,
@@ -1861,13 +1865,14 @@ impl App {
         let drawn = player.weapon_out && self.scene.contents.weapons.contains_key(&player.weapon);
         HudState {
             landmarks,
-            hide_reticle: !self.in_control() || self.console.open || message_box.is_some() || name_entry.is_some(),
+            hide_reticle: self.sights.level >= sights::SIGHTED || !self.in_control() || self.console.open || message_box.is_some() || name_entry.is_some(),
             mood,
             enemy,
             location: self.hud_events.location(),
             hits,
             xp: self.hud_events.xp(),
             stealth: self.stealth_label(),
+            scope: self.scope_in_view(),
             weapon_condition: drawn.then_some(1.),
             prompt,
             health: [self.character.health, self.character.max_health],
@@ -2643,6 +2648,7 @@ impl App {
                 let message = self.equip_command(name.as_deref());
                 self.console.print(message);
             }
+            Cmd::Viser => self.sights.held = !self.sights.held,
             Cmd::Tirer => {
                 self.trigger(true);
                 self.trigger(false);
@@ -2789,6 +2795,7 @@ impl App {
     /// la façon dont le jeu verrouille une porte, refuse un terminal, ou remplace l'ouverture d'un
     /// coffre par une réplique.
     fn use_what_is_aimed_at(&mut self) {
+        self.drop_sights();
         let Some(target) = self.aimed.clone() else {
             println!("[Jeu] E : rien sous le réticule.");
             return;
@@ -3566,7 +3573,10 @@ impl App {
             }
             // La touche du jeu d'origine, et celle qu'on cherche instinctivement.
             KeyCode::KeyE => self.use_what_is_aimed_at(),
-            KeyCode::KeyV => self.open_vats(),
+            KeyCode::KeyV => {
+                self.drop_sights();
+                self.open_vats();
+            }
             // R comme dans le jeu : sortir l'arme, ou recharger.
             KeyCode::KeyR if self.in_control() => self.ready_or_reload(),
             // F comme dans le jeu : changer de point de vue.
@@ -3693,7 +3703,9 @@ impl App {
         let up = self.axis(KeyCode::Space, KeyCode::ControlLeft);
         let sprint = self.pressed.contains(&KeyCode::ShiftLeft);
         let jump = self.pressed.contains(&KeyCode::Space);
-        let walk = self.strolling;
+        // On ne court pas l'arme à l'œil.
+        let walk = self.strolling || self.sights.level > 0.5;
+        let sprint = sprint && self.sights.level <= 0.5;
 
         // On normalise le plan horizontal pour ne pas aller plus vite en diagonale.
         let (mut f, mut r) = (forward, right);
@@ -3722,6 +3734,7 @@ impl App {
         }
         let controlled = running && self.in_control();
         let moves = controlled || running && self.playback.is_some();
+        self.tick_sights(dt, controlled);
         if controlled {
             self.saves.tick(dt);
         }
@@ -4278,6 +4291,11 @@ impl ApplicationHandler for App {
                 }
             }
 
+            // Viser : le bouton se tient.
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                self.sights.held = state == ElementState::Pressed && self.mouse_captured && !self.console.open;
+            }
+
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if let Some(chart) = &mut self.menu.chart {
                     chart.dragging = state == ElementState::Pressed && !self.console.open;
@@ -4409,7 +4427,8 @@ impl ApplicationHandler for App {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            let (dx, dy) = self.menu.options.controls.current.motion(dx as f32, dy as f32);
+            let gain = self.aiming_gain();
+            let (dx, dy) = self.menu.options.controls.current.motion(dx as f32 * gain, dy as f32 * gain);
             if let Some(wake) = &mut self.wake {
                 let gain = render::camera::MOUSE_SENSITIVITY;
                 wake.look(-dx * gain, -dy * gain);

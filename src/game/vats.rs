@@ -85,6 +85,15 @@ pub struct Aim {
     pub reach: Option<f32>,
 }
 
+/// Ce qu'ajoute à la dispersion une compétence d'arme encore basse, en degrés : 0,5 à zéro, rien à 100.
+pub(crate) fn clumsiness(data: &EsmContents, weapon: u32, skills: &[u8]) -> Option<f32> {
+    let code = *data.magic.weapon_skills.get(&weapon)?;
+    let rank = SKILLS.iter().position(|s| script::actor_value_code(s.editor_id) == Some(code))?;
+    let skill = f32::from(*skills.get(rank)?);
+    let penalty = data.setting("fGunSpreadSkillBase", 0.5) + skill * data.setting("fGunSpreadSkillMult", -0.005);
+    Some(penalty.max(0.))
+}
+
 impl Aim {
     /// Estimation pour l'arme en main. Le plugin fournit la chance du membre et
     /// celle de l'arme, mais pas la formule de l'exécutable. On déduit du total
@@ -98,11 +107,7 @@ impl Aim {
         if !(3..=9).contains(&gun.anim_type) {
             return None;
         }
-        let code = *data.magic.weapon_skills.get(&weapon)?;
-        let rank = SKILLS.iter().position(|s| script::actor_value_code(s.editor_id) == Some(code))?;
-        let skill = f32::from(*skills.get(rank)?);
-        let penalty = data.setting("fGunSpreadSkillBase", 0.5) + skill * data.setting("fGunSpreadSkillMult", -0.005);
-        let spread = machine.through_perks(point::SPREAD, gun.min_spread + penalty.max(0.), weapon, 0);
+        let spread = machine.through_perks(point::SPREAD, gun.min_spread + clumsiness(data, weapon, skills)?, weapon, 0);
         let degrees = (spread * data.setting("fVATSSpreadMult", 1.1)).clamp(0., 179.);
         let loss = (0.5 * degrees).to_radians().tan() * data.setting("fVATSDistanceFactor", 2.).max(0.);
         loss.is_finite().then_some(Self { weapon, base: f32::from(gun.vats_chance), loss, reach: None })

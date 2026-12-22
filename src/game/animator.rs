@@ -243,6 +243,8 @@ pub enum Action {
     Equip,
     /// Rengainer, une fois.
     Unequip,
+    /// L'arme à l'œil : la pose de visée de la vue subjective.
+    Sight,
 }
 
 impl Action {
@@ -251,6 +253,7 @@ impl Action {
             Action::Aim => "aim",
             Action::Equip => "equip",
             Action::Unequip => "unequip",
+            Action::Sight => "aimis",
         }
     }
 }
@@ -532,7 +535,7 @@ impl Moves {
         let mut actions = HashMap::new();
         for stance in Stance::ARMED {
             let prefix = stance.prefix();
-            for action in [Action::Aim, Action::Equip, Action::Unequip] {
+            for action in [Action::Aim, Action::Equip, Action::Unequip, Action::Sight] {
                 if let Some(clip) = read_clip(vfs, skeleton, &format!(r"{FIRST_PERSON}\{prefix}{}.kf", action.stem())) {
                     actions.insert((stance, action), clip);
                 }
@@ -579,6 +582,11 @@ impl Moves {
     /// Ce corps sait tenir une arme de cette sorte : il a la pose pour viser avec.
     pub fn can_hold(&self, stance: Stance) -> bool {
         self.actions.contains_key(&(stance, Action::Aim))
+    }
+
+    /// La séquence d'une action, si le jeu en a une pour cette arme.
+    pub fn action(&self, stance: Stance, action: Action) -> Option<&Clip> {
+        self.actions.get(&(stance, action))
     }
 
     /// Le temps qu'il faut pour sortir cette arme, ou zéro sans séquence pour le faire.
@@ -795,6 +803,8 @@ pub struct Animator {
     gestures: Vec<Layer>,
     /// Il ne bouge plus de lui-même : inconscient, ou à terre.
     frozen: bool,
+    /// L'arme portée à l'œil, de 0 à 1.
+    sighted: f32,
 }
 
 /// Un geste et la part qu'il prend dans la pose.
@@ -833,6 +843,7 @@ impl Animator {
             stance: Stance::Unarmed,
             out: false,
             aim_time: 0.0,
+            sighted: 0.0,
             action: None,
             once: None,
             gestures: Vec::new(),
@@ -971,6 +982,11 @@ impl Animator {
             self.stance = stance;
         }
         self.out = out;
+    }
+
+    /// Porte l'arme à l'œil : `level` va de 0 (à la hanche) à 1.
+    pub fn sight(&mut self, level: f32) {
+        self.sighted = level.clamp(0.0, 1.0);
     }
 
     /// L'arme est sortie, ou en train de l'être.
@@ -1127,6 +1143,11 @@ impl Animator {
         let mut pose = layers.next().unwrap_or_else(|| rest(skeleton));
         for (&(_, fade), next) in self.leaving.iter().zip(layers) {
             pose = animation::blend(&pose, &next, smooth(fade));
+        }
+        if armed && self.sighted > 0.0 && let Some(clip) = moves.actions.get(&(self.stance, Action::Sight)) {
+            let mut raised = pose.clone();
+            overlay(&mut raised, &clip.sample(skeleton, looped(clip, self.aim_time)), &clip.bones);
+            pose = animation::blend(&pose, &raised, smooth(self.sighted));
         }
         if let Some((action, time)) = self.action {
             if let Some(clip) = moves.actions.get(&(self.stance, action)) {

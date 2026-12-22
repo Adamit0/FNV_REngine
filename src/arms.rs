@@ -153,6 +153,10 @@ impl App {
 
     /// Le chargeur se remplit d'un coup, sans attendre : à l'équipement, et en fin de
     /// rechargement.
+    pub(crate) fn reloading(&self) -> bool {
+        self.trigger.reloading > 0.0
+    }
+
     fn reload_now(&mut self) {
         self.scene.machine.reload();
     }
@@ -243,7 +247,8 @@ impl App {
             true => 1.0 / weapon.shots_per_second,
             false => DEFAULT_INTERVAL,
         } / self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
-        let spread = self.scene.machine.through_perks(point::SPREAD, weapon.min_spread, form, 0);
+        let spread = self.wavering(&weapon, form);
+        let spread = self.scene.machine.through_perks(point::SPREAD, spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
         self.gesture();

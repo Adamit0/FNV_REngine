@@ -22,6 +22,9 @@ use crate::render::effects::Effect;
 /// Où part l'éclair en vue subjective, depuis l'œil : devant, un peu à droite et un peu
 /// plus bas, là où les armes du jeu placent leur bouche à l'écran.
 const MUZZLE: [f32; 3] = [52.0, 7.0, -9.0];
+/// Où il part l'arme à l'œil : dans l'axe, juste sous le guidon, et deux fois plus loin puisque la vue
+/// subjective y éloigne l'arme d'autant.
+const SIGHTED_MUZZLE: [f32; 3] = [104.0, 0.0, -5.0];
 
 /// La gerbe à jouer : son effet, son point, sa normale, et si elle marque la surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,9 +71,15 @@ pub(crate) fn splash(eye: [f32; 3], direction: [f32; 3], distance: f32, stop: St
 impl App {
     /// L'éclair à la bouche de l'arme du joueur.
     pub(crate) fn muzzle_flash(&mut self, eye: [f32; 3], forward: [f32; 3]) {
+        // À travers une lunette, on ne voit pas le bout du canon.
+        if self.scope_in_view().is_some() {
+            return;
+        }
+        let level = self.sights.level;
+        let place: [f32; 3] = std::array::from_fn(|k| MUZZLE[k] + (SIGHTED_MUZZLE[k] - MUZZLE[k]) * level);
         let Some(renderer) = self.renderer.as_mut() else { return };
         let (right, up) = renderer.camera().screen_axes();
-        let at = std::array::from_fn(|k| eye[k] + forward[k] * MUZZLE[0] + right[k] * MUZZLE[1] + up[k] * MUZZLE[2]);
+        let at = std::array::from_fn(|k| eye[k] + forward[k] * place[0] + right[k] * place[1] + up[k] * place[2]);
         renderer.emit(Effect::Muzzle, at, forward);
     }
 

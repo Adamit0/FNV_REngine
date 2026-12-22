@@ -1153,6 +1153,12 @@ pub struct Weapon {
     pub reach: f32,
     /// Ce qu'on en entend (`VNAM`) : 0 bruyante (57 armes du jeu), 1 normale (119), 2 silencieuse (85).
     pub sound_level: u8,
+    /// Le champ de vision en visant (`DNAM`+28), en degrés, ou zéro.
+    pub sight_field: f32,
+    /// Elle a une lunette (0x04), d'origine ou à acheter : voir `scoped` dans la vue subjective.
+    pub scope: bool,
+    /// Elle n'a pas de pose de visée (0x40).
+    pub unsighted: bool,
     /// Dégâts de base d'un projectile.
     pub damage: f32,
     /// Balles par chargeur.
@@ -1172,6 +1178,9 @@ pub struct Weapon {
     pub projectiles: u32,
     /// Dispersion minimale, en degrés (`DNAM`+16).
     pub min_spread: f32,
+    /// Ce qu'elle disperse en plus, tirée à la hanche (`DNAM`+20) : 3° pour le .357, 4° pour la carabine
+    /// d'assaut, rien pour la plupart.
+    pub hip_spread: f32,
     /// Chance de base du V.A.T.S. (DNAM+40), distincte de la compétence de l’attaque spéciale.
     pub vats_chance: u8,
     /// Le bit 3 du second jeu d'indicateurs impose le coût propre à cette arme.
@@ -1208,6 +1217,9 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     Weapon {
         anim_type: byte(dnam, 0),
         reach: float(8),
+        sight_field: float(28).clamp(0.0, 120.0),
+        scope: byte(dnam, 12) & 0x04 != 0,
+        unsighted: byte(dnam, 12) & 0x40 != 0,
         sound_level: u32_subrecord(body, b"VNAM").map_or(1, |level| level.min(2) as u8),
         vats_chance: byte(dnam, 40),
         vats_cost: (byte(dnam, 56) & 8 != 0 && dnam.len() >= 72)
@@ -1221,6 +1233,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         shots_per_second: float(88),
         projectiles: (byte(dnam, 42) as u32).max(1),
         min_spread: float(16),
+        hip_spread: float(20).clamp(0.0, 90.0),
         max_range: float(48),
         reload_time: float(92),
         sound_2d: form(b"XNAM"),
@@ -1597,6 +1610,8 @@ pub struct EsmContents {
     pub actor_values: HashMap<String, ActorValue>,
     /// Aptitudes et traits (`PERK`), par FormID.
     pub perks: HashMap<u32, Perk>,
+    /// Le verre des lunettes (`MOD3`), par FormID d'arme : `interface\HUD\mildotscope.NIF`.
+    pub scopes: HashMap<u32, String>,
     /// Ce que les armes (`WEAP`) disent de leur tir, par FormID. Leur prix et leur poids sont
     /// dans [`EsmContents::items`], comme ceux de tout objet.
     pub weapons: HashMap<u32, Weapon>,
@@ -2907,6 +2922,9 @@ fn parse_sources(
                 }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));
+                    if let Some(scope) = string_subrecord(body, b"MOD3").filter(|m| !m.is_empty()) {
+                        out.scopes.insert(form_id, scope);
+                    }
                 }
                 // Un élément du visage garde aussi sa place parmi les objets de base, où le
                 // corps des personnages va chercher son maillage.

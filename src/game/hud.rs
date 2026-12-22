@@ -179,6 +179,8 @@ pub struct HudState {
     pub xp: Option<Experience>,
     /// Accroupi : « [CACHÉ] », « [DÉTECTÉ] »…
     pub stealth: Option<String>,
+    /// La lunette devant l'œil.
+    pub scope: Option<std::sync::Arc<crate::sights::Scope>>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.

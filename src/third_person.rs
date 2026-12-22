@@ -148,7 +148,14 @@ impl App {
             && self.menu.vats.is_none()
             && matches!(self.player.mode, Mode::FirstPerson)
             && self.wake.is_none();
+        // Derrière une lunette, on ne voit qu'elle.
+        let behind = self.scope_in_view().is_some();
         let Some(renderer) = self.renderer.as_mut() else { return };
+        if behind {
+            self.viewmodel.hide(renderer);
+            self.viewmodel.step(dt);
+            return;
+        }
         if !shown {
             self.viewmodel.hide(renderer);
             return;
@@ -165,6 +172,7 @@ impl App {
         let weapon = self.scene.machine.player().weapon;
         let out = self.scene.machine.player().weapon_out;
         self.viewmodel.arm(renderer, &vfs, &contents, weapon, out);
+        self.viewmodel.sight(self.sights.level);
         self.viewmodel.step(dt);
         let camera = renderer.camera();
         let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);

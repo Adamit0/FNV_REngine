@@ -136,6 +136,8 @@ pub enum Cmd {
     Equiper(Option<String>),
     /// Un coup de détente, comme un clic gauche.
     Tirer,
+    /// Porter l'arme à l'œil, comme en tenant le clic droit, ou la baisser.
+    Viser,
     /// `attendre <secondes>` : laisser passer le temps de jeu, image par image. Entre deux
     /// `--commande`, c'est ce qui laisse l'arme se réarmer et un mort tomber.
     Attendre(f32),
@@ -348,6 +350,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 
         "equipitem" | "equiper" | "equip" => Ok(Cmd::Equiper(args.first().map(|n| n.to_string()))),
         "tirer" | "fire" => Ok(Cmd::Tirer),
+        "viser" | "aim" => Ok(Cmd::Viser),
         "attendre" | "wait" => Ok(Cmd::Attendre(number(0, "la durée")?.clamp(0.0, 60.0))),
         "xp" | "rewardxp" => Ok(Cmd::Experience(number(0, "l'expérience")?.clamp(0.0, 1e6) as i32)),
         "karma" | "rewardkarma" => Ok(Cmd::Karma(number(0, "le karma")?.clamp(-2000.0, 2000.0) as i32)),
@@ -571,6 +574,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
     ("equipitem [objet]", "prendre une arme du sac en main ou enfiler une tenue ; seul, ranger l'arme"),
     ("tirer", "un coup de détente, comme un clic gauche"),
+    ("viser", "porter l'arme à l'œil ou la baisser, comme le clic droit"),
     ("attendre <s>", "laisser passer le temps de jeu, jusqu'à 60 secondes"),
     ("pv <n>", "régler les points de vie du joueur (0 le tue)"),
     ("vue [angle]", "passer à la troisième personne, ou revenir à la vue subjective (F) ; l'angle fait tourner la caméra autour du joueur"),

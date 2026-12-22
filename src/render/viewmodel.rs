@@ -16,13 +16,24 @@ use std::sync::Arc;
 use super::shaders::{self, ModelVertex};
 use super::world::{self, arsenal, Part, Rig};
 use super::{bust, face, CastPart, Renderer};
-use crate::formats::esm::{Actor, EsmContents};
-use crate::formats::nif::NifTransform;
+use crate::formats::esm::{Actor, EsmContents, Weapon};
+use crate::formats::nif::{self, NifTransform};
+use crate::sights::Scope;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : le buste, deux mains, le Pip-Boy et l'arme.
 const SLOTS: usize = 64;
+
+/// Aucune arme n'a encore été assemblée : zéro, lui, veut dire les poings.
+const NO_WEAPON: u32 = u32::MAX;
+
+/// L'arme à l'œil, la main qui tient la carabine est à 8,2 unités et l'image est coupée à 8 : il n'en
+/// restait qu'une lamelle. Deux fois plus loin et deux fois plus grande, elle est la même à l'écran.
+const SIGHT_PUSH: f32 = 2.0;
+
+/// Le nœud d'une arme où passe l'œil qui vise.
+const SIGHT_NODE: &str = "##SightingNode";
 
 /// L'os de l'œil.
 const EYE_BONE: &str = "Camera1st";
@@ -57,7 +68,15 @@ pub struct Viewmodel {
     weapon_parts: usize,
     /// Attaquer et recharger avec l'arme tenue : un seul geste de tir, ou les coups à enchaîner.
     attacks: Vec<Arc<Clip>>,
+    /// Le même tir, l'arme à l'œil (`attack8is`).
+    sighted_attack: Option<Arc<Clip>>,
     blows: usize,
+    /// L'arme portée à l'œil, de 0 à 1, et de combien l'œil doit se déplacer pour passer par
+    /// l'organe de visée.
+    sight: f32,
+    sight_offset: [f32; 3],
+    /// La lunette de l'arme, si elle en a une.
+    scope: Option<Arc<Scope>>,
     /// L'arme dont les séquences sont lues. Rien au départ, et zéro pour les poings.
     ready: Option<u32>,
     reload: Option<Arc<Clip>>,
@@ -87,6 +106,10 @@ impl Viewmodel {
             weapon: 0,
             weapon_parts: 0,
             attacks: Vec::new(),
+            sighted_attack: None,
+            sight: 0.0,
+            sight_offset: [0.0; 3],
+            scope: None,
             blows: 0,
             ready: None,
             reload: None,
@@ -164,9 +187,9 @@ impl Viewmodel {
             }
             shown.push(key);
         }
-        let body = parts.len();
-        parts.extend(weapon_parts(renderer, vfs, contents, rig, self.weapon));
-        self.weapon_parts = parts.len() - body;
+        // L'arme revient au prochain `arm`, qui la croit changée.
+        self.weapon = NO_WEAPON;
+        self.weapon_parts = 0;
         parts.truncate(SLOTS);
 
         let rest = rig.skeleton.to_world(&crate::game::animation::local_pose(&rig.skeleton, &rig.idle, rig.idle.start));
@@ -195,6 +218,10 @@ impl Viewmodel {
             extra.truncate(SLOTS.saturating_sub(self.parts.len()));
             self.weapon_parts = extra.len();
             self.parts.extend(extra);
+            let offset = sight_offset(vfs, contents, rig, weapon, stance);
+            let scope = contents.scopes.get(&weapon).filter(|_| record.is_some_and(|w| scoped(w, offset)));
+            self.scope = scope.and_then(|path| read_scope(vfs, path)).map(Arc::new);
+            self.sight_offset = offset.unwrap_or_default();
             self.skinned = vec![Vec::new(); self.parts.len()];
             self.weapon = weapon;
             self.shown = false;
@@ -210,6 +237,10 @@ impl Viewmodel {
                 .into_iter()
                 .map(Arc::new)
                 .collect();
+            self.sighted_attack = animator::attack_stems(attack)
+                .into_iter()
+                .filter(|_| stance.shoots())
+                .find_map(|stem| clip(format!("{stem}is")));
             self.blows = 0;
             self.reload = record.and_then(|w| clip(format!("reload{}", reload_letter(w.reload_anim))));
             let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
@@ -228,7 +259,8 @@ impl Viewmodel {
     /// Un coup de feu, ou un coup tout court. Rend l'instant où il porte et la durée du geste, si
     /// l'arme est prête.
     pub fn fire(&mut self) -> Option<(f32, f32)> {
-        let clip = self.attacks.get(animator::alternate(self.blows, self.attacks.len())).cloned();
+        let raised = self.sighted_attack.clone().filter(|_| self.sight > 0.5);
+        let clip = raised.or_else(|| self.attacks.get(animator::alternate(self.blows, self.attacks.len())).cloned());
         let (Some(animator), Some(clip)) = (self.animator.as_mut(), clip) else {
             self.pending = Some(Pending::Fire);
             return None;
@@ -244,6 +276,19 @@ impl Viewmodel {
         match (self.animator.as_mut(), self.reload.clone()) {
             (Some(animator), Some(clip)) => animator.perform(clip),
             _ => self.pending = Some(Pending::Reload),
+        }
+    }
+
+    /// La lunette à montrer, quand l'arme en a une.
+    pub fn scope(&self) -> Option<Arc<Scope>> {
+        self.scope.clone()
+    }
+
+    /// Porte l'arme à l'œil, de 0 à 1.
+    pub fn sight(&mut self, level: f32) {
+        self.sight = level;
+        if let Some(animator) = self.animator.as_mut() {
+            animator.sight(level);
         }
     }
 
@@ -277,12 +322,13 @@ impl Viewmodel {
 
         let pose = animator.pose(&rig.moves, self.build, &rig.skeleton);
         let mut world = rig.skeleton.to_world(&pose);
-        let view = view_transform(eye, yaw, pitch, self.eye);
+        let slide = self.sight * self.sight * (3.0 - 2.0 * self.sight);
+        let view = view_transform(eye, yaw, pitch, std::array::from_fn(|a| self.eye[a] + self.sight_offset[a] * slide));
         for bone in world.iter_mut() {
             *bone = NifTransform::combine(&view, bone);
         }
-        let lens = Lens::new(yaw, pitch, eye, fovy, aspect);
-        let sphere = (eye, RADIUS * lens.widen);
+        let lens = Lens::new(yaw, pitch, eye, fovy, aspect).pushed(1.0 + slide * (SIGHT_PUSH - 1.0));
+        let sphere = (eye, RADIUS * lens.widen * lens.push);
         for (number, part) in self.parts.iter().enumerate() {
             world::skin_part(part, rig, &world, &mut self.skinned[number]);
             for vertex in self.skinned[number].iter_mut() {
@@ -380,6 +426,8 @@ struct Lens {
     up: [f32; 3],
     /// Le facteur d'agrandissement des écarts : 2,4 en 16:9 avec un monde à 70°.
     widen: f32,
+    /// De combien tout est éloigné de l'œil, en grandissant d'autant : l'image ne change pas.
+    push: f32,
 }
 
 impl Lens {
@@ -392,7 +440,11 @@ impl Lens {
         // La demi-hauteur du champ des bras, à partir de leur demi-largeur et du format.
         let half_height = (FIRST_PERSON_FOV.to_radians() * 0.5).tan() / aspect.max(0.1);
         let widen = (fovy * 0.5).tan() / half_height;
-        Lens { eye, forward, right, up, widen: widen.max(1.0) }
+        Lens { eye, forward, right, up, widen: widen.max(1.0), push: 1.0 }
+    }
+
+    fn pushed(self, push: f32) -> Lens {
+        Lens { push, ..self }
     }
 
     fn apply(&self, vertex: &mut ModelVertex) {
@@ -400,7 +452,8 @@ impl Lens {
         let d: [f32; 3] = std::array::from_fn(|a| vertex.position[a] - self.eye[a]);
         let (f, r, u) = (dot(d, self.forward), dot(d, self.right), dot(d, self.up));
         let k = self.widen;
-        vertex.position = std::array::from_fn(|a| self.eye[a] + f * self.forward[a] + k * (r * self.right[a] + u * self.up[a]));
+        vertex.position =
+            std::array::from_fn(|a| self.eye[a] + self.push * (f * self.forward[a] + k * (r * self.right[a] + u * self.up[a])));
         // Une normale se transforme par l'inverse transposée : les écarts y sont rétrécis.
         let n = vertex.normal;
         let (f, r, u) = (dot(n, self.forward), dot(n, self.right), dot(n, self.up));
@@ -408,6 +461,34 @@ impl Lens {
         let length = dot(n, n).sqrt().max(1e-6);
         vertex.normal = n.map(|v| v / length);
     }
+}
+
+/// Cette arme se vise à la lunette. Le drapeau 0x04 ne suffit pas : le 9 mm et le fusil à vermines le
+/// portent pour une lunette à acheter, et se visent d'ici là par leur nœud. Les autres sont les armes sans
+/// pose de visée, et celles qui n'ont pas de nœud — le fusil Gauss, La Longue Carabine, l'appareil photo.
+fn scoped(weapon: &Weapon, offset: Option<[f32; 3]>) -> bool {
+    weapon.scope && (weapon.unsighted || offset.is_none())
+}
+
+fn read_scope(vfs: &VirtualFileSystem, path: &str) -> Option<Scope> {
+    Scope::read(&nif::parse(&vfs.read_mesh(path).ok()?).ok()?)
+}
+
+/// Où l'œil passe pour viser avec cette arme, depuis l'os `Camera1st` : de côté et en hauteur seulement,
+/// la distance reste celle de la pose. Rien sans nœud `##SightingNode`.
+fn sight_offset(vfs: &VirtualFileSystem, contents: &EsmContents, rig: &Rig, weapon: u32, stance: Stance) -> Option<[f32; 3]> {
+    let bytes = vfs.read_mesh(&near_model(contents, weapon)?).ok()?;
+    let model = nif::parse_skeleton(&bytes).ok()?;
+    let node = model.find(SIGHT_NODE)?;
+    let rest: Vec<_> = model.bones.iter().map(|bone| bone.rest).collect();
+    let node = model.to_world(&rest)[node];
+    let clip = rig.moves.action(stance, animator::Action::Sight)?;
+    let mut pose: Vec<_> = rig.skeleton.bones.iter().map(|bone| bone.rest).collect();
+    crate::game::animation::overlay(&mut pose, &rig.skeleton, &clip.animation, clip.animation.start);
+    let world = rig.skeleton.to_world(&pose);
+    let eye = world[rig.skeleton.find(EYE_BONE)?].translation;
+    let sight = world[rig.skeleton.find(arsenal::WEAPON_BONE)?].apply_point(node.translation);
+    Some([sight[0] - eye[0], 0.0, sight[2] - eye[2]])
 }
 
 /// La variante vue de près d'une main : `lefthand.nif` devient `lefthand1st.nif` quand le jeu
@@ -434,16 +515,21 @@ fn reload_letter(code: u8) -> char {
 /// Les pièces de l'arme en vue subjective, accrochées à l'os `Weapon`. Le jeu a souvent un
 /// modèle à part pour la vue subjective (`WNAM`), plus détaillé ; à défaut, celui du monde.
 fn weapon_parts(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, rig: &Rig, weapon: u32) -> Vec<Part> {
-    let near = contents
+    let Some(path) = near_model(contents, weapon) else { return Vec::new() };
+    let parts = arsenal::weapon_parts(renderer, vfs, contents, rig, 0, &path);
+    println!("[Joueur] Arme en vue subjective : {} pièce(s) de {path}.", parts.len());
+    parts
+}
+
+/// Le modèle d'une arme vue de près, ou celui de tout le monde.
+fn near_model(contents: &EsmContents, weapon: u32) -> Option<String> {
+    contents
         .weapons
         .get(&weapon)
         .and_then(|w| contents.base_objects.get(&w.first_person))
         .map(|o| o.model.clone())
-        .filter(|m| !m.is_empty());
-    let Some(path) = near.or_else(|| arsenal::weapon_model(contents, weapon)) else { return Vec::new() };
-    let parts = arsenal::weapon_parts(renderer, vfs, contents, rig, 0, &path);
-    println!("[Joueur] Arme en vue subjective : {} pièce(s) de {path}.", parts.len());
-    parts
+        .filter(|m| !m.is_empty())
+        .or_else(|| arsenal::weapon_model(contents, weapon))
 }
 
 #[cfg(test)]
@@ -464,6 +550,33 @@ mod tests {
         // La droite du squelette est la droite de l'écran : regardant vers +Y, c'est +X.
         let right = view.apply_point([10.0, -3.741, 118.0]);
         assert!((right[0] - (eye[0] + 10.0)).abs() < 1e-3, "{right:?}");
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_sights_meet_the_eye_and_every_scope_has_its_image() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let contents = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let rig = Rig::first_person(&vfs).unwrap();
+        let (mut aligned, mut scopes) = (0, 0);
+        for (&form, weapon) in &contents.weapons {
+            let stance = Stance::of_weapon(weapon.anim_type);
+            if !stance.shoots() || near_model(&contents, form).is_none() {
+                continue;
+            }
+            let offset = sight_offset(&vfs, &contents, &rig, form, stance);
+            if scoped(weapon, offset) && let Some(path) = contents.scopes.get(&form) {
+                let scope = read_scope(&vfs, path).unwrap_or_else(|| panic!("{form:08x} : {path}"));
+                assert!(scope.images().all(|image| vfs.exists(image)), "{form:08x} : {scope:?}");
+                scopes += 1;
+            } else if let Some(offset) = offset {
+                // La pose aligne déjà de côté ; seule la hauteur reste à combler.
+                assert!(offset[0].abs() < 1.0 && offset[2].abs() < 6.0, "{form:08x} : {offset:?}");
+                aligned += 1;
+            }
+        }
+        println!("{aligned} armes alignées, {scopes} lunettes");
+        assert!(aligned >= 50 && scopes >= 18, "{aligned} alignées, {scopes} lunettes");
     }
 
     #[test]
