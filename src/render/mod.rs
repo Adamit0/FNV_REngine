@@ -3798,11 +3798,15 @@ impl Renderer {
         self.camera.aspect = width as f32 / height as f32;
         self.write_camera_uniform();
 
-        let cull_total = std::cell::Cell::new(std::time::Duration::ZERO);
+        use std::time::{Duration, Instant};
+
+        // Un rappel par soumission, dans l'ordre de la file. Le canal sert
+        // pour toute la série, y compris si le pilote finit deux images d'un coup.
+        let (send, done) = std::sync::mpsc::channel();
         let run = |renderer: &mut Self| {
-            let t = std::time::Instant::now();
+            let start = Instant::now();
             renderer.cull_and_upload_instances();
-            cull_total.set(cull_total.get() + t.elapsed());
+            let selected = Instant::now();
             let mut encoder = renderer
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mesure") });
@@ -3810,30 +3814,56 @@ impl Renderer {
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
             renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
-            renderer.queue.submit(std::iter::once(encoder.finish()))
+            let commands = encoder.finish();
+            let encoded = Instant::now();
+            renderer.queue.submit(std::iter::once(commands));
+            let send = send.clone();
+            renderer.queue.on_submitted_work_done(move || {
+                let _ = send.send(());
+            });
+            [selected - start, encoded - selected, encoded.elapsed()]
         };
 
         // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
         run(self);
-        self.device.poll(wgpu::Maintain::Wait);
+        self.wait_offscreen(&done);
 
-        cull_total.set(std::time::Duration::ZERO);
-        let start = std::time::Instant::now();
+        // Le processeur et la carte travaillent en parallèle. Isoler les attentes
+        // explicites évite de les imputer à l'encodage. La soumission peut elle
+        // aussi bloquer dans le pilote. Ces durées ne mesurent pas le temps GPU.
+        let mut costs = [Duration::ZERO; 3];
+        let mut wait = Duration::ZERO;
+        let mut peak = (Duration::ZERO, 1);
+        let start = Instant::now();
         // Deux images en vol au plus, comme la chaîne d'affichage du jeu. Sans cette attente, mille
         // images s'empilaient d'un coup dans la file de la carte, qui ne répondait plus à personne.
-        let mut in_flight = std::collections::VecDeque::with_capacity(2);
-        for _ in 0..frames {
-            if in_flight.len() == 2 {
-                let oldest = in_flight.pop_front().expect("la file contient deux images");
-                self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(oldest));
+        for frame in 1..=frames {
+            if frame > 2 {
+                let t = Instant::now();
+                self.wait_offscreen(&done);
+                wait += t.elapsed();
             }
-            in_flight.push_back(run(self));
+            let sample = run(self);
+            for (total, part) in costs.iter_mut().zip(sample) {
+                *total += part;
+            }
+            let work = sample.iter().sum::<Duration>();
+            if work > peak.0 {
+                peak = (work, frame);
+            }
         }
-        self.device.poll(wgpu::Maintain::Wait);
+        let t = Instant::now();
+        for _ in 0..frames.min(2) {
+            self.wait_offscreen(&done);
+        }
+        wait += t.elapsed();
         let elapsed = start.elapsed();
+        let average = |cost: Duration| cost.as_secs_f64() * 1000.0 / f64::from(frames);
+        let [selection, encoding, submit] = costs.map(average);
         println!(
-            "[Mesure] Sélection des instances : {:.2} ms par image ; le reste, c'est l'encodage des commandes de dessin.",
-            cull_total.get().as_secs_f64() * 1000.0 / frames as f64
+            "[Mesure] Temps en ms/image, sélection et envoi {selection:.3}, encodage {encoding:.3}, \
+             soumission {submit:.3}, attente explicite {:.3}. Pic hors attente explicite de {:.3} ms à l'image {}.",
+            average(wait), peak.0.as_secs_f64() * 1000.0, peak.1,
         );
 
         self.camera.aspect = previous_aspect;
