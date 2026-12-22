@@ -123,8 +123,16 @@ impl App {
             *wait -= dt;
             if *wait <= 0.0 {
                 *wait = own;
-                let player = self.scene.machine.player_form();
-                self.act_naturally(idler.reference, player, None, idler.seat);
+                // Celui qui écoute son voisin hoche la tête ou croise les bras : l'arbre du jeu a une
+                // branche pour cela (`NPCListening`).
+                let aside = self.dialogue.as_ref().and_then(|d| d.aside());
+                match aside.filter(|&(_, listener)| listener == idler.reference) {
+                    Some((speaker, listener)) => self.act_naturally(listener, speaker, Some(0), idler.seat),
+                    None => {
+                        let player = self.scene.machine.player_form();
+                        self.act_naturally(idler.reference, player, None, idler.seat);
+                    }
+                }
             }
         }
     }

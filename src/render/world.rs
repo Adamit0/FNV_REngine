@@ -1230,6 +1230,20 @@ impl Cast {
         self.crowd.face(reference, point, dt)
     }
 
+    /// Arrête un habitant pour qu'il parle à un autre : voir [`Crowd::meet`].
+    pub fn meet(&mut self, reference: u32, with: u32, at: [f32; 3], comes: bool) -> bool {
+        self.crowd.meet(reference, with, at, comes, &self.navigation)
+    }
+
+    /// Le plan de marche le mène-t-il jusque-là ?
+    pub fn can_reach(&self, reference: u32, goal: [f32; 3]) -> bool {
+        self.resident(reference).is_some_and(|person| self.crowd.can_reach(person, goal, &self.navigation))
+    }
+
+    pub fn part(&mut self, reference: u32) {
+        self.crowd.part(reference, &self.navigation);
+    }
+
     /// Fait vivre les habitants proches du joueur, et dit combien le sont.
     ///
     /// Deux régimes : la **distribution**, qui réinstalle les géométries et ne se produit que
@@ -1371,7 +1385,9 @@ impl Cast {
                 // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated) && !self.crowd.is_asleep(person);
                 if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
-                    let aim = self.repertoire.gazes.get(&who.reference).and_then(|&at| self.head_position(at));
+                    // Un script d'abord ; sinon, on regarde celui à qui l'on parle.
+                    let watched = self.repertoire.gazes.get(&who.reference).copied().or_else(|| who.company());
+                    let aim = watched.and_then(|at| self.head_position(at));
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
                     self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
                 }

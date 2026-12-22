@@ -241,6 +241,11 @@ impl Cast {
         };
     }
 
+    /// Un script lui fait-il regarder quelque chose ?
+    pub fn gazing(&self, reference: u32) -> bool {
+        self.repertoire.gazes.contains_key(&reference)
+    }
+
     /// Sur quelle place cet habitant est assis, s'il l'est pour de bon.
     pub fn seat_of(&self, reference: u32) -> Option<people::SeatKind> {
         self.seat_kind(self.resident(reference)?)

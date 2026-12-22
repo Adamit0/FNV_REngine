@@ -1281,6 +1281,21 @@ pub struct Package {
     /// Durée de validité en heures, à partir de `hour`. Zéro veut dire « jusqu'à ce qu'il soit
     /// achevé », ce qui pour nous revient à « toute la journée ».
     pub duration: f32,
+    /// Bavarder avec ses voisins est permis pendant qu'on le suit.
+    pub sociable: bool,
+    /// À qui parler, et de quel sujet, pour un paquet de dialogue.
+    pub address: Option<Address>,
+}
+
+/// Ce qu'un paquet de dialogue fait dire (`PTDT` et `PKDD`).
+///
+/// 293 des 332 visent le joueur, et 39 un habitant : les soldats en goguette sur le Strip, Parker qui
+/// arrête Keith. Le visé est parfois celui qui parle : Jerry, au 188, déclame pour lui-même.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Address {
+    pub to: u32,
+    /// Le sujet, ou 0 pour la salutation : le cas de 67 paquets.
+    pub topic: u32,
 }
 
 /// Types de paquet, tels que l'octet de `PKDT` les numérote.
@@ -3834,7 +3849,22 @@ fn parse_package(body: &[u8]) -> Package {
     let hour = schedule.map(|d| d[3] as i8).filter(|&h| (0..24).contains(&h)).map(f32::from);
     let duration = schedule.map_or(0.0, |d| i32_at(d, 4).max(0) as f32);
 
-    Package { kind, place, radius, hour, duration }
+    // Le second mot de `PKDT` coche ce que l'on peut faire en suivant le paquet, et le drapeau général
+    // 0x1000 dit qu'il faut le lire : 2 478 paquets ne le portent pas, dont 241 où ce mot est resté à
+    // 0xCDCD, jamais écrit. Un nom le
+    // confirme : `DefaultSandboxLinkedMarker512NoSleepNoWanderNoChat` a tout coché sauf le bit 1.
+    let sociable = subrecord(body, b"PKDT")
+        .filter(|d| d.len() >= 8 && u32_at(d, 0) & 0x1000 != 0)
+        .is_none_or(|d| d[6] & 0x02 != 0);
+    let address = (kind == package::DIALOGUE)
+        .then(|| subrecord(body, b"PTDT").filter(|d| d.len() >= 8 && i32_at(d, 0) == 0))
+        .flatten()
+        .map(|d| Address {
+            to: u32_at(d, 4),
+            topic: subrecord(body, b"PKDD").filter(|d| d.len() >= 8).map_or(0, |d| u32_at(d, 4)),
+        });
+
+    Package { kind, place, radius, hour, duration, sociable, address }
 }
 
 /// Décode un maillage de navigation (`NAVM`).
@@ -4704,10 +4734,38 @@ mod tests {
             radius: 0.0,
             hour: Some(22.0),
             duration: 10.0,
+            sociable: true,
+            address: None,
         };
         assert!(pack.on_duty(23.0));
         assert!(pack.on_duty(3.0), "l'intervalle passe minuit");
         assert!(!pack.on_duty(12.0));
+    }
+
+    /// Le mot des comportements ne compte que si le paquet dit de le lire.
+    #[test]
+    fn a_package_forbids_chatting_only_when_it_says_so() {
+        let pack = |general: u32, behavior: u16, kind: u8| {
+            let mut body = Vec::new();
+            let mut put = |sig: &[u8; 4], data: &[u8]| {
+                body.extend_from_slice(sig);
+                body.extend_from_slice(&(data.len() as u16).to_le_bytes());
+                body.extend_from_slice(data);
+            };
+            let mut head = general.to_le_bytes().to_vec();
+            head.extend_from_slice(&[kind, 0]);
+            head.extend_from_slice(&behavior.to_le_bytes());
+            put(b"PKDT", &head);
+            put(b"PTDT", &[[0u8; 4], 0x14u32.to_le_bytes(), [0; 4]].concat());
+            put(b"PKDD", &[45f32.to_le_bytes(), 0xD2u32.to_le_bytes()].concat());
+            parse_package(&body)
+        };
+        assert!(pack(0, 0, package::SANDBOX).sociable && pack(0, 0xCDCD, package::SANDBOX).sociable);
+        assert!(!pack(0x1000, 0x1F5, package::SANDBOX).sociable);
+        assert!(pack(0x1000, 0x1F7, package::SANDBOX).sociable);
+        // Un paquet de garde peut porter une cible sans avoir rien à lui dire.
+        assert_eq!(pack(0, 0, package::GUARD).address, None);
+        assert_eq!(pack(0, 0, package::DIALOGUE).address, Some(Address { to: 0x14, topic: 0xD2 }));
     }
 
     /// Une entrée `LVLO` d'une liste de niveau, dans son format de douze octets.

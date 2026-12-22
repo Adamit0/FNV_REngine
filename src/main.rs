@@ -55,6 +55,7 @@
 //! ```
 
 mod acting;
+mod chatter;
 mod arms;
 mod death;
 mod hostiles;
@@ -683,6 +684,13 @@ impl Scene {
                 |reference| machine.furniture_of(reference),
                 |reference| (machine.limp(reference), machine.stride_factor(reference)),
             );
+        }
+    }
+
+    fn cast(&self) -> Option<&render::world::Cast> {
+        match self.here {
+            0 => self.cast.as_ref(),
+            cell => self.interiors.get(&cell).and_then(|mounted| mounted.cast.as_ref()),
         }
     }
 
@@ -1619,6 +1627,8 @@ struct App {
     routine_turn: usize,
     /// Qui a déjà lancé un mot au joueur, et quand.
     passing: passing::Passing,
+    /// Ceux qui se parlent entre eux : voir `chatter`.
+    chatter: chatter::Chatter,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
     greeted: HashMap<u32, u32>,
     /// La cinématique en cours, et la voix qui porte son son.
@@ -1691,6 +1701,7 @@ impl App {
             routine_wait: 0.0,
             routine_turn: 0,
             passing: Default::default(),
+            chatter: Default::default(),
             greeted: HashMap::new(),
             opts,
             window: None,
@@ -2138,6 +2149,7 @@ impl App {
         self.directed.clear();
         self.greeted.clear();
         self.passing = Default::default();
+        self.chatter = Default::default();
         self.routine_hour = f32::NAN;
         if let Some(id) = self.voice.take() {
             self.audio.stop_voice(id);
@@ -2628,6 +2640,10 @@ impl App {
                 });
             }
 
+            Cmd::Aparte(first, second) => {
+                let said = self.introduce_command(first, second);
+                self.console.print(said);
+            }
             Cmd::Cellule(name) => self.enter_command(name.as_deref()),
 
             Cmd::AjouterObjet(name, count) => self.add_item_command(&name, count),
@@ -3926,6 +3942,7 @@ impl App {
             self.tick_growth();
             self.tick_routines(dt);
             self.tick_passing(dt);
+            self.tick_chatter(dt);
             self.tick_announcements();
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.

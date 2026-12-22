@@ -84,6 +84,26 @@ const CORNERING: f32 = 1.5;
 /// au pas en un quart de seconde : à pleine vitesse dès la première image, les pieds glissaient.
 const PICKUP: f32 = 0.45;
 
+/// À quelle distance deux personnes se parlent, en unités : deux mètres (`fAIMinGreetingDistance`).
+pub const TALKING: f32 = 150.0;
+
+/// Un tête-à-tête que personne n'entretient s'arrête de lui-même : le joueur a changé de lieu, ou la
+/// partie a été chargée au milieu d'une phrase.
+const LAPSED: f32 = 0.5;
+
+/// Quelqu'un qui s'est arrêté pour parler à un autre.
+#[derive(Debug, Clone)]
+struct Meeting {
+    /// À qui, par référence, et où il est.
+    with: u32,
+    at: [f32; 3],
+    /// Il va vers l'autre au lieu de l'attendre.
+    comes: bool,
+    /// Où il allait avant de se détourner.
+    goal: Option<[f32; 3]>,
+    left: f32,
+}
+
 /// Ce qu'un habitant fait de son temps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Errand {
@@ -320,6 +340,8 @@ pub struct Person {
     hunting: Option<[f32; 3]>,
     /// L'allure de cette poursuite, en unités par seconde.
     hunt_pace: f32,
+    /// Il s'est arrêté pour parler à quelqu'un.
+    meeting: Option<Meeting>,
     /// Inconscient ou à terre, selon les scripts.
     pub limp: Option<Limp>,
     /// Part de l'allure normale que les jambes permettent encore.
@@ -360,6 +382,7 @@ impl Person {
             seed,
             hunting: None,
             hunt_pace: 0.0,
+            meeting: None,
             limp: None,
             stride: 1.,
             rising: false,
@@ -371,6 +394,11 @@ impl Person {
         self.speed > 0.0
     }
 
+    /// Celui à qui il parle, ou qu'il écoute.
+    pub fn company(&self) -> Option<u32> {
+        self.meeting.as_ref().map(|m| m.with)
+    }
+
     /// Il s'assoit ou se lève : son corps bouge sans qu'il marche.
     pub fn is_settling(&self) -> bool {
         self.sitting.is_some_and(|s| s.stage != SitStage::Seated)
@@ -380,6 +408,7 @@ impl Person {
     /// fait une quête qui l'envoie quelque part. [`Crowd::resume`] le rend à sa journée.
     pub fn direct(&mut self, errand: Errand) {
         self.ordered = true;
+        self.meeting = None;
         self.errand = errand;
         self.path.clear();
         self.at = 0;
@@ -411,6 +440,9 @@ impl Person {
         self.errand = errand;
         self.path.clear();
         self.at = 0;
+        if let Some(meeting) = &mut self.meeting {
+            meeting.goal = None;
+        }
         true
     }
 
@@ -532,6 +564,37 @@ impl Person {
             }
         }
         true
+    }
+
+    /// Le chemin jusqu'à quelqu'un. Lui comme l'autre peuvent se tenir contre un meuble, dans un trou du
+    /// plan de marche : on part du bord et l'on y arrive.
+    fn way_to(&self, nav: &Navigation, at: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+        let edge = |point, yaw| nav.locate(point).map(|_| point).or_else(|| foothold(nav, point, yaw));
+        nav.route(edge(self.position, self.yaw)?, edge(at, 0.0)?)
+    }
+
+    /// Va vers celui à qui il parle, ou l'attend en se tournant vers lui.
+    fn attend(&mut self, nav: &Navigation, pace: f32, dt: f32) {
+        let Some(meeting) = &self.meeting else { return };
+        let to = [meeting.at[0] - self.position[0], meeting.at[1] - self.position[1]];
+        if meeting.comes && to[0].hypot(to[1]) > TALKING && self.at < self.path.len() {
+            self.wait = 0.0;
+            self.walk(nav, pace, dt);
+            return;
+        }
+        self.speed = 0.0;
+        self.turn_to(to[0].atan2(to[1]), dt);
+    }
+
+    /// Prend congé, et retourne où il allait.
+    fn part(&mut self, nav: &Navigation) {
+        let Some(meeting) = self.meeting.take() else { return };
+        if meeting.comes {
+            self.path = meeting.goal.and_then(|goal| nav.route(self.position, goal)).unwrap_or_default();
+            self.at = 0;
+        }
+        // On ne se quitte pas d'un bloc à la dernière syllabe.
+        self.wait = 0.5 + self.phase;
     }
 
     /// Se met en route vers un nouveau but, et dit s'il en a trouvé un.
@@ -713,7 +776,8 @@ impl Crowd {
             SitStage::Entering if sitting.time >= enter => {
                 sitting = Sitting { stage: SitStage::Seated, time: 0.0, ..sitting };
             }
-            SitStage::Seated if sitting.time >= sitting.stay => {
+            // On finit sa phrase avant de se lever.
+            SitStage::Seated if sitting.time >= sitting.stay && self.people[number].meeting.is_none() => {
                 sitting = Sitting { stage: SitStage::Leaving, time: 0.0, ..sitting };
             }
             SitStage::Leaving if sitting.time >= exit => {
@@ -886,6 +950,7 @@ impl Crowd {
             self.people[number].direct(Errand::Still);
         }
         let who = &mut self.people[number];
+        who.meeting = None;
         who.hunting = goal;
         who.hunt_pace = pace;
         if goal.is_none() {
@@ -989,6 +1054,44 @@ impl Crowd {
         person.turn_to(to[0].atan2(to[1]), dt).abs() <= FACING
     }
 
+    /// Arrête l'habitant de cette référence pour qu'il parle à `with`, qui se tient en `at`. À redemander
+    /// à chaque image. `comes` : c'est à lui de faire le chemin. Assis, il ne quitte pas sa place.
+    ///
+    /// Rend `true` quand il est prêt : assez près, arrêté, et tourné vers l'autre s'il est debout.
+    pub fn meet(&mut self, reference: u32, with: u32, at: [f32; 3], comes: bool, nav: &Navigation) -> bool {
+        let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else { return false };
+        let to = [at[0] - who.position[0], at[1] - who.position[1]];
+        match &mut who.meeting {
+            Some(meeting) if meeting.with == with => (meeting.at, meeting.left) = (at, LAPSED),
+            _ => {
+                let goal = who.path.get(who.at..).and_then(|rest| rest.last().copied());
+                let comes = comes && who.sitting.is_none() && to[0].hypot(to[1]) > TALKING;
+                if comes {
+                    who.path = who.way_to(nav, at).unwrap_or_default();
+                    who.at = 0;
+                }
+                who.meeting = Some(Meeting { with, at, comes, goal, left: LAPSED });
+            }
+        }
+        let turn = (to[0].atan2(to[1]) - who.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        match who.sitting {
+            Some(sitting) => sitting.stage == SitStage::Seated,
+            None => who.speed == 0.0 && turn.abs() <= FACING,
+        }
+    }
+
+    /// Peut-il marcher jusqu'à cette personne-là ?
+    pub fn can_reach(&self, number: usize, at: [f32; 3], nav: &Navigation) -> bool {
+        self.people[number].sitting.is_none() && self.people[number].way_to(nav, at).is_some()
+    }
+
+    /// Lui fait prendre congé.
+    pub fn part(&mut self, reference: u32, nav: &Navigation) {
+        if let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) {
+            who.part(nav);
+        }
+    }
+
     pub fn people(&self) -> &[Person] {
         &self.people
     }
@@ -1001,7 +1104,7 @@ impl Crowd {
         let hour = self.hour;
         let who = &mut self.people[number];
         (who.position, who.yaw) = (position, yaw);
-        (who.ground, who.rejoin, who.hunting) = (None, None, None);
+        (who.ground, who.rejoin, who.hunting, who.meeting) = (None, None, None, None);
         (who.speed, who.wait) = (0.0, 0.0);
         who.path.clear();
         who.at = 0;
@@ -1129,12 +1232,31 @@ impl Crowd {
                 person.speed = 0.0;
                 continue;
             }
+            if let Some(meeting) = &mut person.meeting {
+                meeting.left -= dt;
+                if meeting.left <= 0.0 {
+                    person.part(nav);
+                }
+            }
             if self.settle(number, dt) {
                 continue;
             }
             if let Some(goal) = self.people[number].hunting {
                 let person = &mut self.people[number];
                 person.hunt(nav, goal, person.hunt_pace, dt);
+                walking += person.is_walking() as usize;
+                continue;
+            }
+            if self.people[number].meeting.is_some() {
+                // Celui qui se déplace regagne d'abord le plan de marche, s'il était contre un meuble.
+                let person = &self.people[number];
+                let astray = person.ground.is_none() && person.heading_to.is_none() && person.meeting.as_ref().is_some_and(|m| m.comes);
+                if astray && self.stride(number, nav, pace, dt) {
+                    walking += self.people[number].is_walking() as usize;
+                    continue;
+                }
+                let person = &mut self.people[number];
+                person.attend(nav, pace, dt);
                 walking += person.is_walking() as usize;
                 continue;
             }
@@ -1332,6 +1454,49 @@ mod tests {
         assert!(crowd.people[0].sitting.is_none() && crowd.people[0].package() == 0);
         crowd.resume(7);
         assert_eq!((crowd.people[0].package(), crowd.people[0].hunting), (3, None));
+    }
+
+    /// Il rejoint son voisin à travers la pièce, s'arrête à portée de voix, face à lui, puis reprend la
+    /// route qu'il avait quittée. Que personne ne lui redemande de rester, et il repart de lui-même.
+    #[test]
+    fn two_neighbours_meet_face_to_face_then_go_their_ways() {
+        use crate::formats::esm::{NavMesh, NavTriangle};
+        let floor = NavMesh {
+            cell: 1, worldspace: 0, grid: None,
+            vertices: vec![[-900.0, -900.0, 0.0], [900.0, -900.0, 0.0], [900.0, 900.0, 0.0], [-900.0, 900.0, 0.0]],
+            triangles: vec![
+                NavTriangle { corners: [0, 1, 2], neighbours: [-1, -1, 1] },
+                NavTriangle { corners: [0, 2, 3], neighbours: [0, -1, -1] },
+            ],
+        };
+        let nav = Navigation::build(&[&floor]);
+        let mut crowd = crowd_along_x(2, 600.0);
+        (crowd.people[0].reference, crowd.people[1].reference) = (7, 8);
+        // Le premier était en route pour le nord.
+        crowd.direct(7, Some([0.0, 800.0, 0.0]), &nav);
+        let mut minute = |crowd: &mut Crowd, talk: bool, seconds: usize| {
+            let mut ready = false;
+            for _ in 0..seconds * 60 {
+                if talk {
+                    let at = [crowd.people[0].position, crowd.people[1].position];
+                    ready = [crowd.meet(7, 8, at[1], true, &nav), crowd.meet(8, 7, at[0], false, &nav)] == [true; 2];
+                }
+                crowd.stir(&nav, [0.0; 3], 12.0, 85.0, 1.0 / 60.0);
+            }
+            ready
+        };
+        minute(&mut crowd, false, 1);
+        assert!(!minute(&mut crowd, true, 2), "il marche encore");
+        assert!(minute(&mut crowd, true, 8));
+        let [a, b] = [0, 1].map(|n| (crowd.people[n].position, crowd.people[n].yaw));
+        assert!(distance(a.0, b.0) <= TALKING && b.0 == [600.0, 0.0, 0.0]);
+        assert!((a.1 - b.1).cos() < -0.8, "dos à dos ou côte à côte : {} et {}", a.1, b.1);
+        assert_eq!(crowd.people[0].company(), Some(8));
+
+        minute(&mut crowd, false, 1);
+        assert_eq!(crowd.people[0].company(), None);
+        minute(&mut crowd, false, 14);
+        assert!(distance(crowd.people[0].position, [0.0, 800.0, 0.0]) <= ARRIVED, "{:?}", crowd.people[0].position);
     }
 
     #[test]
