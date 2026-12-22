@@ -305,6 +305,7 @@ impl Extras {
                     ("F", "Changer de vue"),
                     ("Espace", "Sauter"),
                     ("Maj", "Courir"),
+                    ("Ctrl", "S'accroupir"),
                     ("F5", "Sauvegarde rapide"),
                     ("F9", "Chargement rapide"),
                 ]

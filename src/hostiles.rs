@@ -184,17 +184,17 @@ impl App {
         let player = self.scene.machine.player_form();
         // En vol libre, le joueur n'est plus une cible : c'est un outil de mise au point.
         let exposed = self.player.mode == Mode::FirstPerson && self.character.health > 0.0;
-        let chest = {
-            let feet = self.player.feet;
-            [feet[0], feet[1], feet[2] + self.scene.movement.eye_height * 0.75]
-        };
+        let chest = self.chest();
         let residents = self.residents();
 
         self.hostiles.look -= dt;
         if exposed && self.hostiles.look <= 0.0 {
             self.hostiles.look = LOOK_EVERY;
-            let watchers = self.onlookers().into_iter().collect();
-            self.scene.machine.set_watchers(watchers);
+            self.measure_light();
+            let watchers: HashSet<u32> = self.onlookers().into_iter().collect();
+            self.judge_alert(&watchers);
+            let sneaking = self.stealth.on;
+            self.scene.machine.set_watchers(watchers.clone());
             for &(reference, feet) in &residents {
                 let machine = &self.scene.machine;
                 if self.hidden.contains(&reference)
@@ -203,6 +203,7 @@ impl App {
                     || !machine.hostile_to_player(reference)
                     || distance(feet, chest) > SIGHT
                     || !self.in_sight(raise(feet), chest)
+                    || sneaking && !watchers.contains(&reference)
                 {
                     continue;
                 }
@@ -217,8 +218,9 @@ impl App {
             // Pas ici : il se battra quand on le retrouvera.
             let Some(&(_, feet)) = residents.iter().find(|(r, _)| *r == actor) else { continue };
             still.insert(actor);
+            let sought = if target == player && exposed { self.seek(actor, dt) } else { Ok(None) };
             let aim = match target == player {
-                true => exposed.then_some(chest),
+                true => exposed.then_some(chest).and_then(|chest| Some(sought.ok()?.unwrap_or(chest))),
                 false => residents
                     .iter()
                     .find(|(r, _)| *r == target)
@@ -237,7 +239,8 @@ impl App {
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
             let reach = flat(feet, aim) <= attack.reach && (aim[2] - feet[2]).abs() <= CLIMB;
-            if reach && self.in_sight(raise(feet), aim) {
+            let blind = matches!(sought, Ok(Some(_)));
+            if !blind && reach && self.in_sight(raise(feet), aim) {
                 if self.hostiles.chasing.remove(&actor)
                     && let Some(cast) = self.scene.cast_here()
                 {
@@ -259,7 +262,10 @@ impl App {
                 // La cible bouge : le but de la poursuite la suit à chaque image.
                 self.hostiles.chasing.insert(actor);
                 // Le but est aux pieds de la cible, pas à son torse.
-                let ground = if target == player { self.player.feet[2] } else { aim[2] - EYE };
+                let ground = match target == player {
+                    true => aim[2] - (chest[2] - self.player.feet[2]),
+                    false => aim[2] - EYE,
+                };
                 let goal = [aim[0], aim[1], ground];
                 if let Some(cast) = self.scene.cast_here() {
                     cast.hunt(actor, Some(goal));
@@ -267,6 +273,7 @@ impl App {
             }
         }
         self.tick_claimants(&residents, chest, exposed, dt);
+        self.forget_searches(&still);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
         self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));
         let gone: Vec<u32> = self.hostiles.chasing.iter().filter(|a| !still.contains(a)).copied().collect();
@@ -325,8 +332,7 @@ impl App {
         if self.player.mode != Mode::FirstPerson {
             return Vec::new();
         }
-        let feet = self.player.feet;
-        let chest = [feet[0], feet[1], feet[2] + self.scene.movement.eye_height * 0.75];
+        let chest = self.chest();
         let cast = match self.scene.here {
             0 => self.scene.cast.as_ref(),
             cell => self.scene.interiors.get(&cell).and_then(|m| m.cast.as_ref()),
@@ -337,11 +343,14 @@ impl App {
             .into_iter()
             .filter(|&(who, at, yaw)| {
                 let far = distance(at, chest);
-                far <= SIGHT
-                    && !self.hidden.contains(&who)
-                    && (far <= HEARING || in_field(at, yaw, chest))
-                    && self.scene.machine.can_act(who)
-                    && self.in_sight(raise(at), chest)
+                if far > SIGHT || self.hidden.contains(&who) || !self.scene.machine.can_act(who) {
+                    return false;
+                }
+                let facing = in_field(at, yaw, chest);
+                match self.stealth.on {
+                    true => self.gives_away(far, facing, self.in_sight(raise(at), chest)),
+                    false => (far <= HEARING || facing) && self.in_sight(raise(at), chest),
+                }
             })
             .map(|(who, at, _)| (distance(at, chest), who))
             .collect();

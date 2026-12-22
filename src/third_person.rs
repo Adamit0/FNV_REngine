@@ -67,6 +67,7 @@ impl App {
             && self.menu.vats.is_none()
             && matches!(self.player.mode, Mode::FirstPerson)
             && self.wake.is_none();
+        let stature = self.stature();
         let renderer = self.renderer.as_mut()?;
         let machine = &self.scene.machine;
         let values = &machine.player().values;
@@ -107,6 +108,7 @@ impl App {
         };
         // La caméra peut tourner autour du joueur : le corps, lui, regarde où il regardait.
         let body = played.unwrap_or(yaw - self.orbit);
+        self.avatar.crouch(&vfs, self.stealth.level);
         self.avatar.step(velocity, body, dt);
         self.avatar.show(renderer, feet, body);
         if played.is_some() {
@@ -118,7 +120,7 @@ impl App {
         }
 
         // Le pivot : la nuque. La caméra recule dans l'axe du regard, puis s'écarte vers la droite.
-        let pivot = [feet[0], feet[1], feet[2] + self.avatar.head_height * 0.92];
+        let pivot = [feet[0], feet[1], feet[2] + self.avatar.head_height * 0.92 * stature];
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
         let (sin_pitch, cos_pitch) = pitch.sin_cos();
         let back = [-cos_yaw * cos_pitch, -sin_yaw * cos_pitch, -sin_pitch];

@@ -840,6 +840,8 @@ impl Machine {
             289 => of(self.combat_target(who).is_some()),
             // GetDetected.
             45 => of(self.detects(who, a)),
+            // IsSneaking.
+            286 => of(self.is_sneaking(who)),
             74 => self.global_value(a),
             // Les quêtes.
             56 => of(quest(self).running),

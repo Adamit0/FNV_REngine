@@ -30,6 +30,9 @@ const RADIUS: f32 = 110.0;
 /// Le corps du joueur. Voir le module.
 pub struct Avatar {
     rig: Option<Rig>,
+    /// Les séquences accroupies, lues la première fois qu'il se baisse, et où en est ce mouvement.
+    sneaking: Option<animator::Moves>,
+    crouch: f32,
     parts: Vec<Part>,
     skinned: Vec<Vec<ModelVertex>>,
     animator: Option<Animator>,
@@ -65,6 +68,8 @@ impl Avatar {
         Self {
             fall: 0.0,
             rig: None,
+            sneaking: None,
+            crouch: 0.0,
             parts: Vec::new(),
             skinned: Vec::new(),
             animator: None,
@@ -270,6 +275,14 @@ impl Avatar {
         self.fall = progress.clamp(0.0, 1.0);
     }
 
+    /// Baisse le corps : `level` va de 0 (debout) à 1 (accroupi).
+    pub fn crouch(&mut self, vfs: &VirtualFileSystem, level: f32) {
+        self.crouch = level.clamp(0.0, 1.0);
+        if self.crouch > 0.0 && self.sneaking.is_none() {
+            self.sneaking = self.rig.as_ref().map(|rig| animator::Moves::load_sneaking(vfs, &rig.skeleton));
+        }
+    }
+
     /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
     /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
     pub fn step(&mut self, velocity: [f32; 3], yaw: f32, dt: f32) {
@@ -289,7 +302,8 @@ impl Avatar {
         };
         self.last_yaw = Some(yaw);
         let motion = Motion { speed: ahead.hypot(left), heading: left.atan2(ahead), turn: turned / dt };
-        animator.step(&rig.moves, self.build, motion, dt);
+        let moves = self.sneaking.as_ref().filter(|_| self.crouch > 0.5).unwrap_or(&rig.moves);
+        animator.step(moves, self.build, motion, dt);
     }
 
     /// Montre le corps debout en `feet`, face au cap `yaw` (radians, depuis +X vers +Y).
@@ -309,7 +323,15 @@ impl Avatar {
             }
         };
 
-        let pose = animator.pose(&rig.moves, self.build, &rig.skeleton);
+        let pose = match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
+            Some(low) if self.crouch >= 1.0 => animator.pose(low, self.build, &rig.skeleton),
+            Some(low) => crate::game::animation::blend(
+                &animator.pose(&rig.moves, self.build, &rig.skeleton),
+                &animator.pose(low, self.build, &rig.skeleton),
+                self.crouch,
+            ),
+            None => animator.pose(&rig.moves, self.build, &rig.skeleton),
+        };
         let world = rig.skeleton.to_world(&pose);
         // Les personnages sont rangés face au +Y de leur modèle, et le lacet des références tourne
         // dans le sens des aiguilles d'une montre : pour regarder vers `yaw`, mesuré depuis +X

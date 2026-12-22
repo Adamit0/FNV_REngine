@@ -247,6 +247,7 @@ impl App {
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
         self.gesture();
+        self.make_noise(weapon.sound_level);
         self.muzzle_flash(eye, forward);
 
         let player = self.scene.machine.player_form();
@@ -306,7 +307,7 @@ impl App {
         // Le coup suivant attend au moins que celui-ci ait porté.
         self.trigger.cooldown = (pace / speed).max(hit + 0.05);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
-        let chest = [self.player.feet[0], self.player.feet[1], self.player.feet[2] + self.scene.movement.eye_height * 0.75];
+        let chest = self.chest();
         self.audio.play_at(sound, chest);
     }
 
@@ -319,7 +320,7 @@ impl App {
         let own = if weapon.reach > 0.0 { weapon.reach } else { 1.0 };
         let reach = self.scene.contents.setting("fCombatDistance", BLOW_REACH) * own;
         let feet = self.player.feet;
-        let head = [feet[0], feet[1], feet[2] + self.scene.movement.eye_height];
+        let head = [feet[0], feet[1], feet[2] + self.scene.movement.eye_height * self.stature()];
         let machine = &self.scene.machine;
         let near: Vec<_> = self
             .residents()

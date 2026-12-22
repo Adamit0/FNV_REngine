@@ -198,6 +198,7 @@ pub enum Func {
     ClearOwnership,
     SendTrespassAlarm,
     GetDetected,
+    IsSneaking,
 
     // --- Les armes du joueur. ---
     IsWeaponOut,
@@ -406,6 +407,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("clearownership", Func::ClearOwnership, Support::Kept),
     ("sendtrespassalarm", Func::SendTrespassAlarm, Support::Kept),
     ("getdetected", Func::GetDetected, Support::Kept),
+    ("issneaking", Func::IsSneaking, Support::Kept),
     // `Do` ouvre une boucle `do … while` de NVSE, que l'analyseur ne reconnaît pas encore et
     // traite comme un appel. La nommer ici évite qu'elle passe pour une fonction manquante — mais
     // c'est bien l'analyseur qu'il faudra étendre, pas cette table.

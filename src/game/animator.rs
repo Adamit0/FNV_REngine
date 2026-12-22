@@ -498,6 +498,33 @@ impl Moves {
         Moves { clips, armed, actions, upper: upper_body(skeleton) }
     }
 
+    /// Les séquences accroupies : pas, pivots et repos (`sneakmtforward.kf`…), et la visée de chaque
+    /// arme (`sneak1hpaim.kf`). Elles sont toutes à la racine, pour l'homme seulement ; seul le lance-
+    /// flammes et ses semblables (`2hh`) ont leurs propres pas.
+    pub fn load_sneaking(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Moves {
+        let read = |stem: String| read_clip(vfs, skeleton, &format!(r"{ACTIONS}\sneak{stem}.kf"));
+        let mut moves = Moves { upper: upper_body(skeleton), ..Moves::default() };
+        for group in Group::ALL {
+            if let Some(clip) = read(format!("mt{}", group.stem())) {
+                moves.clips.insert((Build::Male, group), clip);
+            }
+            for stance in Stance::ARMED {
+                // Le repos armé est la visée ; `sneak1hmidle` est celui de l'arme rangée.
+                if group != Group::Idle && let Some(clip) = read(format!("{}{}", stance.prefix(), group.stem())) {
+                    moves.armed.insert((stance, group), clip);
+                }
+            }
+        }
+        for stance in Stance::ARMED {
+            for action in [Action::Aim, Action::Equip, Action::Unequip] {
+                if let Some(clip) = read(format!("{}{}", stance.prefix(), action.stem())) {
+                    moves.actions.insert((stance, action), clip);
+                }
+            }
+        }
+        moves
+    }
+
     /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer et
     /// rengainer. Pas de pas ni de pivots : la vue subjective ne montre pas les jambes, et le
     /// jeu n'en a pas dans ce dossier.
@@ -1317,6 +1344,27 @@ mod tests {
         assert_eq!([0, 1, 2].map(|n| alternate(n, 3)), [0, 2, 1]);
         assert_eq!(alternate(5, 1), 0);
         assert_eq!([80, 50, 38, 255].map(own_swing), [Some("attackspin"), Some("attack5"), Some("attack3"), None]);
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_sneaking_lowers_the_head() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
+        let (moves, sneak) = (Moves::load(&vfs, &skeleton), Moves::load_sneaking(&vfs, &skeleton));
+        assert_eq!(sneak.len(), 11);
+        for stance in Stance::ARMED {
+            assert!(sneak.can_hold(stance), "{stance:?}");
+        }
+        let head = skeleton.find("Bip01 Head").unwrap();
+        let height = |moves: &Moves| {
+            let pose = Animator::new(moves, Build::Male, 0.0).pose(moves, Build::Male, &skeleton);
+            skeleton.to_world(&pose)[head].translation[2]
+        };
+        let (up, down) = (height(&moves), height(&sneak));
+        println!("tête : debout {up:.1}, accroupi {down:.1}, rapport {:.3}", down / up);
+        println!("allures : {:?}", Group::ALL.map(|g| (g, sneak.get(Build::Male, g).unwrap().pace.round())));
+        assert!((down / up - crate::stealth::CROUCHED).abs() < 0.02);
     }
 
     #[test]

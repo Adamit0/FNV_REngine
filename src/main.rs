@@ -76,6 +76,7 @@ mod play;
 mod options;
 mod preferences;
 mod saves;
+mod stealth;
 mod street;
 mod vfs;
 
@@ -584,7 +585,7 @@ CONTRÔLES
   F2                 capture d'écran (screenshot.png)
   F5 / F9            sauvegarde rapide / chargement rapide REngine
 
-  à pied             Espace saute, Ctrl marche, Maj court vite
+  à pied             Espace saute, Ctrl s'accroupit, Verr. Maj marche, Maj court vite
   en vol libre       Espace / Ctrl monte et descend, Maj accélère,
                      molette règle la vitesse"#;
 
@@ -1587,6 +1588,10 @@ struct App {
     trigger: arms::Trigger,
     /// Les habitants qui se battent : leur arme, leur cadence, leur poursuite.
     hostiles: hostiles::Hostiles,
+    /// Accroupi, repéré, cherché.
+    stealth: stealth::Stealth,
+    /// Marcher plutôt que courir (Verr. Maj).
+    strolling: bool,
     /// Le joueur est mort : sa chute, la caméra qui tourne, puis le rechargement.
     death: Option<death::Death>,
     /// Les attaques du V.A.T.S. en train de se jouer, la vue prêtée à cet écran, et les caméras déjà
@@ -1673,6 +1678,8 @@ impl App {
             mirror_parts: None,
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
+            stealth: Default::default(),
+            strolling: false,
             death: None,
             playback: None,
             focus: None,
@@ -1860,6 +1867,7 @@ impl App {
             location: self.hud_events.location(),
             hits,
             xp: self.hud_events.xp(),
+            stealth: self.stealth_label(),
             weapon_condition: drawn.then_some(1.),
             prompt,
             health: [self.character.health, self.character.max_health],
@@ -3565,6 +3573,8 @@ impl App {
             KeyCode::KeyF if self.in_control() => {
                 self.toggle_view();
             }
+            KeyCode::ControlLeft if self.in_control() => self.toggle_sneaking(),
+            KeyCode::CapsLock => self.strolling = !self.strolling,
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -3683,7 +3693,7 @@ impl App {
         let up = self.axis(KeyCode::Space, KeyCode::ControlLeft);
         let sprint = self.pressed.contains(&KeyCode::ShiftLeft);
         let jump = self.pressed.contains(&KeyCode::Space);
-        let walk = self.pressed.contains(&KeyCode::ControlLeft);
+        let walk = self.strolling;
 
         // On normalise le plan horizontal pour ne pas aller plus vite en diagonale.
         let (mut f, mut r) = (forward, right);
@@ -3752,6 +3762,7 @@ impl App {
         // Remplis pendant que le renderer est emprunté, consommés après : la machine à scripts a
         // besoin de `&mut self`, que l'emprunt interdit.
         let mut script_frame = None;
+        let (stealth, stature) = (self.stealth.level, self.stature());
         if let Some(renderer) = self.renderer.as_mut().filter(|_| running) {
             match self.player.mode {
                 // Vol libre : la caméra se déplace elle-même, dans l'axe du regard, et la
@@ -3775,6 +3786,12 @@ impl App {
                     let mut movement = self.scene.movement.clone();
                     movement.walk *= haste;
                     movement.run *= haste;
+                    if stealth > 0.5 {
+                        let slow = self.scene.contents.setting("fMoveSneakMult", 0.57);
+                        movement.walk *= slow;
+                        movement.run *= slow;
+                    }
+                    movement.eye_height *= stature;
                     let eye = self.player.step(
                         ground,
                         self.scene.solid(),
@@ -3921,6 +3938,7 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+            self.tick_stealth(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);
             self.tick_growth();
@@ -3950,7 +3968,7 @@ impl App {
                 travelled: if walking { travelled } else { 0.0 },
                 on_ground: self.player.on_ground,
                 sprinting: sprint,
-                sneaking: walk,
+                sneaking: self.stealth.on,
                 material: self.scene.relief().and_then(|relief| relief.material_at(feet[0], feet[1])),
             };
             // Les pas des habitants, posés par leurs séquences de marche pendant l'image.

@@ -177,6 +177,8 @@ pub struct HudState {
     pub hits: Vec<Hit>,
     pub location: Option<Message>,
     pub xp: Option<Experience>,
+    /// Accroupi : « [CACHÉ] », « [DÉTECTÉ] »…
+    pub stealth: Option<String>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.
@@ -201,6 +203,8 @@ pub struct Hud {
     messages: Option<Messages>,
     reminder: Option<Panel>,
     subtitles: Option<(TileId, Option<TileId>)>,
+    /// Le cadre de la discrétion et son texte.
+    sneak: Option<(TileId, TileId)>,
 }
 
 struct Info {
@@ -243,9 +247,11 @@ const METER_WIDTH: f32 = 296.0;
 /// Les graduations font 8 pixels : une jauge n'en montre que des entières.
 const TICK_WIDTH: f32 = 8.0;
 
+/// La largeur du cadre de la discrétion, dans le fichier du jeu.
+const SNEAK_WIDTH: f32 = 356.0;
+
 /// Les blocs du HUD que le moteur laisse cachés : voir [`Hud::build`].
-const HIDDEN: [&str; 12] = [
-    "SneakMeter",
+const HIDDEN: [&str; 11] = [
     "BreathMeter",
     "Hokeys",
     "RadiationMeter",
@@ -374,8 +380,17 @@ impl Hud {
             (rect, text)
         });
 
+        // La discrétion : un cadre de 356 sur 34 que le fichier laisse vide, en haut au milieu.
+        let sneak = tiles.find(root, "SneakMeter").and_then(|rect| {
+            tiles.set(rect, "locus", true);
+            let text = tiles.instantiate(rect, "template_justify_center_text")?;
+            tiles.set(text, "x", SNEAK_WIDTH * 0.5);
+            tiles.set(text, "alpha", 255.0);
+            Some((rect, text))
+        });
+
         let reminder = Panel::build(tiles, root);
-        Self { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles }
+        Self { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles, sneak }
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
@@ -461,6 +476,14 @@ impl Hud {
             let lines = self.messages.as_ref().and_then(|m| m.text)
                 .filter(|_| state.message.is_some()).map_or(0., |t| tiles.num(t, "height"));
             panel.update(tiles, state.reminder.as_ref(), [margin[0], margin[1] + (lines - 164.).max(0.)]);
+        }
+        if let Some((rect, text)) = self.sneak {
+            tiles.set(rect, "x", (screen.width - SNEAK_WIDTH) * 0.5);
+            tiles.set(rect, "y", margin[1] + 6.);
+            for tile in [rect, text] {
+                tiles.set(tile, "visible", state.stealth.is_some());
+            }
+            tiles.set(text, "string", state.stealth.as_deref().unwrap_or_default());
         }
         if let Some((rect, text)) = self.subtitles {
             tiles.set(rect, "x", (screen.width - SUBTITLE_WIDTH) * 0.5);

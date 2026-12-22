@@ -102,7 +102,7 @@ pub struct Input {
     pub jump: bool,
     /// Course rapide (Maj).
     pub sprint: bool,
-    /// Marche (Ctrl) : la vitesse lente du jeu, au lieu de la course par défaut.
+    /// Marche (Verr. Maj) : la vitesse lente du jeu, au lieu de la course par défaut.
     pub walk: bool,
 }
 

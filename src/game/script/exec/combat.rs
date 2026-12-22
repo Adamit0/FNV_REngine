@@ -22,7 +22,14 @@ pub(super) struct Combat {
     /// Qui se bat contre qui : l'acteur, et sa cible. Le joueur n'y figure jamais comme
     /// acteur — il se bat quand il tire.
     fighting: HashMap<u32, u32>,
+    /// La dernière attaque furtive : sa victime, et quand.
+    ambush: Option<(u32, f32)>,
+    /// Ce que le jeu en dit, avant et après le multiplicateur.
+    ambush_text: [String; 2],
 }
+
+/// Combien de temps après une attaque furtive sa victime n'est plus surprise.
+const STARTLED: f32 = 2.0;
 
 impl Combat {
     pub(super) fn new(esm: &EsmContents) -> Self {
@@ -40,6 +47,11 @@ impl Combat {
             deaths: VecDeque::new(),
             executing: false,
             fighting: HashMap::new(),
+            ambush: None,
+            ambush_text: [
+                esm.text("sSuccessfulSneakAttackMain", "Attaque furtive - ").to_string(),
+                esm.text("sSuccessfulSneakAttackEnd", "X : dégâts !").to_string(),
+            ],
         }
     }
 }
@@ -164,8 +176,33 @@ impl Machine {
         if attacker == self.player_form {
             damage = damage * self.weapon_skill_factor(weapon) + self.brawn(weapon);
             damage = self.through_perks(super::point::WEAPON_DAMAGE, damage, weapon, target);
+            damage *= self.surprise(target, weapon);
         }
         self.apply_damage(target, attacker, damage)
+    }
+
+    /// Le multiplicateur d'une attaque furtive, ou 1. `fCombatDamageBonusSneakingMult` vaut 2 dans le
+    /// plugin ; son pendant pour le corps à corps n'y est pas, et 5 est la valeur que le jeu documente.
+    /// Tous les projectiles d'une même décharge en profitent, le coup suivant non.
+    fn surprise(&mut self, target: u32, weapon: u32) -> f32 {
+        if !self.is_sneaking(self.player_form) || self.detects(target, self.player_form) || !self.can_act(target) {
+            return 1.0;
+        }
+        let melee = (1.0..=3.0).contains(&self.weapon_kind(weapon));
+        let setting = |name: &str, fallback| self.settings.get(name).copied().unwrap_or(fallback);
+        let by = match melee {
+            true => setting("fcombatdamagebonusmeleesneakingmult", 5.0),
+            false => setting("fcombatdamagebonussneakingmult", 2.0),
+        };
+        match self.combat.ambush {
+            Some((who, at)) if who == target && at == self.clock => return by,
+            Some((who, at)) if who == target && self.clock - at < STARTLED => return 1.0,
+            _ => {}
+        }
+        self.combat.ambush = Some((target, self.clock));
+        let [before, after] = &self.combat.ambush_text;
+        self.effects.push(Effect::Message(format!("{before}{by}{after}")));
+        by
     }
 
     /// Un coup porté par un habitant : son arme, ou ses crocs quand `weapon` vaut 0, avec les
@@ -699,6 +736,24 @@ mod tests {
             );
             assert_eq!(m.player().xp, xp);
         }
+    }
+
+    #[test]
+    fn a_sneak_attack_hurts_more_and_only_by_surprise() {
+        let blow = |sneaking: bool, seen: bool, melee: bool| {
+            let mut m = fixture(npc(), "scn CombatTest\nshort n\nbegin OnHit\nset n to 1\nend");
+            let p = m.player_form();
+            m.weapon_specs.entry(GUN).or_default().0 = if melee { 1 } else { 3 };
+            m.set_sneaking(sneaking);
+            m.set_watchers(seen.then_some(TARGET).into_iter().collect());
+            (m.surprise(TARGET, GUN), m.surprise(TARGET, GUN), { m.clock += 0.5; m.surprise(TARGET, GUN) }, p)
+        };
+        let (first, pellet, next, _) = blow(true, false, false);
+        assert_eq!((first, pellet), (2., 2.), "toute la décharge");
+        assert_eq!(next, 1., "il n'est plus surpris");
+        assert_eq!(blow(false, false, false).0, 1., "debout");
+        assert_eq!(blow(true, true, false).0, 1., "il l'a vu venir");
+        assert_eq!(blow(true, false, true).0, 5., "de près, à l'arme blanche");
     }
 
     #[test]

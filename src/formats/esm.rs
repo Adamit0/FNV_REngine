@@ -1151,6 +1151,8 @@ pub struct Weapon {
     /// L'allonge d'une arme de mêlée (`DNAM`+8), que `fCombatDistance` multiplie : 0,5 pour un
     /// couteau, 1,3 pour un pieu. Zéro quand le record ne dit rien, comme pour les poings.
     pub reach: f32,
+    /// Ce qu'on en entend (`VNAM`) : 0 bruyante (57 armes du jeu), 1 normale (119), 2 silencieuse (85).
+    pub sound_level: u8,
     /// Dégâts de base d'un projectile.
     pub damage: f32,
     /// Balles par chargeur.
@@ -1206,6 +1208,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     Weapon {
         anim_type: byte(dnam, 0),
         reach: float(8),
+        sound_level: u32_subrecord(body, b"VNAM").map_or(1, |level| level.min(2) as u8),
         vats_chance: byte(dnam, 40),
         vats_cost: (byte(dnam, 56) & 8 != 0 && dnam.len() >= 72)
             .then(|| f32_at(dnam, 68)).filter(|n| n.is_finite() && *n > 0.),

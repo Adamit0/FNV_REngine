@@ -1424,7 +1424,7 @@ impl Machine {
             | Func::ClearFactionPlayerEnemyFlag | Func::GetPCEnemyOfFaction | Func::SetOwnership
             | Func::SetCellOwnership | Func::ClearOwnership | Func::IgnoreCrime | Func::SendAssaultAlarm
             | Func::SendTrespassAlarm | Func::StopCombatAlarmOnActor | Func::StopCombat
-            | Func::GetDetected => self.call_law(func, on, values),
+            | Func::GetDetected | Func::IsSneaking => self.call_law(func, on, values),
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState

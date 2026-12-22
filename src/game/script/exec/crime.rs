@@ -106,6 +106,7 @@ pub(super) struct Law {
     pub(super) record: Record,
     /// Ceux qui voyaient le joueur au dernier relevé : ce que lit `GetDetected`.
     watchers: HashSet<u32>,
+    sneaking: bool,
 }
 
 impl Law {
@@ -120,6 +121,7 @@ impl Law {
                 .collect(),
             record: Record::default(),
             watchers: HashSet::new(),
+            sneaking: false,
         }
     }
 }
@@ -585,6 +587,20 @@ impl Machine {
         self.law.watchers = watchers;
     }
 
+    /// `watcher` voit `target` en ce moment.
+    pub fn spots(&self, watcher: u32, target: u32) -> bool {
+        self.detects(watcher, target)
+    }
+
+    /// Le joueur est accroupi : ce que lit `IsSneaking`.
+    pub fn set_sneaking(&mut self, sneaking: bool) {
+        self.law.sneaking = sneaking;
+    }
+
+    pub(super) fn is_sneaking(&self, who: u32) -> bool {
+        self.law.sneaking && who == self.player_form
+    }
+
     pub(super) fn detects(&self, watcher: u32, target: u32) -> bool {
         target == self.player_form && self.law.watchers.contains(&watcher)
     }
@@ -727,6 +743,7 @@ impl Machine {
                 self.forgive(on);
                 self.stop_combat(on);
             }
+            Func::IsSneaking => return Value::of(self.is_sneaking(on)),
             Func::GetDetected => return Value::of(self.detects(on, form(0))),
             _ => return self.unmet(func),
         }
