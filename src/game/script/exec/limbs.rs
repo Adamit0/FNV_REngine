@@ -80,6 +80,17 @@ impl Machine {
         }
     }
 
+    /// Le jeu donne un seul facteur par état, jamais le produit des deux.
+    /// Une jambe blessée mais encore valide ne ralentit pas la marche.
+    pub fn stride_factor(&self, who: u32) -> f32 {
+        let (key, fallback) = match (self.limb(who, 29) == 0., self.limb(who, 30) == 0.) {
+            (false, false) => return 1.,
+            (true, true) => ("fmovetwocrippledlegsspeedmult", 0.75),
+            _ => ("fmoveonecrippledlegspeedmult", 0.85),
+        };
+        self.settings.get(key).copied().filter(|n| n.is_finite() && *n >= 0.).unwrap_or(fallback)
+    }
+
     pub(super) fn mend_limbs(&mut self, who: u32) {
         if who == self.player_form {
             for code in LIMBS {
@@ -87,6 +98,29 @@ impl Machine {
             }
         } else {
             self.combat.limbs.remove(&who);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::EsmContents;
+
+    #[test]
+    fn legs_only_slow_at_zero_and_use_the_games_settings() {
+        let mut esm = EsmContents::default();
+        esm.settings.insert("fmoveonecrippledlegspeedmult".into(), 0.7);
+        esm.settings.insert("fmovetwocrippledlegsspeedmult".into(), 0.4);
+        let mut m = Machine::load(&esm);
+        let p = m.player_form();
+        for (left, right, gain) in [
+            (100., 1., 1.), (0., 5., 0.7), (10., 0., 0.7), (0., 0., 0.4), (100., 100., 1.),
+        ] {
+            m.change_limb(p, 29, Change::Set(left));
+            m.change_limb(p, 30, Change::Set(right));
+            assert_eq!(m.stride_factor(p), gain);
+            assert_eq!(m.stride_factor(0xdef), 1.);
         }
     }
 }

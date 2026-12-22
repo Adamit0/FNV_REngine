@@ -322,6 +322,8 @@ pub struct Person {
     hunt_pace: f32,
     /// Inconscient ou à terre, selon les scripts.
     pub limp: Option<Limp>,
+    /// Part de l'allure normale que les jambes permettent encore.
+    stride: f32,
     /// Il se relève : ses jambes ne sont pas encore à lui.
     pub rising: bool,
 }
@@ -359,6 +361,7 @@ impl Person {
             hunting: None,
             hunt_pace: 0.0,
             limp: None,
+            stride: 1.,
             rising: false,
         }
     }
@@ -427,6 +430,11 @@ impl Person {
         }
         // De la pleine allure droit devant à un petit tiers au plus serré du virage.
         let corner = 1.0 - 0.7 * ((turn.abs() - 0.15) / (CORNERING - 0.15)).clamp(0.0, 1.0);
+        let pace = pace * self.stride;
+        if pace == 0. {
+            self.speed = 0.;
+            return None;
+        }
         let gain = pace / PICKUP;
         let braking = (2.0 * gain * left.max(0.0)).sqrt().max(0.3 * pace);
         let goal = (pace * corner).min(braking);
@@ -1080,9 +1088,10 @@ impl Crowd {
     }
 
     /// Dit dans quel état les scripts ont mis cet habitant.
-    pub fn set_limp(&mut self, number: usize, limp: Option<Limp>) {
+    pub fn set_mobility(&mut self, number: usize, limp: Option<Limp>, stride: f32) {
         if let Some(person) = self.people.get_mut(number) {
             person.limp = limp;
+            person.stride = stride;
         }
     }
 
@@ -1277,7 +1286,7 @@ mod tests {
         let mut crowd = crowd_along_x(1, 0.0);
         crowd.people[0].reference = 7;
         let mut walk = |limp, rising| {
-            crowd.set_limp(0, limp);
+            crowd.set_mobility(0, limp, 1.);
             crowd.set_rising(0, rising);
             crowd.hunt(7, Some([0.0, 500.0, 0.0]), 85.0);
             let from = crowd.people()[0].position;
@@ -1323,6 +1332,18 @@ mod tests {
         assert!(crowd.people[0].sitting.is_none() && crowd.people[0].package() == 0);
         crowd.resume(7);
         assert_eq!((crowd.people[0].package(), crowd.people[0].hunting), (3, None));
+    }
+
+    #[test]
+    fn the_same_walker_slows_down_and_recovers() {
+        let mut person = Person::new([0.; 3], 0., 1., 0, 1);
+        for factor in [1., 0.85, 0.75, 0., 1.] {
+            person.stride = factor;
+            for _ in 0..60 {
+                person.gait(0., 100., f32::INFINITY, 1. / 60.);
+            }
+            assert!((person.speed - 100. * factor).abs() < 0.01);
+        }
     }
 
     /// Il part doucement, ne s'arrête pas pour un coin de couloir, et s'arrête pour un demi-tour.
