@@ -275,8 +275,23 @@ impl UiAssets {
                 continue;
             };
             let atlas_path = font.atlas_path();
-            let Some(atlas) = load_texture(&vfs, &atlas_path, device, queue, textures) else {
-                eprintln!("[UI] Atlas introuvable pour la police {index} : {atlas_path}");
+            // Le DDS, y compris celui d'un mod, reste prioritaire.
+            let atlas = load_texture(&vfs, &atlas_path, device, queue, textures).or_else(|| {
+                let path = font.raw_atlas_path();
+                let key = format!("{}{path}", texture::UI_PREFIX);
+                if let Some(cached) = textures.get(&key) {
+                    return Some(cached);
+                }
+                let raw = fnt::RawAtlas::parse(vfs.read(&path).ok()?)?;
+                let (width, height) = (raw.width, raw.height);
+                if width.max(height) > device.limits().max_texture_dimension_2d {
+                    return None;
+                }
+                let image = texture::PreparedTexture::Rgba8 { width, height, pixels: raw.into_rgba() };
+                Some(textures.insert(device, queue, &key, image))
+            });
+            let Some(atlas) = atlas else {
+                eprintln!("[UI] Aucun atlas DDS ou TEX lisible pour la police {index} ({path}).");
                 continue;
             };
             fonts.insert(index, LoadedFont { font, atlas });

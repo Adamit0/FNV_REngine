@@ -365,7 +365,8 @@ impl Library {
         for (index, path) in fnt::files(settings, |p| vfs.exists(p)) {
             // Sans atlas, le dessin se rabat sur une autre police. La mesurer aussi ici.
             if let Some(font) = vfs.read(path).ok().and_then(|b| fnt::parse(&b))
-                && vfs.exists(&font.atlas_path())
+                && (vfs.exists(&font.atlas_path())
+                    || vfs.read(&font.raw_atlas_path()).ok().and_then(fnt::RawAtlas::parse).is_some())
             {
                 library.fonts.insert(index, font);
             }

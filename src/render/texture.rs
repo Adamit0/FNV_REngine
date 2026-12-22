@@ -53,7 +53,7 @@ impl PreparedTexture {
 /// `supports_bc` indique si le GPU sait échantillonner les formats par blocs. Dans le cas
 /// contraire (très rare sur desktop), on repasse par `image` pour obtenir du RGBA8.
 pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
-    if supports_bc && let Some(img) = dds::parse_or_keep(&mut bytes) {
+    if let Some(img) = dds::parse_or_keep(&mut bytes, supports_bc) {
         return (!img.is_cube()).then_some(PreparedTexture::Dds(img));
     }
 

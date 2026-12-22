@@ -98,6 +98,34 @@ pub struct BitmapFont {
     glyphs: Box<[Glyph; GLYPH_COUNT]>,
 }
 
+/// Un atlas de police brut. Sur les neuf atlas `.tex` du jeu, huit sont
+/// aussi livrés en DDS. La police 9 n'a que son exemplaire brut.
+pub struct RawAtlas {
+    pub width: u32,
+    pub height: u32,
+    bytes: Vec<u8>,
+}
+
+impl RawAtlas {
+    /// En-tête de deux entiers, puis une seule image BGRA de haut en bas.
+    /// La mesure du texte vérifie sa présence sans en convertir les pixels.
+    pub fn parse(bytes: Vec<u8>) -> Option<Self> {
+        let width = u32::from_le_bytes(*bytes.first_chunk()?);
+        let height = u32::from_le_bytes(*bytes.get(4..)?.first_chunk()?);
+        let size = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        (size > 0 && size == bytes.len() - 8).then_some(Self { width, height, bytes })
+    }
+
+    pub fn into_rgba(mut self) -> Vec<u8> {
+        self.bytes.drain(..8);
+        let (pixels, _) = self.bytes.as_chunks_mut::<4>();
+        for pixel in pixels {
+            pixel.swap(0, 2);
+        }
+        self.bytes
+    }
+}
+
 impl BitmapFont {
     /// Distance du haut d'une ligne de texte à sa ligne de base.
     ///
@@ -115,6 +143,10 @@ impl BitmapFont {
     /// `.fnt` n'en donne que le nom de fichier.
     pub fn atlas_path(&self) -> String {
         format!("textures\\fonts\\{}.dds", self.atlas)
+    }
+
+    pub fn raw_atlas_path(&self) -> String {
+        format!(r"textures\fonts\{}.tex", self.atlas)
     }
 
     /// Le caractère demandé, ou son remplaçant quand la police ne le dessine pas.
@@ -330,6 +362,27 @@ mod tests {
         assert_eq!(font.line_height, 31.0);
         assert_eq!(font.atlas, "Monofonto_Large_0_Lod_A");
         assert_eq!(font.atlas_path(), "textures\\fonts\\Monofonto_Large_0_Lod_A.dds");
+    }
+
+    #[test]
+    fn a_raw_font_atlas_has_bgra_pixels_and_a_distinct_path() {
+        let font = parse(&build(16., "exemple", &[])).unwrap();
+        assert_eq!(font.raw_atlas_path(), r"textures\fonts\exemple.tex");
+        let atlas = RawAtlas::parse(vec![2, 0, 0, 0, 1, 0, 0, 0, 3, 2, 1, 4, 7, 6, 5, 0]).unwrap();
+        assert_eq!((atlas.width, atlas.height), (2, 1));
+        assert_eq!(atlas.into_rgba(), [1, 2, 3, 4, 5, 6, 7, 0]);
+    }
+
+    #[test]
+    fn a_raw_atlas_must_contain_every_pixel_exactly_once() {
+        assert!(RawAtlas::parse(vec![0; 7]).is_none());
+        assert!(RawAtlas::parse(vec![0; 8]).is_none());
+        assert!(RawAtlas::parse(vec![255; 8]).is_none());
+        for size in [3, 5] {
+            let mut bytes = vec![1, 0, 0, 0, 1, 0, 0, 0];
+            bytes.resize(8 + size, 255);
+            assert!(RawAtlas::parse(bytes).is_none());
+        }
     }
 
     #[test]
