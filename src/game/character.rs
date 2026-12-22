@@ -191,6 +191,14 @@ impl Character {
         out
     }
 
+    fn points_for(esm: &EsmContents, agility: u8) -> f32 {
+        esm.setting("fAVDActionPointsBase", 65.0) + f32::from(agility) * esm.setting("fAVDActionPointsMult", 3.0)
+    }
+
+    pub fn base_action_points(&self, esm: &EsmContents) -> f32 {
+        Self::points_for(esm, self.special[Special::Agility.index()]).max(0.)
+    }
+
     /// Recalcule les valeurs dérivées d'après un S.P.E.C.I.A.L. et ce que les effets en cours
     /// ajoutent.
     ///
@@ -209,9 +217,7 @@ impl Character {
             self.health = (self.health + max - self.max_health).clamp(1.0, max);
         }
         self.max_health = max;
-        self.action_points = value("fAVDActionPointsBase", 65.0)
-            + attribute(Special::Agility) * value("fAVDActionPointsMult", 3.0)
-            + modifiers.get(12);
+        self.action_points = (Self::points_for(esm, special[Special::Agility.index()]) + modifiers.get(12)).max(0.);
         self.carry_weight = value("fAVDCarryWeightsBase", 150.0)
             + attribute(Special::Strength) * value("fAVDCarryWeightMult", 10.0)
             + modifiers.get(13);

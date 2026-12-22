@@ -405,6 +405,19 @@ mod tests {
     }
 
     #[test]
+    fn scripts_can_spend_and_restore_action_points_without_changing_the_maximum() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\n\
+            player.damageav actionpoints 34\n\
+            if player.getav actionpoints == 46 && player.getbaseav actionpoints == 80\n\
+            player.restoreav actionpoints 5\nendif\nend");
+        let p = m.player_form();
+        m.sync_action_points(80., 80.);
+        m.hit(TARGET, p, GUN);
+        assert_eq!(m.action_points(), 51.);
+        assert_eq!(m.permanent(12), 80.);
+    }
+
+    #[test]
     fn template_groups_are_independent_and_scaled_level_is_bounded() {
         let mut esm = EsmContents::default();
         esm.bases.insert(TARGET, BASE);

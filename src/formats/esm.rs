@@ -1169,6 +1169,8 @@ pub struct Weapon {
     pub min_spread: f32,
     /// Chance de base du V.A.T.S. (DNAM+40), distincte de la compétence de l’attaque spéciale.
     pub vats_chance: u8,
+    /// Le bit 3 du second jeu d'indicateurs impose le coût propre à cette arme.
+    pub vats_cost: Option<f32>,
     /// Portée au-delà de laquelle les dégâts tombent (`DNAM`+48), en unités du jeu.
     pub max_range: f32,
     /// Durée du rechargement, en secondes (`DNAM`+92).
@@ -1201,6 +1203,8 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     Weapon {
         anim_type: byte(dnam, 0),
         vats_chance: byte(dnam, 40),
+        vats_cost: (byte(dnam, 56) & 8 != 0 && dnam.len() >= 72)
+            .then(|| f32_at(dnam, 68)).filter(|n| n.is_finite() && *n > 0.),
         damage,
         clip: byte(data, 14) as u32,
         ammo: form(b"NAM0"),

@@ -1846,7 +1846,7 @@ impl App {
             weapon_condition: drawn.then_some(1.),
             prompt,
             health: [self.character.health, self.character.max_health],
-            action_points: [self.character.action_points, self.character.action_points],
+            action_points: [self.scene.machine.action_points(), self.character.action_points],
             heading: (90.0 - yaw).rem_euclid(360.0),
             message,
             reminder: self.reminders.current(),

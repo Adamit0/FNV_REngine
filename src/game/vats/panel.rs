@@ -12,6 +12,19 @@ pub struct Panel {
     branch: TileId,
     controls: [(TileId, Action); 3],
     labels: Vec<TileId>,
+    price: Option<TileId>,
+}
+
+// Le GMST du clic droit fournit « BDS) » en français. Le modèle XML
+// dessine ce texte seul. Conserver le nom localisé et les libellés des mods.
+fn shortcut(label: &str) -> String {
+    if label.eq_ignore_ascii_case("sPCMenuHintRMB") {
+        "(RMB)".into()
+    } else if label.ends_with(')') && !label.contains('(') {
+        format!("({label}")
+    } else {
+        label.into()
+    }
 }
 
 impl Panel {
@@ -25,16 +38,29 @@ impl Panel {
                 t.set(id, "visible", false);
             }
         }
+        let back = t.find(root, "return_button")?;
+        if let crate::game::tile::Value::Str(hint) = t.get(back, "_PCButtonText") {
+            t.set(back, "_PCButtonText", shortcut(&hint));
+        }
         let controls = [
             (t.find(root, "left_arrow")?, Action::NextTarget(-1)),
             (t.find(root, "right_arrow")?, Action::NextTarget(1)),
-            (t.find(root, "return_button")?, Action::Exit),
+            (back, Action::Exit),
         ];
         let label = t.instantiate(branch, "body_part_percent")?;
         t.find(label, "chance_to_hit")?;
         t.find(label, "limb_name")?;
         let hud = Hud::on_menu(t, data, root, false);
-        Some(Self { hud, branch, controls, labels: vec![label] })
+        // La même ligne sous la jauge que le chargeur en jeu. Une interface
+        // personnalisée sans ce modèle garde le reste de la visée.
+        let price = t.find(root, "ActionPoints").and_then(|rect| {
+            let line = t.instantiate(rect, "template_justify_right_text")?;
+            t.set(line, "x", t.num(rect, "width") - 34.);
+            t.set(line, "y", 76.);
+            t.set(line, "alpha", 255.);
+            Some(line)
+        });
+        Some(Self { hud, branch, controls, labels: vec![label], price })
     }
 
     pub fn draw(&mut self, t: &mut Tiles, list: &mut DrawList, colors: &SystemColors, state: &HudState, view: &mut Selection) {
@@ -44,6 +70,11 @@ impl Panel {
             t,
             &HudState { health: state.health, action_points: state.action_points, enemy: Some(enemy), ..Default::default() },
         );
+        if let Some(price) = self.price {
+            let text = view.readout();
+            t.set(price, "visible", text.is_some());
+            t.set(price, "string", text.unwrap_or_default());
+        }
         for (id, action) in self.controls {
             t.set(id, "visible", action == Action::Exit || view.targets.len() > 1);
             t.set(id, "mouseover", view.hover == Some(action));
@@ -181,6 +212,15 @@ mod tests {
     }
 
     #[test]
+    fn the_back_hint_keeps_the_installed_key_name() {
+        assert_eq!(shortcut("BDS)"), "(BDS)");
+        assert_eq!(shortcut("sPCMenuHintRMB"), "(RMB)");
+        for label in ["(RMB)", "Retour (Souris)", "Clic droit", ""] {
+            assert_eq!(shortcut(label), label);
+        }
+    }
+
+    #[test]
     fn no_screen_without_the_original_template() {
         let mut t = Tiles::new(Library::default());
         assert!(Panel::build(&mut t, &EsmContents::default()).is_none());
@@ -193,6 +233,7 @@ mod tests {
         let ini = crate::render::world::game_settings(&vfs);
         let mut data = EsmContents::default();
         data.texts.insert("sreturn".into(), "Retour".into());
+        data.texts.insert("spcmenuhintrmb".into(), "BDS)".into());
         let mut t = Tiles::new(Library::load(vfs, &ini, data.texts.clone()));
         let mut panel = Panel::build(&mut t, &data).unwrap();
         let mut list = DrawList::default();
@@ -229,6 +270,7 @@ mod tests {
                         assert!(!controls.iter().any(|c| overlaps(*r, *c)));
                     }
                 }
+                assert!(texts.contains(&"(BDS)") && !texts.contains(&"BDS)"), "{texts:?}");
                 assert_eq!(texts.iter().filter(|&&s| s == "~73%").count(), 4, "{texts:?}");
                 assert!(texts.contains(&"Tronc") && texts.contains(&"Voyageur") && !texts.contains(&"Tête"), "{texts:?}");
                 assert!(

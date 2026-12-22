@@ -74,7 +74,10 @@ impl App {
             let health = self.scene.machine.health_fraction(form);
             targets.push(Target { form, name, health, limbs });
         }
-        Selection::new(targets)
+        let mut view = Selection::new(targets)?;
+        let ap = self.scene.machine.action_points();
+        view.price(&data, &mut self.scene.machine, ap);
+        Some(view)
     }
 
     /// Comme un tir, le rayon s'arrête au premier mur ou à la première crête.
@@ -127,9 +130,10 @@ impl App {
     fn describe_vats(&mut self) {
         let Some(view) = &self.menu.vats else { return };
         let (target, limb) = view.current();
+        let price = view.readout().map(|s| format!(" {s}.")).unwrap_or_default();
         let chance = limb.chance.map_or_else(|| "sans estimation".into(), |n| format!("environ {n} %"));
         self.console.print(format!(
-            "V.A.T.S. — {} cible(s), {} [{:08X}], {} partie(s) visible(s), {} ({chance}).",
+            "V.A.T.S. — {} cible(s), {} [{:08X}], {} partie(s) visible(s), {} ({chance}).{price}",
             view.count(),
             target.name,
             target.form,
