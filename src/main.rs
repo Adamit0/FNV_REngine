@@ -957,22 +957,26 @@ fn advance_animation(
     );
 }
 
-fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, u32)) {
-    let pixels = renderer.render_to_image(size.0, size.1);
-    match image::RgbaImage::from_raw(size.0, size.1, pixels) {
-        Some(img) => match img.save(path) {
-            Ok(()) => println!(
-                "[Main] Capture enregistrée : {} ({} appels de dessin, {}/{} instances, {} k triangles).",
-                path.display(),
-                renderer.stats.draw_calls,
-                renderer.stats.instances_drawn,
-                renderer.stats.instances_total,
-                renderer.stats.triangles / 1000
-            ),
-            Err(e) => eprintln!("[Main] Écriture de '{}' impossible : {e}", path.display()),
-        },
-        None => eprintln!("[Main] Dimensions de capture incohérentes."),
-    }
+fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, u32)) -> Result<(), String> {
+    let pixels = renderer.render_to_image(size.0, size.1)?;
+    let img = image::RgbaImage::from_raw(size.0, size.1, pixels).ok_or("dimensions de capture incohérentes")?;
+    img.save(path).map_err(|e| format!("écriture de '{}' impossible : {e}", path.display()))?;
+    println!(
+        "[Main] Capture enregistrée : {} ({} appels de dessin, {}/{} instances, {} k triangles).",
+        path.display(),
+        renderer.stats.draw_calls,
+        renderer.stats.instances_drawn,
+        renderer.stats.instances_total,
+        renderer.stats.triangles / 1000
+    );
+    Ok(())
+}
+
+fn command_result<T>(result: Result<T, impl std::fmt::Display>) -> T {
+    result.unwrap_or_else(|e| {
+        eprintln!("[Main] Rendu hors écran impossible : {e}.");
+        std::process::exit(1);
+    })
 }
 
 fn mount_or_exit(opts: &Options) -> Option<VirtualFileSystem> {
@@ -3296,7 +3300,9 @@ impl App {
     fn screenshot(&mut self) {
         let Some(renderer) = self.renderer.as_mut() else { return };
         let size = (renderer.size.width, renderer.size.height);
-        save_screenshot(renderer, std::path::Path::new("screenshot.png"), size);
+        if let Err(e) = save_screenshot(renderer, std::path::Path::new("screenshot.png"), size) {
+            eprintln!("[Main] Capture impossible : {e}.");
+        }
     }
 
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
@@ -3485,7 +3491,7 @@ impl App {
                 self.tick_reflectron(0.0);
                 self.refresh_interface();
                 if let Some(renderer) = self.renderer.as_mut() {
-                    save_screenshot(renderer, &path, self.opts.size);
+                    command_result(save_screenshot(renderer, &path, self.opts.size));
                 }
                 event_loop.exit();
                 return;
@@ -3985,10 +3991,10 @@ impl ApplicationHandler for App {
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
-                save_screenshot(renderer, &path, self.opts.size);
+                command_result(save_screenshot(renderer, &path, self.opts.size));
             }
             if let Some(frames) = self.opts.bench {
-                let average = renderer.frame_time(frames, self.opts.size.0, self.opts.size.1);
+                let average = command_result(renderer.frame_time(frames, self.opts.size.0, self.opts.size.1));
                 println!(
                     "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",
                     average.as_secs_f64() * 1000.0,

@@ -9,6 +9,7 @@ mod indices;
 mod lamps;
 mod materials;
 mod night;
+mod offscreen;
 mod rocks;
 pub mod quality;
 pub mod interior;
@@ -1340,6 +1341,7 @@ pub struct FrameStats {
 pub struct Renderer {
     pub surface: Arc<wgpu::Surface<'static>>,
     pub device: Arc<wgpu::Device>,
+    offscreen: offscreen::Progress,
     pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
     pub size: winit::dpi::PhysicalSize<u32>,
@@ -1717,6 +1719,7 @@ impl Renderer {
 
         Self {
             surface: Arc::new(surface),
+            offscreen: offscreen::Progress::track(&device),
             device: Arc::new(device),
             queue: Arc::new(queue),
             config,
@@ -3743,30 +3746,22 @@ impl Renderer {
         Ok(())
     }
 
-    /// Une première image lourde peut prendre plus de cinq secondes sur un
-    /// pilote logiciel. Dans wgpu-core 0.19.4, `Maintain::Wait` traite alors la
-    /// soumission comme terminée, même si Vulkan a signalé un délai dépassé.
-    /// Interroger la progression réelle jusqu'au rappel de la file ou du tampon.
-    fn wait_offscreen<T>(&self, done: &std::sync::mpsc::Receiver<T>) -> T {
-        use std::sync::mpsc::TryRecvError;
-        use std::time::{Duration, Instant};
-
-        let start = Instant::now();
-        loop {
-            self.device.poll(wgpu::Maintain::Poll);
-            match done.try_recv() {
-                Ok(value) => return value,
-                Err(TryRecvError::Disconnected) => panic!("Lecture hors écran interrompue"),
-                Err(TryRecvError::Empty) => {}
-            }
-            // Ne pas ajouter un délai fixe aux images courtes de `--bench`,
-            // ni occuper un cœur entier pour une longue capture.
-            if start.elapsed() < Duration::from_millis(2) {
-                std::thread::yield_now();
-            } else {
-                std::thread::sleep(Duration::from_micros(100));
-            }
+    /// Conserver le cadrage de la partie même si la lecture de la miniature
+    /// ou la mesure échoue. Ne plus soumettre de travail à une carte perdue.
+    fn outside_view<T>(
+        &mut self, width: u32, height: u32,
+        draw: impl FnOnce(&mut Self) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        self.offscreen.check()?;
+        let previous = self.camera.aspect;
+        self.camera.aspect = width as f32 / height as f32;
+        self.write_camera_uniform();
+        let result = draw(self);
+        self.camera.aspect = previous;
+        if self.offscreen.check().is_ok() {
+            self.write_camera_uniform();
         }
+        result
     }
 
     /// Temps moyen par image, mesuré hors écran.
@@ -3775,10 +3770,12 @@ impl Renderer {
     /// ça on choisit une distance de bascule à l'intuition. Tout le travail d'une vraie image est
     /// refait à chaque tour — sélection des instances, envoi au GPU, encodage, dessin ; seule la
     /// présentation à l'écran manque.
-    pub fn frame_time(&mut self, frames: u32, width: u32, height: u32) -> std::time::Duration {
+    pub fn frame_time(&mut self, frames: u32, width: u32, height: u32) -> Result<std::time::Duration, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
-        let frames = frames.max(1);
+        self.outside_view(width, height, |r| r.measure(frames.max(1), width, height))
+    }
 
+    fn measure(&mut self, frames: u32, width: u32, height: u32) -> Result<std::time::Duration, &'static str> {
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Cible de mesure"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -3793,10 +3790,6 @@ impl Renderer {
         // Tout le chemin d'une vraie image, après-rendu compris : mesurer la scène seule
         // donnerait un chiffre qui ne correspond à rien de ce que le joueur voit.
         let targets = self.make_targets(width, height);
-
-        let previous_aspect = self.camera.aspect;
-        self.camera.aspect = width as f32 / height as f32;
-        self.write_camera_uniform();
 
         use std::time::{Duration, Instant};
 
@@ -3826,7 +3819,7 @@ impl Renderer {
 
         // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
         run(self);
-        self.wait_offscreen(&done);
+        self.offscreen.wait(&self.device, &done)?;
 
         // Le processeur et la carte travaillent en parallèle. Isoler les attentes
         // explicites évite de les imputer à l'encodage. La soumission peut elle
@@ -3840,7 +3833,7 @@ impl Renderer {
         for frame in 1..=frames {
             if frame > 2 {
                 let t = Instant::now();
-                self.wait_offscreen(&done);
+                self.offscreen.wait(&self.device, &done)?;
                 wait += t.elapsed();
             }
             let sample = run(self);
@@ -3854,7 +3847,7 @@ impl Renderer {
         }
         let t = Instant::now();
         for _ in 0..frames.min(2) {
-            self.wait_offscreen(&done);
+            self.offscreen.wait(&self.device, &done)?;
         }
         wait += t.elapsed();
         let elapsed = start.elapsed();
@@ -3866,15 +3859,16 @@ impl Renderer {
             average(wait), peak.0.as_secs_f64() * 1000.0, peak.1,
         );
 
-        self.camera.aspect = previous_aspect;
-        self.write_camera_uniform();
-        elapsed / frames
+        Ok(elapsed / frames)
     }
 
     /// Rend une image hors écran pour `--screenshot` et renvoie ses pixels RGBA8.
-    pub fn render_to_image(&mut self, width: u32, height: u32) -> Vec<u8> {
+    pub fn render_to_image(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
+        self.outside_view(width, height, |r| r.capture(width, height))
+    }
 
+    fn capture(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         // On réutilise le format de la surface pour que les pipelines déjà compilés
         // s'appliquent tels quels ; la conversion vers RGBA se fait à la lecture.
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -3890,9 +3884,6 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let targets = self.make_targets(width, height);
 
-        let previous_aspect = self.camera.aspect;
-        self.camera.aspect = width as f32 / height as f32;
-        self.write_camera_uniform();
         self.cull_and_upload_instances();
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
@@ -3939,7 +3930,7 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.wait_offscreen(&rx).expect("mapping du buffer de capture échoué");
+        self.offscreen.wait(&self.device, &rx)?.map_err(|_| "lecture du tampon de capture impossible")?;
 
         let mapped = slice.get_mapped_range();
         let bgra = self.config.format == wgpu::TextureFormat::Bgra8UnormSrgb
@@ -3961,10 +3952,7 @@ impl Renderer {
         drop(mapped);
         buffer.unmap();
 
-        self.camera.aspect = previous_aspect;
-        self.write_camera_uniform();
-
-        pixels
+        Ok(pixels)
     }
 }
 
