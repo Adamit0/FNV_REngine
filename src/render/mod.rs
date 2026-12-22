@@ -25,6 +25,7 @@ pub(crate) mod skin;
 pub mod shadow;
 pub mod sky;
 pub mod texture;
+mod trees;
 pub mod ui;
 pub mod world;
 mod water;
