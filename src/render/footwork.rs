@@ -17,6 +17,11 @@ impl Cast {
         along(&self.navigation, from, goal)
     }
 
+    /// Où l'on peut aller de là en marchant au plus `span` unités : voir [`navigation::Navigation::within`].
+    pub fn within(&self, from: [f32; 3], span: f32, open: impl Fn([f32; 3]) -> bool) -> Vec<([f32; 3], f32)> {
+        self.navigation.within(from, span, open).into_iter().map(|(_, at, way)| (at, way)).collect()
+    }
+
     /// Le déplace vers `goal`, les yeux sur `face` : voir [`people::Crowd::sidle`].
     pub fn sidle(&mut self, reference: u32, goal: [f32; 3], face: [f32; 3], pace: f32) {
         self.crowd.sidle(reference, goal, face, pace);

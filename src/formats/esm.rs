@@ -952,6 +952,8 @@ pub struct Actor {
     pub karma: f32,
     /// À qui il prête main-forte (`AIDT`, octet 14) : 0 personne, 1 ses alliés, 2 ses amis aussi.
     pub assistance: u8,
+    /// Son courage (`AIDT`+1), de 0 — il fuit — à 4 — il ne fuit jamais.
+    pub confidence: u8,
     /// Comment il se bat (`ZNAM`, un `CSTY`), ou 0.
     pub combat_style: u32,
 }
@@ -2041,6 +2043,7 @@ impl EsmContents {
             if inherit & 0x10 != 0 {
                 resolved.aggression = parent.aggression;
                 resolved.assistance = parent.assistance;
+                resolved.confidence = parent.confidence;
                 resolved.combat_style = parent.combat_style;
             }
             if inherit & 0x04 != 0 {
@@ -3729,6 +3732,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
         karma: subrecord(body, b"ACBS").filter(|d| d.len() >= 20).map_or(0.0, |d| f32_at(d, 16)),
         assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
+        confidence: subrecord(body, b"AIDT").and_then(|d| d.get(1)).copied().unwrap_or(2),
         combat_style: u32_subrecord(body, b"ZNAM").unwrap_or(0),
     }
 }

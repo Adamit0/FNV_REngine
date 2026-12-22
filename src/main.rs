@@ -59,6 +59,7 @@ mod chatter;
 mod arms;
 mod corpses;
 mod death;
+mod flight;
 mod flinch;
 mod hostiles;
 mod impacts;

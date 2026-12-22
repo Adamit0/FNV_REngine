@@ -43,6 +43,8 @@ pub struct CombatStyle {
     /// tireur d'élite, 1 et 1 pour presque tous les autres.
     pub range: (f32, f32),
     pub allowed: Allowed,
+    /// Pour fuir, il ne regarde que sa propre peau (`CSTD`+80, bit 2).
+    pub personal: bool,
 }
 
 impl Default for CombatStyle {
@@ -61,6 +63,7 @@ impl Default for CombatStyle {
             fire: (2.0, 2.0),
             range: (1.0, 1.0),
             allowed: Allowed::Any,
+            personal: false,
         }
     }
 }
@@ -90,6 +93,7 @@ impl CombatStyle {
                 2 => Allowed::Ranged,
                 _ => Allowed::Any,
             },
+            personal: standard.get(80).is_some_and(|flags| flags & 4 != 0),
         })
     }
 }

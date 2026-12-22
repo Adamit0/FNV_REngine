@@ -115,7 +115,7 @@ impl Law {
         Self {
             factions: esm.factions.clone(),
             reputations: esm.reputations.clone(),
-            topics: ["Steal", "StealNoCrime", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime"]
+            topics: ["Steal", "StealNoCrime", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime", "Flee"]
                 .into_iter()
                 .filter_map(topic)
                 .collect(),
@@ -514,6 +514,11 @@ impl Machine {
         if let (Some(speaker), Some(&topic)) = (who, self.law.topics.get(topic)) {
             self.effects.push(Effect::Say { speaker, topic, target: self.player_form });
         }
+    }
+
+    /// Un combattant crie ce que le jeu lui fait dire à ce moment.
+    pub fn cry(&mut self, who: u32, topic: &'static str) {
+        self.exclaim(Some(who), topic);
     }
 
     fn blame(&mut self, factions: &[(u32, i8)], infamy: f32) {
@@ -1071,7 +1076,7 @@ mod tests {
             let (title, text) = standing_title(&esm, titles);
             assert!(!title.is_empty() && !text.is_empty());
         }
-        assert_eq!(m.law.topics.len(), 6);
+        assert_eq!(m.law.topics.len(), 7);
         // Le début du jeu fait entrer Trudy en scène ; elle naît désactivée.
         m.objects.get_mut(&trudy).expect("Trudy est posée").enabled = true;
         // Un bien de Trudy, volé sous ses yeux.

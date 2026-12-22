@@ -20,6 +20,7 @@
 
 use crate::App;
 use crate::formats::esm::{EsmContents, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
+use crate::flight::Nerve;
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
 use crate::tactics::Reach;
@@ -103,6 +104,7 @@ pub(crate) struct Hostiles {
     /// Ce qu'ils font entre deux coups.
     pub(crate) tactics: crate::tactics::Tactics,
     pub(crate) magazines: crate::magazines::Magazines,
+    pub(crate) flights: crate::flight::Flights,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -244,6 +246,21 @@ impl App {
                 continue;
             };
             let attack = self.attack_by(actor);
+            let foe = if target == player { chest } else { aim };
+            if matches!(sought, Ok(None)) || self.hostiles.flights.away(actor) {
+                match self.nerve(actor, target, feet, foe, attack.style.personal, dt) {
+                    Nerve::Holds => {}
+                    Nerve::Runs => {
+                        self.hostiles.chasing.insert(actor);
+                        continue;
+                    }
+                    Nerve::Safe => {
+                        self.scene.machine.stop_combat(actor);
+                        self.calm(actor);
+                        continue;
+                    }
+                }
+            }
             let ready = self.draw(actor, attack.weapon);
             let cooldown = self.hostiles.cooldowns.entry(actor).or_insert(attack.interval * 0.5);
             *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor));
@@ -305,6 +322,7 @@ impl App {
         self.tick_claimants(&residents, chest, exposed, dt);
         self.forget_searches(&still);
         self.hostiles.magazines.forget(&still);
+        self.hostiles.flights.forget(&still);
         let stopped = self.hostiles.tactics.forget(&still);
         self.hostiles.chasing.extend(stopped);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
