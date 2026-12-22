@@ -294,6 +294,7 @@ impl Renderer {
             if let Some(shelf) = self.quality.shelves.get_mut(&location) {
                 shelf.level = level;
             }
+            self.lamps.redraw();
         } else {
             self.quality.models = Some(models);
         }
@@ -381,6 +382,8 @@ impl Renderer {
         }
         if done {
             println!("[Qualité] {} texture(s) remplacée(s) en {:.1?}.", job.replaced, job.started.elapsed());
+            // Les découpes des textures comptent aussi dans l'ombre.
+            self.lamps.redraw();
         } else {
             self.quality.textures = Some(job);
         }

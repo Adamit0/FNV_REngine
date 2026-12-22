@@ -282,7 +282,11 @@ pub const MATERIAL_TINTED: u32 = 0x40;
 
 /// Une particule : un quad face caméra, sans normale propre. Éclairée, elle est traitée comme un
 /// petit volume plutôt qu'une surface (voir le shader).
-pub const MATERIAL_PARTICLE: u32 = 0x80;
+///
+/// Ce bit était le 7, celui de la peau : tous les visages étaient éclairés comme une fumée, sans
+/// normale, donc plats. Sur la peau, ce bit-ci appartient à l'état de santé : le shader ne le lit
+/// que sans elle.
+pub const MATERIAL_PARTICLE: u32 = 0x4000;
 
 /// Morceau du bâtiment dont on regarde par les fenêtres : effacé un peu au-delà de la vitre.
 /// Voir [`super::windows`]. Les bits 7 à 10 sont pris par la peau, les yeux et les roches.
@@ -529,6 +533,8 @@ struct Frame {
     light_position: array<vec4<f32>, MAX_LIGHTS>,
     // rgb = couleur x intensité, w = exposant d'atténuation
     light_color: array<vec4<f32>, MAX_LIGHTS>,
+    // Rang de la carte d'ombre plus un, poids dans la partie fractionnaire ; 0 = sans ombre
+    lamp_shadow: array<vec4<f32>, 8>,
     water: array<vec4<f32>, 2>,
     // x = rapport d'exposition des fenêtres (-1 = vue à travers elles), y = leur ouverture
     opening: vec4<f32>,
@@ -832,7 +838,8 @@ const FLAG_BORDER: u32 = 16u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
-const FLAG_PARTICLE: u32 = 128u;
+const FLAG_SKIN: u32 = 128u;
+const FLAG_PARTICLE: u32 = 16384u;
 const FLAG_SHELL: u32 = 2048u;
 const FLAG_PAINTED: u32 = 8192u;
 
@@ -960,11 +967,13 @@ fn highlight(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> f32 {
     return pow(cosine, 32.0) * max(dot(n, light), 0.0);
 }
 
-fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32, skin: Skin, matter: Matter) -> Lighting {
+// `geometric` cherche l'ombre ; nulle, elle dit qu'il n'y en a pas à chercher (une fumée).
+fn local_lights(world_position: vec3<f32>, geometric: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: f32, skin: Skin, matter: Matter) -> Lighting {
     var specular = vec3<f32>(0.0);
     var total = vec3<f32>(0.0);
     let nv = max(dot(n, eye), 1e-3);
     let count = u32(frame.light_count.x);
+    let shaded = any(geometric != vec3<f32>(0.0));
     for (var i = 0u; i < count; i = i + 1u) {
         let light = frame.light_position[i];
         let to_light = light.xyz - world_position;
@@ -979,11 +988,20 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: 
         // coup dans le noir et le décor se découpe en facettes.
         let direction = to_light / max(distance, 0.001);
         let lambert = clamp((dot(n, direction) + 0.2) / 1.2, 0.0, 1.0);
-        let radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
+        var radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
+        var shadow = vec2<f32>(1.0, 0.0);
+        // Sous un millième, l'ombre ne se verrait pas : c'est le bord de la portée d'une lampe.
+        if (shaded && (lambert > 0.0 || skin.quality > 0.0) && max(radiance.r, max(radiance.g, radiance.b)) > 0.001) {
+            shadow = lamp_shadow(i, world_position, geometric);
+            if (shadow.x <= 0.0) { continue; }
+        }
         if (skin.quality > 0.0) {
-            total += radiance * skin_diffuse(skin, dot(n, direction), lambert, max(-dot(eye, direction), 0.0));
+            total += radiance * skin_penumbra(skin, shadow.x)
+                   * skin_diffuse(skin, dot(n, direction), lambert, max(-dot(eye, direction), 0.0));
+            radiance *= shadow.x;
             specular += radiance * skin_highlight(skin, n, eye, direction);
         } else {
+            radiance *= shadow.x;
             total += radiance * lambert;
             if (matter.kind == KIND_HAIR) {
                 specular += radiance * hair_glint(matter, n, eye, direction);
@@ -992,7 +1010,7 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, gloss: 
                 if (nl > 0.0) {
                     let size = clamp(0.1 * light.w / max(distance, 1.0), 0.32, 0.7);
                     let a2 = min(matter.a * matter.a + size * size, 1.0);
-                    specular += radiance * lamp_glint(a2, nl, nv, dot(eye, direction));
+                    specular += radiance * lamp_glint(a2, nl, nv, dot(eye, direction), shadow.y);
                 }
             } else if (gloss > 0.0) {
                 specular += radiance * highlight(n, eye, direction);
@@ -1215,7 +1233,7 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
     if (frame.opening.x >= 0.0) { return; }
     let opening = textureLoad(t_opening, vec2<i32>(clip.xy), 0);
     if (clip.z <= opening) { discard; }
-    if ((flags & FLAG_SHELL) != 0u) {
+    if ((flags & (FLAG_SHELL | FLAG_SKIN)) == FLAG_SHELL) {
         let nf = frame.view_params.xy;
         let pane = nf.x * nf.y / (nf.y - opening * (nf.y - nf.x));
         let here = nf.x * nf.y / (nf.y - clip.z * (nf.y - nf.x));
@@ -1302,7 +1320,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
-    } else if ((in.flags & FLAG_PARTICLE) != 0u) {
+    } else if ((in.flags & (FLAG_PARTICLE | FLAG_SKIN)) == FLAG_PARTICLE) {
         // Fumée, vapeur, poussière : un quad sans normale, qui figure un petit volume. Toute sa
         // surface voit le ciel, et la moitié environ voit l'astre — d'où une directionnelle à
         // demi, plus la diffusion avant qui allume une volute vue à contre-jour. Sans cela la
@@ -1315,7 +1333,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let sun_seen = clamp(frame.sun_direction.z * 5.0 + 0.5, 0.0, 1.0);
         let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
         let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.sunlight.w * moon_seen;
-        let lamps = local_lights(in.world_position, -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(base.rgb));
+        let lamps = local_lights(in.world_position, vec3<f32>(0.0), -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(base.rgb));
         ambient_term = base.rgb * frame.ambient.rgb;
         lit = ambient_term + base.rgb * (frame.sunlight.rgb * direct * SUN_GAIN + lamps.diffuse);
     } else {
@@ -1406,7 +1424,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
-        let lamps = local_lights(in.world_position, n, eye, gloss, skin, matter);
+        let lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
         ambient_term = matter.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
         if (frame.materials.x > 0.0 && skin.quality == 0.0) {
@@ -1480,7 +1498,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
         if (cornea.wet > 0.0) {
             let pixel = max(length(ddx), length(ddy)) / IRIS_RADIUS;
-            lit += tear_film(cornea, in.world_position, eye, shade, pixel);
+            lit += tear_film(cornea, in.world_position, geometric, eye, shade, pixel);
         }
         // Un cube noir de 1×1 distingue les matériaux sans environnement.
         if (matter.kind == KIND_MATTE && (frame.materials.x == 0.0 || eye_enabled(in.flags))
@@ -1617,10 +1635,11 @@ pub fn model_shader() -> String {
     let ground = include_str!("ground.wgsl");
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
+    let lamps = super::lamps::reader_shader();
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{}",
+         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::windows::PANE_SHADER,

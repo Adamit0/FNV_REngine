@@ -6,6 +6,7 @@ mod eyes;
 pub mod fixtures;
 pub mod face;
 mod indices;
+mod lamps;
 mod materials;
 mod night;
 mod rocks;
@@ -307,6 +308,9 @@ struct DrawGroup {
     /// Le matériau ne reçoit pas la lumière : sa texture *est* le résultat. Voir `casts_shadow`.
     unlit: bool,
     eye_point: Option<[f32; 3]>,
+    /// Boîte des sommets d'un emplacement de casting, dans le repère du modèle : ce qui cadre
+    /// l'ombre que les lampes lui font porter.
+    bounds: [[f32; 3]; 2],
     two_sided: bool,
     /// La forme de modèle dont vient la géométrie, pour la relire à une autre finesse.
     origin: Option<quality::Origin>,
@@ -633,13 +637,19 @@ struct Shadows {
     opaque: wgpu::RenderPipeline,
     /// Découpes alpha : il faut la texture pour ne projeter que ce qui existe.
     cutout: wgpu::RenderPipeline,
+    /// Les cartes des lampes, lues par le même groupe de liaison.
+    lamps: lamps::Maps,
 }
 
 impl Shadows {
     fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, resolution: u32) -> Self {
+        let [lamp_room, lamp_people, lamp_uniform] = lamps::Maps::layout_entries();
         let read_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ombres Layout"),
             entries: &[
+                lamp_room,
+                lamp_people,
+                lamp_uniform,
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -755,9 +765,10 @@ impl Shadows {
         let cutout = build("Ombre (découpe)", &[&cascade_layout, texture_layout], true);
 
         let (placeholder, no_opening) = placeholder_views(device);
+        let lamps = lamps::Maps::new(device, texture_layout);
         let mut shadows = Self {
             resolution: 0,
-            read: shadow_bind(device, &read_layout, &sampler, &placeholder, &no_opening),
+            read: shadow_bind(device, &read_layout, &sampler, &placeholder, &no_opening, &lamps),
             array: placeholder,
             no_opening,
             read_layout,
@@ -768,6 +779,7 @@ impl Shadows {
             cascade_layout,
             opaque,
             cutout,
+            lamps,
         };
         shadows.allocate(device, resolution);
         shadows
@@ -844,7 +856,7 @@ impl Shadows {
 
     /// Les ombres, et le masque des fenêtres par lequel on regarde.
     fn read_through(&self, device: &wgpu::Device, opening: &wgpu::TextureView) -> wgpu::BindGroup {
-        shadow_bind(device, &self.read_layout, &self.sampler, &self.array, opening)
+        shadow_bind(device, &self.read_layout, &self.sampler, &self.array, opening, &self.lamps)
     }
 
     /// `true` si la carte a la résolution d'un vrai rendu, et non celle du minimum syndical.
@@ -883,7 +895,9 @@ fn shadow_bind(
     sampler: &wgpu::Sampler,
     array: &wgpu::TextureView,
     opening: &wgpu::TextureView,
+    lamps: &lamps::Maps,
 ) -> wgpu::BindGroup {
+    let [lamp_room, lamp_people, lamp_uniform] = lamps.entries();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Ombres"),
         layout,
@@ -891,6 +905,9 @@ fn shadow_bind(
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(array) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(opening) },
+            lamp_room,
+            lamp_people,
+            lamp_uniform,
         ],
     })
 }
@@ -1401,6 +1418,9 @@ pub struct Renderer {
     /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
     shadows: Shadows,
     shadow_frame: Option<ShadowFrame>,
+    /// Les lampes qui portent une ombre, dans une pièce. Voir [`lamps`].
+    lamps: lamps::Lamps,
+    lamp_shadows: bool,
     /// Le lieu dessiné est sous le ciel : la Mojave, ou un petit monde comme Freeside.
     open_air: bool,
 
@@ -1739,6 +1759,8 @@ impl Renderer {
             shadow_scratch: std::array::from_fn(|_| Vec::new()),
             shadows,
             shadow_frame: None,
+            lamps: Default::default(),
+            lamp_shadows: true,
             open_air: true,
             post,
             targets: Default::default(),
@@ -2101,6 +2123,7 @@ impl Renderer {
         light.apply(&mut uniform);
         uniform.update_lights(lights, camera.position, self.elapsed);
         if place == self.here {
+            self.lamps.write(&mut uniform);
             self.effects.bursts.light(&mut uniform);
         }
         uniform.light_count[1] = f32::from(self.normal_maps);
@@ -2307,6 +2330,7 @@ impl Renderer {
             alpha_tested: instances[0].alpha_threshold > 0.0,
             unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
             eye_point: None,
+            bounds: [[0.0; 3]; 2],
             origin: None,
             two_sided: upload.two_sided,
             instances,
@@ -2380,6 +2404,7 @@ impl Renderer {
                 alpha_tested: true,
                 unlit: false,
                 eye_point: None,
+                bounds: [[0.0; 3]; 2],
                 origin: None,
                 two_sided: false,
                 instances: vec![shaders::identity_instance(0.0, 0)],
@@ -2472,6 +2497,7 @@ impl Renderer {
         group.fade_band = part.fade_band;
         group.active = 1;
         group.eye_point = eyes::sample_point(part.instance.flags, part.vertices);
+        group.bounds = lamps::bounds(part.vertices);
         group.instance_spheres[0] = part.sphere;
         group.clusters[0] = Cluster {
             center: part.sphere.0,
@@ -2504,6 +2530,7 @@ impl Renderer {
             group.instances[0].model_matrix = model;
         }
         group.eye_point = eyes::sample_point(group.instances[0].flags, vertices);
+        group.bounds = lamps::bounds(vertices);
         group.instance_spheres[0] = sphere;
         group.clusters[0].center = sphere.0;
         group.clusters[0].radius = sphere.1;
@@ -2557,8 +2584,8 @@ impl Renderer {
     /// l'écran en même temps que ses voisins immobiles.
     pub fn move_body(&mut self, body: u32, model: [[f32; 4]; 4], sphere: ([f32; 3], f32)) {
         let Some(slots) = self.mobile.get(body as usize) else { return };
-        for &(group, instance) in slots {
-            let group = &mut self.groups[group as usize];
+        for &(number, instance) in slots {
+            let group = &mut self.groups[number as usize];
             // Les instances d'un effet sont ses particules : on ne fait que l'éteindre.
             if group.particles.is_some() {
                 group.muted = sphere.1 <= 0.0;
@@ -2568,6 +2595,7 @@ impl Renderer {
                 continue;
             }
             let instance = instance as usize;
+            self.lamps.moving(number as usize, instance, group.instances[instance].model_matrix, group.instance_spheres[instance]);
             // Une animation repart de la dernière pose de la physique, y compris
             // lorsqu'un ramassage a réduit le corps à un seul point.
             if let Some(base) = group.base_models.get_mut(instance) {
@@ -2597,7 +2625,7 @@ impl Renderer {
     pub fn hide_at(&mut self, position: [f32; 3], location: u16) -> usize {
         const TOLERANCE: f32 = 0.5;
         let mut hidden = 0;
-        for group in &mut self.groups {
+        for (number, group) in self.groups.iter_mut().enumerate() {
             if group.location != location || group.particles.is_some() || group.cast.is_some() {
                 continue;
             }
@@ -2607,6 +2635,7 @@ impl Renderer {
                 if gap > TOLERANCE || instance.model_matrix[0] == [0.0; 4] {
                     continue;
                 }
+                self.lamps.moving(number, i, instance.model_matrix, *sphere);
                 instance.model_matrix = collapsed(at);
                 if let Some(base) = group.base_models.get_mut(i) {
                     *base = instance.model_matrix;
@@ -2757,6 +2786,7 @@ impl Renderer {
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
         // seul qui touche à l'ordre des lots.
+        self.lamps.redraw();
         self.mobile.clear();
         self.cast.clear();
         for (number, group) in self.groups.iter().enumerate() {
@@ -2930,6 +2960,7 @@ impl Renderer {
             (Some(view), Some(outlook)) => self.fit_shadows(&view.camera, &outlook.atmosphere),
             _ => None,
         };
+        self.prepare_lamps();
         let inside = (vec![self.camera.frustum()], self.camera.position, self.write_camera_uniform());
         let through = self
             .write_beyond_uniforms()
@@ -3196,11 +3227,11 @@ impl Renderer {
     /// d'abord sous un unique pipeline sans étage de fragments, et que les découpes alpha, qui
     /// seules ont besoin de leur texture, viennent groupées derrière.
     fn encode_shadows(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let mut calls = self.encode_lamps(encoder);
         if self.shadow_frame.is_none() || self.groups.is_empty() {
-            return 0;
+            return calls;
         }
 
-        let mut calls = 0;
         for slot in 0..shadow::CASCADES {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Carte d'ombre"),
@@ -3694,7 +3725,7 @@ impl Renderer {
     pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
         self.cull_and_upload_instances();
 
-        let output = self.surface.get_current_texture()?;
+        let output = self.surface.get_current_texture().inspect_err(|_| self.lamps.not_drawn())?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
