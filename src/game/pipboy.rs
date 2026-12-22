@@ -670,7 +670,7 @@ impl StatsPage {
         // ainsi sur leurs boutons, « Stimpak (3) ».
         for (button, editor_id, fallback) in [
             ("stats_stimpak_button", "stimpak", "Stimpak"),
-            ("stats_drbag_button", "doctorsbag", "Sac de médecin"),
+            ("stats_drbag_button", "nvdoctorbag", "Trousse de médecin"),
         ] {
             let Some(tile) = tiles.find(root, button) else { continue };
             let count = carried.map_or(0, |c| c.count(editor_id));
@@ -693,21 +693,26 @@ impl StatsPage {
         }
 
         if !self.body_ready {
-            // Le Vault Boy de la page « État », en pleine santé : chaque membre à 100 %.
+            // Les images ne changent pas entre deux soins.
             for (name, file) in BODY {
                 if let Some(tile) = tiles.find(root, name) {
                     tiles.set(tile, "filename", file);
-                }
-            }
-            for limb in ["head", "torso", "leftarm", "rightarm", "leftleg", "rightleg"] {
-                if let Some(meter) = tiles.find(root, &format!("stats_player_{limb}_pct_meter")) {
-                    tiles.set(meter, "_value", 1.0);
                 }
             }
             if let Some(name) = tiles.find(root, "stats_player_name") {
                 tiles.set(name, "string", character.name.as_str());
             }
             self.body_ready = true;
+        }
+
+        if page == 0 {
+            let limbs = ["head", "torso", "leftarm", "rightarm", "leftleg", "rightleg"];
+            for (code, limb) in (25..=30).zip(limbs) {
+                if let Some(meter) = tiles.find(root, &format!("stats_player_{limb}_pct_meter")) {
+                    let fraction = carried.map_or(1., |c| c.player.limb(code) / 100.);
+                    tiles.set(meter, "_value", fraction);
+                }
+            }
         }
 
         // La page choisie, sa liste, et ce qu'on décrit de la ligne choisie.
@@ -1207,6 +1212,44 @@ fn weight(w: f32) -> String {
 mod tests {
     use super::*;
     use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    #[test]
+    #[ignore = "nécessite le plugin et les menus de Fallout New Vegas"]
+    fn installed_doctor_bag_updates_the_six_meters_in_place() {
+        use crate::{formats::esm, game::{script::{Machine, Taken}, tile::Library}, vfs};
+        let vfs = std::sync::Arc::new(vfs::VirtualFileSystem::mount(vfs::installed_data()).unwrap());
+        let esm = esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
+        let settings = crate::render::world::game_settings(&vfs);
+        let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
+        let mut page = StatsPage::build(&mut tiles).unwrap();
+        let character = Character::new(&esm);
+        let quests = HashMap::new();
+        let mut machine = Machine::load(&esm);
+        machine.sync_health(1, 100., 100.);
+        let bag = esm.forms_by_name["nvdoctorbag"];
+        machine.give(bag, 2);
+        assert_eq!(machine.consume(bag), Some(Taken::IntactLimbs));
+        let view = View { tab: 0, sub: 0, row: 0 };
+        let limbs = ["head", "torso", "leftarm", "rightarm", "leftleg", "rightleg"];
+        for code in 25..=30 {
+            machine.set_actor_value(code, (code - 25) as f32 * 10.);
+        }
+        for remaining in [2, 1] {
+            let carried = Carried { contents: &esm, player: machine.player(), quests: &quests };
+            page.update(&mut tiles, view, &esm, &character, Some(&carried), false);
+            let button = tiles.find(page.root, "stats_drbag_button").unwrap();
+            assert_eq!(tiles.get(button, "string").text(), format!("{} ({remaining})", esm.names[&bag]));
+            for (i, name) in limbs.iter().enumerate() {
+                let meter = tiles.find(page.root, &format!("stats_player_{name}_pct_meter")).unwrap();
+                let expected = if remaining == 2 { i as f32 / 10. } else { 1. };
+                assert_eq!(tiles.num(meter, "_value"), expected, "{name}");
+            }
+            if remaining == 2 {
+                assert!(matches!(machine.consume(bag), Some(Taken::Done { .. })));
+            }
+        }
+        assert_eq!(machine.player_vitals(), Some(100.));
+    }
 
     #[test]
     #[ignore = "nécessite le plugin et les menus de Fallout New Vegas"]

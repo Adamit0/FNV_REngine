@@ -262,11 +262,6 @@ pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -
     out
 }
 
-/// L'état des membres, de 0 à 100. Les blessures localisées n'existent pas encore : tous sont intacts.
-/// Un 0 ne serait pas neutre : `GenericScript` y verrait une tête estropiée, et retirerait quatre points
-/// de Perception à un personnage neuf (`PlayerConcussed`).
-pub(super) const LIMBS: std::ops::RangeInclusive<u32> = 25..=31;
-
 /// Le numéro d'une caractéristique (`ActorValue`), tel que les conditions l'écrivent et que les
 /// scripts le nomment : `Player.GetActorValue Intelligence` et la condition `GetActorValue 9`
 /// désignent la même chose.
@@ -764,7 +759,8 @@ impl Machine {
             // GetQuestVariable, GetScriptVariable.
             79 | 53 => self.indexed_variable(a, b),
             // Même état pour les conditions de dialogue et le langage des scripts.
-            14 | 277 if LIMBS.contains(&a) => 100.0,
+            14 if super::limbs::LIMBS.contains(&a) => self.limb(who, a),
+            277 if super::limbs::LIMBS.contains(&a) => 100.,
             14 | 277 if a == 16 => self.health_value(who, condition.function == 277),
             14 | 277 if a == 23 => self.karma_of(who),
             14 | 277 => match who == self.player_form {
