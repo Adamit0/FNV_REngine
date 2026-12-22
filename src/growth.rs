@@ -65,6 +65,10 @@ impl App {
         match taken {
             Taken::Done { sound: 0 } => self.audio.play_interface("uimenuok"),
             Taken::Done { sound } => self.audio.play_at(sound, self.player.feet),
+            Taken::IntactLimbs => {
+                self.audio.play_interface("uimenucancel");
+                self.tell("Aucun membre à soigner.".to_string());
+            }
             Taken::FullHealth => {
                 self.audio.play_interface("uimenucancel");
                 let text = self.game_data.text("sFullHealth", "Vous êtes déjà en pleine santé.").to_string();
@@ -88,15 +92,19 @@ impl App {
         true
     }
 
-    /// Les touches de la page « État » du Pip-Boy. Le fichier du jeu donne `S` au stimpak
-    /// (`_PCButton_S`) et l'écrit à côté du bouton.
+    /// Sur la page « État », le XML donne S au stimpak et E à la trousse de médecin.
     pub(crate) fn pipboy_body_key(&mut self, code: KeyCode) -> bool {
         let view = self.menu.pipboy_view();
-        if self.menu.screen != Screen::Pipboy || (view.tab, view.sub) != (0, 0) || code != KeyCode::KeyS {
+        if self.menu.screen != Screen::Pipboy || (view.tab, view.sub) != (0, 0) {
             return false;
         }
-        match self.scene.contents.forms_by_name.get("stimpak").copied() {
-            Some(stimpak) if self.take(stimpak) => {}
+        let key = match code {
+            KeyCode::KeyS => "stimpak",
+            KeyCode::KeyE => "nvdoctorbag",
+            _ => return false,
+        };
+        match self.scene.contents.forms_by_name.get(key).copied() {
+            Some(item) if self.take(item) => {}
             _ => self.audio.play_interface("uimenucancel"),
         }
         true

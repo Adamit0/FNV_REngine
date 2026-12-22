@@ -94,6 +94,8 @@ pub fn xp_for(settings: &HashMap<String, f32>, level: u32) -> i32 {
 enum Act {
     /// Donne ou reprend tant par seconde.
     PerSecond,
+    /// L'Hydra soigne les membres sur la durée, même après une reprise.
+    RestoreLimbs,
     /// Prête sa valeur, et la reprend à la fin.
     Lend,
     /// Un script, dont le bloc `ScriptEffectFinish` attend.
@@ -125,6 +127,7 @@ pub enum Taken {
     Done { sound: u32 },
     /// Rien à soigner : l'objet reste dans le sac.
     FullHealth,
+    IntactLimbs,
     /// Un livre lu : la compétence, et de combien elle monte.
     Read { skill: u32, by: u32 },
 }
@@ -169,6 +172,14 @@ impl Machine {
         let is_stimpak = |d: &&Dose| magic.kinds.get(&d.kind).is_some_and(|k| k.archetype == EffectKind::STIMPAK);
         if doses.iter().any(is_stimpak) && self.health_fraction(self.player_form) >= 1.0 {
             return Some(Taken::FullHealth);
+        }
+        // La trousse a aussi une variante scriptée suivant le mode de jeu.
+        // Ne rien dépenser à pleine santé. L'Hydra, elle, a une durée.
+        let repairs = consumable.doses.iter().any(|d| {
+            d.duration == 0. && magic.kinds.get(&d.kind).is_some_and(|k| k.archetype == EffectKind::RESTORE_LIMBS)
+        });
+        if repairs && (25..=30).all(|code| self.player.limb(code) == 100.) {
+            return Some(Taken::IntactLimbs);
         }
         self.give(item, -1);
         self.budget = self.ceiling;
@@ -224,6 +235,8 @@ impl Machine {
                 });
                 return;
             }
+            EffectKind::RESTORE_LIMBS if dose.duration > 0. => Act::RestoreLimbs,
+            EffectKind::RESTORE_LIMBS => return self.restore_limbs(signed),
             0 | EffectKind::STIMPAK if kind.value >= 0 => match (kind.recovers, dose.duration > 0.0) {
                 (true, true) => Act::Lend,
                 (false, true) => Act::PerSecond,
@@ -232,13 +245,20 @@ impl Machine {
             },
             _ => return,
         };
-        let value = kind.value as u32;
+        let value = kind.value.max(0) as u32;
         if act == Act::Lend {
             self.player.effects.retain(|e| (e.source, e.kind, e.act) != (source, dose.kind, Act::Lend));
         }
         self.player.effects.push(ActiveEffect {
             source, kind: dose.kind, value, amount: signed, left: dose.duration, act, slots: Vec::new(),
         });
+    }
+
+    fn restore_limbs(&mut self, by: f32) {
+        // Les six jauges du joueur, comme dans RestoreAllBodyPartsSCRIPT.
+        for code in 25..=30 {
+            self.change_limb(self.player_form, code, Own::Heal(by));
+        }
     }
 
     /// Change pour de bon une réserve : les points de vie ou les radiations. Les besoins du mode
@@ -302,8 +322,11 @@ impl Machine {
     pub(super) fn tick_body(&mut self, dt: f32) {
         let mut effects = std::mem::take(&mut self.player.effects);
         for effect in &mut effects {
-            if effect.act == Act::PerSecond {
-                self.change(effect.value, effect.amount * dt.min(effect.left));
+            let by = effect.amount * dt.min(effect.left);
+            match effect.act {
+                Act::PerSecond => self.change(effect.value, by),
+                Act::RestoreLimbs => self.restore_limbs(by),
+                _ => {}
             }
             effect.left -= dt;
         }
@@ -744,6 +767,24 @@ mod tests {
         for _ in 0..seconds {
             m.tick(Frame { delta: 1.0, ..Default::default() });
         }
+    }
+
+    #[test]
+    fn timed_limb_healing_stops_at_expiry_even_across_a_save() {
+        let mut m = machine();
+        let player = m.player_form();
+        m.change(29, -100.);
+        m.change(30, -10.);
+        let kind = EffectKind { archetype: EffectKind::RESTORE_LIMBS, value: -1, ..Default::default() };
+        m.dose(1, kind, &dose(2, 8., 2.5));
+        m.tick_body(0.5);
+        assert_eq!(m.limb(player, 29), 4.);
+        let saved = serde_json::to_vec(&m.snapshot()).unwrap();
+        m.restore(serde_json::from_slice(&saved).unwrap());
+        m.tick_body(8.);
+        assert_eq!((m.limb(player, 29), m.limb(player, 30)), (20., 100.));
+        assert_eq!(m.player_vitals(), Some(100.));
+        assert!(m.player.effects.is_empty());
     }
 
     #[test]
