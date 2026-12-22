@@ -1158,6 +1158,32 @@ fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
 
 @vertex
 fn vs_main(model: VertexInput, instance: InstanceInput) -> VertexOutput {
+    return place_model(model, instance);
+}
+
+// La visée reprend le calcul exact de profondeur du corps. L'attribut
+// supplémentaire n'est lié que pour les morceaux portant le membre choisi.
+@vertex
+fn vs_limb(model: VertexInput, instance: InstanceInput, @location(15) mask: vec4<f32>) -> VertexOutput {
+    var out = place_model(model, instance);
+    out.color = mask;
+    return out;
+}
+
+@fragment
+fn fs_limb(in: VertexOutput) -> @location(0) vec4<f32> {
+    let normal = in.world_normal / max(length(in.world_normal), 0.001);
+    let view = normalize(frame.camera_pos.xyz - in.world_position);
+    let rim = 1.0 - abs(dot(normal, view));
+    let line = select(0.65, 1.0, fract(in.clip_position.y / 4.0) > 0.25);
+    let opacity = smoothstep(0.04, 0.9, in.color.a) * line;
+    // Les couleurs du HUD sont déjà à la luminosité de l'écran. Compenser
+    // l'exposition de la pièce pour ne pas noyer le repère sous le halo.
+    let light = (0.48 + 0.25 * rim * rim) / max(frame.tonemap.x, 0.01);
+    return vec4<f32>(in.color.rgb * in.color.rgb * light, opacity * (0.61 + 0.26 * rim));
+}
+
+fn place_model(model: VertexInput, instance: InstanceInput) -> VertexOutput {
     let model_matrix = mat4x4<f32>(
         instance.model_matrix_0,
         instance.model_matrix_1,

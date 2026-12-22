@@ -1867,6 +1867,7 @@ impl App {
 
     /// Redessine l'écran courant dans la liste de commandes de l'interface.
     fn refresh_interface(&mut self) {
+        self.highlight_vats();
         self.menu.can_save = self.menu.screen == Screen::Pause && self.can_save_here();
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();

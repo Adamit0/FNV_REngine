@@ -1147,6 +1147,23 @@ impl Cast {
         }
     }
 
+    /// Le masque suit les mêmes emplacements que la pose, vêtements compris.
+    /// Les armes portées ne font pas partie du corps.
+    pub fn highlight(&self, renderer: &mut Renderer, form: u32, parts: &[esm::vats::Part], kind: u8, color: super::ui::Color) {
+        let stage = self.crowd.on_stage();
+        let Some(rank) = stage.iter().position(|&i| self.crowd.people()[i].reference == form) else { return };
+        let skeleton = &self.rig_of(stage[rank]).skeleton;
+        let limb = super::highlight::Limb::new(skeleton, parts, kind);
+        let mut mask = super::highlight::Mask::default();
+        for (i, &filled) in self.filled.iter().enumerate() {
+            let Some((who, index)) = filled else { continue };
+            if rank != who { continue; }
+            let part = &self.parts[index];
+            mask.add(self.slot_base + i, part.vertices.len(), &part.hold, &limb, color);
+        }
+        renderer.mark_limb(mask);
+    }
+
     pub fn head_position(&self, reference: u32) -> Option<[f32; 3]> {
         self.heads.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
     }

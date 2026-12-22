@@ -11,6 +11,8 @@ pub const HUMANOID: u32 = 0x1d;
 pub struct Part {
     pub name: String,
     pub bone: String,
+    /// Racine de la branche du squelette qui porte ce membre (BPNN).
+    pub root: String,
     /// Type anatomique, 0 pour le tronc. L'ordre des membres varie d'un BPTD à l'autre.
     pub kind: u8,
     /// Valeur d'acteur de ce membre pour GetVATSValue (tête, tronc, bras…).
@@ -22,20 +24,23 @@ pub struct Part {
 
 pub(super) fn read(body: &[u8]) -> Vec<Part> {
     let mut parts = Vec::new();
-    let (mut name, mut bone) = (String::new(), String::new());
+    let (mut name, mut bone, mut root) = (String::new(), String::new(), String::new());
     for (sig, data) in subrecords(body) {
         match sig {
             b"BPTN" => {
                 name = decode_string(data).trim().to_owned();
                 bone.clear();
+                root.clear();
             }
+            b"BPNN" => root = decode_string(data).trim().to_owned(),
             b"BPNT" => bone = decode_string(data).trim().to_owned(),
             b"BPND" => {
                 let name = std::mem::take(&mut name);
                 let bone = std::mem::take(&mut bone);
+                let root = std::mem::take(&mut root);
                 // Un nom absent ou un BPND tronqué ne doit rien léguer au membre suivant.
                 if data.len() >= 9 && !name.is_empty() && !bone.is_empty() {
-                    parts.push(Part { name, bone, kind: data[5], value: data[7], chance: data[8], absolute: data[4] & 64 != 0 });
+                    parts.push(Part { name, bone, root, kind: data[5], value: data[7], chance: data[8], absolute: data[4] & 64 != 0 });
                 }
             }
             _ => {}
@@ -71,7 +76,7 @@ mod tests {
         field(&mut b, b"BPND", &data);
         field(&mut b, b"BPTN", b"Sans os\0");
         field(&mut b, b"BPND", &data);
-        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), kind: 1, value: 25, chance: 30, absolute: true }]);
+        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), root: "Neck".into(), kind: 1, value: 25, chance: 30, absolute: true }]);
     }
 
     #[test]

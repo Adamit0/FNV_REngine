@@ -301,6 +301,10 @@ impl Menu {
 
     // --- État -------------------------------------------------------------------------------
 
+    pub fn vats_color(&self) -> Color {
+        self.interface.as_ref().map_or(self.palette.pipboy, |ui| ui.colors.hud_main)
+    }
+
     pub fn has_vats(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.vats.is_some())
     }
