@@ -480,7 +480,7 @@ impl Machine {
 
     /// Ces conditions tiennent-elles pour le joueur ? Voir [`Machine::holds_strictly`].
     fn qualifies(&mut self, conditions: &[Condition]) -> bool {
-        self.holds_strictly(conditions, self.player_form, self.player_form, None)
+        self.holds_strictly(conditions, self.player_form, self.player_form)
     }
 
     /// Le joueur peut-il prendre cette aptitude à ce niveau, avec ces points en plus sur sa fiche ?
@@ -556,7 +556,7 @@ impl Machine {
                     1 => weapon,
                     _ => target,
                 };
-                self.holds_strictly(group, subject, target, limb)
+                self.holds_for_limb(group, subject, target, limb)
             });
             if held {
                 value = match how {

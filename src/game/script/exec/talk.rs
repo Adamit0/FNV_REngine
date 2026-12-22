@@ -396,7 +396,11 @@ impl Machine {
     /// Comme [`Machine::holds`], sauf qu'une fonction que le moteur ne tient pas fait échouer sa
     /// condition au lieu de valoir 0. Pour les aptitudes : `SprayAndPray` divise les dégâts par
     /// quatre, et un 0 rendu à tort l'appliquerait à tout le monde.
-    pub(super) fn holds_strictly(&mut self, conditions: &[Condition], subject: u32, target: u32, limb: Option<u8>) -> bool {
+    pub(super) fn holds_strictly(&mut self, conditions: &[Condition], subject: u32, target: u32) -> bool {
+        self.holds_for_limb(conditions, subject, target, None)
+    }
+
+    pub(super) fn holds_for_limb(&mut self, conditions: &[Condition], subject: u32, target: u32, limb: Option<u8>) -> bool {
         let results: Vec<(bool, bool)> = conditions
             .iter()
             .map(|c| {
