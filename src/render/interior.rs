@@ -388,9 +388,8 @@ pub fn install(
     let Room { cell, prepared, opaque_textures, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
-    if interior.open {
-        let everywhere = [f32::MIN, f32::MAX, f32::MIN, f32::MAX];
-        super::water::mount_world(renderer, vfs, contents, cell, location, everywhere);
+    if let Some(relief) = &relief {
+        super::water::mount_world(renderer, vfs, contents, cell, location, relief.bounds);
     }
 
     let mut lights = Vec::new();

@@ -3,6 +3,7 @@
 //! Les références persistantes du jeu sont numérotées à partir de 1. Le fichier
 //! original reste le support des blocs opaques, jamais la destination d'écriture.
 use super::{Info, Result, State};
+use crate::formats::esm::load_order::official_rank;
 use crate::{Character, EsmContents, script};
 use encoding_rs::WINDOWS_1252;
 use std::collections::HashMap;
@@ -174,7 +175,10 @@ struct Layout {
     h: Header,
     table: usize,
     offsets: [usize; 5],
+    /// Les FormID cités, traduits dans nos rangs.
     ids: Vec<u32>,
+    /// Le rang que chaque plugin de la partie porte chez nous, dans l'ordre où elle les nomme.
+    plugins: Vec<u32>,
     location: usize,
     globals: HashMap<u32, usize>,
     quests: HashMap<u32, script::QuestState>,
@@ -232,6 +236,25 @@ fn quest(b: &[u8], flags: u32) -> Option<script::QuestState> {
     (r.p == b.len()).then_some(q)
 }
 
+/// Le rang prêté à un plugin que nous ne connaissons pas : aucun de nos objets ne le porte.
+const STRANGER: u32 = 0xfe;
+
+/// Un FormID de la partie, avec le rang que son plugin porte chez nous. Elle numérote ses plugins
+/// dans l'ordre où le joueur les chargeait ; `0xFF` désigne ce qui est né en cours de partie.
+fn to_ours(plugins: &[u32], id: u32) -> u32 {
+    let rank = match id >> 24 {
+        0xff => 0xff,
+        file => plugins.get(file as usize).copied().unwrap_or(STRANGER),
+    };
+    rank << 24 | id & 0xff_ffff
+}
+
+/// L'inverse, ou `None` si la partie ne charge pas ce plugin.
+fn to_theirs(plugins: &[u32], id: u32) -> Option<u32> {
+    let file = plugins.iter().position(|&rank| rank == id >> 24 && rank != STRANGER)?;
+    Some((file as u32) << 24 | id & 0xff_ffff)
+}
+
 fn layout(b: &[u8]) -> Result<Layout> {
     let h = header(b)?;
     let mut r = Reader { b, p: h.image.end };
@@ -242,8 +265,9 @@ fn layout(b: &[u8]) -> Result<Layout> {
     if count == 0 || !r.text()?.eq_ignore_ascii_case("falloutnv.esm") {
         return Err("FalloutNV.esm absent".into());
     }
+    let mut plugins = vec![0];
     for _ in 1..count {
-        r.text()?;
+        plugins.push(official_rank(&r.text()?).map_or(STRANGER, u32::from));
     }
     if r.p != table {
         return Err("taille de liste de plugins invalide".into());
@@ -274,7 +298,7 @@ fn layout(b: &[u8]) -> Result<Layout> {
     let ids = r
         .take(n * 4)?
         .chunks_exact(4)
-        .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
+        .map(|v| to_ours(&plugins, u32::from_le_bytes(v.try_into().unwrap())))
         .collect::<Vec<_>>();
     let mut location = None;
     let mut globals = HashMap::new();
@@ -324,7 +348,7 @@ fn layout(b: &[u8]) -> Result<Layout> {
         match (id, ty & 63) {
             (7, 10) => actor = Some(rec),
             (0x14, 1) => player = Some(rec),
-            (_, 9) if id >> 24 == 0 => {
+            (_, 9) if id >> 24 < STRANGER => {
                 if let Some(q) = quest(slice, flags) {
                     quests.insert(id, q);
                 }
@@ -370,6 +394,7 @@ fn layout(b: &[u8]) -> Result<Layout> {
         table,
         offsets: [refs, footer, g1, forms, g3],
         ids,
+        plugins,
         location,
         globals,
         quests,
@@ -552,10 +577,10 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
     Ok(state)
 }
 
-fn ref_bytes(ids: &mut Vec<u32>, id: u32) -> Result<[u8; 3]> {
+fn ref_bytes(ids: &mut Vec<u32>, plugins: &[u32], id: u32) -> Result<[u8; 3]> {
     let index = match ids.iter().position(|&i| i == id) {
         Some(i) => i + 1,
-        None if id >> 24 == 0 && id != 0 && ids.len() < LIMIT => {
+        None if id != 0 && to_theirs(plugins, id).is_some() && ids.len() < LIMIT => {
             ids.push(id);
             ids.len()
         }
@@ -589,6 +614,7 @@ fn update_bag(
     b: &[u8],
     bag: &Inventory,
     ids: &mut Vec<u32>,
+    plugins: &[u32],
     state: &State,
     merge: bool,
 ) -> Result<Vec<u8>> {
@@ -630,7 +656,7 @@ fn update_bag(
     let mut extra: Vec<_> = wanted.into_iter().filter(|(_, count)| *count > 0).collect();
     extra.sort_unstable();
     for (id, count) in extra {
-        bytes.extend(ref_bytes(ids, id)?);
+        bytes.extend(ref_bytes(ids, plugins, id)?);
         bytes.push(b'|');
         bytes.extend(count.to_le_bytes());
         bytes.extend(b"|\0|");
@@ -655,9 +681,9 @@ pub(super) fn export(b: &[u8], s: &State, shot: &image::RgbImage, merge: bool) -
     let g = l.location;
     let d = l.player.data;
     let mut out = b.to_vec();
-    let place = ref_bytes(&mut l.ids, if s.cell == 0 { MOJAVE } else { s.cell })?;
+    let place = ref_bytes(&mut l.ids, &l.plugins, if s.cell == 0 { MOJAVE } else { s.cell })?;
     if s.cell == 0 || place != b[d..d + 3] {
-        out[g + 5..g + 8].copy_from_slice(&ref_bytes(&mut l.ids, MOJAVE)?);
+        out[g + 5..g + 8].copy_from_slice(&ref_bytes(&mut l.ids, &l.plugins, MOJAVE)?);
     }
     out[g + 19..g + 22].copy_from_slice(&place);
     out[d..d + 3].copy_from_slice(&place);
@@ -705,7 +731,7 @@ pub(super) fn export(b: &[u8], s: &State, shot: &image::RgbImage, merge: bool) -
     let mut edits = vec![(0..l.h.image.start, head)];
     let name_start = l.stats + 8;
     let name_end = name_start + string(&l.h.info.name)?.len();
-    let stacks = update_bag(b, &bag, &mut l.ids, s, merge)?;
+    let stacks = update_bag(b, &bag, &mut l.ids, &l.plugins, s, merge)?;
     for (rec, span, replacement) in [
         (l.actor, name_start..name_end, name),
         (l.player, bag.span, stacks),
@@ -721,7 +747,7 @@ pub(super) fn export(b: &[u8], s: &State, shot: &image::RgbImage, merge: bool) -
         end..end,
         l.ids[old_len..]
             .iter()
-            .flat_map(|x| x.to_le_bytes())
+            .flat_map(|&x| to_theirs(&l.plugins, x).unwrap_or(x).to_le_bytes())
             .collect(),
     ));
     // Tous les offsets de la FLT sont absolus, même si seule la longueur du nom change.
@@ -834,6 +860,21 @@ mod tests {
             put(&mut b, table + i * 4, n as u32);
         }
         b
+    }
+
+    /// La partie charge Old World Blues avant Dead Money, et un mod inconnu entre les deux.
+    #[test]
+    fn form_ids_follow_the_plugins_of_the_save() {
+        let plugins = ["FalloutNV.esm", "OldWorldBlues.esm", "Mod.esp", "deadmoney.esm"]
+            .map(|name| official_rank(name).map_or(STRANGER, u32::from));
+        assert_eq!(to_ours(&plugins, 0x0100_c79a), 0x0300_c79a);
+        assert_eq!(to_ours(&plugins, 0x0300_0801), 0x0100_0801);
+        assert_eq!(to_ours(&plugins, 0x0000_000f), 0xf);
+        assert_eq!(to_ours(&plugins, 0xff00_0801), 0xff00_0801);
+        assert_eq!(to_ours(&plugins, 0x0200_0801) >> 24, STRANGER);
+        assert_eq!(to_theirs(&plugins, 0x0100_0801), Some(0x0300_0801));
+        assert_eq!(to_theirs(&plugins, 0x0400_0801), None, "Lonesome Road n'y est pas");
+        assert_eq!(to_theirs(&plugins, 0xfe00_0801), None);
     }
 
     #[test]

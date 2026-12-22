@@ -473,6 +473,9 @@ impl Dialogue {
         let speaker = self.current.as_ref().map_or(0, |c| c.speaker);
         self.known.extend(info.adds.iter().copied());
         machine.run_info(line.info, true, speaker);
+        if !self.menu_open() {
+            machine.has_spoken(speaker, info.topic);
+        }
 
         // Une relance : le locuteur continue sans attendre.
         let (target, menu) = self.current.as_ref().map_or((0, false), |c| (c.target, c.menu));
@@ -586,7 +589,8 @@ pub(super) fn voice_path(contents: &EsmContents, voice: u32, info: u32, number: 
     let quest = contents.quests.get(&entry.quest).map(|q| q.editor_id.to_lowercase()).unwrap_or_default();
     let topic = contents.topics.get(&entry.topic).map(|t| t.editor_id.to_lowercase()).unwrap_or_default();
     let (quest, topic) = truncate_names(&quest, &topic);
-    Some(format!("sound\\voice\\falloutnv.esm\\{folder}\\{quest}_{topic}_{info:08x}_{number}.ogg"))
+    let (plugin, info) = contents.filed_under(info);
+    Some(format!("sound\\voice\\{plugin}\\{folder}\\{quest}_{topic}_{info:08x}_{number}.ogg"))
 }
 
 fn truncate_names(quest: &str, topic: &str) -> (String, String) {

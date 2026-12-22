@@ -863,14 +863,8 @@ impl App {
                     return Err("cellule intérieure absente".into());
                 }
             } else {
-                let plugin = self.opts.data_path.join(&self.opts.esm);
-                // Un petit monde comme Freeside, ou une pièce.
-                let known = crate::esm::declares_world(&plugin, s.cell).map_err(err)?
-                    || crate::esm::load_groups(&plugin, Some(&[b"CELL"]))
-                        .map_err(err)?
-                        .interiors
-                        .contains_key(&s.cell);
-                if !known {
+                // Un petit monde comme Freeside, ou une pièce, du jeu ou d'un DLC.
+                if !self.opts.load_order().declares_place(s.cell).map_err(err)? {
                     return Err("cellule intérieure absente".into());
                 }
             }

@@ -271,7 +271,9 @@ fn tokenize(source: &str) -> Vec<(Token, usize)> {
                 line += 1;
                 at += 1;
             }
-            ' ' | '\t' | '\r' => at += 1,
+            // Un deux-points ne veut rien dire ici. L'ordinateur du Cloaque d'Old World Blues en a
+            // un, tapé pour un point-virgule, et le jeu passe outre.
+            ' ' | '\t' | '\r' | ':' => at += 1,
             // Un commentaire court jusqu'au bout de la ligne, sans l'avaler.
             ';' => {
                 while at < chars.len() && chars[at] != '\n' {
@@ -423,6 +425,8 @@ const DECLARATIONS: &[(&str, VarKind)] = &[
     ("long", VarKind::Integer),
     ("float", VarKind::Float),
     ("ref", VarKind::Reference),
+    // Un seul script l'écrit en toutes lettres, dans Lonesome Road.
+    ("reference", VarKind::Reference),
 ];
 
 struct Parser {
@@ -930,6 +934,15 @@ mod tests {
             Stmt::If { branches, .. } => branches[0].0.clone(),
             other => panic!("une conditionnelle était attendue, pas {other:?}"),
         }
+    }
+
+    #[test]
+    fn reads_the_two_oddities_of_the_dlc() {
+        let program = parse_script(
+            "scn X\nreference rActor\nbegin OnTriggerEnter\nset rActor to getActionRef\nshowMessage Y:\nend\n",
+        )
+        .expect("script des DLC");
+        assert_eq!(program.variables, [Variable { name: "rActor".into(), kind: VarKind::Reference }]);
     }
 
     #[test]

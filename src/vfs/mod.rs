@@ -200,7 +200,13 @@ impl VirtualFileSystem {
     /// Monte le dossier `Data\` : indexe les fichiers libres puis ouvre toutes les archives
     /// trouvées. Échoue seulement si aucune archive n'a pu être montée — un dossier valide
     /// mais partiel (installation en cours de téléchargement, par ex.) donne un VFS utilisable.
+    #[cfg(test)]
     pub fn mount(data_path: impl AsRef<Path>) -> Result<Self, VfsError> {
+        Self::mount_with(data_path, true)
+    }
+
+    /// [`Self::mount`], sans les archives des DLC si `dlc` est faux.
+    pub fn mount_with(data_path: impl AsRef<Path>, dlc: bool) -> Result<Self, VfsError> {
         let t0 = Instant::now();
         let data_path = data_path.as_ref().to_path_buf();
 
@@ -240,6 +246,9 @@ impl VirtualFileSystem {
                 .extract_if(.., |name| name.eq_ignore_ascii_case(official))
                 .min_by_key(|name| name != official);
             load_order.push(actual.unwrap_or_else(|| official.to_owned()));
+        }
+        if !dlc {
+            load_order.truncate(BASE_ARCHIVES.len());
         }
         if !extra.is_empty() {
             println!("[VFS] {} archive(s) hors liste officielle détectée(s) (mods) : {}", extra.len(), extra.join(", "));

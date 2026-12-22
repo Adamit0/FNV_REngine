@@ -59,6 +59,9 @@ impl Menu {
     }
 }
 
+/// Le code du menu des messages à boutons.
+const MESSAGE_MENU: &str = "1001";
+
 /// Ce que les conditions demandent d'un personnage.
 #[derive(Debug, Clone, Default)]
 pub struct ActorFacts {
@@ -89,7 +92,7 @@ pub(in super::super) struct Talk {
     actors: HashMap<u32, ActorFacts>,
     /// L'objet de base de chaque référence posée.
     refs: HashMap<u32, u32>,
-    pub(super) form_lists: HashMap<u32, Vec<u32>>,
+    pub(super) form_lists: super::lists::FormLists,
     /// (script, index `SLSD`) -> rang de la variable dans la routine liée.
     var_slots: HashMap<(u32, u32), u16>,
     /// Le script de chaque objet de base, pour les personnages qu'aucune instance ne porte.
@@ -203,7 +206,7 @@ impl Talk {
         Talk {
             actors,
             refs: esm.bases.clone(),
-            form_lists: esm.form_lists.clone(),
+            form_lists: super::lists::FormLists::new(&esm.form_lists),
             var_slots,
             object_scripts: esm.object_scripts.clone(),
             global_rank,
@@ -231,6 +234,7 @@ impl Talk {
 pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, bool), Rc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, info) in &esm.infos {
+        linker.asker = id;
         for (end, source) in [(false, &info.begin), (true, &info.end)] {
             if source.trim().is_empty() {
                 continue;
@@ -246,6 +250,7 @@ pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> Ha
 pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, usize), Rc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, terminal) in &esm.terminals {
+        linker.asker = id;
         for (rank, entry) in terminal.entries.iter().enumerate() {
             if entry.script.trim().is_empty() {
                 continue;
@@ -412,8 +417,26 @@ impl Machine {
     }
 
     /// Le joueur a choisi un bouton dans la boîte qu'a ouverte le script de `owner`.
+    ///
+    /// La boîte est un menu : 44 scripts lisent leur bouton dans un `begin MenuMode 1001`, dont le
+    /// satellite d'Old World Blues et la porte de la Ligne de partage. Les 158 autres l'attendent
+    /// dans leur `GameMode`, où il reste à prendre.
     pub fn answer(&mut self, owner: u32, button: usize) {
         self.talk.buttons.insert(owner, button);
+        self.menu_mode(owner, MESSAGE_MENU, self.player_form);
+    }
+
+    /// Fait tourner le bloc `begin MenuMode` d'un script pour ce menu, s'il en a un.
+    fn menu_mode(&mut self, form: u32, code: &str, action: u32) {
+        let script = self.script_of(form).or_else(|| self.talk.object_scripts.get(&self.base_of(form)).copied());
+        let Some(routine) = script.and_then(|s| self.routines.get(&s).cloned()) else { return };
+        let handler = routine
+            .blocks
+            .iter()
+            .find(|b| b.event == Event::MenuMode && b.filter.first().is_none_or(|f| f.as_str() == code));
+        if let Some(body) = handler.map(|b| b.body.clone()) {
+            self.run_body(form, routine, &body, action);
+        }
     }
 
     pub fn set_talking(&mut self, who: u32) {
@@ -524,16 +547,7 @@ impl Machine {
         let code = menu.code().to_string();
         let quests: Vec<u32> = self.quests.iter().filter(|(_, q)| q.running).map(|(&f, _)| f).collect();
         for quest in quests {
-            let Some(routine) = self.script_of(quest).and_then(|s| self.routines.get(&s).cloned()) else { continue };
-            let Some(handler) = routine
-                .blocks
-                .iter()
-                .find(|b| b.event == Event::MenuMode && b.filter.first().is_none_or(|f| *f == code))
-            else {
-                continue;
-            };
-            let body = handler.body.clone();
-            self.run_body(quest, routine, &body, 0);
+            self.menu_mode(quest, &code, 0);
         }
     }
 
@@ -570,6 +584,13 @@ impl Machine {
     }
 
     // --- Rouages ---------------------------------------------------------------------------
+
+    /// `speaker` a fini de dire ce sujet hors du menu de dialogue : son bloc `begin SayToDone`
+    /// enchaîne. 308 blocs attendent ce signal, dont la narration d'Old World Blues, où chaque
+    /// image du diaporama appelle la suivante.
+    pub fn has_spoken(&mut self, speaker: u32, topic: u32) {
+        self.fire_filtered(speaker, Event::SayToDone, topic);
+    }
 
     fn fire_filtered(&mut self, form: u32, event: Event, who: u32) -> bool {
         self.fire_matching(form, event, who, who)
@@ -704,20 +725,19 @@ impl Machine {
             // désigne, ou de celle que tient le joueur.
             108 => self.weapon_specs.get(&self.weapon_of(who)).map_or(0.0, |s| f32::from(s.0)),
             109 => of(self.body.magic.weapon_skills.get(&self.weapon_of(who)) == Some(&a)),
-            372 => of(self.talk.form_lists.get(&a).is_some_and(|l| l.contains(&self.weapon_of(who)))),
+            372 => of(self.talk.form_lists.contains(a, self.weapon_of(who))),
             // GetIsCreatureType.
             438 => of(self.body.magic.creature_types.get(&self.base_of(who)).is_some_and(|&t| u32::from(t) == a)),
             // GetEquipped : un objet, ou l'un de ceux d'une liste.
             182 if who == self.player_form => {
-                let list = self.talk.form_lists.get(&a);
-                let held = |item: u32| item == a || list.is_some_and(|l| l.contains(&item));
+                let held = |item: u32| item == a || self.talk.form_lists.contains(a, item);
                 of(held(self.player.weapon) || self.player.worn.iter().any(|&item| held(item)))
             }
             136 => of(who == a),
             // GetIsVoiceType : une voix, ou une liste de voix.
             427 => {
                 let voice = self.facts_of(who).map_or(0, |f| f.voice);
-                of(voice != 0 && (voice == a || self.talk.form_lists.get(&a).is_some_and(|l| l.contains(&voice))))
+                of(voice != 0 && (voice == a || self.talk.form_lists.contains(a, voice)))
             }
             // GetQuestVariable, GetScriptVariable.
             79 | 53 => self.indexed_variable(a, b),

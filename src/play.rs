@@ -202,6 +202,7 @@ impl App {
                     }
                 }
             }
+            Effect::Resume(form) => self.use_default(form),
             Effect::Open(menu) => self.open_menu(menu),
             Effect::Gesture { who, idle } => {
                 if !self.act(who, idle, true) {

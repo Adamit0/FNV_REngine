@@ -25,6 +25,7 @@
 //! OPTIONS
 //!   --data <chemin>          dossier Data\ de l'installation
 //!   --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
+//!   --sans-dlc               ne charger que le jeu de base, sans les DLC installés
 //!   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
 //!   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
 //!   --radius <n|all>         rayon en cellules autour du centre (défaut : tout)
@@ -145,6 +146,8 @@ struct Options {
     section: Option<Section>,
     data_path: PathBuf,
     esm: String,
+    /// Lire aussi les DLC installés.
+    dlc: bool,
     command: Command,
     world: WorldConfig,
     screenshot: Option<PathBuf>,
@@ -209,6 +212,13 @@ struct Options {
     advance: f32,
 }
 
+impl Options {
+    /// Les plugins de cette partie : celui qu'on a demandé, ses maîtres, et les DLC installés.
+    fn load_order(&self) -> esm::LoadOrder {
+        esm::LoadOrder::find(&self.data_path, &self.esm, self.dlc)
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -217,6 +227,7 @@ impl Default for Options {
             show_saves: false,
             section: None,
             esm: DEFAULT_ESM.to_string(),
+            dlc: true,
             command: Command::Map,
             world: WorldConfig::default(),
             screenshot: None,
@@ -278,6 +289,7 @@ fn parse_args() -> Result<Options, String> {
             "--export-fos" => opts.saves.export = Some(next("--export-fos")?.into()),
             "--fos-template" => opts.saves.template = Some(next("--fos-template")?.into()),
             "--esm" => opts.esm = next("--esm")?,
+            "--sans-dlc" => opts.dlc = false,
             "--worldspace" => opts.world.worldspace = next("--worldspace")?,
             "--cell" => {
                 let x = parse_i32(next("--cell")?, "--cell")?;
@@ -476,7 +488,8 @@ COMMANDES
 
 OPTIONS
   --data <chemin>          dossier Data\ de l'installation
-  --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
+  --esm <fichier>          plugin à charger, avec ses maîtres (défaut : FalloutNV.esm)
+  --sans-dlc               ne charger que le jeu de base, sans les DLC installés
   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
   --radius <n|all>         rayon en cellules autour du centre (défaut : all, soit la
@@ -771,12 +784,11 @@ fn load_scene(
         }
 
         Command::Map => {
-            let esm_path = opts.data_path.join(&opts.esm);
             let t = Instant::now();
             let mut progress = |renderer: &mut Renderer, fraction: f32, label: &str| {
                 screen.step(renderer, fraction, label);
             };
-            match render::world::load_world(renderer, vfs, &esm_path, &opts.world, &mut progress) {
+            match render::world::load_world(renderer, vfs, &opts.load_order(), &opts.world, &mut progress) {
                 Ok(loaded) => {
                     let stats = &loaded.stats;
                     println!(
@@ -983,7 +995,7 @@ fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, 
 }
 
 fn mount_or_exit(opts: &Options) -> Option<VirtualFileSystem> {
-    match VirtualFileSystem::mount(&opts.data_path) {
+    match VirtualFileSystem::mount_with(&opts.data_path, opts.dlc) {
         Ok(vfs) => Some(vfs),
         Err(e) => {
             eprintln!("[Main] {e}");
@@ -1121,12 +1133,12 @@ fn sound_of(action: Action) -> &'static str {
 /// l'ensemble du catalogue. `motif` restreint l'affichage détaillé, jamais le recensement.
 fn survey_sounds(
     vfs: Arc<VirtualFileSystem>,
-    esm_path: &std::path::Path,
+    plugins: &esm::LoadOrder,
     needle: &str,
     tour: Option<&std::path::Path>,
 ) {
     let t = Instant::now();
-    let contents = match esm::load_groups(esm_path, Some(&[b"SOUN"])) {
+    let contents = match plugins.load(Some(&[b"SOUN"])) {
         Ok(c) => c,
         Err(e) => return eprintln!("[Sons] Plugin illisible : {e}"),
     };
@@ -1700,7 +1712,7 @@ impl App {
     /// suite, et le monde n'a aucune raison d'être lu tant que le joueur n'a pas demandé à y
     /// entrer.
     fn boot(&mut self, renderer: &mut Renderer) {
-        let vfs = match VirtualFileSystem::mount(&self.opts.data_path) {
+        let vfs = match VirtualFileSystem::mount_with(&self.opts.data_path, self.opts.dlc) {
             Ok(v) => Arc::new(v),
             Err(e) => {
                 eprintln!("[Main] {e}");
@@ -1726,8 +1738,7 @@ impl App {
         self.audio.mount(vfs.clone());
 
         let t = Instant::now();
-        let esm_path = self.opts.data_path.join(&self.opts.esm);
-        self.game_data = esm::load_groups(&esm_path, Some(esm::INTERFACE_GROUPS)).unwrap_or_else(|e| {
+        self.game_data = self.opts.load_order().load(Some(esm::INTERFACE_GROUPS)).unwrap_or_else(|e| {
             eprintln!("[Main] Textes du plugin illisibles ({e}) : l'interface emploiera ses libellés de repli.");
             EsmContents::default()
         });
@@ -4320,7 +4331,7 @@ fn main() {
         }
         Command::Sounds(needle, tour) => {
             let Some(vfs) = mount_or_exit(&opts) else { return };
-            survey_sounds(Arc::new(vfs), &opts.data_path.join(&opts.esm), needle, tour.as_deref());
+            survey_sounds(Arc::new(vfs), &opts.load_order(), needle, tour.as_deref());
             return;
         }
         Command::Bones(path) => {
