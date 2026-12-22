@@ -198,7 +198,7 @@ impl App {
             for &(reference, feet) in &residents {
                 let machine = &self.scene.machine;
                 if self.hidden.contains(&reference)
-                    || !machine.can_target(reference)
+                    || !machine.can_act(reference)
                     || machine.combat_target(reference).is_some()
                     || !machine.hostile_to_player(reference)
                     || distance(feet, chest) > SIGHT
@@ -222,7 +222,7 @@ impl App {
                 false => residents
                     .iter()
                     .find(|(r, _)| *r == target)
-                    .filter(|_| self.scene.machine.can_target(target))
+                    .filter(|_| self.scene.machine.can_act(target))
                     .map(|&(_, at)| [at[0], at[1], at[2] + EYE]),
             };
             let Some(aim) = aim.filter(|&aim| distance(feet, aim) <= GIVE_UP) else {
@@ -338,7 +338,7 @@ impl App {
                 far <= SIGHT
                     && !self.hidden.contains(&who)
                     && (far <= HEARING || in_field(at, yaw, chest))
-                    && self.scene.machine.can_target(who)
+                    && self.scene.machine.can_act(who)
                     && self.in_sight(raise(at), chest)
             })
             .map(|(who, at, _)| (distance(at, chest), who))
@@ -391,7 +391,7 @@ impl App {
         let place = |form: u32| residents.iter().find(|(r, _)| *r == form).map(|&(_, at)| at);
         let landing: Vec<Blow> = landing;
         for Blow { actor, target, .. } in landing {
-            let Some(feet) = place(actor).filter(|_| self.scene.machine.can_target(actor)) else { continue };
+            let Some(feet) = place(actor).filter(|_| self.scene.machine.can_act(actor)) else { continue };
             let aim = match target == player {
                 true => exposed.then_some(chest),
                 false => place(target).filter(|_| self.scene.machine.can_target(target)).map(raise),

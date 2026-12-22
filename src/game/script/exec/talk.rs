@@ -293,6 +293,7 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
         "poisonresist" | "poisonresistance" => 19,
         "radresist" | "radresistance" => 20,
         "speedmult" | "speedmultiplier" => 21,
+        "fatigue" => 22,
         "karma" => 23,
         "experience" | "xp" => 24,
         "barter" => 32,
@@ -318,7 +319,11 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
         "braincondition" => 31,
         "radiationrads" => 54,
         "damagethreshold" => 76,
-        _ => return None,
+        // `Variable01` à `Variable10` : des cases à la disposition des scripts.
+        name => match name.strip_prefix("variable").and_then(|rank| rank.parse::<u32>().ok()) {
+            Some(rank @ 1..=10) => 61 + rank,
+            _ => return None,
+        },
     };
     Some(code)
 }
@@ -391,6 +396,11 @@ impl Machine {
                 .collect();
             dialogue::combine(results)
         })
+    }
+
+    /// La pose que prend `who` en perdant conscience : voir [`Gestures::limp`].
+    pub fn limp_idle<'a>(&mut self, gestures: &'a Gestures, who: u32, folder: &str) -> Option<&'a str> {
+        gestures.limp(folder, &mut |conditions| self.holds_strictly(conditions, who, 0))
     }
 
     /// Comme [`Machine::holds`], sauf qu'une fonction que le moteur ne tient pas fait échouer sa
@@ -748,7 +758,7 @@ impl Machine {
             14 | 277 => match who == self.player_form {
                 true if condition.function == 277 => self.permanent(a),
                 true => self.player_value(a),
-                false => 5.0,
+                false => self.own_value(who, a, condition.function == 277).unwrap_or(5.0),
             },
             // GetInFaction, GetFactionRank.
             71 => of(self.in_faction(who, a)),
@@ -799,6 +809,9 @@ impl Machine {
                 false => 0.0,
             },
             46 => of(self.is_dead(who)),
+            // GetUnconscious, GetKnockedState.
+            242 => of(self.is_unconscious(who)),
+            107 => of(self.is_down(who)),
             431 => self.health_fraction(who),
             84 | 289 | 365 | 182 | 430 => 0.0,
             _ => return None,

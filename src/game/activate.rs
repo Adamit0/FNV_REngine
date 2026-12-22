@@ -78,6 +78,11 @@ pub(crate) fn resident_action(machine: &crate::game::script::Machine, form: u32)
     if machine.combat_target(form) == Some(machine.player_form()) {
         return None;
     }
+    // Un inconscient ne répond pas, mais son script peut avoir quelque chose à proposer : le terminal
+    // d'un robot, les pansements d'un blessé.
+    if machine.limp(form).is_some() {
+        return Some(ResidentAction::Activate);
+    }
     if machine.facts_of(form).is_none_or(|actor| actor.can_talk) {
         Some(ResidentAction::Talk)
     } else {

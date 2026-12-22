@@ -31,11 +31,13 @@ mod combat;
 mod crime;
 mod image;
 mod lists;
+mod slumber;
 mod talk;
 mod things;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
+pub use slumber::Limp;
 pub use talk::{Menu, Situation, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
@@ -323,6 +325,9 @@ pub struct MachineSave {
     /// Ce que les scripts ont versé dans les listes d'objets.
     #[serde(default)]
     lists: lists::Added,
+    /// Les inconscients, ceux que la fatigue a mis à terre, et ce que les scripts gardent sur chacun.
+    #[serde(default)]
+    slumber: slumber::Slumber,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -352,6 +357,7 @@ pub struct Machine {
     posts: HashMap<u32, esm::Standing>,
     residents: HashMap<u32, [f32; 3]>,
     combat: combat::Combat,
+    slumber: slumber::Slumber,
     law: crime::Law,
     body: body::Body,
     things: things::Things,
@@ -489,6 +495,7 @@ impl Machine {
             posts: HashMap::new(),
             residents: HashMap::new(),
             combat: combat::Combat::new(esm),
+            slumber: Default::default(),
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
@@ -637,6 +644,7 @@ impl Machine {
             things: self.things.clone(),
             posts: self.posts.clone(),
             lists: self.talk.form_lists.added.clone(),
+            slumber: self.slumber.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -650,6 +658,7 @@ impl Machine {
     pub fn restore(&mut self, saved: MachineSave) {
         self.combat.health = saved.health;
         self.combat.dealt = saved.dealt;
+        self.slumber = saved.slumber;
         self.things.restore(saved.things);
         self.player = saved.player;
         self.restore_law(saved.law);
@@ -861,6 +870,7 @@ impl Machine {
         self.budget = self.ceiling;
         self.tick_body(frame.delta);
         self.tick_law(frame.delta);
+        self.slumber.rest(frame.delta);
 
         let mut ran = 0;
         for index in 0..self.instances.len() {
@@ -1249,6 +1259,12 @@ impl Machine {
                 Value::ZERO
             }
             Func::GetDead => Value::of(self.is_dead(on)),
+            Func::SetUnconscious => {
+                self.set_unconscious(on, num(0) != 0.0);
+                Value::ZERO
+            }
+            Func::GetUnconscious => Value::of(self.is_unconscious(on)),
+            Func::GetKnockedState => Value::of(self.is_down(on)),
             Func::GetHealthPercentage => Value::Number(self.health_fraction(on)),
             Func::Kill | Func::KillActor => {
                 self.kill(on, form(0));
@@ -1271,13 +1287,16 @@ impl Machine {
                     (_, Some(23)) => Value::Number(self.karma_of(on)),
                     (true, Some(code)) if func == Func::GetBaseAV => Value::Number(self.permanent(code)),
                     (true, Some(code)) => Value::Number(self.player_value(code)),
+                    (false, Some(code)) if self.own_value(on, code, false).is_some() => {
+                        Value::Number(self.own_value(on, code, func == Func::GetBaseAV).unwrap_or(0.0))
+                    }
                     // Un personnage du plugin a la moyenne : c'est ce que ses fiches
                     // donnent à peu près, et c'est ce qui ne déclenche aucune réplique de
                     // seuil.
                     _ => Value::Number(5.0),
                 }
             }
-            Func::SetAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue | Func::AddPerk
+            Func::SetAV | Func::ForceAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue | Func::AddPerk
             | Func::RemovePerk | Func::AddSpell | Func::RemoveSpell | Func::CastImmediateOnSelf
             | Func::GetXPForNextLevel | Func::AddTagSkills | Func::AddSpecialPoints
             | Func::SetSpecialPoints | Func::SetLevel | Func::ResetXP | Func::ShowAllMapMarkers => self.call_body(func, on, values, raw),

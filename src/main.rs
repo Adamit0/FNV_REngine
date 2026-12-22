@@ -671,6 +671,7 @@ impl Scene {
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
+                |reference| machine.limp(reference),
             );
         }
     }
@@ -2304,6 +2305,15 @@ impl App {
             Cmd::Portrait(form, away, angle) => self.stand_eye_to_eye(form, away, angle),
             Cmd::Montrer(form, visible) => {
                 self.scene.machine.show(form, visible);
+                self.apply_script_effects();
+            }
+            Cmd::Inconscient(form) => {
+                let on = !self.scene.machine.is_unconscious(form);
+                self.scene.machine.set_unconscious(form, on);
+                self.apply_script_effects();
+            }
+            Cmd::Assommer(form) => {
+                self.scene.machine.knock_out(form);
                 self.apply_script_effects();
             }
             Cmd::Tuer(form) => {

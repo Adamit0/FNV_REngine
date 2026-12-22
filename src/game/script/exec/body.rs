@@ -18,6 +18,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::slumber::Change as Own;
+
 use super::super::func::Func;
 use super::super::parse::Event;
 use super::{Code, Context, Effect, EsmContents, Machine, Value};
@@ -594,6 +596,22 @@ impl Machine {
             Func::SetSpecialPoints => self.effects.push(Effect::Open(super::talk::Menu::Special)),
             Func::ResetXP => self.player.xp = 0,
             Func::ShowAllMapMarkers => self.effects.push(Effect::AllMarkers),
+            Func::SetAV | Func::ForceAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue if on != self.player_form => {
+                let code = match raw.first() {
+                    Some(Code::Word(name)) => super::talk::actor_value_code(name),
+                    _ => Some(num(0) as u32),
+                };
+                let change = match func {
+                    Func::SetAV => Own::Set(num(1)),
+                    Func::ForceAV => Own::Force(num(1)),
+                    Func::ModAV => Own::Add(num(1)),
+                    Func::RestoreAV => Own::Heal(num(1).abs()),
+                    _ => Own::Heal(-num(1).abs()),
+                };
+                if let Some(code) = code {
+                    self.change_own(on, code, change);
+                }
+            }
             // Les autres habitants n'ont ni aptitudes ni effets en cours.
             _ if on != self.player_form => {}
             Func::SetLevel => {
@@ -621,7 +639,7 @@ impl Machine {
                 self.refresh_body();
             }
             Func::CastImmediateOnSelf => self.cast_on_player(form(0)),
-            Func::SetAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue => {
+            Func::SetAV | Func::ForceAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue => {
                 let code = match raw.first() {
                     Some(Code::Word(name)) => super::talk::actor_value_code(name),
                     _ => Some(num(0) as u32),
@@ -632,12 +650,12 @@ impl Machine {
                     Func::DamageActorValue => self.change(code, -num(1).abs()),
                     // Le S.P.E.C.I.A.L. et les compétences appartiennent à la fiche : un implant y reste.
                     _ if matches!(code, 5..=11 | 32..=45) => {
-                        let by = if func == Func::SetAV { num(1) - self.permanent(code) } else { num(1) };
+                        let by = if matches!(func, Func::SetAV | Func::ForceAV) { num(1) - self.permanent(code) } else { num(1) };
                         self.raise(code, by);
                     }
                     _ => {
                         let value = self.player.values.entry(code).or_insert(0.0);
-                        *value = if func == Func::SetAV { num(1) } else { *value + num(1) };
+                        *value = if matches!(func, Func::SetAV | Func::ForceAV) { num(1) } else { *value + num(1) };
                     }
                 }
             }

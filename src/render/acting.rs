@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::game::animator::Clip;
+use crate::game::animator::Held;
 use crate::game::gesture::Gesture;
 
 /// L'objet qu'un geste met dans la main.
@@ -37,7 +38,36 @@ pub(super) struct Repertoire {
     noises: Vec<([f32; 3], String)>,
     /// Ceux qu'un script fait regarder quelque chose, par référence.
     pub(super) gazes: HashMap<u32, u32>,
+    /// L'état où l'on a mis le corps de chacun, et depuis combien de temps il est en scène.
+    postures: HashMap<usize, (Option<Limp>, f32)>,
+    /// Les séquences pour s'éteindre et se relever, par squelette et par chemin.
+    poses: HashMap<(usize, String), Option<Arc<Clip>>>,
+    /// Ceux qui basculent d'un bloc, faute de séquence, et où en est leur chute.
+    pub(super) toppled: HashMap<usize, f32>,
 }
+
+/// Ce qu'on découvre dans cet état l'était déjà : les scripts éteignent leur robot à son `OnLoad`, une
+/// image après que la pièce s'est montée, et le joueur n'a pas à voir la salle entière s'éteindre.
+const ARRIVAL: f32 = 1.0;
+
+/// Les séquences pour se relever, dans le dossier de chaque squelette. Leur première image est le corps
+/// à terre. Le jeu les nomme de treize façons, jusqu'au centaure dont le nom porte une espace de trop. Les
+/// 22 squelettes qui n'en ont pas — cazadors, rôdeurs, tourelles, hologrammes — basculent d'un bloc.
+const GET_UP: [&str; 13] = [
+    "mt_knockdownfaceup",
+    "mtspecialidle_knockdownfaceup",
+    "specialidle_knockdownfaceup",
+    "specialidle_getupfaceup",
+    "mtspecialidle_knockdownfaceright",
+    "mtspecialidle_getupright",
+    "specialidle_getupright",
+    "specialidle_getup",
+    "getupright",
+    "getup",
+    "mtspecialidle_getup",
+    "specialidle_knockdowngetup",
+    "specialidle_ getupright",
+];
 
 /// Quelqu'un qui n'a rien à faire, et la place où il est assis.
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +107,7 @@ impl Cast {
     ) -> bool {
         let Some(person) = self.resident(reference) else { return false };
         let who = &self.crowd.people()[person];
-        if who.presence != people::Presence::Here || self.outfits[who.body].parts.is_empty() {
+        if who.presence != people::Presence::Here || who.limp.is_some() || who.rising || self.outfits[who.body].parts.is_empty() {
             return false;
         }
         if !ordered && self.animators.get(person).is_none_or(|(animator, _)| animator.obeying() || animator.out()) {
@@ -103,6 +133,59 @@ impl Cast {
             self.repertoire.props.insert(person, prop);
         }
         true
+    }
+
+    /// Ceux en scène que les scripts viennent de faire tomber, d'éteindre ou de ranimer : leur
+    /// référence, leur état et le dossier de leurs séquences.
+    pub fn changed_postures(&self) -> Vec<(u32, Option<Limp>, String)> {
+        self.crowd
+            .on_stage()
+            .iter()
+            .filter_map(|person| {
+                let who = &self.crowd.people()[*person];
+                let shown = self.repertoire.postures.get(person).and_then(|p| p.0);
+                (who.presence == people::Presence::Here && who.limp != shown)
+                    .then(|| (who.reference, who.limp, self.rig_of(*person).folder.clone()))
+            })
+            .collect()
+    }
+
+    /// Met le corps dans l'état voulu. `idle` : la séquence que le jeu a pour s'éteindre.
+    pub fn set_posture(&mut self, vfs: &VirtualFileSystem, reference: u32, limp: Option<Limp>, idle: Option<&str>) {
+        let Some(person) = self.resident(reference) else { return };
+        let rank = self.outfits[self.crowd.people()[person].body].rig;
+        let posture = self.repertoire.postures.entry(person).or_insert((None, 0.0));
+        let at_once = posture.1 < ARRIVAL;
+        posture.0 = limp;
+        let held = match limp {
+            None => None,
+            Some(Limp::Still) => idle.and_then(|path| Some((self.read_pose(vfs, rank, path)?, Held::End))),
+            Some(Limp::Down) => {
+                let folder = self.rigs.list[rank].folder.clone();
+                GET_UP
+                    .iter()
+                    .find_map(|name| self.read_pose(vfs, rank, &format!(r"{folder}\idleanims\{name}.kf")))
+                    .map(|clip| (clip, Held::Start))
+            }
+        };
+        if let Some((animator, _)) = self.animators.get_mut(person) {
+            animator.release();
+            if let Some((clip, held)) = held {
+                animator.hold(Gesture::new(clip, 0), held, at_once);
+            } else if limp == Some(Limp::Down) {
+                self.repertoire.toppled.insert(person, if at_once { 1.0 } else { 0.0 });
+            }
+        }
+    }
+
+    fn read_pose(&mut self, vfs: &VirtualFileSystem, rank: usize, path: &str) -> Option<Arc<Clip>> {
+        let key = (rank, path.to_ascii_lowercase());
+        if let Some(clip) = self.repertoire.poses.get(&key) {
+            return clip.clone();
+        }
+        let clip = animator::read_clip(vfs, &self.rigs.list[rank].skeleton, path).map(Arc::new);
+        self.repertoire.poses.insert(key, clip.clone());
+        clip
     }
 
     fn read_act(
@@ -177,7 +260,7 @@ impl Cast {
             .filter(|&&person| {
                 let who = &self.crowd.people()[person];
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
-                who.presence == people::Presence::Here && who.speed < 1.0 && settled && self.rig_of(person).human
+                who.presence == people::Presence::Here && who.limp.is_none() && who.speed < 1.0 && settled && self.rig_of(person).human
                     && self.animators.get(person).is_some_and(|(a, _)| !a.gesturing() && !a.holding())
             })
             .map(|&person| Idler { reference: self.crowd.people()[person].reference, seat: self.seat_kind(person) })
@@ -192,6 +275,16 @@ impl Cast {
     /// Avance les gestes de cet habitant. Un objet quitte la main avec le geste qui l'y a mis.
     pub(super) fn step_gestures(&mut self, person: usize, dt: f32) {
         let Some((animator, _)) = self.animators.get_mut(person) else { return };
+        self.repertoire.postures.entry(person).or_insert((None, 0.0)).1 += dt;
+        self.crowd.set_rising(person, animator.rising());
+        // Sans séquence pour se relever, le corps bascule d'un bloc, et se redresse de même.
+        if let Some(progress) = self.repertoire.toppled.get_mut(&person) {
+            let down = self.crowd.people()[person].limp == Some(Limp::Down);
+            *progress = (*progress + if down { dt } else { -dt } / FALL).min(1.0);
+            if *progress <= 0.0 {
+                self.repertoire.toppled.remove(&person);
+            }
+        }
         let position = self.crowd.people()[person].position;
         for name in animator.step_gestures(dt) {
             self.repertoire.noises.push((position, name));

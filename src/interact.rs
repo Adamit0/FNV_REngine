@@ -215,6 +215,12 @@ impl App {
         if self.talk_to(form) || self.search_body(form) {
             return;
         }
+        if self.scene.machine.can_target(form) && self.scene.machine.limp(form).is_some() {
+            let contents = &self.scene.contents;
+            let name = contents.names.get(&self.scene.machine.base_of(form)).cloned().unwrap_or_default();
+            let text = format!("{name} {}", contents.text("sNoTalkUnConscious", "est inconscient(e).").trim());
+            return self.tell(text);
+        }
         let Some(item) = self.scene.reachables().get(form).cloned() else { return };
         if !self.pass_lock(&item) {
             return;
@@ -583,7 +589,7 @@ impl App {
         let mut walkers = Vec::new();
         let mut present = vec![feet];
         for (who, at) in self.residents() {
-            if apart(at, feet) > DOOR_WITNESS || !self.scene.machine.can_target(who) {
+            if apart(at, feet) > DOOR_WITNESS || !self.scene.machine.can_act(who) {
                 continue;
             }
             present.push(at);
