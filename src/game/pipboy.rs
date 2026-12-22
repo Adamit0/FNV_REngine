@@ -635,6 +635,16 @@ const BODY: [(&str, &str); 7] = [
 impl StatsPage {
     fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("stats_menu.xml")?;
+        // Le modèle montre le libellé PC seul. Dans le jeu français, les deux
+        // raccourcis des soins ne fournissent que la parenthèse fermante.
+        for button in ["stats_stimpak_button", "stats_drbag_button"] {
+            if let Some(tile) = tiles.find(root, button)
+                && let crate::game::tile::Value::Str(label) = tiles.get(tile, "_PCButtonText")
+                && label.ends_with(')') && !label.contains('(')
+            {
+                tiles.set(tile, "_PCButtonText", format!("({label}"));
+            }
+        }
         let template = "stats_list_template";
         Some(Self {
             root,
@@ -1222,6 +1232,11 @@ mod tests {
         let settings = crate::render::world::game_settings(&vfs);
         let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
         let mut page = StatsPage::build(&mut tiles).unwrap();
+        for name in ["stats_stimpak_button", "stats_drbag_button"] {
+            let button = tiles.find(page.root, name).unwrap();
+            let label = tiles.get(button, "_PCButtonText").text();
+            assert!(!label.ends_with(')') || label.contains('('), "{label}");
+        }
         let character = Character::new(&esm);
         let quests = HashMap::new();
         let mut machine = Machine::load(&esm);
