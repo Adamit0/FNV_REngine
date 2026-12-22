@@ -82,7 +82,7 @@ impl LoadOrder {
         order.add(data, main, 0);
         if dlc {
             for name in DLC {
-                if data.join(name).is_file() {
+                if crate::vfs::is_disk_file(&data.join(name)) {
                     order.add(data, name, 0);
                 }
             }
@@ -102,7 +102,7 @@ impl LoadOrder {
         // erreur, avec son vrai motif.
         let masters = masters_of(&path).unwrap_or_default();
         for master in &masters {
-            if !data.join(master).is_file() {
+            if !crate::vfs::is_disk_file(&data.join(master)) {
                 eprintln!("[Plugins] '{name}' demande '{master}', qui est absent.");
                 continue;
             }

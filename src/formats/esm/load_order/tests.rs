@@ -200,6 +200,25 @@ fn new_lines_find_their_place_in_a_topic() {
     assert_eq!(esm.topics[&0x0100_0010].infos, [0x0100_0020, 0x0100_0021], "l'ordre du fichier");
 }
 
+#[test]
+fn finds_mixed_case_dlc_and_their_masters() {
+    let dir = std::env::temp_dir().join(format!("rengine-case-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("falloutnv.ESM"), header(&[])).unwrap();
+    std::fs::write(dir.join("honestHEARTS.esm"), header(&["FalloutNV.esm"])).unwrap();
+    let ranks = |name, dlc| {
+        let esm = LoadOrder::find(&dir, name, dlc).load(None).unwrap();
+        esm.plugins.into_iter().map(|(rank, _)| rank).collect::<Vec<_>>()
+    };
+    let installed = ranks("FalloutNV.esm", true);
+    let named = ranks("HonestHearts.esm", false);
+    let alone = ranks("FALLOUTNV.ESM", false);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(installed, [0, 2]);
+    assert_eq!(named, [0, 2]);
+    assert_eq!(alone, [0]);
+}
+
 /// Un DLC illisible ne prive pas du jeu ; le jeu illisible, si.
 #[test]
 fn a_broken_dlc_is_left_out() {
