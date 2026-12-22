@@ -1688,6 +1688,11 @@ pub struct EsmContents {
     pub action_texts: HashMap<u32, String>,
     /// Listes de niveau (`LVLI`), indexées par FormID.
     pub leveled_items: HashMap<u32, Vec<LeveledEntry>>,
+    /// Celles qui donnent toutes leurs entrées (`LVLF`, bit 2) : l'arme avec ses munitions, la tenue
+    /// avec son casque.
+    pub leveled_sets: HashSet<u32>,
+    /// Celles qui peuvent ne rien donner, et les chances sur cent que cela arrive (`LVLD`).
+    pub leveled_misses: HashMap<u32, u8>,
     /// Paquets d'IA (`PACK`), indexés par FormID.
     pub packages: HashMap<u32, Package>,
     /// Maillages de navigation (`NAVM`) des cellules extérieures, dans l'ordre du fichier.
@@ -2157,6 +2162,20 @@ impl EsmContents {
         // Le tirage est mêlé à l'identité de la liste : un même personnage ne prend donc pas la
         // même branche dans deux listes différentes, et sert aussi de graine à l'étage suivant.
         let draw = shuffle(seed ^ item);
+        // `Raider2WeaponGunBackup25` ne donne son pistolet de secours qu'une fois sur quatre.
+        let miss = self.leveled_misses.get(&item).copied().unwrap_or(0);
+        if shuffle(draw ^ item) % 100 < u32::from(miss) {
+            return;
+        }
+        // Un pillard tient son fusil de `WithAmmoNVCaravanShotgunLoot`, qui range à côté trois sortes
+        // de munitions : n'en prendre qu'une entrée le désarmerait trois fois sur quatre.
+        if self.leveled_sets.contains(&item) {
+            let floor = entries.iter().map(|e| e.level).min();
+            for entry in entries.iter().filter(|e| Some(e.level) == floor) {
+                self.unroll_into(entry.item, draw, depth + 1, found);
+            }
+            return;
+        }
         let Some(picked) = lowest_entry(entries, draw) else { return };
         self.unroll_into(picked, draw, depth + 1, found);
     }
@@ -2629,7 +2648,14 @@ fn parse_sources(
             }
 
             b"LVLI" => {
-                stores.lists.insert(form_id, stores::LootList::parse(body));
+                let list = stores::LootList::parse(body);
+                if list.gives_all() {
+                    out.leveled_sets.insert(form_id);
+                }
+                if list.chance_none > 0 {
+                    out.leveled_misses.insert(form_id, list.chance_none);
+                }
+                stores.lists.insert(form_id, list);
                 out.leveled_items.insert(form_id, parse_leveled_list(body));
             }
             b"LVLN" | b"LVLC" => {
@@ -4847,6 +4873,31 @@ mod tests {
             worn.iter().any(|t| t == &[0xAA]) && worn.iter().any(|t| t == &[0xBB]),
             "deux figurants différents ne doivent pas porter tous la même chose : {worn:x?}"
         );
+    }
+
+    /// Le fusil d'un pillard et ses cartouches sont dans la même liste, qui donne tout.
+    #[test]
+    fn a_list_that_gives_everything_keeps_the_gun_with_its_rounds() {
+        let mut f = Vec::new();
+        leveled_list(&mut f, 0x100, &[(1, 0xAA), (1, 0xBB), (1, 0xCC)]);
+        let mut contents = parse_groups(&f, None);
+        assert_eq!(contents.unroll_item(0x100, 5).len(), 1);
+        contents.leveled_sets.insert(0x100);
+        assert_eq!(contents.unroll_item(0x100, 5), [0xAA, 0xBB, 0xCC]);
+        // Trois fois sur quatre, celle-ci ne donne rien.
+        contents.leveled_misses.insert(0x100, 75);
+        let given = (0..1000).filter(|&seed| !contents.unroll_item(0x100, seed * 77).is_empty()).count();
+        assert!((200..300).contains(&given), "{given}");
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_fiends_all_carry_their_guns() {
+        let esm = load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        for seed in 0..100 {
+            let found = esm.unroll_item(esm.forms_by_name["fiend2weapongunnv"], seed);
+            assert!(found.iter().any(|item| esm.weapons.contains_key(item)), "{seed} : {found:x?}");
+        }
     }
 
     /// Rien n'empêche un plugin de refermer une liste sur elle-même. Le déroulé doit s'arrêter,

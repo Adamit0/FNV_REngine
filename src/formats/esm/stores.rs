@@ -69,6 +69,11 @@ impl LootList {
     /// Donner toutes les entrées.
     const USE_ALL: u8 = 4;
 
+    /// Elle donne toutes ses entrées, et non une seule.
+    pub fn gives_all(&self) -> bool {
+        self.flags & Self::USE_ALL != 0
+    }
+
     pub(super) fn parse(body: &[u8]) -> Self {
         Self {
             entries: subrecords(body)
