@@ -22,6 +22,15 @@ Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom
 le Reflectron pour l'apparence, la machine Vit-o-Matic pour le S.P.E.C.I.A.L., puis les
 compétences de prédilection et les traits.
 
+## DLC
+
+Les DLC installés se chargent avec le jeu, sans option. `--sans-dlc` garde le jeu de base
+seul ; une partie enregistrée dans un DLC ne s'y ouvre pas. Un DLC illisible est signalé
+dans la console et laissé de côté. Pour visiter un lieu directement :
+`cargo run --release -- --play --cellule NVDLC02ZionCanyon`, ou `cell NVDLC01Villa` dans la
+console. Dead Money, Old World Blues et Lonesome Road s'ouvrent aussi par leur entrée de la
+Mojave ; pour Honest Hearts, le départ avec la caravane reste à vérifier.
+
 ## Carte du Pip-Boy
 
 Dans **Données**, ouvrez la carte du monde avec **Q/D** (A/D sur QWERTY). **↑/↓** parcourent
@@ -154,7 +163,8 @@ le nom, le niveau affiché, le S.P.E.C.I.A.L., le karma, l'XP et les quantités 
 Il lit aussi les étapes et objectifs de quête reconnus. À l'export, les quêtes, scripts,
 changements du monde, aptitudes et propriétés de l'équipement restent ceux du modèle.
 Les PV et compétences sont recalculés à l'import. Un objet ramassé dans REngine peut
-donc encore se trouver dans le monde du jeu d'origine. Les zones de DLC, les extensions
+donc encore se trouver dans le monde du jeu d'origine. Les objets et quêtes des DLC sont
+lus, mais une partie enregistrée dans une zone de DLC ne s'importe pas. Les extensions
 de format inconnues et les fichiers annexes NVSE ne sont pas pris en charge.
 Gardez le même ordre de plugins dans New Vegas et conservez votre partie native.
 
