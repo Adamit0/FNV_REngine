@@ -289,6 +289,28 @@ impl FabricBuffer {
     }
 }
 
+/// Chaque lieu occupe une plage après le tri de `finalize_scene`. Retrouver ses
+/// bornes ne garde aucun indice qui périmerait à l'ajout d'une pièce ou d'un acteur.
+fn location_range<T>(groups: &[T], place: u16, location: impl Fn(&T) -> u16) -> std::ops::Range<usize> {
+    let start = groups.partition_point(|g| location(g) < place);
+    let end = groups.partition_point(|g| location(g) <= place);
+    start..end
+}
+
+#[test]
+fn a_room_selects_only_its_own_groups_in_drawing_order() {
+    let mut groups = vec![(2, 3), (0, 4), (2, 1), (0, 2), (u16::MAX, 5)];
+    groups.sort_by_key(|g| g.0);
+    let at = |place| &groups[location_range(&groups, place, |g| g.0)];
+    assert_eq!(at(0), [(0, 4), (0, 2)]);
+    assert!(at(1).is_empty());
+    assert_eq!(at(2), [(2, 3), (2, 1)]);
+    assert_eq!(at(u16::MAX), [(u16::MAX, 5)]);
+    groups.push((1, 6));
+    groups.sort_by_key(|g| g.0);
+    assert_eq!(location_range(&groups, 2, |g| g.0), 3..5);
+}
+
 /// Un lot instancié résident sur le GPU.
 struct DrawGroup {
     vertex_buffer: wgpu::Buffer,
@@ -1410,9 +1432,13 @@ pub struct Renderer {
     /// visibles de tous les lots en un seul `write_buffer` par frame, au lieu d'un buffer et
     /// d'une écriture par lot.
     instance_buffer: wgpu::Buffer,
-    instance_capacity: u32,
     /// Tampon CPU réutilisé entre les frames pour éviter de réallouer à chaque culling.
     visible_scratch: Vec<InstanceRaw>,
+    /// Les lots dont la plage correspondante n'est pas vide, pour la caméra
+    /// puis les cascades. Ne garder que le numéro, la géométrie peut changer.
+    drawn_groups: [Vec<usize>; 1 + shadow::CASCADES],
+    /// Le décor fixe ne change pas pendant les pas de simulation.
+    animated: Vec<usize>,
     /// Un tampon par cascade, réutilisé d'un lot à l'autre : il permet de ne changer de repère
     /// qu'une fois par instance au lieu d'une fois par cascade. Voir `cull_and_upload_instances`.
     shadow_scratch: [Vec<InstanceRaw>; shadow::CASCADES],
@@ -1695,8 +1721,8 @@ impl Renderer {
         let sky_pipeline = make_sky("fs_main");
         let atmosphere_pipeline = make_sky("fs_atmosphere");
 
-        // Buffer d'instances vide au départ : `finalize_scene` le dimensionne une fois la
-        // scène connue.
+        // Lier un tampon valide même pour un premier dessin sans instance.
+        // Il grandira avec ce que la caméra et les cascades voient réellement.
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Instance Buffer"),
             size: std::mem::size_of::<InstanceRaw>() as u64,
@@ -1758,8 +1784,9 @@ impl Renderer {
             scene_epoch: 0,
             bodies_claimed: 0,
             instance_buffer,
-            instance_capacity: 1,
             visible_scratch: Vec::new(),
+            drawn_groups: std::array::from_fn(|_| Vec::new()),
+            animated: Vec::new(),
             shadow_scratch: std::array::from_fn(|_| Vec::new()),
             shadows,
             shadow_frame: None,
@@ -2192,6 +2219,7 @@ impl Renderer {
     pub fn clear_scene(&mut self) {
         self.close_windows();
         self.groups.clear();
+        self.animated.clear();
         self.rocks.clear();
         self.effects.bursts.clear();
         self.water = water::Levels::default();
@@ -2572,7 +2600,7 @@ impl Renderer {
         if (buffer.size() as usize) < bytes.len() {
             *buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: (bytes.len() * 3 / 2).next_multiple_of(256) as u64,
+                size: ((bytes.len() * 3 / 2).next_multiple_of(256) as u64).min(device.limits().max_buffer_size),
                 usage: usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -2685,7 +2713,8 @@ impl Renderer {
         // Le critère est une distance, pas le frustum : se retourner ne doit pas révéler des
         // particules figées.
         let cutoff = self.camera.zfar;
-        for group in &mut self.groups {
+        for &index in &self.animated {
+            let group = &mut self.groups[index];
             let seen = if group.location == here { Some(main) } else { through.filter(|_| Some(group.location) == shown) };
             let Some(((right, up), eye)) = seen else { continue };
             if let Some(system) = group.particles.as_mut() {
@@ -2746,21 +2775,14 @@ impl Renderer {
     }
 
 
-    /// Dimensionne le buffer d'instances une fois tous les lots ajoutés.
+    /// Trie les lots de la scène et refait les index après chaque ajout de pièce.
     pub fn finalize_scene(&mut self) {
         // Les lots gardent les tampons GPU. Les modèles de comparaison peuvent disparaître.
         self.ground_patterns.clear();
         let total: usize = self.groups.iter().map(|g| g.instances.len()).sum();
-        let capacity = total.max(1) as u32;
-
-        self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Instance Buffer"),
-            size: capacity as u64 * std::mem::size_of::<InstanceRaw>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.instance_capacity = capacity;
-        self.visible_scratch = Vec::with_capacity(total);
+        // Les pièces restent résidentes une fois visitées. Les compter toutes
+        // pour les statistiques, sans recréer un tampon pour toute la carte
+        // chaque fois qu'une porte s'ouvre.
         self.stats.instances_total = total as u32;
 
         // L'ordre de dessin suit les étages de `Layer` : le décor plein remplit d'abord le tampon
@@ -2784,7 +2806,8 @@ impl Renderer {
                 true => Arc::as_ptr(&g.texture) as usize,
                 false => 0,
             };
-            (g.layer, blend, texture)
+            // Une vue ne dessine qu'un lieu, même quand elle passe par une vitre.
+            (g.location, g.layer, blend, texture)
         });
 
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
@@ -2793,7 +2816,11 @@ impl Renderer {
         self.lamps.redraw();
         self.mobile.clear();
         self.cast.clear();
+        self.animated.clear();
         for (number, group) in self.groups.iter().enumerate() {
+            if group.particles.is_some() || !group.animation.is_empty() {
+                self.animated.push(number);
+            }
             for (slot, &body) in group.mobile.iter().enumerate().filter(|(_, body)| **body != props::FIXED) {
                 let body = body as usize;
                 if self.mobile.len() <= body {
@@ -2836,6 +2863,17 @@ impl Renderer {
     /// Le lieu que montrent les fenêtres d'ici.
     fn shown(&self) -> Option<u16> {
         self.outlook.as_ref().map(|outlook| outlook.place)
+    }
+
+    fn groups_at(&self, place: u16) -> std::ops::Range<usize> {
+        location_range(&self.groups, place, |group| group.location)
+    }
+
+    /// Les autres lieux conservent les plages de leur dernière image. Ne les
+    /// lire ni pour la caméra ni pour le soleil avant une nouvelle sélection.
+    fn viewed_groups(&self) -> impl Iterator<Item = usize> + use<> {
+        let other = self.shown().filter(|&place| place != self.here && !self.beyond.is_empty());
+        self.groups_at(self.here).chain(other.map(|place| self.groups_at(place)).unwrap_or_default())
     }
 
     /// La sphère de chaque vitre du dehors.
@@ -2977,19 +3015,21 @@ impl Renderer {
         self.effects.prepare(&self.camera, &self.queue);
         let dt = self.eyes.elapsed(self.elapsed);
         self.visible_scratch.clear();
+        for list in &mut self.drawn_groups {
+            list.clear();
+        }
 
         let mut drawn = 0u32;
         let (here, shown) = (self.here, self.shown());
-        for group in &mut self.groups {
+        for index in self.viewed_groups() {
+            let group = &mut self.groups[index];
             let start = self.visible_scratch.len() as u32;
 
-            // Un lot d'un autre lieu ne se dessine pas, et ne projette pas d'ombre non plus : on
-            // vide ses plages sans même regarder ses grappes. C'est aussi ce qui rend une cellule
-            // close gratuite tant qu'on n'y est pas entré.
-            //
-            // Sauf celui qu'une fenêtre montre : ses lots se choisissent alors d'après la caméra
-            // portée de l'autre côté, resserrée sur le rectangle des vitres.
             group.panes = 0..0;
+            if group.active == 0 {
+                group.ranges = std::array::from_fn(|_| 0..0);
+                continue;
+            }
             let seen = if group.location == here { Some(&inside) } else { through.as_ref().filter(|_| Some(group.location) == shown) };
             let Some(&(ref frusta, eye, ref lighting)) = seen else {
                 group.ranges = std::array::from_fn(|_| 0..0);
@@ -3075,6 +3115,9 @@ impl Renderer {
 
             let end = self.visible_scratch.len() as u32;
             group.ranges[0] = start..end;
+            if start != end {
+                self.drawn_groups[0].push(index);
+            }
             if through.is_some() && group.location == here {
                 // Les vitres ouvertes d'abord : elles ont leur propre pipeline, et leurs voisines
                 // du même modèle gardent celui du décor.
@@ -3101,48 +3144,50 @@ impl Renderer {
             // instance et non trois — les cascades partagent leur rotation, seule leur boîte
             // diffère. Les tampons sont recopiés bout à bout juste après, pour que les plages du
             // lot restent contiguës dans le tampon d'instances.
-            for list in self.shadow_scratch.iter_mut() {
+            let Some(frame) = shadows.as_ref().filter(|_| group.casts_shadow() && (through.is_none() || group.location == 0)) else {
+                group.ranges[1..].fill(0..0);
+                continue;
+            };
+            for list in &mut self.shadow_scratch {
                 list.clear();
             }
-            if let Some(frame) = shadows.as_ref().filter(|_| group.casts_shadow() && (through.is_none() || group.location == 0)) {
-                for cluster in &group.clusters {
-                    let last = cluster.range.end.min(group.active);
-                    if cluster.range.start >= last {
-                        continue;
-                    }
-                    // Quelles cascades cette grappe peut-elle intéresser ? Une grappe dont même
-                    // la plus grosse instance ne couvrirait pas un texel n'en intéresse aucune —
-                    // et sur le semis d'herbe et les cailloux, qui font l'essentiel des instances
-                    // de la carte, ce seul test écarte tout.
-                    let at = frame.cascades.to_light(cluster.center);
-                    let mut wanted = 0u32;
-                    for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
-                        let useful = cluster.max_radius >= cascade.min_caster
-                            && cascade.accepts(at, cluster.radius);
-                        wanted |= u32::from(useful) << slot;
-                    }
-                    if wanted == 0 {
-                        continue;
-                    }
+            for cluster in &group.clusters {
+                let last = cluster.range.end.min(group.active);
+                if cluster.range.start >= last {
+                    continue;
+                }
+                // Quelles cascades cette grappe peut-elle intéresser ? Une grappe dont même
+                // la plus grosse instance ne couvrirait pas un texel n'en intéresse aucune —
+                // et sur le semis d'herbe et les cailloux, qui font l'essentiel des instances
+                // de la carte, ce seul test écarte tout.
+                let at = frame.cascades.to_light(cluster.center);
+                let mut wanted = 0u32;
+                for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                    let useful = cluster.max_radius >= cascade.min_caster
+                        && cascade.accepts(at, cluster.radius);
+                    wanted |= u32::from(useful) << slot;
+                }
+                if wanted == 0 {
+                    continue;
+                }
 
-                    for index in cluster.range.start..last {
-                        let (center, radius) = group.instance_spheres[index];
-                        // Le niveau de détail se choisit toujours d'après la caméra : c'est la
-                        // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
-                        // cesseraient de coïncider.
-                        if !group.casts_at((distance2(center, eye).sqrt() - radius).max(0.0)) {
+                for index in cluster.range.start..last {
+                    let (center, radius) = group.instance_spheres[index];
+                    // Le niveau de détail se choisit toujours d'après la caméra : c'est la
+                    // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
+                    // cesseraient de coïncider.
+                    if !group.casts_at((distance2(center, eye).sqrt() - radius).max(0.0)) {
+                        continue;
+                    }
+                    let at = frame.cascades.to_light(center);
+                    for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                        if wanted & (1 << slot) == 0 || !cascade.accepts(at, radius) {
                             continue;
                         }
-                        let at = frame.cascades.to_light(center);
-                        for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
-                            if wanted & (1 << slot) == 0 || !cascade.accepts(at, radius) {
-                                continue;
-                            }
-                            let mut instance = group.instances[index];
-                            // Pas de tramage dans une carte d'ombre : voir `casts_at`.
-                            instance.lod_fade = 1.0;
-                            self.shadow_scratch[slot].push(instance);
-                        }
+                        let mut instance = group.instances[index];
+                        // Pas de tramage dans une carte d'ombre : voir `casts_at`.
+                        instance.lod_fade = 1.0;
+                        self.shadow_scratch[slot].push(instance);
                     }
                 }
             }
@@ -3150,25 +3195,23 @@ impl Renderer {
                 let start = self.visible_scratch.len() as u32;
                 self.visible_scratch.extend_from_slice(list);
                 group.ranges[1 + slot] = start..self.visible_scratch.len() as u32;
+                if !list.is_empty() {
+                    self.drawn_groups[1 + slot].push(index);
+                }
             }
         }
 
-        // Les cascades gonflent la liste bien au-delà de ce que la scène compte d'instances : le
-        // tampon suit, et ne rétrécit jamais — deux images de suite se ressemblent trop pour que
-        // le réallouer à chaque fois ait un sens.
-        let needed = self.visible_scratch.len() as u32;
-        if needed > self.instance_capacity {
-            self.instance_capacity = needed.next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Instance Buffer"),
-                size: self.instance_capacity as u64 * std::mem::size_of::<InstanceRaw>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
+        // Les ombres peuvent recopier plusieurs fois une instance. La taille
+        // utile est connue ici, une fois les trois cascades et la vue réunies.
         if !self.visible_scratch.is_empty() {
-            self.queue
-                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&self.visible_scratch));
+            Self::write_growing(
+                &self.device,
+                &self.queue,
+                &mut self.instance_buffer,
+                "Instance Buffer",
+                wgpu::BufferUsages::VERTEX,
+                bytemuck::cast_slice(&self.visible_scratch),
+            );
         }
         self.stats.instances_drawn = drawn;
 
@@ -3261,11 +3304,9 @@ impl Renderer {
             let mut cutout = false;
             let mut started = false;
             let mut current_texture = std::ptr::null();
-            for group in &self.groups {
+            for &index in &self.drawn_groups[1 + slot] {
+                let group = &self.groups[index];
                 let range = group.ranges[1 + slot].clone();
-                if range.is_empty() {
-                    continue;
-                }
                 let needs_cutout = group.alpha_tested;
                 if !started || needs_cutout != cutout {
                     pass.set_pipeline(match needs_cutout {
@@ -3437,8 +3478,9 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
         // Les vitres en tête : elles sont pleines, et cachent la façade creuse derrière elles.
+        let groups = self.drawn_groups[0].iter().map(|&i| &self.groups[i]).filter(|group| group.location == place);
         if let Some(panes) = panes {
-            for group in self.groups.iter().filter(|group| !group.panes.is_empty()) {
+            for group in groups.clone().filter(|group| !group.panes.is_empty()) {
                 pass.set_pipeline(match group.glass {
                     Some(_) => &self.windows.glass,
                     None => &self.windows.pane,
@@ -3463,11 +3505,11 @@ impl Renderer {
         // des personnages (`reserve_cast`) s'ajoutent après lui, en fin de liste. Chez Doc, une
         // nappe posée précédait ainsi le corps de Doc, et la partie plantait au réveil. D'où deux
         // tours : ce qui précède l'eau, puis l'eau et les translucides, chacun dans son ordre.
-        let before_water = self.groups.iter().filter(|group| group.layer < Layer::Water);
-        let from_water = self.groups.iter().filter(|group| group.layer >= Layer::Water);
+        let before_water = groups.clone().filter(|group| group.layer < Layer::Water);
+        let from_water = groups.filter(|group| group.layer >= Layer::Water);
         for group in before_water.chain(from_water) {
             let range = group.panes.end.max(group.ranges[0].start)..group.ranges[0].end;
-            if group.location != place || range.is_empty() {
+            if range.is_empty() {
                 continue;
             }
             // Vue de la rue, une pièce a au fond d'autres fenêtres : une vitre n'en montre pas une

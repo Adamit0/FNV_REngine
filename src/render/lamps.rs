@@ -238,9 +238,14 @@ impl Roster {
 
 /// Cette sphère peut-elle s'inscrire dans cette face du cube ?
 fn face_sees(face: usize, lamp: [f32; 3], reach: f32, at: [f32; 3], radius: f32) -> bool {
-    if radius <= 0.0 || distance2(lamp, at) > (reach + radius).powi(2) {
-        return false;
-    }
+    in_reach(lamp, reach, (at, radius)) && on_face(face, lamp, at, radius)
+}
+
+fn in_reach(lamp: [f32; 3], reach: f32, (at, radius): Sphere) -> bool {
+    radius > 0.0 && distance2(lamp, at) <= (reach + radius).powi(2)
+}
+
+fn on_face(face: usize, lamp: [f32; 3], at: [f32; 3], radius: f32) -> bool {
     let to: [f32; 3] = std::array::from_fn(|a| at[a] - lamp[a]);
     let [right, up, ahead] = FACES[face].map(|axis| vec3_dot(axis, to));
     let slack = radius * std::f32::consts::SQRT_2;
@@ -535,6 +540,29 @@ struct Draw {
     range: Range<u32>,
 }
 
+/// Les candidats restent dans l'ordre des lots. Une face ne reçoit qu'un
+/// appel par lot visible, même si elle en écarte des instances au milieu.
+fn face_draws(
+    layer: usize,
+    position: [f32; 3],
+    nearby: &[(u32, &InstanceRaw, Sphere)],
+    instances: &mut Vec<InstanceRaw>,
+) -> Vec<Draw> {
+    let mut draws: Vec<Draw> = Vec::new();
+    for &(group, instance, (at, radius)) in nearby {
+        if !on_face(layer % 6, position, at, radius) {
+            continue;
+        }
+        let start = instances.len() as u32;
+        instances.push(InstanceRaw { lod_fade: (TILES + layer) as f32, ..*instance });
+        match draws.last_mut() {
+            Some(last) if last.group == group => last.range.end += 1,
+            _ => draws.push(Draw { group, range: start..start + 1 }),
+        }
+    }
+    draws
+}
+
 /// L'état des ombres de lampe d'une image à l'autre, et ce qu'il y a à dessiner pour celle-ci.
 #[derive(Default)]
 pub(super) struct Lamps {
@@ -672,29 +700,36 @@ impl Renderer {
         let mut views = vec![super::camera::mat4_identity(); VIEWS];
 
         // --- Le décor, là où il a changé ---
-        for (number, face) in lamps.roster.take_faces(if arrived { usize::MAX } else { FACES_PER_FRAME }) {
+        // Une lampe peut voir derrière le joueur. Prendre toute la pièce,
+        // y compris ce qui n'est pas dans le champ de la caméra.
+        let room = self.groups_at(self.here);
+        let faces = lamps.roster.take_faces(if arrived { usize::MAX } else { FACES_PER_FRAME });
+        let mut nearby = Vec::new();
+        for batch in faces.chunk_by(|a, b| a.0 == b.0) {
+            let number = batch[0].0;
             let Some(slot) = &lamps.roster.slots[number] else { continue };
-            let layer = number * 6 + face;
-            views[TILES + layer] = view(slot.position, FACES[face], [1.0; 2], NEAR, slot.radius.max(NEAR * 2.0));
-            let mut draws = Vec::new();
-            for (index, group) in self.groups.iter().enumerate() {
+            // Les faces d'une lampe ont toutes la même portée et le même
+            // support. Ne parcourir le décor qu'une fois pour les six.
+            nearby.clear();
+            for index in room.clone() {
+                let group = &self.groups[index];
                 // Un ventilateur tourne : sa carte figée mentirait, il ne projette donc rien.
                 let still = group.cast.is_none() && group.particles.is_none() && group.base_models.is_empty();
-                if group.location != self.here || !still || !group.casts_shadow() {
+                if !still || !group.casts_shadow() {
                     continue;
                 }
-                let start = lamps.instances.len() as u32;
                 for (instance, &sphere) in group.instances[..group.active].iter().zip(&group.instance_spheres) {
-                    if face_sees(face, slot.position, slot.radius, sphere.0, sphere.1) && !is_fixture(slot.position, sphere) {
-                        lamps.instances.push(InstanceRaw { lod_fade: (TILES + layer) as f32, ..*instance });
+                    if in_reach(slot.position, slot.radius, sphere) && !is_fixture(slot.position, sphere) {
+                        nearby.push((index as u32, instance, sphere));
                     }
                 }
-                let end = lamps.instances.len() as u32;
-                if end > start {
-                    draws.push(Draw { group: index as u32, range: start..end });
-                }
             }
-            lamps.faces.push((layer, draws));
+            for &(_, face) in batch {
+                let layer = number * 6 + face;
+                views[TILES + layer] = view(slot.position, FACES[face], [1.0; 2], NEAR, slot.radius.max(NEAR * 2.0));
+                let draws = face_draws(layer, slot.position, &nearby, &mut lamps.instances);
+                lamps.faces.push((layer, draws));
+            }
         }
 
         // --- Les personnages ---
@@ -875,6 +910,25 @@ mod tests {
             (5, -d[0], -d[1], a[2])
         };
         (face, [(sc / ma + 1.0) / 2.0, (tc / ma + 1.0) / 2.0])
+    }
+
+    #[test]
+    fn each_face_keeps_one_range_per_visible_group_after_other_faces() {
+        let raw = InstanceRaw::default();
+        let front = ([30., 0., 0.], 2.);
+        let back = ([-30., 0., 0.], 2.);
+        let near = [(7, &raw, front), (7, &raw, back), (7, &raw, front), (9, &raw, front)];
+        let mut instances = Vec::new();
+        let first = face_draws(7, [0.; 3], &near, &mut instances);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].group, first[0].range.clone()), (7, 0..1));
+        let second = face_draws(6, [0.; 3], &near, &mut instances);
+        assert_eq!(second.len(), 2);
+        assert_eq!((second[0].group, second[0].range.clone()), (7, 1..3));
+        assert_eq!((second[1].group, second[1].range.clone()), (9, 3..4));
+        assert_eq!(instances[0].lod_fade, (TILES + 7) as f32);
+        assert!(instances[1..].iter().all(|i| i.lod_fade == (TILES + 6) as f32));
+        assert!(face_draws(8, [0.; 3], &near, &mut instances).is_empty());
     }
 
     #[test]
