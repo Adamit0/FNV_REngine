@@ -278,6 +278,7 @@ impl App {
         for actor in idle {
             if self.scene.cast_here().is_some_and(|cast| cast.sheathe(actor)) {
                 self.hostiles.drawn.remove(&actor);
+                self.back_to_routine(actor);
             }
         }
         self.apply_script_effects();
@@ -314,6 +315,7 @@ impl App {
                 && let Some(cast) = self.scene.cast_here()
             {
                 cast.hunt(actor, None);
+                self.back_to_routine(actor);
             }
         }
     }
@@ -410,7 +412,18 @@ impl App {
             && let Some(cast) = self.scene.cast_here()
         {
             cast.hunt(actor, None);
+            self.back_to_routine(actor);
         }
+    }
+
+    /// Le combat est fini pour lui : il reprend sa journée, ou la consigne de sa quête, au lieu de
+    /// rester planté là où il s'est battu.
+    fn back_to_routine(&mut self, actor: u32) {
+        if let Some(cast) = self.scene.cast_here() {
+            cast.resume(actor);
+        }
+        self.directed.remove(&actor);
+        self.reconsider(actor);
     }
 
     /// Rien de solide entre ces deux points.

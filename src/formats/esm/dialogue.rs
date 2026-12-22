@@ -122,6 +122,19 @@ pub fn parse_conditions(body: &[u8]) -> Vec<Condition> {
         .collect()
 }
 
+/// Les conditions qu'une quête pose sur toutes ses répliques. Celles qui suivent une étape ou un
+/// objectif n'appartiennent qu'à eux.
+///
+/// 92 des 436 quêtes en ont, et 6 957 des 23 247 répliques en dépendent. Les répliques d'ED-E n'en
+/// portent aucune elles-mêmes : c'est leur quête qui dit que lui seul les dit.
+pub fn quest_conditions(body: &[u8]) -> Vec<Condition> {
+    subrecords(body)
+        .take_while(|&(sig, _)| !matches!(sig, b"INDX" | b"QOBJ"))
+        .filter(|&(sig, _)| sig == b"CTDA")
+        .filter_map(|(_, data)| parse_condition(data))
+        .collect()
+}
+
 /// Combine des résultats de conditions comme le moteur le fait.
 ///
 /// Les « OU » se lisent par grappes : une condition marquée s'unit à la suivante, et la grappe
@@ -347,6 +360,24 @@ mod tests {
         assert_eq!(info.speaker, 42);
         assert_eq!(info.responses[0].sound, 0xABCDEF);
         assert_eq!(info.responses[1].sound, 0);
+    }
+
+    #[test]
+    fn a_quest_only_lends_its_lines_the_conditions_before_its_stages() {
+        let mut body = Vec::new();
+        for (sig, data) in [
+            (b"EDID", b"vDialogueEDE\0".to_vec()),
+            (b"CTDA", ctda(1, 1.0, 72, 0x10c769)),
+            (b"CTDA", ctda(0, 1.0, 72, 0x1694e0)),
+            (b"INDX", vec![10, 0]),
+            (b"CTDA", ctda(0, 5.0, 58, 9)),
+        ] {
+            body.extend(sig);
+            body.extend((data.len() as u16).to_le_bytes());
+            body.extend(data);
+        }
+        let held = quest_conditions(&body);
+        assert_eq!(held.iter().map(|c| (c.params[0], c.or)).collect::<Vec<_>>(), [(0x10c769, true), (0x1694e0, false)]);
     }
 
     #[test]

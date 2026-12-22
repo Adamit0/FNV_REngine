@@ -115,6 +115,8 @@ pub struct Conversation {
 /// Le dialogue de la partie.
 pub struct Dialogue {
     greeting: u32,
+    /// Le sujet des phrases lancées à qui passe (`HELLO`).
+    hello: u32,
     /// Les sujets qui s'affichent d'eux-mêmes, rangés par quête : on n'en examine que ceux des
     /// quêtes en cours, et non les 18 215 sujets du plugin à chaque ouverture du menu.
     by_quest: HashMap<u32, Vec<u32>>,
@@ -171,6 +173,7 @@ impl Dialogue {
         }
         Dialogue {
             greeting: contents.forms_by_name.get("greeting").copied().unwrap_or(0),
+            hello: contents.forms_by_name.get("hello").copied().unwrap_or(0),
             by_quest,
             known: HashSet::new(),
             pending: VecDeque::new(),
@@ -375,19 +378,21 @@ impl Dialogue {
 
     /// Le joueur choisit le sujet en surbrillance.
     pub fn choose(&mut self, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) {
-        let Some(topic) = self
+        // La réplique est tirée quand la liste s'affiche : un second tirage pourrait en dire une
+        // autre que celle dont le joueur a lu l'accroche.
+        let Some(info) = self
             .current
             .as_ref()
             .filter(|c| c.line.is_none())
             .and_then(|c| c.choices.get(c.selected))
-            .map(|choice| choice.topic)
+            .map(|choice| choice.info)
         else {
             return;
         };
         if let Some(c) = self.current.as_mut() {
             c.choices.clear();
         }
-        if !self.start(topic, contents, machine, vfs) {
+        if !self.begin(info, contents, machine, vfs) {
             self.offer_topics(contents, machine);
         }
     }
@@ -401,22 +406,79 @@ impl Dialogue {
 
     // --- Rouages ---------------------------------------------------------------------------
 
-    /// La réplique qui se dirait : la première du sujet dont tout tient.
+    /// La réplique qui se dirait : la première du sujet dont tout tient, ou une au hasard du
+    /// groupe qu'elle ouvre.
+    ///
+    /// 2 290 des 5 300 salutations du jeu et 1 014 des 1 074 `HELLO` sont tirées au sort. Prendre
+    /// toujours la première faisait dire la même phrase à toute une ville. Un groupe s'arrête à
+    /// sa marque de fin, à la première réplique ordinaire, ou à la quête suivante : les
+    /// salutations de remplissage ne se mêlent pas à celles d'un personnage.
     fn pick(&self, topic: u32, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine) -> Option<u32> {
         let topic = contents.topics.get(&topic)?;
+        // Une quête vaut pour toutes ses répliques, qui se suivent : on ne l'interroge qu'une fois.
+        let mut open: HashMap<u32, bool> = HashMap::new();
+        let mut drawn = Vec::new();
+        let mut group = 0;
         for &id in &topic.infos {
             let Some(info) = contents.infos.get(&id) else { continue };
-            if info.quest != 0 && !machine.quest_running(info.quest) {
-                continue;
+            let random = info.has(info_flags::RANDOM);
+            if !drawn.is_empty() && (!random || info.quest != group) {
+                break;
             }
-            if info.has(info_flags::SAY_ONCE) && machine.said(id) {
-                continue;
-            }
-            if machine.holds(&info.conditions, speaker, target) {
+            let quest = info.quest;
+            let allowed = match open.get(&quest) {
+                Some(&allowed) => allowed,
+                None => {
+                    let allowed = quest == 0
+                        || machine.quest_running(quest)
+                            && contents.quest_conditions.get(&quest).is_none_or(|c| machine.holds(c, speaker, target));
+                    open.insert(quest, allowed);
+                    allowed
+                }
+            };
+            let held = allowed
+                && !(info.has(info_flags::SAY_ONCE) && machine.said(id))
+                && machine.holds(&info.conditions, speaker, target);
+            if held && !random {
                 return Some(id);
             }
+            if held {
+                group = quest;
+                drawn.push(id);
+            }
+            if info.has(info_flags::RANDOM_END) && !drawn.is_empty() {
+                break;
+            }
         }
-        None
+        machine.draw(&drawn)
+    }
+
+    /// Lance une phrase à quelqu'un qui passe, sans ouvrir de conversation. Rend `false` si
+    /// quelqu'un parle déjà ou si `speaker` n'a rien à dire.
+    pub fn hail(&mut self, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
+        if self.current.is_some() || !self.pending.is_empty() {
+            return false;
+        }
+        let Some(id) = self.pick(self.hello, speaker, target, contents, machine) else { return false };
+        // Une réplique qui ouvre des choix est le début d'une vraie conversation, que le joueur
+        // n'a pas demandée.
+        if contents.infos.get(&id).is_none_or(|info| !info.choices.is_empty()) {
+            return false;
+        }
+        self.current = Some(Conversation {
+            speaker,
+            target,
+            name: speaker_name(contents, machine, speaker),
+            menu: false,
+            line: None,
+            choices: Vec::new(),
+            selected: 0,
+        });
+        if self.begin(id, contents, machine, vfs) {
+            return true;
+        }
+        self.end(machine);
+        false
     }
 
     /// Commence la réplique du sujet, et dit s'il y en avait une.
@@ -429,7 +491,10 @@ impl Dialogue {
     /// Commence une réplique précise.
     fn begin(&mut self, id: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
         let Some(speaker) = self.current.as_ref().map(|c| c.speaker) else { return false };
-        machine.mark_said(id, speaker);
+        // Un « Salut. » lancé en passant n'est pas une conversation : `GetTalkedToPC` reste faux, et
+        // la première vraie rencontre garde ses présentations.
+        let passing = self.hello != 0 && contents.infos.get(&id).is_some_and(|info| info.topic == self.hello);
+        machine.mark_said(id, if passing { 0 } else { speaker });
         machine.set_talking(speaker);
         machine.run_info(id, false, speaker);
         self.speak(id, 0, contents, machine, vfs)
@@ -675,6 +740,44 @@ mod tests {
         let mut empty = Dialogue::new(&esm);
         empty.restore(serde_json::from_str(&data).unwrap(), &esm, &mut machine, &vfs);
         assert!(empty.current.is_none());
+    }
+
+    /// La quête d'abord, ses conditions ensuite, puis le tirage dans le groupe que la première
+    /// réplique tenue ouvre.
+    #[test]
+    fn a_quest_keeps_its_lines_and_a_random_group_varies() {
+        use crate::formats::esm::{Info, Quest, Topic, dialogue::{Compare, Condition, Operand, Response, RunOn}};
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.insert("hello".into(), 1);
+        for (quest, voice) in [(50, 1.0), (51, 0.0)] {
+            esm.quests.insert(quest, Quest {
+                editor_id: String::new(), name: String::new(), script: 0, start_enabled: true, priority: 0, delay: 5.0,
+                stages: Vec::new(), objectives: Vec::new(),
+            });
+            // GetIsID : le joueur est bien lui-même, donc seul « vaut 1 » tient.
+            esm.quest_conditions.insert(quest, vec![Condition {
+                function: 72, params: [7, 0], compare: Compare::Equal, operand: Operand::Number(voice),
+                run_on: RunOn::Subject, or: false,
+            }]);
+        }
+        let random = info_flags::RANDOM;
+        let lines = [(20, 51, 0), (21, 50, random), (22, 50, random), (23, 50, random | info_flags::RANDOM_END), (24, 50, 0)];
+        esm.topics.insert(1, Topic { infos: lines.iter().map(|l| l.0).collect(), ..Default::default() });
+        for (id, quest, flags) in lines {
+            esm.infos.insert(id, Info { topic: 1, quest, flags, responses: vec![Response::default()], ..Default::default() });
+        }
+        let mut machine = Machine::load(&esm);
+        let player = machine.player_form();
+        esm.quest_conditions.values_mut().for_each(|c| c[0].params[0] = machine.base_of(player));
+        let mut dialogue = Dialogue::new(&esm);
+        let drawn: HashSet<u32> = (0..200).filter_map(|_| dialogue.pick(1, player, player, &esm, &mut machine)).collect();
+        assert_eq!(drawn, HashSet::from([21, 22, 23]));
+
+        // Un mot en passant n'ouvre aucun menu, ne coupe personne et ne vaut pas une rencontre.
+        let vfs = VirtualFileSystem::default();
+        assert!(dialogue.hail(player, player, &esm, &mut machine, &vfs));
+        assert!(!dialogue.menu_open() && !machine.player().talked.contains(&player));
+        assert!(!dialogue.hail(player, player, &esm, &mut machine, &vfs));
     }
 
     #[test]

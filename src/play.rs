@@ -104,6 +104,17 @@ pub(crate) struct Directed {
     arrived: bool,
 }
 
+impl Directed {
+    /// Il vient engager la conversation.
+    pub(crate) fn will_talk(&self) -> bool {
+        self.talk
+    }
+}
+
+/// Un voisin réexamine ses paquets toutes les 150 ms : trois secondes pour les vingt d'un saloon.
+const ROUTINE_EVERY: f32 = 0.15;
+/// Jusqu'où, en unités : une cellule.
+const ROUTINE_REACH: f32 = 4096.0;
 /// Distance à laquelle un personnage est arrivé, en unités : une demi-largeur de lit.
 const ARRIVED: f32 = 72.0;
 /// Distance à laquelle un paquet de dialogue aborde le joueur : un peu plus de six mètres,
@@ -1029,6 +1040,14 @@ impl App {
     /// Le parcours collectif connaît déjà les présents. Refaire cette liste pour
     /// chacun d'eux rendrait chaque changement d'étape quadratique.
     fn reconsider_resident(&mut self, actor: u32) {
+        self.choose_package(actor, true);
+    }
+
+    /// `anew` : un moment qui justifie un nouveau tirage. Entre deux, celui dont une condition est
+    /// un tirage au sort (`GetRandomPercent`) garde ce qu'il a tiré, sans quoi il changerait d'avis
+    /// toutes les trois secondes.
+    fn choose_package(&mut self, actor: u32, anew: bool) {
+        const RANDOM_PERCENT: u16 = 77;
         let contents = self.scene.contents.clone();
         let base = self.scene.machine.base_of(actor);
         // Sans modèle, ses paquets sont déjà complets. Inutile de copier le visage
@@ -1036,12 +1055,14 @@ impl App {
         let Some(actor_data) = contents.actors.get(&base) else { return };
         let inherited = if actor_data.template == 0 { None } else { contents.resolved_actor(base) };
         let npc = inherited.as_ref().unwrap_or(actor_data);
-        if !npc.packages.iter().any(|p| contents.package_conditions.contains_key(p)) {
+        let mut conditions = npc.packages.iter().filter_map(|p| contents.package_conditions.get(p)).peekable();
+        if conditions.peek().is_none() || !anew && conditions.flatten().any(|c| c.function == RANDOM_PERCENT) {
             return;
         }
         let player = self.scene.machine.player_form();
+        let hour = self.scene.sky.hour();
         let chosen = npc.packages.iter().copied().find(|p| {
-            contents.packages.contains_key(p)
+            contents.packages.get(p).is_some_and(|pack| pack.on_duty(hour))
                 && contents.package_conditions.get(p).is_none_or(|c| self.scene.machine.holds(c, actor, player))
         });
         let Some(chosen) = chosen else { return };
@@ -1062,13 +1083,19 @@ impl App {
                 .map(|r| r.position),
             _ => None,
         };
-        let moving = matches!(
-            pack.kind,
-            package::TRAVEL | package::DIALOGUE | package::USE_ITEM_AT | package::GUARD | package::SANDBOX | package::FIND
-        );
-        let goal = goal.filter(|_| moving);
         let furniture = self.base_kind(target) == Some(*b"FURN");
-        println!("[IA] 0x{actor:08X} suit le paquet 0x{chosen:08X} ({}).", pack.kind_str());
+        // Aller quelque part, c'est une consigne. Vaquer, patrouiller, manger ou dormir, c'est une
+        // occupation, que le chargement a déjà traduite. Vaquer autour d'un meuble, comme Doc dans
+        // son fauteuil, revient à s'y asseoir.
+        let moving = match pack.kind {
+            package::TRAVEL | package::DIALOGUE | package::USE_ITEM_AT | package::GUARD | package::FIND => true,
+            package::SANDBOX => furniture,
+            _ => false,
+        };
+        let goal = goal.filter(|_| moving);
+        if goal.is_some() {
+            println!("[IA] 0x{actor:08X} suit le paquet 0x{chosen:08X} ({}).", pack.kind_str());
+        }
 
         // À la reprise, la consigne peut encore viser le siège qu'il occupe.
         let seat = self.scene.machine.furniture_of(actor);
@@ -1078,7 +1105,10 @@ impl App {
         }
         self.scene.machine.set_package(actor, chosen);
         if let Some(cast) = self.scene.cast_here() {
-            cast.direct(actor, goal);
+            match goal {
+                Some(_) => cast.direct(actor, goal),
+                None => cast.follow_package(actor, chosen),
+            };
         }
         let talk = self.should_greet(actor, chosen, pack.kind);
         self.directed.insert(actor, Directed {
@@ -1107,6 +1137,34 @@ impl App {
         self.scene.refresh_packages = false;
         for (actor, _) in self.residents() {
             self.reconsider_resident(actor);
+        }
+        // Ceux que leur seul horaire mène : `GetIsCurrentPackage` les lit aussi.
+        let followed: Vec<_> = self.scene.cast_here().map(|cast| cast.packages().collect()).unwrap_or_default();
+        for (actor, package) in followed {
+            self.scene.machine.set_package(actor, package);
+        }
+    }
+
+    /// Entre deux coups de sonnette de l'horloge, les voisins du joueur se reposent la question à
+    /// tour de rôle : 103 conditions de paquets mesurent une distance, qu'aucune étape de quête
+    /// n'annonce.
+    pub(crate) fn tick_routines(&mut self, dt: f32) {
+        self.routine_wait -= dt;
+        if self.routine_wait > 0.0 || self.wake.is_some() || self.talk_menu_open() {
+            return;
+        }
+        self.routine_wait = ROUTINE_EVERY;
+        let feet = self.player.feet;
+        let mut near = self.residents();
+        near.retain(|(_, at)| (at[0] - feet[0]).hypot(at[1] - feet[1]) <= ROUTINE_REACH);
+        if near.is_empty() {
+            return;
+        }
+        self.routine_turn = (self.routine_turn + 1) % near.len();
+        let actor = near[self.routine_turn].0;
+        // Au combat, on ne pense pas à dîner.
+        if self.scene.machine.can_act(actor) && self.scene.machine.combat_target(actor).is_none() {
+            self.choose_package(actor, false);
         }
     }
 
@@ -1189,7 +1247,13 @@ impl App {
             }
             // Un corps est à terre, et se fouille.
             let dead = self.scene.machine.is_dead(reference);
-            let center = [position[0], position[1], position[2] + if dead || self.scene.machine.is_down(reference) { 12.0 } else { HEAD * 0.7 }];
+            let lying = self.scene.cast_here().is_some_and(|cast| cast.is_asleep(reference));
+            let height = match dead || self.scene.machine.is_down(reference) {
+                true => 12.0,
+                false if lying => HEAD * 0.4,
+                false => HEAD * 0.7,
+            };
+            let center = [position[0], position[1], position[2] + height];
             let to: [f32; 3] = std::array::from_fn(|a| center[a] - eye[a]);
             let along: f32 = (0..3).map(|a| to[a] * forward[a]).sum();
             if along <= 0.0 || along > limit {
@@ -1235,6 +1299,9 @@ impl App {
             return false;
         }
         let player = self.scene.machine.player_form();
+        if let Some(cast) = self.scene.cast_here() {
+            cast.wake(reference);
+        }
         self.converse(reference, player, 0);
         self.apply_script_effects();
         true

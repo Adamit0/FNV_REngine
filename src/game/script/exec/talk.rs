@@ -353,14 +353,10 @@ impl Situation {
             // GetDialogueEmotion.
             435 => Some(self.emotion.unwrap_or(0) as f32),
             // GetSitting : 3, assis pour de bon. GetFurnitureMarkerID : par où il s'est assis.
-            159 => Some(if self.seat.is_some() { 3.0 } else { 0.0 }),
-            160 => Some(self.seat.map_or(0.0, |seat| match seat {
-                SeatKind::Left => 11.0,
-                SeatKind::Right => 12.0,
-                SeatKind::Back => 13.0,
-                SeatKind::Forward => 14.0,
-                SeatKind::Stool => 15.0,
-            })),
+            // GetSleeping : 3, endormi. Un dormeur n'est pas assis.
+            159 => Some(if self.seat.is_some_and(|s| !s.is_bed()) { 3.0 } else { 0.0 }),
+            49 => Some(if self.seat.is_some_and(SeatKind::is_bed) { 3.0 } else { 0.0 }),
+            160 => Some(self.seat.map_or(0.0, |seat| f32::from(seat.marker()))),
             // IsMoving, IsWeaponOut : on ne cherche un geste qu'à qui est immobile, mains vides.
             25 | 101 => Some(0.0),
             451 => of(self.last == a),
@@ -486,6 +482,15 @@ impl Machine {
         self.quests.get(&quest).is_some_and(|q| q.running)
     }
 
+    /// Tire l'un de ceux-là au sort.
+    pub fn draw(&mut self, among: &[u32]) -> Option<u32> {
+        match among {
+            [] => None,
+            &[one] => Some(one),
+            _ => Some(among[self.rng.draw() as usize % among.len()]),
+        }
+    }
+
     pub fn player_form(&self) -> u32 {
         self.player_form
     }
@@ -494,9 +499,12 @@ impl Machine {
         self.player.said.contains(&info)
     }
 
+    /// La réplique est dite. `speaker` vaut 0 quand elle ne compte pas comme une conversation.
     pub fn mark_said(&mut self, info: u32, speaker: u32) {
         self.player.said.insert(info);
-        self.player.talked.insert(speaker);
+        if speaker != 0 {
+            self.player.talked.insert(speaker);
+        }
     }
 
     /// Les variables d'une quête, par nom, avec leur valeur : ce que le moteur lit du test
@@ -778,6 +786,15 @@ impl Machine {
             // GetReputation, GetReputationThreshold : 1 581 répliques et paquets en dépendent.
             573 => self.reputation_value(a, b),
             575 => self.reputation_threshold(a, b),
+            // GetDistance, GetCurrentTime, GetDayOfWeek : 88 paquets regardent l'heure de plus près
+            // que leur horaire ne le permet, et 103 la distance d'une référence.
+            1 => self.distance_to(who, a).unwrap_or(1.0e9),
+            18 => self.now.hour,
+            170 => (self.now.days as i32 % 7) as f32,
+            // GetIsCreature, GetIsClass, IsInCombat.
+            64 => of(self.facts_of(who).is_some_and(|f| f.creature)),
+            68 => of(self.facts_of(who).is_some_and(|f| f.class == a)),
+            289 => of(self.combat_target(who).is_some()),
             // GetDetected.
             45 => of(self.detects(who, a)),
             74 => self.global_value(a),
@@ -825,7 +842,7 @@ impl Machine {
             242 => of(self.is_unconscious(who)),
             107 => of(self.is_down(who)),
             431 => self.health_fraction(who),
-            84 | 289 | 365 | 182 | 430 => 0.0,
+            84 | 365 | 182 | 430 => 0.0,
             _ => return None,
         };
         Some(value)

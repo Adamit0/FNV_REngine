@@ -992,7 +992,13 @@ impl Reputation {
 }
 
 /// Bit d'`ACBS.template_flags` : reprendre les paquets d'IA du patron.
-const TEMPLATE_PACKAGES: u16 = 0x0200;
+///
+/// Les données le désignent sans ambiguïté : parmi les 3 723 fiches à patron, les paquets diffèrent
+/// de ceux du patron dans 2 % des cas quand il est mis, et 64 % quand il ne l'est pas. `0x0200`,
+/// lui, est la case du script (0 % contre 31 %) : la prendre pour celle des paquets remplaçait la
+/// journée de figurants qui avaient la leur, et laissait debout toute la nuit les habitants du
+/// « Gris » de North Vegas.
+const TEMPLATE_PACKAGES: u16 = 0x0020;
 
 /// Bit d'`ACBS.template_flags` : reprendre les traits du patron — race, sexe, visage, coiffure,
 /// yeux. 744 personnages du jeu le cochent tout en gardant leurs propres valeurs, que le moteur
@@ -1252,9 +1258,8 @@ pub enum Place {
 /// Un paquet d'IA (`PACK`) : ce qu'un personnage fait, où, et à quelle heure.
 ///
 /// Un personnage en porte une pile, du plus prioritaire au moins, et joue le premier dont
-/// l'horaire et les conditions sont remplis. On ne lit pas les conditions (`CTDA`) : ce sont des
-/// expressions du langage de script du jeu, et les évaluer demanderait l'état d'une partie —
-/// quêtes, factions, inventaire — dont ce moteur n'a rien.
+/// l'horaire et les conditions sont remplis. Les conditions (`CTDA`) sont rangées à part, dans
+/// [`EsmContents::package_conditions`] : seule la machine à scripts sait les évaluer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Package {
     /// Type de paquet (`PKDT`), cf. [`Package::kind_str`].
@@ -1567,6 +1572,8 @@ pub struct EsmContents {
     /// Les conditions de chaque paquet d'IA qui en porte : c'est par elles que Doc Mitchell
     /// passe du chevet au testeur, puis à sa chaise, au fil des étapes de la quête.
     pub package_conditions: HashMap<u32, Vec<Condition>>,
+    /// Les conditions qu'une quête impose à toutes ses répliques, celles d'avant sa première étape.
+    pub quest_conditions: HashMap<u32, Vec<Condition>>,
     /// Le nom d'éditeur des types de voix (`VTYP`) : c'est aussi le nom du dossier des voix.
     pub voice_types: HashMap<u32, String>,
     /// Les messages qui ouvrent une boîte à boutons, par FormID.
@@ -2630,6 +2637,10 @@ fn parse_sources(
             b"QUST" => {
                 radio.quest(form_id, body);
                 out.quests.insert(form_id, parse_quest(body));
+                let conditions = dialogue::quest_conditions(body);
+                if !conditions.is_empty() {
+                    out.quest_conditions.insert(form_id, conditions);
+                }
             }
 
             // Les pièces closes ont aussi leur plan de marche. La carte locale les sélectionne
@@ -3802,10 +3813,11 @@ fn parse_package(body: &[u8]) -> Package {
 
     // `PSDT` : mois, jour de la semaine, date, heure, puis la durée sur quatre octets. Les trois
     // premiers valent -1 dans tout le jeu de base — personne n'a de rendez-vous un mardi de mars.
-    // L'heure vaut -1 pour « à toute heure », et la durée se compte en minutes.
+    // L'heure vaut -1 pour « à toute heure », et la durée se compte en heures : 172 des 390 paquets
+    // de sommeil durent 8, et 186 des 317 repas durent 2.
     let schedule = subrecord(body, b"PSDT").filter(|d| d.len() >= 8);
     let hour = schedule.map(|d| d[3] as i8).filter(|&h| (0..24).contains(&h)).map(f32::from);
-    let duration = schedule.map_or(0.0, |d| i32_at(d, 4).max(0) as f32 / 60.0);
+    let duration = schedule.map_or(0.0, |d| i32_at(d, 4).max(0) as f32);
 
     Package { kind, place, radius, hour, duration }
 }
@@ -4597,7 +4609,7 @@ mod tests {
         push_subrecord(&mut patron, b"PKID", &0xA2u32.to_le_bytes());
 
         let mut heritier = Vec::new();
-        push_subrecord(&mut heritier, b"ACBS", &acbs(0, TEMPLATE_PACKAGES));
+        push_subrecord(&mut heritier, b"ACBS", &acbs(0, 0x0020));
         push_subrecord(&mut heritier, b"TPLT", &0x50u32.to_le_bytes());
 
         let mut solitaire = Vec::new();
@@ -4629,9 +4641,9 @@ mod tests {
         pldt.extend_from_slice(&0u32.to_le_bytes());
         pldt.extend_from_slice(&512i32.to_le_bytes());
         push_subrecord(&mut body, b"PLDT", &pldt);
-        // Horaire : à partir de 8 h, pour 240 minutes.
+        // Horaire : à partir de 8 h, pour quatre heures.
         let mut psdt = vec![0xFF, 0xFF, 0, 8];
-        psdt.extend_from_slice(&240i32.to_le_bytes());
+        psdt.extend_from_slice(&4i32.to_le_bytes());
         push_subrecord(&mut body, b"PSDT", &psdt);
 
         let mut f = Vec::new();
@@ -4643,7 +4655,7 @@ mod tests {
         assert_eq!(pack.place, Place::Mark);
         assert_eq!(pack.radius, 512.0);
         assert_eq!(pack.hour, Some(8.0));
-        assert_eq!(pack.duration, 4.0, "la durée est en minutes dans le fichier");
+        assert_eq!(pack.duration, 4.0);
 
         assert!(pack.on_duty(10.0), "en plein milieu de sa plage");
         assert!(!pack.on_duty(13.0), "après sa plage");

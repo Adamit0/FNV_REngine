@@ -788,6 +788,15 @@ impl Machine {
         self.place_of(form).is_none_or(|at| at == place)
     }
 
+    /// La distance entre deux références, ou `None` si la place de l'une est inconnue. Deux lieux
+    /// ont chacun leur repère : rien n'y est proche de l'autre.
+    fn distance_to(&self, from: u32, to: u32) -> Option<f32> {
+        if !self.place_of(to).is_none_or(|place| self.is_at(from, place)) {
+            return Some(1.0e9);
+        }
+        Some(distance(self.where_is(from)?, self.where_is(to)?))
+    }
+
     /// Note où en sont les habitants du lieu où est le joueur : les scripts mesurent leur distance.
     pub fn follow(&mut self, residents: Vec<(u32, [f32; 3])>) {
         self.residents.clear();
@@ -1335,16 +1344,7 @@ impl Machine {
                 Value::ZERO
             }
             Func::GetInCell => Value::of(form(0) != 0 && self.place_of(on) == Some(form(0))),
-            Func::GetDistance => {
-                let here = self.where_is(on);
-                let there = self.where_is(form(0));
-                match (here, there) {
-                    // Deux lieux ont chacun leur repère : rien n'y est proche de l'autre.
-                    _ if !self.place_of(form(0)).is_none_or(|place| self.is_at(on, place)) => Value::Number(1.0e9),
-                    (Some(a), Some(b)) => Value::Number(distance(a, b)),
-                    _ => Value::ZERO,
-                }
-            }
+            Func::GetDistance => self.distance_to(on, form(0)).map_or(Value::ZERO, Value::Number),
             Func::GetPos => {
                 let axis = word(0).to_ascii_lowercase();
                 let index = match axis.as_str() {

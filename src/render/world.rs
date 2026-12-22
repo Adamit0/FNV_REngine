@@ -1113,8 +1113,10 @@ impl Cast {
         self.crowd
             .people()
             .iter()
-            .filter(|who| who.presence != people::Presence::Absent)
-            .map(|who| (who.reference, who.position))
+            .enumerate()
+            .filter(|(_, who)| who.presence != people::Presence::Absent)
+            // Un dormeur est dans son lit, à plus d'un mètre de l'endroit d'où il s'y est couché.
+            .map(|(person, who)| (who.reference, if self.crowd.is_asleep(person) { self.placed(person) } else { who.position }))
             .collect()
     }
 
@@ -1123,8 +1125,10 @@ impl Cast {
         self.crowd
             .people()
             .iter()
-            .filter(|who| who.presence != people::Presence::Absent)
-            .map(|who| (who.reference, who.position, who.yaw))
+            .enumerate()
+            // On ne voit rien en dormant.
+            .filter(|&(person, who)| who.presence != people::Presence::Absent && !self.crowd.is_asleep(person))
+            .map(|(_, who)| (who.reference, who.position, who.yaw))
             .collect()
     }
 
@@ -1188,6 +1192,29 @@ impl Cast {
     /// Envoie un habitant vers un but, ou le fixe sur place : voir [`Crowd::direct`].
     pub fn direct(&mut self, reference: u32, goal: Option<[f32; 3]>) -> bool {
         self.crowd.direct(reference, goal, &self.navigation)
+    }
+
+    /// Lui fait suivre l'un de ses paquets : voir [`Crowd::follow`].
+    pub fn follow_package(&mut self, reference: u32, package: u32) -> bool {
+        self.crowd.follow(reference, package, &self.navigation)
+    }
+
+    /// Le rend à son emploi du temps : voir [`Crowd::resume`].
+    pub fn resume(&mut self, reference: u32) {
+        self.crowd.resume(reference);
+    }
+
+    pub fn wake(&mut self, reference: u32) -> bool {
+        self.crowd.wake(reference)
+    }
+
+    pub fn is_asleep(&self, reference: u32) -> bool {
+        self.resident(reference).is_some_and(|person| self.crowd.is_asleep(person))
+    }
+
+    /// Le paquet que suit chacun, quand son emploi du temps le mène.
+    pub fn packages(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.crowd.people().iter().map(|who| (who.reference, who.package())).filter(|&(_, package)| package != 0)
     }
 
     /// Lance un habitant à la poursuite d'un point, à la course, ou l'arrête : voir
@@ -1342,7 +1369,7 @@ impl Cast {
                 }
                 let mut world = rig.skeleton.to_world(&pose);
                 // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
-                let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
+                let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated) && !self.crowd.is_asleep(person);
                 if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
                     let aim = self.repertoire.gazes.get(&who.reference).and_then(|&at| self.head_position(at));
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
@@ -2594,9 +2621,8 @@ const TRAVEL_REACH: f32 = 4096.0;
 
 /// Ce que le plugin donne à faire à un personnage, traduit en occupations.
 ///
-/// Les conditions (`CTDA`) des paquets ne sont pas lues : ce sont des expressions du langage de
-/// script du jeu, qui interrogent l'état d'une partie — quêtes, factions, inventaire — dont ce
-/// moteur n'a rien. On ne garde donc que l'horaire, qui, lui, se lit tel quel.
+/// Les conditions (`CTDA`) des paquets se lisent plus tard, sur l'état de la partie : voir
+/// `App::reconsider`, qui dit alors lequel de ceux-ci suivre. Sans condition, l'horaire suffit.
 ///
 /// `room` est la cellule close où il se tient, s'il est dedans : un paquet qui l'envoie dans sa
 /// propre pièce (`Cell`) le laisse alors vaquer là où il est — Trudy et Joe Cobb au Prospector
@@ -2609,10 +2635,10 @@ fn day_of(
     room: Option<u32>,
 ) -> Vec<people::Duty> {
     use esm::package;
-    use people::{Duty, Errand};
+    use people::{Duty, Errand, Habit};
 
-    let sandbox = |home: [f32; 3], radius: f32| match radius >= IDLE_RADIUS {
-        true => Errand::Sandbox { home, radius },
+    let sandbox = |home: [f32; 3], radius: f32, habit| match radius >= IDLE_RADIUS {
+        true => Errand::Sandbox { home, radius, habit },
         false => Errand::Still,
     };
     let at = |form_id: u32| landmarks.get(&form_id).map(|&(position, _)| position);
@@ -2643,7 +2669,12 @@ fn day_of(
                 }
             }
             package::SANDBOX | package::WANDER | package::EAT | package::SLEEP => {
-                place.map_or(Errand::Still, |home| sandbox(home, pack.radius.max(IDLE_RADIUS * 8.0)))
+                let habit = match pack.kind {
+                    package::EAT => Habit::Eat,
+                    package::SLEEP => Habit::Sleep,
+                    _ => Habit::Free,
+                };
+                place.map_or(Errand::Still, |home| sandbox(home, pack.radius.max(IDLE_RADIUS * 8.0), habit))
             }
             package::TRAVEL | package::FIND | package::USE_ITEM_AT => match place {
                 Some(goal) if reach(actor_ref.position, goal) <= TRAVEL_REACH => {
@@ -2654,7 +2685,7 @@ fn day_of(
             // Garder, dialoguer, tirer, suivre quelqu'un : rien qui se joue sans le reste du jeu.
             _ => Errand::Still,
         };
-        duties.push(Duty { hour: pack.hour, duration: pack.duration, errand });
+        duties.push(Duty { package: *id, hour: pack.hour, duration: pack.duration, errand });
     }
     duties
 }

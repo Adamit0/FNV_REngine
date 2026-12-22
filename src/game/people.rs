@@ -59,6 +59,13 @@ const FOOTHOLD_STEPS: usize = 8;
 /// arrivant, en unités : une dizaine de mètres, la salle d'un saloon.
 const SEATED_REACH: f32 = 700.0;
 
+/// Combien de temps reste au lit qui s'y couche : jusqu'à ce que son horaire change. Un nombre
+/// fini, parce que l'infini désigne ceux qu'un script a installés.
+const ALL_NIGHT: f32 = f32::MAX;
+
+/// Un saut de plus d'une heure et demie de jeu, c'est le joueur qui a dormi ou attendu.
+const SKIPPED: f32 = 1.5;
+
 /// Vitesse de rotation sur place, en radians par seconde.
 ///
 /// Un demi-tour prend donc un peu plus d'une seconde. Tourner instantanément se remarque
@@ -85,9 +92,27 @@ pub enum Errand {
     #[default]
     Still,
     /// Il vaque autour d'un point, dans un rayon donné.
-    Sandbox { home: [f32; 3], radius: f32 },
+    Sandbox { home: [f32; 3], radius: f32, habit: Habit },
     /// Il suit une route de marqueurs, et revient sur ses pas au bout si elle ne boucle pas.
     Patrol { markers: Vec<[f32; 3]>, next: usize, forward: bool, loops: bool },
+}
+
+/// Ce que cherche quelqu'un qui vaque.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Habit {
+    /// Il se promène, et s'assoit de temps en temps.
+    #[default]
+    Free,
+    /// C'est l'heure du repas : il s'attable dès qu'il y a une place.
+    Eat,
+    /// C'est la nuit : il se couche, et dort jusqu'à ce que son horaire change.
+    Sleep,
+}
+
+impl Habit {
+    fn suits(self, kind: SeatKind) -> bool {
+        (self == Habit::Sleep) == kind.is_bed()
+    }
 }
 
 /// Une occupation et l'heure à laquelle elle vaut.
@@ -96,6 +121,8 @@ pub enum Errand {
 /// fait la première dont l'horaire est ouvert.
 #[derive(Debug, Clone)]
 pub struct Duty {
+    /// Le paquet dont elle vient, ou 0.
+    pub package: u32,
     pub hour: Option<f32>,
     pub duration: f32,
     pub errand: Errand,
@@ -143,22 +170,60 @@ pub enum SeatKind {
     Back,
     Forward,
     Stool,
+    /// Un lit abordé par sa gauche ou par sa droite.
+    BedLeft,
+    BedRight,
+    /// Un matelas ou un sac de couchage, au sol.
+    MatLeft,
+    MatRight,
+    /// À même le sol.
+    FloorLeft,
+    FloorRight,
 }
 
 impl SeatKind {
-    pub const ALL: [SeatKind; 5] = [SeatKind::Left, SeatKind::Right, SeatKind::Back, SeatKind::Forward, SeatKind::Stool];
+    pub const ALL: [SeatKind; 11] = [
+        SeatKind::Left,
+        SeatKind::Right,
+        SeatKind::Back,
+        SeatKind::Forward,
+        SeatKind::Stool,
+        SeatKind::BedLeft,
+        SeatKind::BedRight,
+        SeatKind::MatLeft,
+        SeatKind::MatRight,
+        SeatKind::FloorLeft,
+        SeatKind::FloorRight,
+    ];
 
-    /// D'après le numéro du repère. Les autres (lits, comptoir du barman, murs où s'adosser) ne
-    /// sont pas des sièges.
+    /// D'après le numéro du repère. Les autres (comptoir du barman, murs où s'adosser) ne sont
+    /// pas encore tenus.
     pub fn of_marker(marker: u8) -> Option<SeatKind> {
-        match marker {
-            11 => Some(SeatKind::Left),
-            12 => Some(SeatKind::Right),
-            13 => Some(SeatKind::Back),
-            14 => Some(SeatKind::Forward),
-            15 => Some(SeatKind::Stool),
-            _ => None,
+        Self::ALL.into_iter().find(|kind| kind.marker() == marker)
+    }
+
+    /// Le numéro du repère, tel que les conditions des gestes le lisent
+    /// (`GetFurnitureMarkerID`) : l'arbre du jeu associe 1 à `BedLeft_Enter.kf`, 4 à
+    /// `FloorBedRightEnter.kf`, 6 à `FloorSleepRightEnter.kf`.
+    pub fn marker(self) -> u8 {
+        match self {
+            SeatKind::BedLeft => 1,
+            SeatKind::BedRight => 2,
+            SeatKind::MatLeft => 3,
+            SeatKind::MatRight => 4,
+            SeatKind::FloorLeft => 5,
+            SeatKind::FloorRight => 6,
+            SeatKind::Left => 11,
+            SeatKind::Right => 12,
+            SeatKind::Back => 13,
+            SeatKind::Forward => 14,
+            SeatKind::Stool => 15,
         }
+    }
+
+    /// On s'y couche.
+    pub fn is_bed(self) -> bool {
+        self.marker() <= 6
     }
 }
 
@@ -231,6 +296,10 @@ pub struct Person {
     pub reference: u32,
     /// Ce qu'il a à faire, par ordre de priorité décroissante.
     pub duties: Vec<Duty>,
+    /// Le paquet que ses conditions désignent. Sans condition, l'horaire suffit à choisir.
+    package: Option<u32>,
+    /// Une quête, un combat ou un script le mène : son emploi du temps attend.
+    ordered: bool,
     /// Ce qu'il fait en ce moment — une copie vivante de l'occupation retenue, dont la patrouille
     /// avance le compteur.
     errand: Errand,
@@ -277,6 +346,8 @@ impl Person {
             complexion: None,
             reference: 0,
             duties: Vec::new(),
+            package: None,
+            ordered: false,
             errand: Errand::Still,
             doing: usize::MAX,
             path: Vec::new(),
@@ -302,11 +373,10 @@ impl Person {
         self.sitting.is_some_and(|s| s.stage != SitStage::Seated)
     }
 
-    /// Lui donne une seule occupation, sur-le-champ : c'est ce que fait un paquet d'IA choisi
-    /// par ses conditions, quand une quête l'envoie quelque part.
+    /// Lui donne une occupation sur-le-champ, à la place de son emploi du temps : c'est ce que
+    /// fait une quête qui l'envoie quelque part. [`Crowd::resume`] le rend à sa journée.
     pub fn direct(&mut self, errand: Errand) {
-        self.duties = vec![Duty { hour: None, duration: 0.0, errand: errand.clone() }];
-        self.doing = 0;
+        self.ordered = true;
         self.errand = errand;
         self.path.clear();
         self.at = 0;
@@ -315,18 +385,35 @@ impl Person {
 
     /// Reprend l'occupation qui vaut à cette heure-là, et dit si elle a changé.
     fn reconsider(&mut self, hour: f32) -> bool {
-        let chosen = self.duties.iter().position(|duty| duty.on_duty(hour)).unwrap_or(usize::MAX);
+        if self.ordered {
+            return false;
+        }
+        let chosen = self
+            .duties
+            .iter()
+            .position(|duty| match self.package {
+                Some(package) => duty.package == package,
+                None => duty.on_duty(hour),
+            })
+            .unwrap_or(usize::MAX);
         if chosen == self.doing {
             return false;
         }
         self.doing = chosen;
-        self.errand = match self.duties.get(chosen) {
-            Some(duty) => duty.errand.clone(),
-            None => Errand::Still,
-        };
+        let errand = self.duties.get(chosen).map_or(Errand::Still, |duty| duty.errand.clone());
+        // Deux paquets de suite qui demandent la même chose : inutile de le faire lever.
+        if errand == self.errand {
+            return false;
+        }
+        self.errand = errand;
         self.path.clear();
         self.at = 0;
         true
+    }
+
+    /// Le paquet qu'il suit, ou 0.
+    pub fn package(&self) -> u32 {
+        self.duties.get(self.doing).filter(|_| !self.ordered).map_or(0, |duty| duty.package)
     }
 
     /// Tourne vers un cap et règle l'allure du moment : rend le pas à faire, ou `None` s'il doit
@@ -454,7 +541,7 @@ impl Person {
         self.seed = shuffle(self.seed);
         let goal = match &mut self.errand {
             Errand::Still => None,
-            Errand::Sandbox { home, radius } => nav.stroll(*home, *radius, self.seed),
+            Errand::Sandbox { home, radius, .. } => nav.stroll(*home, *radius, self.seed),
             Errand::Patrol { markers, next, forward, loops } => {
                 let goal = markers.get(*next).copied();
                 match (*forward, *loops) {
@@ -642,19 +729,30 @@ impl Crowd {
     fn settle_in(&mut self) {
         for number in 0..self.people.len() {
             let person = &self.people[number];
-            let Errand::Sandbox { home, radius } = person.errand else { continue };
+            let Errand::Sandbox { home, radius, habit } = person.errand else { continue };
             if person.presence != Presence::Here || person.sitting.is_some() {
                 continue;
             }
-            let position = person.position;
+            // Le lit d'un dormeur est celui de sa chambre, où que la journée l'ait laissé.
+            let (around, reach) = match habit {
+                Habit::Sleep => (home, f32::INFINITY),
+                _ => (person.position, SEATED_REACH),
+            };
             let nearest = (0..self.seats.len())
                 .filter(|&rank| {
                     let seat = &self.seats[rank];
-                    !seat.taken && distance(seat.entry, home) <= radius && distance(seat.entry, position) <= SEATED_REACH
+                    habit.suits(seat.kind)
+                        && !seat.taken
+                        && distance(seat.entry, home) <= radius
+                        && distance(seat.entry, around) <= reach
                 })
-                .min_by(|&a, &b| distance(self.seats[a].entry, position).total_cmp(&distance(self.seats[b].entry, position)));
+                .min_by(|&a, &b| distance(self.seats[a].entry, around).total_cmp(&distance(self.seats[b].entry, around)));
             let Some(seat) = nearest else { continue };
-            let stay = 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0;
+            let stay = match habit {
+                Habit::Sleep => ALL_NIGHT,
+                _ => 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0,
+            };
+            self.release(number);
             self.sit_down(number, seat, stay);
             // Déjà assis, et depuis un moment : pas de séquence d'entrée sous les yeux du joueur.
             if let Some(sitting) = &mut self.people[number].sitting {
@@ -665,22 +763,33 @@ impl Crowd {
     }
 
     /// Un habitant en ronde libre (`Sandbox`) qui cherche un nouveau but : une fois sur deux, une
-    /// place libre dans son rayon, comme les habitants du jeu qui s'attablent d'eux-mêmes. Rend le
-    /// chemin vers son repère.
+    /// place libre dans son rayon, comme les habitants du jeu qui s'attablent d'eux-mêmes. À
+    /// l'heure du repas ou du coucher, à tous les coups. Rend le chemin vers son repère.
     fn choose_seat(&mut self, number: usize, nav: &Navigation) -> bool {
         let person = &self.people[number];
-        let Errand::Sandbox { home, radius } = person.errand else { return false };
+        let Errand::Sandbox { home, radius, habit } = person.errand else { return false };
         if person.heading_to.is_some() || person.sitting.is_some() || person.at < person.path.len() || person.wait > 0.0 {
             return false;
         }
         let roll = shuffle(person.seed ^ 0x5EA7);
-        if roll % 2 == 0 {
+        if habit == Habit::Free && roll % 2 == 0 {
             return false;
         }
-        let candidates: Vec<usize> = (0..self.seats.len())
-            .filter(|&rank| !self.seats[rank].taken && distance(self.seats[rank].entry, home) <= radius)
-            .collect();
-        let Some(&seat) = candidates.get((roll >> 8) as usize % candidates.len().max(1)) else { return false };
+        let free = |&rank: &usize| {
+            let seat = &self.seats[rank];
+            habit.suits(seat.kind) && !seat.taken && distance(seat.entry, home) <= radius
+        };
+        let seat = match habit {
+            // Son lit est le plus proche de l'endroit où son paquet l'envoie dormir.
+            Habit::Sleep => (0..self.seats.len())
+                .filter(free)
+                .min_by(|&a, &b| distance(self.seats[a].entry, home).total_cmp(&distance(self.seats[b].entry, home))),
+            _ => {
+                let candidates: Vec<usize> = (0..self.seats.len()).filter(free).collect();
+                candidates.get((roll >> 8) as usize % candidates.len().max(1)).copied()
+            }
+        };
+        let Some(seat) = seat else { return false };
         // Le plan de marche du jeu s'écarte des meubles : le repère tombe dans le trou qu'il laisse
         // autour d'une table. On marche jusqu'au bord praticable le plus proche, puis on fait les
         // derniers pas hors du plan — voir [`Crowd::stride`].
@@ -718,8 +827,14 @@ impl Crowd {
         if far <= ARRIVED {
             match person.heading_to {
                 Some(seat) => {
-                    // Assis de vingt secondes à une minute, selon l'habitant.
-                    let stay = 20.0 + (shuffle(person.seed) % 4000) as f32 / 100.0;
+                    // Assis de vingt secondes à une minute, selon l'habitant. Un repas dure deux
+                    // fois plus, et une nuit jusqu'au matin.
+                    let short = 20.0 + (shuffle(person.seed) % 4000) as f32 / 100.0;
+                    let stay = match person.errand {
+                        Errand::Sandbox { habit: Habit::Sleep, .. } => ALL_NIGHT,
+                        Errand::Sandbox { habit: Habit::Eat, .. } => short * 2.0,
+                        _ => short,
+                    };
                     self.sit_down(number, seat, stay);
                 }
                 None => {
@@ -777,6 +892,83 @@ impl Crowd {
             self.release(number);
             self.people[number].direct(Errand::Still);
         }
+    }
+
+    /// Il change d'occupation : il se lève en prenant son temps, ou renonce à la place où il allait.
+    fn leave_seat(&mut self, number: usize) {
+        match self.people[number].sitting {
+            Some(sitting) if sitting.stay.is_finite() && sitting.stage != SitStage::Leaving => {
+                self.people[number].sitting = Some(Sitting { stage: SitStage::Leaving, time: 0.0, ..sitting });
+            }
+            Some(_) => {}
+            None => self.release(number),
+        }
+    }
+
+    /// Ses conditions désignent ce paquet : il en fait l'occupation, et le garde jusqu'à ce qu'on
+    /// lui en désigne un autre. Rend `false` si personne ici ne porte cette référence.
+    ///
+    /// 1 539 des 6 385 personnages placés dans le jeu ont au moins un paquet à conditions. Ils
+    /// restaient plantés dès que le premier retenu était une ronde, un repas ou une nuit.
+    pub fn follow(&mut self, reference: u32, package: u32, nav: &Navigation) -> bool {
+        let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) else {
+            return false;
+        };
+        let hour = self.hour;
+        let who = &mut self.people[number];
+        let ordered = std::mem::take(&mut who.ordered);
+        who.package = Some(package);
+        if ordered {
+            who.doing = usize::MAX;
+        }
+        if hour.is_nan() || !who.reconsider(hour) {
+            return true;
+        }
+        // Sa journée se passe dans un autre coin de la pièce, que le plan de marche ne relie pas.
+        if let Errand::Sandbox { home, radius, .. } = who.errand
+            && distance(who.position, home) > radius
+            && nav.route(who.position, home).is_none()
+        {
+            self.release(number);
+            let who = &mut self.people[number];
+            (who.position, who.ground) = (home, None);
+        } else {
+            self.leave_seat(number);
+        }
+        true
+    }
+
+    /// Rend à son emploi du temps quelqu'un qu'un combat ou une quête menait.
+    pub fn resume(&mut self, reference: u32) {
+        let hour = self.hour;
+        let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else { return };
+        who.hunting = None;
+        if std::mem::take(&mut who.ordered) {
+            who.doing = usize::MAX;
+            who.errand = Errand::Still;
+            if !hour.is_nan() {
+                who.reconsider(hour);
+            }
+        }
+    }
+
+    /// Celui-ci dort-il ?
+    pub fn is_asleep(&self, number: usize) -> bool {
+        self.people[number].sitting.is_some_and(|s| {
+            s.stage == SitStage::Seated && self.seats.get(s.seat).is_some_and(|seat| seat.kind.is_bed())
+        })
+    }
+
+    /// Tire un dormeur du lit : il se lève, et se recouchera de lui-même.
+    pub fn wake(&mut self, reference: u32) -> bool {
+        let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) else {
+            return false;
+        };
+        let asleep = self.is_asleep(number);
+        if asleep {
+            self.leave_seat(number);
+        }
+        asleep
     }
 
     /// Tourne l'habitant de cette référence vers `point`, à l'allure d'un pas tournant, et dit
@@ -907,10 +1099,13 @@ impl Crowd {
     pub fn stir(&mut self, nav: &Navigation, eye: [f32; 3], hour: f32, pace: f32, dt: f32) -> usize {
         // Une nouvelle heure sonne : chacun reprend l'occupation qui lui revient.
         if self.hour.is_nan() || self.hour.floor() != hour.floor() {
-            let first = self.hour.is_nan();
+            // À l'arrivée, ou après une nuit passée à dormir, chacun est déjà où l'heure le veut.
+            let first = self.hour.is_nan() || (hour - self.hour).rem_euclid(24.0) > SKIPPED;
             self.hour = hour;
-            for person in self.people.iter_mut() {
-                person.reconsider(hour);
+            for number in 0..self.people.len() {
+                if self.people[number].reconsider(hour) {
+                    self.leave_seat(number);
+                }
             }
             if first {
                 self.settle_in();
@@ -1093,6 +1288,41 @@ mod tests {
         assert_eq!(walk(Some(Limp::Still), false), 0.0);
         assert_eq!(walk(None, true), 0.0);
         assert!(walk(None, false) > 1.0);
+    }
+
+    /// Chacun son lit la nuit, sa ronde le jour ; un paquet désigné passe avant l'horaire, et une
+    /// consigne avant les deux.
+    #[test]
+    fn la_journee_reprend_apres_la_nuit_et_apres_un_combat() {
+        let nav = Navigation::build(&[]);
+        let round = |habit| Errand::Sandbox { home: [0.0; 3], radius: 500.0, habit };
+        let duty = |package, hour, errand| Duty { package, hour: Some(hour), duration: 8.0, errand };
+        let mut crowd = crowd_along_x(1, 0.0);
+        crowd.people[0].reference = 7;
+        crowd.people[0].duties =
+            vec![duty(1, 22.0, round(Habit::Sleep)), duty(2, 8.0, Errand::Still), duty(3, 0.0, round(Habit::Eat))];
+        let place = |kind, x| Seat { furniture: 9, entry: [x, 0.0, 0.0], yaw: 0.0, kind, taken: false };
+        let settle = SeatKind::ALL.into_iter().map(|kind| (kind, (1.0, 1.0))).collect();
+        crowd.set_seats(vec![place(SeatKind::Forward, 10.0), place(SeatKind::BedLeft, 60.0)], settle);
+
+        crowd.stir(&nav, [0.0; 3], 23.0, 85.0, 0.01);
+        assert!(crowd.is_asleep(0) && crowd.people[0].package() == 1);
+        // Le matin, il se lève au lieu de disparaître de son lit.
+        crowd.stir(&nav, [0.0; 3], 24.0 % 24.0, 85.0, 0.01);
+        assert!(crowd.is_asleep(0));
+        crowd.follow(7, 2, &nav);
+        assert_eq!(crowd.people[0].sitting.map(|s| s.stage), Some(SitStage::Leaving));
+        crowd.stir(&nav, [0.0; 3], 0.5, 85.0, 2.0);
+        assert!(crowd.people[0].sitting.is_none() && crowd.seats.iter().all(|s| !s.taken));
+
+        // Ses conditions l'envoient manger : il s'attable, jamais sur un lit.
+        crowd.follow(7, 3, &nav);
+        crowd.settle_in();
+        assert_eq!(crowd.people[0].sitting.map(|s| crowd.seats[s.seat].kind), Some(SeatKind::Forward));
+        crowd.hunt(7, Some([0.0, 900.0, 0.0]), 85.0);
+        assert!(crowd.people[0].sitting.is_none() && crowd.people[0].package() == 0);
+        crowd.resume(7);
+        assert_eq!((crowd.people[0].package(), crowd.people[0].hunting), (3, None));
     }
 
     /// Il part doucement, ne s'arrête pas pour un coin de couloir, et s'arrête pour un demi-tour.

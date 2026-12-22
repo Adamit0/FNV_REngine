@@ -570,6 +570,12 @@ impl Sits {
                 SeatKind::Back => ("chair_backenter", "chair_backexit", "dynamicidle_chairsit"),
                 SeatKind::Forward => ("chair_forwardenter", "chair_forwardexit", "dynamicidle_chairsit"),
                 SeatKind::Stool => ("stoolenter", "stoolexit", "dynamicidle_sitstool"),
+                SeatKind::BedLeft => ("bedleft_enter", "bedleft_exit", "dynamicidle_sleep"),
+                SeatKind::BedRight => ("bedright_enter", "bedright_exit", "dynamicidle_sleep"),
+                SeatKind::MatLeft => ("floorbedleftenter", "floorbedleftexit", "floorbeddynamicidle"),
+                SeatKind::MatRight => ("floorbedrightenter", "floorbedrightexit", "floorbeddynamicidle"),
+                SeatKind::FloorLeft => ("floorsleepleftenter", "floorsleepleftexit", "floorsleepdynamicidle"),
+                SeatKind::FloorRight => ("floorsleeprightenter", "floorsleeprightexit", "floorsleepdynamicidle"),
             };
             let read = |stem: &str| read_clip(vfs, skeleton, &format!(r"{idle}\{stem}.kf"));
             if let (Some(enter), Some(exit), Some(sit)) = (read(enter), read(exit), read(sit)) {

@@ -62,6 +62,7 @@ mod impacts;
 mod interact;
 mod locks;
 mod mirror;
+mod passing;
 mod third_person;
 mod vats;
 mod audio;
@@ -1602,6 +1603,13 @@ struct App {
     seated: Option<(u32, [f32; 3])>,
     /// Où les quêtes ont envoyé chaque personnage, par référence.
     directed: HashMap<u32, play::Directed>,
+    /// L'heure pleine à laquelle les paquets ont été choisis.
+    routine_hour: f32,
+    /// Le temps avant qu'un voisin du joueur réexamine ses paquets, et le rang du dernier.
+    routine_wait: f32,
+    routine_turn: usize,
+    /// Qui a déjà lancé un mot au joueur, et quand.
+    passing: passing::Passing,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
     greeted: HashMap<u32, u32>,
     /// La cinématique en cours, et la voix qui porte son son.
@@ -1667,6 +1675,10 @@ impl App {
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
+            routine_hour: f32::NAN,
+            routine_wait: 0.0,
+            routine_turn: 0,
+            passing: Default::default(),
             greeted: HashMap::new(),
             opts,
             window: None,
@@ -2105,6 +2117,8 @@ impl App {
         self.seated = None;
         self.directed.clear();
         self.greeted.clear();
+        self.passing = Default::default();
+        self.routine_hour = f32::NAN;
         if let Some(id) = self.voice.take() {
             self.audio.stop_voice(id);
         }
@@ -3830,7 +3844,10 @@ impl App {
             self.settle_body();
             // À la reprise, les quêtes retrouvent leurs étapes sans les rejouer.
             // Attendre que la machine connaisse le lieu et l'heure de la partie.
-            if self.scene.refresh_packages {
+            // Une heure qui sonne change aussi ce que les horaires laissent choisir.
+            let hour = self.scene.sky.hour().floor();
+            if self.scene.refresh_packages || self.routine_hour != hour {
+                self.routine_hour = hour;
                 self.reconsider_all();
             }
             self.test_triggers(frame.player);
@@ -3850,6 +3867,8 @@ impl App {
             self.tick_hostiles(dt);
             self.tick_doormen(dt);
             self.tick_growth();
+            self.tick_routines(dt);
+            self.tick_passing(dt);
             self.tick_announcements();
         }
         // Le temps d'une conversation, le HUD disparaît. Garder le rappel pour la reprise.
