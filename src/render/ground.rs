@@ -51,12 +51,6 @@ pub(in crate::render) struct Relief {
     pub bounds: [f32; 4],
 }
 
-/// Cellules de relief gardées autour de ce qui est posé dans un petit monde.
-///
-/// Le Strip en déclare 4 096 pour un décor qui tient dans cent vingt : le reste est un désert
-/// plat que ses murs cachent.
-const MARGIN: i32 = 3;
-
 /// Lit le relief d'un petit monde. Il est petit : tout y reste détaillé, sans version lointaine.
 pub(in crate::render) fn relief(
     vfs: &crate::vfs::VirtualFileSystem,
@@ -64,20 +58,16 @@ pub(in crate::render) fn relief(
     world: u32,
     placed: &[esm::Reference],
 ) -> Relief {
-    let cell = |v: f32| (v / super::CELL_SIZE).floor() as i32;
-    let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
+    let mut bounds = esm::LandBounds::default();
     for reference in placed {
-        for a in 0..2 {
-            low[a] = low[a].min(cell(reference.position[a]) - MARGIN);
-            high[a] = high[a].max(cell(reference.position[a]) + MARGIN);
-        }
+        bounds.include(reference.position);
     }
     let mut lands: Vec<&esm::Land> = contents
         .lands
         .iter()
-        .filter(|land| land.worldspace == world)
-        .filter(|land| (low[0]..=high[0]).contains(&land.grid.0) && (low[1]..=high[1]).contains(&land.grid.1))
+        .filter(|land| land.worldspace == world && bounds.contains(land.grid))
         .collect();
+    let esm::LandBounds { low, high } = bounds;
     lands.sort_by_key(|land| land.grid);
     let settings = super::game_settings(vfs);
     let tile = super::ground_tile_size(&settings);

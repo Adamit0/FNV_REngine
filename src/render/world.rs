@@ -2760,7 +2760,12 @@ pub fn load_world(
     // --- 1. Plugin ---
     progress(renderer, 0.02, "Lecture du plugin");
     let t_esm = Instant::now();
-    let mut contents = plugins.load(None).map_err(|e| format!("lecture des plugins impossible : {e}"))?;
+    let region = esm::TerrainRegion {
+        worldspace: &config.worldspace,
+        center: config.center_cell,
+        radius: config.radius_cells,
+    };
+    let mut contents = plugins.load_region(region).map_err(|e| format!("lecture des plugins impossible : {e}"))?;
     println!(
         "[World] {} lu en {:.2?} : {} objets de base, {} références extérieures, \
          {} cellules de terrain dont {} en eau.",
@@ -2941,12 +2946,8 @@ pub fn load_world(
     // les textures de sol. Le semis a lieu ici pour que les touffes rejoignent `by_model` avant
     // la lecture des maillages, et suivent donc exactement le même chemin que le reste du décor.
     let lands_in_region: Vec<&esm::Land> = if config.load_terrain {
-        contents
-            .lands
-            .iter()
-            .filter(|l| l.worldspace == worldspace_id)
-            .filter(|l| r.is_none_or(|r| (l.grid.0 - cx).abs() <= r && (l.grid.1 - cy).abs() <= r))
-            .collect()
+        // Le rayon de la carte principale a déjà été appliqué à la lecture.
+        contents.lands.iter().filter(|l| l.worldspace == worldspace_id).collect()
     } else {
         Vec::new()
     };

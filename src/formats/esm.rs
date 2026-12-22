@@ -41,6 +41,7 @@ pub mod water;
 pub use dialogue::{Condition, Info, Topic};
 pub use load_order::LoadOrder;
 pub use stores::{Lock, Stores};
+pub use terrain::{LandBounds, TerrainRegion};
 
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 
@@ -2125,13 +2126,17 @@ struct OpenGroup {
 /// Lit un plugin déjà en mémoire, seul.
 #[cfg(test)]
 pub fn parse_groups(data: &[u8], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
-    parse_sources(&[load_order::Source::alone(data)], groups_wanted)
+    parse_sources(&[load_order::Source::alone(data)], groups_wanted, None)
 }
 
 /// Lit des plugins à la suite, chacun remplaçant les records des précédents : voir [`load_order`].
 ///
 /// `groups_wanted` restreint le parcours à certains groupes de premier niveau ; `None` décode tout.
-fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4]]>) -> EsmContents {
+fn parse_sources(
+    sources: &[load_order::Source],
+    groups_wanted: Option<&[&[u8; 4]]>,
+    region: Option<TerrainRegion<'_>>,
+) -> EsmContents {
     let mut merge = load_order::Merge::new(sources, groups_wanted);
     let mut data: &[u8] = &[];
     let mut out = EsmContents::default();
@@ -2155,6 +2160,7 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
     // Tampon réutilisé pour la décompression, pour ne pas réallouer à chaque record compressé.
     let mut scratch: Vec<u8> = Vec::new();
     let mut terrain = terrain::Batch::default();
+    let mut pending = Vec::new();
 
     // Résolution `LTEX -> TXST -> chemin` : les deux records peuvent apparaître dans n'importe
     // quel ordre, donc on relie les deux tables une fois le fichier entièrement parcouru.
@@ -2223,6 +2229,21 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
         };
         pos += size;
         out.stats.records_total += 1;
+
+        if region.is_some() && sig == b"LAND" {
+            if let Some(grid) = cell_coords
+                && merge.fate(form_id, flags) == load_order::Fate::Read
+            {
+                pending.push(terrain::Pending {
+                    world: worldspace,
+                    grid,
+                    source: merge.source(),
+                    raw,
+                    compressed: flags & FLAG_COMPRESSED != 0,
+                });
+            }
+            continue;
+        }
 
         // Corps du record, décompressé si nécessaire.
         let body: &[u8] = if flags & FLAG_COMPRESSED != 0 {
@@ -2701,17 +2722,8 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
             }
 
             b"LAND" => {
-                if let Some((base_height, heights)) = parse_land_heights(body) {
-                    if let Some(grid) = cell_coords {
-                        out.lands.push(Land {
-                            worldspace,
-                            grid,
-                            base_height,
-                            heights,
-                            base_textures: parse_land_base_textures(body),
-                            layers: parse_land_layers(body),
-                        });
-                    }
+                if let Some(cell) = cell_coords.and_then(|grid| terrain::land(worldspace, grid, body)) {
+                    out.lands.push(cell);
                 }
             }
 
@@ -2888,6 +2900,9 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
     }
 
     merge.place_lines(&mut out);
+    if let Some(region) = region {
+        terrain::selected(pending, region, &mut out);
+    }
     out.water.settle(&out.lands, &mut out.waters);
 
     // Le chemin issu du `TXST` prime sur l'`ICON` hérité quand les deux existent.
@@ -3864,7 +3879,10 @@ fn decompress(raw: &[u8], out: &mut Vec<u8>) -> Option<()> {
     }
     let expected = u32_at(raw, 0) as usize;
     out.clear();
-    out.reserve(expected);
+    // La taille annoncée n'est qu'un indice. Un en-tête abîmé ne doit pas
+    // réserver jusqu'à 4 Gio avant même d'avoir lu le premier octet. Les
+    // grands records valides grandissent ensuite au fil de la lecture.
+    out.try_reserve(expected.min(64 * 1024)).ok()?;
     // `read_to_end` plutôt que `read_exact` : quelques records de FalloutNV.esm annoncent une
     // taille légèrement différente de ce que produit réellement le flux. Tant qu'on obtient des
     // données exploitables, autant les garder.
@@ -4279,6 +4297,21 @@ mod tests {
         let mut raw = (data.len() as u32).to_le_bytes().to_vec();
         raw.extend(encoder.finish().unwrap());
         raw
+    }
+
+    #[test]
+    fn a_record_grows_with_its_contents_not_with_a_bad_size_hint() {
+        let mut raw = compressed(b"court");
+        raw[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut out = Vec::new();
+        assert!(decompress(&raw, &mut out).is_some());
+        assert_eq!(out, b"court");
+        assert!(out.capacity() < 1024 * 1024);
+
+        // La limite ne porte que sur la réservation initiale.
+        let data = vec![7; 128 * 1024];
+        assert!(decompress(&compressed(&data), &mut out).is_some());
+        assert_eq!(out, data);
     }
 
     #[test]
@@ -5320,6 +5353,35 @@ mod tests {
         assert_eq!(esm.lands[0].grid, (-13, 2));
         assert_eq!(esm.lands[0].base_height, 512.0);
         assert_eq!(esm.lands[0].heights.len(), LAND_GRID * LAND_GRID);
+    }
+
+    #[test]
+    fn region_skips_remote_land_before_inflating_and_keeps_the_next_cell() {
+        let mut records = Vec::new();
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"VHGT", &[0; 4 + LAND_GRID * LAND_GRID]);
+        let mut raw = compressed(&body);
+        // Même repli que la lecture complète si la somme du flux est fausse.
+        *raw.last_mut().unwrap() ^= 1;
+        for (i, x) in [-5i32, 4, -4, -3].into_iter().enumerate() {
+            let id = 10 + 2 * i as u32;
+            let mut cell = Vec::new();
+            push_subrecord(&mut cell, b"XCLC", &[x.to_le_bytes(), 0i32.to_le_bytes()].concat());
+            push_record(&mut records, b"CELL", id, 0, &cell);
+            let bytes: &[u8] = if x == 4 { &[1] } else { &raw };
+            push_record(&mut records, b"LAND", id + 1, FLAG_COMPRESSED, bytes);
+        }
+        let mut file = Vec::new();
+        push_group(&mut file, GRUP_WORLD_CHILDREN, 1, &records);
+        let mut world = Vec::new();
+        push_subrecord(&mut world, b"EDID", b"Carte\0");
+        push_record(&mut file, b"WRLD", 1, 0, &world);
+        let sources = [load_order::Source::alone(&file)];
+        let region = TerrainRegion { worldspace: "carte", center: (-4, 0), radius: Some(1) };
+        let kept = parse_sources(&sources, None, Some(region));
+        assert_eq!(kept.stats.decompression_failures, 0);
+        assert_eq!(kept.lands.iter().map(|l| l.grid.0).collect::<Vec<_>>(), [-5, -4, -3]);
+        assert_eq!(parse_groups(&file, None).stats.decompression_failures, 1);
     }
 
     #[test]
