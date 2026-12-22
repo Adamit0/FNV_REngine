@@ -102,6 +102,7 @@ pub(crate) struct Hostiles {
     pub(crate) flinches: crate::flinch::Flinches,
     /// Ce qu'ils font entre deux coups.
     pub(crate) tactics: crate::tactics::Tactics,
+    pub(crate) magazines: crate::magazines::Magazines,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -116,7 +117,9 @@ struct Blow {
 impl Hostiles {
     /// Ce que cet habitant a pour se battre ; `holds` dit si son corps sait tenir telle arme.
     fn attack(&mut self, contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> &Attack {
-        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, holds))
+        let dry = &self.magazines.dry;
+        let has_ammo = |weapon| !dry.contains(&(reference, weapon));
+        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, holds, has_ammo))
     }
 }
 
@@ -261,24 +264,31 @@ impl App {
                     cast.hunt(actor, None);
                 }
                 let span = attack.ranged.then_some(Reach { near: attack.near, far: attack.reach });
+                let loaded = !attack.ranged || self.tick_magazine(actor, attack.weapon, dt);
                 let wait = self.hostiles.cooldowns[&actor];
                 let moving = self.sidestep(actor, &attack.style, feet, aim, span, wait, &residents, dt);
                 // En se déplaçant, il se tourne déjà vers sa cible.
                 let turn = if moving { 0.0 } else { dt };
                 let facing = self.scene.cast_here().is_some_and(|cast| cast.face(actor, aim, turn));
-                if facing && wait <= 0.0 && (attack.ranged || !moving) {
+                if facing && loaded && wait <= 0.0 && (attack.ranged || !moving) {
                     let swing = self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default();
                     // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
                     let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
                     self.hostiles.cooldowns.insert(actor, pause);
                     self.audio.play_at(attack.sound, feet);
                     match attack.ranged {
-                        true => self.strike(actor, target, &attack, feet, aim),
+                        true => {
+                            self.strike(actor, target, &attack, feet, aim);
+                            self.spend_shot(actor, attack.weapon, swing.duration);
+                        }
                         false => self.hostiles.blows.push(Blow { actor, target, left: swing.hit }),
                     }
                 }
             } else {
                 self.drop_footwork(actor);
+                if attack.ranged {
+                    self.tick_magazine(actor, attack.weapon, dt);
+                }
                 // La cible bouge : le but de la poursuite la suit à chaque image.
                 self.hostiles.chasing.insert(actor);
                 // Le but est aux pieds de la cible, pas à son torse.
@@ -294,6 +304,7 @@ impl App {
         }
         self.tick_claimants(&residents, chest, exposed, dt);
         self.forget_searches(&still);
+        self.hostiles.magazines.forget(&still);
         let stopped = self.hostiles.tactics.forget(&still);
         self.hostiles.chasing.extend(stopped);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
@@ -392,6 +403,11 @@ impl App {
         };
         println!("[Crime] {crime:?}, {} témoin(s).", witnesses.len());
         self.scene.machine.judge(crime, &witnesses);
+    }
+
+    /// Son arme ne lui sert plus à rien : il en choisira une autre.
+    pub(crate) fn rearm(&mut self, actor: u32) {
+        self.hostiles.attacks.remove(&actor);
     }
 
     fn attack_by(&mut self, actor: u32) -> Attack {
@@ -547,8 +563,11 @@ fn in_field(at: [f32; 3], yaw: f32, point: [f32; 3]) -> bool {
 }
 
 /// Ce que cet habitant a pour se battre : l'arme de son inventaire, ou ses crocs. Une créature ne
-/// prend que l'arme incorporée à son corps, ou celle qu'elle sait tenir (`holds`).
-fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> Attack {
+/// prend que l'arme incorporée à son corps, ou celle qu'elle sait tenir (`holds`). Personne ne garde en
+/// main une arme sans munitions (`has_ammo`).
+fn attack_of(
+    contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool, has_ammo: impl Fn(u32) -> bool,
+) -> Attack {
     let actor = contents.bases.get(&reference).and_then(|&base| contents.resolved_actor(base));
     let name = actor.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{reference:08X}"));
     let style = actor.as_ref().map_or(0, |a| a.combat_style);
@@ -569,6 +588,7 @@ fn attack_of(contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> b
         .inventory
         .iter()
         .flat_map(|&item| contents.unroll_item(item, reference))
+        .filter(|&item| has_ammo(item))
         .filter(|item| contents.weapons.get(item).is_some_and(|w| {
             !actor.creature || w.embedded || holds(Stance::of_weapon(w.anim_type))
         }))
@@ -665,7 +685,7 @@ mod tests {
         contents.bases.insert(0x10, 0x20);
         let stats = ActorStats { base_health: 20, attack_damage: 5, ..Default::default() };
         contents.actors.insert(0x20, Actor { creature: true, stats: Some(stats), name: "Gecko".into(), ..Default::default() });
-        let attack = attack_of(&contents, 0x10, |_| false);
+        let attack = attack_of(&contents, 0x10, |_| false, |_| true);
         assert_eq!((attack.weapon, attack.damage, attack.reach, attack.ranged), (0, 5.0, REACH, false));
     }
 
@@ -676,10 +696,12 @@ mod tests {
         contents.actors.insert(0x20, Actor { inventory: vec![0x30, 0x31], name: "Sunny".into(), ..Default::default() });
         contents.weapons.insert(0x30, Weapon { anim_type: 1, damage: 10.0, ..Default::default() });
         contents.weapons.insert(0x31, Weapon { anim_type: 5, damage: 18.0, shots_per_second: 2.0, max_range: 9_000.0, ..Default::default() });
-        let attack = attack_of(&contents, 0x10, |_| false);
+        let attack = attack_of(&contents, 0x10, |_| false, |_| true);
         assert_eq!(attack.weapon, 0x31, "le fusil passe avant le couteau");
         assert_eq!((attack.damage, attack.reach, attack.interval), (18.0, 4_000.0, AIMING));
         assert!(attack.ranged);
+        // À court de balles, il lui reste son couteau.
+        assert_eq!(attack_of(&contents, 0x10, |_| false, |weapon| weapon != 0x31).weapon, 0x30);
     }
 
     #[test]

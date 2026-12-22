@@ -139,6 +139,13 @@ impl Machine {
         &self.things.contents[&form]
     }
 
+    /// Quelqu'un use `count` de ce qu'il porte, ses munitions par exemple : son corps ne les aura plus.
+    /// Rend ce qu'il avait vraiment. `stock` : voir [`Machine::content`].
+    pub fn use_up(&mut self, form: u32, stock: &[(u32, i32)], item: u32, count: i32) -> i32 {
+        self.content(form, stock);
+        -self.stow(form, item, -count.max(0))
+    }
+
     /// Un coffre déjà ouvert, et qui n'a plus rien.
     pub fn is_emptied(&self, form: u32) -> bool {
         self.things.contents.get(&form).is_some_and(|content| content.is_empty())

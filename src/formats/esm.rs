@@ -1194,6 +1194,9 @@ pub struct Weapon {
     /// En deçà, un habitant recule plutôt que de tirer à bout portant (`DNAM`+44) : 256 pour le
     /// pistolet 9 mm, 768 pour le fusil de service.
     pub min_range: f32,
+    /// Les habitants y épuisent leurs munitions (`DNAM`+56, bit 1) : les lance-grenades, la dynamite. Les
+    /// autres armes n'en manquent jamais dans leurs mains.
+    pub spends_ammo: bool,
     /// Durée du rechargement, en secondes (`DNAM`+92).
     pub reload_time: f32,
     /// Le bruit du tir entendu par le tireur (`XNAM`), puis par les autres (premier `SNAM`).
@@ -1247,6 +1250,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         hip_spread: float(20).clamp(0.0, 90.0),
         max_range: float(48),
         min_range: float(44),
+        spends_ammo: byte(dnam, 56) & 2 != 0,
         reload_time: float(92),
         sound_2d: form(b"XNAM"),
         sound_3d: form(b"SNAM"),

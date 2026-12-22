@@ -65,6 +65,7 @@ mod impacts;
 mod interact;
 mod loading;
 mod locks;
+mod magazines;
 mod mirror;
 mod passing;
 mod tactics;
