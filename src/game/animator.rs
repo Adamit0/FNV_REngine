@@ -117,7 +117,7 @@ impl Group {
     }
 
     /// Un groupe qui déplace le personnage : il a une allure, et sa lecture suit la vitesse.
-    fn moves(self) -> bool {
+    pub fn moves(self) -> bool {
         !matches!(self, Group::Idle | Group::TurnLeft | Group::TurnRight)
     }
 
@@ -927,7 +927,6 @@ impl Animator {
     }
 
     /// Le groupe joué en ce moment.
-    #[cfg(test)]
     pub fn group(&self) -> Group {
         self.current.group
     }

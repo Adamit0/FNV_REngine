@@ -6,6 +6,8 @@
 //! arbre de conditions où le moteur cherche ce que fait quelqu'un qui parle, qui écoute ou qui est
 //! assis : voir [`Gestures::choose`].
 
+pub mod flinch;
+
 use std::collections::HashMap;
 
 use super::dialogue::{Compare, Condition, Operand};

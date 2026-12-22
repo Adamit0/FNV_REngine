@@ -58,6 +58,7 @@ mod acting;
 mod arms;
 mod corpses;
 mod death;
+mod flinch;
 mod hostiles;
 mod impacts;
 mod interact;
@@ -3924,6 +3925,7 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+            self.tick_flinches(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);
             self.tick_growth();

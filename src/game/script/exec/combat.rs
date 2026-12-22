@@ -22,6 +22,8 @@ pub(super) struct Combat {
     /// Qui se bat contre qui : l'acteur, et sa cible. Le joueur n'y figure jamais comme
     /// acteur — il se bat quand il tire.
     fighting: HashMap<u32, u32>,
+    /// Les membres touchés depuis la dernière image : qui, et `GetHitLocation`.
+    pub(super) struck: Vec<(u32, u8)>,
 }
 
 impl Combat {
@@ -40,6 +42,7 @@ impl Combat {
             deaths: VecDeque::new(),
             executing: false,
             fighting: HashMap::new(),
+            struck: Vec::new(),
         }
     }
 }

@@ -29,6 +29,7 @@ mod arms;
 mod body;
 mod combat;
 mod crime;
+mod flinch;
 mod image;
 mod limbs;
 mod lists;

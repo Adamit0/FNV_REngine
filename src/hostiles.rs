@@ -94,6 +94,8 @@ pub(crate) struct Hostiles {
     look: f32,
     /// Ceux qui viennent réclamer leur bien, tant qu'ils marchent.
     claiming: HashSet<u32>,
+    /// Ceux qu'un coup vient d'arrêter.
+    pub(crate) flinches: crate::flinch::Flinches,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -233,7 +235,7 @@ impl App {
             let attack = self.attack_by(actor);
             let ready = self.draw(actor, attack.weapon);
             let cooldown = self.hostiles.cooldowns.entry(actor).or_insert(attack.interval * 0.5);
-            *cooldown = (*cooldown - dt).max(ready);
+            *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor));
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
             let reach = flat(feet, aim) <= attack.reach && (aim[2] - feet[2]).abs() <= CLIMB;
@@ -387,6 +389,9 @@ impl App {
         for blow in &mut self.hostiles.blows {
             blow.left -= dt;
         }
+        // Celui qu'on vient d'arrêter n'achève pas son geste.
+        let Hostiles { blows, flinches, .. } = &mut self.hostiles;
+        blows.retain(|blow| flinches.busy(blow.actor) <= 0.0);
         let (landing, coming) = self.hostiles.blows.drain(..).partition(|blow| blow.left <= 0.0);
         self.hostiles.blows = coming;
         let player = self.scene.machine.player_form();

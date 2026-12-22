@@ -420,7 +420,7 @@ impl Machine {
         })
     }
 
-    fn search_idle(
+    pub(super) fn search_idle(
         &mut self, gestures: &Gestures, branch: u32, who: u32, target: u32,
         answer: &mut dyn FnMut(&Machine, &Condition) -> Option<f32>,
     ) -> Option<u32> {
