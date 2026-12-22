@@ -204,12 +204,12 @@ pub(crate) fn bc1_punches_a_hole(level: &[u8]) -> bool {
 /// Parse un fichier .dds. Renvoie `None` si ce n'est pas un DDS ou si le format de pixel n'est
 /// pas géré — l'appelant retombe alors sur la texture par défaut plutôt que d'échouer.
 pub fn parse(mut bytes: Vec<u8>) -> Option<DdsImage> {
-    parse_or_keep(&mut bytes)
+    parse_or_keep(&mut bytes, true)
 }
 
 /// Réutilise le tampon du fichier pour les blocs BC. En cas d'échec, les octets
 /// restent intacts pour que l'appelant puisse essayer un autre décodeur.
-pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
+pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage> {
     if bytes.len() < 4 + HEADER_SIZE || &bytes[0..4] != MAGIC {
         return None;
     }
@@ -249,6 +249,11 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>) -> Option<DdsImage> {
 
     if faces == 6 && mip_count_field > max_levels { return None; }
     if pf_flags & DDPF_FOURCC != 0 {
+        // Sans prise en charge des blocs, laisser le fichier entier au
+        // décodeur logiciel. Les atlas 16 bits n'ont pas besoin de BC.
+        if !supports_bc {
+            return None;
+        }
         let format = match four_cc {
             b"DXT1" => DdsFormat::Bc1,
             b"DXT2" | b"DXT3" => DdsFormat::Bc2,
@@ -544,11 +549,20 @@ mod tests {
     }
 
     #[test]
+    fn a_gpu_without_bc_keeps_compressed_bytes_for_the_software_decoder() {
+        let mut bytes = build_dds(b"DXT1", 4, 4, 1, 8);
+        let original = bytes.clone();
+        assert!(parse_or_keep(&mut bytes, false).is_none());
+        assert_eq!(bytes, original);
+        assert_eq!(parse(bytes).unwrap().format, DdsFormat::Bc1);
+    }
+
+    #[test]
     fn rejects_unknown_fourcc() {
         // DX10 et consorts : non gérés, l'appelant doit pouvoir se rabattre ailleurs.
         let bytes = build_dds(b"DX10", 4, 4, 1, 64);
         let mut input = bytes.clone();
-        assert!(parse_or_keep(&mut input).is_none());
+        assert!(parse_or_keep(&mut input, true).is_none());
         assert_eq!(input, bytes);
     }
 
@@ -575,7 +589,9 @@ mod tests {
         f.extend_from_slice(&header);
         f.extend_from_slice(&0x8F30u16.to_le_bytes()); // A=8, R=F, G=3, B=0
 
+        let plain = parse_or_keep(&mut f, false).expect("un atlas 16 bits se lit aussi sans BC");
         let img = parse(f).expect("un A4R4G4B4 doit être développé en RGBA8");
+        assert_eq!(plain.mip(0), img.mip(0));
         assert_eq!(img.format, DdsFormat::Rgba8);
         // Chaque canal est remis à l'échelle sur 8 bits : 0xF -> 255, 0x3 -> 51, 0x8 -> 136.
         assert_eq!(img.mip(0).unwrap().2, [255, 51, 0, 136]);
