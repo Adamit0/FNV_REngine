@@ -1318,6 +1318,8 @@ pub struct NavMesh {
 /// Un écran de chargement (`LSCR`) : une image et le texte affiché dessus.
 #[derive(Debug, Clone)]
 pub struct LoadScreen {
+    /// Identifiant stable du conseil indépendamment de la langue.
+    pub editor_id: String,
     /// Chemin de l'image, relatif au dossier `Textures\`.
     pub texture: String,
     /// Le paragraphe affiché — anecdote sur le monde ou conseil de jeu.
@@ -2740,7 +2742,8 @@ fn parse_sources(sources: &[load_order::Source], groups_wanted: Option<&[&[u8; 4
                 let texture = string_subrecord(body, b"ICON").unwrap_or_default();
                 let text = string_subrecord(body, b"DESC").unwrap_or_default();
                 if !texture.is_empty() || !text.is_empty() {
-                    out.load_screens.push(LoadScreen { texture, text });
+                    let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
+                    out.load_screens.push(LoadScreen { editor_id, texture, text });
                 }
             }
 

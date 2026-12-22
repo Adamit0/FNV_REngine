@@ -11,7 +11,9 @@
 //! sans écrans XML — dans les tests, ou si les archives sont introuvables — rien ne s'affiche,
 //! mais tout le reste fonctionne.
 
+mod extras;
 pub mod options;
+pub use extras::Page;
 
 use crate::formats::esm::EsmContents;
 use crate::formats::ini::Ini;
@@ -111,7 +113,7 @@ pub enum Action {
     Options,
     /// Revenir au jeu.
     Resume,
-    OpenPipboy,
+    Page(Page),
     /// Retourner au menu principal.
     MainMenu,
     Quit,
@@ -236,13 +238,14 @@ pub struct Menu {
     pub radio: super::radio::Radio,
     pub tape: pipboy::tape::Player,
 
-    /// Avancement du chargement, entre 0 et 1, et l'étape en cours.
-    progress: f32,
-    progress_label: String,
+    loading_time: f32,
     /// L'écran de chargement tiré au sort : son image et son texte.
     load_screen: Option<(String, String)>,
 
     interface: Option<Interface>,
+    pub can_save: bool,
+    focused: bool,
+    extras: extras::Extras,
     /// Taille de la vidéo en cours, pour la cadrer sans la déformer.
     pub movie_size: [f32; 2],
 }
@@ -273,10 +276,12 @@ impl Menu {
             pipboy_row: 0,
             pipboy_rows: 0,
             reputation: false,
-            progress: 0.0,
-            progress_label: String::new(),
+            loading_time: 0.,
             load_screen: None,
             interface: None,
+            can_save: false,
+            focused: false,
+            extras: Default::default(),
         };
         menu.go_to(Screen::Main);
         menu
@@ -294,20 +299,28 @@ impl Menu {
 
     pub fn go_to(&mut self, screen: Screen) {
         self.options.close();
+        self.open_page(Page::Root);
+        self.extras.elapsed = 0.;
         if self.chart.is_some() {
             self.pipboy_row = 0;
         }
         self.chart = None;
+        self.loading_time = 0.;
         self.screen = screen;
-        self.hot.clear();
         // La sélection part de la première entrée active.
         let entries = self.entries(&EsmContents::default());
         self.selected = entries.iter().position(|e| e.enabled).unwrap_or(0);
     }
 
-    pub fn set_progress(&mut self, fraction: f32, label: impl Into<String>) {
-        self.progress = fraction.clamp(0.0, 1.0);
-        self.progress_label = label.into();
+    /// Aperçu reproductible de la roulette avec un conseil dans la langue installée.
+    /// En partie, le tirage normal conserve les couples image/texte du plugin.
+    pub fn preview_loading(&mut self, esm: &EsmContents) {
+        let tip = esm.load_screens.iter().find(|s| s.editor_id.eq_ignore_ascii_case("UnarmedLoadScreen09"));
+        if let Some(tip) = tip.filter(|t| !t.text.trim().is_empty()) {
+            self.load_screen = Some((r"interface\loading\loading_magazines01.dds".into(), tip.text.clone()));
+        } else {
+            self.pick_load_screen(esm);
+        }
     }
 
     /// Tire au sort l'écran de chargement à afficher, parmi ceux que le plugin déclare.
@@ -350,22 +363,34 @@ impl Menu {
         let available = |label: String, action| {
             if self.has_saves { Entry::on(label, action) } else { Entry::off(label) }
         };
+        let back = || Entry::on(text("sBack", "Retour"), Action::Page(Page::Root));
+        match self.extras.page {
+            Page::Root => {}
+            Page::Leave => return vec![
+                Entry::on(text("sMainMenu", "Menu"), Action::MainMenu),
+                Entry::on(text("sQuit", "Quitter"), Action::Quit),
+                back(),
+            ],
+            _ => return vec![back()],
+        }
         match self.screen {
             Screen::Main => vec![
                 available(text("sContinue", "Continuer"), Action::Continue),
-                Entry::on(text("sNewGame", "Nouvelle partie"), Action::NewGame),
+                Entry::on(text("sNew", "Nouvelle"), Action::NewGame),
                 available(text("sLoad", "Charger"), Action::Load),
                 settings(),
+                self.extras.entry(text("sCrew", "Crédits"), Page::Credits),
+                self.extras.entry(text("sDownloads", "Contenu téléchargeable"), Page::Downloads),
                 Entry::on(text("sQuit", "Quitter"), Action::Quit),
             ],
             Screen::Pause => vec![
                 Entry::on(text("sContinue", "Continuer"), Action::Resume),
-                Entry::on("Pip-Boy", Action::OpenPipboy),
-                Entry::on(text("sSaveGame", "Sauvegarder la partie"), Action::Save),
+                if self.can_save { Entry::on(text("sSave", "Sauveg"), Action::Save) }
+                else { Entry::off(text("sSave", "Sauveg")) },
                 available(text("sLoad", "Charger"), Action::Load),
                 settings(),
-                Entry::on(text("sMainMenu", "Menu"), Action::MainMenu),
-                Entry::on(text("sQuit", "Quitter"), Action::Quit),
+                Entry::on(text("sHelp", "Aide"), Action::Page(Page::Help)),
+                Entry::on(text("sQuit", "Quitter"), Action::Page(Page::Leave)),
             ],
             // Les écrans sans entrée : le jeu, le chargement, et le Pip-Boy qui a ses onglets.
             Screen::Loading | Screen::Playing | Screen::Pipboy | Screen::Cinematic => Vec::new(),
@@ -392,6 +417,7 @@ impl Menu {
             self.pipboy_row = (self.pipboy_row as i32 + delta).clamp(0, last.max(0)) as usize;
             return;
         }
+        if self.scroll_page(delta as f32 * 48.) { return; }
         let entries = self.entries(esm);
         if entries.is_empty() || !entries.iter().any(|e| e.enabled) {
             return;
@@ -402,6 +428,7 @@ impl Menu {
         for _ in 0..count {
             index = (index + delta).rem_euclid(count);
             if entries[index as usize].enabled {
+                self.focused = true;
                 self.selected = index as usize;
                 return;
             }
@@ -410,7 +437,10 @@ impl Menu {
 
     /// Déplace la sélection sur l'entrée sous le curseur, s'il y en a une.
     pub fn hover(&mut self, position: [f32; 2]) {
+        if !matches!(self.screen, Screen::Main | Screen::Pause) { return; }
+        self.focused = false;
         if let Some(&(_, index)) = self.hot.iter().find(|(rect, _)| rect.contains(position)) {
+            self.focused = true;
             self.selected = index;
         }
     }
@@ -429,6 +459,7 @@ impl Menu {
         let Some(&(_, index)) = self.hot.iter().find(|(rect, _)| rect.contains(position)) else {
             return Action::None;
         };
+        self.focused = true;
         self.selected = index;
         self.activate(esm)
     }
@@ -536,8 +567,7 @@ impl Menu {
         let screen = self.screen;
         let movie_size = self.movie_size;
         let selected = self.selected;
-        let load_screen = self.load_screen.clone();
-        let (progress, progress_label) = (self.progress, self.progress_label.clone());
+        let load_screen = self.load_screen.as_ref();
         let pipboy_view = self.pipboy_view();
 
         let Some(interface) = self.interface.as_mut() else { return };
@@ -624,26 +654,30 @@ impl Menu {
                 }
             }
             Screen::Main | Screen::Pause => {
-                if screen == Screen::Main {
-                    // Le fond du menu principal est une image du jeu, posée par le code sous le
-                    // menu comme le fait le moteur d'origine.
-                    list.rect(canvas, Color::BLACK);
-                    list.image(canvas, "textures\\interface\\main\\main_background.dds", Color::WHITE);
-                } else {
-                    // En pause, le monde reste visible dessous, assombri de la quantité que le
-                    // jeu déclare.
-                    list.rect(canvas, Color::BLACK.alpha(opacity));
-                }
+                self.extras.background(list, canvas, screen, opacity);
                 if let Some(start) = interface.start.as_mut() {
-                    start.update(tiles, &entries, selected, screen == Screen::Main, width / height);
+                    let settings = self.options.active();
+                    let main = screen == Screen::Main && self.extras.page == Page::Root;
+                    let focus = self.focused && !settings;
+                    start.update(tiles, &entries, focus.then_some(selected), main, width / height);
+                    if let Some(version) = start.version {
+                        tiles.set(version, "visible", settings);
+                    }
                     if let Some(panel) = &mut start.panel {
                         panel.update(tiles, start.root, &self.options);
-                        if self.options.active() && let Some(container) = start.container {
+                        if settings && let Some(container) = start.container {
                             tiles.set(container, "_enabled", false);
-                            tiles.set(container, "_alpha", 0.0);
+                            tiles.set(container, "_alpha", 255.0);
+                            if let Some(&row) = start.rows.get(3) {
+                                tiles.set(row, "_selected", true);
+                            }
                         }
                     }
-                    let hot = tiles.draw(start.root, list, &colors, Placement::default());
+                    // Même halo que le VTH, indépendant de son opacité et de ses lignes de balayage.
+                    let hot = list.with_hud([1.2, 2., 0.], |list| {
+                        self.extras.content(list, canvas, colors.main_menu, esm);
+                        tiles.draw(start.root, list, &colors, Placement::default())
+                    });
                     if self.options.active() {
                         if let Some(panel) = &start.panel {
                             panel.targets(&hot, &mut self.options);
@@ -672,13 +706,13 @@ impl Menu {
             Screen::Loading => {
                 list.rect(canvas, Color::BLACK);
                 if let Some(loading) = &interface.loading {
-                    let label = if progress_label.is_empty() {
-                        esm.text("sLoading", "Chargement en cours.").to_string()
-                    } else {
-                        format!("{progress_label}   {} %", (progress * 100.0).round())
-                    };
-                    loading.update(tiles, load_screen.as_ref(), &label);
-                    tiles.draw(loading.root, list, &colors, Placement::default());
+                    let (file, tip) = load_screen.map(|(f, t)| (f.as_str(), t.as_str()))
+                        .unwrap_or(("", esm.text("sLoading", "Chargement en cours.")));
+                    loading.update(tiles, file, tip);
+                    list.with_hud([1.2, 2., 0.], |list| {
+                        tiles.draw(loading.root, list, &colors, Placement::default());
+                    });
+                    loading.roulette(list, canvas, colors.main_menu, self.loading_time);
                 }
             }
             Screen::Pipboy => {
@@ -733,7 +767,7 @@ impl StartMenu {
         })
     }
 
-    fn update(&mut self, tiles: &mut Tiles, entries: &[Entry], selected: usize, main: bool, aspect: f32) {
+    fn update(&mut self, tiles: &mut Tiles, entries: &[Entry], selected: Option<usize>, main: bool, aspect: f32) {
         // `user0` : vrai à partir du 16:9 ; le titre grandit alors d'un tiers.
         tiles.set(self.root, "user0", aspect >= 16.0 / 9.0 - 0.01);
         if let Some(title) = self.title {
@@ -741,7 +775,6 @@ impl StartMenu {
             tiles.set(title, "alpha", 255.0);
         }
         if let Some(version) = self.version {
-            tiles.set(version, "visible", main);
             tiles.set(version, "string", format!("REngine {}", env!("CARGO_PKG_VERSION")));
         }
 
@@ -752,7 +785,10 @@ impl StartMenu {
             }
             for (index, entry) in entries.iter().enumerate() {
                 let Some(row) = tiles.instantiate(container, "lb_item_template") else { break };
-                tiles.set(row, "string", entry.label.to_uppercase());
+                tiles.set(row, "string", entry.label.clone());
+                if let Some(label) = tiles.find(row, "ListItemText") {
+                    tiles.set(label, "y", 5.);
+                }
                 tiles.set(row, "listindex", index);
                 tiles.set(row, "_enabled", entry.enabled);
                 self.rows.push(row);
@@ -763,14 +799,18 @@ impl StartMenu {
         let item_height = tiles.num(self.root, "_item_height").max(1.0);
         for (index, &row) in self.rows.iter().enumerate() {
             tiles.set(row, "_y", index as f32 * item_height);
-            tiles.set(row, "_selected", index == selected);
-            tiles.set(row, "mouseover", if index == selected { 1.0 } else { 0.0 });
+            tiles.set(row, "_selected", Some(index) == selected);
+            tiles.set(row, "mouseover", if Some(index) == selected { 1.0 } else { 0.0 });
         }
         let count = self.rows.len();
         tiles.set(container, "_alpha", 255.0);
         tiles.set(container, "_enabled", true);
         tiles.set(container, "_number_of_visible_items", count);
-        tiles.set(container, "_highlight_y", selected as f32 * item_height);
+        tiles.set(container, "width", 399.);
+        if let Some(frame) = tiles.find(container, "lb_highlight_box") {
+            tiles.set(frame, "visible", selected.is_some());
+        }
+        tiles.set(container, "_highlight_y", selected.unwrap_or(0) as f32 * item_height);
         tiles.set(container, "_selected_height", item_height);
         if let Some(scrollbar) = self.scrollbar {
             tiles.set(scrollbar, "_number_of_items", count);
@@ -789,84 +829,94 @@ impl StartMenu {
     }
 }
 
-/// L'écran de chargement (`loading_menu.xml`).
-///
-/// Le fichier laisse au code la position de presque tout (« set in code »). L'affiche couvre
-/// l'écran ; le texte de l'écran de chargement s'inscrit dans le bandeau du bas, sur la largeur
-/// que laissent les marges ; l'avancement, que le jeu ne montre que par une roue animée, se lit
-/// dans la ligne d'information à droite.
+/// Le XML fournit l'affiche, le bandeau et la police du conseil. Le NIF de
+/// loading_pinwheel superpose deux ailes fixes, la roue et la bille.
 struct LoadingMenu {
     root: TileId,
     world_image: Option<TileId>,
     tip_text: Option<TileId>,
     tip_matte: Option<TileId>,
-    info_rect: Option<TileId>,
-    info_text: Option<TileId>,
-    objective: Option<TileId>,
-    level_progress: Option<TileId>,
+    wheel: bool,
 }
 
 impl LoadingMenu {
+    const BARS: &str = r"textures\interface\loading\load_roulette_bars.dds";
+    const WHEEL: &str = r"textures\interface\loading\load_roulette_wheel.dds";
+    const BALL: &str = r"textures\interface\loading\load_roulette_ball.dds";
+    // Séquence Idle de Circular Loading\loading01.nif, un tour de roue et deux
+    // de bille en sens inverse sur 5 1/3 secondes.
+    const PERIOD: f32 = 16. / 3.;
+
     fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("loading_menu.xml")?;
-        // Le menu naît transparent et le code le fait apparaître.
-        tiles.set(root, "alpha", 255.0);
+        tiles.set(root, "alpha", 255.);
+        for name in ["loading_info_rect", "loading_currobj_rect", "loading_levelprog_rect",
+                     "loading_plateno_rect", "loading_stat_rect"] {
+            if let Some(tile) = tiles.find(root, name) {
+                tiles.set(tile, "visible", false);
+            }
+        }
+        let wheel = [Self::WHEEL, Self::BARS, Self::BALL].iter().all(|f| tiles.library.image_size(f).is_some());
         Some(Self {
             root,
             world_image: tiles.find(root, "loading_world_image"),
             tip_text: tiles.find(root, "tip_text_01"),
             tip_matte: tiles.find(root, "tip_matte_01"),
-            info_rect: tiles.find(root, "loading_info_rect"),
-            info_text: tiles.find(root, "loading_info_text"),
-            objective: tiles.find(root, "loading_currobj_rect"),
-            level_progress: tiles.find(root, "loading_levelprog_rect"),
+            wheel,
         })
     }
 
-    fn update(&self, tiles: &mut Tiles, poster: Option<&(String, String)>, label: &str) {
+    fn update(&self, tiles: &mut Tiles, file: &str, text: &str) {
         let screen = tiles.screen();
-        let margin = screen.crop[0] * 2.0;
-
         if let Some(image) = self.world_image {
-            let file = poster.map(|(texture, _)| texture.as_str()).unwrap_or("");
-            tiles.set(image, "filename", file);
-            tiles.set(image, "visible", !file.is_empty());
-            // L'affiche garde ses couleurs : la teinte du menu, qu'elle hériterait de sa
-            // branche, est pour les textes et les traits.
-            tiles.set(image, "systemcolor", -1.0);
+            let path = if tiles.library.image_size(file).is_some() {
+                file
+            } else {
+                r"interface\main\main_background.dds"
+            };
+            tiles.set(image, "filename", path);
+            tiles.set(image, "systemcolor", -1.);
+            tiles.set(image, "depth", -10.);
+            // Au-delà du 16:9, recadrer le haut et le bas sans étirer la photo.
+            let height = screen.height.max(screen.width * 9. / 16.);
+            tiles.set(image, "height", height);
+            tiles.set(image, "y", (screen.height - height) * 0.5);
         }
-        // L'objectif en cours et la progression de niveau, que le jeu affiche pendant les
-        // chargements d'une partie avancée : le moteur n'a encore ni l'un ni l'autre.
-        for rect in [self.objective, self.level_progress].into_iter().flatten() {
-            tiles.set(rect, "visible", false);
-        }
-
-        let text = poster.map(|(_, text)| text.as_str()).unwrap_or("");
-        let band = 160.0;
+        let Some(tip) = self.tip_text else { return };
+        let width = screen.width.min(960. * 16. / 9.);
+        let y = 94_f32.max(screen.crop[1] * 2.);
+        tiles.set(tip, "visible", !text.is_empty());
+        tiles.set(tip, "string", text);
+        tiles.set(tip, "justify", super::tile::CENTER);
+        tiles.set(tip, "wrapwidth", width * 0.67);
+        tiles.set(tip, "x", screen.width / 2.);
+        tiles.set(tip, "y", y);
         if let Some(matte) = self.tip_matte {
+            let height = tiles.num(tip, "height");
             tiles.set(matte, "visible", !text.is_empty());
-            tiles.set(matte, "alpha", 255.0);
-            tiles.set(matte, "y", screen.height - band - margin);
-            tiles.set(matte, "height", band);
+            tiles.set(matte, "alpha", 255.);
+            tiles.set(matte, "width", width);
+            tiles.set(matte, "x", (screen.width - width) / 2.);
+            tiles.set(matte, "y", y - 12.);
+            tiles.set(matte, "height", height + 32.);
         }
-        if let Some(tip) = self.tip_text {
-            tiles.set(tip, "visible", !text.is_empty());
-            tiles.set(tip, "string", text);
-            tiles.set(tip, "justify", super::tile::CENTER);
-            tiles.set(tip, "wrapwidth", screen.width - 4.0 * margin - 400.0);
-            tiles.set(tip, "x", screen.width / 2.0);
-            tiles.set(tip, "y", screen.height - band - margin + 40.0);
+    }
+
+    fn roulette(&self, list: &mut DrawList, canvas: Rect, tint: Color, time: f32) {
+        if !self.wheel { return; }
+        let (x, y) = (canvas.width * 0.5, canvas.height * 0.73);
+        // Les deux ailes partagent la même texture. Celle de gauche est réfléchie.
+        for side in [-1., 1.] {
+            let wing = Rect::new(x + side * 146. - 84., y - 84., 168., 168.);
+            let u = if side < 0. { 1. } else { 0. };
+            list.image_part(wing, Self::BARS, tint, [u, 0., 1. - u, 1.]);
         }
-        if let Some(rect) = self.info_rect {
-            tiles.set(rect, "x", screen.width - margin);
-            tiles.set(rect, "y", screen.height - margin - 40.0);
-        }
-        if let Some(info) = self.info_text {
-            tiles.set(info, "visible", true);
-            tiles.set(info, "alpha", 255.0);
-            tiles.set(info, "justify", super::tile::RIGHT);
-            tiles.set(info, "string", label);
-        }
+        let speed = std::f32::consts::TAU / Self::PERIOD;
+        let wheel = Rect::new(x - 84., y - 84., 168., 168.);
+        list.orbit([x, y], speed, time, wheel, Self::WHEEL, tint);
+        // La bille n'occupe que le haut de sa bande de 16 × 128 texels.
+        let ball = Rect::new(x - 5., y - 82., 10., 82.);
+        list.orbit([x, y], -2. * speed, time, ball, Self::BALL, tint);
     }
 }
 
@@ -916,6 +966,7 @@ mod tests {
         ini.overlay_hud(Ini::parse("[Interface]\nuHUDColor=4290134783\nuPipboyColor=16909311\niSystemColorHUDAltRed=1\niSafeZoneXWide=42"));
         let colors = SystemColors::from_settings(&ini);
         assert_eq!(colors.hud_main, Color::rgb8(255, 182, 66));
+        assert_eq!(colors.main_menu, colors.hud_main);
         assert_eq!(colors.pipboy, Color::rgb8(1, 2, 3));
         assert_eq!(colors.hud_alt, base.hud_alt);
         let p = Palette::from_settings(&ini);
@@ -929,15 +980,15 @@ mod tests {
     fn navigation_skips_disabled_entries() {
         let esm = EsmContents::default();
         let mut m = menu(Screen::Main);
-        // Menu principal : « Nouvelle partie » (1) et « Quitter » (4) sont seules actives, et la
+        // Menu principal : « Nouvelle partie » (1) et « Quitter » (6) sont seules actives, et la
         // sélection part de la première des deux.
         assert_eq!(m.selected, 1);
         m.move_selection(1, &esm);
-        assert_eq!(m.selected, 4, "les deux entrées éteintes sont franchies");
+        assert_eq!(m.selected, 6, "les entrées éteintes sont franchies");
         m.move_selection(1, &esm);
         assert_eq!(m.selected, 1, "la liste boucle, en sautant « Continuer »");
         m.move_selection(-1, &esm);
-        assert_eq!(m.selected, 4);
+        assert_eq!(m.selected, 6);
     }
 
     #[test]
@@ -1033,11 +1084,13 @@ mod tests {
         assert!(m.load_screen.is_none());
 
         esm.load_screens.push(crate::formats::esm::LoadScreen {
+            editor_id: String::new(),
             texture: "interface\\loading\\affiche.dds".to_string(),
             text: "Un conseil.".to_string(),
         });
         // Un écran sans texte n'est pas un candidat : il n'aurait rien à dire.
         esm.load_screens.push(crate::formats::esm::LoadScreen {
+            editor_id: String::new(),
             texture: "vide.dds".to_string(),
             text: String::new(),
         });
@@ -1046,12 +1099,12 @@ mod tests {
     }
 
     #[test]
-    fn progress_stays_within_bounds() {
+    fn loading_clock_wraps_and_resets() {
         let mut m = menu(Screen::Loading);
-        m.set_progress(1.5, "trop");
-        assert_eq!(m.progress, 1.0);
-        m.set_progress(-1.0, "pas assez");
-        assert_eq!(m.progress, 0.0);
+        m.advance(LoadingMenu::PERIOD + 0.5);
+        assert!((m.loading_time - 0.5).abs() < 0.0001);
+        m.go_to(Screen::Playing);
+        assert_eq!(m.loading_time, 0.);
     }
 
     /// Sans écrans XML, rien ne s'affiche, mais rien ne casse.

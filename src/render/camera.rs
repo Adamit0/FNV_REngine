@@ -206,6 +206,8 @@ pub struct FrameUniform {
     pub grade: [[f32; 4]; 4],
     /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme).
     pub materials: [f32; 4],
+    /// x = intensité du flou derrière le verre de pause.
+    pub menu: [f32; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -285,6 +287,7 @@ impl FrameUniform {
             opening: [0.0; 4],
             grade: [[0.0; 4]; 4],
             materials: [1.0, 0.0, 0.0, 0.0],
+            menu: [0.0; 4],
         }
     }
 

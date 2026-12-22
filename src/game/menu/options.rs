@@ -349,7 +349,10 @@ impl Panel {
             }
             let (key, fallback) = section.heading();
             let id = tiles.instantiate(categories, "lb_item_template")?;
-            tiles.set(id, "string", esm.text(key, fallback).to_uppercase());
+            tiles.set(id, "string", esm.text(key, fallback).to_string());
+            if let Some(text) = tiles.find(id, "listitemtext") {
+                tiles.set(text, "y", 5.);
+            }
             tiles.set(id, "listindex", labels.len());
             tiles.set(id, "_enabled", true);
             labels.push(id);
@@ -465,15 +468,19 @@ impl Panel {
         tiles.set(self.back, "target", state.active());
         tiles.set(self.back, "mouseover", state.hovered == Some(Hit::Back));
         tiles.set(self.defaults, "mouseover", state.hovered == Some(Hit::Defaults));
-        if categories {
+        if state.editing() {
+            tiles.set(self.categories, "_alpha", 255.);
+        }
+        if state.active() {
             let height = tiles.num(root, "_item_height").max(1.0);
             tiles.set(self.categories, "height", height * self.labels.len() as f32);
             tiles.set(self.categories, "_selected_height", height);
             tiles.set(self.categories, "_highlight_y", state.selected as f32 * height);
             for (i, &id) in self.labels.iter().enumerate() {
                 tiles.set(id, "_y", i as f32 * height);
-                tiles.set(id, "_selected", i == state.selected);
-                tiles.set(id, "mouseover", i == state.selected);
+                tiles.set(id, "_selected", (categories && i == state.selected)
+                    || matches!(state.page, Edit(section) if section as usize == i));
+                tiles.set(id, "mouseover", categories && i == state.selected);
             }
         }
         if let Edit(section) = state.page {

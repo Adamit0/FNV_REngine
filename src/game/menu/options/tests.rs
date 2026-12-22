@@ -175,12 +175,95 @@ fn installed() -> (Menu, EsmContents, Character) {
     let vfs = std::sync::Arc::new(VirtualFileSystem::mount(data).unwrap());
     let settings = crate::render::world::game_settings(&vfs);
     let esm = esm::load_groups(&vfs.data_path().join(crate::DEFAULT_ESM), Some(esm::INTERFACE_GROUPS)).unwrap();
-    let library = Library::load(vfs, &settings, esm.texts.clone());
+    let library = Library::load(vfs.clone(), &settings, esm.texts.clone());
     let mut menu = Menu::new(Palette::from_settings(&settings));
     menu.attach(Interface::new(Tiles::new(library), SystemColors::from_settings(&settings), &esm));
+    menu.load_extras(&vfs, &settings, &esm);
     assert!(menu.has_options());
     let character = Character::new(&esm);
     (menu, esm, character)
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation"]
+fn installed_loading_menu_uses_one_tip_and_four_roulette_layers() {
+    use crate::render::ui::{Align, Command};
+    let (mut menu, esm, character) = installed();
+    menu.go_to(Screen::Loading);
+    menu.preview_loading(&esm);
+    let mut list = DrawList::default();
+    for size in [(1024, 768), (1280, 720), (1920, 1080), (3440, 1440)] {
+        let [w, h] = crate::render::ui::canvas_size(size.0, size.1);
+        menu.draw(&mut list, size, &esm, &character, None, &Default::default());
+        let mut tips = 0;
+        let mut layers = 0;
+        for command in list.commands() {
+            match command {
+                Command::Text { rect, text, align, .. } => {
+                    assert_eq!(*align, Align::Center);
+                    assert!(!text.is_empty());
+                    assert!(rect.y > 0. && rect.bottom() < h * 0.6);
+                    assert!((rect.x + rect.width * 0.5 - w * 0.5).abs() <= 1.);
+                    tips += 1;
+                }
+                Command::Image { path, rect, .. } if path.contains("load_roulette_") => {
+                    assert!(rect.x >= 0. && rect.right() <= w && rect.bottom() <= h);
+                    if path.ends_with("wheel.dds") {
+                        assert_eq!(rect.width, rect.height);
+                        assert_eq!(rect.x + rect.width / 2., w / 2.);
+                    }
+                    layers += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((tips, layers), (1, 4));
+    }
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation"]
+fn installed_start_and_pause_targets() {
+    use crate::game::menu::{Action, Page};
+    let (mut menu, esm, character) = installed();
+    menu.has_saves = true;
+    for size in [(1024, 768), (1280, 800), (1920, 1080), (3440, 1440)] {
+        let draw = |m: &mut Menu| {
+            m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default())
+        };
+        let width = crate::render::ui::canvas_size(size.0, size.1)[0];
+        menu.go_to(Screen::Main);
+        draw(&mut menu);
+        assert!(!menu.focused);
+        let point = [width - 100., 480.];
+        menu.hover(point);
+        assert!(menu.focused);
+        assert_eq!(menu.click(point, &esm), Action::Options);
+        menu.hover([10., 10.]);
+        assert!(!menu.focused);
+        assert_eq!(menu.click([width - 100., 336.], &esm), Action::Continue);
+        assert_eq!(menu.click([width - 100., 384.], &esm), Action::NewGame);
+        assert_eq!(menu.click([width - 100., 432.], &esm), Action::Load);
+        assert_eq!(menu.click([width - 100., 624.], &esm), Action::Quit);
+
+        menu.go_to(Screen::Pause);
+        menu.can_save = false;
+        draw(&mut menu);
+        assert_eq!(menu.click([width - 100., 408.], &esm), Action::None);
+        menu.can_save = true;
+        draw(&mut menu);
+        assert_eq!(menu.click([width - 100., 408.], &esm), Action::Save);
+        assert_eq!(menu.click([width - 100., 552.], &esm), Action::Page(Page::Help));
+        assert_eq!(menu.click([width - 100., 600.], &esm), Action::Page(Page::Leave));
+        menu.open_page(Page::Leave);
+        assert_eq!(menu.click([width - 100., 600.], &esm), Action::None);
+        draw(&mut menu);
+        assert_eq!(menu.activate(&esm), Action::Page(Page::Root));
+        assert_eq!(menu.click([width - 100., 432.], &esm), Action::MainMenu);
+        assert_eq!(menu.click(point, &esm), Action::Quit);
+        assert!(menu.back_page());
+        assert_eq!(menu.selection(), 5);
+    }
 }
 
 fn click(m: &mut Menu, hit: Hit) {

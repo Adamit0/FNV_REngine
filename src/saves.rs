@@ -707,16 +707,19 @@ impl App {
         self.console.print(&text);
         self.saves.message = Some((text, Instant::now()));
     }
-    fn capture_state(&mut self) -> Result<(State, RgbImage)> {
-        let view = self.creation_view();
+    pub(crate) fn can_save_here(&self) -> bool {
         // Au réveil, n'interrompre ni le fondu ni une réplique en cours.
         // Seuls les écrans qui suspendent la quête et savent rouvrir sont sûrs.
-        let choosing = view.is_some() || self.name_entry.is_some() || self.message_box.is_some();
-        if !self.world_loaded
-            || (self.wake.is_some() && !choosing)
-            || !matches!(self.opts.command, Command::Map)
-            || !matches!(self.menu.screen, Screen::Playing | Screen::Pause)
-        {
+        let choosing = self.creation_view().is_some() || self.name_entry.is_some() || self.message_box.is_some();
+        self.world_loaded
+            && (self.wake.is_none() || choosing)
+            && matches!(self.opts.command, Command::Map)
+            && matches!(self.menu.screen, Screen::Playing | Screen::Pause)
+    }
+
+    fn capture_state(&mut self) -> Result<(State, RgbImage)> {
+        let view = self.creation_view();
+        if !self.can_save_here() {
             return Err("sauvegarde indisponible sur cet écran".into());
         }
         let resident_seats = self.residents().into_iter().filter_map(|(actor, _)| {

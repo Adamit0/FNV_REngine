@@ -1321,9 +1321,9 @@ pub struct FrameStats {
 }
 
 pub struct Renderer {
-    pub surface: wgpu::Surface<'static>,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub surface: Arc<wgpu::Surface<'static>>,
+    pub device: Arc<wgpu::Device>,
+    pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
     pub size: winit::dpi::PhysicalSize<u32>,
     pub adapter_name: String,
@@ -1444,7 +1444,7 @@ pub struct Renderer {
     pub(crate) player_skin: skin::Complexion,
 
     /// Le calque 2D, dessiné par-dessus la scène.
-    interface: UiRenderer,
+    interface: Arc<UiRenderer>,
     effects: effects::Effects,
     /// Polices et images de l'interface. `None` tant que le VFS n'est pas monté — le renderer
     /// s'initialise avant lui, et doit pouvoir dessiner une image sans interface.
@@ -1696,14 +1696,14 @@ impl Renderer {
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
 
         Self {
-            surface,
-            device,
-            queue,
+            surface: Arc::new(surface),
+            device: Arc::new(device),
+            queue: Arc::new(queue),
             config,
             size,
             adapter_name,
             textures,
-            interface,
+            interface: Arc::new(interface),
             effects,
             interface_assets: None,
             streamed: HashMap::new(),
@@ -1839,8 +1839,10 @@ impl Renderer {
     pub fn set_interface(&mut self, list: &DrawList) {
         let Some(assets) = self.interface_assets.as_mut() else { return };
         let screen = (self.config.width, self.config.height);
-        self.interface
-            .prepare(list, assets, &mut self.textures, &self.device, &self.queue, screen);
+        // La liste reste immuable tant que le chargement la présente.
+        if let Some(ui) = Arc::get_mut(&mut self.interface) {
+            ui.prepare(list, assets, &mut self.textures, &self.device, &self.queue, screen);
+        }
     }
 
     // --- Caméra -----------------------------------------------------------------------------
@@ -2049,6 +2051,7 @@ impl Renderer {
         // Les ombres sont toujours celles du dehors, même calculées depuis une pièce.
         let shadows = self.shadow_frame.as_ref().filter(|_| self.open_air);
         let mut uniform = self.frame_uniform(&self.camera, &self.atmosphere, &self.lights, self.here, shadows);
+        uniform.menu[0] = self.interface.pause_blur;
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
             // celle qu'elle aurait eue là-bas.
@@ -3617,10 +3620,52 @@ impl Renderer {
     /// arrivent un à un et le buffer d'instances n'est dimensionné qu'à la fin — la parcourir
     /// avant n'aurait pas de sens, et déborderait.
     pub fn render_interface_only(&mut self) -> Result<(), wgpu::SurfaceError> {
-        let output = self.surface.get_current_texture()?;
+        Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)
+    }
+
+    /// La présentation reste sur le fil de la fenêtre. La construction du monde
+    /// n'emprunte ni les sommets du menu ni la surface de présentation.
+    pub fn during_loading<T: Send>(&mut self, load: impl FnOnce(&mut Self) -> T + Send) -> T {
+        use std::time::{Duration, Instant};
+        let (surface, device, queue) = (self.surface.clone(), self.device.clone(), self.queue.clone());
+        let ui = self.interface.clone();
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let worker = std::thread::Builder::new()
+                .name("chargement".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let result = load(self);
+                    drop(done);
+                    result
+                }).expect("création du fil de chargement");
+            let mut frames = 0;
+            loop {
+                let frame = Instant::now();
+                ui.animate(&queue, start.elapsed().as_secs_f32());
+                if Self::present_ui(&surface, &device, &queue, &ui).is_err() {
+                    // En cas de redimensionnement, laisser la boucle normale
+                    // reconfigurer la surface dès la fin du chargement.
+                    break;
+                }
+                frames += 1;
+                let delay = Duration::from_secs_f64(1. / 60.).saturating_sub(frame.elapsed());
+                if !matches!(wait.recv_timeout(delay), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                    break;
+                }
+            }
+            println!("[Chargement] {frames} images de la roulette en {:.2?}.", start.elapsed());
+            worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
+    }
+
+    fn present_ui(
+        surface: &wgpu::Surface<'_>, device: &wgpu::Device, queue: &wgpu::Queue, ui: &UiRenderer,
+    ) -> Result<(), wgpu::SurfaceError> {
+        let output = surface.get_current_texture()?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
+        let mut encoder = device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Interface Encoder") });
 
         {
@@ -3638,10 +3683,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            self.interface.encode(&mut pass);
+            ui.encode(&mut pass);
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(std::iter::once(encoder.finish()));
         output.present();
         Ok(())
     }

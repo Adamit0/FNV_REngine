@@ -68,7 +68,7 @@ impl SystemColors {
             hud_alt: color("HUDAlt", (255, 67, 42)),
             terminal: color("Terminal", (33, 231, 121)),
             pipboy: packed("uPipboyColor").unwrap_or_else(|| color("Pipboy", (26, 255, 128))),
-            main_menu: color("MainMenu", (199, 255, 165)),
+            main_menu: packed("uHUDColor").unwrap_or_else(|| color("MainMenu", (199, 255, 165))),
             system: color("System", (26, 255, 128)),
         }
     }

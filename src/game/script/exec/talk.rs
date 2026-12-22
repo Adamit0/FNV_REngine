@@ -16,7 +16,7 @@
 //! rend 0 et se signale une fois, comme une fonction de script non tenue.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::formats::esm::dialogue::{self, Condition, Operand, RunOn};
 use crate::formats::esm::gestures::Gestures;
@@ -111,8 +111,8 @@ pub(in super::super) struct Talk {
     /// Celui qui parle en ce moment, ou 0.
     talking: u32,
     /// Le code des répliques, par (réplique, fin ?).
-    pub(in super::super) info_scripts: HashMap<(u32, bool), Rc<Vec<Step>>>,
-    pub(in super::super) terminal_scripts: HashMap<(u32, usize), Rc<Vec<Step>>>,
+    pub(in super::super) info_scripts: HashMap<(u32, bool), Arc<Vec<Step>>>,
+    pub(in super::super) terminal_scripts: HashMap<(u32, usize), Arc<Vec<Step>>>,
     /// Les noms qui filtrent un bloc — `begin OnTriggerEnter player` — résolus en FormID.
     filters: HashMap<String, u32>,
     /// Le paquet d'IA que suit chaque personnage, tel que le moteur l'a choisi.
@@ -134,7 +134,7 @@ impl Talk {
 
     pub(in super::super) fn load(
         esm: &EsmContents,
-        routines: &HashMap<u32, Rc<Routine>>,
+        routines: &HashMap<u32, Arc<Routine>>,
         global_names: &[String],
         player: u32,
     ) -> Talk {
@@ -231,7 +231,7 @@ impl Talk {
 /// citent doivent recevoir les mêmes rangs que partout ailleurs.
 ///
 /// 23 247 répliques, mais seules celles qui portent du code coûtent quelque chose.
-pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, bool), Rc<Vec<Step>>> {
+pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, bool), Arc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, info) in &esm.infos {
         linker.asker = id;
@@ -240,14 +240,14 @@ pub(in super::super) fn link_infos(linker: &mut Linker, esm: &EsmContents) -> Ha
                 continue;
             }
             let Ok(body) = parse::parse_fragment(source) else { continue };
-            out.insert((id, end), Rc::new(linker.link_fragment(&body, &[])));
+            out.insert((id, end), Arc::new(linker.link_fragment(&body, &[])));
         }
     }
     out
 }
 
 /// Le code que choisir une entrée de terminal exécute, par objet de base et rang d'entrée.
-pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, usize), Rc<Vec<Step>>> {
+pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -> HashMap<(u32, usize), Arc<Vec<Step>>> {
     let mut out = HashMap::new();
     for (&id, terminal) in &esm.terminals {
         linker.asker = id;
@@ -256,7 +256,7 @@ pub(in super::super) fn link_terminals(linker: &mut Linker, esm: &EsmContents) -
                 continue;
             }
             let Ok(body) = parse::parse_fragment(&entry.script) else { continue };
-            out.insert((id, rank), Rc::new(linker.link_fragment(&body, &[])));
+            out.insert((id, rank), Arc::new(linker.link_fragment(&body, &[])));
         }
     }
     out
@@ -615,7 +615,7 @@ impl Machine {
 
     /// Fait tourner un bloc sans toucher à l'horloge du script : un `OnTrigger` tiré à chaque
     /// image ne doit pas faire croire au bloc `GameMode` du même script qu'aucun temps n'a passé.
-    fn run_body(&mut self, form: u32, routine: Rc<Routine>, body: &[Step], action: u32) {
+    fn run_body(&mut self, form: u32, routine: Arc<Routine>, body: &[Step], action: u32) {
         self.budget = self.budget.max(10_000);
         let mut slots = self.memory.remove(&form).unwrap_or_default();
         slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
@@ -628,7 +628,7 @@ impl Machine {
             .script_of(owner)
             .or_else(|| self.talk.object_scripts.get(&self.base_of(owner)).copied())
             .and_then(|s| self.routines.get(&s).cloned())
-            .unwrap_or_else(|| Rc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
+            .unwrap_or_else(|| Arc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
         self.run_body(owner, routine, steps, 0);
     }
 

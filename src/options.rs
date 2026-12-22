@@ -14,6 +14,15 @@ impl App {
     /// Même accès aux rubriques par `--menu`, en fenêtre et en capture.
     pub(crate) fn open_requested_screen(&mut self, screen: Screen) {
         self.menu.go_to(screen);
+        if screen == Screen::Loading {
+            self.menu.preview_loading(&self.game_data);
+        }
+        if self.opts.menu_page != crate::MenuPage::Root {
+            self.menu.open_page(self.opts.menu_page);
+        }
+        if self.opts.screenshot.is_some() {
+            self.menu.advance(self.opts.advance);
+        }
         if let Some(section) = self.opts.section
             && (!self.menu.has_options() || !self.menu.options.open(section))
         {

@@ -152,6 +152,8 @@ pub enum Command {
 pub struct DrawList {
     /// Chaque commande, avec le rectangle hors duquel rien d'elle ne doit paraître.
     commands: Vec<(Command, Option<Rect>)>,
+    rotations: Vec<(usize, Rotation)>,
+    elapsed: f32,
     hud: Option<(std::ops::Range<usize>, [f32; 3])>,
     clip: Option<Rect>,
     /// Les commandes étirées en hauteur, depuis quelle ordonnée et de combien.
@@ -161,6 +163,8 @@ pub struct DrawList {
 impl DrawList {
     pub fn clear(&mut self) {
         self.commands.clear();
+        self.rotations.clear();
+        self.elapsed = 0.;
         self.hud = None;
         self.clip = None;
         self.tall = None;
@@ -175,10 +179,11 @@ impl DrawList {
     }
 
     /// Le dialogue ou la console qui suivent sont hors de cette plage.
-    pub fn with_hud(&mut self, fx: [f32; 3], draw: impl FnOnce(&mut Self)) {
+    pub fn with_hud<T>(&mut self, fx: [f32; 3], draw: impl FnOnce(&mut Self) -> T) -> T {
         let start = self.commands.len();
-        draw(self);
+        let result = draw(self);
         self.hud = Some((start..self.commands.len(), fx));
+        result
     }
 
     pub fn is_empty(&self) -> bool {
@@ -213,6 +218,14 @@ impl DrawList {
     /// Une portion d'image : `uv` en donne les bords gauche, haut, droit et bas.
     pub fn image_part(&mut self, rect: Rect, path: &str, color: Color, uv: [f32; 4]) {
         self.push(Command::Image { rect, path: path.to_string(), color, uv, angle: 0. });
+    }
+
+    /// Le pivot est exprimé dans le même repère que le rectangle. La bille
+    /// peut ainsi tourner autour d'un point situé hors de son propre cadre.
+    pub fn orbit(&mut self, pivot: [f32; 2], speed: f32, elapsed: f32, rect: Rect, path: &str, color: Color) {
+        self.elapsed = elapsed;
+        self.rotations.push((self.commands.len(), Rotation { pivot, speed }));
+        self.image(rect, path, color);
     }
 
     /// Une ligne de texte, alignée dans la largeur du rectangle et posée sur son bord haut.
@@ -330,6 +343,24 @@ struct Batch {
     indices: std::ops::Range<u32>,
 }
 
+#[derive(Clone, Copy)]
+struct Rotation {
+    pivot: [f32; 2],
+    speed: f32,
+}
+
+impl Rotation {
+    fn apply(self, position: [f32; 2], canvas: [f32; 2], time: f32) -> [f32; 2] {
+        let [w, h] = canvas;
+        let [x, y] = self.pivot;
+        // Revenir aux unités du menu pour préserver les cercles en écran large.
+        let dx = (position[0] + 1.) * w * 0.5 - x;
+        let dy = (1. - position[1]) * h * 0.5 - y;
+        let (s, c) = (self.speed * time).sin_cos();
+        [(x + c * dx - s * dy) * 2. / w - 1., 1. - (y + s * dx + c * dy) * 2. / h]
+    }
+}
+
 pub struct UiRenderer {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -338,12 +369,15 @@ pub struct UiRenderer {
     index_capacity: usize,
 
     vertices: Vec<UiVertex>,
+    rotations: Vec<(usize, Rotation)>,
+    canvas: [f32; 2],
     indices: Vec<u32>,
     batches: Vec<Batch>,
     /// Texture blanche 1x1 : les aplats sont des quads comme les autres, ce qui évite un second
     /// pipeline juste pour eux.
     white: Arc<wgpu::BindGroup>,
     hud_fx: [f32; 4],
+    pub(super) pause_blur: f32,
     /// Le découpage de la commande en cours.
     clip: Option<Rect>,
 }
@@ -400,11 +434,14 @@ impl UiRenderer {
             vertex_capacity: 0,
             index_capacity: 0,
             vertices: Vec::new(),
+            rotations: Vec::new(),
+            canvas: [1., 1.],
             indices: Vec::new(),
             batches: Vec::new(),
             white: textures.default_bind_group(),
             clip: None,
             hud_fx: [0.; 4],
+            pause_blur: 0.,
         }
     }
 
@@ -424,14 +461,18 @@ impl UiRenderer {
         screen: (u32, u32),
     ) {
         self.vertices.clear();
+        self.rotations.clear();
         self.indices.clear();
         self.batches.clear();
+        // Une miniature de sauvegarde fournit une liste vide, sans verre ni flou.
+        self.pause_blur = 0.;
         // L'écran de jeu ne pose rien sur l'image : pas de liste, pas de passe d'interface.
         if list.is_empty() {
             return;
         }
 
         let canvas = canvas_size(screen.0, screen.1);
+        self.canvas = canvas;
 
         for (index, (command, clip)) in list.commands.iter().enumerate() {
             self.hud_fx = match &list.hud {
@@ -449,6 +490,24 @@ impl UiRenderer {
                 }
                 _ => [0.; 4],
             };
+            if let Command::Image { path, color, uv, rect, .. } = command {
+                match path.as_str() {
+                    r"textures\interface\pause\pausescreen01.dds" => {
+                        self.hud_fx[3] = 7.;
+                        self.pause_blur = color.a;
+                    }
+                    r"textures\interface\pause\pausescreendarken01.dds" => self.hud_fx[3] = 8.,
+                    r"textures\interface\loading\loading_glare.dds" if self.pause_blur > 0. => {
+                        self.hud_fx = [f32::from(uv[0] > uv[2]), 0., 0., 9.];
+                    }
+                    r"textures\interface\icons\misc\glow_cursor.dds" => self.hud_fx[3] = 10.,
+                    _ if path.starts_with(r"textures\interface\loading\load_roulette_") => {
+                        let pixel = canvas[1] / screen.1.max(1) as f32;
+                        self.hud_fx = [pixel / rect.width.max(1.), pixel / rect.height.max(1.), 0., 11.];
+                    }
+                    _ => {}
+                }
+            }
             self.clip = *clip;
             let first = self.vertices.len();
             match command {
@@ -460,7 +519,13 @@ impl UiRenderer {
                     if let Some(bind_group) = assets.image(path, device, queue, textures) {
                         // Le portrait de notification regarde le texte à sa droite.
                         let (u0, u1) = if self.hud_fx[3] == 5. { (uv[2], uv[0]) } else { (uv[0], uv[2]) };
+                        let start = self.vertices.len();
                         self.push_quad(bind_group, *rect, [u0, uv[1]], [u1, uv[3]], *color, canvas, false, *angle);
+                        if self.vertices.len() == start + 4
+                            && let Some(&(_, rotation)) = list.rotations.iter().find(|(i, _)| *i == index)
+                        {
+                            self.rotations.push((start, rotation));
+                        }
                     }
                 }
                 Command::Text { rect, text, font, color, align, wrap, scale } => {
@@ -483,6 +548,21 @@ impl UiRenderer {
             return;
         }
         self.upload(device, queue);
+        self.animate(queue, list.elapsed);
+    }
+
+    /// Seuls les quatre sommets de chaque élément mobile sont réécrits.
+    /// Repartir des sommets initiaux évite une dérive du pivot au fil des tours.
+    pub(super) fn animate(&self, queue: &wgpu::Queue, time: f32) {
+        for &(start, rotation) in &self.rotations {
+            let quad: [UiVertex; 4] = std::array::from_fn(|i| {
+                let mut v = self.vertices[start + i];
+                v.position = rotation.apply(v.position, self.canvas, time);
+                v
+            });
+            let offset = (start * std::mem::size_of::<UiVertex>()) as u64;
+            queue.write_buffer(&self.vertex_buffer, offset, bytemuck::cast_slice(&quad));
+        }
     }
 
     /// Enregistre le dessin de l'interface dans une passe déjà ouverte.
@@ -715,6 +795,19 @@ mod tests {
         let space = 296 + 32 * 56;
         bytes[space + 48..space + 52].copy_from_slice(&10.0f32.to_le_bytes());
         fnt::parse(&bytes).expect("police de test valide")
+    }
+
+    #[test]
+    fn loading_orbits_keep_their_radius_on_a_wide_canvas() {
+        let canvas = [2304., 960.];
+        let rotation = Rotation { pivot: [1152., 480.], speed: std::f32::consts::FRAC_PI_2 };
+        let right = [160. / canvas[0], 0.];
+        let down = rotation.apply(right, canvas, 1.);
+        assert!(down[0].abs() < 1e-5);
+        assert!((down[1] + 160. / canvas[1]).abs() < 1e-5);
+        let full = rotation.apply(right, canvas, 4.);
+        assert!((full[0] - right[0]).abs() < 1e-5 && full[1].abs() < 1e-5);
+        assert_eq!(rotation.apply([0., 0.], canvas, 0.7), [0., 0.]);
     }
 
     #[test]

@@ -17,7 +17,6 @@
 //! vaut un script en retard qu'une fenêtre morte.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::formats::esm::{self, EsmContents};
@@ -359,9 +358,11 @@ pub struct Machine {
     image_effects: Arc<HashMap<u32, esm::image::ImageEffect>>,
     visuals: Vec<image::Visual>,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
-    routines: HashMap<u32, Rc<Routine>>,
+    // Le chargement construit ces routines sur un autre fil. Après le
+    // transfert, seuls les états de la machine changent, jamais le code lié.
+    routines: HashMap<u32, Arc<Routine>>,
     /// Le code des étapes de quête, par (quête, étape).
-    stage_results: HashMap<(u32, u16), Rc<Vec<Step>>>,
+    stage_results: HashMap<(u32, u16), Arc<Vec<Step>>>,
     /// Les variables de chaque instance, par FormID de son porteur.
     memory: HashMap<u32, Vec<Value>>,
     /// Horloge du dernier tour de chaque script, par FormID de son porteur.
@@ -439,7 +440,7 @@ impl Machine {
         for (&form, script) in &esm.scripts {
             let Ok(program) = parse::parse_script(&script.source) else { continue };
             linker.asker = form;
-            routines.insert(form, Rc::new(linker.link(&program)));
+            routines.insert(form, Arc::new(linker.link(&program)));
         }
 
         // Le code des étapes s'exécute dans le contexte de la quête : il voit les variables du
@@ -464,7 +465,7 @@ impl Machine {
                     }
                     let Ok(body) = parse::parse_fragment(&entry.result) else { continue };
                     let steps = linker.link_fragment(&body, &variables);
-                    stage_results.insert((quest_form, stage.index), Rc::new(steps));
+                    stage_results.insert((quest_form, stage.index), Arc::new(steps));
                 }
             }
         }
@@ -964,7 +965,7 @@ impl Machine {
         let routine = self
             .script_of(quest)
             .and_then(|s| self.routines.get(&s).cloned())
-            .unwrap_or_else(|| Rc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
+            .unwrap_or_else(|| Arc::new(Routine { name: String::new(), variables: Vec::new(), blocks: Vec::new() }));
         let mut slots = slots;
         slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
         let context = Context {
@@ -1574,7 +1575,7 @@ struct Context {
     slots: Vec<Value>,
     /// Secondes écoulées depuis le tour précédent *de ce script*.
     elapsed: f32,
-    routine: Rc<Routine>,
+    routine: Arc<Routine>,
 }
 
 fn binary(op: BinOp, a: Value, b: Value) -> Value {

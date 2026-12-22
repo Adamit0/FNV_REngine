@@ -96,7 +96,7 @@ use game::collision::CollisionWorld;
 use game::physics::{PhysicsWorld, Walker};
 use game::console::{Cmd, Console};
 use game::hud::{HudState, Message, Prompt, Reminders};
-use game::menu::{Action, Interface, Menu, Palette, Screen};
+use game::menu::{Action, Interface, Menu, Page as MenuPage, Palette, Screen};
 use game::menu::options::{Input as OptionInput, Section};
 use game::tile::{Library, SystemColors, Tiles};
 use game::player::{self, Mode, Movement, Player};
@@ -143,6 +143,7 @@ enum Command {
 struct Options {
     saves: saves::Options,
     show_saves: bool,
+    menu_page: MenuPage,
     section: Option<Section>,
     data_path: PathBuf,
     esm: String,
@@ -225,6 +226,7 @@ impl Default for Options {
             data_path: PathBuf::new(),
             saves: saves::Options::default(),
             show_saves: false,
+            menu_page: MenuPage::Root,
             section: None,
             esm: DEFAULT_ESM.to_string(),
             dlc: true,
@@ -325,6 +327,7 @@ fn parse_args() -> Result<Options, String> {
                 let name = next("--menu")?;
                 opts.section = None;
                 opts.show_saves = false;
+                opts.menu_page = MenuPage::Root;
                 opts.screen = Some(match name.to_lowercase().as_str() {
                     "principal" | "main" => Screen::Main,
                     "audio" => { opts.section = Some(Section::Audio); Screen::Main }
@@ -333,6 +336,10 @@ fn parse_args() -> Result<Options, String> {
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
+                    "credits" | "crédits" => { opts.menu_page = MenuPage::Credits; Screen::Main }
+                    "extensions" => { opts.menu_page = MenuPage::Downloads; Screen::Main }
+                    "aide" => { opts.menu_page = MenuPage::Help; Screen::Pause }
+                    "quitter" => { opts.menu_page = MenuPage::Leave; Screen::Pause }
                     "cinematique" | "cinématique" | "intro" => Screen::Cinematic,
                     "pipboy" | "pip-boy" | "etat" | "état" => Screen::Pipboy,
                     "special" | "competences" | "compétences" | "general" | "général" | "reputation" | "réputation" => {
@@ -511,6 +518,10 @@ OPTIONS
   --save-as <fichier>      écrire une nouvelle partie .reng après les commandes et quitter
   --export-fos <fichier>   écrire une copie FOS à partir d'une partie importée et quitter
   --fos-template <fichier> utiliser ce .fos comme modèle (quêtes et scripts conservés)
+  --menu credits | extensions | aide | quitter
+                           ouvrir une rubrique du menu principal ou de pause
+  --menu chargement        aperçu de la roulette et du conseil localisé
+                           (--avance règle la position de la roue en capture)
   --menu charger           afficher la liste des parties et leurs aperçus
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
@@ -575,34 +586,6 @@ fn pick_demo_mesh(vfs: &VirtualFileSystem) -> Option<String> {
         }
     }
     None
-}
-
-/// L'écran de chargement, et ce qu'il faut pour le redessiner entre deux étapes.
-///
-/// Le chargement d'une zone ne rend pas la main à la boucle d'événements : il faut donc pouvoir
-/// dessiner depuis l'intérieur du chargeur. Cette structure rassemble les emprunts nécessaires,
-/// ce qui permet de les prendre séparément des autres champs de l'application.
-struct LoadingScreen<'a> {
-    menu: &'a mut Menu,
-    list: &'a mut DrawList,
-    data: &'a EsmContents,
-    character: &'a Character,
-    size: (u32, u32),
-    /// Faux en mode capture : il n'y a alors pas de fenêtre à rafraîchir.
-    visible: bool,
-}
-
-impl LoadingScreen<'_> {
-    /// Affiche l'étape en cours. Le monde n'est pas dessiné : il est en cours de construction.
-    fn step(&mut self, renderer: &mut Renderer, fraction: f32, label: &str) {
-        if !self.visible {
-            return;
-        }
-        self.menu.set_progress(fraction, label);
-        self.menu.draw(self.list, self.size, self.data, self.character, None, &HudState::default());
-        renderer.set_interface(self.list);
-        let _ = renderer.render_interface_only();
-    }
 }
 
 /// La zone chargée, telle que la simulation la voit — par opposition au renderer, qui en garde sa
@@ -757,7 +740,6 @@ fn load_scene(
     renderer: &mut Renderer,
     opts: &Options,
     vfs: &VirtualFileSystem,
-    screen: &mut LoadingScreen,
 ) -> Scene {
     // Un relief vide, rien de solide, les constantes de repli et un ciel de secours : c'est ce qui
     // reste si le chargement échoue, et ça suffit à voler librement au-dessus de rien.
@@ -785,8 +767,8 @@ fn load_scene(
 
         Command::Map => {
             let t = Instant::now();
-            let mut progress = |renderer: &mut Renderer, fraction: f32, label: &str| {
-                screen.step(renderer, fraction, label);
+            let mut progress = |_: &mut Renderer, fraction: f32, label: &str| {
+                println!("[Chargement] {:>3.0} %  {label}", fraction * 100.);
             };
             match render::world::load_world(renderer, vfs, &opts.load_order(), &opts.world, &mut progress) {
                 Ok(loaded) => {
@@ -861,9 +843,8 @@ fn install_scene(
     opts: &Options,
     renderer: &mut Renderer,
     vfs: &VirtualFileSystem,
-    screen: &mut LoadingScreen,
 ) -> (Player, Scene) {
-    let mut scene = load_scene(renderer, opts, vfs, screen);
+    let mut scene = load_scene(renderer, opts, vfs);
 
     // Une heure imposée sert à comparer deux captures au même instant — et à regarder le
     // coucher de soleil sans attendre les quarante-huit minutes que dure une journée de jeu.
@@ -1543,6 +1524,8 @@ struct App {
     interface: DrawList,
     /// Position du curseur dans le cadre virtuel des menus.
     cursor: [f32; 2],
+    cursor_inside: bool,
+    menu_cursor: bool,
     /// Une zone est chargée : quitter le menu pause ramène dedans.
     world_loaded: bool,
     /// Le chargement est demandé et démarrera à la prochaine image, une fois l'écran d'attente
@@ -1688,6 +1671,8 @@ impl App {
             character: Character::new(&EsmContents::default()),
             interface: DrawList::default(),
             cursor: [0.0, 0.0],
+            cursor_inside: false,
+            menu_cursor: false,
             world_loaded: false,
             load_pending: false,
             movie: None,
@@ -1763,6 +1748,7 @@ impl App {
         let tiles = Tiles::new(library);
         let colors = SystemColors::from_settings(&self.settings);
         self.menu.attach(Interface::new(tiles, colors, &self.game_data));
+        self.menu.load_extras(&vfs, &self.settings, &self.game_data);
         println!("[Interface] Écrans du jeu prêts en {:.2?}.", t.elapsed());
         self.vfs = Some(vfs);
     }
@@ -1868,6 +1854,7 @@ impl App {
 
     /// Redessine l'écran courant dans la liste de commandes de l'interface.
     fn refresh_interface(&mut self) {
+        self.menu.can_save = self.menu.screen == Screen::Pause && self.can_save_here();
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();
         let level = self.level_view();
@@ -1919,6 +1906,20 @@ impl App {
         // Après le menu, et donc par-dessus lui : la console est le dernier recours, elle ne
         // se laisse cacher par rien.
         self.saves.overlay(renderer, &mut self.interface, self.menu.palette.pipboy);
+        let headless = self.opts.screenshot.is_some();
+        let pointer = if headless && !self.cursor_inside {
+            ui::canvas_size(size.0, size.1).map(|v| v * 0.5)
+        } else {
+            self.cursor
+        };
+        let custom = (self.cursor_inside || headless) && !self.console.open && !self.mouse_captured
+            && self.menu.draw_cursor(&mut self.interface, pointer);
+        if custom != self.menu_cursor {
+            self.menu_cursor = custom;
+            if let Some(window) = &self.window {
+                window.set_cursor_visible(!custom && !self.mouse_captured);
+            }
+        }
         self.console.draw(&mut self.interface, size, &self.menu.palette);
         renderer.set_interface(&self.interface);
     }
@@ -1946,7 +1947,7 @@ impl App {
             Action::Continue => self.continue_game(),
             Action::Load => self.browse(),
             Action::Save => self.manual_save(),
-            Action::OpenPipboy => self.menu.go_to(Screen::Pipboy),
+            Action::Page(page) => self.menu.open_page(page),
             Action::MainMenu => self.main_menu(),
             Action::Quit => event_loop.exit(),
         }
@@ -2034,16 +2035,23 @@ impl App {
         let Some(mut renderer) = self.renderer.take() else { return };
 
         let size = (renderer.size.width, renderer.size.height);
-        let loaded = {
-            let mut screen = LoadingScreen {
-                menu: &mut self.menu,
-                list: &mut self.interface,
-                data: &self.game_data,
-                character: &self.character,
-                size,
-                visible,
-            };
-            install_scene(&self.opts, &mut renderer, &vfs, &mut screen)
+        let opts = &self.opts;
+        // --play --menu chargement exerce le même chemin sur la fenêtre masquée.
+        let preview = !visible && opts.screen == Some(Screen::Loading) && opts.screenshot.is_some();
+        let loaded = if visible || preview {
+            if preview {
+                self.menu.go_to(Screen::Loading);
+                self.menu.preview_loading(&self.game_data);
+            }
+            self.menu.draw(&mut self.interface, size, &self.game_data, &self.character, None, &HudState::default());
+            renderer.set_interface(&self.interface);
+            renderer.during_loading(|renderer| {
+                // La qualité des modèles est locale au fil qui prépare les lots.
+                render::face::set_detail(level);
+                install_scene(opts, renderer, &vfs)
+            })
+        } else {
+            install_scene(opts, &mut renderer, &vfs)
         };
 
         (self.player, self.scene) = loaded;
@@ -3325,11 +3333,15 @@ impl App {
         }
         if self.menu.screen.wants_cursor() {
             match code {
+                KeyCode::Escape | KeyCode::Tab if self.menu.back_page() => {
+                    self.audio.play_interface("uimenucancel");
+                }
                 KeyCode::Home if self.menu.chart.is_some() => {
                     self.menu.move_selection(-(self.menu.selection() as i32), &self.game_data);
                 }
                 KeyCode::PageUp | KeyCode::PageDown => {
                     let up = code == KeyCode::PageUp;
+                    if self.menu.scroll_page(if up { -600. } else { 600. }) { return; }
                     if let Some(chart) = &mut self.menu.chart {
                         chart.zoom(if up { 1.0 } else { -1.0 });
                     } else {
@@ -3513,6 +3525,7 @@ impl App {
 
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
     fn frame(&mut self, dt: f32) {
+        self.menu.advance(dt);
         // On lit les entrées avant d'emprunter le renderer en mutable.
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
@@ -3821,7 +3834,7 @@ impl App {
         } else if window.set_cursor_grab(CursorGrabMode::None).is_err() {
             return;
         }
-        window.set_cursor_visible(!capture);
+        window.set_cursor_visible(!capture && !self.menu_cursor);
         self.mouse_captured = capture;
     }
 }
@@ -3880,7 +3893,6 @@ impl ApplicationHandler for App {
             match self.opts.screen {
                 // Un écran seul : rien à charger, on le pose et on le capture tel quel.
                 Some(screen) if !self.opts.skip_menu || screen == Screen::Cinematic => {
-                    self.menu.pick_load_screen(&self.game_data);
                     self.open_requested_screen(screen);
                     // La cinématique à l'instant demandé par `--avance`.
                     if screen == Screen::Cinematic {
@@ -3899,10 +3911,28 @@ impl ApplicationHandler for App {
                     if self.opts.pipboy_reputation {
                         self.menu.toggle_reputation();
                     }
-                    if screen == Screen::Loading {
-                        self.menu.set_progress(0.42, "Lecture des maillages");
-                    }
                     self.refresh_interface();
+                    // Les cibles XML existent après la première mise en page.
+                    // En capture seule, rejouer uniquement la position de souris.
+                    if matches!(screen, Screen::Main | Screen::Pause)
+                        && let Some([x, y]) = self.opts.commands.iter().rev().find_map(|line| {
+                            match game::console::parse(line) {
+                                Ok(Cmd::Souris(x, y)) => Some([x, y]),
+                                _ => None,
+                            }
+                        })
+                        && let Some(renderer) = &self.renderer
+                    {
+                        let [w, h] = ui::canvas_size(renderer.size.width, renderer.size.height);
+                        self.cursor = [w * x, h * y];
+                        self.cursor_inside = true;
+                        if self.menu.options.active() {
+                            self.menu.options.hover(self.cursor);
+                        } else {
+                            self.menu.hover(self.cursor);
+                        }
+                        self.refresh_interface();
+                    }
                 }
                 _ => {
                     self.load_world_now(false);
@@ -3969,11 +3999,7 @@ impl ApplicationHandler for App {
         match self.opts.screen {
             Some(Screen::Cinematic) => self.apply(Action::NewGame, event_loop),
             Some(screen) if !self.opts.skip_menu => {
-                self.menu.pick_load_screen(&self.game_data);
                 self.open_requested_screen(screen);
-                if screen == Screen::Loading {
-                    self.menu.set_progress(0.42, "Lecture des maillages");
-                }
             }
             _ if self.opts.skip_menu || self.new_game || !matches!(self.opts.command, Command::Map) => {
                 self.menu.pick_load_screen(&self.game_data);
@@ -3995,6 +4021,8 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
+                self.cursor_inside = false;
+                self.menu.hover([-1., -1.]);
                 self.menu.options.release();
                 if let Some(chart) = &mut self.menu.chart {
                     chart.dragging = false;
@@ -4010,6 +4038,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(event_loop),
 
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_inside = true;
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let before = self.cursor;
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
@@ -4113,6 +4142,7 @@ impl ApplicationHandler for App {
                 if !self.console.open && self.message_box.is_none() && self.reflectron_wheel(amount) {
                     return;
                 }
+                if !self.console.open && self.menu.scroll_page(-amount * 48.) { return; }
                 if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.levelup.is_some()) && amount != 0.0 {
                     let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
                     _ = self.level_key(code) || self.talk_key(code);

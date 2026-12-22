@@ -137,6 +137,50 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var result = select(texel * in.color, glyph, in.glyph > 0.5);
     let mode = in.fx.w;
     if (mode < 0.5) { return result; }
+    if (mode > 10.5) {
+        // Ces petits DDS n'ont pas de mipmaps. Intégrer le pixel pour que
+        // les chiffres restent lisibles en rotation, même à faible résolution.
+        var sum = vec4(0.0);
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let uv = in.uv + vec2(f32(x), f32(y)) * in.fx.xy / 3.0;
+                let sample = textureSampleLevel(t_diffuse, s_diffuse, clamp(uv, vec2(0.0), vec2(1.0)), 0.0);
+                // L'encre sombre du motif a été composée en espace perceptuel.
+                let a = 1.0 - (1.0 - sample.a) * (1.0 - sample.a);
+                sum += vec4(sample.rgb * a, a);
+            }
+        }
+        let ink = sum.rgb / max(sum.a, 0.001);
+        return vec4(ink * ink * in.color.rgb * 0.92, sum.a * in.color.a / 9.0);
+    }
+    if (mode > 9.5) {
+        // La flèche de glow_cursor est pleine. Garder son contour lumineux
+        // et atténuer l'intérieur sans déplacer la pointe.
+        let step = 1.15 / vec2<f32>(textureDimensions(t_diffuse));
+        let dx = vec2(step.x, 0.0);
+        let dy = vec2(0.0, step.y);
+        let lr = min(textureSampleLevel(t_diffuse, s_diffuse, in.uv - dx, 0.0).r,
+                     textureSampleLevel(t_diffuse, s_diffuse, in.uv + dx, 0.0).r);
+        let tb = min(textureSampleLevel(t_diffuse, s_diffuse, in.uv - dy, 0.0).r,
+                     textureSampleLevel(t_diffuse, s_diffuse, in.uv + dy, 0.0).r);
+        let fill = smoothstep(0.2, 0.95, min(lr, tb));
+        return vec4(in.color.rgb * texel.rgb * mix(0.9, 0.09, fill), texel.a * (1.0 - 0.2 * fill));
+    }
+    // Verre de pause, vignette et reflet. Les DDS sont opaques.
+    if (mode > 8.5) {
+        let x = mix(0.5 * in.uv.x, 1.0 - 0.5 * in.uv.x, in.fx.x);
+        let p = vec2(x, in.uv.y) - vec2(0.32, 0.20);
+        let halo = exp(-12.0 * p.x * p.x - 56.0 * p.y * p.y);
+        let light = texel.g * (9.0 + 13.0 * halo) + halo * 0.26;
+        return vec4(1.0, 1.04, 0.61, min(1.0, light * in.color.a));
+    }
+    if (mode > 7.5) {
+        let mask = mix(texel.r, sqrt(texel.r), 0.25);
+        return vec4(0.0, 0.0, 0.0, (1.0 - mask) * min(0.994, in.color.a * 1.35));
+    }
+    if (mode > 6.5) {
+        return vec4(texel.rgb * vec3(1.64, 1.67, 1.58), min(1.0, in.color.a * 1.14));
+    }
     if (mode > 5.5) {
         // En lumière linéaire les graduations semi-transparentes sont
         // autrement presque aussi claires que le crochet.
@@ -493,6 +537,7 @@ struct Frame {
     grade: array<vec4<f32>, 4>,
     // x = réponse des matières
     materials: vec4<f32>,
+    menu: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -2271,6 +2316,23 @@ fn graded(linear: vec3<f32>) -> vec3<f32> {
 
 fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
     var color = source;
+    if (frame.menu.x > 0.0) {
+        // Filtrer la scène HDR avant le développement et avant le dessin du texte.
+        // Rayon proportionnel à la hauteur, y compris en résolution réduite.
+        let size = vec2<f32>(textureDimensions(t_image));
+        let step = (0.008 * size.y * frame.menu.x) / size;
+        var sum = vec3(0.0);
+        for (var y = -2; y <= 2; y++) {
+            for (var x = -2; x <= 2; x++) {
+                let p = vec2<f32>(f32(x), f32(y));
+                let weight = (3.0 - abs(p.x)) * (3.0 - abs(p.y));
+                sum += textureSampleLevel(t_image, s_linear, in.uv + p * step, 0.0).rgb * weight;
+            }
+        }
+        let blurred = sum / 81.0;
+        let luminance = dot(blurred, vec3(0.21, 0.72, 0.07));
+        color = mix(blurred, vec3(1.0, 0.74, 0.36) * luminance, 0.8);
+    }
     // Vue de contrôle : l'occlusion seule, déjà en niveaux de gris d'écran. La développer
     // reviendrait à mesurer une grandeur au travers de la courbe qu'on est en train de régler.
     if (frame.view_params.w > 0.5) {
