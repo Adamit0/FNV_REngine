@@ -39,7 +39,9 @@ const MAX_RESISTANCE: f32 = 85.0;
 /// Les calculs que les aptitudes savent changer ici, par numéro de point d'entrée.
 pub mod point {
     pub const WEAPON_DAMAGE: u8 = 0;
-    pub const SPREAD: u8 = 8;
+    // Valeurs PERK distinctes : Tir rapide augmente la dispersion en abaissant
+    // la chance de toucher dans le V.A.T.S. Discipline fait l'inverse.
+    pub const SPREAD: u8 = 34;
     pub const EXPERIENCE: u8 = 9;
     pub const SKILL_POINTS: u8 = 10;
     pub const SKILL_BOOK: u8 = 11;
@@ -778,6 +780,20 @@ mod tests {
         assert!(m.level_due());
     }
 
+    #[test]
+    fn more_spread_is_not_more_accuracy() {
+        let mut magic = Magic::default();
+        let point = |point, by| (0, 0, Change::Point { point, how: Maths::Multiply, by, conditions: Vec::new() });
+        magic.perks.insert(PERK, PerkRules {
+            ranks: 1,
+            changes: vec![point(8, 0.8), point(34, 1.2)],
+            ..Default::default()
+        });
+        let mut m = Machine::load(&EsmContents { magic: Arc::new(magic), ..Default::default() });
+        m.add_perk(PERK);
+        assert_eq!(m.through_perks(point::SPREAD, 10., 0, 0), 12.);
+    }
+
     /// Sur le vrai plugin : les conditions des aptitudes, l'étape de quête d'« Ici et maintenant », et
     /// un personnage neuf que rien n'affaiblit.
     #[test]
@@ -824,5 +840,10 @@ mod tests {
         m.add_perk(id("sprayandpray"));
         assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, rifle, 0), 100.0);
         assert_eq!(m.through_perks(point::WEAPON_DAMAGE, 100.0, magnum, 0), 125.0);
+
+        m.add_perk(id("fastshot"));
+        assert_eq!(m.through_perks(point::SPREAD, 10., rifle, 0), 12.);
+        m.add_perk(id("nvsteadychemperk"));
+        assert_eq!(m.through_perks(point::SPREAD, 10., rifle, 0), 0.);
     }
 }
