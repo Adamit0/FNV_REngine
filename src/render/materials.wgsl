@@ -178,6 +178,11 @@ fn painted_mirror(m: Matter, flags: u32, ray: vec3<f32>, nv: f32, mask: f32, rec
     let level = clamp(log2(size * m.a), 0.5, 4.0);
     let texel = textureSampleLevel(t_environment, s_diffuse, ray.xzy, level).rgb;
     let x = 1.0 - nv;
-    let edge = 0.34 + 0.40 * x * x * x * x;
-    return texel * (mask * force / 3.0 * edge * min(received / 0.46, 2.0));
+    // Seul un poli s'embrase au ras : la tôle écaillée d'une caravane à l'ombre y gagnait
+    // 40 % de clarté le jour, 75 % la nuit.
+    let polish = clamp(1.2 - 1.5 * m.rough, 0.0, 1.0);
+    let edge = mix(0.20, 0.34, polish) + 0.40 * polish * x * x * x * x;
+    // Une tôle mate a déjà rendu l'ambiance par `surroundings` : le cube la compterait deux fois.
+    let once = mix(1.0 - m.metal, 1.0, polish * polish);
+    return texel * (mask * force / 3.0 * edge * once * min(received / 0.46, 2.0));
 }
