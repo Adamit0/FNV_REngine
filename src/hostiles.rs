@@ -100,6 +100,69 @@ impl Hostiles {
 }
 
 impl App {
+    /// La portée d'activation est trop courte pour les armes à distance.
+    /// Ne lancer le rayon d'occlusion que pour un adversaire sous le viseur.
+    pub(crate) fn aim_hostile(&mut self, eye: [f32; 3], forward: [f32; 3], residents: &[(u32, [f32; 3])]) {
+        let machine = &self.scene.machine;
+        let mut nearest = GIVE_UP;
+        let mut target = None;
+        let mut markers = crate::game::hud::Landmarks::default();
+        let origin = if self.player.mode == Mode::God { eye } else { self.player.feet };
+        let bearing = |p: [f32; 3]| (p[0] - origin[0]).atan2(p[1] - origin[1]).to_degrees();
+        for &(actor, feet) in residents {
+            if self.hidden.contains(&actor) || !machine.can_target(actor) { continue; }
+            let attacking = machine.combat_target(actor) == Some(machine.player_form());
+            if !attacking && !machine.hostile_to_player(actor) { continue; }
+            if attacking && distance(eye, feet) < SIGHT {
+                markers.hostile(bearing(feet));
+            }
+            let offset = [feet[0] - eye[0], feet[1] - eye[1], feet[2] + EYE - eye[2]];
+            let along = (0..3).map(|k| offset[k] * forward[k]).sum::<f32>();
+            if along <= 0. || along >= nearest { continue; }
+            let at = std::array::from_fn(|k| eye[k] + forward[k] * along);
+            if flat(at, feet) <= 24. && (at[2] - feet[2] - EYE).abs() <= EYE && self.in_sight(eye, at) {
+                target = Some(actor);
+                nearest = along;
+            }
+        }
+        // Un objectif peut être un habitant mobile, une porte ou un objet.
+        let mut best = f32::INFINITY;
+        for form in self.reminders.targets(&self.scene.contents) {
+            if self.hidden.contains(&form) || !machine.is_present(form) { continue; }
+            let position = residents.iter().find(|r| r.0 == form).map(|r| r.1)
+                .or_else(|| self.scene.reachables().get(form).map(|r| r.position))
+                .or_else(|| self.hud_events.objective_position(self.scene.here, form));
+            if let Some(p) = position {
+                let d = flat(p, origin);
+                if d < best {
+                    markers.objective(bearing(p));
+                    best = d;
+                }
+            }
+        }
+        self.hud_events.markers = markers;
+        self.hud_events.aimed = target;
+        if let Some(form) = target {
+            self.hud_events.target = Some((form, 1.5));
+        } else if self.hud_events.target.is_some_and(|(form, _)| !residents.iter().any(|r| r.0 == form)) {
+            self.hud_events.target = None;
+        }
+    }
+
+    pub(crate) fn hud_combat(&self, landmarks: &mut crate::game::hud::Landmarks) -> Option<crate::game::hud::Enemy> {
+        landmarks.copy_targets(&self.hud_events.markers);
+        let (form, left) = self.hud_events.target?;
+        let machine = &self.scene.machine;
+        if self.hidden.contains(&form) || !machine.can_target(form) { return None; }
+        let name = self.scene.contents.names.get(&machine.base_of(form))?;
+        Some(crate::game::hud::Enemy {
+            name: name.clone(),
+            health: machine.health_fraction(form),
+            aimed: self.hud_events.aimed == Some(form),
+            alpha: (left * 2.).min(1.),
+        })
+    }
+
     /// Les combats d'une image : qui repère le joueur, qui le poursuit, qui frappe.
     pub(crate) fn tick_hostiles(&mut self, dt: f32) {
         if !self.world_loaded || dt <= 0.0 {
@@ -296,6 +359,9 @@ impl App {
         // L'armure retient sa part de chaque projectile, pour le joueur comme pour les autres.
         let damage = self.scene.machine.through_player_armor(attack.damage) * landed;
         let character = &mut self.character;
+        if damage > 0. {
+            self.hud_events.hit(feet, self.player.feet);
+        }
         character.health = (character.health - damage).max(0.0);
         println!(
             "[Combat] {} vous touche : {damage:.1} PV, il vous en reste {}/{}.",

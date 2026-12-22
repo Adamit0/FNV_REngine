@@ -86,6 +86,21 @@ impl Ini {
             .map(String::as_str)
     }
 
+    /// Le profil du joueur ne remplace que les réglages du HUD. Les autres
+    /// sections (rendu 3D, commandes, audio...) gardent leurs propres profils.
+    pub fn overlay_hud(&mut self, prefs: Self) {
+        self.values.extend(prefs.values.into_iter().filter(|((section, key), _)| {
+            match section.as_str() {
+                "interface" => matches!(key.as_str(), "uhudcolor" | "upipboycolor" | "fhudopacity"
+                    | "isafezonex" | "isafezoney" | "isafezonexwide" | "isafezoneywide")
+                    || key.starts_with("isystemcolorhudmain") || key.starts_with("isystemcolorpipboy"),
+                "interfacefx" => matches!(key.as_str(), "fblurintensityhud" | "fblurradiushud" | "fscanlinefrequencyhud"),
+                "gameplay" => key == "bcrosshair",
+                _ => false,
+            }
+        }));
+    }
+
     /// Valeur numérique, ou `default` si la clé manque ou n'est pas un nombre.
     pub fn float(&self, section: &str, key: &str, default: f32) -> f32 {
         self.get(section, key).and_then(|v| v.parse().ok()).unwrap_or(default)

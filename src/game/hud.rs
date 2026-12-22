@@ -12,7 +12,11 @@
 //! la jauge des points de vie va donc au-dessus de la ligne, la boussole en dessous, exactement
 //! comme dans le jeu.
 
+mod combat;
 mod compass;
+use combat::{Panels, WeaponPanel};
+pub use combat::{Enemy, Events, Experience, Hit};
+use super::tile::draw::{HUD_ALT, HUD_MAIN};
 use compass::Compass;
 pub use compass::Landmarks;
 
@@ -34,6 +38,26 @@ pub struct Prompt {
     pub count: i32,
     /// Poids et valeur, pour un objet qu'on peut emporter.
     pub stats: Option<(f32, i32)>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Mood {
+    Happy,
+    #[default]
+    Neutral,
+    Sad,
+    Pain,
+}
+
+impl Mood {
+    fn image(self) -> &'static str {
+        match self {
+            Self::Happy => r"Interface\Icons\Mood\glow_messages_happy.dds",
+            Self::Neutral => r"Interface\Icons\Mood\glow_messages_neutral.dds",
+            Self::Sad => r"Interface\Icons\Mood\glow_messages_sad.dds",
+            Self::Pain => r"Interface\Icons\Mood\glow_messages_pain.dds",
+        }
+    }
 }
 
 /// Un message en haut à gauche : quête mise à jour, objet ramassé.
@@ -119,14 +143,21 @@ pub struct HudState {
     pub reflectron: Option<super::reflectron::ReflectronView>,
     /// Les munitions de l'arme en main, « chargeur/réserve ».
     pub ammo: Option<String>,
+    /// Fraction restante, ou rien si l'arme est rangée.
+    pub weapon_condition: Option<f32>,
+    pub mood: Mood,
+    pub hide_reticle: bool,
+    pub enemy: Option<Enemy>,
+    pub hits: Vec<Hit>,
+    pub location: Option<Message>,
+    pub xp: Option<Experience>,
 }
 
 /// Une jauge : son libellé et sa rangée de graduations.
 struct Gauge {
     rect: TileId,
     meter: Option<TileId>,
-    /// Largeur de la jauge pleine (`_TotalWidth` du modèle).
-    total: f32,
+    right: bool,
 }
 
 pub struct Hud {
@@ -136,7 +167,9 @@ pub struct Hud {
     /// Le compteur de munitions, sous la ligne du crochet des points d'action.
     ammo: Option<TileId>,
     compass: Option<Compass>,
-    reticle_rect: Option<TileId>,
+    pub(super) reticle_rect: Option<TileId>,
+    weapon: Option<WeaponPanel>,
+    panels: Panels,
     reticle: Option<TileId>,
     info: Option<Info>,
     messages: Option<Messages>,
@@ -151,6 +184,7 @@ struct Info {
     weight: Option<TileId>,
     value: Option<TileId>,
     button: Option<TileId>,
+    key: String,
     weight_label: String,
     value_label: String,
 }
@@ -167,7 +201,7 @@ const HIT_POINTS_WIDTH: f32 = 369.0;
 const ACTION_POINTS_WIDTH: f32 = 386.0;
 /// Hauteur du compteur de munitions dans le cadre des points d'action : sous la ligne du
 /// crochet, qu'il trace à 68 pixels de son bord haut, là où la boussole se pose de l'autre côté.
-const AMMO_Y: f32 = 70.0;
+const AMMO_Y: f32 = 76.0;
 /// Hauteur commune des deux cadres du bas.
 const GAUGE_HEIGHT: f32 = 127.0;
 /// La place du réticule dans le cadre `ReticleCenter` (`template_reticle_center`).
@@ -175,18 +209,19 @@ const RETICLE_IMAGE: [f32; 4] = [2.0, 9.0, 64.0, 64.0];
 const INFO_WIDTH: f32 = 320.0;
 /// Largeur du cadre des sous-titres, déclarée par `hud_main_menu.xml`.
 const SUBTITLE_WIDTH: f32 = 800.0;
-/// Écart entre le centre de l'écran et le haut de l'invite.
-const INFO_DROP: f32 = 44.0;
+// Mesures des captures 1280 × 800 ramenées à 960 unités.
+// La ligne des crochets est à y=869, l'invite commence à y=784.
+const LABEL_Y: f32 = 4.0;
+const METER_Y: f32 = 44.0;
+const METER_WIDTH: f32 = 296.0;
 /// Les graduations font 8 pixels : une jauge n'en montre que des entières.
 const TICK_WIDTH: f32 = 8.0;
 
 /// Les blocs du HUD que le moteur laisse cachés : voir [`Hud::build`].
-const HIDDEN: [&str; 15] = [
+const HIDDEN: [&str; 12] = [
     "SneakMeter",
-    "EnemyHealth",
+    "BreathMeter",
     "Hokeys",
-    "Region_Location",
-    "XPMeter",
     "RadiationMeter",
     "Explosive_positioning_rect",
     "crippled_limb_indicator",
@@ -196,7 +231,6 @@ const HIDDEN: [&str; 15] = [
     "DDTIconEnemyAP",
     "AmmoTypeLabel",
     "HardcoreMode",
-    "CNDArrows",
 ];
 
 impl Hud {
@@ -211,10 +245,7 @@ impl Hud {
                 tiles.set(rect, "locus", true);
             }
         }
-        // Ce que le code du jeu ne montre qu'à l'occasion — irradiation, besoins du mode
-        // Hardcore, membres estropiés, gain d'expérience, discrétion, santé de l'ennemi visé,
-        // lieu découvert — et que le moteur ne simule pas encore. Laissés à leurs valeurs par
-        // défaut, ces blocs s'empileraient dans le coin du menu.
+        // Les systèmes que le moteur ne simule pas encore.
         for name in HIDDEN {
             if let Some(tile) = tiles.find(root, name) {
                 tiles.set(tile, "visible", false);
@@ -232,10 +263,13 @@ impl Hud {
         // sous celle des points de vie : un texte du jeu, aligné à droite sur le libellé « PA ».
         let ammo = action_points.as_ref().and_then(|g| tiles.instantiate(g.rect, "template_justify_right_text"));
         if let Some(ammo) = ammo {
-            tiles.set(ammo, "x", ACTION_POINTS_WIDTH - 26.0);
+            tiles.set(ammo, "x", ACTION_POINTS_WIDTH - 34.0);
             tiles.set(ammo, "y", AMMO_Y);
             tiles.set(ammo, "alpha", 255.0);
         }
+
+        let weapon = action_points.as_ref().and_then(|g| WeaponPanel::build(tiles, root, g.rect, esm));
+        let panels = Panels::build(tiles, root, esm);
 
         // La boussole se loge sous la ligne du crochet des points de vie. La bande fait le tour
         // complet de l'horizon : elle doit boucler, d'où la répétition.
@@ -254,10 +288,9 @@ impl Hud {
             let separator = tiles.instantiate(rect, "template_info_seperator");
             let weight = text(tiles, "template_justify_right_text");
             let value = text(tiles, "template_justify_left_text");
-            let button = tiles.find(rect, "justify_center_hotrect");
-            if let Some(button) = button {
-                tiles.set(button, "_PCButtonText", "E)");
-            }
+            // Le bouton PC reste un texte de la police 7. Le hotrect de
+            // text_box ajoute une seconde lueur et un décalage de menu.
+            let button = text(tiles, "template_justify_center_text");
             Info {
                 rect,
                 name,
@@ -265,6 +298,7 @@ impl Hud {
                 weight,
                 value,
                 button,
+                key: esm.text("sPCMenuHintE", "E)").to_owned(),
                 weight_label: esm.text("sInventoryWeight", "PDS").to_string(),
                 value_label: esm.text("sInventoryValue", "VAL").to_string(),
             }
@@ -273,11 +307,24 @@ impl Hud {
         let messages = tiles.find(root, "Messages").map(|rect| {
             let bracket = tiles.instantiate(rect, "template_message_bracket");
             let icon = tiles.instantiate(rect, "template_message_icon");
+            if let Some(b) = bracket {
+                tiles.set(b, "x", -14.);
+                tiles.set(b, "y", -1.);
+                tiles.set(b, "height", 174.);
+                tiles.set(b, "width", 448.);
+            }
+            if let Some(i) = icon {
+                tiles.set(i, "x", -1.);
+                tiles.set(i, "y", 6.);
+                tiles.set(i, "width", 134.);
+                tiles.set(i, "height", 136.);
+            }
             let text = tiles.instantiate(rect, "template_justify_left_text");
             if let Some(text) = text {
-                tiles.set(text, "x", 140.0);
-                tiles.set(text, "y", 24.0);
-                tiles.set(text, "wrapwidth", 300.0);
+                tiles.set(text, "x", 116.);
+                tiles.set(text, "y", 17.);
+                tiles.set(text, "wrapwidth", 292.);
+                tiles.set(text, "wraplines", 5.);
             }
             Messages { rect, bracket, icon, text }
         });
@@ -296,29 +343,26 @@ impl Hud {
         });
 
         let reminder = Panel::build(tiles, root);
-        Some(Hud { root, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles })
+        Some(Hud { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, reminder, subtitles })
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
         tiles.instantiate(rect, bracket);
         let width = if right { ACTION_POINTS_WIDTH } else { HIT_POINTS_WIDTH };
-        // Le libellé à l'extérieur, la jauge vers l'intérieur : « PV ||||| » à gauche,
-        // « ||||| PA » à droite.
+        // Libellé sur la ligne au-dessus des graduations.
         let template = if right { "template_justify_right_text" } else { "template_justify_left_text" };
         if let Some(text) = tiles.instantiate(rect, template) {
             tiles.set(text, "string", label);
             tiles.set(text, "visible", true);
             tiles.set(text, "alpha", 255.0);
-            tiles.set(text, "x", if right { width - 26.0 } else { 18.0 });
-            tiles.set(text, "y", 28.0);
+            tiles.set(text, "x", if right { width - 34.0 } else { 23.0 });
+            tiles.set(text, "y", LABEL_Y);
         }
         let meter = tiles.instantiate(rect, "template_meter");
-        let total = meter.map_or(300.0, |m| tiles.num(m, "_TotalWidth").max(TICK_WIDTH));
         if let Some(meter) = meter {
-            tiles.set(meter, "y", 38.0);
-            tiles.set(meter, "visible", true);
+            tiles.set(meter, "y", METER_Y);
         }
-        Gauge { rect, meter, total: total.min(width - 80.0) }
+        Gauge { rect, meter, right }
     }
 
     /// Recopie l'état du jeu dans les tuiles, et place les cadres sur l'écran.
@@ -328,19 +372,24 @@ impl Hud {
         tiles.set(self.root, "visible", true);
         let screen = tiles.screen();
         // La marge du jeu : deux fois la zone de sécurité, comme `_x_buffer` dans les menus.
-        let margin = [screen.crop[0] * 2.0, screen.crop[1] * 2.0];
+        let margin = [screen.crop[0] * 2.0 + 10., screen.crop[1] * 2.0 + 1.];
         let bottom = screen.height - margin[1] - GAUGE_HEIGHT;
 
         if let Some(gauge) = &self.health {
             tiles.set(gauge.rect, "x", margin[0]);
             tiles.set(gauge.rect, "y", bottom);
-            Self::fill(tiles, gauge, state.health, 50.0, false);
+            Self::fill(tiles, gauge, state.health);
         }
         if let Some(gauge) = &self.action_points {
-            tiles.set(gauge.rect, "x", screen.width - margin[0] - ACTION_POINTS_WIDTH);
+            let x = screen.width - margin[0] - ACTION_POINTS_WIDTH + 4.;
+            tiles.set(gauge.rect, "x", x);
             tiles.set(gauge.rect, "y", bottom);
-            Self::fill(tiles, gauge, state.action_points, ACTION_POINTS_WIDTH - 56.0, true);
+            Self::fill(tiles, gauge, state.action_points);
+            if let Some(panel) = &self.weapon {
+                panel.update(tiles, state.weapon_condition, x, bottom);
+            }
         }
+        self.panels.update(tiles, state, margin, bottom);
 
         if let Some(ammo) = self.ammo {
             tiles.set(ammo, "visible", state.ammo.is_some());
@@ -354,50 +403,60 @@ impl Hud {
         if let Some(rect) = self.reticle_rect {
             let image_centre = [RETICLE_IMAGE[0] + RETICLE_IMAGE[2] * 0.5, RETICLE_IMAGE[1] + RETICLE_IMAGE[3] * 0.5];
             tiles.set(rect, "x", screen.width * 0.5 - image_centre[0]);
-            tiles.set(rect, "y", screen.height * 0.5 - image_centre[1]);
+            tiles.set(rect, "y", screen.height * 0.5 - image_centre[1] + 1.);
         }
         if let Some(reticle) = self.reticle {
             // Le réticule se remplit quand il désigne quelque chose : ses deux images sont
             // rangées par le modèle dans `user0` et `user1`.
-            let which = if state.prompt.is_some() { "user1" } else { "user0" };
+            let hostile = state.enemy.as_ref().is_some_and(|e| e.aimed);
+            tiles.set(reticle, "systemcolor", if hostile { HUD_ALT } else { HUD_MAIN });
+            let which = if state.prompt.is_some() && !hostile { "user1" } else { "user0" };
             let file = tiles.get(reticle, which);
             tiles.set(reticle, "filename", file);
         }
 
         if let Some(info) = &self.info {
-            self.update_info(tiles, info, state.prompt.as_ref(), screen.width, screen.height);
+            let hostile = state.enemy.as_ref().is_some_and(|e| e.aimed);
+            tiles.set(info.rect, "systemcolor", if hostile { HUD_ALT } else { HUD_MAIN });
+            self.update_info(tiles, info, state.prompt.as_ref(), screen.width, bottom);
         }
         if let Some(messages) = &self.messages {
-            Self::update_messages(tiles, messages, state.message.as_ref(), margin);
+            Self::update_messages(tiles, messages, state.message.as_ref(), margin, state.mood);
         }
         if let Some(panel) = &self.reminder {
-            panel.update(tiles, state.reminder.as_ref(), margin);
+            let lines = self.messages.as_ref().and_then(|m| m.text)
+                .filter(|_| state.message.is_some()).map_or(0., |t| tiles.num(t, "height"));
+            panel.update(tiles, state.reminder.as_ref(), [margin[0], margin[1] + (lines - 164.).max(0.)]);
         }
         if let Some((rect, text)) = self.subtitles {
             tiles.set(rect, "x", (screen.width - SUBTITLE_WIDTH) * 0.5);
-            tiles.set(rect, "y", bottom - 60.0);
             tiles.set(rect, "visible", state.subtitle.is_some());
             if let Some(text) = text {
                 tiles.set(text, "visible", state.subtitle.is_some());
-                tiles.set(text, "string", state.subtitle.clone().unwrap_or_default());
+                tiles.set(text, "string", state.subtitle.as_deref().unwrap_or_default());
+                tiles.set(text, "wraplines", 5.);
+                let edge = if state.prompt.is_some() {
+                    self.info.as_ref().map_or(bottom - 40., |info| tiles.num(info.rect, "y") - 8.)
+                } else { bottom - 4. };
+                tiles.set(rect, "y", edge - tiles.num(text, "height"));
             }
         }
     }
 
-    fn fill(tiles: &mut Tiles, gauge: &Gauge, [current, maximum]: [f32; 2], anchor: f32, right: bool) {
+    fn fill(tiles: &mut Tiles, gauge: &Gauge, [current, maximum]: [f32; 2]) {
         let Some(meter) = gauge.meter else { return };
         let fraction = if maximum > 0.0 { (current / maximum).clamp(0.0, 1.0) } else { 0.0 };
-        let width = (fraction * gauge.total / TICK_WIDTH).round() * TICK_WIDTH;
+        let width = (fraction * METER_WIDTH / TICK_WIDTH).round() * TICK_WIDTH;
         // À droite, la jauge se vide vers son libellé : son bord droit reste fixe.
-        let x = if right { anchor - width } else { anchor };
+        let x = if gauge.right { ACTION_POINTS_WIDTH - 21. - width } else { 21. };
         tiles.set(meter, "x", x);
         tiles.set(meter, "width", width);
         tiles.set(meter, "visible", width > 0.0);
     }
 
-    fn update_info(&self, tiles: &mut Tiles, info: &Info, prompt: Option<&Prompt>, width: f32, height: f32) {
+    fn update_info(&self, tiles: &mut Tiles, info: &Info, prompt: Option<&Prompt>, width: f32, bottom: f32) {
         tiles.set(info.rect, "x", (width - INFO_WIDTH) * 0.5);
-        tiles.set(info.rect, "y", height * 0.5 + INFO_DROP);
+        tiles.set(info.rect, "visible", prompt.is_some());
         let visible = prompt.is_some();
         for tile in [info.name, info.separator, info.weight, info.value, info.button].into_iter().flatten() {
             tiles.set(tile, "visible", visible);
@@ -405,12 +464,22 @@ impl Hud {
         let Some(prompt) = prompt else { return };
 
         let centre = INFO_WIDTH * 0.5;
-        let mut y = 0.0;
+        let mut y = 40.;
+        if let Some(button) = info.button {
+            tiles.set(button, "string", format!("{} {}", info.key, prompt.verb));
+            tiles.set(button, "x", centre - 20.);
+            tiles.set(button, "y", 0.);
+            tiles.set(button, "wrapwidth", 480.);
+            tiles.set(button, "wraplines", 2.);
+            y = tiles.num(button, "height").max(40.);
+        }
         if let Some(name) = info.name {
             let label = match prompt.count > 1 {
                 true => format!("{} ({})", prompt.name, prompt.count),
                 false => prompt.name.clone(),
             };
+            tiles.set(name, "wrapwidth", 440.);
+            tiles.set(name, "wraplines", 2.);
             tiles.set(name, "string", label);
             tiles.set(name, "x", centre);
             tiles.set(name, "y", y);
@@ -424,7 +493,7 @@ impl Hud {
         let stats = prompt.stats;
         if let Some(separator) = info.separator {
             tiles.set(separator, "visible", stats.is_some());
-            tiles.set(separator, "y", y - 4.0);
+            tiles.set(separator, "y", y - 9.0);
         }
         if let Some((weight, value)) = stats {
             if let Some(tile) = info.weight {
@@ -437,23 +506,26 @@ impl Hud {
                 tiles.set(tile, "x", centre + 10.0);
                 tiles.set(tile, "y", y + 10.0);
             }
-            y += 46.0;
+            y += 56.0;
         } else {
             for tile in [info.weight, info.value].into_iter().flatten() {
                 tiles.set(tile, "visible", false);
             }
         }
 
-        if let Some(button) = info.button {
-            tiles.set(button, "string", prompt.verb.as_str());
-            tiles.set(button, "_x", centre);
-            tiles.set(button, "_y", y);
-        }
+        // Remonter le groupe si le nom ou les stats débordent. Sur un
+        // écran étroit, le texte doit rester au-dessus des crochets.
+        let room = (width - 2. * ACTION_POINTS_WIDTH) * 0.5 - 40.;
+        let limit = if room < 230. { bottom - 4. } else { bottom + 63. };
+        tiles.set(info.rect, "y", (bottom - 25.).min(limit - y));
     }
 
-    fn update_messages(tiles: &mut Tiles, messages: &Messages, message: Option<&Message>, margin: [f32; 2]) {
+    fn update_messages(tiles: &mut Tiles, messages: &Messages, message: Option<&Message>, margin: [f32; 2], mood: Mood) {
         tiles.set(messages.rect, "x", margin[0]);
-        tiles.set(messages.rect, "y", margin[1] + 20.0);
+        tiles.set(messages.rect, "y", margin[1] + 6.);
+        if let Some(icon) = messages.icon.filter(|_| message.is_some()) {
+            tiles.set(icon, "filename", mood.image());
+        }
         let alpha = message.map_or(0.0, |m| m.alpha.clamp(0.0, 1.0) * 255.0);
         for tile in [messages.bracket, messages.icon, messages.text].into_iter().flatten() {
             tiles.set(tile, "alpha", alpha);
@@ -478,6 +550,76 @@ fn format_weight(weight: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_readout_distinguishes_fists_blades_and_holstered_guns() {
+        use crate::{App, Options, formats::esm::Weapon};
+        let mut app = App::new(Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, Weapon { anim_type: 1, ..Default::default() });
+        data.weapons.insert(2, Weapon { anim_type: 4, ammo: 3, ..Default::default() });
+        app.scene.contents = std::sync::Arc::new(data);
+        let read = |app: &App| {
+            let hud = app.hud_state();
+            (hud.weapon_condition, hud.ammo)
+        };
+        assert_eq!(read(&app), (None, None));
+        app.scene.machine.equip_weapon(1);
+        assert_eq!(read(&app), (Some(1.), None));
+        app.scene.machine.equip_weapon(2);
+        assert_eq!(read(&app), (Some(1.), Some("0/0".into())));
+        app.scene.machine.set_weapon_out(false);
+        assert_eq!(read(&app), (None, None));
+    }
+
+    #[test]
+    #[ignore = "nécessite les polices et modèles XML installés"]
+    fn installed_gauges_and_transient_panels() {
+        use crate::{game::tile::{Library, ScreenInfo}, render::ui, vfs};
+        let vfs = std::sync::Arc::new(vfs::VirtualFileSystem::mount(vfs::installed_data()).unwrap());
+        let settings = crate::render::world::game_settings(&vfs);
+        for hp in ["PV", "HP"] {
+            let mut esm = EsmContents::default();
+            esm.texts.insert("sstatshp".into(), hp.into());
+            esm.texts.insert("sstatsap".into(), "PA".into());
+            let mut t = Tiles::new(Library::load(vfs.clone(), &settings, esm.texts.clone()));
+            let hud = Hud::build(&mut t, &esm).unwrap();
+            let gain = Experience { before: 150, after: 180, start: 100, next: 200, level: 2, age: 1. };
+            let state = HudState {
+                health: [100., 100.], action_points: [50., 100.],
+                xp: Some(gain), weapon_condition: Some(0.5), ammo: Some("1/41".into()),
+                prompt: Some(Prompt { name: "Porte".into(), verb: "Fermer".into(), count: 1, stats: None }),
+                enemy: Some(Enemy { name: "Poudrier".into(), aimed: true, health: 0.25, alpha: 1. }),
+                ..Default::default()
+            };
+            for (w, h) in [(1024, 768), (1280, 800), (1920, 1080), (3440, 1440)] {
+                let [width, height] = ui::canvas_size(w, h);
+                t.set_screen(ScreenInfo { width, height, crop: [15., 15.] });
+                hud.update(&mut t, &state);
+                for (gauge, label, name) in [
+                    (hud.health.as_ref().unwrap(), hp, "justify_left_text"),
+                    (hud.action_points.as_ref().unwrap(), "PA", "justify_right_text"),
+                ] {
+                    let text = t.find(gauge.rect, name).unwrap();
+                    let meter = gauge.meter.unwrap();
+                    assert_eq!(t.get(text, "string").text(), label);
+                    assert!(t.num(text, "height") > 0.);
+                    assert!(t.num(text, "y") + t.num(text, "height") <= t.num(meter, "y"), "{label}");
+                    assert_eq!(t.num(meter, "width") % TICK_WIDTH, 0.);
+                }
+                let tile = |name| t.find(hud.root, name).unwrap();
+                assert_eq!(t.num(tile("XPPointer"), "x"), 227.);
+                assert_eq!(t.get(tile("XPAmount"), "string").text(), "+30");
+                let info = hud.info.as_ref().unwrap();
+                assert!(t.num(info.button.unwrap(), "y") < t.num(info.name.unwrap(), "y"));
+                assert_eq!(t.num(hud.reticle.unwrap(), "systemcolor"), HUD_ALT);
+                hud.update(&mut t, &HudState::default());
+                for name in ["EnemyHealth", "XPMeter", "Region_Location", "CNDArrows", "Info"] {
+                    assert!(!t.get(t.find(hud.root, name).unwrap(), "visible").truthy(), "{name}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn weights_use_a_french_comma() {

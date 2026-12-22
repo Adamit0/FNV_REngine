@@ -81,11 +81,13 @@ pub struct UiVertex {
     /// une couverture : leur RGB vaut à peu près leur alpha, et les multiplier une seconde fois
     /// donnerait du texte terne.
     pub glyph: f32,
+    /// Intensité, rayon, fréquence par pixel et mode du HUD (0 hors jeu).
+    pub fx: [f32; 4],
 }
 
 impl UiVertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
+    const ATTRIBS: [wgpu::VertexAttribute; 5] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32x4];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -102,6 +104,7 @@ struct VertexInput {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) glyph: f32,
+    @location(4) fx: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -109,6 +112,7 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) glyph: f32,
+    @location(3) fx: vec4<f32>,
 };
 
 @group(0) @binding(0) var t_diffuse: texture_2d<f32>;
@@ -121,6 +125,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.uv = in.uv;
     out.color = in.color;
     out.glyph = in.glyph;
+    out.fx = in.fx;
     return out;
 }
 
@@ -129,7 +134,45 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(t_diffuse, s_diffuse, in.uv);
     // Un glyphe ne fournit qu'une couverture : la teinte vient entièrement du sommet.
     let glyph = vec4<f32>(in.color.rgb, texel.a * in.color.a);
-    return select(texel * in.color, glyph, in.glyph > 0.5);
+    var result = select(texel * in.color, glyph, in.glyph > 0.5);
+    let mode = in.fx.w;
+    if (mode < 0.5) { return result; }
+    if (mode > 5.5) {
+        // En lumière linéaire les graduations semi-transparentes sont
+        // autrement presque aussi claires que le crochet.
+        result.a *= 0.47 * texel.a;
+    } else if (mode > 4.5) {
+        result.a *= smoothstep(0.35, 0.98, texel.a);
+        result = vec4(result.rgb * texel.rgb, result.a);
+    } else if (mode > 3.5) {
+        // Dérouler HitGradientLeft sur un arc. La pointe désigne le tireur.
+        let p = (in.uv - vec2(0.5)) * 168.0;
+        let edge = abs(length(p) - 68.0);
+        let fade = smoothstep(25.0, 61.0, p.x);
+        let ramp = textureSampleLevel(t_diffuse, s_diffuse, vec2(min(0.99, edge * 0.46), 0.5), 0.0).a;
+        let arrow = (1.0 - smoothstep(9.0, 10.5, p.x - 68.0 + abs(p.y) * 1.65))
+                    * smoothstep(66.0, 68.0, p.x);
+        result = vec4(in.color.rgb, in.color.a * max(fade * ramp, arrow));
+    } else if (mode > 1.5) {
+        result.a *= smoothstep(0.0, 0.14, 0.5 - abs(mode - 2.5));
+    } else if (in.glyph > 0.5) {
+        // La police 7 (Baked-in Monofonto) contient le cœur blanc du
+        // glyphe ET sa lueur grise, parfois noirs à alpha non nul.
+        // Garder cette ombre au lieu de la colorer comme le glyphe.
+        let core = texel.rgb * in.color.rgb;
+        let falloff = 1.0 - smoothstep(0.1, 0.85, texel.r);
+        // Le rayon agit sur la largeur de la pénombre déjà enregistrée.
+        let width = smoothstep(0.0, 0.95, texel.a + (in.fx.y - 2.0) * 0.16);
+        let glow = in.fx.x * min(1.0, in.fx.y) * width;
+        result = vec4(core * mix(1.0, glow, falloff), texel.a * in.color.a);
+    } else {
+        // Le bord transparent des DDS glow_* est déjà flouté.
+        result.a *= mix(texel.a, 1.0, 0.24);
+    }
+    if (in.fx.z > 0.0) {
+        result.a *= 0.92 + 0.08 * cos(in.clip_position.y * in.fx.z * 6.2831853);
+    }
+    return result;
 }
 "#;
 

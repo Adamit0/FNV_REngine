@@ -1263,7 +1263,9 @@ impl App {
             _ => TALK_REACH,
         };
         let mut best: Option<(f32, u32, ResidentAction)> = None;
-        for (reference, position) in self.residents() {
+        let residents = self.residents();
+        self.aim_hostile(eye, forward, &residents);
+        for (reference, position) in residents {
             if self.hidden.contains(&reference) || !self.scene.machine.is_present(reference) {
                 continue;
             }

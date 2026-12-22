@@ -152,13 +152,22 @@ pub enum Command {
 pub struct DrawList {
     /// Chaque commande, avec le rectangle hors duquel rien d'elle ne doit paraître.
     commands: Vec<(Command, Option<Rect>)>,
+    hud: Option<(std::ops::Range<usize>, [f32; 3])>,
     clip: Option<Rect>,
 }
 
 impl DrawList {
     pub fn clear(&mut self) {
         self.commands.clear();
+        self.hud = None;
         self.clip = None;
+    }
+
+    /// Le dialogue ou la console qui suivent sont hors de cette plage.
+    pub fn with_hud(&mut self, fx: [f32; 3], draw: impl FnOnce(&mut Self)) {
+        let start = self.commands.len();
+        draw(self);
+        self.hud = Some((start..self.commands.len(), fx));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -323,6 +332,7 @@ pub struct UiRenderer {
     /// Texture blanche 1x1 : les aplats sont des quads comme les autres, ce qui évite un second
     /// pipeline juste pour eux.
     white: Arc<wgpu::BindGroup>,
+    hud_fx: [f32; 4],
     /// Le découpage de la commande en cours.
     clip: Option<Rect>,
 }
@@ -383,6 +393,7 @@ impl UiRenderer {
             batches: Vec::new(),
             white: textures.default_bind_group(),
             clip: None,
+            hud_fx: [0.; 4],
         }
     }
 
@@ -411,7 +422,21 @@ impl UiRenderer {
 
         let canvas = canvas_size(screen.0, screen.1);
 
-        for (command, clip) in &list.commands {
+        for (index, (command, clip)) in list.commands.iter().enumerate() {
+            self.hud_fx = match &list.hud {
+                Some((range, [intensity, radius, scan])) if range.contains(&index) => {
+                    let mode = match command {
+                        Command::Image { path, .. } if path.ends_with("comp_direction_strip.dds") => 2.,
+                        Command::Image { path, .. } if path.ends_with("hitgradientleft.dds") => 4.,
+                        Command::Image { path, .. } if path.contains(r"\icons\mood\glow_messages_")
+                            && !path.ends_with("seperator_left.dds") => 5.,
+                        Command::Image { path, .. } if path.ends_with(r"\hud\hud_tick_mark.dds") => 6.,
+                        _ => 1.,
+                    };
+                    [*intensity, *radius, *scan / screen.1.max(1) as f32, mode]
+                }
+                _ => [0.; 4],
+            };
             self.clip = *clip;
             match command {
                 Command::Rect { rect, color } => {
@@ -420,7 +445,9 @@ impl UiRenderer {
                 }
                 Command::Image { rect, path, color, uv, angle } => {
                     if let Some(bind_group) = assets.image(path, device, queue, textures) {
-                        self.push_quad(bind_group, *rect, [uv[0], uv[1]], [uv[2], uv[3]], *color, canvas, false, *angle);
+                        // Le portrait de notification regarde le texte à sa droite.
+                        let (u0, u1) = if self.hud_fx[3] == 5. { (uv[2], uv[0]) } else { (uv[0], uv[2]) };
+                        self.push_quad(bind_group, *rect, [u0, uv[1]], [u1, uv[3]], *color, canvas, false, *angle);
                     }
                 }
                 Command::Text { rect, text, font, color, align, wrap, scale } => {
@@ -524,7 +551,12 @@ impl UiRenderer {
             &corners[..]
         };
         for &[x, y, u, v] in points {
-            self.vertices.push(UiVertex { position: ndc(x, y), uv: [u, v], color: linear, glyph });
+            let mut fx = self.hud_fx;
+            if fx[3] == 2.0 {
+                // Fraction de la fenêtre indépendante de la couture nord.
+                fx[3] += (x - rect.x) / rect.width;
+            }
+            self.vertices.push(UiVertex { position: ndc(x, y), uv: [u, v], color: linear, glyph, fx });
         }
 
         let start = self.indices.len() as u32;

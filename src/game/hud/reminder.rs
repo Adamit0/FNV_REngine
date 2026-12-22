@@ -11,7 +11,6 @@ type Key = (u32, i32);
 
 #[derive(Debug, Clone)]
 pub struct Reminder {
-    title: String,
     text: String,
     done: bool,
     left: f32,
@@ -33,6 +32,17 @@ impl Reminders {
     /// Les objectifs présents dans la sauvegarde ont déjà été annoncés.
     pub fn restore(&mut self, states: &HashMap<u32, QuestState>) {
         *self = Self { known: visible(states).collect(), ..Self::default() };
+    }
+
+    /// Le journal ne propose pas encore de sélection de quête. Pour les
+    /// objectifs ouverts, préférer la priorité de l'ESM puis le FormID.
+    pub fn targets<'a>(&self, esm: &'a EsmContents) -> impl Iterator<Item = u32> + 'a {
+        self.known.iter().filter_map(|(&(form, index), &done)| {
+            if done { return None; }
+            let quest = esm.quests.get(&form)?;
+            let objective = quest.objectives.iter().find(|o| o.index == index && !o.targets.is_empty())?;
+            Some(((std::cmp::Reverse(quest.priority), form, index), &objective.targets))
+        }).min_by_key(|(key, _)| *key).into_iter().flat_map(|(_, targets)| targets.iter().copied())
     }
 
     pub fn current(&self) -> Option<Reminder> {
@@ -62,16 +72,16 @@ impl Reminders {
             let (form, index) = key;
             let Some(q) = esm.quests.get(&form).filter(|q| !q.name.trim().is_empty()) else { continue };
             let Some(o) = q.objectives.iter().find(|o| o.index == index && !o.text.trim().is_empty()) else { continue };
-            changes.push((!done, std::cmp::Reverse(q.priority), key, q, o));
+            changes.push((!done, std::cmp::Reverse(q.priority), key, o));
         }
         // Une étape peut cocher un objectif et en ouvrir deux autres. Finir d'abord,
         // puis suivre la priorité du journal, indépendamment de l'ordre des tables.
         changes.sort_unstable_by_key(|&(open, priority, key, ..)| (open, priority, key));
-        for (open, _, key, q, o) in changes {
+        for (open, _, key, o) in changes {
             // Quatre secondes au moins pour lire, puis une seconde de fondu. Un long
             // paragraphe (jusqu'à 176 caractères en français) demande davantage de temps.
             let left = (o.text.chars().count() as f32 / 16.0).clamp(4.0, 12.0) + 1.0;
-            let reminder = Reminder { title: q.name.clone(), text: o.text.clone(), done: !open, left };
+            let reminder = Reminder { text: o.text.clone(), done: !open, left };
             if let Some((_, old)) = self.pending.iter_mut().find(|r| r.0 == key) {
                 *old = reminder;
             } else {
@@ -84,9 +94,7 @@ impl Reminders {
 /// Le cadre et les deux cases définis par le menu du jeu.
 pub(super) struct Panel {
     rect: TileId,
-    title: TileId,
     stages: TileId,
-    top: f32,
     text: TileId,
     empty: TileId,
     filled: TileId,
@@ -97,36 +105,28 @@ impl Panel {
         let rect = tiles.find(root, "QuestReminder")?;
         tiles.set(rect, "visible", false);
         let stages = tiles.find(rect, "QuestStages")?;
-        let top = tiles.num(stages, "y");
-        let title = tiles.instantiate(rect, "template_justify_left_text")?;
+        tiles.set(rect, "width", 520.);
         let text = tiles.instantiate(stages, "template_justify_left_text")?;
         let empty = tiles.instantiate(stages, "template_checkbox")?;
         let filled = tiles.instantiate(stages, "template_filled_checkbox")?;
-        // Les deux images ont des marges transparentes et des dimensions différentes.
-        // Les centrer sur la première ligne, même quand la consigne en occupe plusieurs.
-        let line = tiles.library.font(tiles.font_index(text)).map_or(32.0, |font| font.line_height);
-        tiles.set(stages, "x", line);
-        for icon in [empty, filled] {
-            tiles.set(icon, "x", -line);
-            tiles.set(icon, "y", 0.0);
-            tiles.set(icon, "width", line);
-            tiles.set(icon, "height", line);
-        }
-        Some(Self { rect, title, stages, top, text, empty, filled })
+        tiles.set(stages, "x", 22.);
+        tiles.set(empty, "y", 12.);
+        tiles.set(filled, "y", 7.);
+        tiles.set(stages, "y", 0.);
+        tiles.set(text, "wraplines", 6.);
+        Some(Self { rect, stages, text, empty, filled })
     }
 
     pub(super) fn update(&self, tiles: &mut Tiles, reminder: Option<&Reminder>, margin: [f32; 2]) {
         tiles.set(self.rect, "visible", reminder.is_some());
         let Some(r) = reminder else { return };
         let width = tiles.num(self.rect, "width");
-        tiles.set(self.rect, "x", tiles.screen().width - margin[0] - width);
-        tiles.set(self.rect, "y", margin[1] + 20.0);
-        tiles.set(self.title, "wrapwidth", width);
-        tiles.set(self.title, "string", r.title.as_str());
-        tiles.set(self.stages, "y", self.top.max(tiles.num(self.title, "height") + 4.0));
+        // ScreenShot3.bmp : une case et sa consigne à gauche, sans titre.
+        tiles.set(self.rect, "x", margin[0] - 14.);
+        tiles.set(self.rect, "y", margin[1] + 202.);
         tiles.set(self.text, "wrapwidth", width - tiles.num(self.stages, "x"));
         tiles.set(self.text, "string", r.text.as_str());
-        for (tile, show) in [(self.title, true), (self.text, true), (self.empty, !r.done), (self.filled, r.done)] {
+        for (tile, show) in [(self.text, true), (self.empty, !r.done), (self.filled, r.done)] {
             tiles.set(tile, "visible", show);
             tiles.set(tile, "alpha", r.left.min(1.0) * 255.0);
         }
@@ -150,6 +150,18 @@ mod tests {
         esm.quests.insert(2, Quest { name: String::new(), ..quest.clone() });
         esm.quests.insert(1, quest);
         (esm, HashMap::from([(1, QuestState::default()), (2, QuestState::default())]), Reminders::default())
+    }
+
+    #[test]
+    fn compass_follows_an_open_objective_and_forgets_it_on_completion() {
+        let (mut esm, mut states, mut reminders) = fixture();
+        esm.quests.get_mut(&1).unwrap().objectives[0].targets.push(123);
+        states.get_mut(&1).unwrap().objectives_displayed.insert(10);
+        reminders.restore(&states);
+        assert_eq!(reminders.targets(&esm).collect::<Vec<_>>(), [123]);
+        states.get_mut(&1).unwrap().objectives_completed.insert(10);
+        reminders.update(&esm, &states, 0.);
+        assert!(reminders.targets(&esm).next().is_none());
     }
 
     #[test]
@@ -208,7 +220,7 @@ mod tests {
         assert_eq!(reminders.current().unwrap().text, "Étape 20");
         reminders.update(&esm, &states, 5.0);
         let long = reminders.current().unwrap();
-        assert_eq!(long.title, title);
+        assert_eq!(long.text, "è".repeat(160));
         assert_eq!(long.left, 11.0);
         states.get_mut(&2).unwrap().objectives_displayed.clear();
         reminders.update(&esm, &states, 1.0);
@@ -227,7 +239,7 @@ mod tests {
         let root = tiles.load_menu("hud_main_menu.xml").unwrap();
         let panel = Panel::build(&mut tiles, root).unwrap();
         for done in [false, true] {
-            let r = Reminder { title: "Titre".into(), text: "Consigne".into(), done, left: 0.5 };
+            let r = Reminder { text: "Consigne".into(), done, left: 0.5 };
             panel.update(&mut tiles, Some(&r), [32.0; 2]);
             assert!(tiles.get(panel.rect, "visible").truthy());
             assert_eq!(tiles.get(panel.empty, "visible").truthy(), !done);

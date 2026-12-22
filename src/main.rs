@@ -1567,6 +1567,8 @@ struct App {
     lock_models: Option<locks::LockModels>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
+    hud_events: game::hud::Events,
+    notice_mood: game::hud::Mood,
     reminders: Reminders,
     /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
     hidden: HashSet<u32>,
@@ -1642,6 +1644,8 @@ impl App {
             picking: None,
             lock_models: None,
             notice: None,
+            hud_events: Default::default(),
+            notice_mood: Default::default(),
             reminders: Reminders::default(),
             hidden: HashSet::new(),
             discoveries: Default::default(),
@@ -1667,6 +1671,9 @@ impl App {
         };
 
         self.settings = render::world::game_settings(&vfs);
+        if let Some(dir) = preferences::directory().and_then(|p| p.parent().map(|dir| dir.to_owned())) {
+            self.settings.overlay_hud(formats::ini::Ini::load(dir.join("FalloutPrefs.ini")));
+        }
         renderer.load_interface(vfs.clone(), &self.settings);
         self.menu = Menu::new(Palette::from_settings(&self.settings));
 
@@ -1714,7 +1721,7 @@ impl App {
         let yaw = self.renderer.as_ref().map_or(0.0, |r| r.camera().yaw.to_degrees());
         // En vol, se repérer depuis la caméra. À la troisième personne, garder
         // les pieds du joueur, même si un mur rapproche la caméra de son dos.
-        let landmarks = if self.scene.here == 0 && self.world_loaded && self.menu.screen.world_runs() {
+        let mut landmarks = if self.scene.here == 0 && self.world_loaded && self.menu.screen.world_runs() {
             let at = match (self.player.mode, &self.renderer) {
                 (Mode::God, Some(r)) => r.camera().position,
                 _ => self.player.feet,
@@ -1725,6 +1732,7 @@ impl App {
         } else {
             Default::default()
         };
+        let enemy = self.hud_combat(&mut landmarks);
         let prompt = self.aimed.as_ref().map(|target| Prompt {
             verb: target.verb.clone(),
             name: target.name.clone(),
@@ -1736,6 +1744,14 @@ impl App {
             let age = since.elapsed().as_secs_f32();
             (age < 4.0).then(|| Message { text: text.clone(), alpha: (4.0 - age).min(1.0) })
         });
+        let hits = self.hud_events.hits();
+        let mood = if message.is_some() {
+            self.notice_mood
+        } else if !hits.is_empty() {
+            game::hud::Mood::Pain
+        } else {
+            game::hud::Mood::Neutral
+        };
         let message = match message {
             None if !self.talk_menu_open() && !self.console.open => self.script_notices.current(),
             _ => message,
@@ -1746,8 +1762,17 @@ impl App {
             (radio.tuned.is_some() && !radio.caption.is_empty() && dialog.is_none())
                 .then(|| radio.caption.clone())
         });
+        let player = self.scene.machine.player();
+        let drawn = player.weapon_out && self.scene.contents.weapons.contains_key(&player.weapon);
         HudState {
             landmarks,
+            hide_reticle: !self.in_control() || self.console.open || message_box.is_some() || name_entry.is_some(),
+            mood,
+            enemy,
+            location: self.hud_events.location(),
+            hits,
+            xp: None,
+            weapon_condition: drawn.then_some(1.),
             prompt,
             health: [self.character.health, self.character.max_health],
             action_points: [self.character.action_points, self.character.action_points],
@@ -1761,7 +1786,7 @@ impl App {
             machine: self.vigor.is_some() || self.mirror.is_some(),
             choice: self.choice_view(),
             reflectron: self.reflectron_view(),
-            ammo: self.ammo_readout(),
+            ammo: if drawn { self.ammo_readout() } else { None },
         }
     }
 
@@ -1781,6 +1806,7 @@ impl App {
             } else if self.menu.radio.tuned == Some(s.form) {
                 self.menu.radio.tune(&mut self.audio, None);
                 let lost = esm.text("sRadioSignalLost", "%s - signal perdu.").replace("%s", &s.name);
+                self.notice_mood = game::hud::Mood::Sad;
                 self.notice = Some((lost, Instant::now()));
             }
         }
@@ -1999,6 +2025,7 @@ impl App {
             self.audio.stop_voice(id);
         }
         self.reminders = Reminders::default();
+        self.hud_events = game::hud::Events::new(&self.scene.contents, &self.opts.world.worldspace);
         if self.restore_save() {
             self.reminders.restore(self.scene.machine.quests());
             return;
@@ -2623,6 +2650,7 @@ impl App {
             false => format!("{name} {added}."),
         };
         self.console.print(message.clone());
+        self.notice_mood = game::hud::Mood::Happy;
         self.notice = Some((message, Instant::now()));
     }
 
@@ -3289,6 +3317,9 @@ impl App {
         if running && self.notice.as_ref().is_none_or(|(_, since)| since.elapsed().as_secs() >= 4) {
             self.script_notices.advance(dt);
         }
+        if running {
+            self.hud_events.tick(dt);
+        }
         let moves = running && self.in_control();
         if moves {
             self.saves.tick(dt);
@@ -3453,7 +3484,7 @@ impl App {
                 )
                 && let Some(name) = self.scene.contents.names.get(&form)
             {
-                self.notice = Some((name.clone(), Instant::now()));
+                self.hud_events.discover(name.clone());
             }
             if self.wake.is_some() {
                 self.update_wake_camera();

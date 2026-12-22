@@ -56,11 +56,18 @@ impl SystemColors {
             };
             Color::rgb8(channel("Red", fallback.0), channel("Green", fallback.1), channel("Blue", fallback.2))
         };
+        // Les deux préférences sont des entiers RVBA, parfois trop grands
+        // pour un i32. Le passage par un flottant perdrait des bits.
+        let packed = |key| {
+            let raw = settings.get("Interface", key)?.parse::<u32>().ok()?;
+            let [r, g, b, _] = raw.to_be_bytes();
+            Some(Color::rgb8(r, g, b))
+        };
         Self {
-            hud_main: color("HUDMain", (26, 255, 128)),
+            hud_main: packed("uHUDColor").unwrap_or_else(|| color("HUDMain", (26, 255, 128))),
             hud_alt: color("HUDAlt", (255, 67, 42)),
             terminal: color("Terminal", (33, 231, 121)),
-            pipboy: color("Pipboy", (26, 255, 128)),
+            pipboy: packed("uPipboyColor").unwrap_or_else(|| color("Pipboy", (26, 255, 128))),
             main_menu: color("MainMenu", (199, 255, 165)),
             system: color("System", (26, 255, 128)),
         }

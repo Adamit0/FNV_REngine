@@ -21,9 +21,28 @@ struct Place {
 /// À trois cellules, six autres lieux au plus autour des 183 repères actifs de la
 /// carte de base. Garder les huit plus proches entre deux lieux, sans allouer par image.
 #[derive(Debug, Clone, Default)]
-pub struct Landmarks([Option<Place>; LIMIT]);
+pub struct Landmarks {
+    places: [Option<Place>; LIMIT],
+    threats: [Option<f32>; LIMIT],
+    quest: Option<f32>,
+}
 
 impl Landmarks {
+    pub fn copy_targets(&mut self, other: &Self) {
+        self.threats = other.threats;
+        self.quest = other.quest;
+    }
+
+    pub fn hostile(&mut self, bearing: f32) {
+        if let Some(slot) = self.threats.iter_mut().find(|x| x.is_none()) {
+            *slot = Some(bearing);
+        }
+    }
+
+    pub fn objective(&mut self, bearing: f32) {
+        self.quest = Some(bearing);
+    }
+
     pub fn nearby(
         esm: &EsmContents,
         world: &str,
@@ -43,12 +62,12 @@ impl Landmarks {
                 continue;
             }
             let distance = d2.sqrt();
-            let slot = places.0.partition_point(|p| p.is_some_and(|p| p.distance <= distance));
-            if slot == places.0.len() {
+            let slot = places.places.partition_point(|p| p.is_some_and(|p| p.distance <= distance));
+            if slot == places.places.len() {
                 continue;
             }
-            places.0[slot..].rotate_right(1);
-            places.0[slot] = Some(Place {
+            places.places[slot..].rotate_right(1);
+            places.places[slot] = Some(Place {
                 bearing: dx.atan2(dy).to_degrees(),
                 distance,
                 known: m.visible || known.contains(&m.form),
@@ -62,11 +81,15 @@ pub(super) struct Compass {
     window: TileId,
     icons: Vec<TileId>,
     unknown: String,
+    threats: Vec<TileId>,
+    quest: Option<TileId>,
 }
 
 impl Compass {
     pub(super) fn build(tiles: &mut Tiles, parent: TileId) -> Option<Self> {
         let window = tiles.instantiate(parent, "template_compass_window")?;
+        tiles.set(window, "x", 15.);
+        tiles.set(window, "y", 67.);
         tiles.set(window, "tile", true);
         tiles.set(window, "clipwindow", true);
         let mut icons = Vec::new();
@@ -82,7 +105,23 @@ impl Compass {
                 icons.push(icon);
             }
         }
-        Some(Self { window, icons, unknown })
+        let threats = (0..LIMIT).filter_map(|_| {
+            let id = tiles.instantiate(window, "compass_npc_icon")?;
+            tiles.set(id, "systemcolor", super::HUD_ALT);
+            tiles.set(id, "y", 12.);
+            tiles.set(id, "height", 22.);
+            tiles.set(id, "width", 22.);
+            tiles.set(id, "clips", true);
+            Some(id)
+        }).collect();
+        let quest = tiles.instantiate(window, "template_compass_icon_quest");
+        if let Some(id) = quest {
+            tiles.set(id, "width", 36.);
+            tiles.set(id, "height", 44.);
+            tiles.set(id, "y", 38.);
+            tiles.set(id, "clips", false);
+        }
+        Some(Self { window, icons, unknown, threats, quest })
     }
 
     pub(super) fn update(&self, tiles: &mut Tiles, heading: f32, places: &Landmarks) {
@@ -91,7 +130,22 @@ impl Compass {
         let anchor = POINTER - tiles.num(self.window, "x");
         let centre = heading.rem_euclid(360.0) / 360.0 * strip;
         tiles.set(self.window, "cropoffsetx", (centre - anchor).rem_euclid(strip));
-        for (&icon, place) in self.icons.iter().zip(&places.0) {
+        for (&id, &bearing) in self.threats.iter().zip(&places.threats) {
+            let x = bearing.and_then(|b| offset(b, heading, strip, window, anchor));
+            tiles.set(id, "visible", x.is_some());
+            if let Some(x) = x {
+                tiles.set(id, "_Heading", x - 9.);
+            }
+        }
+        if let Some(id) = self.quest {
+            tiles.set(id, "visible", places.quest.is_some());
+            if let Some(b) = places.quest {
+                let delta = (b - heading + 180.).rem_euclid(360.) - 180.;
+                let x = (anchor + delta * strip / 360.).clamp(16., (window - 55.).max(16.));
+                tiles.set(id, "_Heading", x - 11.);
+            }
+        }
+        for (&icon, place) in self.icons.iter().zip(&places.places) {
             let x = place.and_then(|p| offset(p.bearing, heading, strip, window, anchor));
             tiles.set(icon, "visible", x.is_some());
             if let (Some(x), Some(p)) = (x, place) {
@@ -162,7 +216,7 @@ mod tests {
         ];
         let known = HashSet::from([2]);
         let places = Landmarks::nearby(&esm, "EST", [0.; 3], &HashSet::from([4]), &known);
-        let all: Vec<_> = places.0.into_iter().flatten().map(|p| (p.bearing, p.known)).collect();
+        let all: Vec<_> = places.places.into_iter().flatten().map(|p| (p.bearing, p.known)).collect();
         assert_eq!(all, [(0., false), (90., true), (180., true)]);
         assert_eq!(known.len(), 1);
     }
@@ -180,7 +234,7 @@ mod tests {
         let icon = compass.icons[0];
         let mut places = Landmarks::default();
         for known in [false, true, false] {
-            places.0[0] = Some(Place { bearing: 90.0, distance: 1000.0, known });
+            places.places[0] = Some(Place { bearing: 90.0, distance: 1000.0, known });
             compass.update(&mut tiles, 90.0, &places);
             assert!(tiles.get(icon, "visible").truthy());
             assert!(tiles.num(icon, "filewidth") > 0.0);

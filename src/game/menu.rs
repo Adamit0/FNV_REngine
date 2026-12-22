@@ -35,30 +35,32 @@ pub struct Palette {
     /// Marges de sécurité (`iSafeZoneX` / `iSafeZoneY`), en unités d'interface : `screen()`
     /// les expose aux écrans sous les noms `cropx` et `cropy`.
     pub safe_zone: [f32; 2],
+    wide: [f32; 2],
+    opacity: f32,
+    crosshair: bool,
+    hud_fx: [f32; 3],
 }
 
 impl Palette {
     pub fn from_settings(settings: &Ini) -> Self {
-        let color = |name: &str, fallback: (u8, u8, u8)| {
-            let channel = |suffix: &str, default: u8| {
-                settings
-                    .float("Interface", &format!("iSystemColor{name}{suffix}"), default as f32)
-                    .clamp(0.0, 255.0) as u8
-            };
-            Color::rgb8(
-                channel("Red", fallback.0),
-                channel("Green", fallback.1),
-                channel("Blue", fallback.2),
-            )
+        let setting = |section, key, fallback, max| {
+            let v = settings.float(section, key, fallback);
+            if v.is_finite() { v.clamp(0.0, max) } else { fallback }
         };
-
+        let zone = |key, fallback| setting("Interface", key, fallback, 100.0);
+        let safe_zone = [zone("iSafeZoneX", 15.0), zone("iSafeZoneY", 15.0)];
         Self {
-            pipboy: color("Pipboy", (26, 255, 128)),
-            background_opacity: settings.float("Interface", "fMenuBackgroundOpacity", 0.76).clamp(0.0, 1.0),
-            safe_zone: [
-                settings.float("Interface", "iSafeZoneX", 15.0).clamp(0.0, 100.0),
-                settings.float("Interface", "iSafeZoneY", 15.0).clamp(0.0, 100.0),
+            pipboy: SystemColors::from_settings(settings).pipboy,
+            safe_zone,
+            wide: [zone("iSafeZoneXWide", safe_zone[0]), zone("iSafeZoneYWide", safe_zone[1])],
+            opacity: setting("Interface", "fHudOpacity", 1.0, 1.0),
+            crosshair: settings.float("GamePlay", "bCrossHair", 1.0) != 0.0,
+            hud_fx: [
+                setting("InterfaceFX", "fBlurIntensityHUD", 1.2, 4.0),
+                setting("InterfaceFX", "fBlurRadiusHUD", 2.0, 6.0),
+                setting("InterfaceFX", "fScanlineFrequencyHUD", 0.0, 960.0),
             ],
+            background_opacity: settings.float("Interface", "fMenuBackgroundOpacity", 0.76).clamp(0.0, 1.0),
         }
     }
 }
@@ -513,7 +515,7 @@ impl Menu {
         let canvas = Rect::new(0.0, 0.0, width, height);
         let entries = self.entries(esm);
         let opacity = self.palette.background_opacity;
-        let crop = self.palette.safe_zone;
+        let crop = if width > height * (4.0 / 3.0) { self.palette.wide } else { self.palette.safe_zone };
         let screen = self.screen;
         let movie_size = self.movie_size;
         let selected = self.selected;
@@ -549,7 +551,13 @@ impl Menu {
                 // l'écran, là où sont les jauges.
                 if let Some(hud) = interface.hud.as_ref().filter(|_| hud_state.dialog.is_none() && !hud_state.machine && hud_state.choice.is_none()) {
                     hud.update(tiles, hud_state);
-                    tiles.draw(hud.root, list, &colors, Placement::default());
+                    if let Some(rect) = hud.reticle_rect {
+                        tiles.set(rect, "visible", self.palette.crosshair && !hud_state.hide_reticle);
+                    }
+                    let placement = Placement { alpha: self.palette.opacity, ..Placement::default() };
+                    list.with_hud(self.palette.hud_fx, |list| {
+                        tiles.draw(hud.root, list, &colors, placement);
+                    });
                 }
                 if let (Some(view), Some(dialog)) = (&hud_state.dialog, interface.dialog.as_mut()) {
                     dialog.update(tiles, view);
@@ -871,6 +879,23 @@ mod tests {
         assert_eq!(palette.pipboy, Color::rgb8(10, 20, 30));
         // Non déclarée : l'opacité du voile reste celle du jeu.
         assert_eq!(palette.background_opacity, 0.76);
+    }
+
+    #[test]
+    fn hud_preferences_are_packed_rgba_and_keep_independent_fallbacks() {
+        let mut ini = Ini::parse("[Interface]\niSystemColorHUDMainRed=38\niSystemColorPipboyBlue=7");
+        let base = SystemColors::from_settings(&ini);
+        assert_eq!(base.hud_main, Color::rgb8(38, 255, 128));
+        assert_eq!(Palette::from_settings(&ini).pipboy, Color::rgb8(26, 255, 7));
+        ini.overlay_hud(Ini::parse("[Interface]\nuHUDColor=4290134783\nuPipboyColor=16909311\niSystemColorHUDAltRed=1\niSafeZoneXWide=42"));
+        let colors = SystemColors::from_settings(&ini);
+        assert_eq!(colors.hud_main, Color::rgb8(255, 182, 66));
+        assert_eq!(colors.pipboy, Color::rgb8(1, 2, 3));
+        assert_eq!(colors.hud_alt, base.hud_alt);
+        let p = Palette::from_settings(&ini);
+        assert_eq!(p.pipboy, colors.pipboy);
+        assert_eq!(p.wide, [42., 15.]);
+        assert_eq!(p.safe_zone, [15., 15.]);
     }
 
     /// La navigation saute les entrées éteintes, dans les deux sens, et boucle.
