@@ -68,7 +68,8 @@ impl App {
             for (part, position, point) in bones {
                 let Some(distance) = self.visible_distance(eye, position) else { continue };
                 let chance = aim.as_ref().map(|a| a.estimate(&mut self.scene.machine, form, part, distance));
-                limbs.push(Limb { name: part.name.clone(), kind: part.kind, point, chance });
+                let condition = self.scene.machine.limb(form, u32::from(part.value)) / 100.;
+                limbs.push(Limb { name: part.name.clone(), kind: part.kind, point, chance, condition });
             }
             let health = self.scene.machine.health_fraction(form);
             targets.push(Target { form, name, health, limbs });
@@ -195,7 +196,7 @@ mod tests {
                 form: 42,
                 name: String::new(),
                 health: 1.,
-                limbs: vec![Limb { name: String::new(), kind: 0, point: [0.5, 0.5], chance: Some(50) }],
+                limbs: vec![Limb { name: String::new(), kind: 0, point: [0.5, 0.5], chance: Some(50), condition: 1. }],
             }])
         };
         for close in [KeyCode::KeyV, KeyCode::Escape, KeyCode::Tab] {

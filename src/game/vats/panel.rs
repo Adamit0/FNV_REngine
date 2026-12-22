@@ -75,6 +75,7 @@ impl Panel {
             t.set(label, "depth", if selected { 4. } else { 1. });
             t.set(label, "_LimbName", limb.name.as_str());
             t.set(label, "_LimbNameVisible", selected);
+            t.set(label, "_MeterPercent", limb.condition);
             t.set(label, "string", limb.chance.map_or_else(|| "--".into(), |n| format!("~{n}%")));
             // Dans les entités actuelles, &up; et &left; valent tous deux 1.
             // Donner explicitement le numéro du séparateur attendu par le XML.
@@ -161,6 +162,7 @@ mod tests {
             kind,
             point: [x, 0.5],
             chance: Some(73),
+            condition: if form == 1 { 1. } else if kind == 1 { 0. } else { 0.25 },
         });
         Target { form, name: "Voyageur".into(), health: 0.5, limbs: limbs.into() }
     }
@@ -206,6 +208,13 @@ mod tests {
                 t.set_screen(ScreenInfo { width, height, crop: [15., 15.] });
                 list.clear();
                 panel.draw(&mut t, &mut list, &SystemColors::default(), &state, &mut view);
+                // Les repères sont réutilisés. En changeant de cible, la tête
+                // vide et le tronc blessé ne doivent pas passer à l'autre acteur.
+                for (i, &label) in panel.labels.iter().enumerate() {
+                    let meter = t.find(label, "meter").unwrap();
+                    let expected = if form == 1 { 1. } else if i == 0 { 0. } else { 0.25 };
+                    assert_eq!(t.num(meter, "_Value"), expected);
+                }
                 let texts: Vec<_> = list
                     .commands()
                     .filter_map(|cmd| match cmd {
