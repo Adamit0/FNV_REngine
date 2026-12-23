@@ -22,6 +22,7 @@ struct Loading {
 #[derive(Debug, Clone, PartialEq)]
 struct Magazine {
     weapon: u32,
+    /// Combien de cartouches de son inventaire il peut tirer avant de recharger.
     left: u32,
     loading: Option<Loading>,
 }
@@ -90,11 +91,14 @@ impl App {
     /// Prépare l'arme que tient `actor`, et fait avancer son rechargement. Rend `true` s'il peut tirer.
     pub(crate) fn tick_magazine(&mut self, actor: u32, weapon: u32, dt: f32) -> bool {
         let contents = self.scene.contents.clone();
-        let Some(record) = contents.weapons.get(&weapon).filter(|w| w.clip > 0) else { return true };
+        let Some(record) = contents.weapons.get(&weapon).filter(|w| w.clip > 0) else {
+            self.hostiles.magazines.held.remove(&actor);
+            return true;
+        };
         if self.hostiles.magazines.held.get(&actor).is_none_or(|m| m.weapon != weapon) {
             let left = self.supply(actor, weapon, record.clip);
             self.hostiles.magazines.held.insert(actor, Magazine { weapon, left, loading: None });
-            if left == 0 {
+            if left < record.ammo_use.max(1) {
                 self.run_dry(actor, weapon);
                 return false;
             }
@@ -113,8 +117,35 @@ impl App {
         !self.hostiles.magazines.loading(actor)
     }
 
+    /// Retirer les cartouches au départ du tir, jamais en préparant l'arme.
+    /// Le contenu du sac survit aux fins de combat et aux sauvegardes, le chargeur non.
+    pub(crate) fn take_rounds(&mut self, actor: u32, weapon: u32) -> bool {
+        let Some(record) = self.scene.contents.weapons.get(&weapon) else { return true };
+        let (needed, ammo) = (record.ammo_use.max(1), record.ammo);
+        if record.clip > 0 && self.hostiles.magazines.held.get(&actor).is_none_or(|m| {
+            m.weapon != weapon || m.loading.is_some() || m.left < needed
+        }) {
+            return false;
+        }
+        if !record.spends_ammo || ammo == 0 {
+            return true;
+        }
+        // Le tirage initial du sac a eu lieu au chargement, sauf pour les armes sans chargeur.
+        let held = if record.clip == 0 {
+            self.supply(actor, weapon, needed)
+        } else {
+            self.scene.machine.content(actor, &[]).get(&ammo).copied().unwrap_or(0).max(0) as u32
+        };
+        if held < needed {
+            self.run_dry(actor, weapon);
+            return false;
+        }
+        self.scene.machine.use_up(actor, &[], ammo, 0, needed as i32);
+        true
+    }
+
     /// Un tir vient de partir, dont le geste dure `recoil` : l'arme vide se recharge à sa suite.
-    pub(crate) fn spend_shot(&mut self, actor: u32, weapon: u32, recoil: f32) {
+    pub(crate) fn after_shot(&mut self, actor: u32, weapon: u32, recoil: f32) {
         let contents = self.scene.contents.clone();
         let Some(record) = contents.weapons.get(&weapon) else { return };
         let Some(magazine) = self.hostiles.magazines.held.get_mut(&actor) else { return };
@@ -122,13 +153,14 @@ impl App {
         if magazine.left >= record.ammo_use.max(1) {
             return;
         }
-        let missing = record.clip - magazine.left.min(record.clip);
-        let found = self.supply(actor, weapon, missing);
-        if found == 0 {
+        // Le fond du chargeur est déjà compris dans le total porté.
+        let total = self.supply(actor, weapon, record.clip);
+        if total < record.ammo_use.max(1) {
             return self.run_dry(actor, weapon);
         }
         let Some(magazine) = self.hostiles.magazines.held.get_mut(&actor) else { return };
-        magazine.left += found;
+        let found = total - magazine.left;
+        magazine.left = total;
         println!("[Combat] {actor:08X} recharge ({found} coups).");
         let rounds = if one_by_one(record.reload_anim) { found } else { 1 };
         magazine.loading = Some(Loading { left: recoil, open: false, rounds });
@@ -143,7 +175,8 @@ impl App {
         // Le même tirage que celui qui lui a mis cette arme en main.
         let dealt = owner.inventory.iter().flat_map(|&item| contents.unroll_item(item, actor));
         let dealt = dealt.filter(|&item| item == record.ammo).count() as i32;
-        self.scene.machine.use_up(actor, &owner.stock, record.ammo, dealt, wanted as i32).max(0) as u32
+        let held = self.scene.machine.carried(actor, &owner.stock, record.ammo, dealt);
+        wanted.min(held.max(0) as u32)
     }
 
     /// Plus rien à tirer : il prendra une autre arme, ou ses poings.
@@ -158,6 +191,94 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHOOTER: u32 = 0x701;
+    const GUN: u32 = 0x702;
+    const AMMO: u32 = 0x703;
+
+    fn armed(stock: i32, clip: u32, ammo_use: u32, finite: bool) -> App {
+        use crate::formats::esm::{Actor, EsmContents, Weapon};
+        let mut data = EsmContents::default();
+        data.bases.insert(SHOOTER, 0x704);
+        let stock = if stock > 0 { vec![(AMMO, stock)] } else { Vec::new() };
+        data.actors.insert(0x704, Actor { stock, ..Default::default() });
+        data.weapons.insert(GUN, Weapon { ammo: AMMO, clip, ammo_use, spends_ammo: finite, ..Default::default() });
+        let mut app = App::new(crate::Options::default());
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app
+    }
+
+    fn remaining(app: &mut App) -> i32 {
+        app.scene.machine.content(SHOOTER, &[]).get(&AMMO).copied().unwrap_or(0)
+    }
+
+    #[test]
+    fn ammunition_survives_the_fight_and_the_save_except_for_shots_fired() {
+        let mut app = armed(5, 5, 1, true);
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert_eq!(remaining(&mut app), 5, "préparer l'arme ne tire rien");
+        assert!(app.take_rounds(SHOOTER, GUN));
+        app.after_shot(SHOOTER, GUN, 0.);
+        let saved = serde_json::to_string(&app.scene.machine.snapshot()).unwrap();
+        app.hostiles.magazines.forget(&HashSet::new());
+        assert_eq!(remaining(&mut app), 4);
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert_eq!(remaining(&mut app), 4);
+        app.hostiles.magazines.forget(&HashSet::new());
+        app.scene.machine = crate::game::script::Machine::load(&app.scene.contents);
+        app.scene.machine.restore(serde_json::from_str(&saved).unwrap());
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert_eq!(app.hostiles.magazines.held[&SHOOTER].left, 4);
+        assert_eq!(app.scene.machine.take_from(SHOOTER, AMMO, 99), 4);
+        assert!(!app.take_rounds(SHOOTER, GUN), "le sac a été vidé");
+    }
+
+    #[test]
+    fn a_short_stack_never_pays_for_a_whole_shot() {
+        let mut app = armed(1, 3, 2, true);
+        assert!(!app.tick_magazine(SHOOTER, GUN, 0.));
+        assert!(app.hostiles.magazines.dry.contains(&(SHOOTER, GUN)));
+        assert_eq!(remaining(&mut app), 1);
+    }
+
+    #[test]
+    fn a_partial_reload_counts_the_round_already_in_the_gun_once() {
+        let mut app = armed(5, 3, 2, true);
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert!(app.take_rounds(SHOOTER, GUN));
+        app.after_shot(SHOOTER, GUN, 0.);
+        assert_eq!(remaining(&mut app), 3);
+        assert!(!app.take_rounds(SHOOTER, GUN), "il recharge");
+        assert!(!app.tick_magazine(SHOOTER, GUN, 1.));
+        assert!(!app.tick_magazine(SHOOTER, GUN, 1.));
+        assert!(app.tick_magazine(SHOOTER, GUN, 1.));
+        assert!(app.take_rounds(SHOOTER, GUN));
+        app.after_shot(SHOOTER, GUN, 0.);
+        assert!(app.hostiles.magazines.dry.contains(&(SHOOTER, GUN)));
+        assert_eq!(remaining(&mut app), 1);
+    }
+
+    #[test]
+    fn a_clipless_weapon_still_uses_its_finite_supply() {
+        let mut app = armed(2, 0, 2, true);
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert!(app.take_rounds(SHOOTER, GUN));
+        app.after_shot(SHOOTER, GUN, 0.);
+        assert_eq!(remaining(&mut app), 0);
+        assert!(!app.take_rounds(SHOOTER, GUN));
+        assert!(app.hostiles.magazines.dry.contains(&(SHOOTER, GUN)));
+    }
+
+    #[test]
+    fn unlimited_rounds_still_need_a_reload() {
+        let mut app = armed(0, 1, 1, false);
+        assert!(app.tick_magazine(SHOOTER, GUN, 0.));
+        assert!(app.take_rounds(SHOOTER, GUN));
+        app.after_shot(SHOOTER, GUN, 0.);
+        assert!(app.hostiles.magazines.loading(SHOOTER));
+        assert!(!app.hostiles.magazines.dry.contains(&(SHOOTER, GUN)));
+    }
 
     #[test]
     fn a_pump_gun_is_fed_shell_by_shell() {
