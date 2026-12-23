@@ -1266,6 +1266,14 @@ impl Crowd {
         true
     }
 
+    /// Lui donne une occupation, qui vaut jusqu'à la prochaine consigne ou jusqu'à [`Crowd::resume`].
+    pub fn occupy(&mut self, reference: u32, errand: Errand) {
+        if let Some(number) = self.people.iter().position(|p| p.reference == reference && reference != 0) {
+            self.leave_seat(number);
+            self.people[number].direct(errand);
+        }
+    }
+
     /// Combien d'habitants ont une occupation qui les fait bouger.
     pub fn busy(&self) -> usize {
         self.people.iter().filter(|p| p.duties.iter().any(|d| d.errand != Errand::Still)).count()

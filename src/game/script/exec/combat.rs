@@ -295,7 +295,7 @@ impl Machine {
     }
 
     fn apply_damage(&mut self, target: u32, attacker: u32, damage: f32) -> f32 {
-        if damage <= 0. || target == self.player_form || self.max_health(target).is_none() {
+        if damage <= 0. || target == self.player_form || self.is_ghost(target) || self.max_health(target).is_none() {
             return 0.;
         }
         let threshold = self.facts_of(target).map_or(0., |f| f.threshold);
@@ -342,7 +342,9 @@ impl Machine {
     /// `actor` se met à attaquer `target`. Le bloc `OnStartCombat` de son script part la
     /// première fois, pas quand il change de cible.
     pub fn start_combat(&mut self, actor: u32, target: u32) {
-        if actor == target || actor == self.player_form || target == 0 || !self.can_act(actor) || !self.can_target(target) {
+        if actor == target || actor == self.player_form || target == 0 || !self.can_act(actor) || !self.can_target(target)
+            || self.is_restrained(actor)
+        {
             return;
         }
         match self.combat.fighting.insert(actor, target) {
@@ -387,7 +389,7 @@ impl Machine {
         let Some(actor) = self.facts_of(target) else {
             return;
         };
-        if actor.essential {
+        if self.is_essential(target) {
             self.combat.health.insert(target, 1.);
             self.combat_log(format!("{target:08X} est essentiel, maintenu à 1 PV."));
             return;
@@ -401,6 +403,7 @@ impl Machine {
             self.effects.push(Effect::Crime(super::Crime::Killing { victim: target, murder, aware }));
         }
         self.combat.health.insert(target, 0.);
+        self.count_death(target, killer);
         // Un mort ne se bat plus ; ceux qui le visaient s'en rendront compte à leur tour.
         self.combat.fighting.remove(&target);
         self.combat.deaths.push_back((target, killer, murder));

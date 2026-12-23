@@ -88,6 +88,7 @@ mod formats;
 mod game;
 mod growth;
 mod render;
+mod orders;
 mod play;
 mod options;
 mod preferences;
@@ -1666,6 +1667,8 @@ struct App {
     seated: Option<(u32, [f32; 3])>,
     /// Où les quêtes ont envoyé chaque personnage, par référence.
     directed: HashMap<u32, play::Directed>,
+    /// Ceux qu'un script commande, et l'ordre qu'ils suivent ; 0 pour qui est retenu sur place.
+    held: HashMap<u32, u32>,
     /// L'heure pleine à laquelle les paquets ont été choisis.
     routine_hour: f32,
     /// Le temps avant qu'un voisin du joueur réexamine ses paquets, et le rang du dernier.
@@ -1752,6 +1755,7 @@ impl App {
             vigor_machine: None,
             seated: None,
             directed: HashMap::new(),
+            held: HashMap::new(),
             routine_hour: f32::NAN,
             routine_wait: 0.0,
             routine_turn: 0,
@@ -2221,6 +2225,7 @@ impl App {
         self.name_entry = None;
         self.seated = None;
         self.directed.clear();
+        self.held.clear();
         self.greeted.clear();
         self.passing = Default::default();
         self.chatter = Default::default();
@@ -3458,7 +3463,9 @@ impl App {
         };
         self.console.print(format!(
             "« {title} » — {}, étape {} sur {} connue(s){}.",
-            if state.completed {
+            if state.failed {
+                "échouée"
+            } else if state.completed {
                 "terminée"
             } else if state.running {
                 "en cours"
@@ -4424,7 +4431,9 @@ impl ApplicationHandler for App {
             // Une partie neuve se joue pour de bon avant la capture, quête comprise : elle montre
             // où en est la scène de Doc après `--avance` secondes.
             let talking = self.dialogue.as_ref().is_some_and(|d| d.current.is_some());
-            if self.opts.screenshot.is_some() && (self.wake.is_some() || talking) {
+            // De même quand une étape de quête vient d'envoyer quelqu'un quelque part.
+            let ordered = !self.held.is_empty();
+            if self.opts.screenshot.is_some() && (self.wake.is_some() || talking || ordered) {
                 const STEP: f32 = 1.0 / 30.0;
                 for _ in 0..(self.opts.advance / STEP).round() as usize {
                     self.frame(STEP);

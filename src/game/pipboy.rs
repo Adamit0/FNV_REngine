@@ -157,7 +157,7 @@ impl Carried<'_> {
                     .to_string();
                 Some(QuestLine {
                     name: quest.name.clone(),
-                    completed: state.completed,
+                    completed: state.over(),
                     objectives,
                     log,
                     priority: quest.priority,
@@ -1411,12 +1411,13 @@ mod tests {
                 name: "Encore un effort".into(),
                 script: 0,
                 start_enabled: true,
+                repeats: false,
                 priority: 50,
                 delay: 5.0,
                 stages: vec![
                     QuestStage {
                         index: 10,
-                        entries: vec![QuestLogEntry { text: "Le doc m'a recousu.".into(), result: String::new(), completes: false, fails: false }],
+                        entries: vec![QuestLogEntry { text: "Le doc m'a recousu.".into(), result: String::new(), completes: false, fails: false, conditions: Vec::new() }],
                     },
                     QuestStage { index: 20, entries: vec![] },
                 ],

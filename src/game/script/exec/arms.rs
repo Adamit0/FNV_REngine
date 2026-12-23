@@ -10,6 +10,7 @@ use super::super::func::Func;
 use super::Value;
 use super::super::parse::Event;
 use super::Machine;
+use super::bag::Fate;
 
 impl Machine {
     /// Équipe une arme du sac, ou range celle qu'on tient avec 0.
@@ -18,7 +19,11 @@ impl Machine {
     /// autre, et c'est ce que fait le jeu.
     pub fn equip_weapon(&mut self, weapon: u32) {
         self.unload();
-        self.player.weapon = weapon;
+        let before = std::mem::replace(&mut self.player.weapon, weapon);
+        if before != weapon {
+            self.note_item(Fate::Unequipped, before, self.player_form, 1);
+            self.note_item(Fate::Equipped, weapon, self.player_form, 1);
+        }
         self.player.weapon_out = weapon != 0;
     }
 
@@ -38,14 +43,29 @@ impl Machine {
             return false;
         }
         let specs = &self.armor_specs;
-        self.player.worn.retain(|worn| *worn != item && specs.get(worn).is_some_and(|s| s.0 & slots == 0));
-        self.player.worn.insert(0, item);
+        let mut worn = std::mem::take(&mut self.player.worn);
+        let already = worn.contains(&item);
+        let off: Vec<u32> = worn
+            .extract_if(.., |worn| *worn == item || specs.get(worn).is_none_or(|s| s.0 & slots != 0))
+            .filter(|&off| off != item)
+            .collect();
+        worn.insert(0, item);
+        self.player.worn = worn;
+        for off in off {
+            self.note_item(Fate::Unequipped, off, self.player_form, 1);
+        }
+        if !already {
+            self.note_item(Fate::Equipped, item, self.player_form, 1);
+        }
         true
     }
 
     /// Retire un vêtement. Il reste dans le sac.
     pub fn take_off(&mut self, item: u32) {
-        self.player.worn.retain(|&worn| worn != item);
+        if self.player.worn.contains(&item) {
+            self.player.worn.retain(|&worn| worn != item);
+            self.note_item(Fate::Unequipped, item, self.player_form, 1);
+        }
     }
 
     /// Le seuil de dégâts du joueur : la somme de ce qu'il porte, de ses aptitudes et des drogues.

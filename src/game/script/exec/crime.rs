@@ -204,7 +204,7 @@ impl Machine {
         self.law.reputations.get(&reputation).map_or((0, 0), |community| standing_in(community, held))
     }
 
-    fn write_reputation(&mut self, reputation: u32, fame: bool, value: f32) {
+    pub(super) fn write_reputation(&mut self, reputation: u32, fame: bool, value: f32) {
         let before = self.standing(reputation);
         let entry = self.player.reputation.entry(reputation).or_default();
         let slot = if fame { &mut entry.0 } else { &mut entry.1 };
@@ -310,6 +310,11 @@ impl Machine {
             true => ENEMY,
             false => self.regard(&[(faction, 0)], &self.ranks_of(self.player_form)),
         }
+    }
+
+    /// Ce que les factions de l'un pensent de celles de l'autre.
+    pub(super) fn opinion(&self, one: u32, other: u32) -> u32 {
+        self.regard(&self.ranks_of(one), &self.ranks_of(other))
     }
 
     /// `actor` est l'adversaire déclaré de `target`, par ses factions ou par son tempérament.

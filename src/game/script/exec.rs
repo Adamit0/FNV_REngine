@@ -26,6 +26,8 @@ use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
 mod arms;
+mod ask;
+mod bag;
 mod body;
 mod combat;
 mod crime;
@@ -198,7 +200,9 @@ impl Default for Frame {
 pub struct QuestState {
     pub running: bool,
     pub completed: bool,
-    /// La dernière étape franchie.
+    #[serde(default)]
+    pub failed: bool,
+    /// La plus haute étape franchie : une quête ne recule pas.
     pub stage: u16,
     /// Toutes les étapes franchies, car `GetStageDone` interroge n'importe laquelle.
     pub stages_done: HashSet<u16>,
@@ -208,6 +212,23 @@ pub struct QuestState {
     pub delay: f32,
     /// Temps restant avant le prochain tour.
     countdown: f32,
+}
+
+impl QuestState {
+    /// Finie, bien ou mal. Elle peut tourner encore : 44 répliques de `VMS25` attendent qu'elle soit
+    /// achevée, et une réplique ne se dit que si sa quête tourne.
+    pub fn over(&self) -> bool {
+        self.completed || self.failed
+    }
+}
+
+/// Une entrée d'étape, prête à jouer.
+#[derive(Debug)]
+struct StageEntry {
+    conditions: Vec<esm::dialogue::Condition>,
+    completes: bool,
+    fails: bool,
+    steps: Vec<Step>,
 }
 
 /// Ce que le joueur accumule et que les scripts modifient.
@@ -340,6 +361,11 @@ pub struct MachineSave {
     /// Les inconscients, ceux que la fatigue a mis à terre, et ce que les scripts gardent sur chacun.
     #[serde(default)]
     slumber: slumber::Slumber,
+    /// Ce que l'histoire a décidé des gens et des choses, et ce qui attend dans les sacs.
+    #[serde(default)]
+    ledger: ask::Ledger,
+    #[serde(default)]
+    bag: bag::Bag,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -370,6 +396,11 @@ pub struct Machine {
     residents: HashMap<u32, [f32; 3]>,
     combat: combat::Combat,
     slumber: slumber::Slumber,
+    ledger: ask::Ledger,
+    bag: bag::Bag,
+    /// Les régions que les scripts interrogent, et le genre de chaque paquet d'IA.
+    territories: Arc<HashMap<u32, esm::vistas::Territory>>,
+    package_kinds: HashMap<u32, u8>,
     law: crime::Law,
     body: body::Body,
     things: things::Things,
@@ -379,8 +410,10 @@ pub struct Machine {
     // Le chargement construit ces routines sur un autre fil. Après le
     // transfert, seuls les états de la machine changent, jamais le code lié.
     routines: HashMap<u32, Arc<Routine>>,
-    /// Le code des étapes de quête, par (quête, étape).
-    stage_results: HashMap<(u32, u16), Arc<Vec<Step>>>,
+    /// Les entrées de chaque étape de quête, par (quête, étape).
+    stage_results: HashMap<(u32, u16), Arc<Vec<StageEntry>>>,
+    /// Les quêtes dont une étape peut se franchir plusieurs fois.
+    repeating: HashSet<u32>,
     /// Les variables de chaque instance, par FormID de son porteur.
     memory: HashMap<u32, Vec<Value>>,
     /// Horloge du dernier tour de chaque script, par FormID de son porteur.
@@ -477,14 +510,15 @@ impl Machine {
                 })
                 .unwrap_or_default();
             for stage in &quest.stages {
-                for entry in &stage.entries {
-                    if entry.result.trim().is_empty() {
-                        continue;
-                    }
-                    let Ok(body) = parse::parse_fragment(&entry.result) else { continue };
-                    let steps = linker.link_fragment(&body, &variables);
-                    stage_results.insert((quest_form, stage.index), Arc::new(steps));
-                }
+                let entries = stage.entries.iter().map(|entry| StageEntry {
+                    conditions: entry.conditions.clone(),
+                    completes: entry.completes,
+                    fails: entry.fails,
+                    steps: parse::parse_fragment(&entry.result)
+                        .map(|body| linker.link_fragment(&body, &variables))
+                        .unwrap_or_default(),
+                });
+                stage_results.insert((quest_form, stage.index), Arc::new(entries.collect()));
             }
         }
 
@@ -493,6 +527,11 @@ impl Machine {
         let terminal_scripts = talk::link_terminals(&mut linker, esm);
         let (global_names, globals) = linker.globals().into_iter().unzip();
         let report = linker.report.clone();
+        // Les objets que leur script fait vivre dans le sac.
+        let lives = |script: &u32| {
+            routines.get(script).is_some_and(|r: &Arc<Routine>| r.handler(&Event::GameMode).is_some())
+        };
+        let living = esm.object_scripts.iter().filter(|(_, script)| lives(script)).map(|(&item, _)| item).collect();
 
         let mut machine = Machine {
             open_worlds: esm.interiors.iter().filter(|(_, c)| c.open).map(|(&form, _)| form).collect(),
@@ -508,6 +547,10 @@ impl Machine {
             residents: HashMap::new(),
             combat: combat::Combat::new(esm),
             slumber: Default::default(),
+            ledger: Default::default(),
+            bag: bag::Bag::new(living),
+            territories: esm.territories.clone(),
+            package_kinds: esm.packages.iter().map(|(&form, p)| (form, p.kind)).collect(),
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
@@ -515,6 +558,7 @@ impl Machine {
             visuals: Vec::new(),
             routines,
             stage_results,
+            repeating: esm.quests.iter().filter(|(_, q)| q.repeats).map(|(&form, _)| form).collect(),
             memory: HashMap::new(),
             last_run: HashMap::new(),
             instances: Vec::new(),
@@ -658,6 +702,8 @@ impl Machine {
             posts: self.posts.clone(),
             lists: self.talk.form_lists.added.clone(),
             slumber: self.slumber.clone(),
+            ledger: self.ledger.clone(),
+            bag: self.bag.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -673,6 +719,8 @@ impl Machine {
         self.combat.limbs = saved.limbs;
         self.combat.dealt = saved.dealt;
         self.slumber = saved.slumber;
+        self.ledger = saved.ledger;
+        self.bag.restore(saved.bag);
         self.things.restore(saved.things);
         self.player = saved.player;
         self.restore_law(saved.law);
@@ -728,7 +776,9 @@ impl Machine {
     pub fn give(&mut self, item: u32, count: i32) {
         let held = self.player.inventory.entry(item).or_insert(0);
         *held = (*held + count).max(0);
-        if *held == 0 {
+        let left = *held;
+        self.note_item(bag::Fate::Added, item, self.player_form, count);
+        if left == 0 {
             self.player.inventory.remove(&item);
             // Ce qui n'est plus dans le sac ne se porte plus.
             self.take_off(item);
@@ -758,7 +808,10 @@ impl Machine {
     pub fn pick_up(&mut self, form: u32, item: u32, count: i32, note: bool) {
         match note {
             true => self.learn_note(item),
-            false => self.give(item, count.max(1)),
+            false => {
+                self.carry_memory(form, item);
+                self.give(item, count.max(1))
+            }
         }
         if let Some(state) = self.object_or_actor(form) {
             state.deleted = true;
@@ -838,7 +891,7 @@ impl Machine {
     }
 
     /// Où se tient une référence, avec son lieu et son cap.
-    fn whereabouts(&self, form: u32) -> Option<esm::Standing> {
+    pub fn whereabouts(&self, form: u32) -> Option<esm::Standing> {
         let position = self.where_is(form)?;
         let yaw = [self.posts.get(&form), self.places.get(&form)].into_iter().flatten().next().map_or(0.0, |at| at.yaw);
         Some(esm::Standing { place: self.place_of(form)?, position, yaw })
@@ -895,6 +948,7 @@ impl Machine {
         self.tick_body(frame.delta);
         self.tick_law(frame.delta);
         self.slumber.rest(frame.delta);
+        self.tick_bag();
 
         let mut ran = 0;
         for index in 0..self.instances.len() {
@@ -992,9 +1046,25 @@ impl Machine {
         true
     }
 
-    /// Exécute le code de résultat d'une étape de quête.
+    /// Joue les entrées d'une étape dont les conditions tiennent : la quête s'achève ou échoue si
+    /// l'une le dit, et son code tourne.
     fn run_stage_result(&mut self, quest: u32, stage: u16) {
-        let Some(steps) = self.stage_results.get(&(quest, stage)).cloned() else { return };
+        let Some(entries) = self.stage_results.get(&(quest, stage)).cloned() else { return };
+        for entry in entries.iter() {
+            if !self.holds(&entry.conditions, self.player_form, self.player_form) {
+                continue;
+            }
+            // La première fin est la bonne : une quête réussie n'échoue plus.
+            if let Some(state) = self.quests.get_mut(&quest).filter(|state| !state.over()) {
+                (state.completed, state.failed) = (entry.completes, entry.fails && !entry.completes);
+            }
+            if !entry.steps.is_empty() {
+                self.run_stage_steps(quest, &entry.steps);
+            }
+        }
+    }
+
+    fn run_stage_steps(&mut self, quest: u32, steps: &[Step]) {
         let slots = self.memory.remove(&quest).unwrap_or_default();
         let routine = self
             .script_of(quest)
@@ -1009,7 +1079,7 @@ impl Machine {
             elapsed: self.now.delta,
             routine,
         };
-        self.execute_body(&steps, context);
+        self.execute_body(steps, context);
     }
 
     fn script_of(&self, form: u32) -> Option<u32> {
@@ -1237,8 +1307,8 @@ impl Machine {
             }
             Func::CompleteQuest => {
                 if let Some(state) = self.quests.get_mut(&form(0)) {
+                    // Elle tourne encore : le jeu l'arrête à part, d'un `StopQuest`.
                     state.completed = true;
-                    state.running = false;
                 }
                 Value::ZERO
             }
@@ -1510,6 +1580,9 @@ impl Machine {
             Func::IsImagespaceActive => Value::of(self.shows_effect(form(0))),
 
             // --- Le dialogue, l'IA et la création du personnage : voir `talk`. ---
+            Func::ResetAI | Func::AddScriptPackage | Func::RemoveScriptPackage if on != self.player_form => {
+                self.call_ask(func, on, values, context.self_ref)
+            }
             Func::Say | Func::SayTo | Func::StartConversation | Func::EVP | Func::ResetAI
             | Func::AddScriptPackage | Func::RemoveScriptPackage | Func::IsCurrentFurnitureRef
             | Func::IsTalking | Func::IsPlayerTagSkill | Func::GetIsSex | Func::SexChange
@@ -1529,8 +1602,9 @@ impl Machine {
             // --- Le combat : voir `combat`. ---
             Func::StartCombat => self.call_start_combat(on, values),
 
-            // Reconnue, pas tenue : rend 0, et le dit une fois.
-            other => self.unmet(other),
+            Func::GetPCIsSex => Value::of(self.player.female == word(0).eq_ignore_ascii_case("female")),
+            // Le reste de ce que les scripts demandent : voir `ask`, qui signale ce qu'il ne tient pas.
+            other => self.call_ask(other, on, values, context.self_ref),
         }
     }
 
@@ -1540,12 +1614,16 @@ impl Machine {
     /// passe par ici, et non par un raccourci, pour que ce qui se produit alors soit exactement
     /// ce que `SetStage` produirait.
     pub fn set_stage(&mut self, quest: u32, stage: u16) -> bool {
+        // Une étape que la quête n'a pas ne se franchit pas.
+        if !self.stage_results.contains_key(&(quest, stage)) {
+            return false;
+        }
         let Some(state) = self.quests.get_mut(&quest) else { return false };
         // Franchir une étape démarre la quête : c'est ainsi que la plupart des quêtes du jeu
         // commencent, sans jamais passer par `StartQuest`.
         state.running = true;
-        state.stage = stage;
-        if !state.stages_done.insert(stage) {
+        state.stage = state.stage.max(stage);
+        if !state.stages_done.insert(stage) && !self.repeating.contains(&quest) {
             return false;
         }
         self.effects.push(Effect::StageReached { quest, stage });
@@ -1722,6 +1800,7 @@ mod tests {
             name: "Ma quête".into(),
             script: 0,
             start_enabled: false,
+            repeats: false,
             priority: 0,
             delay: 0.0,
             stages,
@@ -1737,6 +1816,7 @@ mod tests {
                 result: result.into(),
                 completes: false,
                 fails: false,
+                conditions: Vec::new(),
             }],
         }
     }
@@ -2042,6 +2122,112 @@ mod tests {
         assert_eq!(machine.player().xp, 250);
     }
 
+    /// Une étape peut finir la quête ou la faire échouer, et porter plusieurs entrées dont seules valent
+    /// celles qui remplissent leurs conditions.
+    #[test]
+    fn a_stage_ends_its_quest_when_its_conditions_hold() {
+        use crate::formats::esm::dialogue::{Compare, Condition, Operand, RunOn};
+        let entry = |result: &str, completes, fails, conditions| QuestLogEntry {
+            text: String::new(),
+            result: result.into(),
+            completes,
+            fails,
+            conditions,
+        };
+        // GetGlobalValue(0) == 1 ne tient pas : cette entrée-là se tait.
+        let never = Condition {
+            compare: Compare::Equal,
+            or: false,
+            operand: Operand::Number(1.0),
+            function: 74,
+            params: [0; 2],
+            run_on: RunOn::Subject,
+        };
+        let end = QuestStage {
+            index: 20,
+            entries: vec![entry("RewardXP 7\n", false, true, vec![never]), entry("RewardXP 50\n", true, false, Vec::new())],
+        };
+        let esm = with_quest(plugin("scn S\nbegin GameMode\nend\n", &[]), quest(vec![stage(10, ""), end]));
+        let mut machine = Machine::load(&esm);
+        assert!(!machine.set_stage(QUEST, 15), "la quête n'a pas d'étape 15");
+        assert!(!machine.quests()[&QUEST].running);
+        machine.set_stage(QUEST, 20);
+        let state = &machine.quests()[&QUEST];
+        assert_eq!((state.completed, state.failed, state.running), (true, false, true));
+        assert_eq!(machine.player().xp, 50);
+        machine.set_stage(QUEST, 10);
+        assert_eq!(machine.quests()[&QUEST].stage, 20, "on ne revient pas en arrière");
+        assert!(machine.quests()[&QUEST].stages_done.contains(&10), "mais l'étape est faite");
+    }
+
+    /// Une quête marquée « étapes répétables » rejoue la sienne à chaque appel.
+    #[test]
+    fn a_repeating_quest_plays_its_stage_again() {
+        let quest = Quest { repeats: true, ..quest(vec![stage(10, "RewardXP 5\n")]) };
+        let mut machine = Machine::load(&with_quest(plugin("scn S\nbegin GameMode\nend\n", &[]), quest));
+        for _ in 0..3 {
+            machine.set_stage(QUEST, 10);
+        }
+        assert_eq!(machine.player().xp, 15);
+    }
+
+    /// Un objet ramassé fait tourner son script, une fois par exemplaire, au tour suivant ; et il peut se
+    /// retirer lui-même.
+    #[test]
+    fn an_item_answers_when_it_enters_the_bag() {
+        const ITEM: u32 = 0x700;
+        let source = "scn S\nshort n\nbegin OnAdd Player\nset n to n + 1\nRewardXP 10\nif n == 2\nRemoveMe\nendif\nend\n\
+                      begin GameMode\nif GetContainer == Player\nRewardXP 100\nendif\nend\n";
+        let mut esm = plugin(source, &["n"]);
+        esm.object_scripts.insert(ITEM, SCRIPT);
+        esm.forms_by_name.insert("player".into(), 0x7);
+        let mut machine = Machine::load(&esm);
+        machine.give(ITEM, 2);
+        assert_eq!(machine.player().xp, 0, "la réplique qui le donne finit d'abord");
+        machine.tick(here());
+        assert_eq!(machine.player().xp, 120, "deux ajouts, puis un tour dans le sac");
+        assert_eq!(machine.player().inventory.get(&ITEM), Some(&1), "le second s'est retiré");
+        machine.give(ITEM, -1);
+        machine.tick(here());
+        assert_eq!(machine.player().xp, 120, "parti, il ne vit plus");
+    }
+
+    /// Une tenue prévient quand on l'enfile et quand on la retire.
+    #[test]
+    fn an_outfit_answers_when_worn_and_taken_off() {
+        const COAT: u32 = 0x701;
+        let source = "scn S\nbegin OnEquip Player\nRewardXP 10\nend\nbegin OnUnequip Player\nRewardXP 1\nend\n";
+        let mut esm = plugin(source, &[]);
+        esm.object_scripts.insert(COAT, SCRIPT);
+        let mut machine = Machine::load(&esm);
+        machine.note_item(bag::Fate::Equipped, COAT, 0x14, 1);
+        machine.note_item(bag::Fate::Unequipped, COAT, 0x14, 1);
+        machine.note_item(bag::Fate::Equipped, 0x702, 0x14, 1);
+        machine.tick(here());
+        assert_eq!(machine.player().xp, 11, "et un objet sans script se tait");
+    }
+
+    /// Un ordre passe devant l'emploi du temps, dure jusqu'à ce qu'il soit rempli, et le dit.
+    #[test]
+    fn an_order_lasts_until_it_is_fulfilled() {
+        const WHO: u32 = 0x100;
+        const MARCH: u32 = 0x800;
+        let source = "scn S\nshort doOnce\nbegin GameMode\nif doOnce == 0\nset doOnce to 1\nAddScriptPackage LaMarche\nendif\nend\n\
+                      begin OnPackageStart LaMarche\nRewardXP 1\nend\nbegin OnPackageDone LaMarche\nRewardXP 10\nend\n";
+        let mut esm = plugin(source, &["doOnce"]);
+        esm.forms_by_name.insert("lamarche".into(), MARCH);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(WHO, [0.0; 3]), SCRIPT);
+        machine.tick(here());
+        assert_eq!(machine.order_of(WHO), Some(MARCH));
+        assert_eq!(machine.drain_effects(), [Effect::Reconsider(WHO)]);
+        machine.set_package(WHO, MARCH);
+        assert_eq!(machine.player().xp, 1);
+        assert!(!machine.fulfil(WHO, 0x801), "un autre paquet ne le remplit pas");
+        assert!(machine.fulfil(WHO, MARCH));
+        assert_eq!((machine.player().xp, machine.order_of(WHO)), (11, None));
+    }
+
     /// Un objectif s'affiche, se coche, et se relit — c'est tout ce que demandent les trois
     /// fonctions les plus appelées du jeu.
     #[test]
@@ -2270,7 +2456,7 @@ mod tests {
     #[test]
     fn the_report_measures_coverage_over_real_calls() {
         let esm = plugin(
-            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nSetPlayerTeammate 1\nend\n",
+            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nPlaceAtMe 1\nend\n",
             &[],
         );
         let machine = Machine::load(&esm);

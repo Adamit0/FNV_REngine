@@ -1379,6 +1379,8 @@ pub struct Package {
     pub sociable: bool,
     /// À qui parler, et de quel sujet, pour un paquet de dialogue.
     pub address: Option<Address>,
+    /// Qui suivre, ou accompagner (`PTDT`) ; 0 pour personne.
+    pub leader: u32,
 }
 
 /// Ce qu'un paquet de dialogue fait dire (`PTDT` et `PKDD`).
@@ -1390,6 +1392,30 @@ pub struct Address {
     pub to: u32,
     /// Le sujet, ou 0 pour la salutation : le cas de 67 paquets.
     pub topic: u32,
+}
+
+/// Déroule une route de patrouille de marqueur en marqueur, et dit si elle se referme.
+///
+/// `at` rend la position d'un marqueur et celui auquel il est lié. La chaîne est bornée deux fois : par
+/// le nombre de marqueurs, et par ceux déjà vus. 139 des routes du jeu bouclent sur elles-mêmes, et une
+/// boucle non détectée serait une boucle infinie.
+pub fn route_from(start: u32, at: impl Fn(u32) -> Option<([f32; 3], u32)>) -> (Vec<[f32; 3]>, bool) {
+    /// La plus longue route du jeu de base en compte une douzaine.
+    const LONGEST: usize = 24;
+
+    let mut markers = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut form = start;
+    while form != 0 && markers.len() < LONGEST {
+        if !seen.insert(form) {
+            // Revenu au premier marqueur : la route se parcourt en rond, et non en aller-retour.
+            return (markers, form == start);
+        }
+        let Some((position, next)) = at(form) else { break };
+        markers.push(position);
+        form = next;
+    }
+    (markers, false)
 }
 
 /// Types de paquet, tels que l'octet de `PKDT` les numérote.
@@ -1578,6 +1604,9 @@ pub struct QuestLogEntry {
     pub completes: bool,
     /// L'étape la fait échouer (`QSDT` bit 1).
     pub fails: bool,
+    /// Ce qu'il faut pour que l'entrée vaille (`CTDA`). Huit étapes du jeu en ont plusieurs, une par
+    /// dénouement : otages en vie, Grands Khans trahis, RNC corrompue.
+    pub conditions: Vec<dialogue::Condition>,
 }
 
 /// Une étape de quête (`QUST.INDX`).
@@ -1618,6 +1647,8 @@ pub struct Quest {
     pub script: u32,
     /// La quête démarre avec la partie (`DATA` bit 0) : 281 des 436 quêtes.
     pub start_enabled: bool,
+    /// Une étape déjà franchie peut l'être de nouveau (`DATA` bit 3).
+    pub repeats: bool,
     /// Priorité d'affichage dans le Pip-Boy.
     pub priority: u8,
     /// Délai entre deux tours du script de quête, en secondes (`DATA`).
@@ -1847,10 +1878,16 @@ pub struct EsmContents {
     pub disabled_actors: Vec<u32>,
     /// Qui les scripts déplacent, et vers où (`MoveTo`), par identifiants d'éditeur en minuscules.
     pub(crate) moves: HashSet<(String, String)>,
+    /// À qui les scripts imposent un paquet (`AddScriptPackage`), et lequel.
+    pub(crate) orders: HashSet<(String, String)>,
+    /// La référence à laquelle chacune est liée (`XLKR`) : les étapes d'une patrouille.
+    pub links: Arc<HashMap<u32, u32>>,
     /// Ce que les scripts font paraître et disparaître.
     pub stage: Arc<stage::Stage>,
     /// Ce qui ne se montre que vu de certaines régions.
     pub vistas: Arc<vistas::Vistas>,
+    /// L'étendue de chaque région (`REGN`).
+    pub territories: Arc<HashMap<u32, vistas::Territory>>,
     /// Où sont posées les références qu'un script peut nommer ou atteindre par un lien.
     pub places: Arc<HashMap<u32, Standing>>,
     /// Les habitants qu'un script peut faire venir dans un lieu où ils ne vivent pas, posés là où il
@@ -1941,6 +1978,9 @@ impl EsmContents {
         }
         self.plan_commutes(main);
         self.plan_moves(main);
+        for land in Arc::make_mut(&mut self.territories).values_mut() {
+            land.settle(main);
+        }
     }
 
     /// Prépare les déplacements que les scripts commandent.
@@ -1953,7 +1993,12 @@ impl EsmContents {
     /// Les destinations tenues dans une variable échappent à ce relevé : ce sont surtout des
     /// rencontres au hasard, qui restent dans leur propre lieu.
     fn plan_moves(&mut self, main: u32) {
-        let named: HashSet<u32> = self.forms_by_name.values().copied().collect();
+        // Les scripts nomment des références, et les paquets qu'ils imposent en visent d'autres.
+        let goals = self.packages.values().filter_map(|pack| match pack.place {
+            Place::Reference(form) => Some(form),
+            _ => None,
+        });
+        let named: HashSet<u32> = self.forms_by_name.values().copied().chain(goals).collect();
         let mut linked: HashSet<u32> = HashSet::new();
         let outside = self.references.iter().chain(&self.actor_refs).filter(|r| r.worldspace == main);
         let all = || {
@@ -1962,6 +2007,7 @@ impl EsmContents {
             outside.clone().map(|r| (0, r)).chain(inside)
         };
         linked.extend(all().map(|(_, r)| r.linked));
+        let links = all().filter(|(_, r)| r.linked != 0).map(|(_, r)| (r.form_id, r.linked)).collect();
         let mut places = HashMap::new();
         for (place, r) in all() {
             if named.contains(&r.form_id) || linked.contains(&r.form_id) {
@@ -1972,6 +2018,16 @@ impl EsmContents {
         for (who, to) in &self.moves {
             let (Some(who), Some(to)) = (self.forms_by_name.get(who), self.forms_by_name.get(to)) else { continue };
             if let (Some(home), Some(&target)) = (places.get(who), places.get(to))
+                && home.place != target.place
+            {
+                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            }
+        }
+        // Ceux qu'un script y envoie à pied.
+        for (who, package) in &self.orders {
+            let (Some(who), Some(package)) = (self.forms_by_name.get(who), self.forms_by_name.get(package)) else { continue };
+            let Some(Place::Reference(goal)) = self.packages.get(package).map(|p| p.place) else { continue };
+            if let (Some(home), Some(&target)) = (places.get(who), places.get(&goal))
                 && home.place != target.place
             {
                 venues.entry(*who).or_default().entry(target.place).or_insert(target);
@@ -2006,6 +2062,7 @@ impl EsmContents {
         for list in travellers.values_mut() {
             list.sort_by_key(|r| r.form_id);
         }
+        self.links = Arc::new(links);
         self.places = Arc::new(places);
         self.travellers = travellers;
     }
@@ -2365,6 +2422,7 @@ fn parse_sources(
     let mut image_effects = HashMap::new();
     let mut staged = stage::Notes::default();
     let mut lookouts = vistas::Vistas::default();
+    let mut territories = HashMap::new();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
     let mut cell_owner = 0u32;
     let mut groups: Vec<OpenGroup> = Vec::new();
@@ -2609,6 +2667,7 @@ fn parse_sources(
             for (_, source) in subrecords(body).filter(|(kind, _)| *kind == b"SCTX") {
                 let source = decode_string(source);
                 note_moves(&source, &mut out.moves);
+                note_orders(&source, &mut out.orders);
                 staged.script(form_id, &source);
             }
         }
@@ -2800,7 +2859,10 @@ fn parse_sources(
             b"IDLM" => gestures.read_marker(form_id, body),
             b"CAMS" => cameras.read_shot(form_id, body),
             b"CPTH" => cameras.read_path(form_id, body),
-            b"REGN" => lookouts.read(body),
+            b"REGN" => {
+                lookouts.read(body);
+                territories.insert(form_id, vistas::Territory::read(body));
+            }
             b"IMGS" => {
                 if let Some(look) = image::Look::read(body) {
                     out.looks.insert(form_id, look);
@@ -3242,6 +3304,7 @@ fn parse_sources(
 
     out.stations = radio.finish(&out);
     out.vistas = Arc::new(lookouts);
+    out.territories = Arc::new(territories);
     staged.settle(&mut out);
 
     // Les coffres posés, et la chance des listes que le plugin confie à une globale.
@@ -3940,6 +4003,8 @@ fn parse_script(body: &[u8]) -> Script {
 fn parse_quest(body: &[u8]) -> Quest {
     /// Bit 0 de `DATA` : la quête tourne dès le début de la partie.
     const DATA_START_ENABLED: u8 = 0x01;
+    /// Bit 3 : ses étapes se franchissent autant de fois qu'on le demande.
+    const DATA_REPEATS: u8 = 0x08;
     /// Bits de `QSDT` : l'étape achève la quête, ou la fait échouer.
     const QSDT_COMPLETE: u8 = 0x01;
     const QSDT_FAIL: u8 = 0x02;
@@ -3949,6 +4014,7 @@ fn parse_quest(body: &[u8]) -> Quest {
         name: String::new(),
         script: 0,
         start_enabled: false,
+        repeats: false,
         priority: 0,
         delay: 5.0,
         stages: Vec::new(),
@@ -3965,6 +4031,7 @@ fn parse_quest(body: &[u8]) -> Quest {
             b"SCRI" if data.len() >= 4 => quest.script = u32_at(data, 0),
             b"DATA" if data.len() >= 2 => {
                 quest.start_enabled = data[0] & DATA_START_ENABLED != 0;
+                quest.repeats = data[0] & DATA_REPEATS != 0;
                 quest.priority = data[1];
                 // Le délai n'existe que depuis Fallout 3 ; sur un record plus court, on garde les
                 // cinq secondes que le moteur applique par défaut.
@@ -3982,7 +4049,16 @@ fn parse_quest(body: &[u8]) -> Quest {
                         result: String::new(),
                         completes: data[0] & QSDT_COMPLETE != 0,
                         fails: data[0] & QSDT_FAIL != 0,
+                        conditions: Vec::new(),
                     });
+                }
+            }
+            // Avant la première étape, ce sont les conditions de la quête ; après le premier objectif,
+            // celles de ses cibles.
+            b"CTDA" if !in_objectives => {
+                let entry = quest.stages.last_mut().and_then(|stage| stage.entries.last_mut());
+                if let (Some(entry), Some(condition)) = (entry, dialogue::parse_condition(data)) {
+                    entry.conditions.push(condition);
                 }
             }
             b"CNAM" => {
@@ -4033,6 +4109,7 @@ fn open_entry(quest: &mut Quest) -> Option<&mut QuestLogEntry> {
             result: String::new(),
             completes: false,
             fails: false,
+            conditions: Vec::new(),
         });
     }
     stage.entries.last_mut()
@@ -4086,7 +4163,12 @@ fn parse_package(body: &[u8]) -> Package {
             topic: subrecord(body, b"PKDD").filter(|d| d.len() >= 8).map_or(0, |d| u32_at(d, 4)),
         });
 
-    Package { kind, place, radius, hour, duration, sociable, address }
+    let leader = matches!(kind, package::FOLLOW | package::ACCOMPANY)
+        .then(|| subrecord(body, b"PTDT").filter(|d| d.len() >= 8 && i32_at(d, 0) == 0))
+        .flatten()
+        .map_or(0, |d| u32_at(d, 4));
+
+    Package { kind, place, radius, hour, duration, sociable, address, leader }
 }
 
 /// Décode un maillage de navigation (`NAVM`).
@@ -4280,6 +4362,20 @@ impl<'a> Iterator for Subrecords<'a> {
 
 fn subrecords(body: &[u8]) -> Subrecords<'_> {
     Subrecords { body, pos: 0, override_size: None }
+}
+
+/// Relève les `Untel.AddScriptPackage Paquet` d'un source de script.
+fn note_orders(source: &str, orders: &mut HashSet<(String, String)>) {
+    for line in source.lines() {
+        let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+        let Some((who, package)) = line.split_once(".addscriptpackage") else { continue };
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let who = who.rsplit(|c| !word(c)).next().unwrap_or_default();
+        let package = package.trim_start_matches(|c| !word(c)).split(|c| !word(c)).next().unwrap_or_default();
+        if !who.is_empty() && !package.is_empty() {
+            orders.insert((who.to_string(), package.to_string()));
+        }
+    }
 }
 
 /// Relève les `Untel.MoveTo Repère` d'un source de script.
@@ -5021,6 +5117,7 @@ mod tests {
             duration: 10.0,
             sociable: true,
             address: None,
+            leader: 0,
         };
         assert!(pack.on_duty(23.0));
         assert!(pack.on_duty(3.0), "l'intervalle passe minuit");

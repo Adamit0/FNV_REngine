@@ -1363,6 +1363,11 @@ impl Cast {
         self.crowd.direct(reference, goal, &self.navigation)
     }
 
+    /// Lui donne une occupation que ses propres paquets ne prévoient pas.
+    pub fn occupy(&mut self, reference: u32, errand: people::Errand) {
+        self.crowd.occupy(reference, errand);
+    }
+
     /// Lui fait suivre l'un de ses paquets : voir [`Crowd::follow`].
     pub fn follow_package(&mut self, reference: u32, package: u32) -> bool {
         self.crowd.follow(reference, package, &self.navigation)
@@ -2978,7 +2983,7 @@ fn day_of(
             // La route n'est pas dans le paquet : le personnage est lié à un premier marqueur,
             // qui est lié au suivant. Le paquet dit seulement « suis ton lien ».
             package::PATROL => {
-                let (markers, loops) = patrol_route(actor_ref.linked, landmarks);
+                let (markers, loops) = esm::route_from(actor_ref.linked, |form| landmarks.get(&form).copied());
                 match markers.len() >= 2 {
                     true => Errand::Patrol { markers, next: 0, forward: true, loops },
                     // Un marqueur seul, c'est une marque où se tenir — le cas de 629 des 1 164
@@ -3013,32 +3018,6 @@ fn day_of(
 
 fn reach(from: [f32; 3], to: [f32; 3]) -> f32 {
     ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt()
-}
-
-/// Déroule une route de patrouille de marqueur en marqueur, et dit si elle se referme.
-///
-/// La chaîne est bornée deux fois : par le nombre de marqueurs, et par ceux déjà vus. 139 des
-/// routes du jeu bouclent sur elles-mêmes, et une boucle non détectée serait une boucle infinie.
-fn patrol_route(
-    start: u32,
-    landmarks: &HashMap<u32, ([f32; 3], u32)>,
-) -> (Vec<[f32; 3]>, bool) {
-    /// La plus longue route du jeu de base en compte une douzaine.
-    const LONGEST: usize = 24;
-
-    let mut markers = Vec::new();
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut at = start;
-    while at != 0 && markers.len() < LONGEST {
-        if !seen.insert(at) {
-            // Revenu au premier marqueur : la route se parcourt en rond, et non en aller-retour.
-            return (markers, at == start);
-        }
-        let Some(&(position, next)) = landmarks.get(&at) else { break };
-        markers.push(position);
-        at = next;
-    }
-    (markers, false)
 }
 
 /// Résultat de la préparation parallèle d'un modèle.

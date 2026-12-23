@@ -146,7 +146,7 @@ impl App {
             let quest = esm.quests.get(form).filter(|quest| !quest.name.trim().is_empty())?;
             let shown = quest.objectives.iter().filter(|o| state.objectives_displayed.contains(&o.index)).count();
             let done = quest.objectives.iter().filter(|o| state.objectives_completed.contains(&o.index)).count();
-            Some((*form, Quest { shown, done, completed: state.completed }))
+            Some((*form, Quest { shown, done, completed: state.over() }))
         };
         let quests: HashMap<u32, Quest> = self.scene.machine.quests().iter().filter_map(named).collect();
         let sound = self.cues.quests.as_ref().and_then(|before| journal(before, &quests));

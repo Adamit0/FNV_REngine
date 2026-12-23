@@ -896,7 +896,7 @@ mod tests {
         esm.forms_by_name.insert("hello".into(), 1);
         for (quest, voice) in [(50, 1.0), (51, 0.0)] {
             esm.quests.insert(quest, Quest {
-                editor_id: String::new(), name: String::new(), script: 0, start_enabled: true, priority: 0, delay: 5.0,
+                editor_id: String::new(), name: String::new(), script: 0, start_enabled: true, repeats: false, priority: 0, delay: 5.0,
                 stages: Vec::new(), objectives: Vec::new(),
             });
             // GetIsID : le joueur est bien lui-même, donc seul « vaut 1 » tient.

@@ -127,17 +127,19 @@ impl CreationSave {
 
 /// Où une quête a envoyé un personnage.
 pub(crate) struct Directed {
-    package: u32,
-    goal: [f32; 3],
+    pub(crate) package: u32,
+    pub(crate) goal: [f32; 3],
     /// La référence visée par le paquet : le fauteuil où s'asseoir, le marqueur où attendre.
-    target: u32,
+    pub(crate) target: u32,
     /// Le but est un meuble : il s'y assoit en arrivant.
-    furniture: bool,
+    pub(crate) furniture: bool,
     /// Un paquet de dialogue : il engage la conversation quand celui à qui il parle est à portée.
-    talk: bool,
+    pub(crate) talk: bool,
     /// À qui il parle, et de quoi. Sans précision, au joueur, pour le saluer.
-    address: Option<esm::Address>,
-    arrived: bool,
+    pub(crate) address: Option<esm::Address>,
+    /// Celui qu'il suit, ou qu'il vient trouver ; 0 pour personne.
+    pub(crate) leader: u32,
+    pub(crate) arrived: bool,
 }
 
 impl Directed {
@@ -852,6 +854,33 @@ impl App {
         }
         self.play_cue();
         self.after_talk(was_open);
+        self.face_speaker(dt);
+    }
+
+    /// Tourne la vue vers celui qui parle au joueur, comme le jeu : quand c'est lui qui vient, il arrive
+    /// souvent de côté ou de dos.
+    fn face_speaker(&mut self, dt: f32) {
+        /// Par seconde : le regard est posé en une demi-seconde.
+        const TURN: f32 = 7.0;
+        let player = self.scene.machine.player_form();
+        let current = self.dialogue.as_ref().filter(|d| d.aside().is_none()).and_then(|d| d.current.as_ref());
+        let Some(speaker) = current.filter(|c| c.target == player).map(|c| c.speaker) else { return };
+        if self.wake.is_some() || self.player.mode != crate::Mode::FirstPerson {
+            return;
+        }
+        let Some((_, at)) = self.residents().into_iter().find(|&(r, _)| r == speaker) else { return };
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let camera = renderer.camera();
+        let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);
+        let to = [at[0] - eye[0], at[1] - eye[1], at[2] + HEAD * 0.9 - eye[2]];
+        let flat = to[0].hypot(to[1]);
+        if flat < 1.0 {
+            return;
+        }
+        let share = 1.0 - (-TURN * dt).exp();
+        let turn = (to[1].atan2(to[0]) - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let tilt = to[2].atan2(flat) - pitch;
+        renderer.set_camera_pose(eye, (yaw + turn * share).to_degrees(), (pitch + tilt * share).to_degrees());
     }
 
     /// Lance ou coupe la voix que le dialogue demande.
@@ -1097,12 +1126,18 @@ impl App {
 
     /// Où se trouve une référence de la pièce : un habitant là où il marche, sinon là où
     /// l'éditeur l'a posée.
-    fn position_of(&self, form: u32) -> Option<[f32; 3]> {
+    pub(crate) fn position_of(&self, form: u32) -> Option<[f32; 3]> {
         if let Some(position) = self.residents().into_iter().find(|&(r, _)| r == form).map(|(_, p)| p) {
             return Some(position);
         }
-        let room = self.scene.contents.interiors.get(&self.scene.here)?;
-        room.references.iter().chain(&room.actors).find(|r| r.form_id == form).map(|r| r.position)
+        let placed = self.scene.contents.interiors.get(&self.scene.here).and_then(|room| {
+            room.references.iter().chain(&room.actors).find(|r| r.form_id == form).map(|r| r.position)
+        });
+        // Dehors, un but est un repère que les paquets visent : la machine sait où il est.
+        placed.or_else(|| {
+            let at = self.scene.machine.whereabouts(form)?;
+            (at.place == self.scene.here).then_some(at.position)
+        })
     }
 
     /// Les habitants animés de la pièce, par référence.
@@ -1119,8 +1154,9 @@ impl App {
     pub(crate) fn reconsider(&mut self, actor: u32) {
         // Ceux d'ailleurs attendront qu'on entre chez eux : leurs paquets ne mènent nulle part
         // qu'on puisse voir, et leurs positions sont dans un autre repère.
-        if self.residents().iter().any(|&(r, _)| r == actor) {
-            self.reconsider_resident(actor);
+        match self.residents().iter().any(|&(r, _)| r == actor) {
+            true => self.reconsider_resident(actor),
+            false => self.summon(actor),
         }
     }
 
@@ -1135,6 +1171,9 @@ impl App {
     /// toutes les trois secondes.
     fn choose_package(&mut self, actor: u32, anew: bool) {
         const RANDOM_PERCENT: u16 = 77;
+        if self.scene.machine.is_dead(actor) || self.obey(actor) {
+            return;
+        }
         let contents = self.scene.contents.clone();
         let base = self.scene.machine.base_of(actor);
         // Sans modèle, ses paquets sont déjà complets. Inutile de copier le visage
@@ -1205,6 +1244,8 @@ impl App {
             furniture,
             talk,
             address: pack.address,
+            // Un garde suit son officier, un compagnon suit le joueur.
+            leader: pack.leader,
             arrived: seated || goal.is_none(),
         });
     }
@@ -1216,13 +1257,13 @@ impl App {
             cast.direct(actor, Some(goal));
         }
         self.directed.insert(actor, Directed {
-            package, goal, target: 0, furniture: false, talk: false, address: None, arrived: false,
+            package, goal, target: 0, furniture: false, talk: false, address: None, leader: 0, arrived: false,
         });
     }
 
     /// Reconstituer la même consigne ne doit pas rouvrir le dialogue en
     /// sortant du menu. Une autre consigne met fin à cette salutation.
-    fn should_greet(&mut self, actor: u32, chosen: u32, kind: u8) -> bool {
+    pub(crate) fn should_greet(&mut self, actor: u32, chosen: u32, kind: u8) -> bool {
         if self.greeted.get(&actor) == Some(&chosen) {
             return false;
         }
@@ -1253,6 +1294,7 @@ impl App {
             return;
         }
         self.routine_wait = ROUTINE_EVERY;
+        self.tick_followers();
         let feet = self.player.feet;
         let mut near = self.residents();
         near.retain(|(_, at)| (at[0] - feet[0]).hypot(at[1] - feet[1]) <= ROUTINE_REACH);
@@ -1267,10 +1309,8 @@ impl App {
         }
     }
 
-    fn base_kind(&self, form: u32) -> Option<[u8; 4]> {
-        let room = self.scene.contents.interiors.get(&self.scene.here)?;
-        let reference = room.references.iter().find(|r| r.form_id == form)?;
-        self.scene.contents.base_objects.get(&reference.base_id).map(|b| b.kind)
+    pub(crate) fn base_kind(&self, form: u32) -> Option<[u8; 4]> {
+        self.scene.contents.base_objects.get(&self.scene.machine.base_of(form)).map(|b| b.kind)
     }
 
     /// Les personnages arrivés : s'asseoir, ou aborder celui à qui leur paquet les envoie parler.
@@ -1281,6 +1321,8 @@ impl App {
     fn handle_arrivals(&mut self, player: [f32; 3], residents: &[(u32, [f32; 3])]) {
         let player_form = self.scene.machine.player_form();
         let mut talk = Vec::new();
+        let mut reached = Vec::new();
+        let mut halted = Vec::new();
         for (&actor, directed) in self.directed.iter_mut() {
             // Le paquet peut précéder la perte de connaissance. Garder la
             // consigne en attente jusqu'au réveil, salutation comprise.
@@ -1294,6 +1336,9 @@ impl App {
                     continue;
                 }
                 directed.arrived = true;
+                if !directed.talk {
+                    reached.push((actor, directed.package));
+                }
                 if directed.furniture {
                     self.scene.machine.sit(actor, directed.target);
                 }
@@ -1311,13 +1356,29 @@ impl App {
                         .map(|&(_, at)| at)
                         .filter(|_| (position[0] - player[0]).hypot(position[1] - player[1]) < crate::chatter::EARSHOT),
                 };
-                if at.is_some_and(|at| (position[0] - at[0]).hypot(position[1] - at[1]) < ADDRESS) {
+                // Celui qui vient le trouver finit d'abord son chemin.
+                let near = if directed.leader != 0 && !directed.goal[0].is_nan() { crate::orders::HEEL + 50.0 } else { ADDRESS };
+                if at.is_some_and(|at| (position[0] - at[0]).hypot(position[1] - at[1]) < near) {
                     directed.talk = false;
+                    if directed.leader != 0 {
+                        (directed.leader, directed.goal) = (0, [f32::NAN; 3]);
+                        halted.push(actor);
+                    }
                     talk.push((actor, directed.package, to, topic));
                 }
             }
         }
+        // Il est venu, il parle : il ne marche plus.
+        if let Some(cast) = self.scene.cast_here() {
+            halted.into_iter().for_each(|actor| _ = cast.direct(actor, None));
+        }
+        // Arrivé : c'est ce qu'attendent les blocs `OnPackageDone`, et un ordre s'arrête là. Il reprendra sa
+        // journée à son prochain tour, quelques secondes plus tard.
+        for (actor, package) in reached {
+            self.scene.machine.fulfil(actor, package);
+        }
         for (actor, package, to, topic) in talk {
+            let spoke = self.greeted.get(&actor) != Some(&package);
             if to != player_form {
                 // Entre eux, sans menu : le joueur n'a rien à répondre.
                 if let Some(dialogue) = self.dialogue.as_mut() {
@@ -1326,6 +1387,9 @@ impl App {
                 self.greeted.insert(actor, package);
             } else if self.converse(actor, to, topic) {
                 self.greeted.insert(actor, package);
+            }
+            if spoke && self.greeted.get(&actor) == Some(&package) {
+                self.scene.machine.fulfil(actor, package);
             }
         }
     }
@@ -1466,7 +1530,7 @@ mod tests {
             data.bases.insert(who, 20);
             let chair = who == 102;
             app.directed.insert(who, Directed {
-                package: 70, goal: here, target: 45, furniture: chair, talk: !chair, address: None, arrived: !chair,
+                package: 70, goal: here, target: 45, furniture: chair, talk: !chair, address: None, leader: 0, arrived: !chair,
             });
         }
         app.scene.machine = crate::game::script::Machine::load(&data);
@@ -1497,7 +1561,7 @@ mod tests {
         app.scene.machine = crate::game::script::Machine::load(&data);
         app.directed.insert(101, Directed {
             package: 70, goal: here, target: 0, furniture: false, talk: true,
-            address: Some(esm::Address { to: 101, topic: 5 }), arrived: true,
+            address: Some(esm::Address { to: 101, topic: 5 }), leader: 0, arrived: true,
         });
         app.handle_arrivals([36_000.0, 0.0, 0.0], &[(101, here)]);
         assert!(app.directed[&101].talk);

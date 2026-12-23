@@ -97,7 +97,7 @@ pub(in super::super) struct Talk {
     /// (script, index `SLSD`) -> rang de la variable dans la routine liée.
     var_slots: HashMap<(u32, u32), u16>,
     /// Le script de chaque objet de base, pour les personnages qu'aucune instance ne porte.
-    object_scripts: HashMap<u32, u32>,
+    pub(super) object_scripts: HashMap<u32, u32>,
     /// Les globales que les scripts manipulent, par FormID, avec leur rang dans la machine ;
     /// les autres, figées à leur valeur du plugin.
     global_rank: HashMap<u32, usize>,
@@ -221,7 +221,7 @@ impl Talk {
     }
 
     /// Le bloc répond-il à ce déclencheur ? Un bloc sans filtre répond à tous.
-    fn passes(&self, filter: &[String], who: u32) -> bool {
+    pub(super) fn passes(&self, filter: &[String], who: u32) -> bool {
         match filter.first() {
             None => true,
             Some(name) => self.filters.get(&name.to_lowercase()) == Some(&who),
@@ -511,8 +511,25 @@ impl Machine {
     }
 
     /// Le moteur a choisi le paquet que suit un personnage : `GetIsCurrentPackage` le lit.
+    ///
+    /// Les blocs `OnPackageEnd`, `OnPackageChange` et `OnPackageStart` partent dans cet ordre, chacun
+    /// avec le paquet qui le concerne.
     pub fn set_package(&mut self, who: u32, package: u32) {
-        self.talk.packages.insert(who, package);
+        let before = self.talk.packages.insert(who, package);
+        if before == Some(package) {
+            return;
+        }
+        // Le premier paquet qu'on lui connaît n'en remplace aucun : le jeu vient de se charger, et ce qu'il
+        // faisait déjà n'est pas à refaire. Un ordre, lui, commence toujours.
+        match before.filter(|&p| p != 0) {
+            Some(before) => {
+                self.fire_matching(who, Event::OnPackageEnd, before, who);
+                self.fire_matching(who, Event::OnPackageChange, before, who);
+            }
+            None if self.order_of(who) == Some(package) => {}
+            None => return,
+        }
+        self.fire_matching(who, Event::OnPackageStart, package, who);
     }
 
     /// `who` s'assoit sur `furniture`, ou se relève s'il vaut 0.
@@ -709,7 +726,7 @@ impl Machine {
 
     /// Fait tourner un bloc sans toucher à l'horloge du script : un `OnTrigger` tiré à chaque
     /// image ne doit pas faire croire au bloc `GameMode` du même script qu'aucun temps n'a passé.
-    fn run_body(&mut self, form: u32, routine: Arc<Routine>, body: &[Step], action: u32) {
+    pub(super) fn run_body(&mut self, form: u32, routine: Arc<Routine>, body: &[Step], action: u32) {
         self.budget = self.budget.max(10_000);
         let mut slots = self.memory.remove(&form).unwrap_or_default();
         slots.resize(routine.variables.len().max(slots.len()), Value::ZERO);
@@ -746,7 +763,7 @@ impl Machine {
             .map_or(0.0, |v| v.number())
     }
 
-    fn global_value(&self, form: u32) -> f32 {
+    pub(super) fn global_value(&self, form: u32) -> f32 {
         // `GameHour` et `GameDaysPassed` : l'horloge du moteur, pas la valeur figée du plugin.
         match form {
             0x38 => return self.now.hour,
@@ -859,7 +876,38 @@ impl Machine {
             // GetIsCreature, GetIsClass, IsInCombat.
             64 => of(self.facts_of(who).is_some_and(|f| f.creature)),
             68 => of(self.facts_of(who).is_some_and(|f| f.class == a)),
-            289 => of(self.combat_target(who).is_some()),
+            289 => of(self.in_combat(who)),
+            // GetDeadCount : 288 répliques attendent la mort de quelqu'un, dont tout Primm.
+            84 => self.dead_count(a),
+            // GetInSameCell, IsPlayerInRegion.
+            32 => of(self.same_cell(who, a)),
+            117 | 612 => of(self.player_in_region(a)),
+            // GetSitting, GetSleeping, GetCurrentAIPackage.
+            159 => self.seated(who, false),
+            49 => self.seated(who, true),
+            110 => self.package_kind(who),
+            // GetIsAlerted, IsWeaponOut.
+            91 => of(self.in_combat(who)),
+            // GetDestroyed, GetRestrained, GetPlayerTeammate.
+            203 => of(self.is_destroyed(who)),
+            244 => of(self.is_restrained(who)),
+            454 => of(self.is_teammate(who)),
+            // HasMagicEffect, IsSpellTarget.
+            214 => of(self.under_effect(who, Some(a), None)),
+            223 => of(self.under_effect(who, None, Some(a))),
+            // GetFactionRelation, GetActorFactionPlayerEnemy.
+            450 => self.faction_relation(who, a),
+            460 => of(self.faction_relation(who, self.player_form) == 1.0),
+            // GetLocked, GetLockLevel.
+            5 => of(self.lock_of(who).is_some()),
+            65 => self.lock_of(who).map_or(0.0, |lock| f32::from(lock.level)),
+            // Exists : la référence est là.
+            415 => of(self.is_present(who)),
+            // IsMoving, IsPCSleeping, IsPS3, IsXBox : non.
+            175 | 309 => 0.0,
+            // IsPS3 et IsWin32 : le premier tutoriel choisit ainsi entre les touches et la manette.
+            523 => 0.0,
+            524 => 1.0,
             // GetDetected.
             45 => of(self.detects(who, a)),
             // IsSneaking.
@@ -891,8 +939,6 @@ impl Machine {
             // GetTalkedToPC, IsTalking.
             50 => of(self.player.talked.contains(&who)),
             141 => of(self.talk.talking != 0 && self.talk.talking == who),
-            // GetInSameCell : une réplique ne se dit qu'à portée de voix, donc dans la même pièce.
-            32 => 1.0,
             // GetIsCurrentPackage.
             161 => of(self.talk.packages.get(&who) == Some(&a)),
             // IsCurrentFurnitureRef, IsCurrentFurnitureObj.
@@ -909,7 +955,7 @@ impl Machine {
             242 => of(self.is_unconscious(who)),
             107 => of(self.is_down(who)),
             431 => self.health_fraction(who),
-            84 | 365 | 182 | 430 => 0.0,
+            365 | 182 | 430 => 0.0,
             _ => return None,
         };
         Some(value)
@@ -935,6 +981,7 @@ impl Machine {
             Func::StartConversation => {
                 self.effects.push(Effect::Converse { speaker: on, target: form(0), topic: form(1) })
             }
+            // Les paquets imposés aux habitants passent par `ask` : ne restent ici que ceux du joueur.
             Func::EVP | Func::ResetAI | Func::AddScriptPackage | Func::RemoveScriptPackage => {
                 if on != self.player_form {
                     self.effects.push(Effect::Reconsider(on));

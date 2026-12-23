@@ -196,7 +196,8 @@ impl Machine {
 
     /// Range des objets dans un coffre, ou en retire si `count` est négatif. Rend ce qui a
     /// réellement bougé.
-    fn stow(&mut self, form: u32, item: u32, count: i32) -> i32 {
+    pub(super) fn stow(&mut self, form: u32, item: u32, count: i32) -> i32 {
+        self.note_item(super::bag::Fate::Added, item, form, count);
         let is_container = self.things.stores.placed.contains_key(&form);
         if !is_container && !self.things.contents.contains_key(&form) {
             // Quelqu'un dont on n'a pas encore ouvert le sac : on s'en souvient pour plus tard.

@@ -12,6 +12,43 @@ use std::collections::HashMap;
 
 use super::{subrecords, u32_at};
 
+/// L'étendue d'une région, que `IsPlayerInRegion` interroge 54 fois : c'est ainsi que Cass commente les
+/// endroits où on l'emmène, et que le Lucky 38 sait qu'on approche.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Territory {
+    worldspace: u32,
+    areas: Vec<Vec<[f32; 2]>>,
+}
+
+impl Territory {
+    pub(super) fn read(body: &[u8]) -> Territory {
+        let mut land = Territory::default();
+        for (tag, data) in subrecords(body) {
+            match tag {
+                b"WNAM" if data.len() >= 4 => land.worldspace = u32_at(data, 0),
+                b"RPLD" => land.areas.push(corners(data)),
+                _ => {}
+            }
+        }
+        land
+    }
+
+    /// La Mojave n'a pas de numéro parmi les lieux du moteur : elle y vaut 0.
+    pub(super) fn settle(&mut self, main: u32) {
+        if self.worldspace == main {
+            self.worldspace = 0;
+        }
+    }
+
+    pub fn holds(&self, place: u32, at: [f32; 3]) -> bool {
+        self.worldspace == place && self.areas.iter().any(|area| encloses(area, [at[0], at[1]]))
+    }
+}
+
+fn corners(data: &[u8]) -> Vec<[f32; 2]> {
+    data.chunks_exact(8).map(|p| [0, 4].map(|at| f32::from_bits(u32_at(p, at)))).collect()
+}
+
 /// Une région, et ce qu'on voit depuis elle.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Lookout {
@@ -40,9 +77,7 @@ impl Vistas {
         for (tag, data) in subrecords(body) {
             match tag {
                 b"WNAM" if data.len() >= 4 => lookout.worldspace = u32_at(data, 0),
-                b"RPLD" => lookout.areas.push(
-                    data.chunks_exact(8).map(|p| [0, 4].map(|at| f32::from_bits(u32_at(p, at)))).collect(),
-                ),
+                b"RPLD" => lookout.areas.push(corners(data)),
                 b"RDID" => lookout.shown.extend(data.chunks_exact(4).map(|form| u32_at(form, 0))),
                 _ => {}
             }

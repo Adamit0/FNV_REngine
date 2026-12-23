@@ -128,6 +128,13 @@ pub struct ActiveEffect {
     slots: Vec<Value>,
 }
 
+impl ActiveEffect {
+    /// Est-ce l'effet `kind`, ou vient-il de `source` ?
+    pub(super) fn is_from(&self, kind: Option<u32>, source: Option<u32>) -> bool {
+        kind == Some(self.kind) || source == Some(self.source)
+    }
+}
+
 /// Ce que donne un objet pris au Pip-Boy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Taken {

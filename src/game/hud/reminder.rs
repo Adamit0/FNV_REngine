@@ -24,7 +24,11 @@ pub struct Reminders {
 
 fn visible(states: &HashMap<u32, QuestState>) -> impl Iterator<Item = (Key, bool)> + '_ {
     states.iter().filter(|(_, q)| !q.objectives_displayed.is_empty()).flat_map(|(&form, q)| {
-        q.objectives_displayed.iter().map(move |&i| ((form, i), q.objectives_completed.contains(&i)))
+        // D'une quête finie, il ne reste rien à faire : un objectif laissé en plan ne se suit plus.
+        q.objectives_displayed
+            .iter()
+            .map(move |&i| ((form, i), q.objectives_completed.contains(&i)))
+            .filter(|&(_, done)| done || !q.over())
     })
 }
 
@@ -141,7 +145,7 @@ mod tests {
     fn fixture() -> (EsmContents, HashMap<u32, QuestState>, Reminders) {
         let mut esm = EsmContents::default();
         let quest = Quest {
-            editor_id: String::new(), name: "La livraison".into(), script: 0, start_enabled: true,
+            editor_id: String::new(), name: "La livraison".into(), script: 0, start_enabled: true, repeats: false,
             priority: 4, delay: 1.0, stages: vec![],
             objectives: [10, 20, 30].map(|index| QuestObjective {
                 index, text: format!("Étape {index}"), targets: vec![],

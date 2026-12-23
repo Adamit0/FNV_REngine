@@ -123,6 +123,8 @@ impl App {
         // Un mort reste où il est, et celui qu'un script a mis hors de ses habitudes y attend la suite.
         if machine.is_dead(who) || !machine.can_act(who) || !machine.is_present(who) || self.hidden.contains(&who)
             || machine.combat_target(who).is_some() || !commuter.frequents(at.place)
+            // Un ordre passe devant son emploi du temps, et mène ses propres trajets.
+            || machine.order_of(who).is_some() || machine.is_restrained(who)
         {
             return;
         }
@@ -156,6 +158,25 @@ impl App {
         }
     }
 
+    /// Passe-t-il une porte en ce moment ?
+    pub(crate) fn is_leaving(&self, who: u32) -> bool {
+        self.commutes.trips.contains_key(&who)
+    }
+
+    /// Un ordre l'envoie dans un autre lieu.
+    pub(crate) fn leave_for(&mut self, who: u32, package: u32, to: Standing) {
+        self.scene.machine.set_package(who, package);
+        self.set_out(who, package, to);
+    }
+
+    /// Un ordre atteint quelqu'un qui n'est pas ici : il entre par la porte, ou change de lieu sans témoin.
+    pub(crate) fn arrive_from(&mut self, who: u32, package: u32, from: Standing, to: Standing) {
+        match course(from.place, to.place, self.scene.here, false) {
+            Course::Enters => self.come_in(who, package, from, to),
+            _ => self.transfer(who, package, to),
+        }
+    }
+
     /// Le pose à destination, sans que personne l'ait vu en route.
     fn transfer(&mut self, who: u32, package: u32, to: Standing) {
         self.commutes.trips.remove(&who);
@@ -168,6 +189,10 @@ impl App {
                 cast.follow_package(who, package);
             }
             cast.install(who);
+        }
+        // Un ordre qui l'envoyait là est rempli.
+        if self.scene.machine.order_of(who) == Some(package) {
+            self.scene.machine.fulfil(who, package);
         }
     }
 

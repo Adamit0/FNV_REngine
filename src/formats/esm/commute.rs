@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn those_whose_packages_lead_elsewhere_travel_and_the_others_stay() {
         let mut esm = town();
-        let pack = |kind, place| Package { kind, place, radius: 0.0, hour: None, duration: 0.0, sociable: true, address: None };
+        let pack = |kind, place| Package { kind, place, radius: 0.0, hour: None, duration: 0.0, sociable: true, address: None, leader: 0 };
         esm.packages.insert(1, pack(package::SLEEP, Place::Cell(11)));
         esm.packages.insert(2, pack(package::SANDBOX, Place::Mark));
         esm.packages.insert(3, pack(package::FOLLOW, Place::Reference(300)));

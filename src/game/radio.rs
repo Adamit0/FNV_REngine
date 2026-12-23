@@ -249,7 +249,7 @@ mod tests {
         esm.stations[0].form = 42;
         esm.stations[0].quests.push(5);
         esm.quests.insert(5, Quest {
-            editor_id: "Onde".into(), name: String::new(), script: 0, start_enabled: true,
+            editor_id: "Onde".into(), name: String::new(), script: 0, start_enabled: true, repeats: false,
             priority: 0, delay: 0., stages: Vec::new(), objectives: Vec::new(),
         });
         esm.forms_by_name.insert("radiohello".into(), 1);
