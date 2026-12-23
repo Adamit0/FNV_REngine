@@ -142,18 +142,25 @@ impl Machine {
         &self.things.contents[&form]
     }
 
-    /// Quelqu'un use `count` de ce qu'il porte, ses munitions par exemple : son corps ne les aura plus.
-    /// Rend ce qu'il avait vraiment. `stock` : voir [`Machine::content`].
+    /// Ce qu'il porte, y compris les munitions déjà en place dans son arme.
+    /// Une vérification du chargeur ne doit rien retirer du butin.
     ///
     /// `at_least` : ce qu'il en a reçu avec son arme. L'arme en main se tire une fois pour toutes sur le
     /// FormID, et le sac à sa première ouverture : sans ce minimum, un chacal au lance-grenades, que sa
     /// liste ne sert jamais sans munition, pouvait se retrouver sans une seule.
-    pub fn use_up(&mut self, form: u32, stock: &[(u32, i32)], item: u32, at_least: i32, count: i32) -> i32 {
+    pub fn carried(&mut self, form: u32, stock: &[(u32, i32)], item: u32, at_least: i32) -> i32 {
         let sealed = !self.things.contents.contains_key(&form);
         let had = self.content(form, stock).get(&item).copied().unwrap_or(0);
         if sealed && had < at_least {
             self.stow(form, item, at_least - had);
+            return at_least;
         }
+        had
+    }
+
+    /// Retire au plus `count` objets de ce qu'il porte. Rend le nombre réellement pris.
+    pub fn use_up(&mut self, form: u32, stock: &[(u32, i32)], item: u32, at_least: i32, count: i32) -> i32 {
+        self.carried(form, stock, item, at_least);
         -self.stow(form, item, -count.max(0))
     }
 

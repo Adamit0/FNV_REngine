@@ -307,6 +307,9 @@ impl App {
                 let turn = if moving { 0.0 } else { dt };
                 let facing = self.scene.cast_here().is_some_and(|cast| cast.face(actor, aim, turn));
                 if facing && loaded && wait <= 0.0 && (attack.ranged || !moving) {
+                    if attack.ranged && !self.take_rounds(actor, attack.weapon) {
+                        continue;
+                    }
                     let swing = self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default();
                     // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
                     let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
@@ -315,7 +318,7 @@ impl App {
                     match attack.ranged {
                         true => {
                             self.strike(actor, target, &attack, feet, aim);
-                            self.spend_shot(actor, attack.weapon, swing.duration);
+                            self.after_shot(actor, attack.weapon, swing.duration);
                             let shaken = self.scene.machine.health_fraction(actor) < SHAKEN;
                             if shaken || self.hostiles.magazines.loading(actor) {
                                 self.take_cover(actor, &attack.style, feet, foe, &residents);
