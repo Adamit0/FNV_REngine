@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use bsa::{normalize_path, BsaArchive};
@@ -114,6 +115,8 @@ pub struct VirtualFileSystem {
     /// une seule fois au montage : tester l'existence sur disque à chaque `read()` coûterait un
     /// appel système par tentative, sur des dizaines de milliers de tentatives au chargement.
     loose_files: HashMap<String, PathBuf>,
+    /// Les séquences d'attaque possibles, au premier coup de mêlée qui les demande.
+    attacks: OnceLock<Vec<String>>,
     /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
     /// être indexés comme des ressources : les `.ini` de réglages, à la racine de l'installation.
     data_path: PathBuf,
@@ -300,7 +303,7 @@ impl VirtualFileSystem {
             t0.elapsed()
         );
 
-        Ok(Self { archives, loose_files, data_path })
+        Ok(Self { archives, loose_files, data_path, attacks: OnceLock::new() })
     }
 
     /// Lit un fichier du VFS. `path` est un chemin relatif à `Data\`, avec ou sans préfixe de
@@ -403,6 +406,21 @@ impl VirtualFileSystem {
             files.dedup();
         }
         out
+    }
+
+    /// Les coups de mêlée ont des suffixes libres. Ne parcourir toutes les archives
+    /// qu'une fois, en gardant l'ordre de `find` et un seul nom par variante.
+    pub(crate) fn attack_files(&self) -> &[String] {
+        self.attacks.get_or_init(|| {
+            let mut files: Vec<_> = self.loose_files.keys().map(String::as_str)
+                .chain(self.archives.iter().flat_map(BsaArchive::paths))
+                .filter(|path| path.ends_with(".kf") && path.contains("attack"))
+                .map(str::to_owned)
+                .collect();
+            files.sort_unstable();
+            files.dedup();
+            files
+        })
     }
 
     /// Cherche tous les chemins contenant `needle` (insensible à la casse). Sert au
@@ -612,6 +630,16 @@ mod tests {
         let bytes = VirtualFileSystem::mount(&dir).and_then(|vfs| vfs.read("Test/Marque.bin"));
         fs::remove_dir_all(dir).unwrap();
         bytes.unwrap()
+    }
+
+    #[test]
+    fn attack_files_are_sorted_and_belong_to_one_mount() {
+        let mut vfs = VirtualFileSystem::default();
+        for path in ["Mod/AttackRight_Bite.KF", "Mod/idle.kf", "Mod/AttackLeft.kf", "Sound/Attack.wav"] {
+            vfs.loose_files.insert(super::normalize_path(path), path.into());
+        }
+        assert_eq!(vfs.attack_files(), [r"mod\attackleft.kf", r"mod\attackright_bite.kf"]);
+        assert!(VirtualFileSystem::default().attack_files().is_empty());
     }
 
     #[test]

@@ -412,10 +412,10 @@ pub fn read_attacks(vfs: &VirtualFileSystem, skeleton: &Skeleton, folder: &str, 
         }
     }
     let start = format!(r"{folder}\{prefix}attack").to_lowercase();
-    vfs.find(&start)
-        .into_iter()
+    vfs.attack_files()
+        .iter()
         .filter(|path| path.strip_prefix(&start).and_then(|rest| rest.strip_suffix(".kf")).is_some_and(plain_swing))
-        .filter_map(|path| read_clip(vfs, skeleton, &path))
+        .filter_map(|path| read_clip(vfs, skeleton, path))
         .collect()
 }
 
