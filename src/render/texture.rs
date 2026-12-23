@@ -302,6 +302,9 @@ impl TextureManager {
         if let PreparedTexture::Dds(image) = &image {
             self.upscale.offer(key, image);
         }
+        if let Some((_, alpha)) = self.tints.get_mut(key) {
+            *alpha = image.has_alpha();
+        }
         self.cache.insert(key.to_owned(), new.clone());
         self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
         Some((old, new))
@@ -392,6 +395,7 @@ impl TextureManager {
 
     /// Range une image faite par le programme sous un nom, comme si elle venait d'un fichier.
     pub fn keep(&mut self, key: &str, image: Arc<wgpu::BindGroup>) {
+        self.tints.remove(key);
         self.cache.insert(key.to_string(), image);
     }
 
@@ -640,6 +644,7 @@ impl TextureManager {
     /// de rendu restent valides grâce au comptage de références.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.tints.clear();
         self.renewed.clear();
         self.adopt_quality();
     }

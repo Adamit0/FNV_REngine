@@ -381,6 +381,20 @@ pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) ->
     Some(Sight::new(walls.into_iter().flatten().collect(), windows::bays(&panes).0))
 }
 
+/// La préparation n'a relu que les nouvelles textures. Pour celles du
+/// cache, conserver la même décision de transparence qu'à la première porte.
+fn reuse_opacity<'a>(
+    opaque: &mut HashSet<String>,
+    paths: impl Iterator<Item = &'a String>,
+    has_alpha: impl Fn(&str) -> Option<bool>,
+) {
+    for path in paths {
+        if !opaque.contains(path) && has_alpha(path) == Some(false) {
+            opaque.insert(path.clone());
+        }
+    }
+}
+
 /// Installe une pièce lue dans le renderer, sous son propre numéro de lieu.
 pub fn install(
     renderer: &mut Renderer,
@@ -392,8 +406,10 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, on_head, detail, opaque_textures, pierced, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
+    let Room { cell, prepared, on_head, detail, mut opaque_textures, pierced, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
+    let paths = prepared.iter().flat_map(|m| m.submeshes.iter()).filter_map(|s| s.material.diffuse.as_ref());
+    reuse_opacity(&mut opaque_textures, paths, |key| renderer.textures.tint(key).map(|(_, alpha)| alpha));
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     if let Some(relief) = &relief {
         super::water::mount_world(renderer, vfs, contents, cell, location, relief.bounds);
@@ -727,5 +743,22 @@ fn collect(
         });
     if let Some(sound) = emitted {
         emitters.push(Emitter { sound, position: reference.position, form: reference.form_id });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_diffuses_keep_their_opacity_only_when_known() {
+        let paths = ["bois.dds", "bois.dds", "verre.dds", "absente.dds"].map(String::from);
+        let mut opaque = HashSet::from([String::from("mur.dds")]);
+        reuse_opacity(&mut opaque, paths.iter(), |path| match path {
+            "bois.dds" => Some(false),
+            "verre.dds" => Some(true),
+            _ => None,
+        });
+        assert_eq!(opaque, HashSet::from(["mur.dds".to_string(), "bois.dds".to_string()]));
     }
 }
