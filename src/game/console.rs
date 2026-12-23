@@ -93,6 +93,8 @@ pub enum Cmd {
     OmbresLampes(bool),
     /// La vue à travers les vitres, comme dans les options d'affichage.
     Vitres(bool),
+    /// L'étalonnage du jeu, comme dans les options d'affichage.
+    Teinte(bool),
     /// L'anticrénelage temporel, comme dans les options d'affichage.
     Lissage(bool),
     Rebonds(bool),
@@ -523,6 +525,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez rayons on ou rayons off.".into()),
         },
 
+        "teinte" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Teinte(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Teinte(false)),
+            _ => Err("Utilisez teinte on ou teinte off.".into()),
+        },
+
         "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
@@ -621,6 +629,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("matieres on|off", "réponse de chaque matière à la lumière : rugosité, métal, translucidité"),
     ("modeles [0|1|2]", "lissage des modèles, tout de suite (non, moyen, élevé)"),
     ("textures [0..3]", "qualité des textures, tout de suite (basse, normale, élevée, doublée)"),
+    ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
@@ -984,6 +993,8 @@ mod tests {
         assert_eq!(parse("vitres on"), Ok(Cmd::Vitres(true)));
         assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Vitres(false)));
         assert!(parse("vitres").is_err());
+        assert_eq!(parse("teinte ON"), Ok(Cmd::Teinte(true)));
+        assert!(parse("teinte").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert!(parse("lissage").is_err());
         assert_eq!(parse("rebonds off"), Ok(Cmd::Rebonds(false)));

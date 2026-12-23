@@ -12,6 +12,7 @@
 //! Le travail de ce module est de transformer une heure en un jeu de couleurs, ce que le fichier
 //! ne fait pas : il ne donne que six instantanés, et il faut fondre de l'un à l'autre.
 
+use crate::formats::esm::image::Look;
 use crate::formats::esm::{
     Climate, EsmContents, MOON_PHASES, Weather, cloud_layer, sky_color, sky_time,
 };
@@ -139,8 +140,8 @@ pub struct Atmosphere {
     /// C'est une constante par cellule, calculée une fois au montage : rien ne dépend de ce qu'on
     /// regarde, et deux captures du même endroit restent comparables.
     pub key: Option<f32>,
-    /// L'étalonnage que le jeu donne à la pièce.
-    pub look: Option<crate::formats::esm::image::Look>,
+    /// L'étalonnage que le jeu donne au lieu. Le rendu ne l'applique que si l'option le demande.
+    pub look: Option<Look>,
 }
 
 impl Default for Atmosphere {
@@ -232,6 +233,8 @@ impl Atmosphere {
 pub struct Sky {
     climate: Climate,
     weather: Option<Weather>,
+    /// L'étalonnage de ce monde : `NVDefaultExterior`, un orangé à 33 %, pour toute la Mojave.
+    look: Option<Look>,
     /// Amplitude du vent au calme et au plus fort, en unités du jeu. Vient du `.ini` du moteur
     /// d'origine (`[Grass] fGrassWindMagnitudeMin` et `Max`), et la météo choisit entre les deux.
     wind_range: (f32, f32),
@@ -250,6 +253,7 @@ impl Default for Sky {
         Self {
             climate: Climate::default(),
             weather: None,
+            look: None,
             wind_range: (DEFAULT_WIND_MIN, DEFAULT_WIND_MAX),
             hour: DEFAULT_HOUR,
             day: 0,
@@ -274,6 +278,7 @@ impl Sky {
         let sky = Self {
             climate,
             weather,
+            look: Self::look_of(esm, worldspace),
             wind_range,
             hour: DEFAULT_HOUR,
             // Le plugin date le début de la partie : `GameDaysPassed` vaut 5 dans New Vegas. La
@@ -316,12 +321,18 @@ impl Sky {
         (climate, weather)
     }
 
+    fn look_of(esm: &EsmContents, worldspace: u32) -> Option<Look> {
+        let world = esm.worldspaces.iter().find(|w| w.form_id == worldspace)?;
+        esm.looks.get(&world.look).copied()
+    }
+
     /// Passe sous le ciel d'un autre monde, sans toucher à l'horloge. Rend `true` si le climat
     /// change : ses nuages sont alors à charger.
     pub fn travel(&mut self, esm: &EsmContents, worldspace: u32) -> bool {
         let (climate, weather) = Self::over(esm, worldspace);
         let changed = climate.editor_id != self.climate.editor_id;
         (self.climate, self.weather) = (climate, weather);
+        self.look = Self::look_of(esm, worldspace);
         changed
     }
 
@@ -499,7 +510,7 @@ impl Sky {
             wind: self.wind(weather.wind_speed),
             // Dehors, l'exposition se déduit du ciel : rien à lui imposer.
             key: None,
-            look: None,
+            look: self.look,
         }
     }
 
@@ -611,6 +622,7 @@ mod tests {
                 weathers: vec![WeatherChance { weather: 1, chance: 100, global: 0 }],
                 ..Climate::default()
             },
+            look: None,
             weather: Some(Weather {
                 editor_id: "TestClair".into(),
                 time_used: std::array::from_fn(|t| t != sky_time::MIDNIGHT),

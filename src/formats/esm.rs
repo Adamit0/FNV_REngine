@@ -487,6 +487,8 @@ pub struct Worldspace {
     pub editor_id: String,
     /// FormID du `CLMT` qui règle le ciel de cette carte (`CNAM`), ou 0.
     pub climate: u32,
+    /// Son étalonnage (`INAM`), ou 0. Voir [`EsmContents::looks`].
+    pub look: u32,
     /// Fond et limites de la carte du Pip-Boy, quand la zone en possède une.
     pub map: Option<map::WorldMap>,
 }
@@ -2563,7 +2565,8 @@ fn parse_sources(
                 let editor_id = string_subrecord(body, b"EDID").unwrap_or_default();
                 let climate = u32_subrecord(body, b"CNAM").unwrap_or(0);
                 let map = map::world_map(body);
-                out.worldspaces.push(Worldspace { form_id, editor_id, climate, map });
+                let look = u32_subrecord(body, b"INAM").unwrap_or(0);
+                out.worldspaces.push(Worldspace { form_id, editor_id, climate, look, map });
             }
 
             b"CELL" => {

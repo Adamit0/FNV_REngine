@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn looking_never_reveals_a_place_on_the_map() {
         let mut esm = EsmContents::default();
-        esm.worldspaces.push(Worldspace { form_id: 1, editor_id: "Est".into(), climate: 0, map: None });
+        esm.worldspaces.push(Worldspace { form_id: 1, editor_id: "Est".into(), climate: 0, look: 0, map: None });
         let p = Marker {
             form: 1, world: 1, position: [0., 5.], radius: None, disabled: false, visible: false,
         };

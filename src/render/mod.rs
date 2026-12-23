@@ -1506,6 +1506,8 @@ pub struct Renderer {
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     /// Voit-on à travers les vitres ? Sinon elles gardent ce que le jeu y a peint.
     see_through: bool,
+    /// L'étalonnage du lieu s'applique-t-il ? Voir [`Atmosphere::look`].
+    tinted: bool,
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
     /// Réponse propre à chaque matière (voir [`materials`]).
@@ -1875,6 +1877,7 @@ impl Renderer {
             bloom: 1.0,
             wind_scale: 1.0,
             see_through: false,
+            tinted: false,
             normal_maps: true,
             reflections: true,
             materials: true,
@@ -2240,7 +2243,7 @@ impl Renderer {
         // que vaut un mur blanc : voir [`night::Lighting::glow_threshold`].
         let exposure = self.exposure(sky, light);
         uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
-        uniform.set_grade(&self.grade, sky.look.as_ref());
+        uniform.set_grade(&self.grade, sky.look.as_ref().filter(|_| self.tinted));
         uniform.wind = self.wind_uniform();
         self.temporal.write(&mut uniform, camera);
         uniform.water = self.water.uniform(place, camera.position);
@@ -2254,6 +2257,7 @@ impl Renderer {
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
         self.see_through = display.windows;
+        self.tinted = display.tint;
         self.textures.next_mip_skip = display.mip_skip();
         self.textures.upscale.next_mib = display.upscale_mib();
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };

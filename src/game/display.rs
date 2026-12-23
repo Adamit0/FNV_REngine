@@ -74,12 +74,15 @@ pub struct Display {
     pub windows: bool,
     /// L'anticrénelage temporel. Voir `render::temporal`.
     pub smooth: bool,
+    /// L'étalonnage du jeu, dehors comme dans les pièces : l'ambre de la Mojave et de ses maisons.
+    /// Éteint par défaut, pour garder les couleurs des matières.
+    pub tint: bool,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false }
     }
 }
 
@@ -162,6 +165,11 @@ impl Settings for Display {
             Some("0") => value.smooth = false,
             _ => {}
         }
+        match ini.get(Self::SECTION, "bOriginalTint") {
+            Some("1") => value.tint = true,
+            Some("0") => value.tint = false,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -185,6 +193,7 @@ impl Settings for Display {
             ("iModelDetail", self.models.to_string()),
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
             ("bTemporalAA", u8::from(self.smooth).to_string()),
+            ("bOriginalTint", u8::from(self.tint).to_string()),
         ]
     }
 }
@@ -289,6 +298,16 @@ mod tests {
         display.windows = true;
         assert_eq!(personal(&updated("", display), Display::default()), display);
         assert!(!personal("[Display]\nbSeeThroughWindows=0", display).windows);
+    }
+
+    #[test]
+    fn the_original_tint_waits_to_be_asked_for() {
+        let mut display = Display::default();
+        assert!(!display.tint);
+        assert!(!personal("[Display]\nbOriginalTint=oui", display).tint);
+        display.tint = true;
+        assert_eq!(personal(&updated("", display), Display::default()), display);
+        assert!(!personal("[Display]\nbOriginalTint=0", display).tint);
     }
 
     #[test]

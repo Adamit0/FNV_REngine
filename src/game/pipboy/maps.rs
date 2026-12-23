@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn discovery_respects_radius_world_and_enable_state() {
         let mut esm = EsmContents::default();
-        esm.worldspaces.push(Worldspace { form_id: 1, editor_id: "Test".into(), climate: 0, map: None });
+        esm.worldspaces.push(Worldspace { form_id: 1, editor_id: "Test".into(), climate: 0, look: 0, map: None });
         let marker = Marker {
             form: 10,
             world: 1,

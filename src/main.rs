@@ -2580,6 +2580,14 @@ impl App {
                 let level = self.menu.options.display.current.texture_level();
                 self.console.print(format!("Textures : niveau {level}."));
             }
+            Cmd::Teinte(enabled) => {
+                let display = &mut self.menu.options.display.current;
+                display.tint = enabled;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(if enabled { "Teinte d'origine." } else { "Couleurs sans teinte." });
+            }
             Cmd::Vitres(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.windows = enabled;

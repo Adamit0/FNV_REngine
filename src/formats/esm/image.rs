@@ -254,6 +254,8 @@ mod tests {
         let esm = crate::formats::esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
         let graded = esm.interiors.values().filter(|room| esm.looks.contains_key(&room.look)).count();
         assert!(graded >= 320, "{graded} pièces étalonnées");
+        let mojave = esm.worldspace_by_editor_id("WastelandNV").unwrap();
+        assert_eq!(esm.looks[&mojave.look].tint.map(|v| (v * 100.0).round()), [98.0, 57.0, 0.0, 33.0]);
         let saloon = esm.interiors.values().find(|room| room.editor_id == "GSProspectorSaloonInterior").unwrap();
         assert_eq!(esm.looks[&saloon.look].tint.map(|v| (v * 100.0).round()), [100.0, 71.0, 27.0, 40.0]);
     }
