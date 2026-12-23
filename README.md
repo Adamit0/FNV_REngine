@@ -1,5 +1,15 @@
 # REngine pour Windows et Linux x64
 
+## Local ×2 · Essai express à Nipton et Primm
+
+[Préversion v0.3.0-textures-x2.4](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.4) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/8b7351a8f19a21215a9baad86e7faee5fc4f4f4c) · [Guide de deux pages](v0.3.0-textures-x2.4/REngine-Textures.pdf)
+
+Choisis [Windows x64](v0.3.0-textures-x2.4/REngine-Textures-Windows-x64.zip) ou [Linux x64](v0.3.0-textures-x2.4/REngine-Textures-Linux-x64.tar.gz). Décompresse tout dans un dossier neuf en dehors du jeu. Dans ce dossier, lance `.\Comparer.exe --express` depuis PowerShell ou `./Comparer --express` sous Linux. Indique le chemin du dossier **Data** et ouvre **Voir.html** une fois les six captures terminées. Essaie **Voir le grillage** à Nipton et **Voir la peinture** à Primm.
+
+Pour les sept vues, dépose **Data** sur **Comparer.exe** ou lance `./Comparer` sans option. En jeu, `textures 4` active le mode étendu, `textures 3` active le ×2 courant et `textures 2` revient à la définition d’origine.
+
+Le moteur améliore les textures opaques des objets proches et du sol qui passent trois contrôles de fidélité. Il lit ta propre installation. Garde le cache du moteur et le dossier de comparaison en privé. Les exécutables sont des préversions non signées. Le binaire Windows a été essayé sous Wine. Sous Linux, prévois glibc 2.39 ou plus récente et libasound.so.2. [Sommes SHA-256](v0.3.0-textures-x2.4/SHA256SUMS.txt)
+
 ## Local x2+ et quinze captures comparables
 
 [Préversion v0.3.0-textures-x2.3](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.3) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/a0e00d6267465e020cf73c2a1678dd8b969bbe58) · [Guide de deux pages](v0.3.0-textures-x2.3/REngine-Textures.pdf)
