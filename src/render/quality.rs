@@ -337,11 +337,11 @@ impl Renderer {
         })
     }
 
-    /// Revenir à Élevée depuis le ×2 conserve les mêmes niveaux natifs.
+    /// Les trois qualités maximales conservent les mêmes niveaux natifs.
     /// Une relecture déjà commencée pour ces niveaux peut se terminer.
     pub fn prepare_textures(&mut self) -> bool {
         if self.textures.next_mip_skip == 0 {
-            self.textures.upscale.stop_if_disabled(&mut self.groups);
+            self.textures.upscale.adjust(&mut self.groups);
         }
         self.textures.stale() || self.quality.textures.is_some()
     }

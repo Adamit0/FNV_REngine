@@ -20,7 +20,12 @@ const MIB: usize = 1024 * 1024;
 const BUDGET: usize = 128 * MIB;
 const LARGE_BUDGET: usize = 64 * MIB;
 const SMALL_AREA: u32 = 512 * 512;
-type Ready = (Vec<String>, Option<Upgrade>);
+enum Decision {
+    Install(Upgrade),
+    LargeOnly,
+    Refused,
+}
+type Ready = (Vec<String>, Decision);
 type Request = (Weak<Batch>, SyncSender<Ready>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +97,8 @@ struct Scene {
     live: Vec<Resident<wgpu::BindGroup>>,
     dirty: bool,
     pending: HashMap<String, u64>,
+    // Le BC1 a échoué, mais le mode courant n'a pas tenté la grande image.
+    large_only: HashMap<String, u64>,
     cell: Option<(u16, i32, i32)>,
     active: Option<(Arc<Batch>, Receiver<Ready>)>,
 }
@@ -242,6 +249,7 @@ impl Loader {
             live: Vec::new(),
             dirty: false,
             pending: HashMap::new(),
+            large_only: HashMap::new(),
             cell: None,
             active: None,
         });
@@ -253,6 +261,7 @@ impl Loader {
         {
             // Un nom et une empreinte suffisent. Garder les DDS de la carte
             // entière jusqu'à ce que le joueur les approche saturerait la RAM.
+            scene.large_only.remove(key);
             scene.pending.insert(key.to_owned(), cache::key(super::material_paths(key).0, image));
             scene.dirty = true;
         }
@@ -267,22 +276,46 @@ impl Loader {
         }
     }
 
-    /// Les liaisons natives sont toujours en mémoire. En quittant le ×2,
-    /// rétablir les originaux et couper la réponse du lot en cours.
-    pub(in crate::render) fn stop_if_disabled(&mut self, groups: &mut [DrawGroup]) {
-        if self.current.is_some() && self.next.is_none() {
+    /// Les trois réglages partagent les mêmes liaisons natives. En changeant
+    /// de plafond, couper la réponse en vol et reclasser les seuls ajouts.
+    pub(in crate::render) fn adjust(&mut self, groups: &mut [DrawGroup]) {
+        if self.current.is_none() || !self.stale() {
+            return;
+        }
+        let Some((mib, large)) = self.next else {
             self.restore(groups);
             self.clear(false);
+            return;
+        };
+        if !large {
+            self.restore_if(groups, |p| p == Pool::Large);
+        }
+        let Some(scene) = &mut self.scene else { return };
+        self.current = self.next;
+        // En retirant le supplément, les autres réservations ne bougent pas.
+        // Relancer seulement si la liste a changé ou si le lot était incomplet.
+        scene.dirty |= large || scene.active.is_some();
+        scene.active = None;
+        scene.limit = u64::from(mib) * MIB as u64;
+        scene.budget.large = large.then_some(LARGE_BUDGET);
+        if large {
+            scene.pending.extend(scene.large_only.drain());
+        } else {
+            scene.live.retain(|r| r.pool != Pool::Large);
         }
     }
 
     pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
+        self.restore_if(groups, |_| true);
+    }
+
+    fn restore_if(&self, groups: &mut [DrawGroup], selected: impl Fn(Pool) -> bool) {
         let Some(scene) = &self.scene else { return };
-        if scene.live.is_empty() {
+        let originals: HashMap<_, _> = scene.live.iter().filter(|r| selected(r.pool)).flat_map(|r| &r.bindings)
+            .map(|(old, new)| (Arc::as_ptr(new), old)).collect();
+        if originals.is_empty() {
             return;
         }
-        let originals: HashMap<_, _> = scene.live.iter().flat_map(|r| &r.bindings)
-            .map(|(old, new)| (Arc::as_ptr(new), old)).collect();
         for g in groups {
             if let Some(&old) = originals.get(&Arc::as_ptr(&g.texture)) {
                 g.texture = old.clone();
@@ -509,7 +542,12 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             }
             count += names.len();
         }
-        if reply.send((names.clone(), result)).is_err() {
+        let decision = match result {
+            Some(added) => Decision::Install(added),
+            None if room.is_none() => Decision::LargeOnly,
+            None => Decision::Refused,
+        };
+        if reply.send((names.clone(), decision)).is_err() {
             return;
         }
     }
@@ -555,7 +593,7 @@ impl TextureManager {
                 scene.active = None;
                 return;
             };
-            if let Some(Upgrade { image, level, cost, pool }) = result {
+            if let Decision::Install(Upgrade { image, level, cost, pool }) = result {
                 let bindings = self.substitute(device, queue, groups, here, names, image, level);
                 if !bindings.is_empty() {
                     let scene = self.upscale.scene.as_mut().unwrap();
@@ -566,9 +604,12 @@ impl TextureManager {
                     return;
                 }
             } else {
-                // Refus définitif du filtre, indépendant de la place libre.
                 for name in names {
-                    scene.pending.remove(&name);
+                    if let Some(id) = scene.pending.remove(&name)
+                        && matches!(result, Decision::LargeOnly)
+                    {
+                        scene.large_only.insert(name, id);
+                    }
                 }
             }
         }
@@ -773,6 +814,35 @@ mod tests {
     }
 
     #[test]
+    fn leaving_large_only_restarts_work_when_the_current_batch_is_unfinished() {
+        for (dirty, active) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut loader = Loader { next: Some((16, true)), ..Loader::default() };
+            loader.clear(true);
+            let scene = loader.scene.as_mut().unwrap();
+            scene.dirty = dirty;
+            let late = active.then(|| {
+                let (tx, rx) = mpsc::sync_channel(1);
+                let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, budget: scene.budget });
+                scene.active = Some((token, rx));
+                tx
+            });
+            scene.budget.reserve(Pool::Rgba, MIB);
+            scene.budget.reserve(Pool::Large, 3 * MIB);
+            loader.next = Some((16, false));
+            loader.adjust(&mut []);
+            let scene = loader.scene.as_ref().unwrap();
+            assert_eq!(scene.dirty, dirty || active);
+            assert!(!loader.stale() && scene.active.is_none());
+            if let Some(tx) = late {
+                assert!(matches!(tx.try_send((vec![], Decision::LargeOnly)), Err(mpsc::TrySendError::Disconnected(_))));
+            }
+            let mut expected = Budget::new(false);
+            expected.reserve(Pool::Rgba, MIB);
+            assert_eq!(scene.budget, expected);
+        }
+    }
+
+    #[test]
     fn a_scene_keeps_only_candidates_and_drops_late_results() {
         let mut loader = Loader::default();
         let levels = [32, 16, 8, 4].map(|n| (n, n, vec![0; (n * n / 2) as usize]));
@@ -819,15 +889,19 @@ mod tests {
         assert!(!loader.stale());
         loader.next = Some((16, true));
         assert!(loader.stale());
-        loader.stop_if_disabled(&mut []);
-        assert!(live.upgrade().is_some());
-        loader.clear(true);
+        let scene = loader.scene.as_mut().unwrap();
+        scene.large_only.insert("mur.dds".into(), 42);
+        scene.dirty = false;
+        loader.adjust(&mut []);
+        let scene = loader.scene.as_ref().unwrap();
+        assert!(!loader.stale() && scene.dirty && scene.large_only.is_empty());
+        assert_eq!(scene.pending.len(), 3);
+        assert_eq!(scene.pending["mur.dds"], 42);
         assert_eq!(loader.scene.as_ref().unwrap().budget, Budget::new(true));
         assert!(live.upgrade().is_none());
-        assert!(tx.send((vec!["sol.dds".to_owned()], None)).is_err());
-        assert!(loader.scene.as_ref().unwrap().pending.is_empty());
+        assert!(tx.send((vec!["sol.dds".to_owned()], Decision::Refused)).is_err());
         loader.next = None;
-        loader.stop_if_disabled(&mut []);
+        loader.adjust(&mut []);
         assert!(loader.scene.is_none());
         assert!(!loader.stale());
     }
