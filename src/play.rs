@@ -20,12 +20,23 @@ use crate::formats::nif::NifTransform;
 use crate::game::reflectron;
 use crate::mirror::Mirror;
 use crate::render::machine::Machine;
+use crate::render::{Renderer, Tucked};
 use crate::App;
 
 /// Le modèle du testeur de VIGUEUR que montre `ShowLoveTesterMenu`.
 const VIGOR_TESTER: &str = "meshes\\architecture\\goodsprings\\nv_vitomaticvigortester_activate.nif";
-/// Profondeur sous le joueur où l'on pose la machine, en unités : 300 m, sous le sol de toute
-/// cellule du jeu — la plus basse, les égouts de Freeside, ne descend pas à 60 m.
+/// Le meuble du testeur, dans la pièce. Son modèle et celui de la machine partagent leur repère,
+/// et ses propres cartes sont peintes, fixes, là où la machine a les siennes.
+const VIGOR_CABINET: &str = "vitomaticvigortester_cabinet";
+/// Le milieu des trois rangées de cartes fixes du meuble (`page_0`, le fond des valeurs et le bois
+/// qui les borde) : y entre -10,9 et -10,3, z = 92. Le cadre est à y = -6,5, la vitre à -2,2.
+fn painted_cards(center: [f32; 3]) -> bool {
+    (-11.2..-10.0).contains(&center[1]) && (90.0..94.0).contains(&center[2])
+}
+/// Où commence la vue sur le testeur : devant le meuble, dont la tablette s'avance à y = 18,6.
+const VIGOR_FRONT: f32 = 22.0;
+/// Profondeur sous le joueur où l'on pose la machine faute de meuble, en unités : 300 m, sous le
+/// sol de toute cellule du jeu — la plus basse, les égouts de Freeside, ne descend pas à 60 m.
 const VIGOR_DEPTH: f32 = 20_000.0;
 /// Où la caméra regarde la machine, dans le repère du modèle. Les cartes regardent vers +Y ;
 /// les deux panneaux vont de z = 60 à 118, les gâchettes LT / RT descendent à z = 47, soit
@@ -34,12 +45,17 @@ const VIGOR_DEPTH: f32 = 20_000.0;
 /// De loin et au téléobjectif plutôt que de près : les pages sont des rangées de cartes
 /// empilées tous les 0,5 à 5,7 unités en profondeur, et vues à 46 unités sous le champ de 75°
 /// du jeu, celles de derrière glissaient de deux unités sous celles de devant — on lisait la
-/// page précédente entre les lignes. À 230 unités sous [`VIGOR_FIELD`], le glissement tombe
+/// page précédente entre les lignes. À 230 unités sous le champ de [`vigor_field`], le glissement tombe
 /// sous la demi-unité, que les jours entre les cartes cachent.
 const VIGOR_EYE: [f32; 3] = [3.0, 230.0, 83.0];
-/// Champ de vision vertical de la caméra du testeur, en degrés : 2·atan(40 / 230), les 71
-/// unités de la machine et une marge.
-const VIGOR_FIELD: f32 = 20.0;
+///
+/// C'est un plafond : dans une pièce, la caméra s'arrête devant ce qui est en face du testeur.
+const VIGOR_HALF: f32 = 40.0;
+/// La demi-hauteur cadrée au plan des cartes, [`VIGOR_HALF`] : les 71 unités de la machine et une
+/// marge. À 230 unités, cela fait un champ de 20°.
+fn vigor_field(distance: f32) -> f32 {
+    2.0 * (VIGOR_HALF / distance).atan().to_degrees()
+}
 
 /// Le testeur de VIGUEUR ouvert : la machine, sa pose et ce que le joueur y règle.
 pub(crate) struct VigorScreen {
@@ -49,6 +65,10 @@ pub(crate) struct VigorScreen {
     pose: Vec<NifTransform>,
     /// Où la machine est posée dans le monde.
     origin: [f32; 3],
+    /// D'où on la regarde, dans son repère.
+    eye: [f32; 3],
+    /// Les cartes fixes du meuble, escamotées, et la scène où elles l'ont été.
+    tucked: (Vec<Tucked>, u64),
     /// Le regard d'avant, rendu à la fermeture : position, lacet et tangage en degrés, champ de
     /// vision.
     camera: ([f32; 3], f32, f32, f32),
@@ -61,6 +81,20 @@ pub(crate) struct VigorScreen {
 pub(crate) enum CreationSave {
     Vigor { quest: bool, edit: vigor::Edit },
     Reflectron { quest: bool, edit: reflectron::Edit },
+}
+
+impl VigorScreen {
+    /// Range la machine, remet les cartes du meuble et rend le champ de vision. Le regard d'avant
+    /// revient à l'appelant : une partie qu'on recharge a déjà le sien.
+    fn put_away(mut self, renderer: &mut Renderer) -> Machine {
+        self.machine.hide(renderer);
+        let (cards, epoch) = self.tucked;
+        if epoch == renderer.scene_epoch() {
+            renderer.untuck(cards);
+        }
+        renderer.set_field_of_view(self.camera.3);
+        self.machine
+    }
 }
 
 impl CreationSave {
@@ -170,12 +204,11 @@ impl App {
             r.set_field_of_view(mirror.camera.3);
             self.mirror_parts = Some(mirror.parts);
         }
-        if let Some(mut screen) = self.vigor.take() {
-            if let Some(r) = &mut self.renderer {
-                screen.machine.hide(r);
-                r.set_field_of_view(screen.camera.3);
-            }
-            self.vigor_machine = Some(screen.machine);
+        if let Some(screen) = self.vigor.take() {
+            self.vigor_machine = match &mut self.renderer {
+                Some(r) => Some(screen.put_away(r)),
+                None => Some(screen.machine),
+            };
         }
     }
 
@@ -338,8 +371,8 @@ impl App {
         self.scene.machine.menu_closed(menu);
     }
 
-    /// Le testeur et le visage sont filmés sous le sol. Une sauvegarde doit
-    /// garder le regard auquel on reviendra en refermant l'écran.
+    /// Le testeur et le visage ont leur propre caméra. Une sauvegarde doit garder le regard
+    /// auquel on reviendra en refermant l'écran.
     pub(crate) fn creation_view(&self) -> Option<([f32; 3], f32, f32)> {
         let (eye, yaw, pitch, _) = self.vigor.as_ref().map(|v| v.camera)
             .or_else(|| self.mirror.as_ref().map(|m| m.camera))?;
@@ -356,15 +389,33 @@ impl App {
         self.show_vigor(quest, state)
     }
 
+    /// Le testeur de la pièce où l'on est : sa position. La machine n'est jamais tournée (son seul
+    /// exemplaire du jeu ne l'est pas), un meuble qui le serait ne peut donc pas la recevoir.
+    fn vigor_cabinet(&self) -> Option<[f32; 3]> {
+        let contents = &self.scene.contents;
+        let room = contents.interiors.get(&self.scene.here)?;
+        let found = room.references.iter().find(|r| {
+            !self.hidden.contains(&r.form_id)
+                && r.rotation.iter().all(|angle| angle.abs() < 0.01)
+                && (r.scale - 1.0).abs() < 0.01
+                && contents
+                    .base_objects
+                    .get(&r.base_id)
+                    .is_some_and(|base| base.model.to_ascii_lowercase().contains(VIGOR_CABINET))
+        })?;
+        Some(found.position)
+    }
+
     fn show_vigor(&mut self, quest: bool, state: Vigor) -> bool {
         if self.vigor.is_some() {
             return true;
         }
+        let cabinet = self.vigor_cabinet();
         let Some(vfs) = self.vfs.clone() else { return false };
         let Some(renderer) = self.renderer.as_mut() else { return false };
         let settings = crate::render::world::game_settings(&vfs);
         let language = settings.get("General", "sLanguage");
-        let machine = match self.vigor_machine.take() {
+        let mut machine = match self.vigor_machine.take() {
             Some(machine) => machine,
             None => match Machine::load(&vfs, VIGOR_TESTER, language) {
                 Ok(machine) => machine,
@@ -376,8 +427,27 @@ impl App {
         };
         let camera = renderer.camera();
         let saved = (camera.position, camera.yaw.to_degrees(), camera.pitch.to_degrees(), camera.fovy.to_degrees());
-        let mut origin = self.player.feet;
-        origin[2] -= VIGOR_DEPTH;
+        machine.set_lit(cabinet.is_some());
+        let mut eye = VIGOR_EYE;
+        let (origin, cards) = match cabinet {
+            Some(origin) => {
+                let mounted = self.scene.interiors.get(&self.scene.here);
+                if let Some(mounted) = mounted {
+                    let front = [origin[0] + eye[0], origin[1] + VIGOR_FRONT, origin[2] + eye[2]];
+                    let reach = eye[1] - VIGOR_FRONT;
+                    if let Some(wall) = mounted.collision.ray(front, [0.0, 1.0, 0.0], reach) {
+                        eye[1] = VIGOR_FRONT + (wall - 8.0).max(30.0);
+                    }
+                }
+                let location = mounted.map_or(0, |m| m.location);
+                (origin, renderer.tuck(origin, location, painted_cards))
+            }
+            None => {
+                let feet = self.player.feet;
+                ([feet[0], feet[1], feet[2] - VIGOR_DEPTH], Vec::new())
+            }
+        };
+        let tucked = (cards, renderer.scene_epoch());
         let mut pose = machine.rest();
         // Arriver directement sur une page : rejouer jusqu'au bout les séquences qui y mènent.
         for from in 0..state.page {
@@ -385,9 +455,9 @@ impl App {
                 machine.play(&mut pose, sequence, machine.sequences[sequence].stop);
             }
         }
-        renderer.set_field_of_view(VIGOR_FIELD);
+        renderer.set_field_of_view(vigor_field(eye[1]));
         println!("[VIGUEUR] Testeur ouvert, {} points à placer.", state.remaining());
-        self.vigor = Some(VigorScreen { state, machine, pose, origin, camera: saved, quest });
+        self.vigor = Some(VigorScreen { state, machine, pose, origin, eye, tucked, camera: saved, quest });
         self.audio.play_interface("uimenuok");
         self.set_mouse_capture(false);
         self.tick_vigor(0.0);
@@ -419,7 +489,7 @@ impl App {
         }
         let shown = screen.machine.shown(&|_| false);
         screen.machine.show(renderer, &vfs, &pose, &shown, screen.origin, 0.0);
-        let eye = std::array::from_fn(|a| screen.origin[a] + VIGOR_EYE[a]);
+        let eye = std::array::from_fn(|a| screen.origin[a] + screen.eye[a]);
         renderer.set_camera_pose(eye, -90.0, 0.0);
     }
 
@@ -467,7 +537,7 @@ impl App {
         let forward = camera.forward();
         let (right, up) = camera.screen_axes();
         let ray = std::array::from_fn(|i| forward[i] + right[i] * x + up[i] * y);
-        if let Some(name) = screen.machine.button(VIGOR_EYE, ray) {
+        if let Some(name) = screen.machine.button(screen.eye, ray) {
             let outcome = screen.state.click(name);
             self.vigor_outcome(outcome);
         }
@@ -492,20 +562,22 @@ impl App {
     /// Valide le testeur : les valeurs passent au personnage et à la machine à scripts, le
     /// regard revient où il était, et la quête reprend.
     fn close_vigor(&mut self) {
-        let Some(mut screen) = self.vigor.take() else { return };
+        let Some(screen) = self.vigor.take() else { return };
         let tags = self.character.tags.clone();
         self.character = self.character.rebuilt(&self.game_data, screen.state.values, &tags);
         println!("[VIGUEUR] S.P.E.C.I.A.L. retenus : {:?}.", screen.state.values);
-        if let Some(renderer) = self.renderer.as_mut() {
-            screen.machine.hide(renderer);
-            let (position, yaw, pitch, field) = screen.camera;
-            renderer.set_field_of_view(field);
-            renderer.set_camera_pose(position, yaw, pitch);
-        }
-        self.vigor_machine = Some(screen.machine);
+        let quest = screen.quest;
+        self.vigor_machine = Some(match self.renderer.as_mut() {
+            Some(renderer) => {
+                let (position, yaw, pitch, _) = screen.camera;
+                renderer.set_camera_pose(position, yaw, pitch);
+                screen.put_away(renderer)
+            }
+            None => screen.machine,
+        });
         self.audio.play_interface("uimenuok");
         self.sync_player_values();
-        if screen.quest {
+        if quest {
             self.scene.machine.menu_closed(ScriptMenu::Special);
         }
         self.after_talk(true);

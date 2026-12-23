@@ -21,6 +21,7 @@ use crate::game::script::Limp;
 pub use posts::Post;
 use posts::Watch;
 
+pub mod bulk;
 pub mod footwork;
 mod posts;
 
@@ -367,6 +368,9 @@ pub struct Person {
     stride: f32,
     /// Il se relève : ses jambes ne sont pas encore à lui.
     pub rising: bool,
+    /// Depuis combien de temps il bute sur quelqu'un, et pour combien de temps il passe outre.
+    jam: f32,
+    forcing: f32,
 }
 
 impl Person {
@@ -410,6 +414,8 @@ impl Person {
             limp: None,
             stride: 1.,
             rising: false,
+            jam: 0.0,
+            forcing: 0.0,
         }
     }
 
@@ -742,6 +748,9 @@ pub struct Crowd {
     /// Les repères où se tenir, et le squelette de chaque corps : voir [`posts`].
     posts: Vec<Post>,
     rigs: Vec<usize>,
+    /// La place que prend chaque corps, et le joueur qu'on croise : voir [`bulk`].
+    bulks: Vec<bulk::Bulk>,
+    visitor: bulk::Visitor,
     /// Heure de jeu à laquelle les occupations ont été distribuées la dernière fois.
     ///
     /// Les paquets d'un habitant ont des horaires : il dort la nuit, mange à midi, patrouille le
@@ -761,6 +770,8 @@ impl Crowd {
             settle: HashMap::new(),
             posts: Vec::new(),
             rigs: Vec::new(),
+            bulks: Vec::new(),
+            visitor: bulk::Visitor::default(),
             hour: f32::NAN,
         }
     }
@@ -1366,51 +1377,54 @@ impl Crowd {
 
         let mut walking = 0;
         for number in 0..self.people.len() {
-            let person = &mut self.people[number];
-            let squared: f32 = (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
-            if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here || person.limp.is_some() || person.rising {
-                person.speed = 0.0;
-                continue;
-            }
-            if let Some(meeting) = &mut person.meeting {
-                meeting.left -= dt;
-                if meeting.left <= 0.0 {
-                    person.part(nav);
-                }
-            }
-            if self.settle(number, dt) {
-                continue;
-            }
-            if let Some(goal) = self.people[number].hunting {
-                let person = &mut self.people[number];
-                person.pursue(nav, goal, dt);
-                walking += person.is_walking() as usize;
-                continue;
-            }
-            if self.people[number].meeting.is_some() {
-                // Celui qui se déplace regagne d'abord le plan de marche, s'il était contre un meuble.
-                let person = &self.people[number];
-                let astray = person.ground.is_none() && person.heading_to.is_none() && person.meeting.as_ref().is_some_and(|m| m.comes);
-                if astray && self.stride(number, nav, pace, dt) {
-                    walking += self.people[number].is_walking() as usize;
-                    continue;
-                }
-                let person = &mut self.people[number];
-                person.attend(nav, pace, dt);
-                walking += person.is_walking() as usize;
-                continue;
-            }
-            if self.keep_post(number, nav, pace, dt) || self.stride(number, nav, pace, dt) {
-                walking += self.people[number].is_walking() as usize;
-                continue;
-            }
-            self.choose_seat(number, nav);
-            let person = &mut self.people[number];
-            person.walk(nav, pace, dt);
-            walking += person.is_walking() as usize;
-            self.halt_at_post(number);
+            let (from, ground) = (self.people[number].position, self.people[number].ground);
+            self.live(number, nav, eye, pace, dt);
+            self.jostle(nav, number, from, ground, dt);
+            walking += self.people[number].is_walking() as usize;
         }
         walking
+    }
+
+    /// Un instant de la vie d'un habitant, sans égard pour ceux qu'il croise.
+    fn live(&mut self, number: usize, nav: &Navigation, eye: [f32; 3], pace: f32, dt: f32) {
+        let person = &mut self.people[number];
+        let squared: f32 = (0..3).map(|a| (person.position[a] - eye[a]).powi(2)).sum();
+        if squared > LIVE_RADIUS * LIVE_RADIUS || person.presence != Presence::Here || person.limp.is_some() || person.rising {
+            person.speed = 0.0;
+            return;
+        }
+        if let Some(meeting) = &mut person.meeting {
+            meeting.left -= dt;
+            if meeting.left <= 0.0 {
+                person.part(nav);
+            }
+        }
+        if self.settle(number, dt) {
+            return;
+        }
+        if let Some(goal) = self.people[number].hunting {
+            let person = &mut self.people[number];
+            person.pursue(nav, goal, dt);
+            return;
+        }
+        if self.people[number].meeting.is_some() {
+            // Celui qui se déplace regagne d'abord le plan de marche, s'il était contre un meuble.
+            let person = &self.people[number];
+            let astray = person.ground.is_none() && person.heading_to.is_none() && person.meeting.as_ref().is_some_and(|m| m.comes);
+            if astray && self.stride(number, nav, pace, dt) {
+                return;
+            }
+            let person = &mut self.people[number];
+            person.attend(nav, pace, dt);
+            return;
+        }
+        if self.keep_post(number, nav, pace, dt) || self.stride(number, nav, pace, dt) {
+            return;
+        }
+        self.choose_seat(number, nav);
+        let person = &mut self.people[number];
+        person.walk(nav, pace, dt);
+        self.halt_at_post(number);
     }
 
     /// Redistribue la scène autour de `eye`, et dit si elle a changé.

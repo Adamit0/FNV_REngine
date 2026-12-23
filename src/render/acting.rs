@@ -306,6 +306,7 @@ impl Cast {
         }
         let bodies = self.outfits.iter().map(|outfit| outfit.rig).collect();
         self.crowd.set_posts(posts, bodies);
+        self.crowd.set_bulks(self.outfits.iter().map(|outfit| self.rigs.list[outfit.rig].bulk).collect());
     }
 
     /// Ceux qui se tiennent à un repère : leur référence, le repère, et où ils sont.
@@ -320,8 +321,13 @@ impl Cast {
         self.resident(reference).is_some_and(|person| plays(self.rig_of(person), path)) && !needs_weapon(path)
     }
 
-    /// Les humains en scène, immobiles et les mains libres, qui ne jouent aucun geste. Et les créatures à
-    /// leur repère : le chien de Rex s'y assoit.
+    /// Le dossier des séquences d'une créature en scène. Rien pour un humain.
+    pub fn den_of(&self, reference: u32) -> Option<&str> {
+        let rig = self.rig_of(self.resident(reference)?);
+        (!rig.human).then_some(rig.folder.as_str())
+    }
+
+    /// Ceux en scène, immobiles et les mains libres, qui ne jouent aucun geste.
     pub fn idlers(&self) -> Vec<Idler> {
         self.crowd
             .on_stage()
@@ -331,7 +337,6 @@ impl Cast {
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated);
                 who.presence == people::Presence::Here && who.limp.is_none() && who.speed < 1.0 && settled
                     && !who.is_leaving_post()
-                    && (self.rig_of(person).human || self.crowd.post_of(person).is_some())
                     && self.animators.get(person).is_some_and(|(a, _)| !a.gesturing() && !a.holding())
             })
             .map(|&person| Idler {

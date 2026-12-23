@@ -244,6 +244,13 @@ fn collapsed(at: [f32; 4]) -> [[f32; 4]; 4] {
     [[0.0; 4], [0.0; 4], [0.0; 4], [at[0], at[1], at[2], 1.0]]
 }
 
+/// Une pièce de décor escamotée pour un temps. Voir [`Renderer::tuck`].
+pub struct Tucked {
+    model: [[f32; 4]; 4],
+    sphere: ([f32; 3], f32),
+    location: u16,
+}
+
 /// Les rotations du NIF sont en lignes, les matrices d'instance en colonnes.
 /// Composer dans cet ordre conserve l'orientation de chaque référence en jeu.
 fn move_model(base: &[[f32; 4]; 4], step: NifTransform) -> [[f32; 4]; 4] {
@@ -1538,6 +1545,8 @@ pub struct Renderer {
     /// Numéro de la scène chargée, incrémenté à chaque `clear_scene`. Ce qui garde des
     /// emplacements de casting d'une image à l'autre s'en sert pour savoir s'ils existent encore.
     scene_epoch: u64,
+    /// Les emplacements de casting attachés au joueur, par plages.
+    followers: Vec<std::ops::Range<u32>>,
     /// Buffer d'instances unique pour toute la scène : le culling y réécrit les instances
     /// visibles de tous les lots en un seul `write_buffer` par frame, au lieu d'un buffer et
     /// d'une écriture par lot.
@@ -2046,6 +2055,7 @@ impl Renderer {
             cast: Vec::new(),
             quality: Default::default(),
             scene_epoch: 0,
+            followers: Vec::new(),
             bodies_claimed: 0,
             instance_buffer,
             visible_scratch: Vec::new(),
@@ -2549,6 +2559,7 @@ impl Renderer {
         self.textures.clear();
         self.lights.clear();
         self.scene_epoch += 1;
+        self.followers.clear();
     }
 
     /// Numéro de la scène chargée. Voir le champ du même nom.
@@ -2562,8 +2573,11 @@ impl Renderer {
     /// Plus coûteux que [`Self::reserve_cast`] appelé au chargement : il faut refaire le tri des
     /// lots et le tampon d'instances. C'est le prix d'une machine qu'on ne monte qu'à la demande
     /// — le testeur de VIGUEUR, une fois par partie.
+    ///
+    /// Ceux-là suivent le joueur de lieu en lieu : voir [`Renderer::enter`].
     pub fn add_cast_slots(&mut self, slots: usize) -> usize {
         let first = self.reserve_cast(slots, self.here);
+        self.followers.push(first as u32..(first + slots) as u32);
         self.finalize_scene();
         first
     }
@@ -2873,9 +2887,17 @@ impl Renderer {
         group.two_sided = part.two_sided;
         group.alpha_tested = part.instance.alpha_threshold > 0.0;
         group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
-        group.veil = veils::is_veil(part.instance.flags);
+        // La neige et le reflet d'un écran de Securitron ne font qu'ajouter leur lumière au visage
+        // qu'ils recouvrent : dessinés comme le reste du corps, ils le cachaient. Deux tours de
+        // dessin séparent déjà ces étages, sans qu'il faille retrier les lots.
+        let glowing = part.instance.flags & shaders::MATERIAL_ADDITIVE != 0 && part.instance.alpha_threshold == 0.0;
+        (group.blend, group.layer) = match glowing {
+            true => (BlendMode::Additive, Layer::Translucent),
+            false => (BlendMode::Opaque, Layer::Cutout),
+        };
+        group.veil = !glowing && veils::is_veil(part.instance.flags);
         group.instances[0] = part.instance;
-        if let Some(softness) = veils::softness(part.instance.flags, part.sphere.1) {
+        if let Some(softness) = veils::softness(part.instance.flags, part.sphere.1).filter(|_| group.veil) {
             group.instances[0].emissive = softness;
         }
         group.visible_to = part.visible_to;
@@ -3038,6 +3060,49 @@ impl Renderer {
             }
         }
         hidden
+    }
+
+    /// Escamote, parmi les pièces posées en `position`, celles dont `which` reconnaît le milieu,
+    /// donné par rapport à ce point. Rend de quoi les remettre avec [`Self::untuck`].
+    pub fn tuck(&mut self, position: [f32; 3], location: u16, which: impl Fn([f32; 3]) -> bool) -> Vec<Tucked> {
+        let mut tucked = Vec::new();
+        for (number, group) in self.groups.iter_mut().enumerate() {
+            if group.location != location || group.particles.is_some() || group.cast.is_some() {
+                continue;
+            }
+            for (i, (instance, sphere)) in group.instances.iter_mut().zip(&mut group.instance_spheres).enumerate() {
+                let model = instance.model_matrix;
+                let away = (0..3).any(|a| (model[3][a] - position[a]).abs() > 0.5);
+                if away || model[0] == [0.0; 4] || !which(std::array::from_fn(|a| sphere.0[a] - position[a])) {
+                    continue;
+                }
+                self.lamps.moving(number, i, model, *sphere);
+                tucked.push(Tucked { model, sphere: *sphere, location });
+                instance.model_matrix = collapsed(model[3]);
+                sphere.1 = 0.0;
+            }
+        }
+        tucked
+    }
+
+    /// Remet les pièces que [`Self::tuck`] avait escamotées. Les lots ont pu être retriés
+    /// entre-temps : on les retrouve à leur place et non à leur rang.
+    pub fn untuck(&mut self, tucked: Vec<Tucked>) {
+        for piece in tucked {
+            for (number, group) in self.groups.iter_mut().enumerate() {
+                if group.location != piece.location || group.particles.is_some() || group.cast.is_some() {
+                    continue;
+                }
+                let found = group.instances.iter().zip(&group.instance_spheres).position(|(instance, sphere)| {
+                    instance.model_matrix == collapsed(piece.model[3]) && sphere.0 == piece.sphere.0
+                });
+                let Some(i) = found else { continue };
+                group.instances[i].model_matrix = piece.model;
+                group.instance_spheres[i] = piece.sphere;
+                self.lamps.moving(number, i, piece.model, piece.sphere);
+                break;
+            }
+        }
     }
 
     /// Escamote un corps rigide, où que la physique l'ait mené. Voir [`Self::hide_at`].
@@ -3275,6 +3340,25 @@ impl Renderer {
         self.here = location;
         self.open_air = open;
         self.close_windows();
+        self.bring_followers();
+    }
+
+    /// Fait passer la porte au corps du joueur, à ses bras et à ce qui se montre devant lui.
+    ///
+    /// Un lot n'est dessiné que dans son lieu, et ces emplacements gardaient celui de leur première
+    /// image : passé en vue extérieure dans une maison, on ressortait invisible.
+    fn bring_followers(&mut self) {
+        let here = self.here;
+        let mut moved = false;
+        for group in &mut self.groups {
+            if group.location != here && group.cast.is_some_and(|slot| self.followers.iter().any(|own| own.contains(&slot))) {
+                group.location = here;
+                moved = true;
+            }
+        }
+        if moved {
+            self.finalize_scene();
+        }
     }
 
     /// Les fenêtres d'ici ne montrent plus rien d'autre que ce que le jeu y a peint.

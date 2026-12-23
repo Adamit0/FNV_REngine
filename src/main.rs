@@ -4060,7 +4060,7 @@ impl App {
                         movement.run *= slow;
                     }
                     movement.eye_height *= stature;
-                    let eye = self.player.step(
+                    let mut eye = self.player.step(
                         ground,
                         self.scene.solid(),
                         yaw,
@@ -4068,8 +4068,22 @@ impl App {
                         &movement,
                         dt,
                     );
+                    if let Some(cast) = self.scene.cast_here() {
+                        let held = cast.hold_off(feet, self.player.feet, dt);
+                        if held != self.player.feet {
+                            // Quelqu'un l'arrête : ce ne doit pas être contre un mur.
+                            self.player.feet = held;
+                            self.player.settle(self.scene.solid());
+                            eye = self.player.eye(&movement);
+                        }
+                    }
                     renderer.set_camera_position(eye);
                 }
+            }
+            // En vol libre, il n'est nulle part : on ne bute pas sur une caméra.
+            let feet = (self.player.mode == Mode::FirstPerson && self.wake.is_none()).then_some(self.player.feet);
+            if let Some(cast) = self.scene.cast_here() {
+                cast.set_visitor(feet);
             }
             // Les objets libres. Ils dorment tous tant qu'on ne les touche pas, si bien que cet
             // appel ne coûte, l'immense majorité du temps, qu'un test de distance par corps.

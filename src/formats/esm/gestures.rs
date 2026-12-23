@@ -83,6 +83,8 @@ pub struct Gestures {
     pub halts: HashMap<u32, f32>,
     /// Les gestes de chaque branche, dans l'ordre où le jeu les essaie.
     branches: HashMap<u32, Vec<u32>>,
+    /// Le dossier des séquences de chaque branche mère d'une créature, en minuscules.
+    dens: HashMap<u32, String>,
     /// Les poses d'inconscience : celles que leur propre condition réserve à qui a perdu conscience.
     limp: Vec<u32>,
 }
@@ -118,7 +120,13 @@ impl Gestures {
     pub(super) fn read_idle(&mut self, form: u32, body: &[u8]) {
         let data = subrecord(body, b"DATA").unwrap_or(&[]);
         let family = subrecord(body, b"ANAM").filter(|d| d.len() >= 8);
-        let path = string_subrecord(body, b"MODL").filter(|p| p.to_ascii_lowercase().ends_with(".kf"));
+        let model = string_subrecord(body, b"MODL").map(|p| p.to_string());
+        if family.is_none_or(|d| u32_at(d, 0) == 0)
+            && let Some(den) = model.as_ref().map(|p| p.to_ascii_lowercase()).as_ref().and_then(|p| p.strip_suffix(r"\idleanims"))
+        {
+            self.dens.insert(form, format!(r"meshes\{den}"));
+        }
+        let path = model.filter(|p| p.to_ascii_lowercase().ends_with(".kf"));
         self.idles.insert(form, Idle {
             path: path.map(|p| format!(r"meshes\{p}")).unwrap_or_default(),
             loops: (data.get(1).copied().unwrap_or(0), data.get(2).copied().unwrap_or(0)),
@@ -199,6 +207,22 @@ impl Gestures {
         })
     }
 
+    /// Les branches mères d'une créature dont les séquences sont dans `folder`, dans l'ordre du jeu.
+    ///
+    /// Les humains ont une branche par occasion, toujours la même. Chaque créature a les siennes, sous
+    /// des noms sans règle (`NVSecuritrongeneralIdles`, `GIdles`, `CommonIdle`) : seul leur dossier dit
+    /// à qui elles sont, et leurs conditions à quel moment elles servent. Celles qui demandent si l'on
+    /// parle passent devant : la branche de repos du Securitron tient aussi pendant qu'il parle.
+    pub fn dens(&self, folder: &str) -> Vec<u32> {
+        /// `GetCurrentAIPackage` et `IsTalking`.
+        const TALK: [u16; 2] = [110, 141];
+        let folder = folder.to_ascii_lowercase();
+        let roots = self.branches.get(&0).map_or(&[][..], Vec::as_slice);
+        let mut own: Vec<u32> = roots.iter().copied().filter(|root| self.dens.get(root) == Some(&folder)).collect();
+        own.sort_by_key(|root| !self.idles[root].conditions.iter().any(|c| TALK.contains(&c.function)));
+        own
+    }
+
     /// Descend l'arbre depuis `branch` : le premier geste dont les conditions tiennent, et dont une
     /// des branches donne quelque chose à jouer. `holds` répond aux conditions.
     pub fn choose(&self, branch: u32, holds: &mut dyn FnMut(&[Condition]) -> bool) -> Option<u32> {
@@ -247,6 +271,20 @@ mod tests {
         assert_eq!(gestures.choose(4, &mut |_| true), None);
         assert!(gestures.idles[&3].endless());
         assert_eq!(gestures.idles[&3].path, r"meshes\premier.kf");
+    }
+
+    #[test]
+    fn a_creature_finds_its_own_branches_by_folder() {
+        let mut gestures = Gestures::default();
+        gestures.read_idle(1, &idle(r"Creatures\Dog\IdleAnims", 0, 0));
+        gestures.read_idle(2, &idle(r"creatures\NVSecuritron\IdleAnims", 0, 1));
+        gestures.read_idle(3, &idle(r"creatures\NVSecuritron\IdleAnims\fidget.kf", 2, 0));
+        // Un geste isolé attend qu'un script le commande.
+        gestures.read_idle(4, &idle(r"creatures\NVSecuritron\IdleAnims\pickup.kf", 0, 2));
+        gestures.settle();
+        assert_eq!(gestures.dens(r"meshes\creatures\nvsecuritron"), [2]);
+        assert_eq!(gestures.dens(r"Meshes\Creatures\Dog"), [1]);
+        assert!(gestures.dens(r"meshes\creatures\nvgecko").is_empty());
     }
 
     #[test]

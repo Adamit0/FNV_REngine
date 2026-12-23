@@ -1492,6 +1492,21 @@ mod tests {
         }
     }
 
+    /// La roue du Securitron est dans un bloc à part (`BSRotAccumTransfInterpolator`), et son squelette
+    /// porte la place qu'il prend.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_securitron_rolls_and_has_a_size() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let folder = r"meshes\creatures\nvsecuritron";
+        let forward = nif::parse_animation(&vfs.read(&format!(r"{folder}\locomotion\mtforward.kf")).unwrap()).unwrap();
+        let wheel = forward.tracks.iter().find(|t| t.bone == "Bip01 Wheel").expect("la roue");
+        let (rest, later) = (wheel.rotation.sample(0.0).unwrap(), wheel.rotation.sample(forward.stop * 0.25).unwrap());
+        assert!((0..4).map(|i| rest[i] * later[i]).sum::<f32>().abs() < 0.5);
+        let sides = nif::body_box(&vfs.read(&format!(r"{folder}\skeleton.nif")).unwrap()).unwrap();
+        assert!((sides[3] - 67.4).abs() < 0.1 && (sides[4] - 47.3).abs() < 0.1, "{sides:?}");
+    }
+
     #[test]
     #[ignore = "lit les archives du jeu"]
     fn installed_throw_gestures_in_both_views() {

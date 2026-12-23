@@ -357,6 +357,11 @@ impl Situation {
         match condition.function {
             // MenuMode : celui qui parle au joueur, menu ouvert ou non.
             36 => of(talking && a == DIALOGUE_MENU),
+            // GetCurrentAIPackage : 6, il dialogue. IsTalking.
+            110 => Some(if talking { 6.0 } else { 0.0 }),
+            141 => of(talking),
+            // GetHitLocation : personne ne vient de le toucher.
+            391 => Some(-1.0),
             // GetCurrentAIProcedure : 4, il converse ; 12, il vaque.
             143 => Some(if talking { 4.0 } else { 12.0 }),
             // GetDialogueEmotion.

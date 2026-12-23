@@ -8,9 +8,9 @@
 //!
 //! Chaque carte est rattachée à son nœud comme une peau à un os unique (voir
 //! [`nif::Articulated`]), et la machine passe par les emplacements du casting animé : les mêmes
-//! tampons réécrits à chaque image que ceux des habitants. Elle est posée **sous** la cellule,
-//! loin de tout décor, et c'est la caméra qui vient la regarder : posée devant le joueur, elle
-//! se serait enfoncée dans le premier mur venu, celui contre lequel le vrai testeur est adossé.
+//! tampons réécrits à chaque image que ceux des habitants. Elle prend la place des cartes peintes
+//! du vrai testeur, dans son meuble : les deux modèles partagent le même repère. Là où il n'y a pas
+//! de testeur (la commande `vigueur`, ailleurs que chez Doc), elle est posée **sous** la cellule.
 
 use std::sync::Arc;
 
@@ -61,6 +61,8 @@ pub struct Machine {
     skinned: Vec<Vec<ModelVertex>>,
     /// Dossier de langue des textures (`french`…), quand le jeu n'est pas en anglais.
     language: Option<String>,
+    /// Éclairée par la pièce où elle se trouve, plutôt que montrée comme un écran.
+    lit: bool,
 }
 
 impl Machine {
@@ -98,9 +100,7 @@ impl Machine {
                         (None, nif::BlendMode::Opaque) => 0.0,
                         (None, _) => 0.5,
                     },
-                    // Sans éclairage : la machine est loin de toute lampe, et le jeu la montre
-                    // comme un écran, couleurs franches.
-                    flags: world::material_flags(&sub.material) | shaders::MATERIAL_UNLIT,
+                    flags: world::material_flags(&sub.material),
                     replaced: None,
                     concealed: false,
                     stale: false,
@@ -123,7 +123,17 @@ impl Machine {
             slots: None,
             emptied: false,
             language,
+            lit: false,
         })
+    }
+
+    /// Dans une pièce, ses lampes l'éclairent comme le meuble qui l'entoure. Loin de toute lampe,
+    /// elle se montre comme un écran, couleurs franches.
+    pub fn set_lit(&mut self, lit: bool) {
+        if self.lit != lit {
+            self.lit = lit;
+            self.pieces.iter_mut().for_each(|piece| piece.stale = true);
+        }
     }
 
     /// Écarte les pièces sans texture : l'ombre portée d'un modèle d'interface, que le moteur
@@ -320,8 +330,9 @@ impl Machine {
         let path = piece.replaced.as_deref().or(piece.texture.as_deref());
         let texture = self.texture(renderer, vfs, path);
         let piece = &self.pieces[number];
+        let flags = if self.lit { piece.flags } else { piece.flags | shaders::MATERIAL_UNLIT };
         let instance =
-            shaders::create_instance_raw(position, [0.0, 0.0, yaw], 1.0, piece.alpha_threshold, piece.flags);
+            shaders::create_instance_raw(position, [0.0, 0.0, yaw], 1.0, piece.alpha_threshold, flags);
         renderer.fill_cast_slot(
             slot,
             Some(CastPart {

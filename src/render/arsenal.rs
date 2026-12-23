@@ -337,7 +337,8 @@ pub(in crate::render) fn cutout(material: &nif::NifMaterial, soft: f32) -> f32 {
     match (material.alpha_threshold, material.blend) {
         (Some(threshold), nif::BlendMode::Opaque) => threshold,
         (Some(threshold), _) if threshold > 0.02 => threshold,
-        (None, nif::BlendMode::Opaque) => 0.0,
+        // Ce qui n'ajoute que de la lumière se dessine à part, sans rien découper.
+        (None, nif::BlendMode::Opaque) | (_, nif::BlendMode::Additive) => 0.0,
         _ => soft,
     }
 }

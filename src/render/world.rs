@@ -516,6 +516,8 @@ pub struct Rig {
     pub moves: animator::Moves,
     /// S'asseoir, rester assis, se lever : vide pour une créature.
     pub sits: animator::Sits,
+    /// La place qu'il prend : voir [`people::bulk`].
+    pub bulk: people::bulk::Bulk,
     /// Comment ce corps tombe : voir [`crate::game::ragdoll`]. Vide pour trois créatures du jeu.
     pub ragdoll: nif::ragdoll::Ragdoll,
     /// La pose de repos en coordonnées monde, calculée une fois. Elle est relue à chaque coiffure
@@ -530,6 +532,10 @@ pub struct Rig {
     neck: Vec<usize>,
     /// Les os que les animations améliorées corrigent. `None` : il ne marche pas sur deux jambes.
     pub(crate) anatomy: Option<Anatomy>,
+}
+
+fn bulk_of(skeleton: &[u8]) -> people::bulk::Bulk {
+    nif::body_box(skeleton).map(people::bulk::Bulk::of_box).unwrap_or_default()
 }
 
 /// Les os d'un corps debout, relevés dans sa pose de repos.
@@ -668,6 +674,7 @@ impl Rig {
         let ragdoll = ragdoll_of(&bones, SKELETON_MESH);
         Some(Rig {
             human: true,
+            bulk: bulk_of(&bones),
             ragdoll,
             folder: animator::ACTIONS.to_string(),
             rest: skeleton.rest_pose(),
@@ -694,6 +701,7 @@ impl Rig {
         let head = skeleton.descendants(HEAD_BONE);
         Some(Rig {
             human: false,
+            bulk: Default::default(),
             ragdoll: Default::default(),
             folder: animator::FIRST_PERSON.to_string(),
             rest: skeleton.rest_pose(),
@@ -727,6 +735,7 @@ impl Rig {
         let ragdoll = ragdoll_of(&bones, skeleton_path);
         Some(Rig {
             human: false,
+            bulk: bulk_of(&bones),
             ragdoll,
             folder,
             rest: skeleton.rest_pose(),
@@ -1436,6 +1445,16 @@ impl Cast {
     /// Les pas entendus depuis le dernier appel, à faire jouer par le son.
     pub fn take_footfalls(&mut self) -> Vec<([f32; 3], animator::Footfall)> {
         std::mem::take(&mut self.footfalls)
+    }
+
+    /// Où est le joueur quand il va à pied, pour qu'on ne le traverse pas.
+    pub fn set_visitor(&mut self, feet: Option<[f32; 3]>) {
+        self.crowd.set_visitor(feet);
+    }
+
+    /// Le pas du joueur, arrêté par les corps d'ici : voir [`people::Crowd::hold_off`].
+    pub fn hold_off(&mut self, from: [f32; 3], to: [f32; 3], dt: f32) -> [f32; 3] {
+        self.crowd.hold_off(&self.navigation, from, to, dt)
     }
 
     pub fn animate(
@@ -3201,6 +3220,11 @@ pub fn load_world(
     // Le chargement parallèle réordonne les modèles, mais pas les poses d'un même modèle.
     // Leur rang identifie la bonne référence même si deux objets sont au même endroit.
     let mut portables = HashMap::new();
+    // Ce que le plugin a scellé : un `STAT` ou un `SCOL` ne bouge jamais, quoi que dise la coque de
+    // son modèle — c'est pour les objets mobiles qu'existe `MSTT`. Un rang de maïs (`SCOL`) y porte
+    // quinze à cinquante et un corps libres, un par tige : fondus en un seul, ils faisaient un champ
+    // qu'on poussait d'un bloc. Le jeu et ses extensions placent 1 045 objets dans ce cas.
+    let mut anchored: HashSet<(&str, usize)> = HashSet::new();
     // De même pour ce qui peut s'ouvrir, qu'il faudra retrouver par sa référence.
     let mut openables: HashMap<(String, usize), u32> = HashMap::new();
     // Et ce qu'un script montre ou cache. Ceux qui sont éteints au départ y sont, en coulisse.
@@ -3278,6 +3302,8 @@ pub fn load_world(
                     }
                     if contents.stage.is_movable(r.form_id) && !config.include_disabled {
                         staged.entry(base.model.clone()).or_default().push((placements.len(), r.form_id));
+                    } else if matches!(&base.kind, b"STAT" | b"SCOL") {
+                        anchored.insert((base.model.as_str(), placements.len()));
                     }
                     placements.push((r.position, r.rotation, r.scale));
                 }
@@ -3516,7 +3542,13 @@ pub fn load_world(
         // abandonnerait sa coque : le joueur buterait sur la boîte de conserve qu'il vient
         // d'envoyer trois mètres plus loin.
         if let (Some(motion), Some(bounds)) = (model.collision.motion, model.bounds()) {
-            if motion.dynamic {
+            let held = |slot: usize| anchored.contains(&(model.path.as_str(), slot));
+            if motion.dynamic && !(0..model.placements.len()).all(held) {
+                // Le même modèle peut servir aux deux : le tonneau qui roule et celui d'une pile.
+                let shape = (0..model.placements.len())
+                    .any(held)
+                    .then(|| collision.add_shape(&model.collision.vertices, &model.collision.triangles))
+                    .flatten();
                 mobile_bodies.insert(
                     number,
                     model
@@ -3525,6 +3557,12 @@ pub fn load_world(
                         .enumerate()
                         .map(|(slot, &(position, rotation, scale))| {
                             let rotation = shaders::placement_rotation(rotation);
+                            if held(slot) {
+                                if let Some(shape) = shape {
+                                    collision.place(shape, position, rotation, scale);
+                                }
+                                return props::FIXED;
+                            }
                             let body = physics.add(&motion, bounds, position, rotation, scale);
                             if let Some(&form) = portables.get(&(model.path.as_str(), slot)) {
                                 reachables.bind_body(body, form);

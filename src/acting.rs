@@ -80,10 +80,13 @@ impl App {
             (Some(_), None) => "dialogueidles",
             (None, None) => "generalidles",
         };
-        let Some(&branch) = contents.forms_by_name.get(branch) else { return };
+        let den = self.scene.cast_here().and_then(|cast| cast.den_of(who).map(|folder| contents.gestures.dens(folder)));
+        let branches = den.unwrap_or_else(|| contents.forms_by_name.get(branch).copied().into_iter().collect());
         let last = self.acting.last.get(&who).copied().unwrap_or(0);
         let situation = Situation { emotion, seat, last };
-        if let Some(idle) = self.scene.machine.natural_idle(&contents.gestures, branch, who, target, situation) {
+        let machine = &mut self.scene.machine;
+        let found = branches.into_iter().find_map(|branch| machine.natural_idle(&contents.gestures, branch, who, target, situation));
+        if let Some(idle) = found {
             self.act(who, idle, false);
         }
     }

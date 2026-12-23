@@ -2483,7 +2483,9 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             }
         } else if let Some(controller) = parse_transform_controller(c, type_name) {
             idx.transform_controllers.insert(i, controller);
-        } else if type_name == "NiTransformInterpolator" {
+        } else if matches!(type_name, "NiTransformInterpolator" | "BSRotAccumTransfInterpolator") {
+            // Les mêmes champs. Le second, propre à Bethesda, ajoute sa rotation d'un tour de boucle à
+            // l'autre : c'est la roue du Securitron, que `mtforward.kf` laissait immobile.
             if let Some((pose, data)) = fixed_pose(c) {
                 idx.transform_poses.insert(i, pose);
                 idx.transform_interpolators.insert(i, data);
@@ -4319,6 +4321,20 @@ pub fn furniture_spots(bytes: &[u8]) -> Vec<FurnitureSpot> {
         spots.extend(read(&mut c).unwrap_or_default());
     }
     spots
+}
+
+/// La boîte du personnage que porte son squelette (`BSBound`) : centre, puis demi-côtés.
+pub fn body_box(bytes: &[u8]) -> Option<[f32; 6]> {
+    let mut c = Cursor::new(bytes);
+    let header = parse_header(&mut c).ok()?;
+    let block = (0..header.block_count()).find(|&i| header.block_type(i) == "BSBound")?;
+    c.seek(header.block_offsets[block]).ok()?;
+    let _name = c.read_i32().ok()?;
+    let mut sides = [0.0; 6];
+    for side in &mut sides {
+        *side = c.read_f32().ok().filter(|x| x.is_finite())?;
+    }
+    Some(sides)
 }
 
 pub fn parse_skeleton(bytes: &[u8]) -> Result<Skeleton, NifError> {
