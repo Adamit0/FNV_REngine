@@ -986,6 +986,7 @@ impl App {
             self.settle_posts(place);
         }
         self.scene.refresh_packages = true;
+        self.commutes.arriving = true;
         // On retrouve la station, pas le curseur du décodeur. La portée est
         // vérifiée à la première image avant de diffuser le moindre son.
         if let Some(form) = s.radio.filter(|&id| id != 0 && !self.hidden.contains(&id))

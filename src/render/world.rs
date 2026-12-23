@@ -1223,6 +1223,29 @@ impl Cast {
         self.crowd.resume(reference);
     }
 
+    /// Le met là où son occupation l'aurait déjà mené : voir [`Crowd::install`].
+    pub fn install(&mut self, reference: u32) {
+        if let Some(person) = self.resident(reference) {
+            self.crowd.install(person);
+            self.dirty = true;
+        }
+    }
+
+    pub fn take_leave(&mut self, reference: u32) {
+        if let Some(person) = self.resident(reference) {
+            self.crowd.take_leave(person);
+        }
+    }
+
+    pub fn is_up(&self, reference: u32) -> bool {
+        self.resident(reference).is_some_and(|person| self.crowd.is_up(person))
+    }
+
+    /// Le plan de marche le mène-t-il jusque-là, une fois debout ?
+    pub fn leads(&self, reference: u32, goal: [f32; 3]) -> bool {
+        self.resident(reference).is_some_and(|person| self.crowd.leads(person, goal, &self.navigation))
+    }
+
     pub fn wake(&mut self, reference: u32) -> bool {
         self.crowd.wake(reference)
     }

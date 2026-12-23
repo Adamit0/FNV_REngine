@@ -1135,6 +1135,17 @@ impl App {
         });
     }
 
+    /// L'envoie à une porte, comme le ferait un paquet de voyage.
+    pub(crate) fn send(&mut self, actor: u32, package: u32, goal: [f32; 3]) {
+        self.scene.machine.set_package(actor, package);
+        if let Some(cast) = self.scene.cast_here() {
+            cast.direct(actor, Some(goal));
+        }
+        self.directed.insert(actor, Directed {
+            package, goal, target: 0, furniture: false, talk: false, address: None, arrived: false,
+        });
+    }
+
     /// Reconstituer la même consigne ne doit pas rouvrir le dialogue en
     /// sortant du menu. Une autre consigne met fin à cette salutation.
     fn should_greet(&mut self, actor: u32, chosen: u32, kind: u8) -> bool {

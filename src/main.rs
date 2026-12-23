@@ -56,6 +56,7 @@
 
 mod acting;
 mod chatter;
+mod commute;
 mod arms;
 mod corpses;
 mod death;
@@ -1639,6 +1640,7 @@ struct App {
     passing: passing::Passing,
     /// Ceux qui se parlent entre eux : voir `chatter`.
     chatter: chatter::Chatter,
+    commutes: commute::Commutes,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
     greeted: HashMap<u32, u32>,
     /// La cinématique en cours, et la voix qui porte son son.
@@ -1715,6 +1717,7 @@ impl App {
             routine_turn: 0,
             passing: Default::default(),
             chatter: Default::default(),
+            commutes: Default::default(),
             greeted: HashMap::new(),
             opts,
             window: None,
@@ -2165,6 +2168,7 @@ impl App {
         self.greeted.clear();
         self.passing = Default::default();
         self.chatter = Default::default();
+        self.commutes = Default::default();
         self.routine_hour = f32::NAN;
         if let Some(id) = self.voice.take() {
             self.audio.stop_voice(id);
@@ -2665,6 +2669,13 @@ impl App {
                 let far = |at: [f32; 3]| (at[0] - feet[0]).hypot(at[1] - feet[1]);
                 posted.sort_by(|a, b| far(a.2).total_cmp(&far(b.2)));
                 self.console.print(format!("{} habitant(s) à leur repère.", posted.len()));
+                if self.scene.here != 0 {
+                    for (who, [x, y, z]) in self.residents().into_iter().take(24) {
+                        let name = self.scene.contents.names.get(&self.scene.machine.base_of(who)).cloned().unwrap_or_default();
+                        let package = self.scene.machine.package_of(who);
+                        self.console.print(format!("{who:08X} {name} en ({x:.0}, {y:.0}, {z:.0}), paquet {package:08X}."));
+                    }
+                }
                 for (who, marker, at, busy) in posted.into_iter().take(12) {
                     let doing = if busy { "en plein geste" } else { "entre deux gestes" };
                     self.console.print(format!("{who:08X} au repère {marker:08X}, à {:.0} unités, {doing}.", far(at)));
@@ -3032,7 +3043,9 @@ impl App {
 
     fn stand_before(&mut self, form: u32) {
         let inside = self.scene.contents.interiors.iter().find(|(_, c)| c.references.iter().chain(&c.actors).any(|r| r.form_id == form));
-        let cell = inside.map_or(0, |(&cell, _)| cell);
+        // Un habitant n'est pas toujours chez lui.
+        let away = self.scene.machine.posts().get(&form).map(|at| at.place);
+        let cell = away.unwrap_or(inside.map_or(0, |(&cell, _)| cell));
         if !self.go_to(cell) {
             self.console.print("Ce lieu ne s'ouvre pas.".to_string());
             return;
@@ -3180,6 +3193,7 @@ impl App {
 
         self.scene.here = cell;
         self.scene.refresh_packages = true;
+        self.commutes.arriving = true;
         self.menu.chart = None;
         self.hide_collected();
         let open = self.scene.relief().is_some();
@@ -3964,6 +3978,11 @@ impl App {
             // Attendre que la machine connaisse le lieu et l'heure de la partie.
             // Une heure qui sonne change aussi ce que les horaires laissent choisir.
             let hour = self.scene.sky.hour().floor();
+            // Une nuit passée d'un coup vaut une arrivée : personne n'a vu qui que ce soit marcher.
+            let slept = (hour - self.routine_hour).rem_euclid(24.0) > 1.0;
+            if self.commutes.arriving || slept {
+                self.settle_commuters();
+            }
             if self.scene.refresh_packages || self.routine_hour != hour {
                 self.routine_hour = hour;
                 self.reconsider_all();
@@ -3988,6 +4007,7 @@ impl App {
             self.tick_doormen(dt);
             self.tick_growth();
             self.tick_routines(dt);
+            self.tick_commuters(dt);
             self.tick_passing(dt);
             self.tick_chatter(dt);
             self.tick_announcements();

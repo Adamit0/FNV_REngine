@@ -25,6 +25,7 @@ use std::io::Read;
 use std::{io, path::Path};
 use std::sync::Arc;
 
+pub mod commute;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
@@ -153,7 +154,7 @@ fn wide_door(body: &[u8]) -> Option<[[f32; 3]; 2]> {
 /// aujourd'hui : `form_id` et `cell` serviront au streaming par cellule et à l'identification
 /// des références (portes liées, objets scriptés).
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Reference {
     pub form_id: u32,
     /// FormID de l'objet de base à instancier (sous-record `NAME`).
@@ -1759,6 +1760,9 @@ pub struct EsmContents {
     /// Les habitants qu'un script peut faire venir dans un lieu où ils ne vivent pas, posés là où il
     /// les enverrait : voir [`EsmContents::plan_moves`].
     pub travellers: HashMap<u32, Vec<Reference>>,
+    /// Ceux dont la journée se passe en plusieurs lieux, et les portes entre ces lieux : voir [`commute`].
+    pub commuters: Vec<commute::Commuter>,
+    pub passages: Vec<commute::Passage>,
     /// Les cellules closes du jeu et tout ce qu'elles contiennent, par FormID de cellule.
     ///
     /// Elles ne rejoignent pas [`Self::references`] parce qu'elles ne se chargent pas comme le
@@ -1839,6 +1843,7 @@ impl EsmContents {
                 if actors { place.actors.push(reference) } else { place.references.push(reference) }
             }
         }
+        self.plan_commutes(main);
         self.plan_moves(main);
     }
 
@@ -1874,6 +1879,12 @@ impl EsmContents {
                 && home.place != target.place
             {
                 venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            }
+        }
+        // Et ceux que leurs propres paquets y mènent.
+        for commuter in &self.commuters {
+            for target in commuter.jobs.iter().flat_map(|(_, at)| at).filter(|at| at.place != commuter.home.place) {
+                venues.entry(commuter.form).or_default().entry(target.place).or_insert(*target);
             }
         }
         let mut travellers: HashMap<u32, Vec<Reference>> = HashMap::new();
