@@ -182,9 +182,6 @@ pub fn prepare(
     // Ceux qui sont éteints au départ y sont aussi, en coulisse : un script peut les appeler.
     for reference in &interior.references {
         stats.references += usize::from(!reference.initially_disabled);
-        if contents.lights.contains_key(&reference.base_id) {
-            continue;
-        }
         match contents.base_objects.get(&reference.base_id) {
             Some(base) if skip_reason(&base.model).is_none() => {
                 let placements = by_model.entry(base.model.clone()).or_default();
@@ -351,9 +348,6 @@ pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) ->
     let interior = contents.interiors.get(&cell)?;
     let mut by_model: HashMap<&str, Vec<&esm::Reference>> = HashMap::new();
     for reference in interior.references.iter().filter(|r| !r.initially_disabled) {
-        if contents.lights.contains_key(&reference.base_id) {
-            continue;
-        }
         if let Some(base) = contents.base_objects.get(&reference.base_id).filter(|b| skip_reason(&b.model).is_none()) {
             by_model.entry(&base.model).or_default().push(reference);
         }
@@ -403,10 +397,11 @@ pub fn install(
     }
 
     let mut lights = Vec::new();
+    let mut mounts = world::LampMounts::new(vfs, contents);
     let mut emitters = Vec::new();
     let mut reachables = Reachables::new(contents);
     for reference in interior.references.iter().chain(&interior.actors) {
-        collect(contents, machine, reference, &mut reachables, &mut lights, &mut emitters, &mut stats);
+        collect(contents, machine, reference, &mut reachables, &mut lights, &mut mounts, &mut emitters, &mut stats);
     }
 
     // --- Décor solide ---
@@ -686,6 +681,7 @@ fn collect(
     reference: &esm::Reference,
     reachables: &mut Reachables,
     lights: &mut Vec<SceneLight>,
+    mounts: &mut world::LampMounts,
     emitters: &mut Vec<Emitter>,
     stats: &mut MountStats,
 ) {
@@ -699,7 +695,7 @@ fn collect(
     }
 
     if let Some(light) = contents.lights.get(&reference.base_id) {
-        lights.push(scene_light(light, reference));
+        lights.push(scene_light(light, reference, mounts));
     }
 
     let emitted = contents

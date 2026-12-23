@@ -239,10 +239,11 @@ impl Cascades {
 ///
 /// Rasante, une lumière n'a plus d'ombre nette à donner : elles s'étirent sur des cellules
 /// entières, la carte les décrit à quelques texels près, et la moindre imprécision devient une
-/// bande sombre en travers du désert. On les éteint donc sous une dizaine de degrés — ce qui
-/// tombe bien, c'est aussi le moment où le soleil lui-même s'éteint.
+/// bande sombre en travers du désert. On les éteint donc sous six degrés, en même temps que le
+/// soleil : plus tôt, à 19 h 40, il perçait encore les murs et les collines pour les trois quarts
+/// de sa force, et toute façade tournée vers l'ouest luisait.
 pub fn strength(elevation: f32) -> f32 {
-    let t = ((elevation - 0.03) / (MIN_ELEVATION - 0.03)).clamp(0.0, 1.0);
+    let t = (elevation / 0.10).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 

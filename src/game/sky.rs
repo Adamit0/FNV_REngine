@@ -100,6 +100,8 @@ pub struct Atmosphere {
     pub ambient: [f32; 3],
     /// Couleur de la directionnelle.
     pub sunlight: [f32; 3],
+    /// Couleur du soleil seul. La même, sauf au ras de l'horizon : voir `Sky::sunbeam`.
+    pub sunbeam: [f32; 3],
     /// Couleur du disque solaire.
     pub sun_disc: [f32; 3],
     /// Direction **vers** le soleil, normalisée, dans le repère du jeu (Z vers le haut).
@@ -155,6 +157,7 @@ impl Default for Atmosphere {
             fog: [0.66, 0.68, 0.68],
             ambient: [0.36, 0.38, 0.44],
             sunlight: [1.0, 0.94, 0.82],
+            sunbeam: [1.0, 0.94, 0.82],
             sun_disc: [1.0, 0.97, 0.90],
             sun_direction: normalize([0.45, 0.35, 0.82]),
             moon_direction: normalize([-0.45, -0.35, -0.82]),
@@ -202,6 +205,7 @@ impl Atmosphere {
             fog,
             ambient: srgb(lighting.ambient),
             sunlight: srgb(lighting.directional),
+            sunbeam: srgb(lighting.directional),
             sun_disc: [0.0; 3],
             sun_direction: normalize([0.20, 0.25, 0.95]),
             moon_direction: [0.0, 0.0, -1.0],
@@ -450,6 +454,20 @@ impl Sky {
         self.blend_with(|time| weather.cloud_color(layer, time))
     }
 
+    /// La couleur du soleil, tant qu'il en reste.
+    ///
+    /// Le plugin n'a qu'une directionnelle, et ce qu'il y range la nuit est un clair de lune : de
+    /// 19 h à 20 h, elle passe de l'orange (1,00 0,68 0,33) au blanc bleuté (0,65 0,75 0,82) alors que
+    /// c'est encore le soleil qui éclaire. À 19 h 40 il était gris (0,74 0,73 0,70), et tout Primm avec
+    /// lui. Le soleil garde donc sa couleur de lever ou de coucher jusqu'à disparaître.
+    fn sunbeam(&self, weather: &Weather) -> [f32; 3] {
+        let low = if self.hour < 12.0 { sky_time::SUNRISE } else { sky_time::SUNSET };
+        self.blend_with(|time| {
+            let time = if matches!(time, sky_time::NIGHT | sky_time::MIDNIGHT) { low } else { time };
+            weather.color(sky_color::SUNLIGHT, time)
+        })
+    }
+
     /// Fond deux instantanés de la météo autour de l'heure courante.
     fn blend_with(&self, sample: impl Fn(usize) -> [f32; 3]) -> [f32; 3] {
         let keys = self.key_points();
@@ -502,6 +520,7 @@ impl Sky {
             fog: self.blend(weather, sky_color::FOG),
             ambient: self.blend(weather, sky_color::AMBIENT),
             sunlight: self.blend(weather, sky_color::SUNLIGHT),
+            sunbeam: self.sunbeam(weather),
             sun_disc: self.blend(weather, sky_color::SUN),
             sun_direction,
             moon_direction,

@@ -1617,6 +1617,10 @@ pub struct EsmContents {
     pub laid: HashMap<u32, laid::Laid>,
     /// Objets de base indexés par FormID.
     pub base_objects: HashMap<u32, BaseObject>,
+    /// Les effets partagés (`ADDN`) par numéro : ce qu'un `AddOnNode` d'un modèle désigne.
+    pub addons: HashMap<i32, String>,
+    /// Les modèles des lumières qui en ont un, baril en feu ou lampe de mineur.
+    pub lamp_models: HashSet<String>,
     /// Les arbres SpeedTree, par modèle.
     pub trees: HashMap<String, Tree>,
     pub references: Vec<Reference>,
@@ -2938,6 +2942,21 @@ fn parse_sources(
             b"LIGH" => {
                 if let Some(light) = parse_light(body) {
                     out.lights.insert(form_id, light);
+                }
+                // 29 lumières sur 501 ont un corps, et 391 des 8 414 posées : 278 barils en feu et
+                // 78 lampes de mineur. Sans lui, la fumée de Primm montait d'un trottoir nu.
+                if let Some(model) = string_subrecord(body, b"MODL").filter(|model| !model.is_empty()) {
+                    out.lamp_models.insert(model.clone());
+                    let visible_when_distant = flags & FLAG_VISIBLE_WHEN_DISTANT != 0;
+                    out.base_objects.insert(form_id, BaseObject { kind: *b"LIGH", model, visible_when_distant });
+                }
+            }
+
+            b"ADDN" => {
+                let index = subrecord(body, b"DATA").filter(|data| data.len() >= 4).map(|data| u32_at(data, 0) as i32);
+                let model = string_subrecord(body, b"MODL").filter(|model| !model.is_empty());
+                if let (Some(index), Some(model)) = (index, model) {
+                    out.addons.insert(index, model);
                 }
             }
 

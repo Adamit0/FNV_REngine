@@ -2219,7 +2219,7 @@ impl Renderer {
         let day = exposure(&self.atmosphere) / exposure(&outlook.atmosphere);
         let mut sky = FrameUniform::new();
         sky.update_sky(&self.atmosphere);
-        night::Lighting::new(&self.atmosphere).apply(&mut sky);
+        night::Lighting::new(&self.atmosphere).apply(&mut sky, &self.atmosphere);
         uniform.opening = [-1.0, sky.horizon[0] * day, sky.horizon[1] * day, sky.horizon[2] * day];
         self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
         uniform
@@ -2237,7 +2237,7 @@ impl Renderer {
         uniform.update_camera(camera, self.elapsed);
         uniform.update_sky(sky);
         let light = night::Lighting::new(sky);
-        light.apply(&mut uniform);
+        light.apply(&mut uniform, sky);
         uniform.update_lights(lights, camera.position, self.elapsed);
         if place == self.here {
             self.lamps.write(&mut uniform);
@@ -3362,9 +3362,10 @@ impl Renderer {
         if !self.shadows.enabled() {
             return None;
         }
+        let lighting = night::Lighting::new(sky);
         let candidates = [
-            (sky.sun_direction, sky.daylight()),
-            (sky.moon_direction, night::Lighting::new(sky).moon),
+            (sky.sun_direction, lighting.sun),
+            (sky.moon_direction, lighting.moon),
         ];
         let total: f32 = candidates.iter().map(|(_, weight)| weight).sum();
         let (light, score) = candidates

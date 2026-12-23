@@ -14,8 +14,11 @@ struct Around {
 fn plain_around() -> Around {
     let sky = frame.ambient.rgb;
     let fog = frame.fog_color.rgb;
-    return Around(vec4<f32>(sky * 0.775 + fog * 0.125, 1.0), vec3<f32>(0.0), vec3<f32>(0.0),
-                  sky * 0.1125 - fog * 0.0625);
+    // L'intégrale de `Light::beyond` pour la lueur du couchant : voir GLOW dans `night.rs`.
+    let glow = frame.dusk.rgb * (GLOW * dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let west = normalize(frame.sun_direction.xy + vec2<f32>(1e-5, 0.0)) * 0.0227;
+    return Around(vec4<f32>(sky * 0.775 + fog * 0.125 + glow * 0.0278, 1.0), glow * west.x, glow * west.y,
+                  sky * 0.1125 - fog * 0.0625 + glow * 0.0054);
 }
 
 fn blend_around(a: Around, b: Around, t: f32) -> Around {

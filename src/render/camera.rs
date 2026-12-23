@@ -111,7 +111,7 @@ pub fn orthographic_rh(half_width: f32, half_height: f32, near: f32, far: f32) -
 /// La cible de rendu, elle, est déclarée sRGB : le GPU ré-encode ce que le shader écrit. Sans
 /// cette conversion à l'entrée, chaque couleur du ciel serait encodée deux fois et ressortirait
 /// délavée.
-fn srgb_to_linear(c: f32) -> f32 {
+pub(super) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.040_45 {
         c / 12.92
     } else {
@@ -143,7 +143,7 @@ pub struct FrameUniform {
     pub camera_up: [f32; 4],
     /// xyz = direction de vue, w = aperçu de la circulation (-1 = état individuel).
     pub camera_forward: [f32; 4],
-    /// xyz = direction **vers** le soleil, w = fraction de jour (0 la nuit, 1 en plein jour).
+    /// xyz = direction **vers** le soleil, w = force de ses rayons (0 la nuit, 1 en plein jour).
     pub sun_direction: [f32; 4],
     /// Couleur du zénith, w = visibilité des étoiles.
     pub sky_upper: [f32; 4],
@@ -151,7 +151,7 @@ pub struct FrameUniform {
     pub sky_lower: [f32; 4],
     /// Couleur de la bande d'horizon, w = progression de la nuit extérieure.
     pub horizon: [f32; 4],
-    /// Couleur du disque solaire, w inutilisé.
+    /// Couleur du disque solaire, w = fraction de jour, qui allume les réverbères.
     pub sun_disc: [f32; 4],
     /// Teinte du brouillard, w = exposant qui courbe sa montée (`WTHR.FNAM`).
     pub fog_color: [f32; 4],
@@ -226,6 +226,9 @@ pub struct FrameUniform {
     pub probes: [[f32; 4]; 3],
     /// Couleur et direction du soleil qui entre dans la pièce, puis trois lignes par fenêtre.
     pub panes: [[f32; 4]; 2 + 3 * super::bounce::PANES],
+    /// Lueur du couchant, nulle en plein jour, la nuit et sous un toit ; w = clarté du ciel visible
+    /// rapportée à l'ambiance, 1 le jour. Voir `render::night`.
+    pub dusk: [f32; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -313,6 +316,7 @@ impl FrameUniform {
             phase: [0.0; 4],
             probes: [[0.0; 4]; 3],
             panes: [[0.0; 4]; 2 + 3 * super::bounce::PANES],
+            dusk: [0.0, 0.0, 0.0, 1.0],
         }
     }
 
@@ -424,7 +428,7 @@ impl FrameUniform {
         self.sky_upper = linear3(sky.sky_upper, sky.stars);
         self.sky_lower = linear3(sky.sky_lower, sky.glare);
         self.horizon = linear3(sky.horizon, 0.0);
-        self.sun_disc = linear3(sky.sun_disc, 0.0);
+        self.sun_disc = linear3(sky.sun_disc, sky.daylight());
         self.fog_color = linear3(sky.fog, sky.fog_power);
         // Le WTHR clair donne un horizon presque blanc (221, 233, 236)
         // et un brouillard bleu. En plein désert, la poussière renvoie aussi
