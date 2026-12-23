@@ -4,7 +4,7 @@
 
 use crate::formats::dds::{DdsFormat, DdsImage};
 use crate::render::face::{encode_block, from_565};
-use image::{Rgb, RgbImage};
+use image::{ImageBuffer, Pixel, Rgb, RgbImage, Rgba};
 
 /// Tester les trois échelles connues avant d'en créer une nouvelle. Un
 /// motif périodique peut gagner à une échelle et perdre à la suivante.
@@ -18,7 +18,7 @@ fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
     }
     let level = |i| {
         let (w, h, b) = image.mip(i)?;
-        decode_as(w, h, b, if compressed { bc1_palette } else { display_palette })
+        decode_as(w, h, b, if compressed { bc1_palette } else { display_palette }, Rgb)
     };
     let mut small = level(3)?;
     for i in (0..3).rev() {
@@ -27,7 +27,7 @@ fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
         if (w, h) != (2 * small.width(), 2 * small.height()) || w % 8 + h % 8 != 0 {
             return None;
         }
-        let trial = if compressed { decode(w, h, &double(&small, false)?)? } else { full(&small)? };
+        let trial = if compressed { decode(w, h, &double(&small, false)?)? } else { full(&small, Rgb)? };
         let native = similarity(&large, &RgbImage::from_fn(w, h, bilinear(&small)));
         let candidate = similarity(&large, &trial);
         if candidate.0 - native.0 < 0.25 || candidate.1 - native.1 < 0.01 {
@@ -42,12 +42,14 @@ pub(super) fn generate(image: &DdsImage) -> Option<Vec<u8>> {
     double(&checked(image, true)?, true)
 }
 
-fn rgba(img: &RgbImage) -> Vec<u8> {
-    img.pixels().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+// Les essais de qualité travaillent en RGB. Pour le GPU, écrire l'alpha
+// directement à la sortie du filtre ou du décodeur évite une image de plus.
+fn opaque([r, g, b]: [u8; 3]) -> Rgba<u8> {
+    Rgba([r, g, b, 255])
 }
 
 pub(super) fn direct(image: &DdsImage) -> Option<Vec<u8>> {
-    Some(rgba(&full(&checked(image, false)?)?))
+    Some(full(&checked(image, false)?, opaque)?.into_raw())
 }
 
 /// Le GPU impose un format commun à tous les niveaux. Décoder ceux du fichier
@@ -56,7 +58,7 @@ pub(super) fn expand(image: &DdsImage) -> Option<DdsImage> {
     let mut levels = Vec::new();
     for i in 0..image.mip_count() {
         let (w, h, bytes) = image.mip(i as usize)?;
-        levels.push((w, h, rgba(&decode_as(w, h, bytes, display_palette)?)));
+        levels.push((w, h, decode_as(w, h, bytes, display_palette, opaque)?.into_raw()));
     }
     Some(DdsImage::from_levels(DdsFormat::Rgba8, levels, false))
 }
@@ -100,10 +102,16 @@ fn unpack(block: &[u8; 8], palette: Palette) -> Option<[Rgb<u8>; 16]> {
 }
 
 fn decode(w: u32, h: u32, blocks: &[u8]) -> Option<RgbImage> {
-    decode_as(w, h, blocks, bc1_palette)
+    decode_as(w, h, blocks, bc1_palette, Rgb)
 }
 
-fn decode_as(w: u32, h: u32, blocks: &[u8], palette: Palette) -> Option<RgbImage> {
+fn decode_as<P: Pixel<Subpixel = u8>>(
+    w: u32,
+    h: u32,
+    blocks: &[u8],
+    palette: Palette,
+    color: impl Fn([u8; 3]) -> P,
+) -> Option<ImageBuffer<P, Vec<u8>>> {
     // Les derniers niveaux d'un DDS descendent jusqu'à 1×1, dans un
     // bloc physique de 4×4. Une largeur de 96 passe aussi par 6 et 3.
     if !(1..=1024).contains(&w)
@@ -112,14 +120,14 @@ fn decode_as(w: u32, h: u32, blocks: &[u8], palette: Palette) -> Option<RgbImage
     {
         return None;
     }
-    let mut pixels = RgbImage::new(w, h);
+    let mut pixels = ImageBuffer::new(w, h);
     for (index, block) in blocks.as_chunks::<8>().0.iter().enumerate() {
         let x = index as u32 % w.div_ceil(4) * 4;
         let y = index as u32 / w.div_ceil(4) * 4;
         for (i, rgb) in unpack(block, palette)?.into_iter().enumerate() {
             let (x, y) = (x + i as u32 % 4, y + i as u32 / 4);
             if x < w && y < h {
-                pixels.put_pixel(x, y, rgb);
+                pixels.put_pixel(x, y, color(rgb.0));
             }
         }
     }
@@ -172,11 +180,11 @@ fn blocks(img: &RgbImage, mut emit: impl FnMut(u32, u32, &[[f32; 3]; 16]) -> Opt
     Some(())
 }
 
-fn full(img: &RgbImage) -> Option<RgbImage> {
-    let mut out = RgbImage::new(2 * img.width(), 2 * img.height());
+fn full<P: Pixel<Subpixel = u8>>(img: &RgbImage, color: impl Fn([u8; 3]) -> P) -> Option<ImageBuffer<P, Vec<u8>>> {
+    let mut out = ImageBuffer::new(2 * img.width(), 2 * img.height());
     blocks(img, |x, y, block| {
         for (i, pixel) in block.iter().enumerate() {
-            out.put_pixel(x + i as u32 % 4, y + i as u32 / 4, Rgb(pixel.map(|c| c as u8)));
+            out.put_pixel(x + i as u32 % 4, y + i as u32 / 4, color(pixel.map(|c| c as u8)));
         }
         Some(())
     })?;
@@ -278,6 +286,10 @@ fn bilinear(img: &RgbImage) -> impl Fn(u32, u32) -> Rgb<u8> + '_ {
 mod tests {
     use super::*;
 
+    fn rgba(img: &RgbImage) -> Vec<u8> {
+        img.pixels().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+    }
+
     #[test]
     fn cubic_preserves_a_ramp_and_never_overshoots_an_edge() {
         assert_eq!(four([0, 4, 8, 12, 16, 20]), [7, 9, 11, 13].map(|v| 128 * v));
@@ -320,6 +332,8 @@ mod tests {
         let mut image = DdsImage::from_levels(DdsFormat::Bc1, levels.into(), false);
         assert!(generate(&image).is_none());
         let extra = direct(&image).unwrap();
+        let trial = full(&checked(&image, false).unwrap(), Rgb).unwrap();
+        assert_eq!(extra, rgba(&trial));
         assert_eq!(extra.len(), 64 * 64 * 4);
         assert!(extra.chunks_exact(4).all(|p| p[3] == 255));
         let expanded = expand(&image).unwrap();
@@ -327,7 +341,7 @@ mod tests {
         assert_eq!(expanded.mip_count(), 6);
         for i in 0..6 {
             let (w, h, data) = image.mip(i).unwrap();
-            let expected = rgba(&decode_as(w, h, data, display_palette).unwrap());
+            let expected = rgba(&decode_as(w, h, data, display_palette, Rgb).unwrap());
             assert_eq!(expanded.mip(i), Some((w, h, expected.as_slice())));
         }
         image.mip_mut(5).unwrap().copy_from_slice(&[0, 0, 1, 0, 3, 0, 0, 0]);
@@ -349,6 +363,8 @@ mod tests {
         let mip = decode(6, 2, &row).unwrap();
         assert_eq!(mip.get_pixel(3, 1), &Rgb([255, 0, 0]));
         assert_eq!(mip.get_pixel(4, 1), &Rgb([0, 255, 0]));
+        let image = DdsImage::from_levels(DdsFormat::Bc1, vec![(6, 2, row.to_vec())], false);
+        assert_eq!(expand(&image).unwrap().mip(0).unwrap().2, rgba(&mip));
         assert!(decode(6, 2, &row[..8]).is_none());
     }
 

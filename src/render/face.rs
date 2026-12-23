@@ -923,8 +923,11 @@ pub(super) fn encode_block(block: &[[f32; 3]; 16]) -> [u8; 8] {
     ];
     let mut indices = 0u32;
     for (n, texel) in block.iter().enumerate() {
-        let distance = |c: &[f32; 3]| (0..3).map(|i| (c[i] - texel[i]).powi(2)).sum::<f32>();
-        let best = (0..4).min_by(|&a, &b| distance(&palette[a]).total_cmp(&distance(&palette[b]))).unwrap_or(0);
+        // Mesurer chaque couleur une seule fois. À égalité, garder
+        // le premier indice de la palette, comme le faisait min_by.
+        let d = palette.map(|p| (0..3).map(|i| (p[i] - texel[i]).powi(2)).sum::<f32>());
+        let nearer = |a: usize, b: usize| if d[a].total_cmp(&d[b]).is_le() { a } else { b };
+        let best = nearer(nearer(0, 1), nearer(2, 3));
         indices |= (best as u32) << (n * 2);
     }
     bytes[4..].copy_from_slice(&indices.to_le_bytes());
@@ -1291,6 +1294,18 @@ mod tests {
                 assert_eq!(*value, 127.5 + 0.5 * sum);
             }
         }
+    }
+
+    #[test]
+    fn bc1_breaks_distance_ties_in_palette_order() {
+        // Jaune, noir et deux jaunes intermédiaires. Les quatre derniers texels
+        // sont à mi-distance des entrées 0/2, 1/3, 2/3 et 2/3.
+        let mut block = [[255., 255., 0.]; 16];
+        block[6..12].fill([0.; 3]);
+        block[12..].copy_from_slice(&[[212., 213., 0.], [42., 43., 0.], [127., 128., 0.], [128., 127., 0.]]);
+        let encoded = encode_block(&block);
+        assert_eq!(encoded[..4], [224, 255, 0, 0]);
+        assert_eq!(encoded[7], 0b10_10_01_00);
     }
 
     #[test]
