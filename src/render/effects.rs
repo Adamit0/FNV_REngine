@@ -458,33 +458,39 @@ impl Effects {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label,
-            bind_group_layouts: &[camera],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(camera)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label,
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: &shader,entry_point: "vs_main",
-                buffers: &[wgpu::VertexBufferLayout {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Sprite>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x4,4=>Float32,5=>Float32]
-                }]
+                })],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,entry_point: "fs_main",
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
                 targets: &super::scene_targets(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, false)
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: super::DEPTH_FORMAT,
-                depth_write_enabled:false,
-                depth_compare:wgpu::CompareFunction::LessEqual,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil:wgpu::StencilState::default(),
                 bias:wgpu::DepthBiasState::default(),
             }),
-            multisample:wgpu::MultisampleState::default(),multiview:None
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label,

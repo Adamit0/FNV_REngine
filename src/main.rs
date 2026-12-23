@@ -3821,7 +3821,7 @@ impl App {
             self.begin_loading();
         }
         if self.loading.is_some() {
-            if !self.loaded() {
+            if !self.loaded(event_loop) {
                 return;
             }
             self.after_load(event_loop);
@@ -3872,15 +3872,24 @@ impl App {
         match outcome {
             Ok(()) => {}
             // Surface périmée (redimensionnement pendant le rendu) : on la reconfigure.
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            Err(render::FrameError::Outdated) => {
                 let size = renderer.size;
                 renderer.resize(size);
             }
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                eprintln!("[GPU] Mémoire GPU épuisée, arrêt.");
+            Err(render::FrameError::Lost) => {
+                if let Some(window) = &self.window
+                    && let Err(e) = renderer.restore_surface(window.clone())
+                {
+                    eprintln!("[GPU] Surface perdue, restauration impossible : {e}");
+                    event_loop.exit();
+                }
+            }
+            Err(render::FrameError::Unavailable) => {}
+            Err(render::FrameError::Validation) => {
+                // Réessayer sans corriger l’état reproduirait l’erreur à chaque image.
+                eprintln!("[GPU] Échec de l’acquisition de l’image, arrêt du rendu.");
                 event_loop.exit();
             }
-            Err(e) => eprintln!("[GPU] Erreur de rendu : {e:?}"),
         }
     }
 

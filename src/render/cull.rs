@@ -155,7 +155,7 @@ fn shader() -> String {
 }
 
 /// Ce que la carte doit savoir faire pour lire les commandes elle-même.
-pub(super) const FEATURES: wgpu::Features = wgpu::Features::MULTI_DRAW_INDIRECT.union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+pub(super) const FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
 
 impl Cull {
     pub fn new(
@@ -167,21 +167,31 @@ impl Cull {
         camera: &wgpu::Buffer,
         sky: [wgpu::RenderPipeline; 2],
     ) -> Self {
-        let layout = |groups: &[&wgpu::BindGroupLayout]| {
+        let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Tri par la carte"),
                 bind_group_layouts: groups,
-                push_constant_ranges: &[],
+                immediate_size: 0,
             })
         };
-        let plain = layout(&[frame_layout]);
-        let textured = layout(&[frame_layout, textures]);
+        let plain = layout(&[Some(frame_layout)]);
+        let textured = layout(&[Some(frame_layout), Some(textures)]);
         let ahead = [(false, false), (true, false), (false, true), (true, true)].map(|(two_sided, cut)| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Profondeur d'abord"),
                 layout: Some(if cut { &textured } else { &plain }),
-                vertex: wgpu::VertexState { module: model, entry_point: "vs_main", buffers: &[ModelVertex::desc(), InstanceRaw::desc()] },
-                fragment: cut.then_some(wgpu::FragmentState { module: model, entry_point: "fs_ahead", targets: &[] }),
+                vertex: wgpu::VertexState {
+                    module: model,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
+                },
+                fragment: cut.then_some(wgpu::FragmentState {
+                    module: model,
+                    entry_point: Some("fs_ahead"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 primitive: wgpu::PrimitiveState {
                     cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
                     ..Default::default()
@@ -191,7 +201,8 @@ impl Cull {
                     ..depth_state(true)
                 }),
                 multisample: Default::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         });
 
@@ -199,19 +210,26 @@ impl Cull {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Feuillages déjà posés"),
                 layout: Some(model_layout),
-                vertex: wgpu::VertexState { module: model, entry_point: "vs_main", buffers: &[ModelVertex::desc(), InstanceRaw::desc()] },
+                vertex: wgpu::VertexState {
+                    module: model,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: model,
-                    entry_point: "fs_main",
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
                     targets: &scene_targets(wgpu::BlendState::REPLACE, true),
                 }),
                 primitive: wgpu::PrimitiveState {
                     cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
                     ..Default::default()
                 },
-                depth_stencil: Some(wgpu::DepthStencilState { depth_compare: wgpu::CompareFunction::Equal, ..depth_state(false) }),
+                depth_stencil: Some(wgpu::DepthStencilState { depth_compare: Some(wgpu::CompareFunction::Equal), ..depth_state(false) }),
                 multisample: Default::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         });
 
@@ -253,16 +271,19 @@ impl Cull {
         let make = |second: &wgpu::BindGroupLayout, entry_point| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry_point),
-                layout: Some(&layout(&[&view_layout, second])),
+                layout: Some(&layout(&[Some(&view_layout), Some(second)])),
                 module: &module,
-                entry_point,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
             })
         };
         let empty = |label, usage| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 4, usage, mapped_at_creation: false })
         };
+        let indirect = device.features().contains(FEATURES);
         Self {
-            indirect: device.features().contains(FEATURES),
+            indirect,
             ahead,
             laid,
             sky,
@@ -276,7 +297,7 @@ impl Cull {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
             }),
             plan: Plan::default(),
-            commands: empty("Commandes de dessin", COMMANDS),
+            commands: empty("Commandes de dessin", if indirect { COMMANDS } else { wgpu::BufferUsages::COPY_DST }),
             jobs: empty("Paquets à trier", JOBS),
             kept: empty("Instances gardées", KEPT),
         }
@@ -539,6 +560,7 @@ impl Renderer {
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         pass.set_bind_group(0, &self.camera_bind_group, &[]);

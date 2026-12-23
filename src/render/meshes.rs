@@ -74,7 +74,8 @@ impl Shelf {
         let start = page.used;
         if need > 0 {
             match page.mapped {
-                true => page.buffer.slice(start..start + need).get_mapped_range_mut().copy_from_slice(bytes),
+                true => page.buffer.get_mapped_range_mut(start..start + need)
+                    .expect("plage de la page de géométrie en écriture").copy_from_slice(bytes),
                 false => queue.write_buffer(&page.buffer, start, bytes),
             }
         }

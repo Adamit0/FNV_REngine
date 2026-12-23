@@ -47,7 +47,7 @@ impl App {
     }
 
     /// Redessine l'attente. Rend vrai à l'image où le monde est prêt et installé.
-    pub(crate) fn loaded(&mut self) -> bool {
+    pub(crate) fn loaded(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> bool {
         let Some(loading) = &mut self.loading else { return false };
         if !loading.worker.is_finished() {
             loading.screen.present();
@@ -56,8 +56,21 @@ impl App {
         let Some(Loading { worker, screen, size }) = self.loading.take() else { return false };
         println!("[Chargement] {} images de la roulette en {:.2?}.", screen.frames, screen.start.elapsed());
         let (mut renderer, world) = worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-        // La fenêtre a pu changer de taille pendant que le renderer était ailleurs.
-        if let Some(size) = size {
+        // Relâcher la dernière copie de la surface du côté de la fenêtre avant
+        // de recréer la chaîne de présentation sur cette même fenêtre.
+        let lost = screen.lost;
+        drop(screen);
+        if lost {
+            let Some(window) = &self.window else {
+                event_loop.exit();
+                return false;
+            };
+            if let Err(e) = renderer.restore_surface(window.clone()) {
+                eprintln!("[GPU] Surface perdue au chargement, restauration impossible : {e}");
+                event_loop.exit();
+                return false;
+            }
+        } else if let Some(size) = size {
             renderer.resize(size);
         }
         self.renderer = Some(renderer);

@@ -175,24 +175,31 @@ impl Temporal {
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
             6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4
         ];
-        let build = |label, group: &wgpu::BindGroupLayout, vertex, buffers: &[wgpu::VertexBufferLayout], fragment, format| {
+        let build = |label, group: &wgpu::BindGroupLayout, vertex, buffers: &[Option<wgpu::VertexBufferLayout>], fragment, format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some(label),
-                    bind_group_layouts: &[frame_layout, group],
-                    push_constant_ranges: &[],
+                    bind_group_layouts: &[Some(frame_layout), Some(group)],
+                    immediate_size: 0,
                 })),
-                vertex: wgpu::VertexState { module: &shader, entry_point: vertex, buffers },
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: fragment,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
         let instances = wgpu::VertexBufferLayout {
@@ -206,7 +213,7 @@ impl Temporal {
                 "Mouvements",
                 &motion_layout,
                 "vs_motion",
-                &[vertices(&now), vertices(&before), instances],
+                &[Some(vertices(&now)), Some(vertices(&before)), Some(instances)],
                 "fs_motion",
                 MOTION_FORMAT,
             ),
@@ -445,6 +452,7 @@ impl Renderer {
             label: Some("Mouvements"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &history.motion,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color { r: 16.0, g: 16.0, b: 0.0, a: 0.0 }),
@@ -453,6 +461,7 @@ impl Renderer {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         if !temporal.draws.is_empty() {

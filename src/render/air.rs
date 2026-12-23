@@ -48,22 +48,29 @@ impl Air {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Air"),
-            bind_group_layouts: &[frame, &layout, shadows],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(frame), Some(&layout), Some(shadows)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Air"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: "vs_main", buffers: &[] },
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: "fs_air",
+                entry_point: Some("fs_air"),
+                compilation_options: Default::default(),
                 targets: &[Some(SCENE_FORMAT.into())],
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         });
         Self { enabled: true, layout, pipeline }
     }
@@ -110,11 +117,13 @@ impl Renderer {
             label: Some("Air"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.air.pipeline);

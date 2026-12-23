@@ -784,7 +784,7 @@ impl Shadows {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             // « Éclairé si ma profondeur ne dépasse pas celle inscrite. »
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
@@ -797,25 +797,27 @@ impl Shadows {
             ),
         });
 
-        let build = |label: &str, groups: &[&wgpu::BindGroupLayout], fragment: bool| {
+        let build = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>], fragment: bool| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: groups,
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: "vs_main",
-                    buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
                 },
                 // Sans découpe alpha, il n'y a pas d'étage de fragments du tout : le rastériseur
                 // écrit la profondeur et s'arrête là.
                 fragment: fragment.then(|| wgpu::FragmentState {
                     module: &module,
-                    entry_point: "fs_cutout",
+                    entry_point: Some("fs_cutout"),
+                    compilation_options: Default::default(),
                     targets: &[],
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -830,8 +832,8 @@ impl Shadows {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: SHADOW_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: wgpu::StencilState::default(),
                     // Un biais de pente, en complément du décalage de normale que fait le shader
                     // d'éclairage. Les deux ne traitent pas le même défaut : celui-ci recule les
@@ -840,12 +842,13 @@ impl Shadows {
                     bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
 
-        let opaque = build("Ombre (plein)", &[&cascade_layout], false);
-        let cutout = build("Ombre (découpe)", &[&cascade_layout, texture_layout], true);
+        let opaque = build("Ombre (plein)", &[Some(&cascade_layout)], false);
+        let cutout = build("Ombre (découpe)", &[Some(&cascade_layout), Some(texture_layout)], true);
 
         let (placeholder, no_opening) = placeholder_views(device);
         let lamps = lamps::Maps::new(device, texture_layout);
@@ -1114,16 +1117,17 @@ impl Post {
                      blend: wgpu::BlendState| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[frame_layout, group],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(frame_layout), Some(group)],
+                immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState { module: shader, entry_point: "vs_main", buffers: &[] },
+                vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: entry,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(blend),
@@ -1134,7 +1138,8 @@ impl Post {
                 // Une passe plein écran n'a que faire de la profondeur : elle repeint tout.
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
 
@@ -1437,6 +1442,7 @@ pub struct FrameStats {
 }
 
 pub struct Renderer {
+    instance: wgpu::Instance,
     pub surface: Arc<wgpu::Surface<'static>>,
     pub device: Arc<wgpu::Device>,
     offscreen: offscreen::Progress,
@@ -1616,6 +1622,7 @@ pub const LOADING_STACK: usize = 8 * 1024 * 1024;
 
 /// L'écran d'attente, détaché du renderer : la surface, et les sommets de la dernière interface.
 pub struct LoadingScreen {
+    pub lost: bool,
     surface: Arc<wgpu::Surface<'static>>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
@@ -1625,20 +1632,45 @@ pub struct LoadingScreen {
     pub frames: u32,
 }
 
+/// La fenêtre peut être momentanément masquée sans que le périphérique soit perdu.
+#[derive(Debug)]
+pub enum FrameError {
+    Unavailable,
+    Outdated,
+    Lost,
+    Validation,
+}
+
+fn acquire(surface: &wgpu::Surface<'_>) -> Result<(wgpu::SurfaceTexture, bool), FrameError> {
+    use wgpu::CurrentSurfaceTexture as Frame;
+    match surface.get_current_texture() {
+        Frame::Success(frame) => Ok((frame, false)),
+        Frame::Suboptimal(frame) => Ok((frame, true)),
+        Frame::Timeout | Frame::Occluded => Err(FrameError::Unavailable),
+        Frame::Outdated => Err(FrameError::Outdated),
+        Frame::Lost => Err(FrameError::Lost),
+        Frame::Validation => Err(FrameError::Validation),
+    }
+}
+
 impl LoadingScreen {
     pub fn present(&mut self) {
+        if self.lost {
+            return;
+        }
         self.ui.animate(&self.queue, self.start.elapsed().as_secs_f32());
         match Renderer::present_ui(&self.surface, &self.device, &self.queue, &self.ui) {
             Ok(()) => self.frames += 1,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            Err(FrameError::Outdated) => {
                 self.surface.configure(&self.device, &self.config);
             }
+            Err(FrameError::Lost) => self.lost = true,
             Err(_) => {}
         }
     }
 
     pub fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>) {
-        if size.width == 0 || size.height == 0 {
+        if self.lost || size.width == 0 || size.height == 0 {
             return;
         }
         (self.config.width, self.config.height) = (size.width, size.height);
@@ -1646,14 +1678,67 @@ impl LoadingScreen {
     }
 }
 
+// Dériver les exigences du périphérique réellement utilisé. Ne pas transmettre les
+// limites ou les formats de l'adaptateur préféré à un éventuel second pilote.
+async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    let mut features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+    if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION) {
+        features |= cull::FEATURES & adapter.features();
+    }
+    adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        required_limits: adapter.limits(),
+        label: Some("Périphérique REngine"),
+        ..Default::default()
+    }).await
+}
+
+async fn open_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    preferred: wgpu::Adapter,
+) -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
+    let error = match open_device(&preferred).await {
+        Ok((device, queue)) => return (preferred, device, queue),
+        Err(error) => error,
+    };
+    // Sous Windows un pilote DX12 peut annoncer la surface puis échouer à la
+    // création du périphérique (par exemple sous Wine). Garder la validation
+    // de wgpu et essayer l'autre API uniquement après un tel échec.
+    let info = preferred.get_info();
+    if cfg!(target_os = "windows") {
+        let other = match info.backend {
+            wgpu::Backend::Dx12 => wgpu::Backends::VULKAN,
+            wgpu::Backend::Vulkan => wgpu::Backends::DX12,
+            _ => wgpu::Backends::empty(),
+        };
+        let mut candidates = instance.enumerate_adapters(other).await;
+        candidates.retain(|a| a.is_surface_supported(surface));
+        candidates.sort_by_key(|a| match a.get_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::Cpu => 3,
+            _ => 2,
+        });
+        for adapter in candidates {
+            let alt = adapter.get_info();
+            eprintln!("[Rendu] Échec de {:?} ({error}), essai de {} ({:?}).", info.backend, alt.name, alt.backend);
+            match open_device(&adapter).await {
+                Ok((device, queue)) => return (adapter, device, queue),
+                Err(e) => eprintln!("[Rendu] Échec de {:?} sur {} : {e}", alt.backend, alt.name),
+            }
+        }
+    }
+    panic!("initialisation du périphérique GPU impossible sur {} ({:?}) : {error}", info.name, info.backend)
+}
+
 impl Renderer {
     pub async fn new(window: Arc<Window>) -> Self {
         let size = window.inner_size();
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY, // Vulkan / DX12 sur Windows
-            ..Default::default()
-        });
+        let mut options = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+        options.backends = wgpu::Backends::PRIMARY; // Vulkan / DX12 sur Windows
+        let instance = wgpu::Instance::new(options);
 
         let surface = instance.create_surface(window).expect("création de la surface impossible");
 
@@ -1662,31 +1747,13 @@ impl Renderer {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .expect("aucun adaptateur graphique compatible");
 
-        // Les textures de Fallout NV sont toutes en BC (DXT). Si le GPU sait les échantillonner
-        // — le cas de tout matériel desktop depuis ~2005 — on les lui envoie compressées.
-        let mut features = wgpu::Features::empty();
-        let supports_bc = adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        if supports_bc {
-            features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
-        }
-        features |= cull::FEATURES & adapter.features();
-
-        let (device, queue) = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    required_features: features,
-                    required_limits: adapter.limits(),
-                    label: Some("Périphérique REngine"),
-                },
-                None,
-            )
-            .await
-            .expect("initialisation du périphérique GPU impossible");
-
+        let (adapter, device, queue) = open_adapter(&instance, &surface, adapter).await;
+        let supports_bc = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         let info = adapter.get_info();
         let adapter_name = info.name.clone();
         println!("[GPU] {} ({:?}, {:?})", info.name, info.backend, info.device_type);
@@ -1705,6 +1772,7 @@ impl Renderer {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
@@ -1782,25 +1850,28 @@ impl Renderer {
         let debug_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Debug Pipeline Layout"),
             bind_group_layouts: &[],
-            push_constant_ranges: &[],
+            immediate_size: 0,
         });
         let debug_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Debug Pipeline"),
             layout: Some(&debug_layout),
             vertex: wgpu::VertexState {
                 module: &debug_shader,
-                entry_point: "vs_main",
-                buffers: &[shaders::DebugVertex::desc()],
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(shaders::DebugVertex::desc())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &debug_shader,
-                entry_point: "fs_main",
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
                 targets: &scene_targets(wgpu::BlendState::REPLACE, true),
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(depth_state(true)),
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         });
 
         let debug_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1819,8 +1890,8 @@ impl Renderer {
         });
         let model_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Model Pipeline Layout"),
-            bind_group_layouts: &[&camera_bind_group_layout, &textures.layout, &shadows.read_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&textures.layout), Some(&shadows.read_layout)],
+            immediate_size: 0,
         });
 
         let highlight = highlight::Highlight::new(&device, &model_shader, &camera_bind_group_layout);
@@ -1840,16 +1911,17 @@ impl Renderer {
         });
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Sky Pipeline Layout"),
-            bind_group_layouts: &[&camera_bind_group_layout, &sky_textures.layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&sky_textures.layout)],
+            immediate_size: 0,
         });
         let make_sky = |entry_point, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Sky Pipeline"),
             layout: Some(&sky_layout),
-            vertex: wgpu::VertexState { module: &sky_shader, entry_point: "vs_main", buffers: &[] },
+            vertex: wgpu::VertexState { module: &sky_shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
             fragment: Some(wgpu::FragmentState {
                 module: &sky_shader,
-                entry_point,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
                 targets: &scene_targets(wgpu::BlendState::REPLACE, true),
             }),
             primitive: wgpu::PrimitiveState::default(),
@@ -1857,13 +1929,14 @@ impl Renderer {
                 format: DEPTH_FORMAT,
                 // Le ciel remplit le fond sans jamais rien masquer : il est dessiné en premier,
                 // n'écrit pas la profondeur, et laisse donc toute la scène passer devant lui.
-                depth_write_enabled: false,
-                depth_compare: compare,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(compare),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         });
 
         let sky_pipeline = make_sky("fs_main", wgpu::CompareFunction::Always);
@@ -1893,8 +1966,8 @@ impl Renderer {
 
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Eau"),
-            bind_group_layouts: &[&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.occlusion_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&textures.layout), Some(&shadows.read_layout), Some(&post.occlusion_layout)],
+            immediate_size: 0,
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
         let particle_pipelines = [
@@ -1913,6 +1986,7 @@ impl Renderer {
         let temporal = temporal::Temporal::new(&device, &camera_bind_group_layout);
 
         Self {
+            instance,
             surface: Arc::new(surface),
             offscreen: offscreen::Progress::track(&device),
             device: Arc::new(device),
@@ -2040,14 +2114,14 @@ impl Renderer {
         }
         let (texture, _) = &self.streamed[key];
         self.queue.write_texture(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             &rgba[..(width * height * 4) as usize],
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
     }
@@ -2063,7 +2137,7 @@ impl Renderer {
         self.queue.write_texture(
             texture.as_image_copy(),
             pixels,
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         group
@@ -2392,6 +2466,25 @@ impl Renderer {
     // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
     fn make_targets(&self, width: u32, height: u32) -> Targets {
         Targets::new(&self.device, &self.post, &self.temporal, &self.air, &self.dust, self.scale, width, height)
+    }
+
+    /// Une surface perdue doit être recréée sur la même fenêtre.
+    pub fn restore_surface(&mut self, window: Arc<Window>) -> Result<(), String> {
+        self.offscreen.check()?;
+        let size = window.inner_size();
+        self.surface = Arc::new(self.instance.create_surface(window).map_err(|e| e.to_string())?);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if size.width == 0 || size.height == 0 {
+            self.surface.configure(&self.device, &self.config);
+        } else {
+            self.resize(size);
+        }
+        if let Some(e) = pollster::block_on(validation.pop()) {
+            return Err(e.to_string());
+        }
+        self.offscreen.check()?;
+        self.temporal.forget();
+        Ok(())
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -3635,6 +3728,7 @@ impl Renderer {
                     stencil_ops: None,
                 }),
                 occlusion_query_set: None,
+                multiview_mask: None,
                 timestamp_writes: None,
             });
 
@@ -3682,6 +3776,7 @@ impl Renderer {
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.windows.mask);
@@ -3715,6 +3810,7 @@ impl Renderer {
             color_attachments: &[
                 Some(wgpu::RenderPassColorAttachment {
                     view: &targets.scene,
+                    depth_slice: None,
                     resolve_target: None,
                     // Le ciel repeint chaque pixel, mais pas quand la scène est vide et que seul
                     // le triangle de secours s'affiche : on efface, la cible étant de toute façon
@@ -3726,6 +3822,7 @@ impl Renderer {
                 }),
                 Some(wgpu::RenderPassColorAttachment {
                     view: &targets.surface,
+                    depth_slice: None,
                     resolve_target: None,
                     // Zéro = ni normale ni ambiance, donc rien à occulter. C'est la valeur que
                     // gardent les pixels où seul du translucide s'est posé.
@@ -3746,6 +3843,7 @@ impl Renderer {
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
 
@@ -4000,6 +4098,7 @@ impl Renderer {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
+                depth_slice: None,
                 resolve_target: None,
                 // Le triangle couvre l'écran entier : rien à conserver de l'image d'avant, sauf
                 // pour la remontée du bloom, qui s'y ajoute.
@@ -4007,6 +4106,7 @@ impl Renderer {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(pipeline);
@@ -4027,11 +4127,13 @@ impl Renderer {
             label: Some("Interface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color_view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         self.interface.encode(&mut pass)
@@ -4042,13 +4144,14 @@ impl Renderer {
     /// C'est ce qu'affiche l'écran de chargement : la scène est en cours de construction, ses lots
     /// arrivent un à un et le buffer d'instances n'est dimensionné qu'à la fin — la parcourir
     /// avant n'aurait pas de sens, et déborderait.
-    pub fn render_interface_only(&mut self) -> Result<(), wgpu::SurfaceError> {
+    pub fn render_interface_only(&mut self) -> Result<(), FrameError> {
         Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)
     }
 
     /// De quoi redessiner l'attente sans le renderer, parti construire le monde.
     pub fn loading_screen(&self) -> LoadingScreen {
         LoadingScreen {
+            lost: false,
             surface: self.surface.clone(),
             device: self.device.clone(),
             queue: self.queue.clone(),
@@ -4082,8 +4185,8 @@ impl Renderer {
 
     fn present_ui(
         surface: &wgpu::Surface<'_>, device: &wgpu::Device, queue: &wgpu::Queue, ui: &UiRenderer,
-    ) -> Result<(), wgpu::SurfaceError> {
-        let output = surface.get_current_texture()?;
+    ) -> Result<(), FrameError> {
+        let (output, suboptimal) = acquire(surface)?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Interface Encoder") });
@@ -4093,6 +4196,7 @@ impl Renderer {
                 label: Some("Interface seule"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -4101,22 +4205,23 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
                 timestamp_writes: None,
             });
             ui.encode(&mut pass);
         }
 
         queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-        Ok(())
+        queue.present(output);
+        if suboptimal { Err(FrameError::Outdated) } else { Ok(()) }
     }
 
-    pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(&mut self) -> Result<(), FrameError> {
         let anew = self.targets.get().is_none();
         self.begin_phase(self.scale.size(self.config.width, self.config.height), anew);
         self.cull_and_upload_instances();
 
-        let output = self.surface.get_current_texture().inspect_err(|_| self.lamps.not_drawn())?;
+        let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| self.lamps.not_drawn())?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
@@ -4130,9 +4235,9 @@ impl Renderer {
         self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
 
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        self.queue.present(output);
         self.end_phase();
-        Ok(())
+        if suboptimal { Err(FrameError::Outdated) } else { Ok(()) }
     }
 
     /// Conserver le cadrage de la partie même si la lecture de la miniature
@@ -4328,15 +4433,15 @@ impl Renderer {
         // Une capture doit montrer ce que le joueur voit, menus compris.
         self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
         encoder.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &color,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::ImageCopyBuffer {
+            wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_row),
                     rows_per_image: Some(height),
@@ -4354,7 +4459,7 @@ impl Renderer {
         });
         self.offscreen.wait(&self.device, &rx)?.map_err(|_| "lecture du tampon de capture impossible")?;
 
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|_| "accès au tampon de capture impossible")?;
         let bgra = self.config.format == wgpu::TextureFormat::Bgra8UnormSrgb
             || self.config.format == wgpu::TextureFormat::Bgra8Unorm;
 
@@ -4384,14 +4489,14 @@ fn depth_state(writes_depth: bool) -> wgpu::DepthStencilState {
         // Les surfaces vraiment translucides n'écrivent pas la profondeur : sinon la première
         // dessinée masquerait celles derrière elle, quel que soit leur ordre. Les découpes alpha,
         // elles, l'écrivent comme n'importe quel mur — voir `Layer`.
-        depth_write_enabled: writes_depth,
+        depth_write_enabled: Some(writes_depth),
         // `LessEqual` et non `Less` pour celles qui n'écrivent pas : les couches peintes du
         // terrain partagent *exactement* les sommets de la texture de base qu'elles recouvrent,
         // donc exactement sa profondeur. Avec un test strict, aucune route ne passerait le test.
-        depth_compare: match writes_depth {
+        depth_compare: Some(match writes_depth {
             true => wgpu::CompareFunction::Less,
             false => wgpu::CompareFunction::LessEqual,
-        },
+        }),
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
     }
@@ -4446,16 +4551,18 @@ fn make_particle_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: match entry_point {
+            entry_point: Some(match entry_point {
                 "fs_particle" => "vs_main",
                 "fs_plume" => "vs_plume",
                 _ => "vs_volume",
-            },
-            buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+            }),
+            compilation_options: Default::default(),
+            buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point,
+            entry_point: Some(entry_point),
+            compilation_options: Default::default(),
             targets: &scene_targets(
                 match blend {
                     BlendMode::Additive => additive,
@@ -4474,10 +4581,11 @@ fn make_particle_pipeline(
         // couperait la moitié avancée.
         depth_stencil: Some(match entry_point {
             "fs_particle" => depth_state(false),
-            _ => wgpu::DepthStencilState { depth_compare: wgpu::CompareFunction::Always, ..depth_state(false) },
+            _ => wgpu::DepthStencilState { depth_compare: Some(wgpu::CompareFunction::Always), ..depth_state(false) },
         }),
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -4511,12 +4619,14 @@ fn make_model_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: if water { "vs_water" } else { "vs_main" },
-            buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+            entry_point: Some(if water { "vs_water" } else { "vs_main" }),
+            compilation_options: Default::default(),
+            buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: if water { "fs_water" } else { "fs_main" },
+            entry_point: Some(if water { "fs_water" } else { "fs_main" }),
+            compilation_options: Default::default(),
             targets: &scene_targets(
                 match blend {
                     BlendMode::Opaque => wgpu::BlendState::REPLACE,
@@ -4536,6 +4646,7 @@ fn make_model_pipeline(
         },
         depth_stencil: Some(depth_state(writes_depth)),
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
+        cache: None,
     })
 }
