@@ -105,6 +105,7 @@ pub struct ParticleSystem {
     gravity: [f32; 3],
     grow_time: f32,
     fade_time: f32,
+    base_scale: f32,
     color: [f32; 4],
     /// Dégradé porté par le fichier. Quand il est là, c'est lui qui décide de la couleur et de
     /// l'opacité ; sinon on retombe sur le fondu de repli de `opacity`.
@@ -193,6 +194,7 @@ impl ParticleSystem {
             gravity: transform_direction(model_matrix, system.gravity),
             grow_time: system.grow_time,
             fade_time: system.fade_time,
+            base_scale: system.base_scale,
             color: system.color,
             color_curve: system.color_curve,
             alpha: system.alpha.clone(),
@@ -469,8 +471,14 @@ impl ParticleSystem {
         self.particles.len().min(out.len())
     }
 
-    /// Facteur de taille : une particule grossit sur `grow_time` puis rétrécit sur `fade_time`.
+    /// Facteur de taille : une particule part de `base_scale`, atteint sa pleine taille en
+    /// `grow_time`, puis revient sur `fade_time`.
     fn growth(&self, p: &Particle) -> f32 {
+        self.base_scale + (1.0 - self.base_scale) * self.maturity(p)
+    }
+
+    /// Où en est cette croissance, de 0 à 1.
+    fn maturity(&self, p: &Particle) -> f32 {
         let mut factor = 1.0f32;
         if self.grow_time > 0.0 && p.age < self.grow_time {
             factor = factor.min(p.age / self.grow_time);
@@ -511,7 +519,7 @@ impl ParticleSystem {
     /// remarque bien plus qu'une qui s'efface.
     fn opacity(&self, p: &Particle) -> f32 {
         if self.grow_time > 0.0 || self.fade_time > 0.0 {
-            return self.growth(p);
+            return self.maturity(p);
         }
         let remaining = (p.life - p.age) / p.life;
         remaining.clamp(0.0, 1.0).min(1.0)
@@ -656,6 +664,7 @@ mod tests {
             gravity: [0.0, 0.0, 0.0],
             grow_time: 0.0,
             fade_time: 0.0,
+            base_scale: 0.0,
             color_curve: None,
             emitter_mesh: Vec::new(),
             alpha: FloatTrack::default(),

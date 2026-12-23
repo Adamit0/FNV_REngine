@@ -52,6 +52,7 @@ const NODE_TYPES: &[&str] = &[
     "NiSwitchNode",
     "BSMultiBoundNode",
     "BSValueNode",
+    "BSMasterParticleSystem",
     "BSOrderedNode",
     "BSDamageStage",
     "BSBlastNode",
@@ -1183,6 +1184,9 @@ pub struct NifParticleSystem {
     /// Durées d'apparition et de disparition en fondu (`NiPSysGrowFadeModifier`).
     pub grow_time: f32,
     pub fade_time: f32,
+    /// Taille au premier et au dernier instant, en part de la pleine taille. Une fumée de camp naît
+    /// à 0,45 : partie de zéro, sa colonne finissait en pointe au-dessus du foyer.
+    pub base_scale: f32,
     /// Dégradé de couleur et d'opacité sur la vie de la particule
     /// (`BSPSysSimpleColorModifier`). Absent sur les systèmes qui n'en portent pas.
     pub color_curve: Option<ParticleColorCurve>,
@@ -1400,6 +1404,29 @@ pub struct NifModel {
     /// L'os qui porte le modèle entier, quand le fichier le nomme (`NiStringExtraData` appelé
     /// `Prn`) : `Bip01 Head` pour un casque, `Bip01 L ForeTwist` pour le Pip-Boy.
     pub carrier: Option<String>,
+    /// Les effets que le fichier appelle sans les contenir (`BSValueNode` nommé `AddOnNode…`) : le
+    /// numéro d'un record `ADDN`, et l'endroit où le poser. Les flammes d'un baril sont là.
+    pub addons: Vec<(i32, NifTransform)>,
+    /// Où brille la lumière d'un `LIGH` qui a un modèle (nœud `AttachLight`).
+    pub light: Option<[f32; 3]>,
+}
+
+impl NifParticleSystem {
+    /// Le même système, accroché à un nœud d'un autre modèle.
+    pub fn attached(&self, at: &NifTransform) -> Self {
+        let scale = at.scale.abs().max(1e-3);
+        Self {
+            origin: at.apply_point(self.origin),
+            rotation: mat3_mul(&at.rotation, &self.rotation),
+            gravity: at.apply_normal_unscaled(self.gravity),
+            emitter: scale_shape(self.emitter, scale),
+            speed: self.speed * scale,
+            speed_variation: self.speed_variation * scale,
+            radius: self.radius * scale,
+            radius_variation: self.radius_variation * scale,
+            ..self.clone()
+        }
+    }
 }
 
 impl NifModel {
@@ -2112,6 +2139,8 @@ struct BlockIndex {
     /// l'habillage, qui désigne ses os par référence de bloc mais doit les retrouver par nom
     /// dans un squelette venu d'un **autre** fichier.
     name_of_node: HashMap<usize, i32>,
+    /// Les `BSValueNode` visibles et leur valeur.
+    addons: Vec<(usize, i32)>,
     /// Contrôleurs de transformation, par index de bloc.
     transform_controllers: HashMap<usize, TransformController>,
     /// `NiTransformInterpolator` : index -> référence vers ses `NiTransformData`.
@@ -2194,9 +2223,9 @@ struct ParticleSystemRef {
 #[derive(Debug, Clone, Copy)]
 enum Modifier {
     Emitter(EmitterParams),
-    /// Accélération constante, exprimée dans le repère du nœud émetteur.
-    Gravity([f32; 3]),
-    GrowFade { grow_time: f32, fade_time: f32 },
+    /// Accélération constante, et le nœud dans le repère duquel elle est écrite (-1 : le système).
+    Gravity(i32, [f32; 3]),
+    GrowFade { grow_time: f32, fade_time: f32, base_scale: f32 },
     ColorCurve(ParticleColorCurve),
     Spin(ParticleSpin),
 }
@@ -2317,6 +2346,12 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
                 if let Ok(children) = c.read_ref_list() {
                     idx.children.insert(i, children);
                 }
+                if type_name == "BSValueNode"
+                    && av.flags & 0x0001 == 0
+                    && let Some(value) = value_of_node(c, header, i)
+                {
+                    idx.addons.push((i, value));
+                }
             }
         } else if SHAPE_TYPES.contains(&type_name) {
             if let Ok(av) = parse_avobject(c, header.bs_version) {
@@ -2410,11 +2445,12 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             {
                 idx.psys_atlas.insert(i, atlas);
             }
-        } else if type_name == "NiPSysEmitterCtlr" {
+        } else if matches!(type_name, "NiPSysEmitterCtlr" | "BSPSysMultiTargetEmitterCtlr") {
             // À tester **avant** le préfixe `NiPSys` ci-dessous, qui l'avalerait : c'est un
             // contrôleur, pas un modificateur, et `parse_modifier` le rejetterait en silence.
             // C'est ce bloc qui porte le vrai débit d'émission ; sans lui on retombe sur la
-            // capacité du tampon, et chaque effet part saturé.
+            // capacité du tampon, et chaque effet part saturé. La variante de Bethesda, celle des
+            // effets partagés du dossier `MPS`, a les mêmes champs et deux de plus à la fin.
             if let Some((target, interpolator, visibility)) = parse_emitter_ctlr(c) {
                 idx.birth_controllers.push((target, i, interpolator));
                 idx.emitter_visibility.insert(i, visibility);
@@ -2851,7 +2887,7 @@ fn parse_modifier(c: &mut Cursor, type_name: &str) -> Option<Modifier> {
 
     match type_name {
         "NiPSysGravityModifier" => {
-            let _gravity_object = c.read_i32().ok()?;
+            let object = c.read_i32().ok()?;
             let axis = c.read_vec3().ok()?;
             let _decay = c.read_f32().ok()?;
             let strength = c.read_f32().ok()?;
@@ -2865,7 +2901,7 @@ fn parse_modifier(c: &mut Cursor, type_name: &str) -> Option<Modifier> {
             if !(0.001..=10.0).contains(&length) {
                 return None;
             }
-            Some(Modifier::Gravity([
+            Some(Modifier::Gravity(object, [
                 axis[0] / length * strength,
                 axis[1] / length * strength,
                 axis[2] / length * strength,
@@ -2875,10 +2911,15 @@ fn parse_modifier(c: &mut Cursor, type_name: &str) -> Option<Modifier> {
         "BSPSysSimpleColorModifier" => {
             let fade_in = c.read_f32().ok()?;
             let fade_out = c.read_f32().ok()?;
-            let color1_end = c.read_f32().ok()?;
+            // Quatre instants qui se suivent. La description courante du format nomme la fin avant
+            // le début ; sur les 1 258 dégradés du jeu, 1 237 vont pourtant croissant dans l'ordre
+            // du fichier, et aucun dans l'autre. Lus à l'envers, la première couleur, transparente,
+            // tenait jusqu'à la fin de sa transition : la fumée de Primm ne se montrait qu'à la
+            // moitié de sa vie, dix secondes et 280 unités au-dessus de son foyer.
             let color1_start = c.read_f32().ok()?;
-            let color2_end = c.read_f32().ok()?;
+            let color1_end = c.read_f32().ok()?;
             let color2_start = c.read_f32().ok()?;
+            let color2_end = c.read_f32().ok()?;
             let mut colors = [[0.0f32; 4]; 3];
             for color in &mut colors {
                 for channel in color.iter_mut() {
@@ -2901,8 +2942,10 @@ fn parse_modifier(c: &mut Cursor, type_name: &str) -> Option<Modifier> {
             let _grow_generation = c.read_u16().ok()?;
             let fade_time = c.read_f32().ok()?;
             let _fade_generation = c.read_u16().ok()?;
+            // La taille à la naissance et à la mort, en part de la pleine taille.
+            let base_scale = c.read_f32().ok().filter(|s| (0.0..=1.0).contains(s)).unwrap_or(0.0);
             let plausible = |t: f32| t.is_finite() && (0.0..=600.0).contains(&t);
-            (plausible(grow_time) && plausible(fade_time)).then_some(Modifier::GrowFade { grow_time, fade_time })
+            (plausible(grow_time) && plausible(fade_time)).then_some(Modifier::GrowFade { grow_time, fade_time, base_scale })
         }
 
         "NiPSysRotationModifier" => {
@@ -3275,6 +3318,13 @@ fn read_transform(c: &mut Cursor) -> Option<NifTransform> {
         && translation.iter().all(|v| v.is_finite())
         && rotation.iter().flatten().all(|v| v.is_finite());
     sane.then_some(NifTransform { rotation, translation, scale })
+}
+
+/// La valeur d'un `BSValueNode`, rangée avec un octet de drapeaux tout au bout du bloc.
+fn value_of_node(c: &mut Cursor, header: &NifHeader, block: usize) -> Option<i32> {
+    let end = header.block_offsets.get(block)? + header.block_sizes[block] as usize;
+    c.seek(end.checked_sub(5)?).ok()?;
+    c.read_i32().ok()
 }
 
 /// Décode un `NiPSysEmitterCtlr` et renvoie `(système visé, interpolateur du débit)`.
@@ -4778,6 +4828,15 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
     let mut model = NifModel { collision: resolve_collision(&idx), root: idx.root, carrier: idx.carrier.clone(), ..Default::default() };
     let mut owners = Vec::new();
 
+    let is_named = |node: usize, start: &str| {
+        let name = idx.name_of_node.get(&node).and_then(|&name| header.strings.get(usize::try_from(name).ok()?));
+        name.is_some_and(|name| name.starts_with(start))
+    };
+    let called = idx.addons.iter().filter(|&&(node, _)| is_named(node, "AddOnNode"));
+    model.addons = called.map(|&(node, value)| (value, world_transform(&idx, node))).collect();
+    let lit = idx.name_of_node.keys().copied().filter(|&node| is_named(node, "AttachLight")).min();
+    model.light = lit.map(|node| world_transform(&idx, node).translation);
+
     for shape in &idx.shapes {
         // Bit 0 des drapeaux NiAVObject : nœud masqué (marqueurs d'éditeur, variantes de LOD
         // désactivées...). Le jeu ne les affiche pas non plus.
@@ -4956,9 +5015,10 @@ fn build_particle_system(
     system: &ParticleSystemRef,
 ) -> Option<NifParticleSystem> {
     let mut emitter: Option<EmitterParams> = None;
-    let mut gravity = [0.0f32; 3];
+    let mut pulls: Vec<(i32, [f32; 3])> = Vec::new();
     let mut grow_time = 0.0;
     let mut fade_time = 0.0;
+    let mut base_scale = 0.0;
     let mut color_curve = None;
     let mut spin = None;
 
@@ -4968,11 +5028,12 @@ fn build_particle_system(
         }
         match idx.modifiers.get(&(reference as usize)) {
             Some(Modifier::Emitter(params)) => emitter.get_or_insert(*params),
-            Some(Modifier::Gravity(g)) => {
-                gravity = *g;
+            Some(Modifier::Gravity(object, g)) => {
+                pulls.push((*object, *g));
                 continue;
             }
-            Some(Modifier::GrowFade { grow_time: g, fade_time: f }) => {
+            Some(Modifier::GrowFade { grow_time: g, fade_time: f, base_scale: b }) => {
+                base_scale = *b;
                 grow_time = *g;
                 fade_time = *f;
                 continue;
@@ -5016,9 +5077,15 @@ fn build_particle_system(
     let transform = world_transform(idx, system.index);
     let scale = transform.scale.abs().max(1e-3);
 
-    // La gravité est décrite dans le repère de l'émetteur ; le reste de la simulation se fait
-    // en coordonnées monde.
-    let gravity = transform.apply_normal_unscaled(gravity);
+    // Chaque force est écrite dans le repère de son propre nœud, souvent nommé « Wind01 », et toutes
+    // s'ajoutent ; le reste de la simulation se fait en coordonnées monde. Ce nœud est tourné pour 713
+    // des 748 forces du jeu. À lire son axe dans le repère de l'émetteur, le vent qui couche la fumée
+    // la poussait droit vers le ciel, et la pesanteur faisait monter les gravats.
+    let gravity = pulls.iter().fold([0.0f32; 3], |sum, &(object, pull)| {
+        let node = usize::try_from(object).ok().filter(|node| idx.transforms.contains_key(node));
+        let pull = node.map_or(transform, |node| world_transform(idx, node)).apply_normal_unscaled(pull);
+        std::array::from_fn(|k| sum[k] + pull[k])
+    });
 
     let emitter_mesh = emitter_surface(c, idx, header, emitter.mesh, &transform);
 
@@ -5045,6 +5112,7 @@ fn build_particle_system(
         gravity,
         grow_time,
         fade_time,
+        base_scale,
         color_curve,
         emitter_mesh,
         alpha,
@@ -6183,6 +6251,49 @@ mod tests {
 
         let middle = curve.sample(0.2);
         assert!((middle[0] - 0.5).abs() < 1e-6 && (middle[1] - 0.5).abs() < 1e-6);
+    }
+
+    /// Le baril d'où monte la fumée de Primm : le plugin le pose 73 unités sous elle, et ses flammes
+    /// sont à cette hauteur-là dans le fichier. Sa lumière est au-dessus du bord.
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_barrel_burns_where_its_smoke_starts() {
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let barrel = parse(&vfs.read(r"meshes\clutter\barrel02firelight.nif").unwrap()).unwrap();
+        let [(14, at)] = barrel.addons[..] else { panic!("{:?}", barrel.addons) };
+        assert!((at.translation[2] - 72.5).abs() < 0.1, "{at:?}");
+        assert!((barrel.light.unwrap()[2] - 102.1).abs() < 0.1);
+
+        let fire = parse(&vfs.read(r"meshes\mps\mpsfiresmall01.nif").unwrap()).unwrap();
+        let rates: Vec<_> = fire.particle_systems.iter().map(|system| system.birth_rate).collect();
+        assert_eq!(rates, [Some(15.0), Some(22.5)]);
+        for system in &fire.particle_systems {
+            assert!(!system.awaits_trigger);
+            let placed = system.attached(&at);
+            assert!((placed.origin[2] - system.origin[2] - at.translation[2]).abs() < 1e-3);
+            assert_eq!((placed.radius, placed.gravity), (system.radius, system.gravity));
+        }
+    }
+
+    /// La fumée de Primm sort de son foyer au lieu d'apparaître en l'air, et s'épaissit sans saut.
+    #[test]
+    #[ignore = "lit l'installation du jeu"]
+    fn installed_smoke_leaves_its_hearth() {
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let model = parse(&vfs.read(r"meshes\dlc03\effects\dlc03fxdarksmoke.nif").unwrap()).unwrap();
+        let smoke = &model.particle_systems[0];
+        // Le vent du fichier souffle vers +X, presque à plat.
+        assert!(smoke.gravity[0] > 4.0 && smoke.gravity[2].abs() < 1.0, "{:?}", smoke.gravity);
+        assert!((smoke.base_scale - 0.45).abs() < 1e-3);
+        let curve = smoke.color_curve.unwrap();
+        assert!(curve.color1.0 < curve.color1.1 && curve.color1.1 < curve.color2.0 && curve.color2.0 < curve.color2.1);
+        assert!(curve.sample(0.12)[3] > 0.15, "invisible à la naissance : {:?}", curve.sample(0.12));
+        let mut previous = 0.0;
+        for i in 0..=200 {
+            let now = curve.sample(i as f32 / 200.0)[3];
+            assert!((now - previous).abs() < 0.03, "saut d'opacité de {previous} à {now}");
+            previous = now;
+        }
     }
 
     /// Un bloc mal aligné produit des flottants aberrants : mieux vaut ignorer le dégradé que

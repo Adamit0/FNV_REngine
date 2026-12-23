@@ -492,14 +492,14 @@ struct Frame {
     camera_up: vec4<f32>,
     // xyz = vue, w = aperçu de la circulation (-1 = état individuel)
     camera_forward: vec4<f32>,
-    // xyz = direction vers le soleil, w = fraction de jour
+    // xyz = direction vers le soleil, w = force de ses rayons
     sun_direction: vec4<f32>,
     // rgb = zénith, w = visibilité des étoiles
     sky_upper: vec4<f32>,
     // rgb = ciel bas, w = intensité du halo
     sky_lower: vec4<f32>,
     horizon: vec4<f32>, // w = progression de la nuit extérieure
-    sun_disc: vec4<f32>,
+    sun_disc: vec4<f32>, // w = fraction de jour
     fog_color: vec4<f32>,
     haze: vec4<f32>, // rgb = brume lointaine de jour, w = extérieur
     sunlight: vec4<f32>, // w = éclairement lunaire, phase et visibilité comprises
@@ -555,6 +555,8 @@ struct Frame {
     probes: array<vec4<f32>, 3>,
     // Couleur et direction du soleil d'une pièce, puis centre, côté et normale de chaque fenêtre
     panes: array<vec4<f32>, 26>,
+    // rgb = lueur du couchant, w = clarté du ciel rapportée à l'ambiance
+    dusk: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -848,7 +850,7 @@ fn emitted(packed: f32) -> vec3<f32> {
     let force = f32((bits >> 15u) & 255u) / 255.0;
     let color = vec3<f32>(vec3<u32>(bits, bits >> 5u, bits >> 10u) & vec3<u32>(31u)) / 31.0;
     // Les réverbères et les fenêtres habitées s'allument au soir.
-    let dusk = select(1.0, 1.0 - frame.sun_direction.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
+    let dusk = select(1.0, 1.0 - frame.sun_disc.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
     return color * (force * force * BRIGHTEST * dusk);
 }
 
@@ -1405,7 +1407,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // demi, plus la diffusion avant qui allume une volute vue à contre-jour. Sans cela la
         // fumée gardait la couleur de sa texture à toute heure : blanche en pleine nuit.
         let toward = normalize(in.world_position - frame.camera_pos.xyz);
-        let glow = pow(max(dot(toward, frame.sun_direction.xyz), 0.0), 6.0);
+        // Elle demande de voir le disque à travers la volute : au ras de l'horizon le relief le
+        // cache, et elle s'éteint avec la force de ses rayons.
+        let glow = pow(max(dot(toward, frame.sun_direction.xyz), 0.0), 6.0) * frame.sun_direction.w;
         // Faute de normale, rien n'éteint l'astre quand il passe sous l'horizon : c'est sa hauteur
         // qui s'en charge, à demi au ras du sol et nulle six degrés plus bas. Sans elle le
         // soleil couché éclairait encore la vapeur de Helios One en pleine nuit.
@@ -1413,8 +1417,11 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
         let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.sunlight.w * moon_seen;
         let lamps = local_lights(in.world_position, vec3<f32>(0.0), -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(base.rgb));
-        ambient_term = base.rgb * frame.ambient.rgb;
-        lit = ambient_term + base.rgb * (frame.sunlight.rgb * direct * SUN_GAIN + lamps.diffuse);
+        // Une fumée se voit devant le ciel et ne peut pas l'éclipser. À 19 h 40 l'ambiance du
+        // jeu vaut encore 0,9 fois celle de 19 h, quand son horizon a perdu les trois quarts de
+        // sa clarté : les volutes de Primm y brillaient comme des néons.
+        ambient_term = base.rgb * frame.ambient.rgb * frame.dusk.w;
+        lit = ambient_term + base.rgb * (frame.sunlight.rgb * (direct * SUN_GAIN * frame.dusk.w) + lamps.diffuse);
     } else {
         let geometric = normalize(in.world_normal);
         var n = geometric;
@@ -1599,7 +1606,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // Le premier mip adoucit les hautes lumières des cubes 32×32.
             let direction = reflect(-eye, n).xzy;
             let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
-            lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w));
+            lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w) * frame.dusk.w);
         }
         if ((in.flags & FLAG_GLOW) != 0u) {
             lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, in.uv, ddx, ddy).rgb * emitted(in.emissive);
@@ -1666,7 +1673,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // La correction reste nulle dans la cellule proche et sous un toit.
             let far = frame.haze.w * smoothstep(4096.0, 16384.0, distance);
             let dust_air = mix(frame.fog_color.rgb, distant_air(), far);
-            let air = mix(dust_air, frame.sun_disc.rgb, scatter * mix(0.6, 0.25, far));
+            var air = mix(dust_air, frame.sun_disc.rgb, scatter * mix(0.6, 0.25, far));
+            // La même lueur que `fs_atmosphere` met derrière les montagnes.
+            let facing = max(toward_sun, 0.0);
+            let blaze = (0.05 + frame.sky_lower.w) * (0.07 + 0.93 * facing * facing * sqrt(facing));
+            let rise = max(to_eye.z, 0.0) / max(distance, 1.0);
+            air += frame.dusk.rgb * ((0.19 + 1.15 * blaze) * exp(-7.8 * rise) * far);
             lit = mix(lit, air, density);
         }
     }
@@ -2506,7 +2518,9 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
         let level = dot(color, vec3<f32>(0.16, 0.72, 0.12));
         let dim = 1.0 - smoothstep(0.055, 0.32, max(color.r, max(color.g, color.b)));
         let cool = level * vec3<f32>(0.82, 0.99, 1.15);
-        color = mix(color, cool, frame.horizon.w * dim * 0.60);
+        // Pas tant que le couchant éclaire : l'œil y voit encore les couleurs.
+        let late = 1.0 - frame.dusk.r;
+        color = mix(color, cool, frame.horizon.w * dim * late * 0.60);
     }
     if (frame.grade[0].w > 0.0) {
         return vec4<f32>(graded(aces(color)), 1.0);

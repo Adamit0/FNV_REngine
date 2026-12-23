@@ -101,6 +101,31 @@ pub(super) enum SkipReason {
 const PAINTED_LIGHT: [&str; 6] =
     ["lightbeam", "lightray", "lightcone", "glowsimp", "brightspot", "basicglow"];
 
+/// Où brille chaque lumière à modèle, lu une fois par modèle.
+pub(super) struct LampMounts<'a> {
+    vfs: &'a VirtualFileSystem,
+    contents: &'a esm::EsmContents,
+    known: HashMap<&'a str, Option<[f32; 3]>>,
+}
+
+impl<'a> LampMounts<'a> {
+    pub(super) fn new(vfs: &'a VirtualFileSystem, contents: &'a esm::EsmContents) -> Self {
+        Self { vfs, contents, known: HashMap::new() }
+    }
+
+    fn place(&mut self, reference: &esm::Reference) -> [f32; 3] {
+        let Some(base) = self.contents.base_objects.get(&reference.base_id) else { return reference.position };
+        let vfs = self.vfs;
+        let mount = *self.known.entry(&base.model).or_insert_with(|| {
+            let bytes = vfs.read_mesh(&base.model).ok()?;
+            nif::parse(&bytes).ok()?.light
+        });
+        let rotation = shaders::placement_rotation(reference.rotation);
+        let placed = nif::NifTransform { rotation, translation: reference.position, scale: reference.scale };
+        mount.map_or(reference.position, |mount| placed.apply_point(mount))
+    }
+}
+
 /// Traduit un record `LIGH` et la référence qui le pose en lumière prête à éclairer.
 ///
 /// Trois choses viennent d'ailleurs que du record lui-même :
@@ -111,7 +136,14 @@ const PAINTED_LIGHT: [&str; 6] =
 ///   toutes les lumières au même éclat, et un feu de camp brille alors autant qu'un néon ;
 /// - la **phase** du vacillement est tirée de la position. Cinquante-huit `FireBrightOrange` sont
 ///   posés dans la Mojave ; les faire vaciller ensemble se verrait immédiatement.
-pub(super) fn scene_light(light: &esm::Light, reference: &esm::Reference) -> super::camera::SceneLight {
+///
+/// Et quand la lumière a un modèle, il dit d'où elle brille (`mounts`) : 102 unités au-dessus du
+/// sol pour un baril. Laissée au pied, elle serait enfermée dans la tôle.
+pub(super) fn scene_light(
+    light: &esm::Light,
+    reference: &esm::Reference,
+    mounts: &mut LampMounts,
+) -> super::camera::SceneLight {
     use esm::light_flag;
 
     /// Amplitude du vacillement, en fraction de l'intensité nominale.
@@ -132,7 +164,7 @@ pub(super) fn scene_light(light: &esm::Light, reference: &esm::Reference) -> sup
     };
 
     super::camera::SceneLight {
-        position: reference.position,
+        position: mounts.place(reference),
         radius,
         // La couleur du plugin est en espace gamma, comme celles du soleil et de l'ambiance
         // auxquelles elle s'ajoute : la linéariser saturerait chaque feu de camp d'orange pur.
@@ -3081,6 +3113,7 @@ pub fn load_world(
     };
 
     let mut lights = Vec::new();
+    let mut mounts = LampMounts::new(vfs, &contents);
     let mut emitters: Vec<Emitter> = Vec::new();
     let mut machine = script::Machine::load(&contents);
     let mut reachables = Reachables::new(&contents);
@@ -3101,10 +3134,10 @@ pub fn load_world(
             reachables.add(item);
         }
 
-        // Une lumière n'a pas de modèle : elle ne rejoint pas `by_model` mais la liste que le
-        // renderer consulte à chaque image.
+        // Une lumière rejoint la liste que le renderer consulte à chaque image, et `by_model`
+        // seulement si elle a un corps.
         if let Some(light) = contents.lights.get(&r.base_id) {
-            lights.push(scene_light(light, r));
+            lights.push(scene_light(light, r, &mut mounts));
         }
 
         // Un son se pose comme le reste : une référence, une position. Certaines pointent
@@ -3119,7 +3152,7 @@ pub fn load_world(
             emitters.push(Emitter { sound, position: r.position, form: r.form_id });
         }
 
-        if contents.lights.contains_key(&r.base_id) {
+        if contents.lights.contains_key(&r.base_id) && !contents.base_objects.contains_key(&r.base_id) {
             continue;
         }
 

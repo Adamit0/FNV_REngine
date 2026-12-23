@@ -108,6 +108,9 @@ struct Light {
     sky: V3,
     star: V3,
     sunlight: V3,
+    /// La lueur du couchant et l'azimut d'où elle vient.
+    glow: V3,
+    west: V3,
     /// Position, portée, couleur, atténuation.
     lamps: Vec<([f32; 4], [f32; 4])>,
     /// Les fenêtres par où l'astre entre, sous un toit.
@@ -197,6 +200,8 @@ impl Light {
             && self.panes == other.panes
             && close(self.sky, other.sky)
             && close(self.sunlight, other.sunlight)
+            // Elle vaut jusqu'à trois fois l'ambiance, mais sur un quarantième du ciel.
+            && close(self.glow.map(|c| c * 0.1), other.glow.map(|c| c * 0.1))
             // Un degré et demi : deux secondes de jeu.
             && (vec3_dot(self.star, other.star) > 0.99966 || self.sunlight.iter().all(|&c| c < 0.01))
     }
@@ -205,7 +210,9 @@ impl Light {
         if way[2] >= 0.0 || !self.open {
             // Le zénith éclaire plus que l'horizon ; le sol dégagé reçoit exactement l'ambiance.
             let slope = if self.open { 0.8 + 0.3 * way[2] } else { INDOORS };
-            return self.sky.map(|c| c * slope);
+            let toward = vec3_dot(way, self.west).max(0.0);
+            let blaze = toward * toward * (-4.0 * way[2].max(0.0)).exp();
+            return std::array::from_fn(|c| self.sky[c] * slope + self.glow[c] * blaze);
         }
         // Rien vers le bas : le désert continue au-delà de ce qui est chargé.
         let lit = self.star[2].max(0.0) * 0.8;
@@ -721,10 +728,10 @@ impl Renderer {
             }
             self.bounce.glass = (self.here, kept);
         }
-        let power = sky.daylight();
+        let power = super::night::Lighting::new(sky).sun;
         let star = seam.inward(vec3_normalize(sky.sun_direction));
         if power > 0.02 && !self.bounce.glass.1.is_empty() {
-            self.bounce.star = Some((star, sky.sunlight.map(|c| c * power * SUN_GAIN * GLASS)));
+            self.bounce.star = Some((star, sky.sunbeam.map(|c| c * power * SUN_GAIN * GLASS)));
         }
     }
 
@@ -789,7 +796,7 @@ impl Renderer {
     fn light_here(&self) -> Light {
         let mut uniform = FrameUniform::new();
         uniform.update_sky(&self.atmosphere);
-        super::night::Lighting::new(&self.atmosphere).apply(&mut uniform);
+        super::night::Lighting::new(&self.atmosphere).apply(&mut uniform, &self.atmosphere);
         let rgb = |v: [f32; 4]| [v[0], v[1], v[2]];
         let (day, night) = (uniform.sun_direction[3], uniform.sunlight[3]);
         let (star, power) = match day >= night {
@@ -818,6 +825,8 @@ impl Renderer {
         let reach = |l: &&SceneLight| super::distance2(l.position, self.camera.position) < (l.radius + 4000.0).powi(2);
         Light {
             sky: rgb(uniform.ambient),
+            glow: if open { super::night::glow(&uniform) } else { [0.0; 3] },
+            west: vec3_normalize([uniform.sun_direction[0], uniform.sun_direction[1], 0.0]),
             star,
             sunlight: if open { rgb(uniform.sunlight).map(|c| c * power * SUN_GAIN) } else { inside },
             panes,
@@ -830,7 +839,8 @@ impl Renderer {
 /// Lecture des sondes dans le shader.
 pub(super) fn reader_shader() -> String {
     format!(
-        "const PROBE_GRID: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});\n{}\n{}",
+        "const GLOW: f32 = {:?};\nconst PROBE_GRID: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});\n{}\n{}",
+        super::night::GLOW,
         GRID[0] as f32, GRID[1] as f32, GRID[2] as f32,
         include_str!("bounce.wgsl"),
         panes_shader(),
@@ -849,7 +859,7 @@ mod tests {
     const EYE: V3 = [0.0, 0.0, 300.0];
 
     fn noon() -> Light {
-        Light { sky: [0.4, 0.5, 0.6], star: [0.0, 0.0, 1.0], sunlight: [1.5, 1.4, 1.2], lamps: Vec::new(), panes: Vec::new(), open: true }
+        Light { sky: [0.4, 0.5, 0.6], star: [0.0, 0.0, 1.0], sunlight: [1.5, 1.4, 1.2], glow: [0.0; 3], west: [-1.0, 0.0, 0.0], lamps: Vec::new(), panes: Vec::new(), open: true }
     }
 
     fn slab(world: &mut CollisionWorld, low: V3, high: V3) {

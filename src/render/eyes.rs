@@ -161,7 +161,7 @@ mod tests {
             moon_visibility: 1.,
             ..Default::default()
         };
-        super::super::night::Lighting::new(&sky).apply(&mut frame);
+        super::super::night::Lighting::new(&sky).apply(&mut frame, &sky);
         let night = adapt(0., illumination(&frame, [0.; 3]), 0.);
         assert!(day < 0.32 && night > 0.50, "{day} {night}");
     }

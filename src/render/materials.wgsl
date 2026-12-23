@@ -185,5 +185,7 @@ fn painted_mirror(m: Matter, flags: u32, ray: vec3<f32>, nv: f32, mask: f32, rec
     let edge = mix(0.20, 0.34, polish) + 0.40 * polish * x * x * x * x;
     // Une tôle mate a déjà rendu l'ambiance par `surroundings` : le cube la compterait deux fois.
     let once = mix(1.0 - m.metal, 1.0, polish * polish);
-    return texel * (mask * force / 3.0 * edge * once * min(received / 0.46, 2.0));
+    // L'ambiance du couchant dépasse celle de midi quand le ciel, lui, s'est éteint : une tôle
+    // et un bitume reflètent ce ciel-là, sans quoi ils brillaient comme mouillés.
+    return texel * (mask * force / 3.0 * edge * once * min(received / 0.46, 2.0) * frame.dusk.w);
 }
