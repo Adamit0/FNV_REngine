@@ -319,7 +319,13 @@ impl Machine {
             Func::RemoveAllItems => {
                 let to = form(0);
                 let bag: Vec<(u32, i32)> = match on == self.player_form {
-                    true => self.player.inventory.iter().map(|(&item, &count)| (item, count)).collect(),
+                    true => {
+                        // Ranger l'arme avant de compter le sac, sinon les balles du chargeur y restent.
+                        if self.player.clip > 0 {
+                            self.equip_weapon(0);
+                        }
+                        self.player.inventory.iter().map(|(&item, &count)| (item, count)).collect()
+                    }
                     false => self.content(on, &[]).iter().map(|(&item, &count)| (item, count)).collect(),
                 };
                 for (item, count) in bag {
@@ -454,5 +460,21 @@ mod tests {
         m.call_things(Func::RemoveAllItems, PLAYER, &[Value::Ref(2)], &[]);
         assert!(m.player().inventory.is_empty());
         assert_eq!(m.content(2, &[]).get(&7), Some(&3));
+    }
+
+    #[test]
+    fn emptying_the_bag_also_takes_the_rounds_in_the_gun() {
+        let mut m = machine();
+        m.weapon_specs.insert(30, (3, 7, 3));
+        m.give(30, 1);
+        m.give(7, 5);
+        m.equip_weapon(30);
+        assert_eq!(m.reload(), 3);
+        assert!(m.spend(1));
+        // Le coffre en avait trois. Deux arrivent du sac et deux de l'arme.
+        m.call_things(Func::RemoveAllItems, PLAYER, &[Value::Ref(2)], &[]);
+        assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 7), (30, 1)]));
+        assert!(m.player().inventory.is_empty());
+        assert_eq!((m.player().weapon, m.player().clip), (0, 0));
     }
 }
