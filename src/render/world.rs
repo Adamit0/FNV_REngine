@@ -5726,10 +5726,17 @@ fn build_terrain_layers(land: &esm::Land, grid: &TerrainGrid) -> Vec<TerrainLaye
         .into_iter()
         .filter_map(|(texture, alphas, _)| {
             let (rows, cols) = painted_bounds(&alphas)?;
-            let mesh = grid.patch(rows, cols, |row, col| (alphas[row][col] * 255.0 + 0.5) as u8);
+            let mut mesh = grid.patch(rows, cols, |row, col| (alphas[row][col] * 255.0 + 0.5) as u8);
+            keep_painted(&mut mesh);
             Some(TerrainLayer { texture, mesh })
         })
         .collect()
+}
+
+/// Retire les triangles dont les trois sommets sont transparents : le shader en rejetait chaque pixel.
+fn keep_painted(mesh: &mut TerrainMesh) {
+    let painted = |&index: &u32| mesh.vertices[index as usize].color[3] > 0;
+    mesh.indices = mesh.indices.chunks_exact(3).filter(|triangle| triangle.iter().any(painted)).flatten().copied().collect();
 }
 
 /// Rectangle de la grille réellement peint, élargi d'un point de chaque côté pour garder le

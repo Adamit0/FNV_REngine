@@ -4,6 +4,7 @@ pub mod camera;
 pub mod effects;
 mod air;
 mod bounce;
+mod cull;
 mod dust;
 mod eyes;
 pub mod fixtures;
@@ -362,9 +363,11 @@ struct DrawGroup {
     /// Des nappes montrées en volume, et qu'on ne dessine donc pas : voir [`dust`].
     cloud: Option<dust::Cloud>,
     eye_point: Option<[f32; 3]>,
-    /// Boîte des sommets d'un emplacement de casting, dans le repère du modèle : ce qui cadre
-    /// l'ombre que les lampes lui font porter.
+    /// Boîte des sommets dans le repère du modèle : ce que la carte compare à la profondeur, et ce
+    /// qui cadre l'ombre que les lampes font porter à un emplacement de casting.
     bounds: [[f32; 3]; 2],
+    /// Les triangles d'un feuillage, à rebours. Voir [`Renderer::plan_draws`].
+    leaves: Option<meshes::Piece>,
     two_sided: bool,
     /// La forme de modèle dont vient la géométrie, pour la relire à une autre finesse.
     origin: Option<quality::Origin>,
@@ -1229,6 +1232,7 @@ struct Layers {
     depth: wgpu::TextureView,
     scene: wgpu::TextureView,
     surface: wgpu::TextureView,
+    pyramid: cull::Slot,
 }
 
 /// Une vue par les fenêtres, parmi celles d'une même image.
@@ -1279,7 +1283,7 @@ impl Through {
         Self {
             mask: make("Masque des fenêtres", DEPTH_FORMAT),
             bind,
-            layers: Layers { water, scene, surface: make("Surfaces du dehors", SURFACE_FORMAT), depth },
+            layers: Layers { water, scene, surface: make("Surfaces du dehors", SURFACE_FORMAT), depth, pyramid: Default::default() },
         }
     }
 }
@@ -1413,7 +1417,7 @@ impl Targets {
             dust: (dust_view, dust_bind),
             tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
             bloom_bind,
-            layers: Layers { water, depth, scene, surface },
+            layers: Layers { water, depth, scene, surface, pyramid: Default::default() },
             occlusion,
             image,
             bloom,
@@ -1458,6 +1462,8 @@ pub struct Renderer {
     /// Par mélange, puis à double face ou non : seules les nappes ont un envers.
     particle_pipelines: [wgpu::RenderPipeline; 7],
     water: water::Levels,
+    /// La profondeur d'abord, et le tri de ce qu'elle cache. Voir [`cull`].
+    cull: cull::Cull,
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
     atmosphere_pipeline: wgpu::RenderPipeline,
@@ -1662,6 +1668,7 @@ impl Renderer {
         if supports_bc {
             features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
         }
+        features |= cull::FEATURES & adapter.features();
 
         let (device, queue) = adapter
             .request_device(
@@ -1831,7 +1838,7 @@ impl Renderer {
             bind_group_layouts: &[&camera_bind_group_layout, &sky_textures.layout],
             push_constant_ranges: &[],
         });
-        let make_sky = |entry_point| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_sky = |entry_point, compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Sky Pipeline"),
             layout: Some(&sky_layout),
             vertex: wgpu::VertexState { module: &sky_shader, entry_point: "vs_main", buffers: &[] },
@@ -1846,7 +1853,7 @@ impl Renderer {
                 // Le ciel remplit le fond sans jamais rien masquer : il est dessiné en premier,
                 // n'écrit pas la profondeur, et laisse donc toute la scène passer devant lui.
                 depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: compare,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -1854,15 +1861,24 @@ impl Renderer {
             multiview: None,
         });
 
-        let sky_pipeline = make_sky("fs_main");
-        let atmosphere_pipeline = make_sky("fs_atmosphere");
+        let sky_pipeline = make_sky("fs_main", wgpu::CompareFunction::Always);
+        let atmosphere_pipeline = make_sky("fs_atmosphere", wgpu::CompareFunction::Always);
+        let cull = cull::Cull::new(
+            &device,
+            &camera_bind_group_layout,
+            &textures.layout,
+            &model_layout,
+            &model_shader,
+            &camera_buffer,
+            ["fs_main", "fs_atmosphere"].map(|entry_point| make_sky(entry_point, wgpu::CompareFunction::LessEqual)),
+        );
 
         // Lier un tampon valide même pour un premier dessin sans instance.
         // Il grandira avec ce que la caméra et les cascades voient réellement.
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Instance Buffer"),
             size: std::mem::size_of::<InstanceRaw>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: cull::INSTANCES | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
@@ -1913,6 +1929,7 @@ impl Renderer {
             particle_pipelines,
             water: water::Levels::default(),
             sky_pipeline,
+            cull,
             atmosphere_pipeline,
             sky_mode: SkyMode::default(),
             sky_textures,
@@ -2493,6 +2510,7 @@ impl Renderer {
 
         let time = animation_start(&upload.animation, &instances_origin);
         let mut vertices = upload.vertices;
+        let bounds = lamps::bounds(&vertices);
         let fabric = upload.animation.fabric.as_ref().map(|source| {
             let mut buf = Box::new(FabricBuffer { vertices: std::mem::take(&mut vertices), palette: Vec::new() });
             buf.pose(source, time);
@@ -2507,6 +2525,8 @@ impl Renderer {
             None => self.meshes.vertices(&self.device, &self.queue, &vertices),
         };
         let num_indices = upload.indices.len() as u32;
+        let leaves = (upload.layer == Layer::Solid && instances[0].alpha_threshold > 0.0)
+            .then(|| self.meshes.indices(&self.device, &self.queue, &cull::backwards(&upload.indices)));
         let mut create = |indices: &[u32]| self.meshes.indices(&self.device, &self.queue, indices);
         let index_buffer = if upload.layer == Layer::Solid && instances[0].flags & shaders::MATERIAL_GROUND != 0 {
             indices::ground_buffer(&mut self.ground_patterns, upload.indices, create).as_ref().clone()
@@ -2546,7 +2566,8 @@ impl Renderer {
             veil,
             cloud: None,
             eye_point: None,
-            bounds: [[0.0; 3]; 2],
+            bounds,
+            leaves,
             origin: None,
             two_sided: upload.two_sided,
             instances,
@@ -2634,6 +2655,7 @@ impl Renderer {
                 cloud: None,
                 eye_point: None,
                 bounds: [[0.0; 3]; 2],
+                leaves: None,
                 origin: None,
                 two_sided: false,
                 instances: vec![shaders::identity_instance(0.0, 0)],
@@ -3498,7 +3520,7 @@ impl Renderer {
                 &self.queue,
                 &mut self.instance_buffer,
                 "Instance Buffer",
-                wgpu::BufferUsages::VERTEX,
+                cull::INSTANCES,
                 bytemuck::cast_slice(&self.visible_scratch),
             );
         }
@@ -3516,6 +3538,7 @@ impl Renderer {
                 );
             }
         }
+        self.plan_draws();
         self.gather_motion();
     }
 
@@ -3592,32 +3615,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadows.cascade_binds[slot], &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
-            let mut cutout = false;
-            let mut started = false;
-            let mut bound = meshes::Bound::default();
-            let mut current_texture = std::ptr::null();
-            for &index in &self.drawn_groups[1 + slot] {
-                let group = &self.groups[index];
-                let range = group.ranges[1 + slot].clone();
-                let needs_cutout = group.alpha_tested;
-                if !started || needs_cutout != cutout {
-                    pass.set_pipeline(match needs_cutout {
-                        true => &self.shadows.cutout,
-                        false => &self.shadows.opaque,
-                    });
-                    (cutout, started, current_texture) = (needs_cutout, true, std::ptr::null());
-                }
-                if needs_cutout {
-                    let texture = Arc::as_ptr(&group.texture);
-                    if texture != current_texture {
-                        pass.set_bind_group(1, group.texture.as_ref(), &[]);
-                        current_texture = texture;
-                    }
-                }
-
-                group.draw(&mut pass, &mut bound, range);
-                calls += 1;
-            }
+            calls += self.draw_shadows(&mut pass, slot);
         }
         calls
     }
@@ -3684,6 +3682,8 @@ impl Renderer {
         let keep = glance.as_ref().is_some_and(|glance| !glance.first);
         let ground = if glance.is_some() { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK };
 
+        // La vue principale pose d'abord sa profondeur, et la carte trie d'après elle.
+        let ahead = glance.is_none() && self.encode_ahead(encoder, targets, stats);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Render Pass"),
             color_attachments: &[
@@ -3712,7 +3712,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: if keep { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) },
+                    load: if keep || ahead { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) },
                     // Conservée, et non jetée à la fin de la passe : l'occlusion ambiante la relit
                     // comme une texture. C'est elle qui porte toute la géométrie de la scène.
                     store: wgpu::StoreOp::Store,
@@ -3732,6 +3732,8 @@ impl Renderer {
         // lointain, et son dégradé doit être exactement la couleur vers laquelle celui-ci tend.
         // En intérieur, le fond est la brume de la pièce, sans astre.
         let sky = match (place, self.sky_mode) {
+            (0, SkyMode::Atmosphere) if ahead => &self.cull.sky[1],
+            _ if ahead => &self.cull.sky[0],
             (0, SkyMode::Atmosphere) => &self.atmosphere_pipeline,
             _ => &self.sky_pipeline,
         };
@@ -3785,6 +3787,10 @@ impl Renderer {
             }
         }
 
+        if ahead {
+            self.draw_sieved(&mut pass, read, stats);
+            bound = meshes::Bound::default();
+        }
         let mut current_pipeline = usize::MAX;
         let mut current_texture = None;
         // La passe n'est reprise qu'une fois, par la première nappe ou la première particule.
@@ -3794,7 +3800,7 @@ impl Renderer {
         // des personnages (`reserve_cast`) s'ajoutent après lui, en fin de liste. Chez Doc, une
         // nappe posée précédait ainsi le corps de Doc, et la partie plantait au réveil. D'où deux
         // tours : ce qui précède l'eau, puis l'eau et les translucides, chacun dans son ordre.
-        let before_water = groups.clone().filter(|group| group.layer < Layer::Water);
+        let before_water = groups.clone().filter(|group| group.layer < Layer::Water && !ahead);
         let from_water = groups.filter(|group| group.layer >= Layer::Water);
         for group in before_water.chain(from_water) {
             let range = group.panes.end.max(group.ranges[0].start)..group.ranges[0].end;
@@ -4507,4 +4513,3 @@ fn make_model_pipeline(
         multiview: None,
     })
 }
-

@@ -257,10 +257,12 @@ impl Renderer {
         let mut changed = false;
         let done = models.job.take(budget, |refined| {
             for (part, near, vertices, indices) in refined.groups {
+                let bounds = super::lamps::bounds(&vertices);
                 let vertices = self.meshes.vertices(&self.device, &self.queue, &vertices);
                 let count = indices.len() as u32;
+                let leaves = super::cull::backwards(&indices);
                 let indices = self.meshes.indices(&self.device, &self.queue, &indices);
-                fresh.insert((refined.model as u32, part, near), (vertices, indices, count));
+                fresh.insert((refined.model as u32, part, near), (vertices, indices, count, bounds, leaves));
             }
             if let Some(cast) = cast.as_deref_mut() {
                 changed |= cast.reshape(refined.model, refined.shapes);
@@ -270,9 +272,12 @@ impl Renderer {
             changed = true;
             for group in self.groups.iter_mut().filter(|g| g.location == location && g.fabric.is_none()) {
                 if let Some(o) = group.origin
-                    && let Some((vertices, indices, count)) = fresh.remove(&(o.model, o.part, o.near))
+                    && let Some((vertices, indices, count, bounds, leaves)) = fresh.remove(&(o.model, o.part, o.near))
                 {
-                    (group.vertex_buffer, group.index_buffer, group.num_indices) = (vertices, indices, count);
+                    (group.vertex_buffer, group.index_buffer, group.num_indices, group.bounds) = (vertices, indices, count, bounds);
+                    if group.leaves.is_some() {
+                        group.leaves = Some(self.meshes.indices(&self.device, &self.queue, &leaves));
+                    }
                 }
             }
         }

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use super::DrawGroup;
+use super::cull::Command;
 use super::shaders::ModelVertex;
 
 /// Taille d'une page. Une pièce close n'en remplit pas une, et sa suite sert à la pièce suivante.
@@ -134,7 +135,19 @@ pub(super) struct Bound<'a> {
 
 impl DrawGroup {
     pub(super) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, instances: std::ops::Range<u32>) {
-        let (vertices, indices): (&'a wgpu::Buffer, &'a wgpu::Buffer) = (&self.vertex_buffer.page, &self.index_buffer.page);
+        self.bind(pass, bound, false);
+        let command = self.command(instances.clone(), false);
+        pass.draw_indexed(command.first_index..command.first_index + command.indices, command.base_vertex, instances);
+    }
+
+    /// Les triangles du lot, ou les mêmes à rebours pour un feuillage posé d'avance.
+    fn indices(&self, leaves: bool) -> &Piece {
+        self.leaves.as_ref().filter(|_| leaves).unwrap_or(&self.index_buffer)
+    }
+
+    /// Lie les pages du lot, si elles ne le sont pas déjà.
+    pub(super) fn bind<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, leaves: bool) {
+        let (vertices, indices): (&'a wgpu::Buffer, &'a wgpu::Buffer) = (&self.vertex_buffer.page, &self.indices(leaves).page);
         if !bound.vertices.is_some_and(|old| std::ptr::eq(old, vertices)) {
             pass.set_vertex_buffer(0, vertices.slice(..));
             bound.vertices = Some(vertices);
@@ -143,8 +156,20 @@ impl DrawGroup {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             bound.indices = Some(indices);
         }
-        let first = (self.index_buffer.start / 4) as u32;
-        let base = (self.vertex_buffer.start / STRIDE) as i32;
-        pass.draw_indexed(first..first + self.num_indices, base, instances);
+    }
+
+    pub(super) fn command(&self, instances: std::ops::Range<u32>, leaves: bool) -> Command {
+        Command {
+            indices: self.num_indices,
+            instances: instances.len() as u32,
+            first_index: (self.indices(leaves).start / 4) as u32,
+            base_vertex: (self.vertex_buffer.start / STRIDE) as i32,
+            first_instance: instances.start,
+        }
+    }
+
+    /// Ce qui dit que deux lots partagent leurs deux pages.
+    pub(super) fn pages(&self, leaves: bool) -> (usize, usize) {
+        (Arc::as_ptr(&self.vertex_buffer.page) as usize, Arc::as_ptr(&self.indices(leaves).page) as usize)
     }
 }

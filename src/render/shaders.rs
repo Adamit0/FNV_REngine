@@ -906,7 +906,8 @@ struct InstanceInput {
 };
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    // Deux passes posent les mêmes sommets et comparent leurs profondeurs au bit près.
+    @invariant @builtin(position) clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) world_position: vec3<f32>,
@@ -1756,6 +1757,7 @@ pub fn model_shader() -> String {
     let materials = include_str!("materials.wgsl");
     let veils = include_str!("veils.wgsl");
     let puffs = include_str!("puffs.wgsl");
+    let ahead = include_str!("ahead.wgsl");
     let lamps = super::lamps::reader_shader();
     let bounce = super::bounce::reader_shader();
     format!(
@@ -1763,7 +1765,7 @@ pub fn model_shader() -> String {
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
