@@ -16,23 +16,25 @@ const TEXTURE_QUALITY: [&str; 4] = ["Basse", "Normale", "Élevée", "Local x2"];
 const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
 
 use Page::{Categories, Closed, Edit};
-use Section::{Audio, Controls, Display};
+use Section::{Audio, Controls, Display, Gameplay};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Audio,
     Controls,
     Display,
+    Gameplay,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Audio, Controls, Display];
+    const ALL: [Self; 4] = [Audio, Controls, Display, Gameplay];
 
     fn heading(self) -> (&'static str, &'static str) {
         match self {
             Audio => ("sAudio", "Audio"),
             Controls => ("sControls", "Commandes"),
             Display => ("sDisplay", "Affichage"),
+            Gameplay => ("sGameplay", "Jouabil."),
         }
     }
 
@@ -48,6 +50,8 @@ impl Section {
             ],
             Controls => &[Sensitivity, InvertY],
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
+            // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
+            Gameplay => &[Lively],
         }
     }
 }
@@ -67,6 +71,7 @@ enum Field {
     Windows,
     Smooth,
     Tint,
+    Lively,
 }
 
 impl Field {
@@ -92,6 +97,7 @@ impl Field {
             Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
             Self::Smooth => ("sTemporalAA", "Anticrénelage"),
             Self::Tint => ("sOriginalTint", "Teinte d'origine"),
+            Self::Lively => ("sSmartAnimations", "Animations améliorées"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -192,6 +198,7 @@ impl Options {
             Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
             Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
+            Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(Field::Textures) => self.display.current.adjust_textures(step),
@@ -243,7 +250,12 @@ impl Options {
             }
             (Edit(Audio), Input::Defaults) => self.volumes.current = self.volumes.defaults,
             (Edit(Controls), Input::Defaults) => self.controls.current = self.controls.defaults,
-            (Edit(Display), Input::Defaults) => self.display.current = self.display.defaults,
+            (Edit(Display), Input::Defaults) => {
+                let lively = self.display.current.lively;
+                self.display.current = self.display.defaults;
+                self.display.current.lively = lively;
+            }
+            (Edit(Gameplay), Input::Defaults) => self.display.current.lively = self.display.defaults.lively,
             _ => {}
         }
     }
@@ -502,6 +514,7 @@ impl Panel {
                 Audio => "user3",
                 Controls => "user4",
                 Display => "user2",
+                Gameplay => "user1",
             };
             tiles.set(root, "_center_x", tiles.num(root, axis));
             self.show(tiles, section, state.selected);
@@ -546,13 +559,14 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows | Field::Smooth | Field::Tint) => {
+                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows | Field::Smooth | Field::Tint | Field::Lively) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Fsr => state.display.current.scale.fsr(),
                             Field::Windows => state.display.current.windows,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,
+                            Field::Lively => state.display.current.lively,
                             _ => state.display.current.vsync,
                         };
                         tiles.set(row, "user0", self.values[usize::from(on)].as_str());

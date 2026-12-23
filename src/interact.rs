@@ -30,6 +30,8 @@ const SCIENCE: usize = 8;
 /// Portée de la main d'un habitant sur une porte, et distance à laquelle il la laisse se refermer.
 const DOOR_REACH: f32 = 110.0;
 const DOOR_CLEAR: f32 = 190.0;
+/// La hauteur d'une poignée : un mètre.
+const HANDLE: f32 = 70.0;
 /// Les habitants plus loin du joueur ne poussent pas les portes : on ne le verrait pas.
 const DOOR_WITNESS: f32 = 4_000.0;
 
@@ -610,19 +612,19 @@ impl App {
             }
             present.push(at);
             if self.doormen.last.insert(who, at).is_some_and(|before| apart(before, at) > 4.0) {
-                walkers.push(at);
+                walkers.push((who, at));
             }
         }
         let fixtures = self.scene.fixtures();
-        let mut wanted = Vec::new();
-        for at in walkers {
-            fixtures.near(at, DOOR_REACH, &mut |form| {
-                if !wanted.contains(&form) {
-                    wanted.push(form);
+        let mut wanted: Vec<(u32, (u32, [f32; 3]))> = Vec::new();
+        for walker in walkers {
+            fixtures.near(walker.1, DOOR_REACH, &mut |form| {
+                if !wanted.iter().any(|&(other, _)| other == form) {
+                    wanted.push((form, walker));
                 }
             });
         }
-        wanted.retain(|&form| {
+        wanted.retain(|&(form, _)| {
             let door = self.scene.reachables().get(form);
             door.is_some_and(|d| &d.kind == b"DOOR" && d.teleport.is_none())
                 && !self.scene.machine.is_open(form)
@@ -641,7 +643,12 @@ impl App {
             self.doormen.held.retain(|&held| held != form);
             self.scene.machine.set_open(form, false);
         }
-        for form in wanted {
+        for (form, (who, at)) in wanted {
+            // La main sur le battant, à hauteur de poignée.
+            let door = self.scene.reachables().get(form).map(|door| door.centre.unwrap_or(door.position));
+            if let (Some(door), Some(cast)) = (door, self.scene.cast_here()) {
+                cast.reach(who, [door[0], door[1], at[2] + HANDLE]);
+            }
             self.doormen.held.push(form);
             self.scene.machine.set_open(form, true);
         }

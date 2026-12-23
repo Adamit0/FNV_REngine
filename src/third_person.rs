@@ -111,6 +111,8 @@ impl App {
         self.avatar.crouch(&vfs, self.stealth.level);
         self.avatar.step(velocity, body, dt);
         self.avatar.tumble(feet, body, velocity, dt, self.scene.surroundings());
+        self.avatar.look(if played.is_some() { 0.0 } else { self.orbit }, if played.is_some() { 0.0 } else { pitch }, dt);
+        self.avatar.feel(feet, self.scene.surroundings());
         self.avatar.show(renderer, feet, body);
         if played.is_some() {
             // Le corps s'anime déjà, mais sa tête boucherait la vue tant qu'elle part de ses yeux.
@@ -139,6 +141,17 @@ impl App {
         let eye: [f32; 3] = std::array::from_fn(|a| pivot[a] + direction[a] * reach);
         renderer.set_camera_position(eye);
         Some(eye)
+    }
+
+    /// Vu de l'extérieur, le joueur tend la main vers ce qu'il ouvre ou ramasse. Pas vers quelqu'un.
+    pub(crate) fn hand_out(&mut self, target: &crate::game::activate::Target) {
+        let Some(renderer) = self.renderer.as_ref().filter(|_| self.third_person) else { return };
+        if self.scene.machine.can_target(target.form) {
+            return;
+        }
+        let camera = renderer.camera();
+        let (eye, ahead) = (camera.position, camera.forward());
+        self.avatar.poise.reach(std::array::from_fn(|k| eye[k] + ahead[k] * target.distance), true);
     }
 
     /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous

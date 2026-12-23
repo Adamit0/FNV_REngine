@@ -1583,6 +1583,8 @@ pub struct Renderer {
     see_through: bool,
     /// L'étalonnage du lieu s'applique-t-il ? Voir [`Atmosphere::look`].
     tinted: bool,
+    /// Les animations améliorées : voir [`crate::game::poise`].
+    pub(crate) lively: bool,
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
     /// Réponse propre à chaque matière (voir [`materials`]).
@@ -1983,6 +1985,7 @@ impl Renderer {
             wind_scale: 1.0,
             see_through: false,
             tinted: false,
+            lively: true,
             normal_maps: true,
             reflections: true,
             materials: true,
@@ -2364,6 +2367,7 @@ impl Renderer {
     pub fn set_display(&mut self, display: Display) {
         self.see_through = display.windows;
         self.tinted = display.tint;
+        self.lively = display.lively;
         self.textures.next_mip_skip = display.mip_skip();
         self.textures.upscale.next_mib = display.upscale_mib();
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };

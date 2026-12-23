@@ -77,12 +77,14 @@ pub struct Display {
     /// L'étalonnage du jeu, dehors comme dans les pièces : l'ambre de la Mojave et de ses maisons.
     /// Éteint par défaut, pour garder les couleurs des matières.
     pub tint: bool,
+    /// Les animations améliorées : voir [`crate::game::poise`]. Allumées par défaut.
+    pub lively: bool,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false, lively: true }
     }
 }
 
@@ -170,6 +172,11 @@ impl Settings for Display {
             Some("0") => value.tint = false,
             _ => {}
         }
+        match ini.get(Self::SECTION, "bSmartAnimations") {
+            Some("1") => value.lively = true,
+            Some("0") => value.lively = false,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -194,6 +201,7 @@ impl Settings for Display {
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
             ("bTemporalAA", u8::from(self.smooth).to_string()),
             ("bOriginalTint", u8::from(self.tint).to_string()),
+            ("bSmartAnimations", u8::from(self.lively).to_string()),
         ]
     }
 }

@@ -621,6 +621,7 @@ impl App {
         if damage > 0. {
             self.hud_events.hit(feet, self.player.feet);
             self.avatar.shove(aim, crate::corpses::push(&self.scene.contents, attack.weapon, per_shot, raise(feet), aim));
+            self.avatar.poise.jolt(aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), damage / crate::corpses::JOLTING);
         }
         character.health = (character.health - damage).max(0.0);
         println!(

@@ -40,6 +40,9 @@ pub(crate) fn push(contents: &EsmContents, weapon: u32, damage: f32, from: [f32;
     way.map(|v| v / length * momentum)
 }
 
+/// Les dégâts d'un coup qui ébranle quelqu'un autant que ça se peut : ceux d'un fusil de chasse.
+pub(crate) const JOLTING: f32 = 40.0;
+
 impl Scene {
     /// Le décor d'ici, pour ce qui y tombe.
     pub(crate) fn surroundings(&self) -> Surroundings<'_> {
@@ -58,6 +61,7 @@ impl Scene {
         };
         let Some(cast) = cast else { return };
         cast.tumble(eye, dt, around, &contents.laid);
+        cast.feel(eye, around);
         // Là où un corps s'est arrêté, il reste : la partie qu'on sauve le retrouvera.
         for (form, position, yaw) in cast.take_rested() {
             self.machine.post(form, Standing { place: self.here, position, yaw });
@@ -77,6 +81,7 @@ impl App {
         let push = push(&self.scene.contents, weapon, damage, from, point);
         if let Some(cast) = self.scene.cast_here() {
             cast.shove(target, point, push);
+            cast.jolt(target, point, direction, damage / JOLTING);
         }
     }
 }

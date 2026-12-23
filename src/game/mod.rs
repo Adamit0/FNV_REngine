@@ -30,6 +30,7 @@ pub mod people;
 pub mod physics;
 pub mod pipboy;
 pub mod player;
+pub mod poise;
 pub mod radio;
 pub mod ragdoll;
 pub mod reflectron;

@@ -67,7 +67,7 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     state.controls.current.invert_y = true;
     state.volumes.current.music = 0.2;
     state.input(Input::Open);
-    state.input(Input::Move(-1));
+    state.input(Input::Move(2));
     state.input(Input::Select);
     assert!(state.page == Edit(Display));
     state.input(Input::Adjust(-1));
@@ -106,6 +106,22 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     assert_eq!(state.volumes.current.music, 0.2);
     state.input(Input::Back);
     assert_eq!(state.selected, Section::Display as usize);
+}
+
+#[test]
+fn smart_animations_have_their_own_page_and_default() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    assert!(state.display.current.lively, "allumées par défaut");
+    assert!(state.open(Gameplay));
+    state.input(Input::Adjust(-1));
+    assert!(!state.display.current.lively);
+    // « Affichage » ne remet que ses propres lignes.
+    assert!(state.open(Display));
+    state.input(Input::Defaults);
+    assert!(!state.display.current.lively);
+    assert!(state.open(Gameplay));
+    state.input(Input::Defaults);
+    assert!(state.display.current.lively);
 }
 
 #[test]

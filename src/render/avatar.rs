@@ -18,6 +18,7 @@ use crate::brawl::Lunge;
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
+use crate::game::poise::{ARMED, Bearing, Poise, RELAXED};
 use crate::game::ragdoll::{Doll, Surroundings};
 use crate::vfs::VirtualFileSystem;
 
@@ -66,6 +67,12 @@ pub struct Avatar {
     swings: HashMap<String, Option<Arc<Clip>>>,
     /// La bouche de l'arme dans le monde, à la dernière pose montrée.
     muzzle: Option<[f32; 3]>,
+    /// Ce que le corps ajoute de lui-même à ses séquences.
+    pub poise: Poise,
+    /// Où la caméra regarde, par rapport au corps : à gauche, puis vers le haut. Et le temps écoulé
+    /// depuis la dernière pose montrée.
+    gaze: [f32; 2],
+    elapsed: f32,
 }
 
 impl Avatar {
@@ -92,6 +99,9 @@ impl Avatar {
             attacks: None,
             blows: 0,
             swings: HashMap::new(),
+            poise: Poise::default(),
+            gaze: [0.0; 2],
+            elapsed: 0.0,
             muzzle: None,
         }
     }
@@ -297,6 +307,23 @@ impl Avatar {
         self.muzzle.filter(|_| self.shown)
     }
 
+    /// Il regarde où regarde le joueur : `turn` vers la gauche et `pitch` vers le haut, depuis le cap du
+    /// corps.
+    pub fn look(&mut self, turn: f32, pitch: f32, dt: f32) {
+        let turn = (turn + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        // Passé l'épaule, la tête revient devant plutôt que de claquer de l'autre côté.
+        let goal = if turn.abs() > 1.9 { [0.0; 2] } else { [turn.clamp(-1.05, 1.05), pitch.clamp(-0.8, 0.8)] };
+        let ease = 1.0 - (-12.0 * dt).exp();
+        self.gaze = std::array::from_fn(|i| self.gaze[i] + (goal[i] - self.gaze[i]) * ease);
+        self.elapsed += dt;
+    }
+
+    /// Sonde le sol sous ses pieds.
+    pub fn feel(&mut self, feet: [f32; 3], around: Surroundings) {
+        let found = self.poise.felt(around, feet);
+        self.poise.ground(Some(found));
+    }
+
     /// Le corps vient d'être tourné d'un coup : ne pas le faire pivoter sur place.
     pub fn face_now(&mut self) {
         self.last_yaw = None;
@@ -413,10 +440,21 @@ impl Avatar {
         // dans l'autre sens, il faut ce quart de tour-là.
         let turn = std::f32::consts::FRAC_PI_2 - yaw;
         let placed = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, 0.0, 0).model_matrix;
-        let world = match &self.doll {
+        let mut world = match &self.doll {
             Some(doll) => doll.pose(&rig.skeleton, &world::corpse::frame_of(&placed, 1.0)),
             None => rig.skeleton.to_world(&self.stance(rig, animator)),
         };
+        let elapsed = std::mem::take(&mut self.elapsed);
+        if renderer.lively
+            && self.doll.is_none()
+            && self.fall <= 0.0
+            && let Some(anatomy) = rig.anatomy.as_ref()
+        {
+            let armed = animator.holding();
+            let shares = if armed { ARMED } else { RELAXED };
+            anatomy.turn_gaze(&mut world, self.gaze, [1.0, 0.0, 0.0], shares);
+            self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: true, armed }, elapsed);
+        }
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
         let sphere = self.doll.as_ref().map_or((center, RADIUS), |doll| (doll.heart(), doll.extent()));
         let holding = animator.holding();

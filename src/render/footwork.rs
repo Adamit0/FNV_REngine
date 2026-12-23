@@ -24,6 +24,7 @@ impl Cast {
 
     /// Le déplace vers `goal`, les yeux sur `face` : voir [`people::Crowd::sidle`].
     pub fn sidle(&mut self, reference: u32, goal: [f32; 3], face: [f32; 3], pace: f32) {
+        self.aim(reference, face);
         self.crowd.sidle(reference, goal, face, pace);
     }
 }

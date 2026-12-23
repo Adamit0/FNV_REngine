@@ -32,11 +32,14 @@ pub(super) mod arsenal;
 pub(super) mod corpse;
 #[path = "footwork.rs"]
 mod footwork;
+#[path = "lively.rs"]
+mod lively;
 
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
 use crate::formats::ini;
 use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
+use crate::game::poise::{ARMED, Anatomy, Poise, RELAXED};
 use crate::game::activate::{Activatable, Leaf, Reachables};
 use crate::game::{animation, animator};
 use crate::game::navigation;
@@ -525,6 +528,13 @@ pub struct Rig {
     head: Vec<usize>,
     /// Le cou et tout ce qu'il porte, tête comprise : il prend sa part du regard.
     neck: Vec<usize>,
+    /// Les os que les animations améliorées corrigent. `None` : il ne marche pas sur deux jambes.
+    pub(crate) anatomy: Option<Anatomy>,
+}
+
+/// Les os d'un corps debout, relevés dans sa pose de repos.
+fn anatomy_of(skeleton: &nif::Skeleton, idle: &nif::Animation) -> Option<Anatomy> {
+    Anatomy::new(skeleton, &skeleton.to_world(&animation::local_pose(skeleton, idle, idle.start)))
 }
 
 /// Où regarde un habitant, d'une image à l'autre.
@@ -656,7 +666,19 @@ impl Rig {
             eprintln!("[World] {} sorte(s) de place sur {} ont leurs séquences d'assise.", sits.len(), people::SeatKind::ALL.len());
         }
         let ragdoll = ragdoll_of(&bones, SKELETON_MESH);
-        Some(Rig { human: true, ragdoll, folder: animator::ACTIONS.to_string(), rest: skeleton.rest_pose(), head, neck, skeleton, idle, moves, sits })
+        Some(Rig {
+            human: true,
+            ragdoll,
+            folder: animator::ACTIONS.to_string(),
+            rest: skeleton.rest_pose(),
+            head,
+            neck,
+            anatomy: anatomy_of(&skeleton, &idle),
+            skeleton,
+            idle,
+            moves,
+            sits,
+        })
     }
 
     /// Le squelette des bras en vue subjective (`_1stperson\skeleton.nif`) et ses séquences.
@@ -677,6 +699,7 @@ impl Rig {
             rest: skeleton.rest_pose(),
             head,
             neck: Vec::new(),
+            anatomy: None,
             skeleton,
             idle,
             moves,
@@ -702,7 +725,19 @@ impl Rig {
         };
         let head = skeleton.descendants(HEAD_BONE);
         let ragdoll = ragdoll_of(&bones, skeleton_path);
-        Some(Rig { human: false, ragdoll, folder, rest: skeleton.rest_pose(), head, neck: Vec::new(), skeleton, idle, moves, sits: Default::default() })
+        Some(Rig {
+            human: false,
+            ragdoll,
+            folder,
+            rest: skeleton.rest_pose(),
+            head,
+            neck: Vec::new(),
+            anatomy: anatomy_of(&skeleton, &idle),
+            skeleton,
+            idle,
+            moves,
+            sits: Default::default(),
+        })
     }
 
     /// L'allure de marche, en unités par seconde, ou 0 si aucun cycle n'a été lu.
@@ -1028,6 +1063,9 @@ pub struct Cast {
     animators: Vec<(animator::Animator, f32)>,
     /// Le regard de chacun, et le temps que l'image en cours lui donne pour bouger.
     gazes: Vec<Gaze>,
+    /// Ce que chacun ajoute de lui-même à ses séquences, si l'option le demande.
+    pub(super) poises: Vec<Poise>,
+    pub(super) lively: bool,
     elapsed: f32,
     /// Rang, parmi tous les emplacements du renderer, du premier qui revient à cette scène.
     ///
@@ -1372,6 +1410,7 @@ impl Cast {
 
     /// Tourne un habitant vers un point : voir [`Crowd::face`].
     pub fn face(&mut self, reference: u32, point: [f32; 3], dt: f32) -> bool {
+        self.aim(reference, point);
         self.crowd.face(reference, point, dt)
     }
 
@@ -1409,6 +1448,7 @@ impl Cast {
         // Relevés image par image ; ceux d'une image que personne n'a relevée sont perdus, ce qui
         // borne la liste quand le son ne tourne pas — les captures, par exemple.
         self.footfalls.clear();
+        self.lively = renderer.lively;
         if self.crowd.is_empty() {
             return 0;
         }
@@ -1514,6 +1554,7 @@ impl Cast {
         self.muzzles.clear();
         // Sorti le temps de la boucle, qui lit tout le reste de la scène.
         let mut gazes = std::mem::take(&mut self.gazes);
+        let mut poises = std::mem::take(&mut self.poises);
         let poses = self
             .crowd
             .on_stage()
@@ -1533,10 +1574,11 @@ impl Cast {
                 if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
                     // Un script d'abord ; sinon, on regarde celui à qui l'on parle.
                     let watched = self.repertoire.gazes.get(&who.reference).copied().or_else(|| who.company());
-                    let aim = watched.and_then(|at| self.head_position(at));
+                    let aim = watched.and_then(|at| self.head_position(at)).or_else(|| poises[person].aim());
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
                     self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
                 }
+                self.enliven(&mut poises[person], person, &matrix, &mut world);
                 if world.len() == rig.skeleton.bones.len() {
                     let prop = self.prop_frame(person, &world);
                     world.push(prop);
@@ -1552,7 +1594,7 @@ impl Cast {
                 world
             })
             .collect();
-        self.gazes = gazes;
+        (self.gazes, self.poises) = (gazes, poises);
         poses
     }
 
@@ -1688,6 +1730,18 @@ impl Cast {
         let [turn, pitch] = gaze.follow(turn, to[2].atan2(flat), far, held, self.elapsed);
         if turn.abs() < 1e-3 && pitch.abs() < 1e-3 {
             return;
+        }
+
+        // Améliorées, les animations font tourner le buste aussi. Arme en main, il garde le cap et ne
+        // fait que se lever ou se baisser vers la cible, et l'arme avec lui.
+        if let Some(anatomy) = self.rig.anatomy.as_ref().filter(|_| self.lively) {
+            let armed = self.animators.get(person).is_some_and(|(animator, _)| animator.holding());
+            let shares = match (armed, who.sitting) {
+                (true, _) => ARMED,
+                (false, None) => RELAXED,
+                (false, Some(_)) => [[0.08, 0.22, 0.7], [0.0, 0.3, 0.7]],
+            };
+            return anatomy.turn_gaze(world, [turn, pitch], right, shares);
         }
 
         // Le cou en prend un tiers, la tête le reste : à elle seule, elle se dévissait.
@@ -1965,6 +2019,8 @@ impl Cast {
             outfits,
             animators,
             gazes: vec![Gaze::default(); crowd.people().len()],
+            poises: vec![Poise::default(); crowd.people().len()],
+            lively: false,
             elapsed: 0.0,
             crowd,
             handle_base,

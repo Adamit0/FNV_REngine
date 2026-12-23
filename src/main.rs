@@ -2610,6 +2610,14 @@ impl App {
                 }
                 self.console.print(if enabled { "Teinte d'origine." } else { "Couleurs sans teinte." });
             }
+            Cmd::Aisance(enabled) => {
+                let display = &mut self.menu.options.display.current;
+                display.lively = enabled;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(if enabled { "Animations améliorées." } else { "Animations du jeu." });
+            }
             Cmd::Vitres(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.windows = enabled;
@@ -2926,6 +2934,7 @@ impl App {
             return;
         };
         println!("[Jeu] E : « {} » (0x{:08X}).", target.prompt, target.form);
+        self.hand_out(&target);
         let player = 0x14;
 
         let outcome = self.scene.machine.activate(target.form, player);
