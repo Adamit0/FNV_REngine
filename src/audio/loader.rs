@@ -90,6 +90,19 @@ impl Loader {
         });
     }
 
+    /// Dans les visites simulées, seul le décodage suit l'horloge réelle.
+    #[cfg(test)]
+    pub(super) fn wait_for_tracks(&mut self) {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        while let Some(path) = self.pending.keys().next().cloned() {
+            while matches!(self.fetch(&path), Fetch::Waiting) {
+                assert!(start.elapsed() < Duration::from_secs(30), "décodage bloqué : {path}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     /// Range un silence de cette durée sous ce nom.
     #[cfg(test)]
     pub fn stock(&mut self, path: &str, seconds: f32) {

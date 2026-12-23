@@ -47,15 +47,14 @@ impl Visit {
                 paused: false,
             };
             self.audio.accompany(Some(&moment), false, 0.1);
+            // Une seconde de la visite ne prend que quelques millisecondes.
+            // Laisser finir les décodages demandés avant d'avancer l'horloge.
+            self.audio.loader.wait_for_tracks();
             self.orders.try_iter().for_each(|order| self.mixer.apply(order));
             let mut out = vec![0.0; 9600];
             self.mixer.render(&mut out);
             if step >= (seconds - 1) * 10 {
                 peak = out.iter().fold(peak, |top, v| top.max(v.abs()));
-            }
-            // Le décodage se fait ailleurs, en temps réel.
-            if step % 10 == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(60));
             }
         }
         println!("{peak:.3} {:?}", self.audio.report());
