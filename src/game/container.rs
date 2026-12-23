@@ -15,7 +15,7 @@ use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
 /// Au-delà de ce nombre d'exemplaires, on demande combien en déplacer.
-const ASK_ABOVE: i32 = 4;
+pub(super) const ASK_ABOVE: i32 = 4;
 
 /// Ce que la souris peut désigner. Les lignes des deux colonnes sont numérotées à partir de 0 et
 /// de [`RIGHT`], les boutons à partir de [`TAKE_ALL`].
@@ -196,7 +196,8 @@ pub struct Panel {
     quantity: Option<Quantity>,
 }
 
-struct Quantity {
+/// Combien d'exemplaires : la question que posent les coffres et les marchands.
+pub(super) struct Quantity {
     root: TileId,
     meter: TileId,
     buttons: [(TileId, usize); 4],
@@ -275,8 +276,27 @@ impl Panel {
     }
 }
 
+/// Ce que désigne une zone de l'écran des quantités.
+pub(super) enum QuantityHit {
+    Adjust(i32),
+    Accept,
+    Cancel,
+}
+
+impl QuantityHit {
+    pub(super) fn of(hit: usize) -> Option<Self> {
+        match hit {
+            LESS => Some(Self::Adjust(-1)),
+            MORE => Some(Self::Adjust(1)),
+            ACCEPT => Some(Self::Accept),
+            CANCEL => Some(Self::Cancel),
+            _ => None,
+        }
+    }
+}
+
 impl Quantity {
-    fn build(tiles: &mut Tiles) -> Option<Self> {
+    pub(super) fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("quantity_menu.xml")?;
         let find = |name: &str| tiles.find(root, name);
         Some(Self {
@@ -291,7 +311,7 @@ impl Quantity {
         })
     }
 
-    fn draw(
+    pub(super) fn draw(
         &self,
         tiles: &mut Tiles,
         list: &mut DrawList,

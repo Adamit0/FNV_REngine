@@ -234,7 +234,7 @@ impl Cast {
 /// `ReloadZ`, comme dans les définitions de xEdit. Les fichiers le confirment : 20, 21 et 22, les seuls
 /// codes au-delà de 16, sont le .357, le fusil à pompe et le trail carbine, et seuls `x`, `y` et `z` ont
 /// un geste d'ouverture.
-fn reload_letter(code: u8) -> char {
+pub(in crate::render) fn reload_letter(code: u8) -> char {
     let code = if code > 18 { code.saturating_add(3) } else { code };
     char::from(b'a' + code.min(25))
 }

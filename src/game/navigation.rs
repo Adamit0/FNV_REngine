@@ -355,6 +355,31 @@ impl Navigation {
                 }
             }
         }
+        self.round_corner(from, point)
+    }
+
+    /// Le même pas, fait au sommet d'un virage : le triangle d'après peut être à l'autre bout de l'éventail.
+    /// Au coin du comptoir du motel de Novac, sept triangles se partagent le sommet et il faut en traverser
+    /// quatre. On passe de l'un à l'autre par leurs côtés communs, donc sans changer d'étage.
+    fn round_corner(&self, from: u32, point: [f32; 3]) -> Option<(u32, f32)> {
+        let gap = |corner: &u32| {
+            let at = self.vertices[*corner as usize];
+            (at[0] - point[0]).hypot(at[1] - point[1])
+        };
+        let corner = self.triangles[from as usize].corners.into_iter().min_by(|a, b| gap(a).total_cmp(&gap(b)))?;
+        let mut fan = vec![from];
+        let mut rank = 0;
+        while let Some(&triangle) = fan.get(rank) {
+            rank += 1;
+            if let Some(height) = self.height_in(triangle, point) {
+                return Some((triangle, height));
+            }
+            for next in self.ways_out(triangle) {
+                if self.triangles[next as usize].corners.contains(&corner) && !fan.contains(&next) {
+                    fan.push(next);
+                }
+            }
+        }
         None
     }
 

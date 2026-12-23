@@ -159,6 +159,7 @@ pub struct Interface {
     reflectron: Option<super::reflectron::ReflectronScreen>,
     terminal: Option<super::terminal::Panel>,
     container: Option<super::container::Panel>,
+    barter: Option<super::barter::Panel>,
     lockpick: Option<super::lockpick::Panel>,
     hacking: Option<super::hacking::Panel>,
 }
@@ -179,6 +180,7 @@ impl Interface {
         let reflectron = super::reflectron::ReflectronScreen::build(&mut tiles);
         let terminal = super::terminal::Panel::build(&mut tiles);
         let container = super::container::Panel::build(&mut tiles);
+        let barter = super::barter::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
         let levelup = super::levelup::LevelScreen::build(&mut tiles);
         let hacking = super::hacking::Panel::build(&mut tiles);
@@ -195,7 +197,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, lockpick, hacking }
     }
 }
 
@@ -221,6 +223,8 @@ pub struct Menu {
     pub terminal: Option<super::terminal::Reader>,
     /// Le coffre ou le corps qu'on fouille.
     pub exchange: Option<super::container::Exchange>,
+    /// L'affaire en cours avec un marchand.
+    pub barter: Option<super::barter::Barter>,
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub hack: Option<super::hacking::Hack>,
@@ -268,6 +272,7 @@ impl Menu {
             vats: None,
             terminal: None,
             exchange: None,
+            barter: None,
             lockpick: None,
             hack: None,
             levelup: None,
@@ -504,6 +509,10 @@ impl Menu {
         self.interface.as_ref().is_some_and(|ui| ui.container.is_some())
     }
 
+    pub fn has_barter(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.barter.is_some())
+    }
+
     pub fn has_hacking(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.hacking.is_some())
     }
@@ -601,6 +610,15 @@ impl Menu {
                 }
                 if let (Some(exchange), Some(panel), Some(data)) = (&self.exchange, &mut interface.container, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, exchange, data.caps());
+                    return;
+                }
+                if let (Some(barter), Some(panel), Some(data)) = (&self.barter, &mut interface.barter, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, barter);
+                    if let (Some(view), Some(message)) = (barter.question(), interface.message.as_mut()) {
+                        message.update(tiles, view);
+                        let hot = tiles.draw(message.root, list, &colors, Placement::default());
+                        self.talk_hot = message.hot(&hot);
+                    }
                     return;
                 }
                 if let (Some(hack), Some(panel), Some(data)) = (&self.hack, &interface.hacking, carried) {

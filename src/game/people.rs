@@ -55,6 +55,8 @@ pub const LIVE_RADIUS: f32 = 8192.0;
 
 /// Distance en deçà de laquelle on considère un point du chemin atteint, en unités.
 const ARRIVED: f32 = 24.0;
+/// Jusqu'où l'on regarde devant soi avant de prendre un virage : quelques pas.
+const PROBE: f32 = 24.0;
 
 /// Jusqu'où, en pas de [`ARRIVED`], chercher le plan de marche autour d'une place : le maillage
 /// du jeu contourne les meubles de loin — 120 unités pour la chaise de la tente au sud de
@@ -548,7 +550,19 @@ impl Person {
         let goal = self.path[self.at];
         let to = [goal[0] - self.position[0], goal[1] - self.position[1]];
         let far = (to[0] * to[0] + to[1] * to[1]).sqrt();
-        if far <= ARRIVED {
+        // Un virage se prend un peu avant son sommet, sauf si la suite mord alors sur le coin d'un comptoir :
+        // le pas serait refusé, le même chemin recalculé, et l'on n'en repartirait plus.
+        let clear = self.path.get(self.at + 1).is_none_or(|next| {
+            let way = [next[0] - self.position[0], next[1] - self.position[1]];
+            let probe = PROBE / way[0].hypot(way[1]).max(PROBE);
+            let point = [self.position[0] + way[0] * probe, self.position[1] + way[1] * probe, self.position[2]];
+            self.ground.is_none_or(|from| nav.step(from, point).is_some())
+        });
+        if far <= if clear { ARRIVED } else { 2.0 } {
+            // Du sommet même, la suite est libre par construction ; d'un rien à côté, elle ne l'est pas.
+            if let Some((triangle, height)) = self.ground.filter(|_| !clear).and_then(|from| nav.step(from, goal)) {
+                (self.ground, self.position) = (Some(triangle), [goal[0], goal[1], height]);
+            }
             self.at += 1;
             if self.at >= self.path.len() {
                 self.arrive();
@@ -565,15 +579,27 @@ impl Person {
         let left = if self.at + 1 == self.path.len() { far - ARRIVED } else { f32::INFINITY };
         let Some(step) = self.gait(want, pace, left, dt) else { return true };
         let step = step.min(far);
-        let (sin, cos) = self.yaw.sin_cos();
-        let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
+        let toward = |yaw: f32| {
+            let (sin, cos) = yaw.sin_cos();
+            [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]]
+        };
 
         // Le sol du plan de marche fait loi : c'est lui qui porte les escaliers et les
         // passerelles, que le champ de hauteurs du terrain ignore.
-        match self.ground.and_then(|from| nav.step(from, next)) {
-            Some((triangle, height)) => {
+        let ahead = |yaw: f32| {
+            let next = toward(yaw);
+            self.ground.and_then(|from| nav.step(from, next)).map(|(triangle, height)| (triangle, [next[0], next[1], height]))
+        };
+        // Contre un bord, on le longe tant qu'on s'approche : à plus d'un quart de tour on s'éloignerait,
+        // et l'on pourrait tourner en rond.
+        let step = ahead(self.yaw).or_else(|| {
+            let facing = (want - self.yaw).sin().abs() <= 0.1;
+            [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5].into_iter().filter(|_| facing).find_map(|aside| ahead(want + aside))
+        });
+        match step {
+            Some((triangle, next)) => {
                 self.ground = Some(triangle);
-                self.position = [next[0], next[1], height];
+                self.position = next;
             }
             // Le virage pris en marchant l'emmenait au bord du plan : il finit de tourner sur place.
             None if (want - self.yaw).sin().abs() > 0.1 => self.speed = 0.0,
@@ -846,45 +872,53 @@ impl Crowd {
     /// marche pour l'y mener.
     fn settle_in(&mut self) {
         for number in 0..self.people.len() {
-            let person = &self.people[number];
-            let Errand::Sandbox { home, radius, habit } = person.errand else { continue };
-            if person.presence != Presence::Here || person.sitting.is_some() {
-                continue;
+            if self.people[number].presence == Presence::Here {
+                self.install(number);
             }
-            // Le lit d'un dormeur est celui de sa chambre, où que la journée l'ait laissé.
-            let (around, reach) = match habit {
-                Habit::Sleep => (home, f32::INFINITY),
-                _ => (person.position, SEATED_REACH),
-            };
-            let nearest = (0..self.seats.len())
-                .filter(|&rank| {
-                    let seat = &self.seats[rank];
-                    habit.suits(seat.kind)
-                        && !seat.taken
-                        && distance(seat.entry, home) <= radius
-                        && distance(seat.entry, around) <= reach
-                })
-                .min_by(|&a, &b| distance(self.seats[a].entry, around).total_cmp(&distance(self.seats[b].entry, around)));
-            // S'il y a aussi des repères par là, quelques-uns y sont déjà.
-            let mut posts = self.free_posts(number);
-            posts.retain(|&rank| distance(self.posts[rank].entry, around) <= reach);
-            let roll = shuffle(self.people[number].seed ^ 0x90575) as usize;
-            if !posts.is_empty() && (nearest.is_none() || roll % 3 == 0) {
-                self.already_at(number, posts[(roll >> 8) % posts.len()]);
-                continue;
-            }
-            let Some(seat) = nearest else { continue };
-            let stay = match habit {
-                Habit::Sleep => ALL_NIGHT,
-                _ => 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0,
-            };
-            self.release(number);
-            self.sit_down(number, seat, stay);
-            // Déjà assis, et depuis un moment : pas de séquence d'entrée sous les yeux du joueur.
-            if let Some(sitting) = &mut self.people[number].sitting {
-                sitting.stage = SitStage::Seated;
-                sitting.time = (shuffle(sitting.seat as u32 ^ 0xA11) % 1000) as f32 / 100.0;
-            }
+        }
+    }
+
+    /// Met cet habitant là où son occupation l'aurait déjà mené : voir [`Crowd::settle_in`]. Celui qu'on
+    /// attend d'ailleurs est encore absent.
+    pub fn install(&mut self, number: usize) {
+        let person = &self.people[number];
+        let Errand::Sandbox { home, radius, habit } = person.errand else { return };
+        if person.sitting.is_some() {
+            return;
+        }
+        // Le lit d'un dormeur est celui de sa chambre, où que la journée l'ait laissé.
+        let (around, reach) = match habit {
+            Habit::Sleep => (home, f32::INFINITY),
+            _ => (person.position, SEATED_REACH),
+        };
+        let nearest = (0..self.seats.len())
+            .filter(|&rank| {
+                let seat = &self.seats[rank];
+                habit.suits(seat.kind)
+                    && !seat.taken
+                    && distance(seat.entry, home) <= radius
+                    && distance(seat.entry, around) <= reach
+            })
+            .min_by(|&a, &b| distance(self.seats[a].entry, around).total_cmp(&distance(self.seats[b].entry, around)));
+        // S'il y a aussi des repères par là, quelques-uns y sont déjà.
+        let mut posts = self.free_posts(number);
+        posts.retain(|&rank| distance(self.posts[rank].entry, around) <= reach);
+        let roll = shuffle(self.people[number].seed ^ 0x90575) as usize;
+        if !posts.is_empty() && (nearest.is_none() || roll % 3 == 0) {
+            self.already_at(number, posts[(roll >> 8) % posts.len()]);
+            return;
+        }
+        let Some(seat) = nearest else { return };
+        let stay = match habit {
+            Habit::Sleep => ALL_NIGHT,
+            _ => 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0,
+        };
+        self.release(number);
+        self.sit_down(number, seat, stay);
+        // Déjà assis, et depuis un moment : pas de séquence d'entrée sous les yeux du joueur.
+        if let Some(sitting) = &mut self.people[number].sitting {
+            sitting.stage = SitStage::Seated;
+            sitting.time = (shuffle(sitting.seat as u32 ^ 0xA11) % 1000) as f32 / 100.0;
         }
     }
 
@@ -1105,6 +1139,22 @@ impl Crowd {
         asleep
     }
 
+    /// Il quitte sa place à l'allure de quelqu'un qui n'est pas pressé.
+    pub fn take_leave(&mut self, number: usize) {
+        self.leave_seat(number);
+    }
+
+    /// Il est debout, et rien ne le retient.
+    pub fn is_up(&self, number: usize) -> bool {
+        let who = &self.people[number];
+        who.sitting.is_none() && who.watch.is_none() && !who.rising
+    }
+
+    /// Le plan de marche mène-t-il de chez lui jusque-là, une fois debout ?
+    pub fn leads(&self, number: usize, at: [f32; 3], nav: &Navigation) -> bool {
+        self.people[number].way_to(nav, at).is_some()
+    }
+
     /// Tourne l'habitant de cette référence vers `point`, à l'allure d'un pas tournant, et dit
     /// s'il lui fait face.
     pub fn face(&mut self, reference: u32, point: [f32; 3], dt: f32) -> bool {
@@ -1248,6 +1298,10 @@ impl Crowd {
             person.speed = 0.0;
         }
         person.presence = next;
+        // Parti ailleurs, il laisse sa chaise aux autres.
+        if changed && next == Presence::Absent {
+            self.release(number);
+        }
         changed
     }
 
@@ -1510,6 +1564,50 @@ mod tests {
 
     /// Chacun son lit la nuit, sa ronde le jour ; un paquet désigné passe avant l'horaire, et une
     /// consigne avant les deux.
+    /// Un comptoir en équerre : le plan de marche en fait le tour, et le coin rentrant est à (0, 0).
+    #[test]
+    fn a_walker_rounds_the_corner_of_a_counter() {
+        use crate::formats::esm::{NavMesh, NavTriangle};
+        let vertices = [[0.0, 0.0], [0.0, 400.0], [-400.0, 400.0], [-400.0, 0.0], [-400.0, -400.0], [0.0, -400.0], [400.0, -400.0], [400.0, 0.0]];
+        let nav = Navigation::build(&[&NavMesh {
+            cell: 1, worldspace: 0, grid: None,
+            vertices: vertices.map(|[x, y]| [x, y, 0.0]).to_vec(),
+            triangles: [([0, 1, 2], [-1, -1, 1]), ([0, 2, 3], [0, -1, 2]), ([0, 3, 4], [1, -1, 3]),
+                        ([0, 4, 5], [2, -1, 4]), ([0, 5, 6], [3, -1, 5]), ([0, 6, 7], [4, -1, -1])]
+                .map(|(corners, neighbours)| NavTriangle { corners, neighbours }).to_vec(),
+        }]);
+        for (from, to) in [([-20.0, 300.0, 0.0], [300.0, -20.0, 0.0]), ([300.0, -5.0, 0.0], [-5.0, 300.0, 0.0])] {
+            let mut crowd = Crowd::new(vec![Person::new(from, 0.0, 1.0, 0, 1)]);
+            crowd.people[0].reference = 7;
+            crowd.direct(7, Some(to), &nav);
+            let mut time = 0.0;
+            while distance(crowd.people[0].position, to) > ARRIVED * 2.0 {
+                crowd.stir(&nav, [0.0; 3], 12.0, 85.0, 1.0 / 60.0);
+                time += 1.0 / 60.0;
+                assert!(time < 15.0, "arrêté en {:?}", crowd.people[0].position);
+            }
+        }
+    }
+
+    /// Le comptoir du motel de Novac : Jeannie May s'arrêtait à son coin, à treize pas de sa chaise.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_motel_counter_does_not_stop_anyone() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let lobby = esm.forms_by_name["novacmotellobby"];
+        let meshes: Vec<_> = esm.nav_meshes.iter().filter(|m| m.cell == lobby).collect();
+        let nav = Navigation::build(&meshes);
+        let door = [2640.8, 1026.1, 8960.0];
+        let mut crowd = Crowd::new(vec![Person::new([2360.5, 1439.8, 8960.0], 0.0, 1.0, 0, 1)]);
+        crowd.people[0].reference = 7;
+        crowd.direct(7, Some(door), &nav);
+        for _ in 0..1200 {
+            crowd.stir(&nav, [2400.0, 1200.0, 8960.0], 12.0, 85.0, 1.0 / 60.0);
+        }
+        let at = crowd.people[0].position;
+        assert!(distance(at, door) < 60.0, "arrêté en {at:?}");
+    }
+
     #[test]
     fn la_journee_reprend_apres_la_nuit_et_apres_un_combat() {
         let nav = Navigation::build(&[]);

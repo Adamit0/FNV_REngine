@@ -253,7 +253,7 @@ impl Viewmodel {
             self.powers = lunges.filter_map(|lunge| Some((lunge, clip(lunge.stem().to_string())?))).collect();
             let parried = animator::parried(animator::FIRST_PERSON, stance);
             self.parried = melee.then(|| animator::read_clip(vfs, &rig.skeleton, &parried)).flatten().map(Arc::new);
-            self.reload = record.and_then(|w| clip(format!("reload{}", reload_letter(w.reload_anim))));
+            self.reload = record.and_then(|w| clip(format!("reload{}", arsenal::reload_letter(w.reload_anim))));
             let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
             println!("[Joueur] Séquences de l'arme : {} attaque(s), rechargement {}.", self.attacks.len(), seconds(&self.reload));
         }
@@ -540,11 +540,6 @@ fn close_up(vfs: &VirtualFileSystem, key: &str) -> String {
     key.to_string()
 }
 
-/// La lettre de la séquence de rechargement : 0 pour `reloada`, 1 pour `reloadb`…
-fn reload_letter(code: u8) -> char {
-    char::from(b'a' + code.min(25))
-}
-
 /// Les pièces de l'arme en vue subjective, accrochées à l'os `Weapon`. Le jeu a souvent un
 /// modèle à part pour la vue subjective (`WNAM`), plus détaillé ; à défaut, celui du monde.
 fn weapon_parts(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, rig: &Rig, weapon: u32) -> Vec<Part> {
@@ -629,7 +624,7 @@ mod tests {
         assert_eq!(animator::attack_stems(32)[0], "attackright");
         assert_eq!(animator::attack_stems(26)[0], "attackleft");
         assert_eq!(animator::attack_stems(255)[0], "attack3");
-        assert_eq!(reload_letter(12), 'm');
-        assert_eq!(reload_letter(0), 'a');
+        assert_eq!(arsenal::reload_letter(12), 'm');
+        assert_eq!(arsenal::reload_letter(0), 'a');
     }
 }

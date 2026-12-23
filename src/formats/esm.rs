@@ -26,6 +26,7 @@ use std::{io, path::Path};
 use std::sync::Arc;
 
 pub mod combat_style;
+pub mod commute;
 pub mod cover;
 pub mod dialogue;
 pub mod gestures;
@@ -40,6 +41,7 @@ pub mod stores;
 pub mod terminal;
 mod terrain;
 pub mod cameras;
+pub mod trade;
 pub mod vats;
 pub mod water;
 
@@ -155,7 +157,7 @@ fn wide_door(body: &[u8]) -> Option<[[f32; 3]; 2]> {
 /// aujourd'hui : `form_id` et `cell` serviront au streaming par cellule et à l'identification
 /// des références (portes liées, objets scriptés).
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Reference {
     pub form_id: u32,
     /// FormID de l'objet de base à instancier (sous-record `NAME`).
@@ -957,6 +959,8 @@ pub struct Actor {
     pub confidence: u8,
     /// Comment il se bat (`ZNAM`, un `CSTY`), ou 0.
     pub combat_style: u32,
+    /// Ce qu'il achète (`AIDT`, octets 8 à 11) : voir [`trade::service`].
+    pub services: u32,
 }
 
 /// Ce qu'une faction change à un crime commis contre ses membres.
@@ -1689,6 +1693,8 @@ pub struct EsmContents {
     pub terminals: HashMap<u32, terminal::Directory>,
     /// Serrures, coffres et propriétaires, partagés avec la machine à scripts.
     pub stores: Arc<Stores>,
+    /// Qui fait commerce, de quoi, et dans quel coffre.
+    pub trade: trade::Trade,
     /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
     pub magic: Arc<magic::Magic>,
     /// Les gestes et ce qui les fait jouer, partagés avec la scène.
@@ -1785,6 +1791,9 @@ pub struct EsmContents {
     /// Les habitants qu'un script peut faire venir dans un lieu où ils ne vivent pas, posés là où il
     /// les enverrait : voir [`EsmContents::plan_moves`].
     pub travellers: HashMap<u32, Vec<Reference>>,
+    /// Ceux dont la journée se passe en plusieurs lieux, et les portes entre ces lieux : voir [`commute`].
+    pub commuters: Vec<commute::Commuter>,
+    pub passages: Vec<commute::Passage>,
     /// Les cellules closes du jeu et tout ce qu'elles contiennent, par FormID de cellule.
     ///
     /// Elles ne rejoignent pas [`Self::references`] parce qu'elles ne se chargent pas comme le
@@ -1865,6 +1874,7 @@ impl EsmContents {
                 if actors { place.actors.push(reference) } else { place.references.push(reference) }
             }
         }
+        self.plan_commutes(main);
         self.plan_moves(main);
     }
 
@@ -1900,6 +1910,12 @@ impl EsmContents {
                 && home.place != target.place
             {
                 venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            }
+        }
+        // Et ceux que leurs propres paquets y mènent.
+        for commuter in &self.commuters {
+            for target in commuter.jobs.iter().flat_map(|(_, at)| at).filter(|at| at.place != commuter.home.place) {
+                venues.entry(commuter.form).or_default().entry(target.place).or_insert(*target);
             }
         }
         let mut travellers: HashMap<u32, Vec<Reference>> = HashMap::new();
@@ -2051,6 +2067,7 @@ impl EsmContents {
                 resolved.assistance = parent.assistance;
                 resolved.confidence = parent.confidence;
                 resolved.combat_style = parent.combat_style;
+                resolved.services = parent.services;
             }
             if inherit & 0x04 != 0 {
                 resolved.factions.clone_from(&parent.factions);
@@ -2435,6 +2452,7 @@ fn parse_sources(
         }
 
         magic.read(sig, form_id, body);
+        out.trade.read(sig, form_id, flags, body);
 
         // Trois relevés qui n'appartiennent à aucune famille de records : n'importe quel record peut
         // porter un nom d'éditeur ou un nom affichable, et dix-huit signatures différentes portent
@@ -3741,6 +3759,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
         confidence: subrecord(body, b"AIDT").and_then(|d| d.get(1)).copied().unwrap_or(2),
         combat_style: u32_subrecord(body, b"ZNAM").unwrap_or(0),
+        services: subrecord(body, b"AIDT").filter(|d| d.len() >= 12).map_or(0, |d| u32_at(d, 8)),
     }
 }
 

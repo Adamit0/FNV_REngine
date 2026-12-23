@@ -147,6 +147,7 @@ impl App {
         self.message_box.is_some()
             || self.menu.terminal.is_some()
             || self.menu.exchange.is_some()
+            || self.menu.barter.is_some()
             || self.menu.hack.is_some()
             || self.picking.is_some()
             || self.name_entry.is_some()
@@ -224,6 +225,7 @@ impl App {
             }
             Effect::Resume(form) => self.use_default(form),
             Effect::Open(menu) => self.open_menu(menu),
+            Effect::Barter { merchant, favour } => self.open_barter(merchant, favour as f32),
             Effect::Gesture { who, idle } => {
                 if !self.act(who, idle, true) {
                     println!("[Geste] {who:08X} ne peut pas jouer {idle:08X} : hors de scène, ou séquence absente.");
@@ -807,7 +809,7 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
-        if self.exchange_key(code) || self.picking_key(code) || self.hacking_key(code) {
+        if self.exchange_key(code) || self.barter_key(code) || self.picking_key(code) || self.hacking_key(code) {
             return true;
         }
         if let Some(reader) = &mut self.menu.terminal {
@@ -898,7 +900,7 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.level_click() || self.exchange_click() || self.picking_click() || self.hacking_click() {
+        if self.level_click() || self.exchange_click() || self.barter_click() || self.picking_click() || self.hacking_click() {
             return true;
         }
         if self.menu.terminal.is_some() {
@@ -972,6 +974,10 @@ impl App {
         let Some(index) = self.menu.talk_at(self.cursor) else { return };
         if let Some(exchange) = &mut self.menu.exchange {
             exchange.hover(index);
+            return;
+        }
+        if let Some(barter) = &mut self.menu.barter {
+            barter.hover(index);
             return;
         }
         if let Some(reader) = &mut self.menu.terminal {
@@ -1132,6 +1138,17 @@ impl App {
             talk,
             address: pack.address,
             arrived: seated || goal.is_none(),
+        });
+    }
+
+    /// L'envoie à une porte, comme le ferait un paquet de voyage.
+    pub(crate) fn send(&mut self, actor: u32, package: u32, goal: [f32; 3]) {
+        self.scene.machine.set_package(actor, package);
+        if let Some(cast) = self.scene.cast_here() {
+            cast.direct(actor, Some(goal));
+        }
+        self.directed.insert(actor, Directed {
+            package, goal, target: 0, furniture: false, talk: false, address: None, arrived: false,
         });
     }
 

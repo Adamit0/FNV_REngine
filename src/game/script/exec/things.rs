@@ -34,6 +34,9 @@ pub(super) struct Things {
     contents: HashMap<u32, BTreeMap<u32, i32>>,
     /// Ce qu'un script a donné ou repris à quelqu'un, en attendant qu'on le fouille.
     gifts: HashMap<u32, BTreeMap<u32, i32>>,
+    /// Quand chaque marchand a reçu sa marchandise, en jours de jeu.
+    #[serde(default)]
+    stocked: HashMap<u32, f32>,
     /// La dernière séquence qu'un script a jouée sur chaque référence.
     groups: HashMap<u32, String>,
     #[serde(skip)]
@@ -154,6 +157,31 @@ impl Machine {
         -self.stow(form, item, -count.max(0))
     }
 
+    /// Le marchand a-t-il été livré ? Son coffre se tire alors de nouveau, et ce qu'on lui avait vendu a
+    /// disparu, capsules comprises.
+    ///
+    /// Trois jours : `iHoursToRespawnCell`, que le plugin ne redéfinit pas, vaut 72 dans le moteur.
+    pub fn restock(&mut self, chest: u32) {
+        let hours = self.settings.get("ihourstorespawncell").copied().unwrap_or(72.0);
+        let today = self.now.days;
+        let since = *self.things.stocked.entry(chest).or_insert(today);
+        if today - since >= hours / 24.0 {
+            self.things.contents.remove(&chest);
+            self.things.stocked.insert(chest, today);
+        }
+    }
+
+    /// Conclut un troc : ce que le joueur achète est compté en positif, ce qu'il vend en négatif, et `due`
+    /// est ce qu'il paie.
+    pub fn trade(&mut self, chest: u32, deal: &BTreeMap<u32, i32>, money: u32, due: i32) {
+        for (item, count) in deal.iter().map(|(&item, &count)| (item, count)).chain([(money, -due)]) {
+            match count > 0 {
+                true => self.take_from(chest, item, count),
+                false => self.put_into(chest, item, -count),
+            };
+        }
+    }
+
     /// Un coffre déjà ouvert, et qui n'a plus rien.
     pub fn is_emptied(&self, form: u32) -> bool {
         self.things.contents.get(&form).is_some_and(|content| content.is_empty())
@@ -236,6 +264,9 @@ impl Machine {
             // 1 ouverte, 3 fermée. Les états 2 et 4, « en train de », ne durent qu'une seconde.
             Func::GetOpenState => return Value::Number(if self.is_open(on) { 1.0 } else { 3.0 }),
             Func::SetOpenState => self.set_open(on, num(0) != 0.0),
+            Func::ShowBarterMenu if on != 0 && on != self.player_form => {
+                self.effects.push(Effect::Barter { merchant: on, favour: num(0) as i32 });
+            }
             Func::PlayGroup => {
                 if let Some(Code::Word(group) | Code::Text(group)) = raw.first() {
                     self.things.groups.insert(on, group.clone());
@@ -352,6 +383,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bargain_changes_hands_and_the_merchant_restocks_after_three_days() {
+        const CAPS: u32 = 0xF;
+        let mut m = machine();
+        m.give(CAPS, 100);
+        m.give(30, 1);
+        m.restock(2);
+        // Deux achetés, un objet vendu, vingt capsules à payer.
+        m.trade(2, &BTreeMap::from([(7, 2), (30, -1)]), CAPS, 20);
+        assert_eq!((m.player().inventory[&CAPS], m.player().inventory[&7], m.player().inventory.get(&30)), (80, 2, None));
+        assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 1), (30, 1), (CAPS, 20)]));
+        m.now.days += 2.9;
+        m.restock(2);
+        assert_eq!(m.content(2, &[]).get(&30), Some(&1));
+        m.now.days += 0.2;
+        m.restock(2);
+        assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 3)]));
+        m.call_things(Func::ShowBarterMenu, 5, &[Value::Number(-50.0)], &[]);
+        assert_eq!(m.drain_effects(), [Effect::Barter { merchant: 5, favour: -50 }]);
+    }
+
+    #[test]
     fn a_container_is_filled_once_and_survives_a_save() {
         let mut m = machine();
         assert_eq!(m.take_from(2, 7, 2), 2);
@@ -359,6 +411,9 @@ mod tests {
         assert!(m.content(2, &[]).is_empty());
         assert_eq!(m.put_into(2, 7, 99), 3);
         let text = serde_json::to_string(&m.snapshot()).unwrap();
+        // Une partie d'avant les marchands ne connaît pas leurs livraisons.
+        let text = text.replace("\"stocked\":{},", "");
+        assert!(!text.contains("stocked"));
         let mut again = machine();
         again.restore(serde_json::from_str(&text).unwrap());
         assert_eq!(again.content(2, &[]).get(&7), Some(&3));
