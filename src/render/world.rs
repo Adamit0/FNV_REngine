@@ -3973,9 +3973,10 @@ pub fn load_world(
             if stone {
                 rocks::split(renderer, &mut group);
             }
-            match glass {
-                Some(_) => renderer.add_glass(group, super::windows::triangles(sub)),
-                None => renderer.add_group(group),
+            match (glass, super::dust::matter(&sub.material)) {
+                (Some(_), _) => renderer.add_glass(group, super::windows::triangles(sub)),
+                (None, Some(matter)) => renderer.add_dust(group, matter),
+                (None, None) => renderer.add_group(group),
             }
             renderer.trace_groups(from, number, part, sway);
         }

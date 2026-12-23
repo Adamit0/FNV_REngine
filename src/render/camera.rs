@@ -207,7 +207,8 @@ pub struct FrameUniform {
     /// Les effets d'image des scripts : `[flou, vision double, flou radial, 1 s'il y en a]`, la
     /// teinte, le voile, puis `[saturation, contraste, luminosité, pivot du contraste]`. Voir [`Self::set_grade`].
     pub grade: [[f32; 4]; 4],
-    /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme).
+    /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme), y > 0 s'il y a
+    /// de la poussière en volume à composer.
     pub materials: [f32; 4],
     /// x = intensité du flou derrière le verre de pause.
     pub menu: [f32; 4],

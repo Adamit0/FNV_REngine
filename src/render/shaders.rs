@@ -2234,6 +2234,7 @@ pub const COMPOSITE_SHADER: &str = r#"
 @group(1) @binding(2) var t_ao: texture_2d<f32>;
 @group(1) @binding(3) var t_skin_depth: texture_depth_2d;
 @group(1) @binding(4) var t_air: texture_2d<f32>;
+@group(1) @binding(5) var t_dust: texture_2d<f32>;
 
 // L'air est calculé à demi-taille : des neuf voisins, on garde ceux qui sont à la même distance. Neuf
 // plutôt que quatre, parce que le bruit des pas s'équilibre sur trois pixels de côté.
@@ -2252,6 +2253,28 @@ fn lit_air(coord: vec2<i32>) -> vec3<f32> {
         sum += vec4<f32>(texel.rgb, 1.0) * weight;
     }
     return sum.rgb / sum.w;
+}
+
+// La poussière en volume, de la même façon. Son alpha est ce qui reste du décor : la distance se relit
+// donc dans la profondeur, au pixel d'où est parti chaque regard.
+fn volume_dust(coord: vec2<i32>) -> vec4<f32> {
+    let depth = min(linear_depth(textureLoad(t_skin_depth, coord, 0)), 60000.0);
+    let p = (vec2<f32>(coord) - 1.0) * 0.5;
+    let base = vec2<i32>(round(p));
+    let f = p - round(p);
+    let last = vec2<i32>(textureDimensions(t_dust)) - 1;
+    let edge = vec2<i32>(textureDimensions(t_skin_depth)) - 1;
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let texel = clamp(base + vec2<i32>(k % 3, k / 3) - 1, vec2<i32>(0), last);
+        let there = min(linear_depth(textureLoad(t_skin_depth, min(texel * 2 + 1, edge), 0)), 60000.0);
+        let w = 1.5 - abs(vec2<f32>(f32(k % 3), f32(k / 3)) - 1.0 - f);
+        let weight = w.x * w.y / (0.02 + abs(there - depth) / depth);
+        sum += textureLoad(t_dust, texel, 0) * weight;
+        total += weight;
+    }
+    return sum / total;
 }
 
 // Diffusion en espace écran sur les seuls pixels de peau proches. Le rayon
@@ -2301,6 +2324,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         rgb = diffuse_skin(coord, scene, unfold_normal(surface.xy));
     }
     rgb *= 1.0 - share * (1.0 - ao);
+    if (frame.materials.y > 0.0) {
+        let dust = volume_dust(coord);
+        rgb = rgb * dust.a + dust.rgb;
+    }
     if (frame.phase.y > 0.0) { rgb += lit_air(coord); }
     if (frame.water[0].w > 0.0) {
         let size = vec2<f32>(textureDimensions(t_scene));
@@ -2618,6 +2645,16 @@ pub fn air_shader() -> String {
         frame_uniform(),
         super::bounce::panes_shader(),
         include_str!("air.wgsl")
+    )
+}
+
+/// La poussière en volume. Voir `render::dust`.
+pub fn dust_shader() -> String {
+    use super::dust::{CLOUDS, GRIDS, HEIGHT};
+    format!(
+        "{}{POST_PRELUDE}const SUN_GAIN: f32 = {SUN_GAIN};\nconst CLOUDS: i32 = {CLOUDS};\nconst GRIDS: f32 = {GRIDS}.0;\nconst GRID_HEIGHT: f32 = {HEIGHT}.0;\n{}",
+        frame_uniform(),
+        include_str!("dust.wgsl")
     )
 }
 

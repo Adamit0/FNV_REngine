@@ -4,6 +4,7 @@ pub mod camera;
 pub mod effects;
 mod air;
 mod bounce;
+mod dust;
 mod eyes;
 pub mod fixtures;
 pub mod face;
@@ -357,6 +358,8 @@ struct DrawGroup {
     unlit: bool,
     /// Nappe de poussière ou faisceau : voir [`veils`].
     veil: bool,
+    /// Des nappes montrées en volume, et qu'on ne dessine donc pas : voir [`dust`].
+    cloud: Option<dust::Cloud>,
     eye_point: Option<[f32; 3]>,
     /// Boîte des sommets d'un emplacement de casting, dans le repère du modèle : ce qui cadre
     /// l'ombre que les lampes lui font porter.
@@ -1068,7 +1071,7 @@ impl Post {
         let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
         let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
         let composite_layout =
-            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color)]);
+            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color), read(5, color)]);
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
             layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
@@ -1203,6 +1206,8 @@ struct Targets {
     composite_bind: wgpu::BindGroup,
     /// L'air éclairé, à demi-taille, et la profondeur qu'il lit.
     air: (wgpu::TextureView, wgpu::BindGroup),
+    /// La poussière en volume, à demi-taille elle aussi.
+    dust: (wgpu::TextureView, wgpu::BindGroup),
     /// Un groupe par source possible du bloom : l'image en tête, puis chaque étage. La descente
     /// lit le rang `n` pour écrire le `n + 1`, la remontée fait le trajet inverse.
     bloom_bind: Vec<wgpu::BindGroup>,
@@ -1279,7 +1284,7 @@ impl Through {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, air: &air::Air, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
+    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, air: &air::Air, dust: &dust::Dust, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
@@ -1307,6 +1312,7 @@ impl Targets {
         water.watched = temporal.enabled;
         let surface = make("Surfaces", SURFACE_FORMAT);
         let (air_view, air_bind) = air.target(device, width, height, &depth);
+        let (dust_view, dust_bind) = dust.target(device, width, height, &depth);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
 
         // Les étages s'arrêtent avant de devenir dégénérés : sous huit pixels de côté, le motif
@@ -1401,8 +1407,9 @@ impl Targets {
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
                 bind("Débruitage Y", &post.blur_layout, &[&depth, &surface, &occlusion[1]]),
             ],
-            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth, &air_view]),
+            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth, &air_view, &dust_view]),
             air: (air_view, air_bind),
+            dust: (dust_view, dust_bind),
             tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
             bloom_bind,
             layers: Layers { water, depth, scene, surface },
@@ -1531,6 +1538,8 @@ pub struct Renderer {
     bounce: bounce::Bounce,
     /// Les rayons de soleil. Voir [`air`].
     air: air::Air,
+    /// La poussière en volume. Voir [`dust`].
+    dust: dust::Dust,
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
@@ -1855,6 +1864,7 @@ impl Renderer {
 
         let post = Post::new(&device, &camera_bind_group_layout, config.format);
         let air = air::Air::new(&device, &camera_bind_group_layout, &shadows.read_layout);
+        let dust = dust::Dust::new(&device, &camera_bind_group_layout, &shadows.read_layout);
 
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Eau"),
@@ -1926,6 +1936,7 @@ impl Renderer {
             lamp_shadows: true,
             open_air: true,
             air,
+            dust,
             bounce,
             post,
             temporal,
@@ -2243,6 +2254,7 @@ impl Renderer {
         let mut uniform = self.frame_uniform(&self.camera, &self.atmosphere, &self.lights, self.here, shadows);
         uniform.menu[0] = self.interface.pause_blur;
         self.write_air(&mut uniform);
+        uniform.materials[1] = f32::from(self.dust_shows());
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
             // celle qu'elle aurait eue là-bas.
@@ -2341,7 +2353,7 @@ impl Renderer {
     // Même traitement pour la fenêtre, les captures et la mesure hors écran.
     // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
     fn make_targets(&self, width: u32, height: u32) -> Targets {
-        Targets::new(&self.device, &self.post, &self.temporal, &self.air, self.scale, width, height)
+        Targets::new(&self.device, &self.post, &self.temporal, &self.air, &self.dust, self.scale, width, height)
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -2368,6 +2380,7 @@ impl Renderer {
         self.meshes.clear();
         self.animated.clear();
         self.rocks.clear();
+        self.dust.clear();
         self.effects.bursts.clear();
         self.water = water::Levels::default();
         self.ground_patterns.clear();
@@ -2516,6 +2529,7 @@ impl Renderer {
             alpha_tested: instances[0].alpha_threshold > 0.0,
             unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
             veil,
+            cloud: None,
             eye_point: None,
             bounds: [[0.0; 3]; 2],
             origin: None,
@@ -2602,6 +2616,7 @@ impl Renderer {
                 alpha_tested: true,
                 unlit: false,
                 veil: false,
+                cloud: None,
                 eye_point: None,
                 bounds: [[0.0; 3]; 2],
                 origin: None,
@@ -3254,6 +3269,7 @@ impl Renderer {
         self.effects.prepare(&self.camera, &self.queue);
         let dt = self.eyes.elapsed(self.elapsed);
         self.visible_scratch.clear();
+        self.dust.unsee();
         for list in &mut self.drawn_groups {
             list.clear();
         }
@@ -3360,6 +3376,15 @@ impl Renderer {
                 self.visible_scratch.extend_from_slice(&group.instances[..group.active]);
             }
 
+            // Des vitres d'une pièce, la poussière du dehors ne se voit pas : la passe suit l'œil d'ici.
+            if let Some(cloud) = group.cloud {
+                for instance in self.visible_scratch.drain(start as usize..).filter(|_| group.location == here) {
+                    self.dust.see(cloud, &instance, eye);
+                }
+                group.ranges = std::array::from_fn(|_| 0..0);
+                continue;
+            }
+
             let end = self.visible_scratch.len() as u32;
             group.ranges[0] = start..end;
             if start != end {
@@ -3447,6 +3472,8 @@ impl Renderer {
                 }
             }
         }
+
+        self.dust.write(&self.queue, &self.camera_buffer);
 
         // Les ombres peuvent recopier plusieurs fois une instance. La taille
         // utile est connue ici, une fois les trois cascades et la vue réunies.
@@ -3860,6 +3887,10 @@ impl Renderer {
         let mut calls = 0;
         if self.air_shows() {
             self.encode_air(encoder, &targets.air.0, &targets.air.1);
+            calls += 1;
+        }
+        if self.dust_shows() {
+            self.encode_dust(encoder, &targets.dust.0, &targets.dust.1);
             calls += 1;
         }
         let composed = targets.history.as_ref().map_or(&targets.image, |history| &history.fresh);
