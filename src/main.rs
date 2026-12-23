@@ -55,6 +55,12 @@
 //!   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
 //! ```
 
+/// wgpu dresse à chaque passe des tables de plusieurs centaines de Kio et les jette aussitôt. Le tas de
+/// Windows rend ces pages au système et les redemande à la passe suivante : la moitié du temps
+/// d'encodage. Celui-ci les garde.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod acting;
 mod brawl;
 mod chatter;
@@ -3552,6 +3558,23 @@ impl App {
         }
     }
 
+    /// Chronomètre ce que le processeur fait d'une image avant de la dessiner : le jeu, puis
+    /// l'interface. `Renderer::frame_time` mesure le reste.
+    fn time_game(&mut self, frames: u32) {
+        const STEP: f32 = 1.0 / 60.0;
+        let mut costs = [0.0f64; 2];
+        for _ in 0..frames {
+            let start = std::time::Instant::now();
+            self.frame(STEP);
+            let played = std::time::Instant::now();
+            self.refresh_interface();
+            costs[0] += (played - start).as_secs_f64();
+            costs[1] += played.elapsed().as_secs_f64();
+        }
+        let [play, interface] = costs.map(|cost| cost * 1000.0 / f64::from(frames));
+        println!("[Mesure] Temps en ms/image, jeu {play:.3}, interface {interface:.3}.");
+    }
+
     /// Enregistre `count` images de jeu successives, `nom_000.png` et suivantes. Une capture seule
     /// ne montre ni traînée ni scintillement : il faut les voir s'enchaîner.
     fn film(&mut self, path: &std::path::Path, count: u32, turn: f32, walk: f32) {
@@ -4357,6 +4380,9 @@ impl ApplicationHandler for App {
                     Some((count, turn, walk)) => self.film(&path, count, turn, walk),
                     None => command_result(save_screenshot(renderer, &path, self.opts.size)),
                 }
+            }
+            if let Some(frames) = self.opts.bench {
+                self.time_game(frames);
             }
             if let (Some(frames), Some(renderer)) = (self.opts.bench, self.renderer.as_mut()) {
                 let average = command_result(renderer.frame_time(frames, self.opts.size.0, self.opts.size.1));

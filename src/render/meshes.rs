@@ -1,0 +1,150 @@
+//! La géométrie du décor, rangée dans quelques grands tampons.
+//!
+//! La Mojave entière fait 26 115 lots. Avec deux tampons chacun, wgpu en suivait plus de 50 000, et
+//! il dresse à **chaque passe** une table de la longueur du total, dessiné ou non. Au-delà de 512 Kio
+//! Windows réserve puis rend cette table page par page : l'encodage d'une image prenait 51 ms à Primm
+//! avec les modèles arrondis, 15 sans. Les pages ramènent ce total à quelques dizaines.
+
+use std::sync::Arc;
+
+use super::DrawGroup;
+use super::shaders::ModelVertex;
+
+/// Taille d'une page. Une pièce close n'en remplit pas une, et sa suite sert à la pièce suivante.
+const PAGE: u64 = 32 << 20;
+const STRIDE: u64 = std::mem::size_of::<ModelVertex>() as u64;
+// Ce que wgpu exige de toute écriture.
+const _: () = assert!(STRIDE % 4 == 0);
+
+/// Les sommets ou les indices d'un lot : un morceau de page, ou un tampon à lui s'il se déforme.
+#[derive(Clone)]
+pub(super) struct Piece {
+    page: Arc<wgpu::Buffer>,
+    start: u64,
+}
+
+impl Piece {
+    pub fn own(buffer: wgpu::Buffer) -> Self {
+        Self { page: Arc::new(buffer), start: 0 }
+    }
+
+    /// Pour les passes qui lisent un second tampon par sommet : le décalage d'une page n'y vaudrait
+    /// rien, il faut lier le morceau lui-même.
+    pub fn slice(&self) -> wgpu::BufferSlice<'_> {
+        self.page.slice(self.start..)
+    }
+
+    /// Le tampon d'un lot qui se déforme, et qu'il est donc seul à lire.
+    pub fn own_mut(&mut self) -> &mut wgpu::Buffer {
+        Arc::get_mut(&mut self.page).expect("un lot déformé ne partage pas sa géométrie")
+    }
+}
+
+struct Page {
+    buffer: Arc<wgpu::Buffer>,
+    used: u64,
+    /// Encore ouverte à l'écriture directe : la carte ne doit pas la lire.
+    mapped: bool,
+}
+
+struct Shelf {
+    label: &'static str,
+    usage: wgpu::BufferUsages,
+    /// Un morceau commence sur un multiple de la taille d'un élément, pour se désigner par le rang
+    /// de son premier, et de huit octets, ce qu'exige l'écriture directe.
+    align: u64,
+    page: Option<Page>,
+}
+
+impl Shelf {
+    fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> Piece {
+        let need = bytes.len() as u64;
+        if self.page.as_ref().is_none_or(|page| page.used + need > page.buffer.size()) {
+            self.seal();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: PAGE.max(need).next_multiple_of(8),
+                usage: self.usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            });
+            self.page = Some(Page { buffer: Arc::new(buffer), used: 0, mapped: true });
+        }
+        let page = self.page.as_mut().expect("ouverte à l'instant");
+        let start = page.used;
+        if need > 0 {
+            match page.mapped {
+                true => page.buffer.slice(start..start + need).get_mapped_range_mut().copy_from_slice(bytes),
+                false => queue.write_buffer(&page.buffer, start, bytes),
+            }
+        }
+        page.used = (start + need).next_multiple_of(self.align);
+        Piece { page: page.buffer.clone(), start }
+    }
+
+    fn seal(&mut self) {
+        if let Some(page) = self.page.as_mut().filter(|page| page.mapped) {
+            page.buffer.unmap();
+            page.mapped = false;
+        }
+    }
+}
+
+/// Où se range la géométrie de ce qui se charge. Une page disparaît avec le dernier lot qui la lit.
+pub(super) struct Meshes {
+    vertices: Shelf,
+    indices: Shelf,
+}
+
+impl Meshes {
+    pub fn new() -> Self {
+        let align = if STRIDE % 8 == 0 { STRIDE } else { 2 * STRIDE };
+        Self {
+            vertices: Shelf { label: "Sommets du décor", usage: wgpu::BufferUsages::VERTEX, align, page: None },
+            indices: Shelf { label: "Indices du décor", usage: wgpu::BufferUsages::INDEX, align: 8, page: None },
+        }
+    }
+
+    pub fn vertices(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, vertices: &[ModelVertex]) -> Piece {
+        self.vertices.put(device, queue, bytemuck::cast_slice(vertices))
+    }
+
+    pub fn indices(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, indices: &[u32]) -> Piece {
+        self.indices.put(device, queue, bytemuck::cast_slice(indices))
+    }
+
+    /// À appeler avant tout dessin : ce qui vient d'être écrit devient lisible par la carte.
+    pub fn seal(&mut self) {
+        self.vertices.seal();
+        self.indices.seal();
+    }
+
+    /// La scène s'en va, ses pages avec elle.
+    pub fn clear(&mut self) {
+        self.seal();
+        (self.vertices.page, self.indices.page) = (None, None);
+    }
+}
+
+/// Les pages liées dans une passe. Des lots voisins partagent presque toujours les leurs.
+#[derive(Default)]
+pub(super) struct Bound<'a> {
+    vertices: Option<&'a wgpu::Buffer>,
+    indices: Option<&'a wgpu::Buffer>,
+}
+
+impl DrawGroup {
+    pub(super) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, instances: std::ops::Range<u32>) {
+        let (vertices, indices): (&'a wgpu::Buffer, &'a wgpu::Buffer) = (&self.vertex_buffer.page, &self.index_buffer.page);
+        if !bound.vertices.is_some_and(|old| std::ptr::eq(old, vertices)) {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            bound.vertices = Some(vertices);
+        }
+        if !bound.indices.is_some_and(|old| std::ptr::eq(old, indices)) {
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            bound.indices = Some(indices);
+        }
+        let first = (self.index_buffer.start / 4) as u32;
+        let base = (self.vertex_buffer.start / STRIDE) as i32;
+        pass.draw_indexed(first..first + self.num_indices, base, instances);
+    }
+}

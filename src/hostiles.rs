@@ -144,17 +144,19 @@ impl App {
         let origin = if self.player.mode == Mode::God { eye } else { self.player.feet };
         let bearing = |p: [f32; 3]| (p[0] - origin[0]).atan2(p[1] - origin[1]).to_degrees();
         for &(actor, feet) in residents {
-            if self.hidden.contains(&actor) || !machine.can_target(actor) { continue; }
-            let attacking = machine.combat_target(actor) == Some(machine.player_form());
-            if !attacking && !machine.hostile_to_player(actor) { continue; }
-            if attacking && distance(eye, feet) < SIGHT {
-                markers.hostile(bearing(feet));
-            }
+            // La position d'abord : elle écarte presque tout le Mojave, alors que l'hostilité se lit
+            // dans les factions des deux camps. À l'envers, ce parcours coûtait dix millisecondes.
+            let near = distance(eye, feet) < SIGHT;
             let offset = [feet[0] - eye[0], feet[1] - eye[1], feet[2] + EYE - eye[2]];
             let along = (0..3).map(|k| offset[k] * forward[k]).sum::<f32>();
-            if along <= 0. || along >= nearest { continue; }
             let at = std::array::from_fn(|k| eye[k] + forward[k] * along);
-            if flat(at, feet) <= 24. && (at[2] - feet[2] - EYE).abs() <= EYE && self.in_sight(eye, at) {
+            let aimed = along > 0. && along < nearest && flat(at, feet) <= 24. && (at[2] - feet[2] - EYE).abs() <= EYE;
+            if !near && !aimed || self.hidden.contains(&actor) || !machine.can_target(actor) { continue; }
+            let attacking = machine.combat_target(actor) == Some(machine.player_form());
+            if attacking && near {
+                markers.hostile(bearing(feet));
+            }
+            if aimed && (attacking || machine.hostile_to_player(actor)) && self.in_sight(eye, at) {
                 target = Some(actor);
                 nearest = along;
             }

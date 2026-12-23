@@ -462,12 +462,12 @@ impl Renderer {
             pass.set_vertex_buffer(2, temporal.pairs.slice(..));
             for (draw, group) in temporal.draws(&self.groups) {
                 let before = match temporal.shapes.get(&draw.group).filter(|_| draw.deformed) {
-                    Some(shape) => &shape.before,
-                    None => &group.vertex_buffer,
+                    Some(shape) => shape.before.slice(..),
+                    None => group.vertex_buffer.slice(),
                 };
-                pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, before.slice(..));
-                pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, group.vertex_buffer.slice());
+                pass.set_vertex_buffer(1, before);
+                pass.set_index_buffer(group.index_buffer.slice(), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..group.num_indices, 0, draw.instances.clone());
                 calls += 1;
             }

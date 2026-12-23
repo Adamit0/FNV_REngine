@@ -828,6 +828,7 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.shadows.lamps.instances.slice(..));
         let mut current: Option<*const wgpu::RenderPipeline> = None;
         let mut texture = std::ptr::null();
+        let mut bound = super::meshes::Bound::default();
         for draw in draws {
             let group = &self.groups[draw.group as usize];
             let wanted = pipeline(group.alpha_tested);
@@ -840,9 +841,7 @@ impl Renderer {
                 pass.set_bind_group(1, group.texture.as_ref(), &[]);
                 texture = Arc::as_ptr(&group.texture);
             }
-            pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
-            pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..group.num_indices, 0, draw.range.clone());
+            group.draw(pass, &mut bound, draw.range.clone());
         }
         draws.len() as u32
     }

@@ -258,18 +258,10 @@ impl Renderer {
         let mut changed = false;
         let done = models.job.take(budget, |refined| {
             for (part, near, vertices, indices) in refined.groups {
-                let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Vertex Buffer"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+                let vertices = self.meshes.vertices(&self.device, &self.queue, &vertices);
                 let count = indices.len() as u32;
-                let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Index Buffer"),
-                    contents: bytemuck::cast_slice(&indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                fresh.insert((refined.model as u32, part, near), (vertices, Arc::new(indices), count));
+                let indices = self.meshes.indices(&self.device, &self.queue, &indices);
+                fresh.insert((refined.model as u32, part, near), (vertices, indices, count));
             }
             if let Some(cast) = cast.as_deref_mut() {
                 changed |= cast.reshape(refined.model, refined.shapes);

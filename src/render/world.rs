@@ -910,6 +910,8 @@ pub struct Cast {
     footfalls: Vec<([f32; 3], animator::Footfall)>,
     /// [`Cast::sync`] est déjà passé une fois.
     synced: bool,
+    /// À qui le tour, parmi les habitants trop loin pour être suivis à chaque image.
+    round: usize,
     /// Une entrée par référence, même quand deux habitants portent le même modèle.
     complexions: Vec<super::skin::Complexion>,
     /// Tous les morceaux de corps rencontrés, sans doublon.
@@ -1887,6 +1889,7 @@ impl Cast {
             dirty: true,
             footfalls: Vec::new(),
             synced: false,
+            round: 0,
             morgue: Default::default(),
             complexions: vec![super::skin::Complexion::healthy(); crowd.people().len()],
             parts,
@@ -2067,9 +2070,16 @@ impl Cast {
         // La première fois, chaque statue qui n'est pas debout est remise à sa place : celles des
         // désactivés au départ ont été posées au chargement comme les autres.
         let first = !std::mem::replace(&mut self.synced, true);
+        let eye = renderer.camera().position;
+        self.round = (self.round + 1) % FAR_ROUND;
         for person in 0..self.crowd.people().len() {
-            let reference = self.crowd.people()[person].reference;
+            let who = &self.crowd.people()[person];
+            let reference = who.reference;
             if reference == 0 {
+                continue;
+            }
+            // Le Mojave a sept cents habitants. Ceux qu'on ne distingue pas passent à tour de rôle.
+            if !first && person % FAR_ROUND != self.round && super::distance2(who.position, eye) > FAR_AWAY * FAR_AWAY {
                 continue;
             }
             self.complexions[person].health = health(reference);
@@ -2096,6 +2106,11 @@ impl Cast {
         changed
     }
 }
+
+/// Un habitant lointain est revu une image sur seize, soit quatre fois par seconde au moins.
+const FAR_ROUND: usize = 16;
+/// Trois cellules.
+const FAR_AWAY: f32 = 3.0 * crate::formats::esm::CELL_SIZE;
 
 /// Où poser une instance d'un modèle : sa position, ses trois angles d'Euler, son échelle.
 pub(super) type Placement = ([f32; 3], [f32; 3], f32);

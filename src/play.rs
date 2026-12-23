@@ -1289,7 +1289,12 @@ impl App {
         let mut best: Option<(f32, u32, ResidentAction)> = None;
         let residents = self.residents();
         self.aim_hostile(eye, forward, &residents);
+        // Personne n'est à portée de voix si ses pieds sont à plus d'une portée et d'une taille.
+        let far = (limit + HEAD + 45.0).powi(2);
         for (reference, position) in residents {
+            if (0..3).map(|a| (position[a] - eye[a]).powi(2)).sum::<f32>() > far {
+                continue;
+            }
             if self.hidden.contains(&reference) || !self.scene.machine.is_present(reference) {
                 continue;
             }

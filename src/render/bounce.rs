@@ -29,6 +29,7 @@
 //! Les directions sont les mêmes pour toutes les sondes et à toutes les passes : rien ne grouille.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rayon::prelude::*;
@@ -68,6 +69,8 @@ const STAGE: f32 = 9000.0;
 const STRAY: f32 = 1500.0;
 /// Passes après un changement : la première donne un rebond, les suivantes les autres.
 const SETTLE: u32 = 4;
+/// Une porte qui s'ouvre n'attend pas sa lumière plus longtemps.
+const LONGEST_REST: Duration = Duration::from_millis(400);
 /// Part de la nouvelle passe dans l'image : le reste vient de la précédente, et aucun changement
 /// ne se voit d'un coup.
 const FRESH: f32 = 0.5;
@@ -469,6 +472,9 @@ pub(super) struct Bounce {
     /// La lumière et les grilles de la dernière passe demandée, et combien il en reste à faire.
     asked: Option<(Light, [Lattice; LEVELS])>,
     left: u32,
+    /// Départ de la passe en cours, et fin du repos qui suit la précédente.
+    sent: Instant,
+    rest: Instant,
 }
 
 impl Bounce {
@@ -534,6 +540,8 @@ impl Bounce {
             stage: None,
             asked: None,
             left: 0,
+            sent: Instant::now(),
+            rest: Instant::now(),
         }
     }
 
@@ -584,6 +592,10 @@ impl Bounce {
         };
         let Some(field) = result else { return };
         self.busy = false;
+        // Le soleil avance sans cesse : dehors, les passes s'enchaînaient et tenaient cinq cœurs à
+        // plein régime, au détriment de l'image. Autant de repos que de travail suffit à le suivre.
+        let now = Instant::now();
+        self.rest = now + now.duration_since(self.sent).min(LONGEST_REST);
         // Une passe lancée pour un lieu qu'on a quitté.
         if self.stage.as_ref().is_none_or(|stage| stage.0 != field.place) {
             return;
@@ -652,6 +664,7 @@ impl Bounce {
         if self.jobs.send(job).is_ok() {
             self.left -= 1;
             self.busy = true;
+            self.sent = Instant::now();
         }
     }
 }
@@ -671,6 +684,9 @@ impl Renderer {
             return;
         }
         let arrived = self.bounce.field.as_ref().is_none_or(|field| field.place != place);
+        if !arrived && Instant::now() < self.bounce.rest {
+            return;
+        }
         let revision = solid.revision();
         let kept = self.bounce.stage.as_ref().is_some_and(|(p, r, centre, _)| {
             *p == place && *r == revision && (0..3).all(|a| (centre[a] - eye[a]).abs() < STRAY)

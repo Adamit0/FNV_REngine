@@ -162,9 +162,9 @@ impl Highlight {
             if range.is_empty() {
                 continue;
             }
-            pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(0, group.vertex_buffer.slice());
             pass.set_vertex_buffer(2, buffer.slice(offset..));
-            pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(group.index_buffer.slice(), wgpu::IndexFormat::Uint32);
             stats.draw_calls += 1;
             stats.triangles += (group.num_indices / 3) * range.len() as u32;
             pass.draw_indexed(0..group.num_indices, 0, range);

@@ -10,6 +10,7 @@ pub mod face;
 mod indices;
 mod lamps;
 mod materials;
+mod meshes;
 mod night;
 mod offscreen;
 mod rocks;
@@ -315,11 +316,29 @@ fn a_room_selects_only_its_own_groups_in_drawing_order() {
     assert_eq!(location_range(&groups, 2, |g| g.0), 3..5);
 }
 
+/// Une grappe, réduite à ce qui l'écarte de loin.
+///
+/// Les 26 115 lots de la Mojave tiennent 73 000 grappes, éparpillées en mémoire avec eux. Les visiter
+/// tous coûtait six millisecondes par image, presque entièrement pour constater qu'ils sont trop loin.
+/// À la suite dans un seul tableau, elles se balaient d'un trait.
+struct Reach {
+    center: [f32; 3],
+    /// Distance au-delà de laquelle rien de la grappe ne se dessine ni ne porte d'ombre.
+    limit: f32,
+    group: u32,
+}
+
+/// Un lot à examiner, et la part de `Renderer::at_reach` qui liste ses grappes.
+struct Visit {
+    group: u32,
+    clusters: std::ops::Range<u32>,
+}
+
 /// Un lot instancié résident sur le GPU.
 struct DrawGroup {
-    vertex_buffer: wgpu::Buffer,
+    vertex_buffer: meshes::Piece,
     fabric: Option<Box<FabricBuffer>>,
-    index_buffer: Arc<wgpu::Buffer>,
+    index_buffer: meshes::Piece,
     num_indices: u32,
     texture: Arc<wgpu::BindGroup>,
     blend: BlendMode,
@@ -378,6 +397,8 @@ struct DrawGroup {
     panes: std::ops::Range<u32>,
     /// Simulation qui réécrit `instances` à chaque image, pour les lots de particules.
     particles: Option<ParticleSystem>,
+    /// Temps que doit encore vivre un système lointain, qu'on n'avance pas à chaque image.
+    owed: f32,
     /// Contrôleurs du lot, et l'instant où en est sa lecture.
     animation: SubMeshAnimation,
     time: f32,
@@ -424,6 +445,9 @@ struct Cluster {
 /// Nombre maximal d'instances par grappe. Au-delà, le rejet groupé devient trop grossier : une
 /// seule instance visible obligerait à examiner tout le paquet.
 const CLUSTER_MAX_INSTANCES: usize = 64;
+
+/// En deçà, une particule bouge à chaque image. Deux cellules : une fumée y fait un doigt à bout de bras.
+const PARTICLES_NEAR: f32 = 2.0 * crate::formats::esm::CELL_SIZE;
 
 /// Étendue maximale d'une grappe, en unités du jeu (quatre cellules).
 ///
@@ -557,6 +581,12 @@ fn piece_fade(from: f32, center: f32, radius: f32) -> Option<f32> {
 }
 
 impl DrawGroup {
+    /// Le lot n'est de rien dans l'image qui se prépare.
+    fn unsee(&mut self) {
+        self.ranges = std::array::from_fn(|_| 0..0);
+        self.panes = 0..0;
+    }
+
     // Seuls les rochers ont deux relais successifs. Le premier, vers le maillage
     // d'origine, est beaucoup plus court que celui du LOD à l'horizon.
     fn entry_band(&self) -> f32 {
@@ -1436,7 +1466,19 @@ pub struct Renderer {
     camera_bind_group: wgpu::BindGroup,
 
     groups: Vec<DrawGroup>,
-    ground_patterns: Vec<indices::Pattern<wgpu::Buffer>>,
+    /// Toutes les grappes de la scène, dans l'ordre des lots. Voir [`Reach`].
+    reaches: Vec<Reach>,
+    /// Où commencent celles de chaque lot, et la fin en dernier.
+    first_reach: Vec<u32>,
+    /// Compte les pas de simulation, pour les systèmes lointains qui n'en suivent qu'une part.
+    beat: usize,
+    /// Les lots examinés à la dernière image : les seuls dont les plages ne sont pas vides.
+    visited: Vec<Visit>,
+    /// Leurs grappes à portée, bout à bout.
+    at_reach: Vec<u32>,
+    /// La géométrie de tous les lots qui ne se déforment pas.
+    meshes: meshes::Meshes,
+    ground_patterns: Vec<indices::Pattern<meshes::Piece>>,
     /// Le lieu où se tient le joueur : seuls les lots qui en font partie sont dessinés.
     ///
     /// Les 388 cellules closes du jeu partagent un repère et s'y chevauchent — il ne s'agit donc
@@ -1856,6 +1898,12 @@ impl Renderer {
             camera_buffer,
             camera_bind_group,
             groups: Vec::new(),
+            reaches: Vec::new(),
+            first_reach: Vec::new(),
+            visited: Vec::new(),
+            at_reach: Vec::new(),
+            beat: 0,
+            meshes: meshes::Meshes::new(),
             ground_patterns: Vec::new(),
             here: 0,
             mobile: Vec::new(),
@@ -2310,6 +2358,10 @@ impl Renderer {
     pub fn clear_scene(&mut self) {
         self.close_windows();
         self.groups.clear();
+        self.reaches.clear();
+        self.first_reach.clear();
+        self.visited.clear();
+        self.meshes.clear();
         self.animated.clear();
         self.rocks.clear();
         self.effects.bursts.clear();
@@ -2414,25 +2466,20 @@ impl Renderer {
             buf.pose(source, time);
             buf
         });
-        let mut usage = wgpu::BufferUsages::VERTEX;
-        if fabric.is_some() {
-            usage |= wgpu::BufferUsages::COPY_DST;
-        }
-        let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Vertex Buffer"),
-            contents: bytemuck::cast_slice(fabric.as_ref().map_or(&vertices, |f| &f.vertices)),
-            usage,
-        });
+        let vertex_buffer = match &fabric {
+            Some(fabric) => meshes::Piece::own(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Vertex Buffer"),
+                contents: bytemuck::cast_slice(&fabric.vertices),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            })),
+            None => self.meshes.vertices(&self.device, &self.queue, &vertices),
+        };
         let num_indices = upload.indices.len() as u32;
-        let create = |indices: &[u32]| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Index Buffer"),
-            contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let mut create = |indices: &[u32]| self.meshes.indices(&self.device, &self.queue, indices);
         let index_buffer = if upload.layer == Layer::Solid && instances[0].flags & shaders::MATERIAL_GROUND != 0 {
-            indices::ground_buffer(&mut self.ground_patterns, upload.indices, create)
+            indices::ground_buffer(&mut self.ground_patterns, upload.indices, create).as_ref().clone()
         } else {
-            Arc::new(create(&upload.indices))
+            create(&upload.indices)
         };
 
         // Après le regroupement, qui réordonne les instances : les matrices d'origine doivent
@@ -2470,6 +2517,7 @@ impl Renderer {
             glass: None,
             panes: 0..0,
             particles: upload.particles,
+            owed: 0.0,
             // Deux exemplaires du même effet ne doivent pas jouer la même image au même
             // instant : on décale la lecture d'après la position, ce qui reste déterministe
             // (deux exécutions donnent la même scène) tout en désynchronisant les copies.
@@ -2520,11 +2568,11 @@ impl Renderer {
             };
             self.groups.push(DrawGroup {
                 fabric: None,
-                vertex_buffer: empty(
+                vertex_buffer: meshes::Piece::own(empty(
                     "Cast Vertex Buffer",
                     wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                ),
-                index_buffer: Arc::new(empty(
+                )),
+                index_buffer: meshes::Piece::own(empty(
                     "Cast Index Buffer",
                     wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 )),
@@ -2559,6 +2607,7 @@ impl Renderer {
                 glass: None,
                 panes: 0..0,
                 particles: None,
+                owed: 0.0,
                 animation: SubMeshAnimation::default(),
                 time: 0.0,
                 // Un emplacement libre ne porte aucune instance vivante : le culling le saute
@@ -2609,7 +2658,7 @@ impl Renderer {
         Self::write_growing(
             &self.device,
             &self.queue,
-            &mut group.vertex_buffer,
+            group.vertex_buffer.own_mut(),
             "Cast Vertex Buffer",
             wgpu::BufferUsages::VERTEX,
             bytemuck::cast_slice(part.vertices),
@@ -2617,7 +2666,7 @@ impl Renderer {
         Self::write_growing(
             &self.device,
             &self.queue,
-            Arc::get_mut(&mut group.index_buffer).expect("un emplacement animé ne partage pas ses indices"),
+            group.index_buffer.own_mut(),
             "Cast Index Buffer",
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(part.indices),
@@ -2661,8 +2710,8 @@ impl Renderer {
             return;
         }
         let before = group.instances[0].model_matrix;
-        self.temporal.deforming(&self.device, number as usize, &mut group.vertex_buffer, before);
-        self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+        self.temporal.deforming(&self.device, number as usize, group.vertex_buffer.own_mut(), before);
+        self.queue.write_buffer(group.vertex_buffer.own_mut(), 0, bytemuck::cast_slice(vertices));
         // La peau est déformée dans le repère du modèle : elle ne dit pas où le personnage se
         // tient ni de quel côté il regarde, et c'est la matrice qui doit suivre sa marche.
         if let Some(model) = model {
@@ -2743,9 +2792,14 @@ impl Renderer {
             }
             group.instances[instance].model_matrix = model;
             group.instance_spheres[instance] = sphere;
-            let Some(&cluster) = group.cluster_of.get(instance) else { continue };
-            let cluster = &mut group.clusters[cluster as usize];
+            let Some(&of) = group.cluster_of.get(instance) else { continue };
+            let cluster = &mut group.clusters[of as usize];
             *cluster = refreshed_cluster(cluster.range.clone(), &group.instance_spheres);
+            let (center, limit) = (cluster.center, group.visible_to + cluster.radius);
+            let place = self.first_reach.get(number as usize).map(|first| first + of);
+            if let Some(reach) = place.and_then(|place| self.reaches.get_mut(place as usize)) {
+                (reach.center, reach.limit) = (center, limit);
+            }
         }
     }
 
@@ -2807,6 +2861,7 @@ impl Renderer {
         // Le temps de l'image sert aussi à faire dériver la poussière en suspension : il vit dans
         // l'uniforme, donc il faut le réécrire même quand ni la caméra ni le ciel n'ont bougé.
         self.elapsed += dt;
+        self.beat = self.beat.wrapping_add(1);
         self.effects.bursts.advance(dt);
         self.write_camera_uniform();
 
@@ -2827,18 +2882,30 @@ impl Renderer {
             let Some(((right, up), eye)) = seen else { continue };
             if let Some(system) = group.particles.as_mut() {
                 let (center, radius) = group.instance_spheres[0];
-                if group.muted || distance2(center, eye) > (cutoff + radius) * (cutoff + radius) {
+                let away = distance2(center, eye);
+                if group.muted || away > (cutoff + radius) * (cutoff + radius) {
                     continue;
                 }
-                system.step(dt);
+                // De loin, une fumée monte aussi bien une image sur deux ou sur quatre. Chacune a son
+                // tour, pour ne pas les reprendre toutes à la fois.
+                let pace = match away.sqrt() - radius {
+                    d if d < PARTICLES_NEAR => 1,
+                    d if d < 2.0 * PARTICLES_NEAR => 2,
+                    _ => 4,
+                };
+                group.owed += dt;
+                if (self.beat + index) % pace != 0 {
+                    continue;
+                }
+                system.step(std::mem::take(&mut group.owed));
                 group.active = system.write_instances(right, up, &mut group.instances);
             }
             if !group.animation.is_empty() {
                 group.time += dt;
                 if let (Some(buf), Some(fabric)) = (&mut group.fabric, &group.animation.fabric) {
                     buf.pose(fabric, group.time);
-                    self.temporal.deforming(&self.device, index, &mut group.vertex_buffer, [[0.0; 4]; 4]);
-                    self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(&buf.vertices));
+                    self.temporal.deforming(&self.device, index, group.vertex_buffer.own_mut(), [[0.0; 4]; 4]);
+                    self.queue.write_buffer(group.vertex_buffer.own_mut(), 0, bytemuck::cast_slice(&buf.vertices));
                 }
                 let (uv_matrix, uv_offset) = group.animation.uv_transform(group.time);
                 // Une piste d'opacité *remplace* celle du matériau : c'est elle qui décide, et
@@ -2923,6 +2990,7 @@ impl Renderer {
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
         // seul qui touche à l'ordre des lots.
+        self.lay_reaches();
         self.lamps.redraw();
         self.temporal.forget();
         self.mobile.clear();
@@ -2945,6 +3013,51 @@ impl Renderer {
                     self.cast.resize(slot + 1, 0);
                 }
                 self.cast[slot] = number as u32;
+            }
+        }
+    }
+
+    fn lay_reaches(&mut self) {
+        self.reaches.clear();
+        self.first_reach.clear();
+        self.visited.clear();
+        for (number, group) in self.groups.iter_mut().enumerate() {
+            group.unsee();
+            self.first_reach.push(self.reaches.len() as u32);
+            self.reaches.extend(group.clusters.iter().map(|cluster| Reach {
+                center: cluster.center,
+                // Un emplacement de casting change d'occupant, de place et de taille à toute image.
+                limit: if group.cast.is_some() { f32::INFINITY } else { group.visible_to + cluster.radius },
+                group: number as u32,
+            }));
+        }
+        self.first_reach.push(self.reaches.len() as u32);
+    }
+
+    /// Les lots des lieux regardés qui ont quelque chose à portée, dans l'ordre du dessin.
+    fn visit_groups(&mut self, here: [f32; 3], through: Option<[f32; 3]>) {
+        // Des emplacements de casting ont pu s'ajouter depuis le tri.
+        if self.first_reach.len() != self.groups.len() + 1 {
+            self.lay_reaches();
+        }
+        for visit in self.visited.drain(..) {
+            self.groups[visit.group as usize].unsee();
+        }
+        self.at_reach.clear();
+        let other = self.shown().filter(|&place| place != self.here).zip(through);
+        for (place, eye) in std::iter::once((self.here, here)).chain(other) {
+            let groups = self.groups_at(place);
+            let reaches = self.first_reach[groups.start] as usize..self.first_reach[groups.end] as usize;
+            for (rank, reach) in reaches.clone().zip(&self.reaches[reaches]) {
+                if self.culling_enabled && distance2(reach.center, eye) > reach.limit * reach.limit {
+                    continue;
+                }
+                let place = self.at_reach.len() as u32;
+                self.at_reach.push(rank as u32 - self.first_reach[reach.group as usize]);
+                match self.visited.last_mut() {
+                    Some(last) if last.group == reach.group => last.clusters.end = place + 1,
+                    _ => self.visited.push(Visit { group: reach.group, clusters: place..place + 1 }),
+                }
             }
         }
     }
@@ -3105,6 +3218,7 @@ impl Renderer {
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
     fn cull_and_upload_instances(&mut self) {
+        self.meshes.seal();
         self.update_textures(false);
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
@@ -3122,6 +3236,7 @@ impl Renderer {
         if let Some(eye) = if self.here == 0 { Some(inside.1) } else { through.as_ref().map(|t| t.1) } {
             self.rocks.update(&self.queue, eye);
         }
+        self.visit_groups(inside.1, through.as_ref().map(|t| t.1));
         let shadows = &self.shadow_frame;
         self.effects.prepare(&self.camera, &self.queue);
         let dt = self.eyes.elapsed(self.elapsed);
@@ -3132,7 +3247,9 @@ impl Renderer {
 
         let mut drawn = 0u32;
         let (here, shown) = (self.here, self.shown());
-        for index in self.viewed_groups() {
+        for visit in &self.visited {
+            let index = visit.group as usize;
+            let at_reach = &self.at_reach[visit.clusters.start as usize..visit.clusters.end as usize];
             let group = &mut self.groups[index];
             let start = self.visible_scratch.len() as u32;
 
@@ -3159,7 +3276,7 @@ impl Renderer {
                 // absent, soit entier.
                 let solid_until = group.visible_to - group.fade_band;
 
-                for cluster in &group.clusters {
+                for cluster in at_reach.iter().map(|&rank| &group.clusters[rank as usize]) {
                     // Les lots de particules ne remplissent qu'un préfixe de leurs emplacements.
                     let end = cluster.range.end.min(group.active);
                     if cluster.range.start >= end {
@@ -3268,7 +3385,7 @@ impl Renderer {
             for list in &mut self.shadow_scratch {
                 list.clear();
             }
-            for cluster in &group.clusters {
+            for cluster in at_reach.iter().map(|&rank| &group.clusters[rank as usize]) {
                 let last = cluster.range.end.min(group.active);
                 if cluster.range.start >= last {
                     continue;
@@ -3421,6 +3538,7 @@ impl Renderer {
 
             let mut cutout = false;
             let mut started = false;
+            let mut bound = meshes::Bound::default();
             let mut current_texture = std::ptr::null();
             for &index in &self.drawn_groups[1 + slot] {
                 let group = &self.groups[index];
@@ -3441,9 +3559,7 @@ impl Renderer {
                     }
                 }
 
-                pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
-                pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..group.num_indices, 0, range);
+                group.draw(&mut pass, &mut bound, range);
                 calls += 1;
             }
         }
@@ -3595,6 +3711,7 @@ impl Renderer {
         // des triangles.
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
+        let mut bound = meshes::Bound::default();
         // Les vitres en tête : elles sont pleines, et cachent la façade creuse derrière elles.
         let groups = self.drawn_groups[0].iter().map(|&i| &self.groups[i]).filter(|group| group.location == place);
         if let Some(panes) = panes {
@@ -3606,9 +3723,7 @@ impl Renderer {
                 pass.set_bind_group(1, group.texture.as_ref(), &[]);
                 pass.set_bind_group(2, read, &[]);
                 pass.set_bind_group(3, panes, &[]);
-                pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
-                pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..group.num_indices, 0, group.panes.clone());
+                group.draw(&mut pass, &mut bound, group.panes.clone());
                 stats.draw_calls += 1;
                 stats.triangles += (group.num_indices / 3) * group.panes.len() as u32;
             }
@@ -3666,7 +3781,7 @@ impl Renderer {
                             pass.set_scissor_rect(x, y, width, height);
                         }
                         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                        current_texture = None;
+                        (current_texture, bound) = (None, meshes::Bound::default());
                         resumed = true;
                     }
                     pass.set_pipeline(match index - PIPELINE_COUNT {
@@ -3689,11 +3804,9 @@ impl Renderer {
                 current_texture = Some(&group.texture);
             }
 
-            pass.set_vertex_buffer(0, group.vertex_buffer.slice(..));
-            pass.set_index_buffer(group.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             stats.draw_calls += 1;
             stats.triangles += (group.num_indices / 3) * range.len() as u32;
-            pass.draw_indexed(0..group.num_indices, 0, range);
+            group.draw(&mut pass, &mut bound, range);
         }
 
         // Les gerbes passent après les nappes pour ne pas se réfracter elles-mêmes.
