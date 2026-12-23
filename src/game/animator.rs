@@ -1169,6 +1169,14 @@ impl Animator {
     /// sinon les seules jambes du pas mains vides ; enfin dégainer ou rengainer, sur le haut du
     /// corps.
     pub fn pose(&self, moves: &Moves, build: Build, skeleton: &Skeleton) -> Vec<NifTransform> {
+        self.pose_with(moves, build, skeleton, None)
+    }
+
+    /// Le geste du joueur peut avoir sa propre horloge. Les bras et le corps consultent alors
+    /// le même instant du rechargement, même si l'un des deux était caché juste avant.
+    pub fn pose_with(
+        &self, moves: &Moves, build: Build, skeleton: &Skeleton, reload: Option<(&Clip, f32)>,
+    ) -> Vec<NifTransform> {
         let armed = self.out && self.stance != Stance::Unarmed;
         let aim = moves.actions.get(&(self.stance, Action::Aim)).filter(|_| armed);
         // Le fond de la tenue. Un os qu'aucune séquence en cours n'anime garde, dans le moteur du
@@ -1233,7 +1241,8 @@ impl Animator {
                 pose = animation::blend(&pose, &over, weight);
             }
         }
-        if let Some((clip, time)) = &self.once {
+        let once = self.once.as_ref().map(|(clip, time)| (clip.as_ref(), *time));
+        if let Some((clip, time)) = reload.or(once) {
             let duration = clip.animation.duration();
             // Le tir part dès la première image : pas de fondu d'entrée, qui mangerait le recul.
             let weight = smooth(((duration - time) / ACTION_FADE).min(1.0));

@@ -83,16 +83,34 @@ pub struct Viewmodel {
     scope: Option<Arc<Scope>>,
     /// L'arme dont les séquences sont lues. Rien au départ, et zéro pour les poings.
     ready: Option<u32>,
-    reload: Option<Arc<Clip>>,
+    pub(crate) reload: ReloadClips,
     /// Une séquence demandée avant que l'arme soit prête — le tir qui suit `equipitem` dans la
     /// même image —, jouée dès qu'elle l'est.
-    pending: Option<Pending>,
+    pending_fire: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Pending {
-    Fire,
-    Reload,
+/// Le même geste sur deux squelettes différents, celui des bras et celui du corps.
+#[derive(Default)]
+pub(crate) struct ReloadClips {
+    pub open: Option<Box<Clip>>,
+    pub load: Option<Box<Clip>>,
+}
+
+impl ReloadClips {
+    pub(super) fn read(vfs: &VirtualFileSystem, rig: &Rig, weapon: Option<&Weapon>) -> Self {
+        let Some(w) = weapon.filter(|w| w.ammo != 0 && w.anim_type != 13) else { return Self::default() };
+        let prefix = Stance::of_weapon(w.anim_type).prefix();
+        let stem = format!(r"{}\{prefix}reload{}", rig.folder, arsenal::reload_letter(w.reload_anim));
+        let read = |tail: &str| animator::read_clip(vfs, &rig.skeleton, &format!("{stem}{tail}.kf")).map(Box::new);
+        let open = crate::magazines::one_by_one(w.reload_anim).then(|| read("start")).flatten();
+        Self { open, load: read("") }
+    }
+
+    pub(super) fn at(&self, loading: Option<(bool, f32)>) -> Option<(&Clip, f32)> {
+        let (open, time) = loading?;
+        let clip = if open { &self.open } else { &self.load };
+        Some((clip.as_deref()?, time))
+    }
 }
 
 impl Viewmodel {
@@ -118,8 +136,8 @@ impl Viewmodel {
             powers: Vec::new(),
             parried: None,
             ready: None,
-            reload: None,
-            pending: None,
+            reload: ReloadClips::default(),
+            pending_fire: false,
         }
     }
 
@@ -253,17 +271,15 @@ impl Viewmodel {
             self.powers = lunges.filter_map(|lunge| Some((lunge, clip(lunge.stem().to_string())?))).collect();
             let parried = animator::parried(animator::FIRST_PERSON, stance);
             self.parried = melee.then(|| animator::read_clip(vfs, &rig.skeleton, &parried)).flatten().map(Arc::new);
-            self.reload = record.and_then(|w| clip(format!("reload{}", arsenal::reload_letter(w.reload_anim))));
-            let seconds = |clip: &Option<Arc<Clip>>| clip.as_ref().map_or("aucune".to_string(), |c| format!("{:.2} s", c.animation.duration()));
-            println!("[Joueur] Séquences de l'arme : {} attaque(s), rechargement {}.", self.attacks.len(), seconds(&self.reload));
+            self.reload = ReloadClips::read(vfs, rig, record);
+            let seconds = self.reload.load.as_ref().map_or_else(|| "aucune".into(), |c| format!("{:.2} s", c.animation.duration()));
+            println!("[Joueur] Séquences de l'arme : {} attaque(s), rechargement {seconds}.", self.attacks.len());
         }
         if let Some(animator) = self.animator.as_mut() {
             animator.arm(&rig.moves, stance, out);
         }
-        match self.pending.take() {
-            Some(Pending::Fire) => _ = self.fire(),
-            Some(Pending::Reload) => self.reload(),
-            None => {}
+        if std::mem::take(&mut self.pending_fire) {
+            self.fire();
         }
     }
 
@@ -273,7 +289,7 @@ impl Viewmodel {
         let raised = self.sighted_attack.clone().filter(|_| self.sight > 0.5);
         let clip = raised.or_else(|| self.attacks.get(animator::alternate(self.blows, self.attacks.len())).cloned());
         let (Some(animator), Some(clip)) = (self.animator.as_mut(), clip) else {
-            self.pending = Some(Pending::Fire);
+            self.pending_fire = true;
             return None;
         };
         self.blows += 1;
@@ -304,14 +320,6 @@ impl Viewmodel {
         }
     }
 
-    /// Le rechargement.
-    pub fn reload(&mut self) {
-        match (self.animator.as_mut(), self.reload.clone()) {
-            (Some(animator), Some(clip)) => animator.perform(clip),
-            _ => self.pending = Some(Pending::Reload),
-        }
-    }
-
     /// La lunette à montrer, quand l'arme en a une.
     pub fn scope(&self) -> Option<Arc<Scope>> {
         self.scope.clone()
@@ -336,7 +344,10 @@ impl Viewmodel {
     /// Montre les bras devant la caméra en `eye`, qui regarde selon `yaw` et `pitch` (radians,
     /// comme [`Camera`](super::camera::Camera)). Rien tant que l'arme n'est pas en main : arme
     /// rangée, le jeu ne montre pas de bras.
-    pub fn show(&mut self, renderer: &mut Renderer, eye: [f32; 3], yaw: f32, pitch: f32, fovy: f32, aspect: f32) {
+    pub fn show(
+        &mut self, renderer: &mut Renderer, eye: [f32; 3], yaw: f32, pitch: f32, fovy: f32, aspect: f32,
+        loading: Option<(bool, f32)>,
+    ) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_ref()) else { return };
         if self.parts.is_empty() || !animator.holding() {
             self.hide(renderer);
@@ -353,7 +364,7 @@ impl Viewmodel {
             }
         };
 
-        let pose = animator.pose(&rig.moves, self.build, &rig.skeleton);
+        let pose = animator.pose_with(&rig.moves, self.build, &rig.skeleton, self.reload.at(loading));
         let mut world = rig.skeleton.to_world(&pose);
         let slide = self.sight * self.sight * (3.0 - 2.0 * self.sight);
         let view = view_transform(eye, yaw, pitch, std::array::from_fn(|a| self.eye[a] + self.sight_offset[a] * slide));
