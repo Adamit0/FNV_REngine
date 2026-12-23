@@ -1197,6 +1197,10 @@ pub struct Weapon {
     pub unsighted: bool,
     /// Dégâts de base d'un projectile.
     pub damage: f32,
+    /// Bonus fixe de dégâts en cas de coup critique (`CRDT`+0).
+    pub critical_damage: u16,
+    /// Multiplicateur de la probabilité, pas des dégâts (`CRDT`+4). Zéro interdit le critique.
+    pub critical_multiplier: f32,
     /// Balles par chargeur.
     pub clip: u32,
     /// La munition consommée (`NAM0`), ou 0 pour une arme qui n'en use pas.
@@ -1262,6 +1266,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
     let byte = |d: &[u8], at: usize| d.get(at).copied().unwrap_or(0);
     let float = |at: usize| (dnam.len() >= at + 4).then(|| f32_at(dnam, at)).filter(|v| v.is_finite()).unwrap_or(0.0);
     let damage = (data.len() >= 14).then(|| i16::from_le_bytes([data[12], data[13]]) as f32).unwrap_or(0.0);
+    let critical = subrecord(body, b"CRDT").filter(|d| d.len() >= 8);
     Weapon {
         anim_type: byte(dnam, 0),
         reach: float(8),
@@ -1273,6 +1278,8 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         vats_cost: (byte(dnam, 56) & 8 != 0 && dnam.len() >= 72)
             .then(|| f32_at(dnam, 68)).filter(|n| n.is_finite() && *n > 0.),
         damage,
+        critical_damage: critical.map_or(0, |d| u16_at(d, 0)),
+        critical_multiplier: critical.map(|d| f32_at(d, 4)).filter(|v| v.is_finite() && *v > 0.).unwrap_or(0.),
         clip: byte(data, 14) as u32,
         ammo: form(b"NAM0"),
         ammo_use: (byte(dnam, 14) as u32).max(1),
@@ -4381,6 +4388,36 @@ fn f32_at(data: &[u8], offset: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_critical_damage_and_chance_are_separate() {
+        let read = |record: &[u8]| {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"CRDT", record);
+            let w = parse_weapon(&body);
+            (w.critical_damage, w.critical_multiplier)
+        };
+        let mut record = [0xff; 16];
+        record[..2].copy_from_slice(&40000u16.to_le_bytes());
+        record[4..8].copy_from_slice(&2.5f32.to_le_bytes());
+        assert_eq!(read(&record), (40000, 2.5));
+        for len in 0..8 {
+            assert_eq!(read(&record[..len]), (0, 0.));
+        }
+        for invalid in [0., -1., f32::INFINITY, f32::NAN] {
+            record[4..8].copy_from_slice(&invalid.to_le_bytes());
+            assert_eq!(read(&record), (40000, 0.));
+        }
+        assert_eq!(parse_weapon(&[]).critical_multiplier, 0.);
+    }
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_nine_mm_has_its_own_critical_damage() {
+        let esm = load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let pistol = &esm.weapons[&esm.forms_by_name["weapnv9mmpistol"]];
+        assert_eq!((pistol.critical_damage, pistol.critical_multiplier), (16, 1.));
+    }
 
     #[test]
     fn a_terminal_reads_its_choices_their_code_and_their_conditions() {
