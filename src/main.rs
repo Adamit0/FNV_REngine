@@ -42,6 +42,7 @@
 //!   --no-terrain             ne pas générer le relief
 //!   --include-disabled       inclure les références désactivées dans le plugin
 //!   --screenshot <fic.png>   rend une image hors écran puis quitte
+//!   --film <n> <°/s> <u/s>   avec --screenshot : n images successives, caméra en mouvement
 //!   --avance <secondes>      joue n secondes d'animation avant la capture
 //!   --ao <force>             occlusion ambiante : 0 l'éteint, 1 la laisse physique (défaut 1)
 //!   --ao-debug               affiche l'occlusion seule, en niveaux de gris
@@ -162,6 +163,9 @@ struct Options {
     command: Command,
     world: WorldConfig,
     screenshot: Option<PathBuf>,
+    /// Une suite d'images de jeu au lieu d'une capture : leur nombre, puis ce que la caméra tourne
+    /// (degrés) et avance (unités) par seconde.
+    film: Option<(u32, f32, f32)>,
     /// Nombre d'images à chronométrer hors écran, au lieu d'afficher la fenêtre.
     bench: Option<u32>,
     /// Force de l'occlusion ambiante au démarrage. La console peut la changer ensuite.
@@ -249,6 +253,7 @@ impl Default for Options {
             command: Command::Map,
             world: WorldConfig::default(),
             screenshot: None,
+            film: None,
             bench: None,
             size: (1280, 720),
             camera_pos: None,
@@ -407,6 +412,10 @@ fn parse_args() -> Result<Options, String> {
             "--ciel" | "--sky" => opts.sky_mode = next("--ciel")?.parse()?,
             "--bloom" => opts.bloom = parse_f32(next("--bloom")?, "--bloom")?.clamp(0.0, 4.0),
             "--vent" | "--wind" => opts.vent = parse_f32(next("--vent")?, "--vent")?.clamp(0.0, 8.0),
+            "--film" => {
+                let count = parse_i32(next("--film")?, "--film")?.clamp(1, 999) as u32;
+                opts.film = Some((count, parse_f32(next("--film")?, "--film")?, parse_f32(next("--film")?, "--film")?));
+            }
             "--bench" => opts.bench = Some(parse_i32(next("--bench")?, "--bench")?.max(1) as u32),
             "--camera" => {
                 let x = parse_f32(next("--camera")?, "--camera")?;
@@ -565,6 +574,8 @@ OPTIONS
   --vent <force>           force du vent qui fait ployer l'herbe et le feuillage, en
                            multiple de celle de la météo (défaut : 1 ; 0 le coupe)
   --screenshot <fic.png>   rend une image hors écran puis quitte
+  --film <n> <°/s> <u/s>   avec --screenshot : n images successives à 60 par seconde,
+                           la caméra tournant et avançant à ces vitesses
   --avance <secondes>      joue ce nombre de secondes d'animation avant la capture,
                            pour voir bouger ce qui bouge (défaut : 0)
   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
@@ -2558,6 +2569,14 @@ impl App {
                 }
                 self.console.print(if enabled { "On voit à travers les vitres." } else { "Vitres d'origine." });
             }
+            Cmd::Lissage(enabled) => {
+                let display = &mut self.menu.options.display.current;
+                display.smooth = enabled;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(if enabled { "Anticrénelage temporel actif." } else { "Anticrénelage éteint." });
+            }
             Cmd::Reflets(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.reflections = enabled;
@@ -3450,6 +3469,36 @@ impl App {
         }
     }
 
+    /// Enregistre `count` images de jeu successives, `nom_000.png` et suivantes. Une capture seule
+    /// ne montre ni traînée ni scintillement : il faut les voir s'enchaîner.
+    fn film(&mut self, path: &std::path::Path, count: u32, turn: f32, walk: f32) {
+        const STEP: f32 = 1.0 / 60.0;
+        let Some(start) = self.renderer.as_ref().map(|r| r.camera().clone()) else { return };
+        let forward = start.forward();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        for number in 0..count {
+            self.frame(STEP);
+            self.refresh_interface();
+            let Some(renderer) = self.renderer.as_mut() else { return };
+            let t = number as f32 * STEP;
+            if turn != 0.0 || walk != 0.0 {
+                let eye = std::array::from_fn(|i| start.position[i] + forward[i] * walk * t);
+                renderer.set_camera_pose(eye, start.yaw.to_degrees() + turn * t, start.pitch.to_degrees());
+            }
+            let (width, height) = self.opts.size;
+            let pixels = command_result(renderer.render_to_reel(width, height));
+            let file = path.with_file_name(format!("{stem}_{number:03}.png"));
+            let image = image::RgbaImage::from_raw(width, height, pixels).expect("dimensions de capture");
+            command_result(image.save(&file));
+        }
+        // La même dernière image, mais figée et moyennée à loisir : ce vers quoi la suite devrait
+        // tendre, et la mesure de ce qu'elle traîne.
+        if let Some(renderer) = self.renderer.as_mut() {
+            command_result(save_screenshot(renderer, &path.with_file_name(format!("{stem}_ref.png")), self.opts.size));
+        }
+        println!("[Main] {count} images enregistrées à côté de {}.", path.display());
+    }
+
     fn screenshot(&mut self) {
         let Some(renderer) = self.renderer.as_mut() else { return };
         let size = (renderer.size.width, renderer.size.height);
@@ -3664,7 +3713,9 @@ impl App {
                 self.tick_vigor(0.0);
                 self.tick_reflectron(0.0);
                 self.refresh_interface();
-                if let Some(renderer) = self.renderer.as_mut() {
+                if let Some((count, turn, walk)) = self.opts.film {
+                    self.film(&path, count, turn, walk);
+                } else if let Some(renderer) = self.renderer.as_mut() {
                     command_result(save_screenshot(renderer, &path, self.opts.size));
                 }
                 event_loop.exit();
@@ -4209,9 +4260,12 @@ impl ApplicationHandler for App {
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
                 }
-                command_result(save_screenshot(renderer, &path, self.opts.size));
+                match self.opts.film {
+                    Some((count, turn, walk)) => self.film(&path, count, turn, walk),
+                    None => command_result(save_screenshot(renderer, &path, self.opts.size)),
+                }
             }
-            if let Some(frames) = self.opts.bench {
+            if let (Some(frames), Some(renderer)) = (self.opts.bench, self.renderer.as_mut()) {
                 let average = command_result(renderer.frame_time(frames, self.opts.size.0, self.opts.size.1));
                 println!(
                     "[Main] {:.2} ms par image sur {frames} ({:.0} img/s), {} appels de dessin, {}/{} instances.",

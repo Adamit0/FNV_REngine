@@ -544,6 +544,13 @@ struct Frame {
     // x = réponse des matières
     materials: vec4<f32>,
     menu: vec4<f32>,
+    // Projection et rotation, l'œil à l'origine : cette image, puis la précédente
+    around: mat4x4<f32>,
+    past: mat4x4<f32>,
+    // xy = décalage de l'image, z = heure de la précédente, w = 0 éteint, 1 sans passé, 2 avec
+    temporal: vec4<f32>,
+    // x = rang de l'image dans la suite des décalages
+    phase: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -936,7 +943,11 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 /// Bruit à gradient entrelacé (Jimenez) : un motif fin, sans structure visible, et stable d'une
 /// image à l'autre puisqu'il ne dépend que de la position du pixel à l'écran.
-fn dither_threshold(pixel: vec2<f32>) -> f32 {
+///
+/// L'anticrénelage temporel, lui, veut l'inverse : un motif qui glisse à chaque image, et dont la
+/// moyenne est un vrai fondu.
+fn dither_threshold(place: vec2<f32>) -> f32 {
+    let pixel = place + frame.phase.x * 5.588238;
     return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 
@@ -1271,8 +1282,12 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
 fn shade_model(in: VertexOutput) -> SceneOutput {
     // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
     // de sens que si les quatre du bloc les évaluent.
-    let ddx = dpdx(in.uv);
-    let ddy = dpdy(in.uv);
+    //
+    // L'anticrénelage temporel moyenne seize échantillons par pixel : la texture peut donc se
+    // lire un demi-niveau de détail plus fin sans scintiller.
+    let finer = select(1.0, 0.7071, frame.temporal.w > 0.0);
+    let ddx = dpdx(in.uv) * finer;
+    let ddy = dpdy(in.uv) * finer;
     let px = dpdx(in.world_position);
     let py = dpdy(in.world_position);
     let nx = dpdx(in.world_normal);
@@ -1616,8 +1631,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     var out: SceneOutput;
     out.color = vec4<f32>(lit, opacity);
     out.surface = vec4<f32>(
-        // Repliée dans [0, 1] : la cible est en entiers non signés.
-        surface_normal * 0.5 + vec3<f32>(0.5),
+        fold_normal(surface_normal),
+        // La prise au vent, pour que l'anticrénelage sache d'où vient ce brin d'herbe.
+        select(0.0, in.color.a, (in.flags & FLAG_SWAY) != 0u),
         clamp(luminance(ambient_term * (1.0 - fog_density)) / max(luminance(lit), 1e-4), 0.0, 1.0),
     );
     return out;
@@ -1666,7 +1682,7 @@ pub fn model_shader() -> String {
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::windows::PANE_SHADER,
@@ -1785,7 +1801,28 @@ fn fs_cutout(in: VertexOutput) {
 /// numéros de pixels entiers, il n'y a ni filtrage à choisir ni demi-texel à compenser, et le
 /// GPU n'a besoin d'aucun sampler. Une recherche d'horizon veut de toute façon le pixel exact,
 /// pas une moyenne de ses voisins.
+/// Une normale en deux nombres : la sphère projetée sur un octaèdre, puis dépliée en carré. Deux
+/// octets la rendent à un degré près, la moitié de la marge que l'occlusion laisse au plan tangent
+/// (`TANGENT_BIAS`) ; le troisième octet de la cible revient à la prise au vent.
+const FOLD_NORMAL: &str = r#"
+fn fold_normal(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    let side = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    let folded = select(p, (1.0 - abs(p.yx)) * side, n.z < 0.0);
+    return folded * 0.5 + 0.5;
+}
+"#;
+
 const POST_PRELUDE: &str = r#"
+/// L'inverse de `fold_normal`, dans le shader des modèles.
+fn unfold_normal(packed: vec2<f32>) -> vec3<f32> {
+    let p = packed * 2.0 - 1.0;
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let back = max(-z, 0.0);
+    let side = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    return normalize(vec3<f32>(p - side * back, z));
+}
+
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     /// Coordonnée de texture du même point, pour les rares passes qui échantillonnent au lieu
@@ -1952,7 +1989,7 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
     // Vers l'œil. Toute la recherche se fait dans ce repère centré sur la caméra : les angles
     // et les distances y sont ceux du monde, sans avoir à passer par l'espace de vue.
     let eye = normalize(-position);
-    let normal = normalize(surface.xyz * 2.0 - vec3<f32>(1.0));
+    let normal = unfold_normal(surface.xy);
 
     // Combien de pixels couvre le rayon de recherche à cette distance. Un objet de taille R vu
     // à la distance d occupe R / (d . tan(fov/2)) de la demi-hauteur de l'écran.
@@ -2069,7 +2106,7 @@ fn blur(coord: vec2<i32>, direction: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(t_ao));
     let dimensions = vec2<f32>(size);
     let eye_distance = linear_depth(textureLoad(t_depth, coord, 0));
-    let normal = normalize(textureLoad(t_surface, coord, 0).xyz * 2.0 - vec3<f32>(1.0));
+    let normal = unfold_normal(textureLoad(t_surface, coord, 0).xy);
     let center = view_ray((vec2<f32>(coord) + 0.5) / dimensions) * eye_distance;
     // La normale étant unitaire, ce produit scalaire *est* la distance signée du plan tangent
     // à l'œil : un voisin coplanaire rend exactement la même valeur.
@@ -2136,7 +2173,7 @@ fn diffuse_skin(coord: vec2<i32>, center: vec4<f32>, normal: vec3<f32>) -> vec3<
         let other = textureLoad(t_scene, at, 0);
         if (other.a >= 0.0) { continue; }
         let dz = abs(linear_depth(textureLoad(t_skin_depth, at, 0)) - z);
-        let n = textureLoad(t_surface, at, 0).xyz * 2.0 - 1.0;
+        let n = unfold_normal(textureLoad(t_surface, at, 0).xy);
         let edge = (1.0 - smoothstep(0.12, 0.65, dz)) * smoothstep(0.35, 0.9, dot(n, normal));
         let w = select(vec3<f32>(0.46,0.25,0.16), vec3<f32>(0.23,0.054,0.015), i >= 4u) * edge * -other.a;
         sum += w * other.rgb;
@@ -2161,7 +2198,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     var rgb = scene.rgb;
     if (frame.light_count.w > 2.0 && scene.a < 0.0) {
-        rgb = diffuse_skin(coord, scene, surface.xyz * 2.0 - 1.0);
+        rgb = diffuse_skin(coord, scene, unfold_normal(surface.xy));
     }
     rgb *= 1.0 - share * (1.0 - ao);
     if (frame.water[0].w > 0.0) {
@@ -2406,9 +2443,34 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(aces(color), 1.0);
 }
 
+/// Un pixel de l'image, un peu accentué quand l'anticrénelage temporel est allumé.
+///
+/// Relire l'historique entre ses pixels, image après image, l'adoucit : caméra en mouvement, le
+/// contraste entre voisins tombe à 81 % de ce qu'il devrait être. On le remonte sans sortir de la
+/// plage des voisins, ce qui interdit les liserés clairs autour des silhouettes.
+fn crisp(at: vec2<i32>) -> vec3<f32> {
+    let here = textureLoad(t_image, at, 0).rgb;
+    if (frame.temporal.w == 0.0) { return here; }
+    let last = vec2<i32>(textureDimensions(t_image)) - vec2<i32>(1);
+    let c = tame(here);
+    let n = tame(textureLoad(t_image, max(at - vec2<i32>(0, 1), vec2<i32>(0)), 0).rgb);
+    let w = tame(textureLoad(t_image, max(at - vec2<i32>(1, 0), vec2<i32>(0)), 0).rgb);
+    let s = tame(textureLoad(t_image, min(at + vec2<i32>(0, 1), last), 0).rgb);
+    let e = tame(textureLoad(t_image, min(at + vec2<i32>(1, 0), last), 0).rgb);
+    let low = min(c, min(min(n, s), min(e, w)));
+    let high = max(c, max(max(n, s), max(e, w)));
+    let sharp = clamp(c + (c - 0.25 * (n + s + e + w)) * 0.4, low, high);
+    return sharp / max(1.0 - max(sharp.r, max(sharp.g, sharp.b)), 0.0005) / max(frame.tonemap.x, 0.0001);
+}
+
+fn tame(c: vec3<f32>) -> vec3<f32> {
+    let x = c * frame.tonemap.x;
+    return x / (1.0 + max(x.r, max(x.g, x.b)));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return develop(in, textureLoad(t_image, vec2<i32>(in.clip_position.xy), 0).rgb);
+    return develop(in, crisp(vec2<i32>(in.clip_position.xy)));
 }
 
 // En résolution réduite, agrandir au moment de développer l'image évite de
@@ -2440,6 +2502,10 @@ pub fn ao_blur_shader() -> String {
 
 pub fn composite_shader() -> String {
     format!("{}{POST_PRELUDE}{COMPOSITE_SHADER}", frame_uniform())
+}
+
+pub fn temporal_shader() -> String {
+    format!("{}{WIND_SWAY}{POST_PRELUDE}{}", frame_uniform(), include_str!("temporal.wgsl"))
 }
 
 pub fn bloom_shader() -> String {

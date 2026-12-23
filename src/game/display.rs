@@ -72,12 +72,14 @@ pub struct Display {
     /// Voir à travers les vitres : le dehors depuis une pièce, une pièce depuis la rue. Éteint
     /// par défaut : le jeu d'origine ne le fait pas, et un intérieur ne tombe jamais juste.
     pub windows: bool,
+    /// L'anticrénelage temporel. Voir `render::temporal`.
+    pub smooth: bool,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true }
     }
 }
 
@@ -155,6 +157,11 @@ impl Settings for Display {
             Some("0") => value.windows = false,
             _ => {}
         }
+        match ini.get(Self::SECTION, "bTemporalAA") {
+            Some("1") => value.smooth = true,
+            Some("0") => value.smooth = false,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.fsr = true,
             Some("0") => value.scale.fsr = false,
@@ -177,6 +184,7 @@ impl Settings for Display {
             ("iTextureCacheMiB", self.cache_mib.to_string()),
             ("iModelDetail", self.models.to_string()),
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
+            ("bTemporalAA", u8::from(self.smooth).to_string()),
         ]
     }
 }

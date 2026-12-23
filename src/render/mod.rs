@@ -11,6 +11,7 @@ mod materials;
 mod night;
 mod offscreen;
 mod rocks;
+mod temporal;
 pub mod quality;
 pub mod interior;
 pub mod windows;
@@ -1147,6 +1148,8 @@ struct Targets {
     image: wgpu::TextureView,
     /// Les étages du bloom, du plus fin — la moitié de l'écran — au plus grossier.
     bloom: Vec<wgpu::TextureView>,
+    /// De quoi accumuler les images, si l'anticrénelage temporel est allumé.
+    history: Option<temporal::History>,
     occlusion_bind: wgpu::BindGroup,
     blur_bind: [wgpu::BindGroup; 2],
     composite_bind: wgpu::BindGroup,
@@ -1226,7 +1229,7 @@ impl Through {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, post: &Post, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
+    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
@@ -1250,7 +1253,8 @@ impl Targets {
         let make = |label: &str, format: wgpu::TextureFormat| sized(label, format, width, height);
 
         let depth = make("Profondeur", DEPTH_FORMAT);
-        let (water, scene, image) = water::Background::new(device, width, height, &depth, &post.occlusion_layout);
+        let (mut water, scene, image) = water::Background::new(device, width, height, &depth, &post.occlusion_layout);
+        water.watched = temporal.enabled;
         let surface = make("Surfaces", SURFACE_FORMAT);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
 
@@ -1333,9 +1337,13 @@ impl Targets {
                 large,
             }
         });
+        let history = temporal.enabled.then(|| {
+            temporal::History::new(device, temporal, [&depth, &surface, &scene, &image], &post.sampler, water.scene.size())
+        });
         Self {
             reduced,
             fsr,
+            history,
             through: Default::default(),
             occlusion_bind: bind("Occlusion", &post.occlusion_layout, &[&depth, &surface]),
             blur_bind: [
@@ -1457,6 +1465,9 @@ pub struct Renderer {
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
+    temporal: temporal::Temporal,
+    /// Les cibles d'une suite de captures, qui doivent partager leur historique.
+    reel: Option<Targets>,
     // Attendre la première scène. Le profil est lu après la création de la
     // fenêtre et les modes hors écran possèdent déjà leurs propres cibles.
     targets: std::cell::OnceCell<Targets>,
@@ -1781,6 +1792,7 @@ impl Renderer {
         let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
+        let temporal = temporal::Temporal::new(&device, &camera_bind_group_layout);
 
         Self {
             surface: Arc::new(surface),
@@ -1833,6 +1845,8 @@ impl Renderer {
             lamp_shadows: true,
             open_air: true,
             post,
+            temporal,
+            reel: None,
             targets: Default::default(),
             scale: Scale::default(),
             ao_strength: 1.0,
@@ -2210,6 +2224,7 @@ impl Renderer {
         uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
         uniform.set_grade(&self.grade);
         uniform.wind = self.wind_uniform();
+        self.temporal.write(&mut uniform, camera);
         uniform.water = self.water.uniform(place, camera.position);
         if let Some(frame) = shadows {
             frame.cascades.write(&mut uniform, frame.light, frame.strength);
@@ -2228,8 +2243,10 @@ impl Renderer {
             self.config.present_mode = mode;
             self.surface.configure(&self.device, &self.config);
         }
-        if display.scale != self.scale {
+        if display.scale != self.scale || display.smooth != self.temporal.enabled {
             self.scale = display.scale;
+            self.temporal.enabled = display.smooth;
+            self.temporal.forget();
             self.targets.take();
         }
     }
@@ -2237,7 +2254,7 @@ impl Renderer {
     // Même traitement pour la fenêtre, les captures et la mesure hors écran.
     // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
     fn make_targets(&self, width: u32, height: u32) -> Targets {
-        Targets::new(&self.device, &self.post, self.scale, width, height)
+        Targets::new(&self.device, &self.post, &self.temporal, self.scale, width, height)
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -2268,6 +2285,7 @@ impl Renderer {
         // propre scène avant celle de la partie, si bien que le cas se présente au premier pas.
         self.mobile.clear();
         self.cast.clear();
+        self.temporal.forget();
         self.bodies_claimed = 0;
         self.forget_quality();
         self.textures.clear();
@@ -2532,6 +2550,7 @@ impl Renderer {
     /// pour que ses voisins ne soient plus les mêmes.
     pub fn fill_cast_slot(&mut self, slot: usize, part: Option<CastPart>) {
         let Some(&group) = self.cast.get(slot) else { return };
+        self.temporal.replaced(group as usize);
         let group = &mut self.groups[group as usize];
 
         let Some(part) = part else {
@@ -2589,11 +2608,13 @@ impl Renderer {
         sphere: ([f32; 3], f32),
         model: Option<[[f32; 4]; 4]>,
     ) {
-        let Some(&group) = self.cast.get(slot) else { return };
-        let group = &mut self.groups[group as usize];
+        let Some(&number) = self.cast.get(slot) else { return };
+        let group = &mut self.groups[number as usize];
         if group.active == 0 {
             return;
         }
+        let before = group.instances[0].model_matrix;
+        self.temporal.deforming(&self.device, number as usize, &mut group.vertex_buffer, before);
         self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(vertices));
         // La peau est déformée dans le repère du modèle : elle ne dit pas où le personnage se
         // tient ni de quel côté il regarde, et c'est la matrice qui doit suivre sa marche.
@@ -2667,6 +2688,7 @@ impl Renderer {
             }
             let instance = instance as usize;
             self.lamps.moving(number as usize, instance, group.instances[instance].model_matrix, group.instance_spheres[instance]);
+            self.temporal.moving(number as usize, instance, group.instances[instance].model_matrix);
             // Une animation repart de la dernière pose de la physique, y compris
             // lorsqu'un ramassage a réduit le corps à un seul point.
             if let Some(base) = group.base_models.get_mut(instance) {
@@ -2768,6 +2790,7 @@ impl Renderer {
                 group.time += dt;
                 if let (Some(buf), Some(fabric)) = (&mut group.fabric, &group.animation.fabric) {
                     buf.pose(fabric, group.time);
+                    self.temporal.deforming(&self.device, index, &mut group.vertex_buffer, [[0.0; 4]; 4]);
                     self.queue.write_buffer(&group.vertex_buffer, 0, bytemuck::cast_slice(&buf.vertices));
                 }
                 let (uv_matrix, uv_offset) = group.animation.uv_transform(group.time);
@@ -2776,7 +2799,7 @@ impl Renderer {
                 let alpha = (!group.animation.alpha.is_empty())
                     .then(|| (group.animation.alpha.sample(group.time).clamp(0.0, 1.0) * 255.0) as u8);
                 let motion = group.animation.node_motion(group.time);
-                for (index, instance) in group.instances.iter_mut().enumerate() {
+                for (rank, instance) in group.instances.iter_mut().enumerate() {
                     instance.uv_matrix = uv_matrix;
                     instance.uv_offset = uv_offset;
                     if let Some(alpha) = alpha {
@@ -2785,7 +2808,8 @@ impl Renderer {
                     // Le déplacement est exprimé dans l'espace du fichier : c'est la matrice de
                     // l'instance qui l'oriente et le met à l'échelle de la référence posée dans
                     // le monde. Sans ça, un tourbillon dériverait plein est où qu'il soit posé.
-                    if let (Some(step), Some(base)) = (motion, group.base_models.get(index)) {
+                    if let (Some(step), Some(base)) = (motion, group.base_models.get(rank)) {
+                        self.temporal.moving(index, rank, instance.model_matrix);
                         instance.model_matrix = move_model(base, step);
                     }
                 }
@@ -2853,6 +2877,7 @@ impl Renderer {
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
         // seul qui touche à l'ordre des lots.
         self.lamps.redraw();
+        self.temporal.forget();
         self.mobile.clear();
         self.cast.clear();
         self.animated.clear();
@@ -3266,6 +3291,7 @@ impl Renderer {
                 );
             }
         }
+        self.gather_motion();
     }
 
     /// L'astre qui porte les ombres de cette image, et les cascades cadrées sur lui.
@@ -3619,6 +3645,13 @@ impl Renderer {
 
         // Les gerbes passent après les nappes pour ne pas se réfracter elles-mêmes.
         if place == self.here {
+            // L'anticrénelage compare l'image finie au décor plein pour savoir où des
+            // transparences sont passées : il lui faut la copie même sans eau ni particule.
+            if !resumed && targets.water.watched {
+                drop(pass);
+                pass = water::resume(encoder, targets);
+                pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            }
             self.highlight.draw(&mut pass, frame, &self.groups, stats);
             self.effects.draw(&mut pass, frame, stats);
         }
@@ -3642,7 +3675,16 @@ impl Renderer {
             steps.push(("Débruitage X", &self.post.blur[0], &targets.blur_bind[0], &targets.occlusion[1], clear));
             steps.push(("Débruitage Y", &self.post.blur[1], &targets.blur_bind[1], &targets.occlusion[0], clear));
         }
-        steps.push(("Composition", &self.post.composite, &targets.composite_bind, &targets.image, clear));
+        let composed = targets.history.as_ref().map_or(&targets.image, |history| &history.fresh);
+        steps.push(("Composition", &self.post.composite, &targets.composite_bind, composed, clear));
+        let mut calls = 0;
+        if let Some(history) = &targets.history {
+            for (label, pipeline, bind, view, load) in steps.drain(..) {
+                self.fullscreen(encoder, label, pipeline, bind, view, load);
+                calls += 1;
+            }
+            calls += self.accumulate(encoder, targets, history);
+        }
 
         if self.bloom > 0.0 {
             // Descente : le seuil réduit l'image de moitié, puis chaque étage moyenne le
@@ -3677,7 +3719,7 @@ impl Renderer {
         for (label, pipeline, bind, view, load) in &steps {
             self.fullscreen(encoder, label, pipeline, bind, view, *load);
         }
-        steps.len() as u32
+        calls + steps.len() as u32
     }
 
     /// Une passe plein écran : trois sommets, deux groupes de liaison, aucun tampon.
@@ -3806,6 +3848,8 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
+        let anew = self.targets.get().is_none();
+        self.begin_phase(self.scale.size(self.config.width, self.config.height), anew);
         self.cull_and_upload_instances();
 
         let output = self.surface.get_current_texture().inspect_err(|_| self.lamps.not_drawn())?;
@@ -3823,6 +3867,7 @@ impl Renderer {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present();
+        self.end_phase();
         Ok(())
     }
 
@@ -3836,7 +3881,7 @@ impl Renderer {
         let previous = self.camera.aspect;
         self.camera.aspect = width as f32 / height as f32;
         self.write_camera_uniform();
-        let result = draw(self);
+        let result = self.apart(draw);
         self.camera.aspect = previous;
         if self.offscreen.check().is_ok() {
             self.write_camera_uniform();
@@ -3878,6 +3923,7 @@ impl Renderer {
         let (send, done) = std::sync::mpsc::channel();
         let run = |renderer: &mut Self| {
             let start = Instant::now();
+            renderer.begin_phase(renderer.scale.size(width, height), false);
             renderer.cull_and_upload_instances();
             let selected = Instant::now();
             let mut encoder = renderer
@@ -3890,6 +3936,7 @@ impl Renderer {
             let commands = encoder.finish();
             let encoded = Instant::now();
             renderer.queue.submit(std::iter::once(commands));
+            renderer.end_phase();
             let send = send.clone();
             renderer.queue.on_submitted_work_done(move || {
                 let _ = send.send(());
@@ -3945,10 +3992,26 @@ impl Renderer {
     /// Rend une image hors écran pour `--screenshot` et renvoie ses pixels RGBA8.
     pub fn render_to_image(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
-        self.outside_view(width, height, |r| r.capture(width, height))
+        // Une vignette de sauvegarde se réduit de toute façon à l'œil : une image suffit, et la
+        // partie n'attend pas.
+        let phases = if self.temporal.enabled && width >= 640 { temporal::STILL } else { 1 };
+        self.outside_view(width, height, |r| {
+            let targets = r.make_targets(width, height);
+            r.capture(width, height, &targets, phases)
+        })
     }
 
-    fn capture(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
+    /// L'image suivante d'une suite, avec l'historique que les précédentes ont laissé : exactement
+    /// ce qu'afficherait la fenêtre. C'est la seule façon de voir une traînée sur une capture.
+    pub fn render_to_reel(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
+        self.offscreen.check()?;
+        let targets = self.reel.take().unwrap_or_else(|| self.make_targets(width, height));
+        let result = self.capture(width, height, &targets, 1);
+        self.reel = Some(targets);
+        result
+    }
+
+    fn capture(&mut self, width: u32, height: u32, targets: &Targets, phases: u32) -> Result<Vec<u8>, &'static str> {
         // On réutilise le format de la surface pour que les pipelines déjà compilés
         // s'appliquent tels quels ; la conversion vers RGBA se fait à la lecture.
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -3962,8 +4025,8 @@ impl Renderer {
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let targets = self.make_targets(width, height);
-
+        let size = self.scale.size(width, height);
+        self.begin_phase(size, false);
         self.cull_and_upload_instances();
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
@@ -3981,9 +4044,23 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Capture Encoder") });
         let shadow_calls = self.encode_shadows(&mut encoder);
-        self.stats = self.encode_scene(&mut encoder, &targets);
+        // La scène est figée : on la redessine à chaque phase, avec la même sélection.
+        for _ in 1..phases {
+            self.encode_scene(&mut encoder, targets);
+            self.encode_post(&mut encoder, targets, &color_view);
+            self.queue.submit(std::iter::once(encoder.finish()));
+            self.end_phase();
+            self.begin_phase(size, false);
+            self.write_camera_uniform();
+            self.write_beyond_uniforms();
+            self.gather_motion();
+            encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Capture Encoder") });
+        }
+        self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, &targets, &color_view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &color_view);
         // Une capture doit montrer ce que le joueur voit, menus compris.
         self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
         encoder.copy_texture_to_buffer(
@@ -4004,6 +4081,7 @@ impl Renderer {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit(std::iter::once(encoder.finish()));
+        self.end_phase();
 
         let slice = buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();

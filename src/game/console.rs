@@ -91,6 +91,8 @@ pub enum Cmd {
     OmbresLampes(bool),
     /// La vue à travers les vitres, comme dans les options d'affichage.
     Vitres(bool),
+    /// L'anticrénelage temporel, comme dans les options d'affichage.
+    Lissage(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
     Ciel(SkyMode),
@@ -494,6 +496,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez matieres on ou matieres off.".into()),
         },
 
+        "lissage" | "taa" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Lissage(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Lissage(false)),
+            _ => Err("Utilisez lissage on ou lissage off.".into()),
+        },
+
         "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
@@ -592,6 +600,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("modeles [0|1|2]", "lissage des modèles, tout de suite (non, moyen, élevé)"),
     ("textures [0..3]", "qualité des textures, tout de suite (basse, normale, élevée, doublée)"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
+    ("lissage on|off", "anticrénelage temporel"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("ombres lampes on|off", "ombres portées par les lampes, à l'intérieur"),
@@ -950,6 +959,8 @@ mod tests {
         assert_eq!(parse("vitres on"), Ok(Cmd::Vitres(true)));
         assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Vitres(false)));
         assert!(parse("vitres").is_err());
+        assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
+        assert!(parse("lissage").is_err());
     }
 
     #[test]
