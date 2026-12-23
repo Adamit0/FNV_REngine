@@ -186,6 +186,30 @@ impl Uses {
     }
 }
 
+/// Une grappe peut englober la caméra alors que toutes ses instances
+/// sont loin. À distance nulle, privilégier les sphères qui la contiennent
+/// réellement, sans dépendre de la direction du regard.
+#[derive(Clone, Copy)]
+struct Proximity {
+    distance: f32,
+    inside: bool,
+}
+
+impl Proximity {
+    const FAR: Self = Self { distance: f32::INFINITY, inside: false };
+
+    fn include(&mut self, gap: f32, eye: [f32; 3], spheres: &[([f32; 3], f32)]) {
+        self.distance = self.distance.min(gap.max(0.));
+        if gap <= 0. && !self.inside {
+            self.inside = spheres.iter().any(|&(p, r)| r > 0. && crate::render::distance2(p, eye) <= r * r);
+        }
+    }
+
+    fn compare(self, other: Self) -> std::cmp::Ordering {
+        self.distance.total_cmp(&other.distance).then_with(|| other.inside.cmp(&self.inside))
+    }
+}
+
 /// Regrouper après le tri, pour conserver la priorité du matériau le plus
 /// proche. Une diffuse est partageable seulement à chemin, contenu et seuil
 /// identiques. Les autres cartes restent propres à chaque matériau.
@@ -290,14 +314,15 @@ impl Loader {
         }
         let mut uses = HashMap::new();
         for g in groups.iter().filter(|g| g.location == here) {
-            let (usage, near) = uses.entry(Arc::as_ptr(&g.texture)).or_insert_with(|| (Uses::default(), f32::INFINITY));
+            let (usage, near) = uses.entry(Arc::as_ptr(&g.texture)).or_insert_with(|| (Uses::default(), Proximity::FAR));
             let face = surface(g);
             usage.add(face);
             // Seule la base opaque décide de la distance, jamais sa bande.
             if !usage.blocked && face != Surface::Paint {
                 for c in &g.clusters {
                     let d = crate::render::distance2(c.center, eye).sqrt() - c.radius;
-                    *near = near.min(d.max(0.));
+                    near.include(d, eye, &g.instance_spheres[c.range.clone()]);
+                    if near.inside { break; }
                 }
             }
         }
@@ -306,12 +331,12 @@ impl Loader {
         for (key, &id) in &scene.pending {
             if let Some(group) = cache.get(key)
                 && let Some((usage, d)) = uses.get(&Arc::as_ptr(group))
-                && usage.allowed(key) && *d <= CELL_SIZE * std::f32::consts::SQRT_2
+                && usage.allowed(key) && d.distance <= CELL_SIZE * std::f32::consts::SQRT_2
             {
                 order.push((*d, (key.clone(), id)));
             }
         }
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        order.sort_by(|a, b| a.0.compare(b.0).then_with(|| a.1.cmp(&b.1)));
         let mut wanted = aliases(order.into_iter().map(|(_, s)| s));
         let sizes: HashMap<_, _> = wanted.iter().flat_map(|(names, _)| {
             names.iter().map(|key| (Arc::as_ptr(&cache[key]), names.len()))
@@ -630,6 +655,25 @@ mod tests {
         for flags in [0, BORDER, GROUND | 0x80] {
             assert!(classify(GroundDecal, Alpha, flags) == Surface::Blocked);
         }
+    }
+
+    #[test]
+    fn only_actual_instances_break_a_tie_at_zero_distance() {
+        let eye = [0.; 3];
+        let gap = [([-10., 0., 0.], 1.), ([10., 0., 0.], 1.), (eye, 0.)];
+        let mut empty = Proximity::FAR;
+        empty.include(-11., eye, &gap);
+        let mut close = empty;
+        close.include(-3., eye, &[([2., 0., 0.], 2.)]);
+        close.include(-11., eye, &gap);
+        assert!(close.compare(empty).is_lt());
+        assert!(empty.compare(close).is_gt());
+        let mut other = Proximity::FAR;
+        other.include(-5., eye, &[(eye, 5.)]);
+        assert!(other.compare(close).is_eq());
+        let mut further = Proximity::FAR;
+        further.include(0.25, eye, &[([1.25, 0., 0.], 1.)]);
+        assert!(empty.compare(further).is_lt());
     }
 
     #[test]
