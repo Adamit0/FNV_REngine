@@ -90,6 +90,7 @@ struct Upgrade {
 struct Batch {
     source: Weak<VirtualFileSystem>,
     names: Vec<(Vec<String>, u64, Option<DirectCost>)>,
+    exchange: Option<usize>,
     limit: u64,
     budget: Budget,
 }
@@ -98,6 +99,7 @@ struct Batch {
 /// Les liaisons d'origine restent dans le cache des matériaux.
 struct Resident<T> {
     bindings: Vec<(Arc<T>, Arc<T>)>,
+    promoted: bool,
     cost: usize,
     pool: Pool,
 }
@@ -350,6 +352,8 @@ impl Loader {
         if scene.cell.is_some_and(|(place, _, _)| place != here) {
             scene.live.clear();
         }
+        let crossed = !scene.dirty && scene.active.is_none()
+            && scene.cell.is_some_and(|previous| previous.0 == here && previous != cell);
         scene.dirty = false;
         scene.cell = Some(cell);
         // Couper la réponse précédente. Les noms non servis sont encore
@@ -383,12 +387,13 @@ impl Loader {
             }
         }
         order.sort_by(|a, b| a.0.compare(b.0).then_with(|| a.1.cmp(&b.1)));
+        let inside = order.first().is_some_and(|(near, _)| near.inside);
         let wanted = aliases(order.into_iter().map(|(_, s)| s));
-        let sizes: HashMap<_, _> = wanted.iter().flat_map(|(names, _)| {
-            names.iter().map(|key| (Arc::as_ptr(&cache[key]), names.len()))
+        let sizes: HashMap<_, _> = wanted.iter().enumerate().flat_map(|(rank, (names, _))| {
+            names.iter().map(move |key| (Arc::as_ptr(&cache[key]), (names.len(), rank)))
         }).collect();
         // À pied, les textures encore dans le voisinage restent en place.
-        scene.budget = retain_near(&mut scene.live, scene.budget.large.is_some(), |ptr| sizes.get(&ptr).copied().unwrap_or(0));
+        scene.budget = retain_near(&mut scene.live, scene.budget.large.is_some(), |ptr| sizes.get(&ptr).map_or(0, |v| v.0));
         let kept: HashMap<_, _> = scene.live.iter().flat_map(|r| &r.bindings)
             .map(|(old, new)| (Arc::as_ptr(old), new)).collect();
         if !kept.is_empty() {
@@ -398,12 +403,33 @@ impl Loader {
                 }
             }
         }
-        let wanted: Vec<_> = wanted.into_iter().filter_map(|(names, id)| {
+        let mut first = None;
+        let mut wanted: Vec<_> = wanted.into_iter().enumerate().filter_map(|(rank, (names, id))| {
+            if kept.contains_key(&Arc::as_ptr(&cache[&names[0]])) {
+                return None;
+            }
             let direct = scene.direct_only.get(&id).copied();
-            (!kept.contains_key(&Arc::as_ptr(&cache[&names[0]])) && scene.budget.allows(direct))
-                .then_some((names, id, direct))
+            if scene.budget.allows(direct) {
+                return Some((names, id, direct));
+            }
+            if rank == 0 && crossed && inside && names.len() == 1 {
+                first = Some((names, id, direct));
+            }
+            None
         }).collect();
-        if wanted.is_empty() || (scene.budget.remaining == 0 && scene.budget.large.unwrap_or(0) == 0) {
+        let mut budget = scene.budget;
+        let mut exchange = None;
+        if wanted.is_empty() {
+            // Essai isolé, sans prendre la place d’un chargement ordinaire.
+            // La réservation réelle ne bouge pas tant que le résultat manque.
+            let Some((names, id, Some(price))) = first else { return };
+            let Some(slot) = donor(&scene.live, price, |p| {
+                (!uses[&p].1.inside).then_some(sizes[&p].1)
+            }) else { return };
+            exchange = Some(slot);
+            budget = Budget { remaining: price.1, rgba: price.1, large: (price.0 == Pool::Large).then_some(price.1) };
+            wanted.push((names, id, Some(price)));
+        } else if budget.remaining == 0 && budget.large.unwrap_or(0) == 0 {
             return;
         }
         if self.worker.is_none() {
@@ -430,9 +456,10 @@ impl Loader {
         // quittées ni les archives d'une scène qui a été déchargée.
         let batch = Arc::new(Batch {
             names: wanted,
+            exchange,
             source: Arc::downgrade(source),
             limit: scene.limit,
-            budget: scene.budget,
+            budget,
         });
         if self.worker.as_ref().unwrap().send((Arc::downgrade(&batch), reply)).is_ok() {
             scene.active = Some((batch, inbox));
@@ -440,6 +467,33 @@ impl Loader {
             self.worker = None;
         }
     }
+}
+
+/// Une seule promotion par réserve, jusqu’au départ naturel de l’image.
+/// Garder les textures partagées et celles qui entourent encore la caméra.
+fn donor<T>(live: &[Resident<T>], price: DirectCost, rank: impl Fn(*const T) -> Option<usize>) -> Option<usize> {
+    if price.0 == Pool::Bc1 || live.iter().any(|r| r.pool == price.0 && r.promoted) {
+        return None;
+    }
+    live.iter().enumerate().filter_map(|(i, r)| {
+        let [(old, _)] = r.bindings.as_slice() else { return None };
+        if (r.pool, r.cost) != price { return None; }
+        Some((rank(Arc::as_ptr(old))?, i))
+    }).max().map(|(_, i)| i)
+}
+
+/// Toutes les sorties ordinaires de upload_levels sont contrôlées avant
+/// de rendre la place. Une vue partagée suffit ensuite à bind.
+fn complete(image: &DdsImage, level: &[u8], max: u32) -> bool {
+    let side = image.width.max(image.height);
+    image.format == DdsFormat::Rgba8 && !image.is_cube()
+        && image.width.min(image.height) > 0 && side <= 1024.min(max / 2)
+        && (1..=side.ilog2() + 1).contains(&image.mip_count())
+        && level.len() == (image.width * image.height * 16) as usize
+        && (0..image.mip_count()).all(|i| image.face_mip(0, i as usize).is_some_and(|(w, h, bytes)| {
+            w == (image.width >> i).max(1) && h == (image.height >> i).max(1)
+                && bytes.len() == (w * h * 4) as usize
+        }))
 }
 
 /// Le budget est débité par image, y compris quand plusieurs matériaux
@@ -612,7 +666,8 @@ impl TextureManager {
         let deadline = wait.then(|| Instant::now() + Duration::from_secs(60));
         loop {
             let Some(scene) = &mut self.upscale.scene else { return };
-            let Some((_, inbox)) = &scene.active else { return };
+            let Some((batch, inbox)) = &scene.active else { return };
+            let exchange = batch.exchange;
             let next = if let Some(end) = deadline {
                 inbox.recv_timeout(end.saturating_duration_since(Instant::now()))
             } else {
@@ -636,12 +691,15 @@ impl TextureManager {
                         scene.pending.remove(&name);
                     }
                 }
-                Ready::Install(names, Upgrade { image, level, cost, pool }) => {
-                    let bindings = self.substitute(device, queue, groups, here, names, image, level);
+                Ready::Install(names, upgrade) => {
+                    let (pool, cost) = (upgrade.pool, upgrade.cost);
+                    let bindings = self.substitute(device, queue, groups, here, names, upgrade, exchange);
                     if !bindings.is_empty() {
                         let scene = self.upscale.scene.as_mut().unwrap();
-                        scene.budget.reserve(pool, cost);
-                        scene.live.push(Resident { bindings, cost, pool });
+                        if exchange.is_none() {
+                            scene.budget.reserve(pool, cost);
+                        }
+                        scene.live.push(Resident { bindings, cost, pool, promoted: exchange.is_some() });
                     }
                     if !wait {
                         return;
@@ -658,9 +716,13 @@ impl TextureManager {
         groups: &mut [DrawGroup],
         here: u16,
         names: Vec<String>,
-        image: DdsImage,
-        level: Vec<u8>,
+        upgrade: Upgrade,
+        exchange: Option<usize>,
     ) -> Vec<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
+        let Upgrade { image, level, cost, pool } = upgrade;
+        if exchange.is_some() && (names.len() != 1 || !complete(&image, &level, device.limits().max_texture_dimension_2d)) {
+            return Vec::new();
+        }
         let prepared = PreparedTexture::Dds(image);
         let mut shared = None;
         let mut bindings = Vec::new();
@@ -675,6 +737,23 @@ impl TextureManager {
             }
             if shared.is_none() {
                 let path = super::material_paths(&name).0;
+                if let Some(i) = exchange {
+                    // L’image est prête et sa seule liaison est toujours admissible.
+                    // Libérer l’ancienne avant la création, sans réécrire une vue en vol.
+                    let scene = self.upscale.scene.as_mut().unwrap();
+                    let Some(r) = scene.live.get(i) else { break };
+                    let [(native, current)] = r.bindings.as_slice() else { break };
+                    let users = groups.iter().filter(|g| g.location == here && Arc::ptr_eq(&g.texture, current)).count();
+                    if (r.pool, r.cost) != (pool, cost) || users == 0 || Arc::strong_count(current) != users + 1 {
+                        break;
+                    }
+                    for g in &mut *groups {
+                        if g.location == here && Arc::ptr_eq(&g.texture, current) {
+                            g.texture = native.clone();
+                        }
+                    }
+                    scene.live.swap_remove(i);
+                }
                 shared = self.upload_levels(device, queue, path, &prepared, Some(&level), true);
                 if shared.is_none() {
                     break;
@@ -778,11 +857,42 @@ mod tests {
     }
 
     #[test]
+    fn only_one_promotion_reuses_an_equal_reservation() {
+        let pair = |i| (Arc::new(i), Arc::new(i));
+        let mut live = vec![
+            Resident { bindings: vec![pair(1)], cost: MIB, pool: Pool::Rgba, promoted: false },
+            Resident { bindings: vec![pair(2)], cost: MIB, pool: Pool::Rgba, promoted: false },
+        ];
+        let price = (Pool::Rgba, MIB);
+        let first = Arc::as_ptr(&live[0].bindings[0].0);
+        let rank = |p| Some(if p == first { 9 } else { 4 });
+        assert_eq!(donor(&live, price, rank), Some(0));
+        assert_eq!(donor(&live, price, |p| (p != first).then_some(4)), Some(1));
+        assert_eq!(donor(&live, price, |_| None), None);
+        assert_eq!(donor(&live, (Pool::Rgba, 2 * MIB), rank), None);
+        assert_eq!(donor(&live, (Pool::Large, MIB), rank), None);
+        live[0].bindings.push(pair(3));
+        assert_eq!(donor(&live, price, rank), Some(1));
+        live[1].promoted = true;
+        live[0].bindings.pop();
+        assert_eq!(donor(&live, price, rank), None);
+    }
+
+    #[test]
+    fn a_short_level_cannot_displace_a_resident() {
+        let image = |n| DdsImage::from_levels(DdsFormat::Rgba8, vec![(4, 4, vec![0; 64]), (2, 2, vec![0; n])], false);
+        assert!(complete(&image(16), &[0; 256], 8));
+        assert!(!complete(&image(16), &[0; 256], 4));
+        assert!(!complete(&image(16), &[0; 255], 8));
+        assert!(!complete(&image(15), &[0; 256], 8));
+    }
+
+    #[test]
     fn leaving_the_last_user_releases_a_shared_image_once() {
         let pair = || (Arc::new(1), Arc::new(2));
         let mut live = vec![
-            Resident { bindings: vec![pair(), pair()], cost: 5 * MIB, pool: Pool::Rgba },
-            Resident { bindings: vec![pair()], cost: 2 * MIB, pool: Pool::Bc1 },
+            Resident { promoted: false, bindings: vec![pair(), pair()], cost: 5 * MIB, pool: Pool::Rgba },
+            Resident { promoted: false, bindings: vec![pair()], cost: 2 * MIB, pool: Pool::Bc1 },
         ];
         let remaining = Budget { remaining: 121 * MIB, rgba: 59 * MIB, large: None };
         let single = Arc::as_ptr(&live[1].bindings[0].0);
@@ -841,7 +951,7 @@ mod tests {
     #[test]
     fn a_shared_large_image_returns_its_own_reservation() {
         let pair = || (Arc::new(1), Arc::new(2));
-        let mut live = vec![Resident { bindings: vec![pair(), pair()], cost: 20 * MIB, pool: Pool::Large }];
+        let mut live = vec![Resident { promoted: false, bindings: vec![pair(), pair()], cost: 20 * MIB, pool: Pool::Large }];
         let used = Budget { large: Some(44 * MIB), ..Budget::new(true) };
         assert_eq!(retain_near(&mut live, true, |_| 2), used);
         let first = Arc::as_ptr(&live[0].bindings[0].0);
@@ -876,7 +986,7 @@ mod tests {
             scene.dirty = dirty;
             let late = active.then(|| {
                 let (tx, rx) = mpsc::sync_channel(1);
-                let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, budget: scene.budget });
+                let token = Arc::new(Batch { source: Weak::new(), names: vec![], exchange: None, limit: 0, budget: scene.budget });
                 scene.active = Some((token, rx));
                 tx
             });
@@ -954,7 +1064,7 @@ mod tests {
         // Les deux groupes gardent la même empreinte disque pour la diffuse.
         assert_eq!(old.pending["sol.dds"], old.pending["sol.dds|sol_n.dds"]);
         let (tx, rx) = mpsc::sync_channel(1);
-        let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, budget: old.budget });
+        let token = Arc::new(Batch { source: Weak::new(), names: vec![], exchange: None, limit: 0, budget: old.budget });
         let live = Arc::downgrade(&token);
         old.active = Some((token, rx));
         assert!(!loader.stale());
