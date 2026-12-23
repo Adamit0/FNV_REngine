@@ -267,8 +267,7 @@ pub const MATERIAL_ADDITIVE: u32 = 0x2;
 pub const MATERIAL_GROUND: u32 = 0x4;
 /// Bande de transition entre les bases BTXT, avant les couches peintes.
 pub const MATERIAL_BORDER: u32 = 0x10;
-/// Le matériau porte une carte de halo : le canal alpha de sa diffuse est le masque des zones
-/// qui s'éclairent d'elles-mêmes. Voir `NifMaterial::glow`.
+/// La surface émet de la lumière, rangée dans `InstanceRaw::emissive`. Voir `materials::emittance`.
 pub const MATERIAL_GLOW: u32 = 0x8;
 /// Surface qui ploie sous le vent : herbe et feuillage.
 ///
@@ -319,7 +318,7 @@ pub struct InstanceRaw {
     /// Translation des coordonnées de texture. C'est elle qui fait défiler la fumée, la brume et
     /// la poussière : leur géométrie ne bouge pas, seule leur texture glisse dessus.
     pub uv_offset: [f32; 2],
-    /// Intensité d'auto-illumination, diamètre de pupille ou variation minérale des rochers.
+    /// Lumière émise (`materials::emittance`), diamètre de pupille ou variation minérale des rochers.
     pub emissive: f32,
     /// Fondu de niveau de détail, appliqué par tramage dans le fragment shader.
     ///
@@ -841,6 +840,17 @@ pub const MODEL_SHADER_BODY: &str = r#"
 @group(1) @binding(3) var s_normal: sampler;
 @group(1) @binding(4) var t_environment: texture_cube<f32>;
 @group(1) @binding(5) var t_mask: texture_2d<f32>;
+@group(1) @binding(6) var t_glow: texture_2d<f32>;
+
+// La lumière émise, dépliée du nombre qu'a rangé `materials::emittance`.
+fn emitted(packed: f32) -> vec3<f32> {
+    let bits = u32(packed);
+    let force = f32((bits >> 15u) & 255u) / 255.0;
+    let color = vec3<f32>(vec3<u32>(bits, bits >> 5u, bits >> 10u) & vec3<u32>(31u)) / 31.0;
+    // Les réverbères et les fenêtres habitées s'allument au soir.
+    let dusk = select(1.0, 1.0 - frame.sun_direction.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
+    return color * (force * force * BRIGHTEST * dusk);
+}
 
 // Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
 const FLAG_UNLIT: u32 = 1u;
@@ -1367,6 +1377,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
+        if ((in.flags & FLAG_GLOW) != 0u) { lit *= max(emitted(in.emissive), vec3<f32>(0.02)); }
     } else if ((in.flags & (FLAG_PARTICLE | FLAG_SKIN)) == FLAG_PARTICLE) {
         // Fumée, vapeur, poussière : un quad sans normale, qui figure un petit volume. Toute sa
         // surface voit le ciel, et la moitié environ voit l'astre — d'où une directionnelle à
@@ -1568,6 +1579,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
             lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w));
         }
+        if ((in.flags & FLAG_GLOW) != 0u) {
+            lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, in.uv, ddx, ddy).rgb * emitted(in.emissive);
+        }
     }
 
     // --- Atmosphère -------------------------------------------------------------------------
@@ -1694,9 +1708,11 @@ pub fn model_shader() -> String {
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
+         const BRIGHTEST: f32 = {:?};\n\
          {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{bounce}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
+        super::materials::BRIGHTEST,
         super::windows::PANE_SHADER,
     )
 }

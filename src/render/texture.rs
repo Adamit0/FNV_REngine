@@ -88,19 +88,25 @@ fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
 pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
     for sub in &mut model.submeshes {
         let mat = &mut sub.material;
+        let emits = super::materials::emittance(mat) != 0.0;
         let Some(key) = &mut mat.diffuse else { continue };
         let threshold = (mat.alpha_threshold.unwrap_or(0.0) * 255.0).round() as u8;
-        if mat.normal.is_some() || mat.environment.is_some() || threshold != 0 {
+        let glow = mat.glow.as_deref().filter(|_| emits);
+        if mat.normal.is_some() || mat.environment.is_some() || threshold != 0 || glow.is_some() {
             key.push('|');
             key.push_str(mat.normal.as_deref().unwrap_or(""));
         }
-        if mat.environment.is_some() || threshold != 0 {
+        if mat.environment.is_some() || threshold != 0 || glow.is_some() {
             key.push('|');
             key.push_str(mat.environment.as_deref().unwrap_or(""));
             key.push('|');
             key.push_str(mat.environment_mask.as_deref().unwrap_or(""));
             key.push('|');
             key.push_str(&threshold.to_string());
+        }
+        if let Some(glow) = glow {
+            key.push('|');
+            key.push_str(glow);
         }
     }
 }
@@ -112,6 +118,8 @@ struct MaterialKey<'a> {
     cube: Option<&'a str>,
     mask: Option<&'a str>,
     threshold: u8,
+    /// Là où la surface émet de la lumière.
+    glow: Option<&'a str>,
 }
 
 impl<'a> MaterialKey<'a> {
@@ -122,7 +130,8 @@ impl<'a> MaterialKey<'a> {
         let cube = fields.next().filter(|s| !s.is_empty());
         let mask = fields.next().filter(|s| !s.is_empty() && cube.is_some());
         let threshold = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        Self { diffuse, normal, cube, mask, threshold }
+        let glow = fields.next().filter(|s| !s.is_empty());
+        Self { diffuse, normal, cube, mask, threshold, glow }
     }
 }
 
@@ -153,6 +162,9 @@ pub struct TextureManager {
     /// Cartes de normales sans canal alpha : le bind group le signale par un masque plein.
     unmasked: std::collections::HashSet<String>,
     maskless: wgpu::TextureView,
+    glow_views: HashMap<String, Option<wgpu::TextureView>>,
+    white: wgpu::TextureView,
+    black: wgpu::TextureView,
     flat: wgpu::TextureView,
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -212,6 +224,7 @@ impl TextureManager {
                 },
                 texture_entry(4, wgpu::TextureViewDimension::Cube),
                 texture_entry(5, wgpu::TextureViewDimension::D2),
+                texture_entry(6, wgpu::TextureViewDimension::D2),
             ],
         });
 
@@ -233,13 +246,16 @@ impl TextureManager {
         let flat = solid_view(device, queue, [128, 128, 255, 0], false, false);
         let maskless = solid_view(device, queue, [255; 4], false, false);
         let black_cube = solid_view(device, queue, [0; 4], false, true);
-        let default = material_group(device, &layout, &sampler, &white, &flat, &black_cube, &flat);
+        let default = material_group(device, &layout, &sampler, &white, &flat, &black_cube, &flat, &white);
 
         Self {
             source: None,
             diffuse_views: HashMap::new(),
             cube_views: HashMap::new(),
             mask_views: HashMap::new(),
+            glow_views: HashMap::new(),
+            white,
+            black: solid_view(device, queue, [0, 0, 0, 255], true, false),
             black_cube,
             normal_views: HashMap::new(),
             unmasked: Default::default(),
@@ -354,7 +370,7 @@ impl TextureManager {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat);
+        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
         (texture, bind_group)
     }
 
@@ -403,7 +419,7 @@ impl TextureManager {
                 .or_else(|| prepare(bytes, false))?
         };
         let view = self.upload_levels(device, queue, path, &image, None, false)?;
-        let group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat);
+        let group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
         self.cache.insert(key, group.clone());
         Some(group)
     }
@@ -474,7 +490,7 @@ impl TextureManager {
         prepared: &PreparedTexture,
         extra: Option<&[u8]>,
     ) -> Option<Arc<wgpu::BindGroup>> {
-        let MaterialKey { diffuse, normal, cube, mask, threshold } = MaterialKey::parse(key);
+        let MaterialKey { diffuse, normal, cube, mask, threshold, glow } = MaterialKey::parse(key);
         if let Some(path) = cube && !self.cube_views.contains_key(path) {
             let view = self.environment_view(device, queue, path, true);
             self.cube_views.insert(path.to_owned(), view);
@@ -482,6 +498,13 @@ impl TextureManager {
         if let Some(path) = mask && !self.mask_views.contains_key(path) {
             let view = self.environment_view(device, queue, path, false);
             self.mask_views.insert(path.to_owned(), view);
+        }
+        if let Some(path) = glow && !self.glow_views.contains_key(path) {
+            let image = self.source.as_ref()
+                .and_then(|vfs| vfs.read_texture(path).ok())
+                .and_then(|bytes| prepare(bytes, self.supports_bc));
+            let view = image.and_then(|image| self.upload_levels(device, queue, path, &image, None, true));
+            self.glow_views.insert(path.to_owned(), view);
         }
         if let Some(path) = normal && !self.normal_views.contains_key(path) {
             // Les extérieurs préchargent les normales en parallèle. Les pièces et
@@ -501,7 +524,12 @@ impl TextureManager {
         let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
         let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(blank);
-        Some(material_group(device, &self.layout, &self.sampler, view, normal, cube, mask))
+        // Sans carte, toute la surface émet ; carte introuvable, rien n'émet.
+        let glow = match glow {
+            Some(path) => self.glow_views.get(path).and_then(Option::as_ref).unwrap_or(&self.black),
+            None => &self.white,
+        };
+        Some(material_group(device, &self.layout, &self.sampler, view, normal, cube, mask, glow))
     }
 
     fn environment_view(
@@ -614,6 +642,7 @@ impl TextureManager {
         self.diffuse_views.clear();
         self.cube_views.clear();
         self.mask_views.clear();
+        self.glow_views.clear();
         self.normal_views.clear();
         self.unmasked.clear();
         self.uploaded_bytes = 0;
@@ -772,10 +801,11 @@ fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: b
     view_of(&texture, cube)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn material_group(
     device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler,
     diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
-    cube: &wgpu::TextureView, mask: &wgpu::TextureView,
+    cube: &wgpu::TextureView, mask: &wgpu::TextureView, glow: &wgpu::TextureView,
 ) -> Arc<wgpu::BindGroup> {
     Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Diffuse et normale"),
@@ -787,6 +817,7 @@ fn material_group(
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(cube) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mask) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(glow) },
         ],
     }))
 }
@@ -821,6 +852,25 @@ mod tests {
         assert_eq!(material_paths(keys[0]), (keys[2], Some("metal_n.dds")));
         assert_eq!(material_paths(keys[1]), (keys[2], Some("bois_n.dds")));
         assert_eq!(material_paths(keys[2]), ("face:00000123:mur.dds", None));
+    }
+
+    /// Une enseigne éteinte partage la clé de sa version sans carte ; allumée, elle a la sienne.
+    #[test]
+    fn a_lit_sign_carries_its_glow_map() {
+        use crate::formats::nif::{NifModel, NifSubMesh};
+        let mut model = NifModel::default();
+        for lit in [1.0, 0.0] {
+            let mut sub = NifSubMesh::default();
+            sub.material.diffuse = Some("sign.dds".into());
+            sub.material.normal = Some("sign_n.dds".into());
+            sub.material.glow = Some("sign_e.dds".into());
+            sub.material.emissive_color = [lit; 3];
+            model.submeshes.push(sub);
+        }
+        key_materials(&mut model);
+        let key = |i: usize| MaterialKey::parse(model.submeshes[i].material.diffuse.as_deref().unwrap());
+        assert_eq!((key(0).glow, key(0).normal, key(0).cube), (Some("sign_e.dds"), Some("sign_n.dds"), None));
+        assert_eq!(key(1).glow, None);
     }
 
     #[test]

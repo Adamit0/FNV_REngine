@@ -3797,7 +3797,7 @@ pub fn load_world(
                 let mut raw = shaders::create_instance_raw(pos, rot, scale, alpha_threshold, flags);
                 raw.tint[3] = opacity;
                 raw.emissive = emissive;
-                if stone {
+                if stone && emissive == 0.0 {
                     // Les roches opaques sans émission utilisent cette voie pour la variation minérale.
                     raw.emissive = hash_position(pos);
                 }
@@ -4819,7 +4819,7 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     if material.blend == nif::BlendMode::Additive {
         flags |= shaders::MATERIAL_ADDITIVE;
     }
-    if material.glow.is_some() {
+    if material_emissive(material) != 0.0 {
         flags |= shaders::MATERIAL_GLOW;
     }
     if material.eye && !material.skin && material.glow.is_none() && !material.unlit
@@ -4839,15 +4839,9 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     flags | super::materials::pack(material)
 }
 
-/// Intensité d'auto-illumination d'un matériau, telle qu'elle part avec chaque instance.
-///
-/// Nulle sans carte de halo : le canal alpha de la diffuse n'a alors aucune raison d'éclairer
-/// quoi que ce soit, et l'ajouter allumerait au hasard tout ce qui a une texture transparente.
+/// La lumière qu'émet un matériau, telle qu'elle part avec chaque instance.
 pub(super) fn material_emissive(material: &nif::NifMaterial) -> f32 {
-    match material.glow.is_some() {
-        true => material.emissive,
-        false => 0.0,
-    }
+    super::materials::emittance(material)
 }
 
 /// Sphère englobante d'un morceau de terrain, en étendant au passage les bornes du monde.
