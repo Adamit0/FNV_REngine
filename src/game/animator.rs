@@ -341,6 +341,18 @@ pub fn attack_stems(code: u8) -> Vec<&'static str> {
     stems
 }
 
+/// DNAM+41 ne numérote pas les lancers à la suite : 144 est Attack9, pas AttackThrow6.
+/// Essayer d'abord le geste demandé, puis les autres lancers si le fichier manque.
+fn throw_stems(code: u8) -> impl Iterator<Item = &'static str> {
+    const THROWS: [(u8, &str); 8] = [
+        (114, "attackthrow"), (120, "attackthrow2"), (126, "attackthrow3"), (132, "attackthrow4"),
+        (138, "attackthrow5"), (150, "attackthrow6"), (156, "attackthrow7"), (162, "attackthrow8"),
+    ];
+    let first = THROWS.into_iter().find(|&(id, _)| id == code);
+    let rest = THROWS.into_iter().filter(move |&(id, _)| id != code);
+    first.into_iter().chain(rest).map(|(_, stem)| stem)
+}
+
 /// Le coup qu'une arme de mêlée impose, ou rien quand le jeu choisit (255). Même rangement que les
 /// tirs, prolongé des deux rotations.
 fn own_swing(code: u8) -> Option<&'static str> {
@@ -370,13 +382,16 @@ fn plain_swing(rest: &str) -> bool {
         && !["power", "up", "down"].iter().any(|word| rest.contains(word))
 }
 
-/// Les gestes d'attaque d'un personnage dont les séquences sont dans `folder` : le tir de son
-/// arme, ou tous les coups ordinaires qu'il sait porter de près. `code` est la séquence de tir de
+/// Les gestes d'attaque d'un personnage dont les séquences sont dans `folder` : le tir ou le
+/// lancer de son arme, ou tous les coups ordinaires qu'il sait porter de près. `code` est la séquence de tir de
 /// l'arme (`Weapon::attack_anim`). Vide quand le jeu n'en a pas.
 pub fn read_attacks(vfs: &VirtualFileSystem, skeleton: &Skeleton, folder: &str, stance: Stance, code: u8) -> Vec<Clip> {
     let prefix = stance.prefix();
+    let clip = |stem: &str| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{stem}.kf"));
+    if stance == Stance::Grenade {
+        return throw_stems(code).find_map(clip).into_iter().collect();
+    }
     if stance.shoots() {
-        let clip = |stem: &str| read_clip(vfs, skeleton, &format!(r"{folder}\{prefix}{stem}.kf"));
         return attack_stems(code).into_iter().find_map(clip).into_iter().collect();
     }
     // Certaines armes imposent leur coup : l'éventreur tourne (80), le gantelet balistique porte
@@ -1403,6 +1418,35 @@ mod tests {
         assert!(animator.holding(), "l'arme reste visible le temps de la rengainer");
         animator.step(&m, Build::Male, Motion::default(), 0.6);
         assert!(!animator.holding());
+    }
+
+    #[test]
+    fn throws_prefer_the_named_clip_then_fall_back_to_other_throws() {
+        for kind in [10, 13] {
+            assert_eq!(Stance::of_weapon(kind).prefix(), "1gt");
+        }
+        assert_eq!(throw_stems(150).next(), Some("attackthrow6"));
+        assert_eq!(throw_stems(162).next(), Some("attackthrow8"));
+        assert_eq!(throw_stems(144).next(), Some("attackthrow"));
+        assert_eq!(throw_stems(255).next(), Some("attackthrow"));
+        assert_eq!(throw_stems(120).nth(1), Some("attackthrow"));
+        for code in 0..=u8::MAX {
+            let names: std::collections::HashSet<_> = throw_stems(code).collect();
+            assert_eq!((names.len(), throw_stems(code).count()), (8, 8));
+        }
+    }
+
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_throw_gestures_in_both_views() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for folder in [ACTIONS, FIRST_PERSON] {
+            let path = format!(r"{folder}\skeleton.nif");
+            let skeleton = nif::parse_skeleton(&vfs.read(&path).unwrap()).unwrap();
+            let clips = read_attacks(&vfs, &skeleton, folder, Stance::Grenade, 255);
+            assert_eq!(clips.len(), 1, "{folder}");
+            assert!(clips[0].animation.duration() > 0., "{folder}");
+        }
     }
 
     #[test]
