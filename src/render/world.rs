@@ -4931,6 +4931,12 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     if material.blend == nif::BlendMode::Additive {
         flags |= shaders::MATERIAL_ADDITIVE;
     }
+    let veil = super::veils::pack(material);
+    if veil != 0 && super::veils::is_dust(material) {
+        // Éclairée comme une fumée au lieu de porter sa propre lumière.
+        flags = flags & !shaders::MATERIAL_UNLIT | shaders::MATERIAL_PARTICLE;
+    }
+    flags |= veil;
     if material_emissive(material) != 0.0 {
         flags |= shaders::MATERIAL_GLOW;
     }

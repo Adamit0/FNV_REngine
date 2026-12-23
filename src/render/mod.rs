@@ -11,6 +11,7 @@ mod indices;
 mod lamps;
 mod materials;
 mod meshes;
+mod veils;
 mod night;
 mod offscreen;
 mod rocks;
@@ -354,6 +355,8 @@ struct DrawGroup {
     alpha_tested: bool,
     /// Le matériau ne reçoit pas la lumière : sa texture *est* le résultat. Voir `casts_shadow`.
     unlit: bool,
+    /// Nappe de poussière ou faisceau : voir [`veils`].
+    veil: bool,
     eye_point: Option<[f32; 3]>,
     /// Boîte des sommets d'un emplacement de casting, dans le repère du modèle : ce qui cadre
     /// l'ombre que les lampes lui font porter.
@@ -1444,7 +1447,8 @@ pub struct Renderer {
     water_pipeline: wgpu::RenderPipeline,
     /// Particules douces, alpha puis additives : elles lisent la profondeur du décor, et ne se
     /// dessinent donc que dans la passe reprise après les opaques (voir `water::resume`).
-    particle_pipelines: [wgpu::RenderPipeline; 2],
+    /// Par mélange, puis à double face ou non : seules les nappes ont un envers.
+    particle_pipelines: [wgpu::RenderPipeline; 4],
     water: water::Levels,
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
@@ -1858,8 +1862,8 @@ impl Renderer {
             push_constant_ranges: &[],
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
-        let particle_pipelines = [BlendMode::Alpha, BlendMode::Additive]
-            .map(|blend| make_particle_pipeline(&device, &water_layout, &model_shader, blend));
+        let particle_pipelines = [(BlendMode::Alpha, true), (BlendMode::Additive, true), (BlendMode::Alpha, false), (BlendMode::Additive, false)]
+            .map(|(blend, two_sided)| make_particle_pipeline(&device, &water_layout, &model_shader, blend, two_sided));
         let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
@@ -2489,6 +2493,11 @@ impl Renderer {
             false => Vec::new(),
         };
 
+        let veil = !has_particles && veils::is_veil(instances[0].flags);
+        for (instance, sphere) in instances.iter_mut().zip(&instance_spheres) {
+            instance.emissive = veils::softness(instance.flags, sphere.1).filter(|_| veil).unwrap_or(instance.emissive);
+        }
+
         self.groups.push(DrawGroup {
             vertex_buffer,
             fabric,
@@ -2496,11 +2505,17 @@ impl Renderer {
             num_indices,
             texture: upload.texture,
             blend: upload.blend,
-            layer: upload.layer,
+            // Vingt-cinq nappes de poussière ont un test alpha à 1/255, qui ne rejette que le vide. Il
+            // les rangeait avec les grillages : elles écrivaient la profondeur et se découpaient.
+            layer: match upload.layer {
+                Layer::Cutout if veil && instances[0].alpha_threshold < 0.02 => Layer::Translucent,
+                layer => layer,
+            },
             // Le seuil voyage avec l'instance, mais il vient du matériau du sous-maillage : toutes
             // les instances d'un lot portent le même. La première suffit donc à le connaître.
             alpha_tested: instances[0].alpha_threshold > 0.0,
             unlit: instances[0].flags & shaders::MATERIAL_UNLIT != 0,
+            veil,
             eye_point: None,
             bounds: [[0.0; 3]; 2],
             origin: None,
@@ -2586,6 +2601,7 @@ impl Renderer {
                 layer: Layer::Cutout,
                 alpha_tested: true,
                 unlit: false,
+                veil: false,
                 eye_point: None,
                 bounds: [[0.0; 3]; 2],
                 origin: None,
@@ -2678,7 +2694,11 @@ impl Renderer {
         group.two_sided = part.two_sided;
         group.alpha_tested = part.instance.alpha_threshold > 0.0;
         group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
+        group.veil = veils::is_veil(part.instance.flags);
         group.instances[0] = part.instance;
+        if let Some(softness) = veils::softness(part.instance.flags, part.sphere.1) {
+            group.instances[0].emissive = softness;
+        }
         group.visible_to = part.visible_to;
         group.fade_band = part.fade_band;
         group.active = 1;
@@ -3758,6 +3778,8 @@ impl Renderer {
                 PIPELINE_COUNT
             } else if group.particles.is_some() {
                 PIPELINE_COUNT + 1 + usize::from(group.blend == BlendMode::Additive)
+            } else if group.veil && group.layer == Layer::Translucent {
+                PIPELINE_COUNT + 1 + usize::from(group.blend == BlendMode::Additive) + 2 * usize::from(!group.two_sided)
             } else {
                 pipeline_index(group.blend, group.two_sided, group.layer.writes_depth())
             };
@@ -4323,13 +4345,14 @@ fn scene_targets(blend: wgpu::BlendState, writes_surface: bool) -> [Option<wgpu:
     ]
 }
 
-/// Un pipeline de particules douces : double face, profondeur lue sans être écrite, et le
+/// Un pipeline de particules et de voiles : profondeur lue sans être écrite, et le
 /// quatrième groupe de liaisons de l'eau pour lire celle du décor.
 fn make_particle_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     blend: BlendMode,
+    two_sided: bool,
 ) -> wgpu::RenderPipeline {
     let additive = wgpu::BlendState {
         color: wgpu::BlendComponent {
@@ -4361,7 +4384,7 @@ fn make_particle_pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
+            cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
             ..Default::default()
         },
         depth_stencil: Some(depth_state(false)),

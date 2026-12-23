@@ -145,6 +145,8 @@ pub struct NifMaterial {
     /// Matériau auto-illuminé (`BSShaderNoLightingProperty`) : sa texture est le résultat final,
     /// l'éclairage ne s'y applique pas. C'est le cas de presque tous les maillages d'effets.
     pub unlit: bool,
+    /// Comment l'opacité d'un effet suit l'angle de vue. Le bit 6 de `shader_flags` dit s'il s'en sert.
+    pub falloff: Option<Falloff>,
     /// Surface d'herbe (`TallGrassShaderProperty`).
     ///
     /// Le shader d'origine y donne un autre sens au canal alpha des couleurs par sommet : il n'y
@@ -210,6 +212,7 @@ impl Default for NifMaterial {
             alpha_threshold: None,
             two_sided: false,
             unlit: false,
+            falloff: None,
             grass: false,
             hair: false,
             skin: false,
@@ -1974,7 +1977,7 @@ enum Property {
     ShaderTextureSet(i32, u32, f32),
     /// `BSShaderNoLightingProperty` : porte directement son chemin de texture, et se dessine
     /// sans éclairage.
-    ShaderTextureFile(String),
+    ShaderTextureFile(String, Option<Falloff>, u32),
     /// `TallGrassShaderProperty` : même forme de bloc, mais la surface reste éclairée.
     ///
     /// C'est le shader de toute l'herbe du jeu, et la différence n'est pas cosmétique : traitée
@@ -3096,14 +3099,14 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
         // Les deux portent leur chemin de texture au même endroit, juste après les champs
         // communs des `BSShaderProperty` ; seul l'éclairage les sépare.
         "BSShaderNoLightingProperty" | "TallGrassShaderProperty" => {
-            read_bsshader_common(c, header, type_name != "TallGrassShaderProperty").ok()?;
+            let (flags, _) = read_bsshader_common(c, header, type_name != "TallGrassShaderProperty").ok()?;
             let file_name = c.read_sized_string().ok()?;
             if file_name.is_empty() {
                 return None;
             }
             match type_name {
                 "TallGrassShaderProperty" => Property::GrassTextureFile(file_name),
-                _ => Property::ShaderTextureFile(file_name),
+                _ => Property::ShaderTextureFile(file_name, read_falloff(c, header), flags),
             }
         }
         "NiAlphaProperty" => {
@@ -4023,6 +4026,30 @@ fn parse_controller_sequence(c: &mut Cursor, header: &NifHeader) -> Option<Seque
     Some(Sequence { name, cycle, start, stop, controlled, text_keys })
 }
 
+/// L'effacement d'une surface d'effet selon l'angle de vue : deux angles, donnés par leur cosinus (1 de
+/// face, 0 par la tranche), et l'opacité à chacun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Falloff {
+    pub start: f32,
+    pub stop: f32,
+    pub start_opacity: f32,
+    pub stop_opacity: f32,
+}
+
+/// Les quatre nombres qui suivent le chemin de texture d'un `BSShaderNoLightingProperty`.
+fn read_falloff(c: &mut Cursor, header: &NifHeader) -> Option<Falloff> {
+    if header.bs_version <= 26 {
+        return None;
+    }
+    let read = Falloff {
+        start: c.read_f32().ok()?,
+        stop: c.read_f32().ok()?,
+        start_opacity: c.read_f32().ok()?,
+        stop_opacity: c.read_f32().ok()?,
+    };
+    [read.start, read.stop, read.start_opacity, read.stop_opacity].iter().all(|v| v.is_finite()).then_some(read)
+}
+
 /// Champs communs à toutes les `BSShaderProperty`, entre l'en-tête `NiObjectNET` et les champs
 /// spécifiques à la sous-classe : `NiShadeProperty.Flags`, puis le bloc `BSShaderProperty`.
 /// Renvoie le premier mot de drapeaux du shader (`BSShaderFlags`).
@@ -4564,7 +4591,9 @@ fn resolve_material(idx: &BlockIndex, properties: &[i32]) -> NifMaterial {
                 }
                 mat.hair = flags & SHADER_FLAG_HAIR != 0;
             }
-            Property::ShaderTextureFile(path) => {
+            Property::ShaderTextureFile(path, falloff, flags) => {
+                mat.shader_flags = *flags;
+                mat.falloff = *falloff;
                 mat.diffuse.get_or_insert_with(|| path.clone());
                 mat.unlit = true;
             }

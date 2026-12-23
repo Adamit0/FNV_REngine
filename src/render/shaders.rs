@@ -1289,7 +1289,13 @@ fn fs_particle(in: VertexOutput) -> SceneOutput {
     var out = shade_model(in);
     let nf = frame.view_params.xy;
     let here = nf.x * nf.y / (nf.y - in.clip_position.z * (nf.y - nf.x));
-    let soft = clamp((water_z(vec2<i32>(in.clip_position.xy)) - here) / SOFT_RANGE, 0.0, 1.0);
+    let gap = water_z(vec2<i32>(in.clip_position.xy)) - here;
+    var soft = clamp(gap / SOFT_RANGE, 0.0, 1.0);
+    if (is_veil(in.flags)) {
+        // Celle qui émet garde sa lumière là où les autres rangent leur distance.
+        let range = select(in.emissive, 24.0, (in.flags & FLAG_GLOW) != 0u || in.emissive <= 0.0);
+        soft = veil_contact(gap, here, range);
+    }
     if ((in.flags & FLAG_ADDITIVE) != 0u) {
         out.color = vec4<f32>(out.color.rgb * soft, out.color.a);
     } else {
@@ -1422,6 +1428,11 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // sa clarté : les volutes de Primm y brillaient comme des néons.
         ambient_term = base.rgb * frame.ambient.rgb * frame.dusk.w;
         lit = ambient_term + base.rgb * (frame.sunlight.rgb * (direct * SUN_GAIN * frame.dusk.w) + lamps.diffuse);
+        if (is_veil(in.flags) && frame.haze.w <= 0.5) {
+            // Sous un toit, la brume garde la clarté que le jeu lui a peinte.
+            ambient_term = vec3<f32>(0.0);
+            lit = base.rgb;
+        }
     } else {
         let geometric = normalize(in.world_normal);
         var n = geometric;
@@ -1613,6 +1624,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
     }
 
+    if (is_veil(in.flags)) {
+        let eye = normalize(frame.camera_pos.xyz - in.world_position);
+        let normal = in.world_normal * inverseSqrt(max(dot(in.world_normal, in.world_normal), 1e-12));
+        opacity *= veil_share(in.flags, abs(dot(eye, normal)));
+    }
+
     // --- Atmosphère -------------------------------------------------------------------------
     //
     // Trois effets se cumulent, et c'est leur superposition qui donne de l'épaisseur à l'air au
@@ -1737,13 +1754,14 @@ pub fn model_shader() -> String {
     let ground = include_str!("ground.wgsl");
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
+    let veils = include_str!("veils.wgsl");
     let lamps = super::lamps::reader_shader();
     let bounce = super::bounce::reader_shader();
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{bounce}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{lamps}\n{bounce}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
