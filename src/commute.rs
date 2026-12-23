@@ -15,7 +15,7 @@ use crate::App;
 use crate::formats::esm::{Standing, commute::Passage};
 use crate::game::people::LIVE_RADIUS;
 
-/// Combien d'habitants se demandent où aller à chaque image. Les 716 y passent en trois secondes.
+/// Combien d'habitants se demandent où aller à chaque image. Les 756 y passent en trois secondes.
 const PER_FRAME: usize = 4;
 /// À quelle distance du seuil on passe la porte : une largeur de porte.
 const THRESHOLD: f32 = 70.0;

@@ -70,6 +70,7 @@ mod mirror;
 mod passing;
 mod third_person;
 mod playback;
+mod trade;
 mod vats;
 mod audio;
 mod formats;
@@ -2159,6 +2160,7 @@ impl App {
         self.announcements.clear();
         self.menu.terminal = None;
         self.menu.exchange = None;
+        self.menu.barter = None;
         self.menu.hack = None;
         self.close_picking();
         self.doormen = Default::default();
@@ -2403,6 +2405,7 @@ impl App {
                 self.scene.machine.knock_out(form);
                 self.apply_script_effects();
             }
+            Cmd::Troc(form) => self.open_barter(form, 0.0),
             Cmd::Tuer(form) => {
                 self.scene.machine.slay(form);
                 self.apply_script_effects();
@@ -4422,7 +4425,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if !self.console.open && self.menu.scroll_page(-amount * 48.) { return; }
-                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.levelup.is_some()) && amount != 0.0 {
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.menu.barter.is_some() || self.levelup.is_some()) && amount != 0.0 {
                     let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
                     _ = self.level_key(code) || self.talk_key(code);
                     return;

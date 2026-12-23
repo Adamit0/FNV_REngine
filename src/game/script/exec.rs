@@ -152,6 +152,8 @@ pub enum Effect {
     Resume(u32),
     /// Un écran de création du personnage.
     Open(Menu),
+    /// `ShowBarterMenu` : ce marchand ouvre boutique, avec une remise ou une pénalité.
+    Barter { merchant: u32, favour: i32 },
     /// Une porte s'ouvre ou se ferme, poussée par le joueur ou par un script.
     Swing { form: u32, open: bool },
     /// `PlayGroup` : jouer une séquence du modèle.
@@ -1430,7 +1432,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D => {
+            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::ShowBarterMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {
@@ -2073,7 +2075,7 @@ mod tests {
     /// Une fonction non tenue rend 0 — et le dit une fois, pas à chaque image.
     #[test]
     fn an_unmet_function_answers_zero_and_says_so_once() {
-        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to ShowBarterMenu\nend\n", &["x"]);
+        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to SwapTexture\nend\n", &["x"]);
         let mut machine = Machine::load(&esm);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
 
@@ -2082,7 +2084,7 @@ mod tests {
         }
         assert_eq!(machine.variable(0x100, 0), Value::ZERO);
         assert_eq!(machine.unmet_functions().len(), 1, "signalée une fois pour cinq images");
-        assert!(machine.unmet_functions()[0].contains("showbartermenu"));
+        assert!(machine.unmet_functions()[0].contains("swaptexture"));
     }
 
     /// Une quête ne tourne pas à l'image : elle a sa cadence, et `GetSecondsPassed` doit la

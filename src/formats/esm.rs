@@ -39,6 +39,7 @@ pub mod stores;
 pub mod terminal;
 mod terrain;
 pub mod cameras;
+pub mod trade;
 pub mod vats;
 pub mod water;
 
@@ -952,6 +953,8 @@ pub struct Actor {
     pub karma: f32,
     /// À qui il prête main-forte (`AIDT`, octet 14) : 0 personne, 1 ses alliés, 2 ses amis aussi.
     pub assistance: u8,
+    /// Ce qu'il achète (`AIDT`, octets 8 à 11) : voir [`trade::service`].
+    pub services: u32,
 }
 
 /// Ce qu'une faction change à un crime commis contre ses membres.
@@ -1671,6 +1674,8 @@ pub struct EsmContents {
     pub terminals: HashMap<u32, terminal::Directory>,
     /// Serrures, coffres et propriétaires, partagés avec la machine à scripts.
     pub stores: Arc<Stores>,
+    /// Qui fait commerce, de quoi, et dans quel coffre.
+    pub trade: trade::Trade,
     /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
     pub magic: Arc<magic::Magic>,
     /// Les gestes et ce qui les fait jouer, partagés avec la scène.
@@ -2034,6 +2039,7 @@ impl EsmContents {
             if inherit & 0x10 != 0 {
                 resolved.aggression = parent.aggression;
                 resolved.assistance = parent.assistance;
+                resolved.services = parent.services;
             }
             if inherit & 0x04 != 0 {
                 resolved.factions.clone_from(&parent.factions);
@@ -2404,6 +2410,7 @@ fn parse_sources(
         }
 
         magic.read(sig, form_id, body);
+        out.trade.read(sig, form_id, flags, body);
 
         // Trois relevés qui n'appartiennent à aucune famille de records : n'importe quel record peut
         // porter un nom d'éditeur ou un nom affichable, et dix-huit signatures différentes portent
@@ -3695,6 +3702,7 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
         karma: subrecord(body, b"ACBS").filter(|d| d.len() >= 20).map_or(0.0, |d| f32_at(d, 16)),
         assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
+        services: subrecord(body, b"AIDT").filter(|d| d.len() >= 12).map_or(0, |d| u32_at(d, 8)),
     }
 }
 

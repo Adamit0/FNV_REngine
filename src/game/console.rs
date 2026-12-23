@@ -49,6 +49,8 @@ pub enum Cmd {
     Ou,
     /// Tuer un habitant, par son numéro.
     Tuer(u32),
+    /// `troc <numéro>` : ouvre la boutique d'un marchand.
+    Troc(u32),
     /// `inconscient <numéro>` : lui fait perdre conscience, ou la lui rend.
     Inconscient(u32),
     /// `assommer <numéro>` : le met à terre quelques secondes.
@@ -232,12 +234,13 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(2, "l'altitude Z")?,
         ])),
 
-        "devant" | "moveto" | "portrait" | "tuer" | "kill" | "inconscient" | "assommer" | "enable" | "disable" => {
+        "devant" | "moveto" | "portrait" | "tuer" | "kill" | "troc" | "inconscient" | "assommer" | "enable" | "disable" => {
             let raw = args.first().ok_or("devant, portrait, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
             let digits = raw.trim_start_matches("0x");
             let form = u32::from_str_radix(digits, 16).map_err(|_| format!("'{raw}' n'est pas un numéro."))?;
             Ok(match verb.to_lowercase().as_str() {
                 "tuer" | "kill" => Cmd::Tuer(form),
+                "troc" => Cmd::Troc(form),
                 "inconscient" => Cmd::Inconscient(form),
                 "assommer" => Cmd::Assommer(form),
                 "enable" => Cmd::Montrer(form, true),
@@ -282,7 +285,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
-                ("f5", F5), ("f9", F9), ("r", KeyR), ("v", KeyV), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
+                ("f5", F5), ("f9", F9), ("r", KeyR), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
             ]
             .into_iter()
             .find(|(known, _)| *known == name)
@@ -559,6 +562,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
     ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),
     ("tuer <numéro>", "tuer un habitant"),
+    ("troc <numéro>", "commercer avec un marchand"),
     ("enable | disable <numéro>", "faire venir ou disparaître une référence"),
     ("karma <n>", "gagner ou perdre du karma"),
     ("renommee | infamie <REPU> <n>", "réputation : infamie RepNVNCR 20"),

@@ -338,7 +338,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("isimagespaceactive", Func::IsImagespaceActive, Support::Kept),
     ("removeme", Func::RemoveMe, Support::Pending("un objet dans un sac ne porte pas de script")),
     ("evp", Func::EVP, Support::Kept),
-    ("showbartermenu", Func::ShowBarterMenu, Support::Pending("pas d'échange")),
+    ("showbartermenu", Func::ShowBarterMenu, Support::Kept),
     ("getreputationthreshold", Func::GetReputationThreshold, Support::Kept),
     ("setlevel", Func::SetLevel, Support::Kept),
     ("say", Func::Say, Support::Kept),
