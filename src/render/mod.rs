@@ -1470,7 +1470,7 @@ pub struct Renderer {
     open_air: bool,
     /// La lumière que le décor se renvoie. Voir [`bounce`].
     bounce: bounce::Bounce,
-    /// Les rayons et les halos. Voir [`air`].
+    /// Les rayons de soleil. Voir [`air`].
     air: air::Air,
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.

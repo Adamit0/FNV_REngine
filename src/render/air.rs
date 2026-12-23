@@ -1,5 +1,5 @@
 //! L'air éclairé : les rayons que coupent un rocher ou une enseigne, les faisceaux de soleil dans
-//! une pièce poussiéreuse, le halo d'un néon.
+//! une pièce poussiéreuse.
 //!
 //! La brume du moteur ([`super::shaders`]) dépend de la distance et du regard, jamais des ombres :
 //! l'air derrière un immeuble y brille autant qu'en plein soleil. Une passe à demi-résolution suit
@@ -8,8 +8,9 @@
 //! - **Dehors**, vingt pas dans les cascades d'ombre du soleil ou de la lune.
 //! - **Dans une pièce**, les mêmes pas dans les faisceaux des fenêtres que mesurent les sondes
 //!   ([`super::bounce`]).
-//! - **Les lampes** n'ont pas besoin de pas : la lumière qu'une ampoule verse le long d'un regard a
-//!   une formule exacte.
+//! - **Les lampes** n'ont pas de halo : le jeu en pose beaucoup au milieu du vide, sans ampoule, pour
+//!   éclairer une façade ou une salle, et leur halo flottait en boule devant le saloon. Ce sont les
+//!   surfaces qui émettent, néons et ampoules, qui débordent d'elles-mêmes ([`super::materials`]).
 //!
 //! La composition la ramène à la taille de l'image en se tenant du bon côté des arêtes. Elle
 //! s'ajoute à la brume et ne voile rien : la météo du jeu garde ses distances.
