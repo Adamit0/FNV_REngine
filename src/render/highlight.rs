@@ -111,37 +111,40 @@ impl Highlight {
     pub(super) fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, camera: &wgpu::BindGroupLayout) -> Self {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Visée"),
-            bind_group_layouts: &[camera],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(camera)],
+            immediate_size: 0,
         });
         // Seule la face qui a déjà écrit sa profondeur reçoit la surimpression.
         // Un vêtement, un poteau ou une autre cible la cachent normalement.
-        let depth = wgpu::DepthStencilState { depth_compare: wgpu::CompareFunction::Equal, ..depth_state(false) };
+        let depth = wgpu::DepthStencilState { depth_compare: Some(wgpu::CompareFunction::Equal), ..depth_state(false) };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Visée"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: "vs_limb",
+                entry_point: Some("vs_limb"),
+                compilation_options: Default::default(),
                 buffers: &[
-                    ModelVertex::desc(),
-                    InstanceRaw::desc(),
-                    wgpu::VertexBufferLayout {
+                    Some(ModelVertex::desc()),
+                    Some(InstanceRaw::desc()),
+                    Some(wgpu::VertexBufferLayout {
                         array_stride: 4,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![15 => Unorm8x4],
-                    },
+                    }),
                 ],
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: "fs_limb",
+                entry_point: Some("fs_limb"),
+                compilation_options: Default::default(),
                 targets: &scene_targets(wgpu::BlendState::ALPHA_BLENDING, false),
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(depth),
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         });
         Self { pipeline, selection: None, colors: None, groups: Vec::new() }
     }

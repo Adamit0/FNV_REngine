@@ -461,32 +461,39 @@ impl Maps {
             source: wgpu::ShaderSource::Wgsl(caster_shader().into()),
         });
         let build = |label: &str, fragment: Option<&'static str>, bias: wgpu::DepthBiasState| {
-            let groups = [&layout, textures];
+            let groups = [Some(&layout), Some(textures)];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &groups[..1 + usize::from(fragment.is_some())],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: "vs_main",
-                    buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
                 },
-                fragment: fragment.map(|entry_point| wgpu::FragmentState { module: &module, entry_point, targets: &[] }),
+                fragment: fragment.map(|entry_point| wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 // Les deux faces : un vêtement et une cloison n'en ont souvent qu'une.
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: wgpu::StencilState::default(),
                     bias,
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
         let bias = wgpu::DepthBiasState { constant: 1, slope_scale: 1.5, clamp: 0.0 };
@@ -857,6 +864,7 @@ fn begin<'a>(encoder: &'a mut wgpu::CommandEncoder, target: &'a wgpu::TextureVie
             stencil_ops: None,
         }),
         occlusion_query_set: None,
+        multiview_mask: None,
         timestamp_writes: None,
     })
 }

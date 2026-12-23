@@ -90,6 +90,7 @@ pub(super) fn resume<'a>(
     let load = |view| {
         Some(wgpu::RenderPassColorAttachment {
             view,
+            depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Load,
@@ -108,6 +109,7 @@ pub(super) fn resume<'a>(
         }),
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     })
 }
 

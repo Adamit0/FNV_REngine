@@ -155,22 +155,29 @@ impl Dust {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Poussière"),
-            bind_group_layouts: &[frame, &layout, shadows],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(frame), Some(&layout), Some(shadows)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Poussière"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: "vs_main", buffers: &[] },
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: "fs_dust",
+                entry_point: Some("fs_dust"),
+                compilation_options: Default::default(),
                 targets: &[Some(SCENE_FORMAT.into())],
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
+            cache: None,
         });
         let sampler = |address| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -399,14 +406,14 @@ fn texture(device: &wgpu::Device, label: &str, [x, y, z]: [usize; 3], format: wg
 
 fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8], [x, y, z]: [usize; 3], from: usize, bytes: usize) {
     queue.write_texture(
-        wgpu::ImageCopyTexture {
+        wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
             origin: wgpu::Origin3d { x: 0, y: 0, z: from as u32 },
             aspect: wgpu::TextureAspect::All,
         },
         data,
-        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some((x * bytes) as u32), rows_per_image: Some(y as u32) },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((x * bytes) as u32), rows_per_image: Some(y as u32) },
         wgpu::Extent3d { width: x as u32, height: y as u32, depth_or_array_layers: z as u32 },
     );
 }
@@ -500,11 +507,13 @@ impl Renderer {
             label: Some("Poussière"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.dust.pipeline);

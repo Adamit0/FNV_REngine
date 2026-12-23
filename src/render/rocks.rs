@@ -398,7 +398,7 @@ impl Field {
             queue.write_texture(
                 texture.as_image_copy(),
                 data,
-                wgpu::ImageDataLayout {
+                wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(pitch),
                     rows_per_image: None,

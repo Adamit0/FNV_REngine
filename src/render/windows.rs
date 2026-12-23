@@ -662,30 +662,37 @@ impl Windows {
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: "vs_main",
-                    buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
                 },
-                fragment: Some(wgpu::FragmentState { module: shader, entry_point, targets: &targets }),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
                 primitive: wgpu::PrimitiveState {
                     cull_mode: Some(wgpu::Face::Back),
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
         // Les vitres seules, déjà dans le monde : ni modèle, ni texture, ni ombre.
         let bare = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Triangles des vitres"),
-            bind_group_layouts: &[frame],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(frame)],
+            immediate_size: 0,
         });
         let flat = |label, entry_point, painted: bool| {
             let targets = [SCENE_FORMAT, SURFACE_FORMAT].map(|format| Some(wgpu::ColorTargetState::from(format)));
@@ -694,28 +701,31 @@ impl Windows {
                 layout: Some(&bare),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point,
-                    buffers: &[wgpu::VertexBufferLayout {
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: 12,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                    }],
+                    })],
                 },
                 fragment: painted.then_some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: "fs_backing",
+                    entry_point: Some("fs_backing"),
+                    compilation_options: Default::default(),
                     targets: &targets,
                 }),
                 primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: if painted { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::Less },
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(if painted { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::Less }),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
         let frames = (0..MAX_LOOKS).map(|_| {

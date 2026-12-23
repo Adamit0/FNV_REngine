@@ -619,7 +619,7 @@ impl Bounce {
         queue.write_texture(
             self.texture.as_image_copy(),
             bytemuck::cast_slice(&texels),
-            wgpu::ImageDataLayout {
+            wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * GRID[0] as u32 * 8),
                 rows_per_image: Some(GRID[1] as u32),
@@ -636,7 +636,7 @@ impl Bounce {
             queue.write_texture(
                 self.panes.as_image_copy(),
                 bytemuck::cast_slice(&texels),
-                wgpu::ImageDataLayout {
+                wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some((PANES * PANE_SIDE * 2) as u32),
                     rows_per_image: None,

@@ -25,13 +25,12 @@ impl Progress {
         Ok(())
     }
 
-    /// Avec wgpu-core 0.19.4, `Maintain::Wait` peut considérer la soumission
-    /// terminée au délai de cinq secondes de Vulkan. Ici seule la notification
-    /// autorise la lecture. Au-delà du délai on abandonne, sans lire le tampon.
+    /// Seul le rappel autorise la lecture. La consultation non bloquante de la
+    /// carte laisse à `until` le contrôle du délai et de la perte du périphérique.
     pub fn wait<T>(&self, device: &wgpu::Device, done: &Receiver<T>) -> Result<T, &'static str> {
         // Une première image sur pilote logiciel peut demander plus de 16 s.
         self.until(done, Duration::from_secs(30), || {
-            device.poll(wgpu::Maintain::Poll);
+            let _ = device.poll(wgpu::PollType::Poll);
         })
     }
 
