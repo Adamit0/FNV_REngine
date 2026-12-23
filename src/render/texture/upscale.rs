@@ -123,14 +123,67 @@ fn candidate(name: &str, image: &DdsImage) -> bool {
         && !["_n", "_g", "_s", "_m", "_p", "_env"].iter().any(|suffix| stem.ends_with(suffix))
 }
 
-fn usable(g: &DrawGroup) -> bool {
-    g.layer == Layer::Solid
-        && matches!(g.blend, BlendMode::Opaque)
-        && !g.unlit
-        && !g.alpha_tested
-        && g.particles.is_none()
-        && g.cast.is_none()
-        && g.visible_from == 0.
+/// Une même matière habille parfois le sol et les bandes qui le raccordent
+/// à ses voisins. Leur transparence est peinte sur le terrain. La diffuse,
+/// elle, doit être entièrement opaque à tous les niveaux comme pour un mur.
+#[derive(Clone, Copy, PartialEq)]
+enum Surface {
+    Solid,
+    Ground,
+    Paint,
+    Blocked,
+}
+
+fn surface(g: &DrawGroup) -> Surface {
+    if g.unlit || g.alpha_tested || g.particles.is_some() || g.cast.is_some() || g.visible_from != 0. {
+        return Surface::Blocked;
+    }
+    let flags = match g.instances.as_slice() {
+        [i] if i.alpha_threshold == 0. && g.animation.is_empty() && g.mobile.is_empty() => i.flags,
+        _ => 0,
+    };
+    classify(g.layer, g.blend, flags)
+}
+
+fn classify(layer: Layer, blend: BlendMode, flags: u32) -> Surface {
+    use crate::render::shaders::{MATERIAL_BORDER as BORDER, MATERIAL_GROUND as GROUND};
+    match (layer, blend) {
+        (Layer::Solid, BlendMode::Opaque) if flags == GROUND => Surface::Ground,
+        (Layer::Solid, BlendMode::Opaque) => Surface::Solid,
+        (Layer::GroundDecal, BlendMode::Alpha) if flags == GROUND || flags == (GROUND | BORDER) => Surface::Paint,
+        _ => Surface::Blocked,
+    }
+}
+
+#[derive(Default)]
+struct Uses {
+    solid: bool,
+    ground: bool,
+    paint: bool,
+    blocked: bool,
+}
+
+impl Uses {
+    fn add(&mut self, surface: Surface) {
+        match surface {
+            Surface::Solid => self.solid = true,
+            Surface::Ground => self.ground = true,
+            Surface::Paint => self.paint = true,
+            Surface::Blocked => self.blocked = true,
+        }
+    }
+
+    fn allowed(&self, name: &str) -> bool {
+        if self.blocked {
+            return false;
+        }
+        if self.paint {
+            // Une peinture seule, ou partagée avec un objet, reste native.
+            self.ground && !self.solid && name.split('|').count() <= 2
+        } else {
+            self.ground || self.solid
+        }
+    }
 }
 
 /// Regrouper après le tri, pour conserver la priorité du matériau le plus
@@ -181,6 +234,15 @@ impl Loader {
         }
     }
 
+    /// Un nouveau lot peut reprendre une texture déjà en cache, sans nouvel envoi.
+    pub(in crate::render) fn groups_changed(&mut self, location: u16) {
+        if let Some(scene) = &mut self.scene
+            && scene.cell.is_some_and(|(here, _, _)| here == location)
+        {
+            scene.dirty = true;
+        }
+    }
+
     pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
         let Some(scene) = &self.scene else { return };
         if scene.live.is_empty() {
@@ -219,9 +281,11 @@ impl Loader {
         }
         let mut uses = HashMap::new();
         for g in groups.iter().filter(|g| g.location == here) {
-            let (valid, near) = uses.entry(Arc::as_ptr(&g.texture)).or_insert((true, f32::INFINITY));
-            *valid &= usable(g);
-            if *valid {
+            let (usage, near) = uses.entry(Arc::as_ptr(&g.texture)).or_insert_with(|| (Uses::default(), f32::INFINITY));
+            let face = surface(g);
+            usage.add(face);
+            // Seule la base opaque décide de la distance, jamais sa bande.
+            if !usage.blocked && face != Surface::Paint {
                 for c in &g.clusters {
                     let d = crate::render::distance2(c.center, eye).sqrt() - c.radius;
                     *near = near.min(d.max(0.));
@@ -232,10 +296,10 @@ impl Loader {
         let mut order = Vec::new();
         for (key, &id) in &scene.pending {
             if let Some(group) = cache.get(key)
-                && let Some(&(true, d)) = uses.get(&Arc::as_ptr(group))
-                && d <= CELL_SIZE * std::f32::consts::SQRT_2
+                && let Some((usage, d)) = uses.get(&Arc::as_ptr(group))
+                && usage.allowed(key) && *d <= CELL_SIZE * std::f32::consts::SQRT_2
             {
-                order.push((d, (key.clone(), id)));
+                order.push((*d, (key.clone(), id)));
             }
         }
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -494,7 +558,11 @@ impl TextureManager {
         let mut bindings = Vec::new();
         for name in names {
             let Some(old) = self.get(&name) else { continue };
-            if groups.iter().any(|g| g.location == here && Arc::ptr_eq(&g.texture, &old) && !usable(g)) {
+            let mut uses = Uses::default();
+            for g in groups.iter().filter(|g| g.location == here && Arc::ptr_eq(&g.texture, &old)) {
+                uses.add(surface(g));
+            }
+            if !uses.allowed(&name) {
                 continue;
             }
             if shared.is_none() {
@@ -520,6 +588,43 @@ impl TextureManager {
 mod tests {
     use super::*;
     use crate::formats::dds::DdsFormat;
+
+    #[test]
+    fn ground_and_its_strips_change_together_or_not_at_all() {
+        use Surface::*;
+        let eligible = |faces: &[Surface], name: &str| {
+            let mut usage = Uses::default();
+            for &face in faces {
+                usage.add(face);
+            }
+            usage.allowed(name)
+        };
+        let key = "sol.dds|sol_n.dds";
+        assert!(eligible(&[Ground, Paint, Paint], key));
+        assert!(eligible(&[Paint, Ground], "sol.dds"));
+        assert!(eligible(&[Solid, Ground], "mur.dds|||"));
+        assert!(!eligible(&[], key));
+        assert!(!eligible(&[Paint], key));
+        assert!(!eligible(&[Paint, Solid], key));
+        assert!(!eligible(&[Ground, Paint, Solid], key));
+        assert!(!eligible(&[Blocked, Ground, Paint], key));
+        assert!(!eligible(&[Ground, Paint], "sol.dds|sol_n.dds|||128"));
+    }
+
+    #[test]
+    fn only_the_two_static_ground_paints_can_accompany_a_solid_base() {
+        use crate::render::shaders::{MATERIAL_BORDER as BORDER, MATERIAL_GROUND as GROUND};
+        use Layer::GroundDecal;
+        use BlendMode::Alpha;
+        for flags in [GROUND, GROUND | BORDER] {
+            assert!(classify(GroundDecal, Alpha, flags) == Surface::Paint);
+            assert!(classify(GroundDecal, BlendMode::Additive, flags) == Surface::Blocked);
+            assert!(classify(Layer::Cutout, Alpha, flags) == Surface::Blocked);
+        }
+        for flags in [0, BORDER, GROUND | 0x80] {
+            assert!(classify(GroundDecal, Alpha, flags) == Surface::Blocked);
+        }
+    }
 
     #[test]
     fn aliases_keep_the_nearest_rank_and_each_material_key() {
@@ -647,6 +752,13 @@ mod tests {
         image.format = DdsFormat::Bc5;
         loader.offer("canaux.dds", &image);
         let old = loader.scene.as_mut().unwrap();
+        old.cell = Some((1, 0, 0));
+        old.dirty = false;
+        loader.groups_changed(2);
+        assert!(!loader.scene.as_ref().unwrap().dirty);
+        loader.groups_changed(1);
+        let old = loader.scene.as_mut().unwrap();
+        assert!(old.dirty);
         assert_eq!(old.pending.len(), 2);
         // Les deux groupes gardent la même empreinte disque pour la diffuse.
         assert_eq!(old.pending["sol.dds"], old.pending["sol.dds|sol_n.dds"]);

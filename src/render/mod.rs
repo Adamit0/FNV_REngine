@@ -2555,6 +2555,7 @@ impl Renderer {
             instance.emissive = veils::softness(instance.flags, sphere.1).filter(|_| veil).unwrap_or(instance.emissive);
         }
 
+        self.textures.upscale.groups_changed(upload.location);
         self.groups.push(DrawGroup {
             vertex_buffer,
             fabric,

@@ -103,10 +103,12 @@ leur taille. Dans `[Display]`, `iTexMipMapSkip` vaut 0 pour **Élevée**, 1 pour
 **Normale** et 2 pour **Basse**.
 
 **Local x2** (expérimental) ajoute un niveau de détail aux textures de couleur
-BC1 opaques des objets proches. Le moteur affiche d’abord les originaux. Un fil
-de calcul compare ensuite le filtre au bilinéaire sur trois niveaux connus de
-chaque DDS. En cas de doute, le moteur garde l’original. Les normales, la
-transparence et les menus restent inchangés. Le filtre traite les dimensions
+BC1 opaques des objets proches et du sol. Quand le sol et ses bandes de
+raccord partagent une texture, ils changent ensemble. Le moteur affiche
+d’abord les originaux. Un fil de calcul compare ensuite le filtre au bilinéaire
+sur trois niveaux connus de chaque DDS. En cas de doute, le moteur garde
+l’original. Les normales, la transparence et les menus restent inchangés.
+Le filtre traite les dimensions
 multiples de 32 entre 32 et 1024, avec au moins quatre niveaux.
 
 Le nouveau niveau reste en BC1 si possible. Si cette compression efface trop
