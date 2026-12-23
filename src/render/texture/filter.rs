@@ -6,9 +6,15 @@ use crate::formats::dds::{DdsFormat, DdsImage};
 use crate::render::face::{encode_block, from_565};
 use image::{ImageBuffer, Pixel, Rgb, RgbImage, Rgba};
 
+enum Method {
+    Bc1,
+    Direct,
+    Detail,
+}
+
 /// Tester les trois échelles connues avant d'en créer une nouvelle. Un
 /// motif périodique peut gagner à une échelle et perdre à la suivante.
-fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
+fn checked(image: &DdsImage, method: Method) -> Option<RgbImage> {
     // Les quatre premiers niveaux seront contrôlés au décodage. Les
     // suivants restent dans la texture finale, sans passer par le filtre.
     for i in 4..image.mip_count() {
@@ -18,7 +24,7 @@ fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
     }
     let level = |i| {
         let (w, h, b) = image.mip(i)?;
-        decode_as(w, h, b, if compressed { bc1_palette } else { display_palette }, Rgb)
+        decode_as(w, h, b, if matches!(method, Method::Bc1) { bc1_palette } else { display_palette }, Rgb)
     };
     let mut small = level(3)?;
     for i in (0..3).rev() {
@@ -27,7 +33,11 @@ fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
         if (w, h) != (2 * small.width(), 2 * small.height()) || w % 8 + h % 8 != 0 {
             return None;
         }
-        let trial = if compressed { decode(w, h, &double(&small, false)?)? } else { full(&small, Rgb)? };
+        let trial = match method {
+            Method::Bc1 => decode(w, h, &double(&small, false)?)?,
+            Method::Direct => full(&small, Rgb)?,
+            Method::Detail => refined(&small, Rgb)?,
+        };
         let native = similarity(&large, &RgbImage::from_fn(w, h, bilinear(&small)));
         let candidate = similarity(&large, &trial);
         if candidate.0 - native.0 < 0.25 || candidate.1 - native.1 < 0.01 {
@@ -39,7 +49,7 @@ fn checked(image: &DdsImage, compressed: bool) -> Option<RgbImage> {
 }
 
 pub(super) fn generate(image: &DdsImage) -> Option<Vec<u8>> {
-    double(&checked(image, true)?, true)
+    double(&checked(image, Method::Bc1)?, true)
 }
 
 // Les essais de qualité travaillent en RGB. Pour le GPU, écrire l'alpha
@@ -49,7 +59,11 @@ fn opaque([r, g, b]: [u8; 3]) -> Rgba<u8> {
 }
 
 pub(super) fn direct(image: &DdsImage) -> Option<Vec<u8>> {
-    Some(full(&checked(image, false)?, opaque)?.into_raw())
+    Some(full(&checked(image, Method::Direct)?, opaque)?.into_raw())
+}
+
+pub(super) fn detail(image: &DdsImage) -> Option<Vec<u8>> {
+    Some(refined(&checked(image, Method::Detail)?, opaque)?.into_raw())
 }
 
 /// Le GPU impose un format commun à tous les niveaux. Décoder ceux du fichier
@@ -188,6 +202,47 @@ fn full<P: Pixel<Subpixel = u8>>(img: &RgbImage, color: impl Fn([u8; 3]) -> P) -
         }
         Some(())
     })?;
+    Some(out)
+}
+
+/// Après deux refus, rapprocher la moyenne des quatre sorties du texel
+/// source. Favoriser la diagonale dont les couleurs sont les plus proches,
+/// sans sortir de la plage des quatre voisins ni modifier l'alpha.
+fn refined<P: Pixel<Subpixel = u8>>(img: &RgbImage, color: impl Fn([u8; 3]) -> P) -> Option<ImageBuffer<P, Vec<u8>>> {
+    let mut out = full(img, color)?;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let source = img.as_raw().as_chunks::<3>().0;
+    let pixel = |x: usize, y: usize| source[y * w + x].map(i32::from);
+    let channels = P::CHANNEL_COUNT as usize;
+    let stride = 2 * w * channels;
+    let dst = out.as_mut();
+    let round = |n: i32, d: i32| (n + n.signum() * (d / 2)) / d;
+    let diff = |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>();
+    for y in 0..h {
+        let ys = [y.saturating_sub(1), (y + 1).min(h - 1)];
+        for x in 0..w {
+            let xs = [x.saturating_sub(1), (x + 1).min(w - 1)];
+            let a = pixel(x, y);
+            let i = 2 * (y * stride + x * channels);
+            let indices = [i, i + channels, i + stride, i + stride + channels];
+            let bias: [_; 3] = std::array::from_fn(|c| {
+                4 * a[c] - indices.iter().map(|&p| i32::from(dst[p + c])).sum::<i32>()
+            });
+            for (q, p) in indices.into_iter().enumerate() {
+                let (u, v) = (xs[q % 2], ys[q / 2]);
+                let (b, c, d) = (pixel(u, y), pixel(x, v), pixel(u, v));
+                let (ad, bc) = (diff(a, d), diff(b, c));
+                let weight = 64 * (bc - ad) / (ad + bc + 12);
+                for k in 0..3 {
+                    let cross = a[k] + d[k] - b[k] - c[k];
+                    let delta = round(2 * bias[k] + round(weight * cross, 64), 16);
+                    let lo = a[k].min(b[k]).min(c[k]).min(d[k]);
+                    let hi = a[k].max(b[k]).max(c[k]).max(d[k]);
+                    dst[p + k] = (i32::from(dst[p + k]) + delta).clamp(lo, hi) as u8;
+                }
+            }
+        }
+    }
     Some(out)
 }
 
@@ -332,7 +387,7 @@ mod tests {
         let mut image = DdsImage::from_levels(DdsFormat::Bc1, levels.into(), false);
         assert!(generate(&image).is_none());
         let extra = direct(&image).unwrap();
-        let trial = full(&checked(&image, false).unwrap(), Rgb).unwrap();
+        let trial = full(&checked(&image, Method::Direct).unwrap(), Rgb).unwrap();
         assert_eq!(extra, rgba(&trial));
         assert_eq!(extra.len(), 64 * 64 * 4);
         assert!(extra.chunks_exact(4).all(|p| p[3] == 255));
@@ -346,7 +401,41 @@ mod tests {
         }
         image.mip_mut(5).unwrap().copy_from_slice(&[0, 0, 1, 0, 3, 0, 0, 0]);
         assert!(direct(&image).is_none());
+        assert!(detail(&image).is_none());
         assert!(expand(&image).is_none());
+    }
+
+    #[test]
+    fn diagonal_steps_need_the_last_filter_and_still_require_opaque_mips() {
+        use image::{RgbaImage, imageops};
+        let chart = RgbaImage::from_fn(32, 32, |x, y| {
+            let v = ((x + 4 * y) * 2 % 96) as u8;
+            Rgba([128 + v, 80 + v, 100 + v, 255])
+        });
+        let mut levels = [32, 16, 8, 4].map(|n| {
+            let mip = imageops::resize(&chart, n, n, imageops::FilterType::Triangle);
+            (n, n, crate::render::face::encode_bc1(&mip, n))
+        }).to_vec();
+        let image = DdsImage::from_levels(DdsFormat::Bc1, levels.clone(), false);
+        assert!(generate(&image).is_none() && direct(&image).is_none());
+        let rgb = refined(&checked(&image, Method::Detail).unwrap(), Rgb).unwrap();
+        assert_eq!(detail(&image).unwrap(), rgba(&rgb));
+        levels.push((2, 2, vec![0, 0, 1, 0, 3, 0, 0, 0]));
+        assert!(detail(&DdsImage::from_levels(DdsFormat::Bc1, levels, false)).is_none());
+    }
+
+    #[test]
+    fn detail_preserves_flat_planes_and_the_range_of_each_channel() {
+        let img = RgbImage::from_fn(12, 8, |x, y| Rgb([128, (4 * x + 8 * y) as u8, if x + y < 8 { 50 } else { 83 }]));
+        let normal = full(&img, Rgb).unwrap();
+        let refined = refined(&img, Rgb).unwrap();
+        for (x, y, p) in refined.enumerate_pixels() {
+            assert_eq!(p[0], 128);
+            assert!((50..=83).contains(&p[2]));
+            if (4..20).contains(&x) && (4..12).contains(&y) {
+                assert_eq!(p[1], normal.get_pixel(x, y)[1]);
+            }
+        }
     }
 
     #[test]
