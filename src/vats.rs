@@ -206,6 +206,15 @@ impl App {
         }
     }
 
+    /// Entre le choix et chaque départ, la cible peut s'être abritée. Repartir du tireur,
+    /// même si la caméra du ralenti voit encore le membre de l'autre côté du mur.
+    pub(crate) fn vats_line(&self, form: u32, from: [f32; 3], limb: Option<[f32; 3]>) -> Option<[f32; 3]> {
+        if self.hidden.contains(&form) {
+            return None;
+        }
+        limb.filter(|&at| self.visible_distance(from, at).is_some())
+    }
+
     /// Comme un tir, le rayon s'arrête au premier mur ou à la première crête.
     /// Une tête qui dépasse ne donne pas accès au reste du corps.
     fn visible_distance(&self, eye: [f32; 3], position: [f32; 3]) -> Option<f32> {
@@ -362,18 +371,40 @@ impl App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cover_is_checked_for_each_bone() {
-        let mut app = App::new(crate::Options::default());
+    fn cover(app: &mut App) {
         let wall = &mut app.scene.collision;
         let vertices = [[0., -50., 0.], [0., 50., 0.], [0., 50., 80.], [0., -50., 80.]];
         let id = wall.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3]]).unwrap();
         wall.place(id, [100., 0., 0.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], 1.);
+    }
+
+    #[test]
+    fn cover_is_checked_for_each_bone() {
+        let mut app = App::new(crate::Options::default());
+        cover(&mut app);
         let eye = [0., 0., 60.];
         assert_eq!(app.visible_distance(eye, eye), None);
         assert_eq!(app.visible_distance(eye, [50., 0., 60.]), Some(50.));
         assert_eq!(app.visible_distance(eye, [200., 0., 60.]), None);
         assert!(app.visible_distance(eye, [200., 0., 130.]).is_some());
+    }
+
+    #[test]
+    fn the_shooter_must_still_see_the_chosen_bone_at_release() {
+        let mut app = App::new(crate::Options::default());
+        let from = [0., 0., 60.];
+        let bone = Some([200., 0., 60.]);
+        assert_eq!(app.vats_line(1, from, bone), bone);
+        assert_eq!(app.vats_line(1, from, None), None, "perdre l'os ne vise pas le torse");
+        app.hidden.insert(1);
+        assert_eq!(app.vats_line(1, from, bone), None);
+        app.hidden.remove(&1);
+
+        cover(&mut app);
+        assert_eq!(app.vats_line(1, from, bone), None);
+        assert_eq!(app.vats_line(1, [150., 0., 60.], bone), bone, "depuis la caméra");
+        let head = Some([200., 0., 130.]);
+        assert_eq!(app.vats_line(1, from, head), head);
     }
 
     #[test]

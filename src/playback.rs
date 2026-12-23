@@ -312,8 +312,8 @@ impl App {
         lift(self.player.feet, self.scene.movement.eye_height)
     }
 
-    /// Où sont un os d'un habitant et le milieu de son corps.
-    fn limb_place(&mut self, form: u32, bone: &str) -> Option<(Point, Point)> {
+    /// La caméra peut rester sur le corps si la pose se perd. L'attaque, elle, exige son os.
+    fn limb_place(&mut self, form: u32, bone: &str) -> Option<(Option<Point>, Point)> {
         let feet = self.residents().into_iter().find(|&(id, _)| id == form)?.1;
         let eye = self.renderer.as_ref()?.camera().position;
         let data = self.scene.contents.clone();
@@ -328,13 +328,13 @@ impl App {
         });
         let (limb, heart) = found.unwrap_or_default();
         let heart = heart.unwrap_or_else(|| lift(feet, CORE));
-        Some((limb.unwrap_or(heart), heart))
+        Some((limb, heart))
     }
 
     /// Prépare une attaque : les coups sont tirés au sort, puis le plugin choisit ses plans.
     fn begin_attack(&mut self, order: Order, play: &mut Playback) -> Option<Attack> {
-        if !self.scene.machine.can_target(order.form) {
-            println!("[V.A.T.S.] {} est déjà à terre : attaque annulée.", order.name);
+        if self.hidden.contains(&order.form) || !self.scene.machine.can_target(order.form) {
+            println!("[V.A.T.S.] {} n'est plus une cible : attaque annulée.", order.name);
             return None;
         }
         let data = self.scene.contents.clone();
@@ -351,6 +351,7 @@ impl App {
         let points = self.scene.machine.action_points();
         let cost = crate::game::vats::price(&data, &mut self.scene.machine, points)?;
         let (limb, heart) = self.limb_place(order.form, &part.bone)?;
+        let limb = limb?;
 
         let seed = self.scene.machine.clock().to_bits() ^ order.form.rotate_left(7) ^ play.count.wrapping_mul(0x9E37);
         let projectiles = if weapon.anim_type == 13 { 1 } else { weapon.projectiles };
@@ -481,6 +482,9 @@ impl App {
         let thrown = weapon.anim_type == 13;
         let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
         let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
+        let muzzle = self.avatar.muzzle().filter(|_| !blow && !thrown);
+        let from = muzzle.unwrap_or(chest);
+        let Some(limb) = self.vats_line(attack.order.form, from, limb) else { return false };
         if !attack.pay(&mut self.scene.machine, form, weapon) {
             let machine = &self.scene.machine;
             if vats::in_hand(machine) == form && machine.player().weapon_out && machine.can_target(attack.order.form)
@@ -490,8 +494,6 @@ impl App {
             }
             return false;
         }
-        let muzzle = self.avatar.muzzle().filter(|_| !blow && !thrown);
-        let from = muzzle.unwrap_or(chest);
         if !blow {
             let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
             self.audio.play_at(sound, from);
@@ -539,6 +541,7 @@ impl App {
         let (reel, film) = (attack.reels[attack.current].clone(), attack.film);
         let (form, bone) = (attack.order.form, attack.part.bone.clone());
         let Some((limb, heart)) = self.limb_place(form, &bone) else { return };
+        let limb = limb.unwrap_or(heart);
         let from = lift(self.player.feet, CORE);
         let (eye, look, right_up, half) = frame(&reel.shot, &reel.path, film, from, heart, limb);
         let anchor = if reel.shot.place == Who::Target { heart } else { from };
