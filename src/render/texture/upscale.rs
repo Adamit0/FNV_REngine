@@ -273,8 +273,12 @@ impl Loader {
         {
             // Un nom et une empreinte suffisent. Garder les DDS de la carte
             // entière jusqu'à ce que le joueur les approche saturerait la RAM.
-            scene.pending.insert(key.to_owned(), cache::key(super::material_paths(key).0, image));
-            scene.dirty = true;
+            // Une pièce lue d’avance envoie ses textures avant ses lots.
+            // Pour un nouveau nom, add_group signalera le lieu concerné.
+            let id = cache::key(super::material_paths(key).0, image);
+            if scene.pending.insert(key.to_owned(), id).is_some() {
+                scene.dirty = true;
+            }
         }
     }
 
@@ -885,6 +889,23 @@ mod tests {
             expected.reserve(Pool::Rgba, MIB);
             assert_eq!(scene.budget, expected);
         }
+    }
+
+    #[test]
+    fn preparing_another_room_leaves_the_current_batch_alone() {
+        let levels = [32, 16, 8, 4].map(|n| (n, n, vec![0; (n * n / 2) as usize]));
+        let image = DdsImage::from_levels(DdsFormat::Bc1, levels.into(), false);
+        let mut loader = Loader::default();
+        loader.next = Some((16, false));
+        loader.clear(true);
+        loader.scene.as_mut().unwrap().cell = Some((1, 0, 0));
+
+        loader.offer("mur.dds", &image);
+        loader.groups_changed(2);
+        assert!(!loader.scene.as_ref().unwrap().dirty);
+        // Le même matériau arrive ici sans nouvel envoi de la texture.
+        loader.groups_changed(1);
+        assert!(loader.scene.as_ref().unwrap().dirty);
     }
 
     #[test]
