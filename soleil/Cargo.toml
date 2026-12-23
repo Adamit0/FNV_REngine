@@ -1,0 +1,12 @@
+[package]
+name = "essai_soleil"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "soleil"
+path = "soleil.rs"
+
+[dependencies]
+wgpu = "=30.0.2"
+pollster = "0.3"

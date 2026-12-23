@@ -1,0 +1,9 @@
+**/target/
+/fsr/port/
+*.crate
+*.log
+*.bin
+*.png
+*.dds
+*.bsa
+*.esm

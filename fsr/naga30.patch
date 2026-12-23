@@ -1,0 +1,28 @@
+--- a/shaders/wgsl/fsr3upscaler/ffx_fsr3upscaler_upsample.wgsl
++++ b/shaders/wgsl/fsr3upscaler/ffx_fsr3upscaler_upsample.wgsl
+@@ -77,6 +77,7 @@
+ // Xbox paired ISA optimizations have no WGSL target; portable SDK path below.
+ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: ptr<function, AccumulationPassData>)
+ {
++    var boxData = (*data).clippingBox;
+     // We compute a sliced lanczos filter with 2 lobes (other slices are accumulated temporaly)
+     var fDstOutputPos: FfxFloat32x2 = FfxFloat32x2(params.iPxHrPos) + FfxFloat32x2(0.5f);
+     var fSrcOutputPos: FfxFloat32x2 = fDstOutputPos * DownscaleFactor();
+@@ -176,14 +177,15 @@
+                 var fBoxSampleWeight: FfxFloat32 = exp(fRectificationCurveBias * fSrcSampleOffsetSq) * fOnScreenFactor;
+ 
+                 var bInitialSample: FfxBoolean = (row == 0) && (col == 0);
+-                RectificationBoxAddSample_b_RectificationBox_f32x3_f32(bInitialSample, &((*data).clippingBox), fSamples[iSampleIndex], fBoxSampleWeight);
++                RectificationBoxAddSample_b_RectificationBox_f32x3_f32(bInitialSample, &boxData, fSamples[iSampleIndex], fBoxSampleWeight);
+             }
+             iSampleIndex++;
+         }
+     }
+ 	
+ 
+-    RectificationBoxComputeVarianceBoxData_RectificationBox(&((*data).clippingBox));
++    RectificationBoxComputeVarianceBoxData_RectificationBox(&boxData);
++    (*data).clippingBox = boxData;
+ 
+     (*data).fUpsampledWeight *= FfxFloat32((*data).fUpsampledWeight > FSR3UPSCALER_EPSILON);
+ 

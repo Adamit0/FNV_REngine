@@ -1,0 +1,21 @@
+[package]
+name = "essai_fsr"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fsr_sequence"
+path = "fsr_sequence.rs"
+
+[dependencies]
+wgpu = "=30.0.2"
+pollster = "0.3"
+sp-fidelity = "=0.3.8"
+sp-fidelity-wgpu = "=0.3.8"
+
+[patch.crates-io]
+sp-fidelity = { path = "port" }
+
+[[bin]]
+name = "ensemble"
+path = "ensemble.rs"
