@@ -127,8 +127,10 @@ Le calcul se fait sur votre machine et laisse les fichiers du jeu intacts.
 Le cache contient des images dérivées de votre installation. Gardez-le hors
 du dépôt et des versions distribuées.
 
-Avec **Local x2** actif, `bTextureUpscaleLarge=1` dans `[Display]` permet
-aussi le second essai en RGBA8 au-delà de 262 144 texels. Cette option
+Sélectionnez **Local x2+** dans les options ou tapez `textures 4` pour
+inclure les grandes images. Revenez au ×2 ordinaire avec `textures 3`.
+Dans `Display.ini`, ajoutez `bTextureUpscaleLarge=1` aux réglages du ×2
+pour autoriser le second essai en RGBA8 au-delà de 262 144 texels. Cette option
 désactivée par défaut réserve jusqu’à 64 Mio de plus pour les grandes
 images, soit 192 Mio supplémentaires au total. Les autres textures gardent
 leur budget. La limite du cache sur disque reste indépendante.

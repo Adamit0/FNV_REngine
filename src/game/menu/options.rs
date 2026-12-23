@@ -12,7 +12,7 @@ mod tests;
 
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
-const TEXTURE_QUALITY: [&str; 4] = ["Basse", "Normale", "Élevée", "Local x2"];
+const TEXTURE_QUALITY: [&str; 5] = ["Basse", "Normale", "Élevée", "Local x2", "Local x2+"];
 const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 
@@ -544,7 +544,7 @@ impl Panel {
                         tiles.set(row, "user0", TEXTURE_QUALITY[level as usize]);
                         match level {
                             0 => 2,
-                            3 => 0,
+                            4 => 0,
                             _ => 1,
                         }
                     }
