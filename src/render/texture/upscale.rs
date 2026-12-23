@@ -20,12 +20,13 @@ const MIB: usize = 1024 * 1024;
 const BUDGET: usize = 128 * MIB;
 const LARGE_BUDGET: usize = 64 * MIB;
 const SMALL_AREA: u32 = 512 * 512;
-enum Decision {
-    Install(Upgrade),
-    LargeOnly,
-    Refused,
+type DirectCost = (Pool, usize);
+
+enum Ready {
+    Install(Vec<String>, Upgrade),
+    Costs(Vec<(u64, DirectCost)>),
+    Refused(Vec<String>),
 }
-type Ready = (Vec<String>, Decision);
 type Request = (Weak<Batch>, SyncSender<Ready>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,16 @@ impl Budget {
         }
     }
 
+    /// Une diffuse dont le BC1 a échoué n'a plus qu'une possibilité.
+    /// Vérifier sa place avant de rouvrir l'archive.
+    fn allows(self, direct: Option<DirectCost>) -> bool {
+        match direct {
+            Some((Pool::Large, cost)) => self.large.is_some_and(|free| free >= cost),
+            Some((Pool::Rgba, cost)) => self.remaining.min(self.rgba) >= cost,
+            _ => true,
+        }
+    }
+
     fn reserve(&mut self, pool: Pool, cost: usize) {
         match pool {
             Pool::Bc1 => self.remaining -= cost,
@@ -78,7 +89,7 @@ struct Upgrade {
 
 struct Batch {
     source: Weak<VirtualFileSystem>,
-    names: Vec<(Vec<String>, u64)>,
+    names: Vec<(Vec<String>, u64, Option<DirectCost>)>,
     limit: u64,
     budget: Budget,
 }
@@ -97,8 +108,9 @@ struct Scene {
     live: Vec<Resident<wgpu::BindGroup>>,
     dirty: bool,
     pending: HashMap<String, u64>,
-    // Le BC1 a échoué, mais le mode courant n'a pas tenté la grande image.
-    large_only: HashMap<String, u64>,
+    // Après refus du BC1, garder le coût RGBA par empreinte du DDS.
+    // Les autres matières de la même diffuse en profitent aussi.
+    direct_only: HashMap<u64, DirectCost>,
     cell: Option<(u16, i32, i32)>,
     active: Option<(Arc<Batch>, Receiver<Ready>)>,
 }
@@ -249,7 +261,7 @@ impl Loader {
             live: Vec::new(),
             dirty: false,
             pending: HashMap::new(),
-            large_only: HashMap::new(),
+            direct_only: HashMap::new(),
             cell: None,
             active: None,
         });
@@ -261,7 +273,6 @@ impl Loader {
         {
             // Un nom et une empreinte suffisent. Garder les DDS de la carte
             // entière jusqu'à ce que le joueur les approche saturerait la RAM.
-            scene.large_only.remove(key);
             scene.pending.insert(key.to_owned(), cache::key(super::material_paths(key).0, image));
             scene.dirty = true;
         }
@@ -298,9 +309,7 @@ impl Loader {
         scene.active = None;
         scene.limit = u64::from(mib) * MIB as u64;
         scene.budget.large = large.then_some(LARGE_BUDGET);
-        if large {
-            scene.pending.extend(scene.large_only.drain());
-        } else {
+        if !large {
             scene.live.retain(|r| r.pool != Pool::Large);
         }
     }
@@ -370,7 +379,7 @@ impl Loader {
             }
         }
         order.sort_by(|a, b| a.0.compare(b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut wanted = aliases(order.into_iter().map(|(_, s)| s));
+        let wanted = aliases(order.into_iter().map(|(_, s)| s));
         let sizes: HashMap<_, _> = wanted.iter().flat_map(|(names, _)| {
             names.iter().map(|key| (Arc::as_ptr(&cache[key]), names.len()))
         }).collect();
@@ -385,7 +394,11 @@ impl Loader {
                 }
             }
         }
-        wanted.retain(|(names, _)| !kept.contains_key(&Arc::as_ptr(&cache[&names[0]])));
+        let wanted: Vec<_> = wanted.into_iter().filter_map(|(names, id)| {
+            let direct = scene.direct_only.get(&id).copied();
+            (!kept.contains_key(&Arc::as_ptr(&cache[&names[0]])) && scene.budget.allows(direct))
+                .then_some((names, id, direct))
+        }).collect();
         if wanted.is_empty() || (scene.budget.remaining == 0 && scene.budget.large.unwrap_or(0) == 0) {
             return;
         }
@@ -477,12 +490,20 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         eprintln!("[Textures] Cache ×2 indisponible, calcul en mémoire seulement.");
     }
     let (mut hits, mut count, mut full, mut total) = (0, 0, 0, 0);
-    let n = batch.names.iter().map(|(names, _)| names.len()).sum::<usize>();
-    for (names, id) in &batch.names {
+    // Un seul envoi pour tous les coûts. Aucun aller-retour par refus
+    // de quota sur le canal qui alimente le fil de rendu.
+    let mut costs = Vec::new();
+    let mut n = 0;
+    for (names, id, known) in &batch.names {
         let name = &names[0];
         if cancelled() {
             return;
         }
+        // Une diffuse précédente peut avoir pris la place entre-temps.
+        if !budget.allows(*known) {
+            continue;
+        }
+        n += names.len();
         let image = source.read_texture(super::material_paths(name).0).ok().and_then(crate::formats::dds::parse);
         let Some(image) = image.filter(|img| candidate(name, img)) else { continue };
         let expected = (image.width * image.height * 2) as usize;
@@ -506,7 +527,7 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             }
             bytes
         };
-        let level = load(*id, expected, filter::generate);
+        let level = if known.is_some() { Vec::new() } else { load(*id, expected, filter::generate) };
         if cancelled() {
             return;
         }
@@ -525,12 +546,13 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             } else {
                 filter::expand(&image).map(|image| Upgrade { image, level, cost, pool })
             }
-        } else if room.is_some() {
-            // Un autre lieu pourra offrir la place qui manque aujourd'hui.
-            hits += usize::from(cached) * names.len();
-            continue;
         } else {
-            None
+            // Un autre lieu ou un autre réglage pourra offrir cette place.
+            hits += usize::from(cached) * names.len();
+            if let Some(cost) = full_cost(&image, usize::MAX) {
+                costs.push((*id, (pool, cost)));
+            }
+            continue;
         };
         // Compter les matériaux servis, mais ne réserver la diffuse qu’une fois.
         hits += usize::from(cached) * names.len();
@@ -538,18 +560,23 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             budget.reserve(upgrade.pool, upgrade.cost);
             total += upgrade.cost;
             if upgrade.pool != Pool::Bc1 {
+                if known.is_none() {
+                    costs.push((*id, (upgrade.pool, upgrade.cost)));
+                }
                 full += names.len();
             }
             count += names.len();
         }
-        let decision = match result {
-            Some(added) => Decision::Install(added),
-            None if room.is_none() => Decision::LargeOnly,
-            None => Decision::Refused,
+        let ready = match result {
+            Some(upgrade) => Ready::Install(names.clone(), upgrade),
+            None => Ready::Refused(names.clone()),
         };
-        if reply.send((names.clone(), decision)).is_err() {
+        if reply.send(ready).is_err() {
             return;
         }
+    }
+    if !costs.is_empty() && reply.send(Ready::Costs(costs)).is_err() {
+        return;
     }
     println!(
         "[Textures] Diffuses ×2 {count}/{n} dont {full} sans recompression, cache {hits}/{n}, {:.2} Mio réservés.",
@@ -586,29 +613,29 @@ impl TextureManager {
                     Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
                 }
             };
-            let Ok((names, result)) = next else {
+            let Ok(result) = next else {
                 if matches!(next, Err(RecvTimeoutError::Timeout)) {
                     eprintln!("[Textures] Attente du ×2 interrompue, résultat partiel.");
                 }
                 scene.active = None;
                 return;
             };
-            if let Decision::Install(Upgrade { image, level, cost, pool }) = result {
-                let bindings = self.substitute(device, queue, groups, here, names, image, level);
-                if !bindings.is_empty() {
-                    let scene = self.upscale.scene.as_mut().unwrap();
-                    scene.budget.reserve(pool, cost);
-                    scene.live.push(Resident { bindings, cost, pool });
+            match result {
+                Ready::Costs(costs) => scene.direct_only.extend(costs),
+                Ready::Refused(names) => {
+                    for name in names {
+                        scene.pending.remove(&name);
+                    }
                 }
-                if !wait {
-                    return;
-                }
-            } else {
-                for name in names {
-                    if let Some(id) = scene.pending.remove(&name)
-                        && matches!(result, Decision::LargeOnly)
-                    {
-                        scene.large_only.insert(name, id);
+                Ready::Install(names, Upgrade { image, level, cost, pool }) => {
+                    let bindings = self.substitute(device, queue, groups, here, names, image, level);
+                    if !bindings.is_empty() {
+                        let scene = self.upscale.scene.as_mut().unwrap();
+                        scene.budget.reserve(pool, cost);
+                        scene.live.push(Resident { bindings, cost, pool });
+                    }
+                    if !wait {
+                        return;
                     }
                 }
             }
@@ -814,6 +841,24 @@ mod tests {
     }
 
     #[test]
+    fn a_known_cost_waits_for_its_own_room_after_bc1_failed() {
+        let mut b = Budget::new(true);
+        let large = Some((Pool::Large, 22_369_620));
+        let small = Some((Pool::Rgba, MIB));
+        assert!(!Budget::new(false).allows(large));
+        for _ in 0..3 {
+            assert!(b.allows(large));
+            b.reserve(Pool::Large, 22_369_620);
+        }
+        assert!(!b.allows(large));
+        assert!(b.allows(small));
+        b.reserve(Pool::Rgba, 64 * MIB);
+        assert!(!b.allows(small));
+        assert!(b.allows(None));
+        assert!(Budget::new(true).allows(large));
+    }
+
+    #[test]
     fn leaving_large_only_restarts_work_when_the_current_batch_is_unfinished() {
         for (dirty, active) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut loader = Loader { next: Some((16, true)), ..Loader::default() };
@@ -834,7 +879,7 @@ mod tests {
             assert_eq!(scene.dirty, dirty || active);
             assert!(!loader.stale() && scene.active.is_none());
             if let Some(tx) = late {
-                assert!(matches!(tx.try_send((vec![], Decision::LargeOnly)), Err(mpsc::TrySendError::Disconnected(_))));
+                assert!(matches!(tx.try_send(Ready::Costs(vec![])), Err(mpsc::TrySendError::Disconnected(_))));
             }
             let mut expected = Budget::new(false);
             expected.reserve(Pool::Rgba, MIB);
@@ -890,16 +935,18 @@ mod tests {
         loader.next = Some((16, true));
         assert!(loader.stale());
         let scene = loader.scene.as_mut().unwrap();
-        scene.large_only.insert("mur.dds".into(), 42);
+        scene.pending.insert("mur.dds".into(), 42);
+        scene.direct_only.insert(42, (Pool::Large, MIB));
         scene.dirty = false;
         loader.adjust(&mut []);
         let scene = loader.scene.as_ref().unwrap();
-        assert!(!loader.stale() && scene.dirty && scene.large_only.is_empty());
+        assert!(!loader.stale() && scene.dirty);
+        assert_eq!(scene.direct_only.get(&42), Some(&(Pool::Large, MIB)));
         assert_eq!(scene.pending.len(), 3);
         assert_eq!(scene.pending["mur.dds"], 42);
         assert_eq!(loader.scene.as_ref().unwrap().budget, Budget::new(true));
         assert!(live.upgrade().is_none());
-        assert!(tx.send((vec!["sol.dds".to_owned()], Decision::Refused)).is_err());
+        assert!(tx.send(Ready::Refused(vec!["sol.dds".to_owned()])).is_err());
         loader.next = None;
         loader.adjust(&mut []);
         assert!(loader.scene.is_none());
