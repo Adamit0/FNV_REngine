@@ -76,6 +76,8 @@ pub(super) enum SkipReason {
     /// Cône ou halo peint : deux triangles non éclairés, en mélange additif, sur lesquels une
     /// texture de dégradé imite la lumière d'une lampe. Voir `PAINTED_LIGHT`.
     PaintedLight,
+    /// Sosie grossier d'un bâtiment que nous dessinons déjà. Voir `skip_reason`.
+    Imposter,
 }
 
 /// Ce qu'un nom de fichier doit contenir pour être un cône ou un halo peint.
@@ -174,6 +176,12 @@ pub(super) fn skip_reason(model_path: &str) -> Option<SkipReason> {
     }
     if lower.starts_with("triggers\\") || lower.contains("\\triggers\\") {
         return Some(SkipReason::TriggerVolume);
+    }
+    // Le jeu double les murs, les ponts et les immeubles de Vegas d'un sosie grossier, au même endroit,
+    // pour les montrer de loin quand il n'affiche plus les vrais : 210 références de la Mojave. Nous
+    // dessinons les vrais à toute distance, et de près les deux se mêlaient.
+    if lower.contains("\\imposter\\") {
+        return Some(SkipReason::Imposter);
     }
     if PAINTED_LIGHT.iter().any(|mark| file_name.contains(mark)) {
         return Some(SkipReason::PaintedLight);
@@ -4307,7 +4315,7 @@ pub fn load_world(
         stats.object_lod_blocks += 1;
         stats.triangles += block.indices.len() / 3;
 
-        renderer.add_group(GroupUpload {
+        renderer.add_distant_block(GroupUpload {
             vertices: block.vertices,
             indices: block.indices,
             texture,
@@ -6095,6 +6103,8 @@ mod tests {
     /// maintenant leur propre rendu.
     #[test]
     fn keeps_ordinary_scenery_and_effects() {
+        let twin = "architecture\\Strip\\Imposter\\McCarranWallLong_Imposter.NIF";
+        assert_eq!(skip_reason(twin), Some(SkipReason::Imposter));
         assert_eq!(skip_reason("architecture\\signs\\RoadMarkerSign01.nif"), None);
         assert_eq!(skip_reason("landscape\\rocks\\rock01.nif"), None);
         assert_eq!(skip_reason("architecture\\goodsprings\\nv_generalstore.nif"), None);
@@ -6317,6 +6327,20 @@ mod tests {
     /// Chaque cellule doit tomber sur sa propre case de l'atlas de LOD, y compris en
     /// coordonnées négatives — c'est là que `%` et la division entière de Rust trahissent, en
     /// arrondissant vers zéro au lieu de vers le bas.
+    /// Vegas vu de Black Mountain : le quartier est en partie sous la portée fine, et ses immeubles
+    /// du fond, déjà effacés, doivent trouver leur version lointaine.
+    #[test]
+    fn a_distant_block_covers_what_its_near_edge_hides() {
+        let (fine_until, from) = lod_ranges(DEFAULT_LOD_DISTANCE);
+        let radius = 3.0 * CELL_SIZE;
+        assert_eq!(super::super::piece_fade(from, from - radius - 1.0, radius), None);
+        assert_eq!(super::super::piece_fade(from, fine_until, radius), Some(1.0 + from));
+        // Le shader finit son fondu là où la version fine finit le sien.
+        assert_eq!(from + super::super::LOD_FADE_BAND, fine_until);
+        let band = format!("const LOD_FADE_BAND: f32 = {:.1};", super::super::LOD_FADE_BAND);
+        assert!(include_str!("shaders.rs").contains(&band));
+    }
+
     #[test]
     fn lod_atlas_tiles_cover_each_cell_once() {
         const BLOCK: i32 = 16;

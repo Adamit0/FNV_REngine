@@ -661,6 +661,8 @@ struct Scene {
     interiors: HashMap<u32, render::interior::Mounted>,
     /// Où se tient le joueur : 0 dehors, le FormID de la cellule sinon.
     here: u32,
+    /// Les régions où se tient le joueur, parmi celles qui montrent des choses lointaines.
+    around: Vec<usize>,
     /// Les habitants d'ici n'ont pas encore consulté les conditions de leurs paquets.
     refresh_packages: bool,
     /// Prochain numéro de lieu à attribuer à une cellule montée. Jamais 0, qui est le dehors.

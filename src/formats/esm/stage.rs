@@ -139,6 +139,8 @@ impl Notes {
         stage.movable.extend(self.parents.values().map(|&(parent, _)| parent));
         stage.movable.extend(self.named.iter().filter_map(|name| out.forms_by_name.get(name)));
 
+        stage.movable.extend(out.vistas.forms());
+
         let scripts = &out.object_scripts;
         let inside = out.interiors.values_mut().flat_map(|c| c.references.iter_mut().chain(&mut c.actors));
         for reference in out.references.iter_mut().chain(&mut out.actor_refs).chain(inside) {

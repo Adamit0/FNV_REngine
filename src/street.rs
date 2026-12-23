@@ -178,11 +178,30 @@ impl App {
         Ok(())
     }
 
+    /// Montre ce que le jeu réserve à la région où l'on est. Une pièce close garde ce qu'on voyait de
+    /// la rue : ses fenêtres donnent dessus.
+    fn look_around(&mut self) {
+        if self.scene.relief().is_none() {
+            return;
+        }
+        let world = match self.scene.here {
+            0 => self.world_form(),
+            world => world,
+        };
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let at = match self.player.mode {
+            crate::game::player::Mode::God => renderer.camera().position,
+            _ => self.player.feet,
+        };
+        self.scene.look_around(world, at, renderer);
+    }
+
     /// Choisit la maison dont on voit l'intérieur et fait jouer ses vitres.
     ///
     /// `wait` attend que la pièce soit prête, et l'ouvre d'un coup : c'est ce que veut une capture,
     /// qui n'a pas d'image suivante.
     pub(crate) fn tick_street(&mut self, dt: f32, wait: bool) {
+        self.look_around();
         if self.scene.here != 0 {
             return;
         }

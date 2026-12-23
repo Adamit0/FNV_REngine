@@ -384,6 +384,9 @@ struct DrawGroup {
     visible_from: f32,
     visible_to: f32,
     fade_band: f32,
+    /// Tout un quartier en un seul maillage : ses pixels apparaissent chacun à leur distance.
+    /// Voir [`piece_fade`].
+    pieced: bool,
     /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
     ///
     /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
@@ -542,6 +545,16 @@ fn spread_bits(value: u32) -> u32 {
 /// entière : assez large pour que le glissement s'étale sur plusieurs secondes de marche, assez
 /// étroite pour que le surcoût — deux géométries soumises au lieu d'une — reste marginal.
 pub const LOD_FADE_BAND: f32 = 4096.0;
+
+/// Le fondu d'un bloc lointain, ou `None` s'il est encore tout entier trop près.
+///
+/// Un bloc réunit quatre cellules sur quatre, et le Strip tient dans deux. Mesurer sa distance
+/// à son bord le plus proche le faisait paraître jusqu'à six cellules après que les immeubles
+/// du fond, qui comptent la leur, s'étaient effacés : entre les deux, Vegas n'existait plus.
+/// Au-dessus de 1, la valeur dit donc au shader d'où partir, et chaque pixel fait son compte.
+fn piece_fade(from: f32, center: f32, radius: f32) -> Option<f32> {
+    (center + radius > from).then_some(1.0 + from)
+}
 
 impl DrawGroup {
     // Seuls les rochers ont deux relais successifs. Le premier, vers le maillage
@@ -2468,8 +2481,18 @@ impl Renderer {
             visible_from: upload.visible_from,
             visible_to: upload.visible_to,
             fade_band: upload.fade_band,
+            pieced: false,
             location: upload.location,
         });
+    }
+
+    /// Ajoute un bloc de décor lointain. Voir [`piece_fade`].
+    pub fn add_distant_block(&mut self, upload: GroupUpload) {
+        let before = self.groups.len();
+        self.add_group(upload);
+        for group in &mut self.groups[before..] {
+            group.pieced = true;
+        }
     }
 
     /// Réserve des emplacements pour les personnages animés. À appeler avant `finalize_scene`.
@@ -2544,6 +2567,7 @@ impl Renderer {
                 visible_from: 0.0,
                 visible_to: f32::INFINITY,
                 fade_band: LOD_FADE_BAND,
+                pieced: false,
                 // Chaque lieu a son casting. Entrer dans une cellule close éteint donc d'office
                 // celui du dehors, ce qui est exactement ce qu'il faut : les repères se recouvrant,
                 // un emplacement rempli d'après la position du joueur y montrerait un passant de
@@ -3186,6 +3210,12 @@ impl Renderer {
                         // soustraction passe sous zéro, et la comparaison à `visible_from` écartait
                         // alors la cellule qu'on a sous les pieds. C'est ce qui faisait disparaître
                         // le sol et les gros objets quand on s'en approchait.
+                        if group.pieced {
+                            if let Some(lod_fade) = piece_fade(group.visible_from, squared.sqrt(), radius) {
+                                self.visible_scratch.push(InstanceRaw { lod_fade, ..group.instances[index] });
+                            }
+                            continue;
+                        }
                         let surface = (squared.sqrt() - radius).max(0.0);
                         if surface < group.visible_from || surface > group.visible_to {
                             continue;

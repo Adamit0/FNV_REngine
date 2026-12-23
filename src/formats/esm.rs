@@ -43,6 +43,7 @@ mod terrain;
 pub mod cameras;
 pub mod trade;
 pub mod vats;
+pub mod vistas;
 pub mod water;
 
 pub use dialogue::{Condition, Info, Topic};
@@ -1792,6 +1793,8 @@ pub struct EsmContents {
     pub(crate) moves: HashSet<(String, String)>,
     /// Ce que les scripts font paraître et disparaître.
     pub stage: Arc<stage::Stage>,
+    /// Ce qui ne se montre que vu de certaines régions.
+    pub vistas: Arc<vistas::Vistas>,
     /// Où sont posées les références qu'un script peut nommer ou atteindre par un lien.
     pub places: Arc<HashMap<u32, Standing>>,
     /// Les habitants qu'un script peut faire venir dans un lieu où ils ne vivent pas, posés là où il
@@ -2305,6 +2308,7 @@ fn parse_sources(
     let mut cameras = cameras::Cameras::default();
     let mut image_effects = HashMap::new();
     let mut staged = stage::Notes::default();
+    let mut lookouts = vistas::Vistas::default();
     // À qui appartient la cellule qu'on traverse, et donc tout ce qu'elle contient sans le dire.
     let mut cell_owner = 0u32;
     let mut groups: Vec<OpenGroup> = Vec::new();
@@ -2738,6 +2742,7 @@ fn parse_sources(
             b"IDLM" => gestures.read_marker(form_id, body),
             b"CAMS" => cameras.read_shot(form_id, body),
             b"CPTH" => cameras.read_path(form_id, body),
+            b"REGN" => lookouts.read(body),
             b"IMGS" => {
                 if let Some(look) = image::Look::read(body) {
                     out.looks.insert(form_id, look);
@@ -3160,6 +3165,7 @@ fn parse_sources(
     }
 
     out.stations = radio.finish(&out);
+    out.vistas = Arc::new(lookouts);
     staged.settle(&mut out);
 
     // Les coffres posés, et la chance des listes que le plugin confie à une globale.

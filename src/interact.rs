@@ -97,13 +97,13 @@ impl crate::Scene {
     /// Montre et cache ce que les scripts ont montré et caché dans un lieu : tout, ou la seule
     /// référence `only`.
     pub(crate) fn settle_props(&mut self, place: u32, only: Option<u32>, renderer: &mut crate::Renderer) {
-        let machine = &self.machine;
+        let (machine, vistas, around) = (&self.machine, &self.contents.vistas, &self.around);
         let (props, collision, fixtures, physics) = match self.interiors.get_mut(&place) {
             Some(m) => (&mut m.props, &mut m.collision, &mut m.fixtures, None),
             None => (&mut self.props, &mut self.collision, &mut self.fixtures, Some(&mut self.physics)),
         };
         let mut set = crate::render::props::Set { renderer, collision, fixtures, physics };
-        props.settle(only, &|form| machine.is_present(form), &mut set);
+        props.settle(only, &|form| machine.is_present(form) && vistas.shows(form, around), &mut set);
     }
 
     /// De même pour toutes les pièces montées et pour le dehors.
@@ -111,6 +111,21 @@ impl crate::Scene {
         let places: Vec<u32> = std::iter::once(0).chain(self.interiors.keys().copied()).collect();
         for place in places {
             self.settle_props(place, only, renderer);
+        }
+    }
+
+    /// Montre ce qu'on ne voit que de l'endroit où l'on est, et cache le reste. Voir [`Vistas`].
+    ///
+    /// [`Vistas`]: crate::formats::esm::vistas::Vistas
+    pub(crate) fn look_around(&mut self, world: u32, at: [f32; 3], renderer: &mut crate::Renderer) {
+        let around = self.contents.vistas.around(world, at);
+        if around == self.around {
+            return;
+        }
+        let changed = self.contents.vistas.changed(&self.around, &around);
+        self.around = around;
+        for form in changed {
+            self.settle_all_props(Some(form), renderer);
         }
     }
 

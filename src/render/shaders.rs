@@ -956,6 +956,9 @@ fn luminance(c: vec3<f32>) -> f32 {
 // couvert exactement une fois — ni trou sur le ciel, ni double écriture. À mesure qu'on s'éloigne,
 // la proportion glisse de l'une vers l'autre, et le tampon de profondeur fait le reste.
 
+/// `render::LOD_FADE_BAND`.
+const LOD_FADE_BAND: f32 = 4096.0;
+
 /// Bruit à gradient entrelacé (Jimenez) : un motif fin, sans structure visible, et stable d'une
 /// image à l'autre puisqu'il ne dépend que de la position du pixel à l'écran.
 ///
@@ -1323,14 +1326,19 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
 
     beyond_opening(in.clip_position, in.flags);
 
-    if (in.lod_fade < 1.0) {
+    var lod_fade = in.lod_fade;
+    if (lod_fade > 1.0) {
+        // Un bloc lointain : chaque pixel apparaît à sa propre distance.
+        lod_fade = saturate((distance(in.world_position, frame.camera_pos.xyz) - lod_fade + 1.0) / LOD_FADE_BAND);
+    }
+    if (lod_fade < 1.0) {
         let threshold = dither_threshold(in.clip_position.xy);
-        if (in.lod_fade >= 0.0) {
+        if (lod_fade >= 0.0) {
             // Version lointaine, qui apparaît : on ne garde que la fraction déjà acquise.
-            if (threshold >= in.lod_fade) {
+            if (threshold >= lod_fade) {
                 discard;
             }
-        } else if (threshold < -in.lod_fade) {
+        } else if (threshold < -lod_fade) {
             // Version fine, qui s'efface : exactement le complément du test ci-dessus.
             discard;
         }
