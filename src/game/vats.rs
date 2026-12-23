@@ -104,10 +104,12 @@ impl Aim {
         if let Some(reach) = reach(data, gun) {
             return Some(Self { weapon, base: f32::from(gun.vats_chance), loss: 0., reach: Some(reach.strike) });
         }
-        if !(3..=9).contains(&gun.anim_type) {
-            return None;
-        }
-        let spread = machine.through_perks(point::SPREAD, gun.min_spread + clumsiness(data, weapon, skills)?, weapon, 0);
+        let penalty = match gun.anim_type {
+            3..=9 => clumsiness(data, weapon, skills)?,
+            13 => clumsiness(data, weapon, skills).unwrap_or(0.),
+            _ => return None,
+        };
+        let spread = machine.through_perks(point::SPREAD, gun.min_spread + penalty, weapon, 0);
         let degrees = (spread * data.setting("fVATSSpreadMult", 1.1)).clamp(0., 179.);
         let loss = (0.5 * degrees).to_radians().tan() * data.setting("fVATSDistanceFactor", 2.).max(0.);
         loss.is_finite().then_some(Self { weapon, base: f32::from(gun.vats_chance), loss, reach: None })
@@ -194,7 +196,7 @@ pub enum Refusal {
     LowPoints,
     NoAmmo,
     NoChance,
-    /// Armes de jet et mines : le moteur ne sait pas encore les jouer ici.
+    /// Grenades et mines : le moteur ne sait pas encore les jouer ici.
     NoGun,
 }
 

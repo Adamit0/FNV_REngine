@@ -290,7 +290,7 @@ impl App {
                     Refusal::LowPoints => format!("{} {}", text("sStatsAP", "PA"), text("sVATSMessageLowAP", "Limités").to_lowercase()),
                     Refusal::NoAmmo => text("sVATSMessageNoAmmo", "Vous n'avez pas assez de munitions."),
                     Refusal::NoChance => text("sVATSMessageZeroChance", "Aucune chance de frapper."),
-                    Refusal::NoGun => "les armes de jet ne s'y utilisent pas encore".into(),
+                    Refusal::NoGun => "cette arme ne se vise pas dans le V.A.T.S.".into(),
                 };
                 self.console.print(format!("V.A.T.S. — {reason}"));
             }

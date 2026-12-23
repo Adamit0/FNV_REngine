@@ -149,6 +149,9 @@ impl App {
         self.reload_now();
         self.trigger = Trigger::default();
         let label = self.scene.contents.names.get(&form).cloned().unwrap_or_default();
+        if self.scene.contents.weapons.get(&form).is_some_and(|w| w.anim_type == 13) {
+            return format!("{label} en main, {} en tout.", self.scene.machine.throws_left(form));
+        }
         format!("{label} en main, {} balle(s) au chargeur.", self.scene.machine.player().clip)
     }
 
@@ -176,7 +179,7 @@ impl App {
     fn start_reload(&mut self, weapon: &Weapon) {
         let player = self.scene.machine.player();
         let held = player.inventory.get(&weapon.ammo).copied().unwrap_or(0);
-        if player.clip >= weapon.clip || held <= 0 || self.trigger.reloading > 0.0 {
+        if weapon.anim_type == 13 || player.clip >= weapon.clip || held <= 0 || self.trigger.reloading > 0.0 {
             return;
         }
         let form = self.scene.machine.player().weapon;
@@ -221,7 +224,7 @@ impl App {
                 self.reload_now();
             }
         }
-        if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic) {
+        if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic && w.anim_type != 13) {
             self.fire();
         }
     }
@@ -243,7 +246,11 @@ impl App {
         }
         let Some((eye, forward)) = self.sight() else { return };
 
-        let uses_ammo = weapon.ammo != 0;
+        let thrown = weapon.anim_type == 13;
+        if thrown && !self.scene.machine.throw_weapon(form, 0.) {
+            return;
+        }
+        let uses_ammo = !thrown && weapon.ammo != 0;
         if uses_ammo && !self.scene.machine.spend(weapon.ammo_use) {
             // Chargeur vide : le clic de la détente, puis le rechargement s'il reste de quoi.
             self.audio.play_at(weapon.sound_empty, eye);
@@ -261,13 +268,16 @@ impl App {
         self.audio.play_at(sound, eye);
         self.gesture();
         self.make_noise(weapon.sound_level);
-        self.muzzle_flash(eye, forward);
+        if !thrown {
+            self.muzzle_flash(eye, forward);
+        }
 
         let player = self.scene.machine.player_form();
         // Un seul relevé par victime, même pour une décharge de chevrotine.
         let data = self.scene.contents.clone();
         let mut poses = HashMap::new();
-        for shot in 0..weapon.projectiles {
+        let projectiles = if thrown { 1 } else { weapon.projectiles };
+        for shot in 0..projectiles {
             let direction = self.scatter(forward, spread, shot);
             let struck = self.trace(eye, direction);
             match struck {
@@ -489,9 +499,12 @@ impl App {
         }
     }
 
-    /// Ce que le HUD affiche des munitions : « chargeur/réserve », ou rien sans arme à feu.
+    /// Au HUD, le nombre d'armes de jet ou « chargeur/réserve » pour les armes à feu.
     pub(crate) fn ammo_readout(&self) -> Option<String> {
-        let (_, weapon) = self.weapon()?;
+        let (form, weapon) = self.weapon()?;
+        if weapon.anim_type == 13 {
+            return Some(self.scene.machine.throws_left(form).to_string());
+        }
         if weapon.ammo == 0 {
             return None;
         }

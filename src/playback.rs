@@ -180,6 +180,9 @@ impl Attack {
         if vats::in_hand(machine) != form || !machine.player().weapon_out || !machine.can_target(self.order.form) {
             return false;
         }
+        if weapon.anim_type == 13 {
+            return self.landed.is_none() && machine.throw_weapon(form, self.cost);
+        }
         let rounds = if weapon.ammo == 0 { 0 } else { weapon.ammo_use.max(1) };
         if machine.player().clip < rounds || (self.landed.is_none() && !machine.spend_ap(self.cost)) {
             return false;
@@ -350,10 +353,11 @@ impl App {
         let (limb, heart) = self.limb_place(order.form, &part.bone)?;
 
         let seed = self.scene.machine.clock().to_bits() ^ order.form.rotate_left(7) ^ play.count.wrapping_mul(0x9E37);
+        let projectiles = if weapon.anim_type == 13 { 1 } else { weapon.projectiles };
         let volleys: VecDeque<Vec<bool>> = (0..rounds(weapon))
             .map(|round| {
                 let odds = f32::from(order.chance) / 100.;
-                (0..weapon.projectiles).map(|shot| roll(seed, round * 64 + shot) < odds).collect()
+                (0..projectiles).map(|shot| roll(seed, round * 64 + shot) < odds).collect()
             })
             .collect();
         let hits = volleys.iter().flatten().filter(|&&hit| hit).count();
@@ -474,23 +478,26 @@ impl App {
         let data = self.scene.contents.clone();
         let Some(weapon) = data.weapons.get(&form) else { return false };
         let blow = attack.stand.is_some();
+        let thrown = weapon.anim_type == 13;
         let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
         let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
         if !attack.pay(&mut self.scene.machine, form, weapon) {
             let machine = &self.scene.machine;
             if vats::in_hand(machine) == form && machine.player().weapon_out && machine.can_target(attack.order.form)
-                && weapon.ammo != 0 && machine.player().clip < weapon.ammo_use.max(1)
+                && !thrown && weapon.ammo != 0 && machine.player().clip < weapon.ammo_use.max(1)
             {
                 self.audio.play_at(weapon.sound_empty, chest);
             }
             return false;
         }
-        let muzzle = self.avatar.muzzle().filter(|_| !blow);
+        let muzzle = self.avatar.muzzle().filter(|_| !blow && !thrown);
         let from = muzzle.unwrap_or(chest);
         if !blow {
             let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
             self.audio.play_at(sound, from);
-            self.resident_muzzle(muzzle, chest, limb);
+            if !thrown {
+                self.resident_muzzle(muzzle, chest, limb);
+            }
         }
 
         let player = self.scene.machine.player_form();
@@ -703,6 +710,35 @@ mod tests {
         assert!(a.pay(&mut m, 3, &gun));
         assert_eq!((m.action_points(), m.player().clip), (63., 0));
         assert!(!a.pay(&mut m, 3, &gun));
+    }
+
+    #[test]
+    fn a_missed_throw_costs_one_knife_but_a_cancelled_one_costs_nothing() {
+        let mut data = crate::formats::esm::EsmContents::default();
+        let knife = Weapon { anim_type: 13, ..Default::default() };
+        data.weapons.insert(3, knife.clone());
+        let mut m = Machine::load(&data);
+        let mut a = attack(Vec::new(), 1);
+        a.volleys[0][0] = false;
+        a.cost = 20.;
+        m.sync_action_points(30., 30.);
+        m.equip_weapon(3);
+        assert!(!a.pay(&mut m, 3, &knife));
+        m.give(3, 2);
+        m.register_object(a.order.form, true);
+        m.show(a.order.form, false);
+        assert!(!a.pay(&mut m, 3, &knife));
+        assert_eq!((m.throws_left(3), m.action_points()), (2, 30.));
+
+        m.show(a.order.form, true);
+        assert!(a.pay(&mut m, 3, &knife));
+        assert_eq!((m.throws_left(3), m.action_points(), m.player().weapon), (1, 10., 3));
+        assert!(!a.pay(&mut m, 3, &knife), "PA insuffisants");
+        assert_eq!((m.throws_left(3), m.action_points()), (1, 10.));
+        assert!(m.throw_weapon(3, 0.), "dernier couteau hors V.A.T.S.");
+        assert_eq!((m.throws_left(3), m.action_points(), m.player().weapon), (0, 10., 0));
+        assert!(!m.player().weapon_out);
+        assert!(!m.throw_weapon(3, 0.));
     }
 
     #[test]
