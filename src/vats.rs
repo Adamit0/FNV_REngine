@@ -326,7 +326,8 @@ impl App {
         let feet = self.player.feet;
         let heart = view.current().0.heart();
         let yaw = (heart[1] - feet[1]).atan2(heart[0] - feet[0]);
-        self.playback = Some(Playback::new(view.take_queue(), yaw, pause));
+        let weapon = vats::in_hand(&self.scene.machine);
+        self.playback = Some(Playback::new(view.take_queue(), weapon, yaw, pause));
     }
 
     /// Le clic gauche attaque le membre visé, comme la gâchette de la manette.
