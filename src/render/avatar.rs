@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::shaders::{self, ModelVertex};
+use super::viewmodel::ReloadClips;
 use super::world::{self, arsenal, Part, Rig, HEAD_BONE};
 use super::{bust, face, CastPart, Renderer};
 use crate::brawl::Lunge;
@@ -60,6 +61,7 @@ pub struct Avatar {
     /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
     weapon: u32,
     weapon_parts: usize,
+    pub(crate) reload: ReloadClips,
     /// Les gestes d'attaque, et l'arme pour laquelle ils ont été lus.
     attacks: Option<(u32, Vec<Arc<Clip>>)>,
     blows: usize,
@@ -96,6 +98,7 @@ impl Avatar {
             forced: None,
             weapon: 0,
             weapon_parts: 0,
+            reload: ReloadClips::default(),
             attacks: None,
             blows: 0,
             swings: HashMap::new(),
@@ -229,6 +232,7 @@ impl Avatar {
             self.weapon_parts = extra.len();
             self.parts.extend(extra);
             self.skinned = vec![Vec::new(); self.parts.len()];
+            self.reload = ReloadClips::read(vfs, rig, contents.weapons.get(&weapon));
             self.weapon = weapon;
             self.shown = false;
         }
@@ -352,7 +356,7 @@ impl Avatar {
         if self.doll.is_none() {
             let placed = shaders::create_instance_raw(feet, [0.0, 0.0, std::f32::consts::FRAC_PI_2 - yaw], 1.0, 0.0, 0).model_matrix;
             let placed = world::corpse::frame_of(&placed, 1.0);
-            let pose = rig.skeleton.to_world(&self.stance(rig, animator));
+            let pose = rig.skeleton.to_world(&self.stance(rig, animator, None));
             let pose: Vec<_> = pose.iter().map(|bone| nif::NifTransform::combine(&placed, bone)).collect();
             let earlier: Vec<_> = pose
                 .iter()
@@ -408,8 +412,11 @@ impl Avatar {
     }
 
     /// La pose du moment, debout, accroupi ou entre les deux.
-    fn stance(&self, rig: &Rig, animator: &Animator) -> Vec<nif::NifTransform> {
-        let pose = |moves| animator.pose(moves, self.build, &rig.skeleton);
+    /// Le geste de l'arme se compose ici, avant les corrections du regard,
+    /// des appuis et de la main tendue dans `show`.
+    fn stance(&self, rig: &Rig, animator: &Animator, loading: Option<(bool, f32)>) -> Vec<nif::NifTransform> {
+        let reload = self.reload.at(loading);
+        let pose = |moves| animator.pose_with(moves, self.build, &rig.skeleton, reload);
         match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
             Some(low) if self.crouch >= 1.0 => pose(low),
             Some(low) => crate::game::animation::blend(&pose(&rig.moves), &pose(low), self.crouch),
@@ -418,7 +425,7 @@ impl Avatar {
     }
 
     /// Montre le corps debout en `feet`, face au cap `yaw` (radians, depuis +X vers +Y).
-    pub fn show(&mut self, renderer: &mut Renderer, feet: [f32; 3], yaw: f32) {
+    pub fn show(&mut self, renderer: &mut Renderer, feet: [f32; 3], yaw: f32, loading: Option<(bool, f32)>) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_ref()) else { return };
         if self.parts.is_empty() {
             return;
@@ -441,7 +448,7 @@ impl Avatar {
         let placed = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, 0.0, 0).model_matrix;
         let mut world = match &self.doll {
             Some(doll) => doll.pose(&rig.skeleton, &world::corpse::frame_of(&placed, 1.0)),
-            None => rig.skeleton.to_world(&self.stance(rig, animator)),
+            None => rig.skeleton.to_world(&self.stance(rig, animator, loading)),
         };
         let elapsed = std::mem::take(&mut self.elapsed);
         if renderer.lively

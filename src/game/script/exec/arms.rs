@@ -67,12 +67,17 @@ impl Machine {
     ///
     /// Rend le nombre de balles ajoutées.
     pub fn reload(&mut self) -> u32 {
+        self.load_rounds(u32::MAX)
+    }
+
+    /// Transfère au plus `limit` cartouches, sans réserver celles du geste suivant.
+    pub(crate) fn load_rounds(&mut self, limit: u32) -> u32 {
         let Some(&(kind, ammo, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
         if kind == 13 || ammo == 0 {
             return 0;
         }
         let held = self.player.inventory.get(&ammo).copied().unwrap_or(0).max(0) as u32;
-        let wanted = clip.saturating_sub(self.player.clip).min(held);
+        let wanted = clip.saturating_sub(self.player.clip).min(held).min(limit);
         if wanted > 0 {
             self.give(ammo, -(wanted as i32));
             self.player.clip += wanted;

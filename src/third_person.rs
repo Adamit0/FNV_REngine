@@ -59,7 +59,8 @@ impl App {
     /// Une image du joueur vu de l'extérieur : le corps refait si besoin, animé, montré à ses
     /// pieds, et la caméra placée derrière lui. Rend la position de la caméra.
     pub(crate) fn tick_third_person(&mut self, dt: f32) -> Option<[f32; 3]> {
-        self.tick_first_person(dt);
+        let loading = self.reload_pose();
+        self.tick_first_person(dt, loading);
         // Pendant les attaques du V.A.T.S., le corps se montre et la caméra est ailleurs ; pendant
         // le choix des cibles, ni l'un ni l'autre ne doit passer devant.
         let played = self.playback.as_ref().map(|play| play.yaw);
@@ -113,7 +114,7 @@ impl App {
         self.avatar.tumble(feet, body, velocity, dt, self.scene.surroundings());
         self.avatar.look(if played.is_some() { 0.0 } else { self.orbit }, if played.is_some() { 0.0 } else { pitch }, dt);
         self.avatar.feel(feet, self.scene.surroundings());
-        self.avatar.show(renderer, feet, body);
+        self.avatar.show(renderer, feet, body, loading);
         if played.is_some() {
             // Le corps s'anime déjà, mais sa tête boucherait la vue tant qu'elle part de ses yeux.
             if !self.playback.as_ref().is_some_and(|play| play.filmed()) {
@@ -161,7 +162,7 @@ impl App {
 
     /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous
     /// la caméra. Cachés en vue à la troisième personne, au réveil, et hors du mode joueur.
-    fn tick_first_person(&mut self, dt: f32) {
+    fn tick_first_person(&mut self, dt: f32, loading: Option<(bool, f32)>) {
         let shown = !self.third_person
             && self.playback.is_none()
             && self.menu.vats.is_none()
@@ -196,6 +197,6 @@ impl App {
         let camera = renderer.camera();
         let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);
         let (fovy, aspect) = (camera.fovy, camera.aspect);
-        self.viewmodel.show(renderer, eye, yaw, pitch, fovy, aspect);
+        self.viewmodel.show(renderer, eye, yaw, pitch, fovy, aspect, loading);
     }
 }

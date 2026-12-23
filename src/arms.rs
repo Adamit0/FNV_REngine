@@ -21,6 +21,8 @@ use std::collections::HashMap;
 use crate::game::script::point;
 use crate::game::vats::in_hand;
 
+mod reload;
+
 /// Cadence d'une arme dont le record ne dit rien : un tir par tiers de seconde.
 const DEFAULT_INTERVAL: f32 = 0.33;
 /// Portée du rayon d'un tir. Le jeu laisse voler ses balles bien au-delà de `DNAM`+48, qui ne
@@ -45,8 +47,7 @@ pub(crate) struct Trigger {
     held: bool,
     /// Temps avant le prochain tir possible.
     cooldown: f32,
-    /// Temps de rechargement restant.
-    reloading: f32,
+    reload: Option<reload::Reload>,
     /// Temps avant que le coup parti ne porte.
     blow: Option<f32>,
 }
@@ -128,6 +129,7 @@ impl App {
         }
         let Some(name) = name else {
             self.scene.machine.equip_weapon(0);
+            self.trigger = Trigger::default();
             return "Arme rangée.".into();
         };
         let contents = &self.scene.contents;
@@ -155,10 +157,8 @@ impl App {
         format!("{label} en main, {} balle(s) au chargeur.", self.scene.machine.player().clip)
     }
 
-    /// Le chargeur se remplit d'un coup, sans attendre : à l'équipement, et en fin de
-    /// rechargement.
     pub(crate) fn reloading(&self) -> bool {
-        self.trigger.reloading > 0.0
+        self.trigger.reload.is_some()
     }
 
     fn reload_now(&mut self) {
@@ -176,18 +176,6 @@ impl App {
         self.start_reload(&weapon);
     }
 
-    fn start_reload(&mut self, weapon: &Weapon) {
-        let player = self.scene.machine.player();
-        let held = player.inventory.get(&weapon.ammo).copied().unwrap_or(0);
-        if weapon.anim_type == 13 || player.clip >= weapon.clip || held <= 0 || self.trigger.reloading > 0.0 {
-            return;
-        }
-        let form = self.scene.machine.player().weapon;
-        let speed = self.scene.machine.through_perks(point::RELOAD_SPEED, 1.0, form, 0).max(0.1);
-        self.trigger.reloading = (weapon.reload_time / speed).max(0.5);
-        self.viewmodel.reload();
-    }
-
     /// Un menu ou une machine prend la main : le bouton se relâche sans que le coup préparé ne parte.
     pub(crate) fn let_go(&mut self) {
         self.unwind();
@@ -201,6 +189,9 @@ impl App {
         }
         let was = self.trigger.held;
         self.trigger.held = pressed;
+        if pressed && !was && self.reloading() {
+            return self.stop_reload();
+        }
         // Au corps à corps, un coup part quand on relâche : tenu, il devient puissant.
         if pressed && !was && !self.wind_up() || !pressed && self.unwind() {
             self.fire();
@@ -217,13 +208,7 @@ impl App {
                 self.land_blow();
             }
         }
-        if self.trigger.reloading > 0.0 {
-            self.trigger.reloading -= dt;
-            if self.trigger.reloading <= 0.0 {
-                self.trigger.reloading = 0.0;
-                self.reload_now();
-            }
-        }
+        self.tick_reload(dt);
         if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic && w.anim_type != 13) {
             self.fire();
         }
@@ -238,7 +223,7 @@ impl App {
             self.audio.play_at(weapon.sound_equip, self.player.feet);
             return;
         }
-        if self.trigger.cooldown > 0.0 || self.trigger.reloading > 0.0 {
+        if self.trigger.cooldown > 0.0 || self.reloading() {
             return;
         }
         if weapon.anim_type <= 2 {
