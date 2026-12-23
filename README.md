@@ -112,8 +112,11 @@ multiples de 32 entre 32 et 1024, avec au moins quatre niveaux.
 Le nouveau niveau reste en BC1 si possible. Si cette compression efface trop
 de détails sur une image de 262 144 texels ou moins (par exemple 512 × 512),
 le moteur refait les mêmes contrôles en RGBA8. Les niveaux pour les vues de loin
-sont alors décodés depuis le DDS. Sur les 128 Mio réservés au ×2 par scène,
-le RGBA8 peut en utiliser au plus 64, tous ses niveaux compris.
+sont alors décodés depuis le DDS. Le ×2 peut occuper 128 Mio supplémentaires,
+dont 64 Mio au plus en RGBA8, tous les niveaux compris. Les matériaux qui
+partagent une diffuse compatible ne la comptent qu’une fois. En changeant
+de lieu, le moteur rend cette place au nouveau décor. Dehors, il garde les
+textures encore proches quand on traverse une limite de cellule.
 
 Dans la console, `textures 3` active **Local x2** et `textures 2` rétablit
 **Élevée**. Pour activer le ×2 dans `Display.ini`, réglez `iTexMipMapSkip=0` et

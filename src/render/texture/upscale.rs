@@ -18,7 +18,7 @@ use std::{
 
 const MIB: usize = 1024 * 1024;
 const BUDGET: usize = 128 * MIB;
-type Ready = (String, Option<Upgrade>);
+type Ready = (Vec<String>, Option<Upgrade>);
 type Request = (Weak<Batch>, SyncSender<Ready>);
 
 struct Upgrade {
@@ -29,14 +29,26 @@ struct Upgrade {
 
 struct Batch {
     source: Weak<VirtualFileSystem>,
-    names: Vec<(String, u64)>,
+    names: Vec<(Vec<String>, u64)>,
     limit: u64,
     remaining: usize,
+    rgba: usize,
+}
+
+/// Une seule image, éventuellement associée à plusieurs cartes de relief.
+/// Les liaisons d'origine restent dans le cache des matériaux.
+struct Resident<T> {
+    bindings: Vec<(Arc<T>, Arc<T>)>,
+    cost: usize,
+    full: bool,
 }
 
 struct Scene {
     limit: u64,
     remaining: usize,
+    rgba: usize,
+    live: Vec<Resident<wgpu::BindGroup>>,
+    dirty: bool,
     pending: HashMap<String, u64>,
     cell: Option<(u16, i32, i32)>,
     active: Option<(Arc<Batch>, Receiver<Ready>)>,
@@ -78,6 +90,25 @@ fn usable(g: &DrawGroup) -> bool {
         && g.visible_from == 0.
 }
 
+/// Regrouper après le tri, pour conserver la priorité du matériau le plus
+/// proche. Une diffuse est partageable seulement à chemin, contenu et seuil
+/// identiques. Les autres cartes restent propres à chaque matériau.
+fn aliases(ordered: impl Iterator<Item = (String, u64)>) -> Vec<(Vec<String>, u64)> {
+    let mut indices = HashMap::new();
+    let mut grouped = Vec::new();
+    for (name, id) in ordered {
+        let material = super::MaterialKey::parse(&name);
+        let path = crate::vfs::bsa::normalize_path(material.diffuse);
+        let index = indices.entry((path, id, material.threshold)).or_insert_with(|| {
+            let i = grouped.len();
+            grouped.push((Vec::new(), id));
+            i
+        });
+        grouped[*index].0.push(name);
+    }
+    grouped
+}
+
 impl Loader {
     pub(super) fn stale(&self) -> bool {
         self.mib != self.next_mib
@@ -88,6 +119,9 @@ impl Loader {
         self.scene = self.next_mib.filter(|_| supported).map(|mib| Scene {
             limit: u64::from(mib) * MIB as u64,
             remaining: BUDGET,
+            rgba: BUDGET / 2,
+            live: Vec::new(),
+            dirty: false,
             pending: HashMap::new(),
             cell: None,
             active: None,
@@ -101,29 +135,51 @@ impl Loader {
             // Un nom et une empreinte suffisent. Garder les DDS de la carte
             // entière jusqu'à ce que le joueur les approche saturerait la RAM.
             scene.pending.insert(key.to_owned(), cache::key(super::material_paths(key).0, image));
-            scene.cell = None;
+            scene.dirty = true;
         }
     }
 
-    fn begin(&mut self, source: Option<&Arc<VirtualFileSystem>>, groups: &[DrawGroup], cache: &HashMap<String, Arc<wgpu::BindGroup>>, eye: [f32; 3], here: u16) {
-        let (Some(scene), Some(source)) = (&mut self.scene, source) else { return };
-        let grid = |v: f32| (v / CELL_SIZE).floor() as i32;
-        let cell = (here, grid(eye[0]), grid(eye[1]));
-        if scene.cell == Some(cell) {
+    pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
+        let Some(scene) = &self.scene else { return };
+        if scene.live.is_empty() {
             return;
         }
+        let originals: HashMap<_, _> = scene.live.iter().flat_map(|r| &r.bindings)
+            .map(|(old, new)| (Arc::as_ptr(new), old)).collect();
+        for g in groups {
+            if let Some(&old) = originals.get(&Arc::as_ptr(&g.texture)) {
+                g.texture = old.clone();
+            }
+        }
+    }
+
+    fn begin(&mut self, source: Option<&Arc<VirtualFileSystem>>, groups: &mut [DrawGroup], cache: &HashMap<String, Arc<wgpu::BindGroup>>, eye: [f32; 3], here: u16) {
+        let (Some(scene), Some(source)) = (&self.scene, source) else { return };
+        let grid = |v: f32| (v / CELL_SIZE).floor() as i32;
+        let cell = (here, grid(eye[0]), grid(eye[1]));
+        if scene.cell == Some(cell) && !scene.dirty {
+            return;
+        }
+        // Tout le reclassement se fait entre deux images, sans renvoyer les
+        // textures natives à la carte ni modifier les autres lieux montés.
+        self.restore(groups);
+        let scene = self.scene.as_mut().unwrap();
+        if scene.cell.is_some_and(|(place, _, _)| place != here) {
+            scene.live.clear();
+        }
+        scene.dirty = false;
         scene.cell = Some(cell);
         // Couper la réponse précédente. Les noms non servis sont encore
         // en attente et seront classés depuis la nouvelle position.
         scene.active = None;
-        if scene.pending.is_empty() || scene.remaining == 0 {
+        if scene.pending.is_empty() {
             return;
         }
         let mut uses = HashMap::new();
-        for g in groups {
+        for g in groups.iter().filter(|g| g.location == here) {
             let (valid, near) = uses.entry(Arc::as_ptr(&g.texture)).or_insert((true, f32::INFINITY));
             *valid &= usable(g);
-            if *valid && g.location == here {
+            if *valid {
                 for c in &g.clusters {
                     let d = crate::render::distance2(c.center, eye).sqrt() - c.radius;
                     *near = near.min(d.max(0.));
@@ -140,10 +196,26 @@ impl Loader {
                 order.push((d, (key.clone(), id)));
             }
         }
-        if order.is_empty() {
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut wanted = aliases(order.into_iter().map(|(_, s)| s));
+        let sizes: HashMap<_, _> = wanted.iter().flat_map(|(names, _)| {
+            names.iter().map(|key| (Arc::as_ptr(&cache[key]), names.len()))
+        }).collect();
+        // À pied, les textures encore dans le voisinage restent en place.
+        (scene.remaining, scene.rgba) = retain_near(&mut scene.live, |ptr| sizes.get(&ptr).copied().unwrap_or(0));
+        let kept: HashMap<_, _> = scene.live.iter().flat_map(|r| &r.bindings)
+            .map(|(old, new)| (Arc::as_ptr(old), new)).collect();
+        if !kept.is_empty() {
+            for g in groups {
+                if g.location == here && let Some(&new) = kept.get(&Arc::as_ptr(&g.texture)) {
+                    g.texture = new.clone();
+                }
+            }
+        }
+        wanted.retain(|(names, _)| !kept.contains_key(&Arc::as_ptr(&cache[&names[0]])));
+        if wanted.is_empty() || scene.remaining == 0 {
             return;
         }
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if self.worker.is_none() {
             let (tx, rx) = mpsc::channel::<Request>();
             if std::thread::Builder::new()
@@ -167,10 +239,11 @@ impl Loader {
         // La file ne retient ni les listes de textures des cellules déjà
         // quittées ni les archives d'une scène qui a été déchargée.
         let batch = Arc::new(Batch {
-            names: order.into_iter().map(|(_, s)| s).collect(),
+            names: wanted,
             source: Arc::downgrade(source),
             limit: scene.limit,
             remaining: scene.remaining,
+            rgba: scene.rgba,
         });
         if self.worker.as_ref().unwrap().send((Arc::downgrade(&batch), reply)).is_ok() {
             scene.active = Some((batch, inbox));
@@ -180,9 +253,40 @@ impl Loader {
     }
 }
 
+/// Le budget est débité par image, y compris quand plusieurs matériaux
+/// l'utilisent. La dernière liaison éloignée libère la réservation entière.
+fn retain_near<T>(live: &mut Vec<Resident<T>>, users: impl Fn(*const T) -> usize) -> (usize, usize) {
+    let (mut remaining, mut rgba) = (BUDGET, BUDGET / 2);
+    live.retain_mut(|r| {
+        r.bindings.retain(|(old, _)| users(Arc::as_ptr(old)) > 0);
+        // Si un autre matériau vient d'entrer, préparer tout le lot ensemble
+        // pour ne jamais conserver deux versions de la même diffuse.
+        let Some((first, _)) = r.bindings.first() else { return false };
+        if users(Arc::as_ptr(first)) != r.bindings.len() {
+            return false;
+        }
+        remaining -= r.cost;
+        if r.full {
+            rgba -= r.cost;
+        }
+        true
+    });
+    (remaining, rgba)
+}
+
+/// Le groupe natif reste prêt. La carte contient une deuxième chaîne
+/// complète, y compris les derniers blocs de 4 × 4.
+fn compressed_cost(image: &DdsImage) -> Option<usize> {
+    let mut cost = (image.width * image.height * 2) as usize;
+    for i in 0..image.mip_count() {
+        cost += image.mip(i as usize)?.2.len();
+    }
+    Some(cost)
+}
+
 /// Les images les plus proches arrivent les premières. Le RGBA8 peut prendre
-/// au plus la moitié du budget, niveaux distants compris. Un seul agrandissement
-/// pèse donc au plus 4 Mio, même devant un mur qui occupe toute la vue.
+/// au plus la moitié du budget, niveaux distants compris. Le nouveau niveau
+/// seul pèse au plus 4 Mio, même devant un mur qui occupe toute la vue.
 fn full_cost(image: &DdsImage, remaining: usize) -> Option<usize> {
     let area = (image.width * image.height) as usize;
     if area > 512 * 512 || area == 0 {
@@ -193,7 +297,7 @@ fn full_cost(image: &DdsImage, remaining: usize) -> Option<usize> {
         let (w, h, _) = image.mip(i as usize)?;
         cost += (w * h * 4) as usize;
     }
-    (cost <= remaining.saturating_sub(BUDGET / 2)).then_some(cost)
+    (cost <= remaining).then_some(cost)
 }
 
 fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
@@ -201,20 +305,23 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
     // Quand la scène abandonne sa référence, le fil de calcul est seul.
     let cancelled = || Arc::strong_count(&batch) == 1;
     let mut remaining = batch.remaining;
+    let mut rgba = batch.rgba;
     let mut disk = crate::preferences::directory().and_then(|base| cache::Cache::open(&base, batch.limit).ok());
     if disk.is_none() {
         eprintln!("[Textures] Cache ×2 indisponible, calcul en mémoire seulement.");
     }
     let (mut hits, mut count, mut full, mut total) = (0, 0, 0, 0);
-    let n = batch.names.len();
-    for (name, id) in &batch.names {
+    let n = batch.names.iter().map(|(names, _)| names.len()).sum::<usize>();
+    for (names, id) in &batch.names {
+        let name = &names[0];
         if cancelled() {
             return;
         }
         let image = source.read_texture(super::material_paths(name).0).ok().and_then(crate::formats::dds::parse);
         let Some(image) = image.filter(|img| candidate(name, img)) else { continue };
         let expected = (image.width * image.height * 2) as usize;
-        if expected > remaining || cache::key(super::material_paths(name).0, &image) != *id {
+        let Some(cost) = compressed_cost(&image) else { continue };
+        if cost > remaining || cache::key(super::material_paths(name).0, &image) != *id {
             continue;
         }
         let mut cached = true;
@@ -238,8 +345,8 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             return;
         }
         let result = if !level.is_empty() {
-            Some(Upgrade { image, cost: level.len(), level })
-        } else if let Some(cost) = full_cost(&image, remaining) {
+            Some(Upgrade { image, cost, level })
+        } else if let Some(cost) = full_cost(&image, remaining.min(rgba)) {
             // Une décision BC1 négative reste valide, même si le budget
             // de cette scène permet un deuxième essai sans recompression.
             let level = load(cache::full_key(*id), expected * 8, filter::direct);
@@ -248,17 +355,25 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             } else {
                 filter::expand(&image).map(|image| Upgrade { image, level, cost })
             }
+        } else if image.width * image.height <= 512 * 512 {
+            // Un autre lieu pourra offrir la place qui manque aujourd'hui.
+            hits += usize::from(cached) * names.len();
+            continue;
         } else {
             None
         };
-        hits += usize::from(cached);
+        // Compter les matériaux servis, mais ne réserver la diffuse qu’une fois.
+        hits += usize::from(cached) * names.len();
         if let Some(upgrade) = &result {
             remaining -= upgrade.cost;
             total += upgrade.cost;
-            full += usize::from(upgrade.image.format == DdsFormat::Rgba8);
-            count += 1;
+            if upgrade.image.format == DdsFormat::Rgba8 {
+                rgba -= upgrade.cost;
+                full += names.len();
+            }
+            count += names.len();
         }
-        if reply.send((name.clone(), result)).is_err() {
+        if reply.send((names.clone(), result)).is_err() {
             return;
         }
     }
@@ -269,7 +384,7 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
 }
 
 impl TextureManager {
-    /// Au plus une substitution par image. Seules les captures et mesures
+    /// Au plus une diffuse par image. Seules les captures et mesures
     /// en ligne de commande attendent explicitement la fin du traitement.
     pub(in crate::render) fn poll_upscale(
         &mut self,
@@ -297,19 +412,31 @@ impl TextureManager {
                     Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
                 }
             };
-            let Ok((name, result)) = next else {
+            let Ok((names, result)) = next else {
                 if matches!(next, Err(RecvTimeoutError::Timeout)) {
                     eprintln!("[Textures] Attente du ×2 interrompue, résultat partiel.");
                 }
                 scene.active = None;
                 return;
             };
-            scene.pending.remove(&name);
             if let Some(Upgrade { image, level, cost }) = result {
-                scene.remaining -= cost;
-                self.substitute(device, queue, groups, name, image, level);
+                let full = image.format == DdsFormat::Rgba8;
+                let bindings = self.substitute(device, queue, groups, here, names, image, level);
+                if !bindings.is_empty() {
+                    let scene = self.upscale.scene.as_mut().unwrap();
+                    scene.remaining -= cost;
+                    if full {
+                        scene.rgba -= cost;
+                    }
+                    scene.live.push(Resident { bindings, cost, full });
+                }
                 if !wait {
                     return;
+                }
+            } else {
+                // Refus définitif du filtre, indépendant de la place libre.
+                for name in names {
+                    scene.pending.remove(&name);
                 }
             }
         }
@@ -320,21 +447,35 @@ impl TextureManager {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         groups: &mut [DrawGroup],
-        name: String,
+        here: u16,
+        names: Vec<String>,
         image: DdsImage,
         level: Vec<u8>,
-    ) {
-        let Some(old) = self.get(&name) else { return };
-        if groups.iter().any(|g| Arc::ptr_eq(&g.texture, &old) && !usable(g)) {
-            return;
-        }
-        let Some(new) = self.bind(device, queue, &name, &PreparedTexture::Dds(image), Some(&level)) else { return };
-        for g in groups {
-            if Arc::ptr_eq(&g.texture, &old) {
-                g.texture = new.clone();
+    ) -> Vec<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
+        let prepared = PreparedTexture::Dds(image);
+        let mut shared = None;
+        let mut bindings = Vec::new();
+        for name in names {
+            let Some(old) = self.get(&name) else { continue };
+            if groups.iter().any(|g| g.location == here && Arc::ptr_eq(&g.texture, &old) && !usable(g)) {
+                continue;
             }
+            if shared.is_none() {
+                let path = super::material_paths(&name).0;
+                shared = self.upload_levels(device, queue, path, &prepared, Some(&level), true);
+                if shared.is_none() {
+                    break;
+                }
+            }
+            let Some(new) = self.bind(device, queue, &name, &prepared, shared.as_ref()) else { continue };
+            for g in &mut *groups {
+                if g.location == here && Arc::ptr_eq(&g.texture, &old) {
+                    g.texture = new.clone();
+                }
+            }
+            bindings.push((old, new));
         }
-        self.cache.insert(name, new);
+        bindings
     }
 }
 
@@ -344,14 +485,61 @@ mod tests {
     use crate::formats::dds::DdsFormat;
 
     #[test]
+    fn aliases_keep_the_nearest_rank_and_each_material_key() {
+        let names = [
+            ("a/bois.dds|grain.dds", 1),
+            ("mur.dds", 2),
+            (r"A\Bois.DDS|metal.dds|c.dds|m.dds|0|e.dds", 1),
+            ("a/bois.dds|n.dds|||128", 1),
+            ("a/bois.dds|b.dds", 2),
+        ];
+        let result = aliases(names.into_iter().map(|(k, id)| (k.to_string(), id)));
+        assert_eq!(result.len(), 4);
+        assert_eq!(result[0].0, [names[0].0, names[2].0]);
+        assert_eq!(result[1].0, [names[1].0]);
+        assert_eq!(result[2].0, [names[3].0]);
+        assert_eq!(result[3].0, [names[4].0]);
+    }
+
+    #[test]
+    fn compressed_budget_counts_all_levels_even_smaller_than_a_block() {
+        let levels = [32u32, 16, 8, 4, 2, 1].map(|n| (n, n, vec![0; (n.div_ceil(4).pow(2) * 8) as usize]));
+        let image = DdsImage::from_levels(DdsFormat::Bc1, levels.into(), false);
+        assert_eq!(compressed_cost(&image), Some(2048 + 512 + 128 + 32 + 8 + 8 + 8));
+    }
+
+    #[test]
+    fn leaving_the_last_user_releases_a_shared_image_once() {
+        let pair = || (Arc::new(1), Arc::new(2));
+        let mut live = vec![
+            Resident { bindings: vec![pair(), pair()], cost: 5 * MIB, full: true },
+            Resident { bindings: vec![pair()], cost: 2 * MIB, full: false },
+        ];
+        let remaining = (121 * MIB, 59 * MIB);
+        let single = Arc::as_ptr(&live[1].bindings[0].0);
+        assert_eq!(retain_near(&mut live, |p| if p == single { 1 } else { 2 }), remaining);
+        let first = Arc::as_ptr(&live[0].bindings[0].0);
+        assert_eq!(retain_near(&mut live, |p| usize::from(p != first)), remaining);
+        assert_eq!(live[0].bindings.len(), 1);
+        let last = Arc::as_ptr(&live[0].bindings[0].0);
+        let view = Arc::downgrade(&live[0].bindings[0].1);
+        assert_eq!(retain_near(&mut live, |p| usize::from(p != last)), (126 * MIB, 64 * MIB));
+        assert!(view.upgrade().is_none());
+        // Un second matériau approche. Repartir de la vue native avant
+        // de substituer les deux liaisons au prix d'une seule chaîne.
+        assert_eq!(retain_near(&mut live, |_| 2), (BUDGET, BUDGET / 2));
+        assert!(live.is_empty());
+    }
+
+    #[test]
     fn full_color_limits_include_the_original_levels() {
         let image = |size: u32| {
             let levels = (0..=size.ilog2()).map(|i| (size >> i, size >> i, vec![])).collect();
             DdsImage::from_levels(DdsFormat::Bc1, levels, false)
         };
         let expected = (0..=10).map(|i| 4 * (1 << (2 * i))).sum::<usize>();
-        assert_eq!(full_cost(&image(512), 64 * MIB + expected), Some(expected));
-        assert_eq!(full_cost(&image(512), 64 * MIB + expected - 1), None);
+        assert_eq!(full_cost(&image(512), expected), Some(expected));
+        assert_eq!(full_cost(&image(512), expected - 1), None);
         assert_eq!(full_cost(&image(1024), 128 * MIB), None);
         assert_eq!(full_cost(&image(32), 0), None);
     }
@@ -390,12 +578,12 @@ mod tests {
         // Les deux groupes gardent la même empreinte disque pour la diffuse.
         assert_eq!(old.pending["sol.dds"], old.pending["sol.dds|sol_n.dds"]);
         let (tx, rx) = mpsc::sync_channel(1);
-        let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, remaining: 0 });
+        let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, remaining: 0, rgba: 0 });
         let live = Arc::downgrade(&token);
         old.active = Some((token, rx));
         loader.clear(true);
         assert!(live.upgrade().is_none());
-        assert!(tx.send(("sol.dds".to_owned(), None)).is_err());
+        assert!(tx.send((vec!["sol.dds".to_owned()], None)).is_err());
         assert!(loader.scene.unwrap().pending.is_empty());
     }
 }

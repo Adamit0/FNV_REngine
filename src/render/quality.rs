@@ -388,6 +388,7 @@ impl Renderer {
 
     fn order_textures(&mut self, contents: &Arc<EsmContents>) -> Option<Job<Repainted>> {
         let vfs = self.textures.source.clone()?;
+        self.textures.upscale.restore(&mut self.groups);
         let supports_bc = self.textures.supports_bc();
         let mut near: HashMap<*const wgpu::BindGroup, f32> = HashMap::new();
         for group in self.groups.iter().filter(|g| g.location == self.here) {
