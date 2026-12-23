@@ -37,6 +37,8 @@ const FIELD: f32 = 95.0;
 const HEARING: f32 = 250.0;
 /// La portée d'un appel à l'aide lancé par un script (`SendAssaultAlarm`).
 const ALARM: f32 = 1_900.0;
+/// Sous cette part de sa santé, un tireur pense à se couvrir même l'arme pleine.
+const SHAKEN: f32 = 0.5;
 /// Sans se voir, on s'entend crier d'une pièce à l'autre.
 const NEXT_ROOM: f32 = 600.0;
 /// Le temps de comprendre ce qui arrive avant d'appeler, en secondes.
@@ -283,6 +285,12 @@ impl App {
             };
             let reach = flat(feet, aim) <= limit && (aim[2] - feet[2]).abs() <= CLIMB;
             let blind = matches!(sought, Ok(Some(_)));
+            let busy = self.hostiles.magazines.loading(actor);
+            if self.keep_cover(actor, feet, foe, busy, dt) {
+                self.hostiles.chasing.insert(actor);
+                self.tick_magazine(actor, attack.weapon, dt);
+                continue;
+            }
             if !blind && reach && self.in_sight(raise(feet), aim) {
                 if self.hostiles.chasing.remove(&actor)
                     && let Some(cast) = self.scene.cast_here()
@@ -306,6 +314,10 @@ impl App {
                         true => {
                             self.strike(actor, target, &attack, feet, aim);
                             self.spend_shot(actor, attack.weapon, swing.duration);
+                            let shaken = self.scene.machine.health_fraction(actor) < SHAKEN;
+                            if shaken || self.hostiles.magazines.loading(actor) {
+                                self.take_cover(actor, &attack.style, feet, foe, &residents);
+                            }
                         }
                         false => self.hostiles.blows.push(Blow { actor, target, left: swing.hit }),
                     }
@@ -333,7 +345,7 @@ impl App {
         self.hostiles.magazines.forget(&still);
         self.hostiles.flights.forget(&still);
         self.hostiles.calls.retain(|actor, _| still.contains(actor));
-        let stopped = self.hostiles.tactics.forget(&still);
+        let stopped = self.hostiles.tactics.forget(&still, dt);
         self.hostiles.chasing.extend(stopped);
         // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
         self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));

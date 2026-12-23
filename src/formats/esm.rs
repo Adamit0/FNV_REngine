@@ -26,6 +26,7 @@ use std::{io, path::Path};
 use std::sync::Arc;
 
 pub mod combat_style;
+pub mod cover;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
@@ -1712,6 +1713,8 @@ pub struct EsmContents {
     pub packages: HashMap<u32, Package>,
     /// Maillages de navigation (`NAVM`) des cellules extérieures, dans l'ordre du fichier.
     pub nav_meshes: Vec<NavMesh>,
+    /// Les abris que ces maillages signalent.
+    pub covers: cover::Covers,
     /// Coiffures (`HAIR`), indexées par FormID.
     pub hairs: HashMap<u32, Hair>,
     /// Yeux (`EYES`) : FormID -> texture de l'iris.
@@ -2752,6 +2755,7 @@ fn parse_sources(
             b"NAVM" if worldspace != 0 || in_interior => {
                 if let Some(mesh) = parse_nav_mesh(body, worldspace, cell_coords) {
                     out.nav_meshes.push(mesh);
+                    out.covers.read(body, worldspace);
                 }
             }
 
@@ -3957,7 +3961,7 @@ fn parse_package(body: &[u8]) -> Package {
 ///
 /// `DATA` annonce les comptes, `NVVX` porte les sommets par douze octets et `NVTR` les triangles
 /// par seize : trois rangs de sommet, trois rangs de triangle voisin, puis quatre octets de
-/// drapeaux (couvert, eau, porte) dont on n'a pas l'usage. Les comptes annoncés sont vérifiés
+/// drapeaux (couvert, eau, porte) dont seul le couvert sert, voir [`cover`]. Les comptes annoncés sont vérifiés
 /// contre la taille réelle des tableaux plutôt que crus sur parole.
 fn parse_nav_mesh(body: &[u8], worldspace: u32, grid: Option<(i32, i32)>) -> Option<NavMesh> {
     const VERTEX: usize = 12;

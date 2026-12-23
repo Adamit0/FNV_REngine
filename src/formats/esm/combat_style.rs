@@ -112,7 +112,7 @@ mod tests {
         let sniper = style("defaultsniperstyle");
         assert_eq!(sniper.range, (0.001, 3.0));
         assert_eq!(sniper.allowed, Allowed::Ranged);
-        assert_eq!((style("csdeathclaw").dodge, style("csdeathclaw").lateral), (20, (0.2, 0.5)));
+        assert_eq!((style("csdeathclaw").dodge, style("csdeathclaw").lateral), (20, (0.25, 0.5)));
         assert_eq!(style("csprotectron").dodge, 0);
         // Un pillard du plugin nomme le sien.
         let raiders = esm.actors.values().filter(|a| a.combat_style == esm.forms_by_name["csraider"]).count();

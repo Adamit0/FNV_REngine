@@ -11,6 +11,8 @@ use crate::formats::esm::combat_style::{CombatStyle, Span};
 use crate::hostiles::{flat, raise, roll};
 use std::collections::{HashMap, HashSet};
 
+mod shelter;
+
 /// Un déplacement plus court ne se voit pas : on n'y va pas.
 const WORTHWHILE: f32 = 40.0;
 /// Deux combattants ne se marchent pas dessus : la largeur d'épaules de deux hommes.
@@ -82,6 +84,10 @@ pub(crate) struct Tactics {
     steps: HashMap<u32, Step>,
     /// Combien de tirages chacun a déjà faits : le suivant en dépend.
     draws: HashMap<u32, u32>,
+    /// Ceux qui sont à couvert, ou qui y courent.
+    shelters: HashMap<u32, shelter::Shelter>,
+    /// Le temps avant que chacun pense de nouveau à se couvrir.
+    winded: HashMap<u32, f32>,
 }
 
 impl Tactics {
@@ -96,8 +102,11 @@ impl Tactics {
         span.0 + (span.1 - span.0) * self.draw(actor)
     }
 
-    /// Ceux qui se déplaçaient et ne se battent plus.
-    pub(crate) fn forget(&mut self, still: &HashSet<u32>) -> Vec<u32> {
+    /// Laisse passer le temps, et rend ceux qui se déplaçaient et ne se battent plus.
+    pub(crate) fn forget(&mut self, still: &HashSet<u32>, dt: f32) -> Vec<u32> {
+        self.winded.values_mut().for_each(|wait| *wait -= dt);
+        self.winded.retain(|who, wait| still.contains(who) && *wait > 0.0);
+        self.shelters.retain(|who, _| still.contains(who));
         let moving = self.steps.iter().filter(|(who, step)| !still.contains(who) && matches!(step, Step::Going(..)));
         let stopped = moving.map(|(&who, _)| who).collect();
         self.steps.retain(|who, _| still.contains(who));
@@ -247,7 +256,7 @@ mod tests {
         let mut tactics = Tactics::default();
         tactics.steps.insert(1, Step::Going(1.0, [0.0; 3], 100.0));
         tactics.steps.insert(2, Step::Rest(1.0));
-        assert_eq!(tactics.forget(&HashSet::from([2])), [1]);
+        assert_eq!(tactics.forget(&HashSet::from([2]), 0.1), [1]);
         assert_eq!(tactics.steps.len(), 1);
     }
 }
