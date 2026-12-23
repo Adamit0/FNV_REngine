@@ -8,6 +8,8 @@
 use super::{NifSubMesh, SkinBinding};
 use std::collections::HashMap;
 
+mod round;
+
 type Point = [f32; 3];
 type Pair = [u32; 2];
 
@@ -27,30 +29,26 @@ pub fn model(model: &mut super::NifModel, path: &str, level: u8) {
     if level == 0 || !model.particle_systems.is_empty() || !reaches(path) {
         return;
     }
-    let single = model.submeshes.len() == 1;
-    for s in &mut model.submeshes {
+    let mut limits = vec![0; model.submeshes.len()];
+    for (s, limit) in model.submeshes.iter_mut().zip(&mut limits) {
         let count = s.triangle_count();
         if !s.animation.is_empty() || s.material.unlit {
             continue;
         }
-        // Certains réservoirs sont marqués Alpha même avec des sommets
-        // opaques. Écarter les halos et les fondus, pas ces cylindres.
-        let attached = s.skin.is_some() || s.material.hair;
-        let passes = if attached {
-            level
-        } else if count > 3072
-            || s.material.blend == super::BlendMode::Additive
-            || (s.material.blend == super::BlendMode::Alpha
-                && (s.material.alpha < 1.0 || s.colors.iter().any(|c| c[3] < 255)))
-        {
+        if s.skin.is_some() || s.material.hair {
+            subdivide(s, level);
             continue;
-        } else if count <= 768 {
-            level
-        } else {
-            level.saturating_sub(1)
-        };
-        subdivide(s, passes, single && !attached && count <= 768);
+        }
+        // Écarter les halos et les vitres. Le ballast d'une voie se fond dans le sol par ses
+        // sommets : il suit ses rails.
+        let faded = s.material.blend == super::BlendMode::Additive
+            || (s.material.blend == super::BlendMode::Alpha && s.material.alpha < 1.0);
+        if !faded && sound(s) {
+            // Les montagnes russes de Primm tiennent en une forme de 16 844 triangles.
+            *limit = if count <= 32_768 { level } else { 0 };
+        }
     }
+    round::shapes(&mut model.submeshes, &limits);
 }
 
 fn dot(a: Point, b: Point) -> f32 {
@@ -127,58 +125,10 @@ struct Edge {
     shift: Point,
     uses: u32,
     forward: bool,
-    rim: bool,
 }
 
-/// Un cerclage en relief est parfois une bande sans épaisseur. Si seul le
-/// bois s'arrondit, il traverse le métal. Sur un objet rigide d'une seule
-/// pièce, suivre aussi les bords qui forment un anneau entièrement courbe.
-/// Laisser fixes les bords libres, les fourches et les coins.
-fn rims(edges: &mut HashMap<Pair, Edge>, positions: &[Point]) {
-    let mut next = vec![None; positions.len()];
-    let mut entered = vec![false; positions.len()];
-    for (&[a, b], e) in edges.iter() {
-        if e.uses != 1 || e.shift == [0.; 3] {
-            continue;
-        }
-        let (a, b) = if e.forward { (a, b) } else { (b, a) };
-        if std::mem::replace(&mut entered[b as usize], true) || next[a as usize].replace(b).is_some() {
-            return;
-        }
-    }
-    let mut ring = Vec::new();
-    for start in 0..next.len() as u32 {
-        let mut a = start;
-        ring.clear();
-        while let Some(b) = next[a as usize].take() {
-            ring.push(a);
-            a = b;
-        }
-        let n = ring.len();
-        if a != start || n < 8 {
-            continue;
-        }
-        let point = |i: usize| positions[ring[i % n] as usize];
-        let dir = |i: usize| unit(sub(point(i + 1), point(i)));
-        let axis = unit((0..n).fold([0.; 3], |sum, i| {
-            let area = cross(sub(point(i), point(0)), sub(point(i + 1), point(0)));
-            std::array::from_fn(|k| sum[k] + area[k])
-        }));
-        if axis != [0.; 3] && (0..n).all(|i| dot(dir(i), dir(i + 1)) >= 0.5 && dot(dir(i), axis).abs() < 0.02)
-        {
-            for i in 0..n {
-                let edge = edges.get_mut(&ordered(ring[i], ring[(i + 1) % n])).unwrap();
-                edge.rim = true;
-                // Garder toute la courbe dans le plan de l'anneau.
-                let vertical = dot(edge.shift, axis);
-                edge.shift = std::array::from_fn(|k| edge.shift[k] - vertical * axis[k]);
-            }
-        }
-    }
-}
-
-fn cuts(s: &NifSubMesh, ids: &[u32], normals: &[Point], bands: bool) -> HashMap<Pair, Edge> {
-    let mut edges = HashMap::new();
+fn cuts(s: &NifSubMesh, ids: &[u32], normals: &[Point]) -> HashMap<Pair, Point> {
+    let mut edges: HashMap<Pair, Edge> = HashMap::new();
     for face in s.indices.as_chunks::<3>().0 {
         let [i, j, k] = [0, 1, 2].map(|t| ids[face[t] as usize]);
         let [p, q, r] = [i, j, k].map(|t| s.positions[t as usize]);
@@ -194,7 +144,7 @@ fn cuts(s: &NifSubMesh, ids: &[u32], normals: &[Point], bands: bool) -> HashMap<
             let Some(shift) = bend(p, q, normals[a], normals[b]) else {
                 continue;
             };
-            let edge = edges.entry(key).or_insert(Edge { side, shift, uses: 0, forward: x < y, rim: false });
+            let edge = edges.entry(key).or_insert(Edge { side, shift, uses: 0, forward: x < y });
             edge.uses += 1;
             let lateral = cross(side, shift);
             if (edge.uses > 1 && edge.forward == (x < y))
@@ -206,18 +156,7 @@ fn cuts(s: &NifSubMesh, ids: &[u32], normals: &[Point], bands: bool) -> HashMap<
             }
         }
     }
-    if bands {
-        rims(&mut edges, &s.positions);
-        // Ces surfaces superposées se touchent presque. Garder une marge
-        // sur l'ensemble de la forme, bandes et support compris.
-        if edges.values().any(|e| e.rim) {
-            for e in edges.values_mut() {
-                e.shift = e.shift.map(|v| v * 0.75);
-            }
-        }
-    }
-    edges.retain(|_, e| (e.uses == 2 || e.rim) && e.shift != [0.0; 3]);
-    edges
+    edges.into_iter().filter(|(_, e)| e.uses == 2 && e.shift != [0.0; 3]).map(|(pair, e)| (pair, e.shift)).collect()
 }
 
 /// Un os commun s'additionne avant de retenir les quatre poids les plus
@@ -268,24 +207,20 @@ fn insert(s: &mut NifSubMesh, pair: Pair, shift: Point) -> u32 {
     id
 }
 
-fn divide(s: &mut NifSubMesh, parents: &mut Vec<Pair>, bands: bool) {
-    let (ids, normals) = weld(s);
-    let cuts = cuts(s, &ids, &normals, bands);
-    if cuts.is_empty() {
-        return;
-    }
+/// Coupe les faces le long des arêtes données. `ids` dit quels sommets occupent le même point.
+fn divide(s: &mut NifSubMesh, ids: &[u32], cuts: &HashMap<Pair, Point>, parents: &mut Vec<Pair>) {
     let original = std::mem::take(&mut s.indices);
-    s.indices.reserve(original.len() + 6 * cuts.len());
-    let mut indices = HashMap::with_capacity(cuts.len());
+    s.indices.reserve(2 * original.len());
+    let mut indices = HashMap::new();
     for tri in original.as_chunks::<3>().0 {
         let mut p = [tri[0], tri[1], tri[2]];
         let mut mid = [(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
             let pair = ordered(p[a], p[b]);
             let [x, y] = pair.map(|i| ids[i as usize]);
-            let edge = cuts.get(&ordered(x, y))?;
+            let shift = *cuts.get(&ordered(x, y))?;
             Some(*indices.entry(pair).or_insert_with(|| {
                 parents.push(pair);
-                insert(s, pair, edge.shift)
+                insert(s, pair, shift)
             }))
         });
         // Tourner les trois indices pour que les côtés coupés viennent en
@@ -321,33 +256,36 @@ fn divide(s: &mut NifSubMesh, parents: &mut Vec<Pair>, bands: bool) {
 /// Les indices du NIF restent valides. Pour chaque point ajouté, donner
 /// ses deux parents dans l'ordre de création, y compris à la seconde passe.
 pub fn refine(s: &mut NifSubMesh, level: u8) -> Vec<Pair> {
-    subdivide(s, level, false)
+    subdivide(s, level)
 }
 
-fn subdivide(s: &mut NifSubMesh, level: u8, bands: bool) -> Vec<Pair> {
-    let mut parents = Vec::new();
+/// Une forme aux tableaux cohérents, que rien n'empêche de découper.
+fn sound(s: &NifSubMesh) -> bool {
     let n = s.positions.len();
-    if level == 0
-        || n == 0
-        || s.triangle_count() > 8192
-        || s.dismember_cap
-        || s.material.grass
-        || s.normals.len() != n
-        || (!s.uvs.is_empty() && s.uvs.len() != n)
-        || (!s.colors.is_empty() && s.colors.len() != n)
-        || s.skin.as_ref().is_some_and(|b| b.bone_of.len() != n || b.weight_of.len() != n)
-        || !s.indices.len().is_multiple_of(3)
-        || s.indices.iter().any(|&i| i as usize >= n)
-        || s.positions.iter().chain(&s.normals).flatten().any(|v| !v.is_finite())
-    {
+    n != 0
+        && !s.dismember_cap
+        && !s.material.grass
+        && s.normals.len() == n
+        && (s.uvs.is_empty() || s.uvs.len() == n)
+        && (s.colors.is_empty() || s.colors.len() == n)
+        && s.skin.as_ref().is_none_or(|b| b.bone_of.len() == n && b.weight_of.len() == n)
+        && s.indices.len().is_multiple_of(3)
+        && s.indices.iter().all(|&i| (i as usize) < n)
+        && s.positions.iter().chain(&s.normals).flatten().all(|v| v.is_finite())
+}
+
+fn subdivide(s: &mut NifSubMesh, level: u8) -> Vec<Pair> {
+    let mut parents = Vec::new();
+    if level == 0 || s.triangle_count() > 8192 || !sound(s) {
         return parents;
     }
     for _ in 0..level.min(2) {
-        let old = parents.len();
-        divide(s, &mut parents, bands);
-        if old == parents.len() {
+        let (ids, normals) = weld(s);
+        let cuts = cuts(s, &ids, &normals);
+        if cuts.is_empty() {
             break;
         }
+        divide(s, &ids, &cuts, &mut parents);
     }
     parents
 }
@@ -426,12 +364,12 @@ mod tests {
     }
 
     #[test]
-    fn a_round_band_follows_the_surface_but_an_open_strip_keeps_its_ends() {
+    fn a_round_band_follows_its_circle_and_so_does_an_open_strip() {
         let mut band = NifSubMesh::default();
-        for z in [0., 0.5] {
+        for z in [0., 5.] {
             for i in 0..12 {
                 let (y, x) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
-                band.positions.push([x, y, z]);
+                band.positions.push([10. * x, 10. * y, z]);
                 band.normals.push([x, y, 0.]);
             }
         }
@@ -444,11 +382,11 @@ mod tests {
         assert_eq!(object.submeshes[0].positions.len(), 24);
         let mut open = object.clone();
         open.submeshes[0].indices.truncate(11 * 6);
-        for (mesh, expected) in [(&mut object, 48), (&mut open, 12)] {
+        for (mesh, expected) in [(&mut object, 48), (&mut open, 45)] {
             model(mesh, "clutter/objet.nif", 2);
             let bottom: Vec<_> = mesh.submeshes[0].positions.iter().filter(|p| p[2] == 0.).collect();
             assert_eq!(bottom.len(), expected);
-            assert!(bottom.iter().all(|p| p[0].hypot(p[1]) > 0.98));
+            assert!(bottom.iter().all(|p| (p[0].hypot(p[1]) - 10.).abs() < 0.01));
         }
     }
 
