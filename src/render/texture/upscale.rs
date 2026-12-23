@@ -544,7 +544,12 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         } else if let Some(cost) = direct {
             // Une décision BC1 négative reste valide, même si le budget
             // de cette scène permet un deuxième essai sans recompression.
-            let level = load(cache::full_key(*id), expected * 8, filter::direct);
+            let mut level = load(cache::full_key(*id), expected * 8, filter::direct);
+            // Limiter cet essai supplémentaire aux petites surfaces. Pour
+            // les grandes, le filtre direct reste le dernier choix.
+            if pool == Pool::Rgba && level.is_empty() && !cancelled() {
+                level = load(cache::detail_key(*id), expected * 8, filter::detail);
+            }
             if level.is_empty() || cancelled() {
                 None
             } else {

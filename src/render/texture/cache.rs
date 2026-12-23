@@ -38,6 +38,11 @@ pub(super) fn full_key(bc1: u64) -> u64 {
     fingerprint((bc1, b"rgba8-v1"))
 }
 
+/// N'invalider ni les succès ni les refus du filtre précédent.
+pub(super) fn detail_key(bc1: u64) -> u64 {
+    fingerprint((bc1, b"rgba8-detail-v1"))
+}
+
 pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
@@ -192,6 +197,9 @@ mod tests {
         let baseline = key("sol/a.dds", &image(1, 2));
         assert_eq!(baseline, key(r"SOL\A.DDS", &image(1, 2)));
         assert_ne!(full_key(baseline), baseline);
+        assert_ne!(detail_key(baseline), baseline);
+        assert_ne!(detail_key(baseline), full_key(baseline));
+        assert_ne!(detail_key(baseline), detail_key(key("sol/a.dds", &image(1, 3))));
         assert_ne!(full_key(baseline), full_key(key("sol/a.dds", &image(0, 2))));
         assert_ne!(baseline, key("sol/b.dds", &image(1, 2)));
         assert_ne!(baseline, key("sol/a.dds", &image(0, 2)));
