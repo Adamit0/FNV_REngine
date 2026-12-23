@@ -45,16 +45,17 @@ struct Progress {
 }
 
 impl Progress {
-    /// Le geste suivant parmi `count`. `roll` tire au sort.
-    fn next(&mut self, pastime: &Pastime, count: usize, roll: impl FnOnce() -> u32) -> Option<usize> {
-        if count == 0 || pastime.once && self.done >= if pastime.in_order { count } else { 1 } {
+    /// Choisir directement parmi les gestes jouables. Un pourcentage entier multiplié
+    /// par cent puis réduit modulo quatre donnait toujours le premier geste.
+    fn next(&mut self, pastime: &Pastime, able: &[u32], draw: impl FnOnce(&[u32]) -> Option<u32>) -> Option<u32> {
+        if able.is_empty() || pastime.once && self.done >= if pastime.in_order { able.len() } else { 1 } {
             return None;
         }
         self.done += 1;
-        Some(match pastime.in_order {
-            true => (self.done - 1) % count,
-            false => roll() as usize % count,
-        })
+        match pastime.in_order {
+            true => Some(able[(self.done - 1) % able.len()]),
+            false => draw(able),
+        }
     }
 }
 
@@ -174,10 +175,10 @@ impl App {
             return true;
         }
         let machine = &mut self.scene.machine;
-        let next = progress.next(pastime, able.len(), || (machine.percent() * 100.0) as u32);
+        let next = progress.next(pastime, &able, |choices| machine.draw(choices));
         *wait = pastime.pause;
-        if let Some(rank) = next {
-            self.act(who, able[rank], false);
+        if let Some(idle) = next {
+            self.act(who, idle, false);
         }
         true
     }
@@ -224,12 +225,25 @@ mod tests {
         let run = |in_order, once| {
             let pastime = Pastime { in_order, once, ..Default::default() };
             let mut progress = Progress { from: 1, done: 0 };
-            (0..4).map(|n| progress.next(&pastime, 3, || 7 + n)).collect::<Vec<_>>()
+            (0..4).map(|n| progress.next(&pastime, &[0, 1, 2], |ids| Some(ids[(7 + n) % ids.len()]))).collect::<Vec<_>>()
         };
         assert_eq!(run(true, false), [Some(0), Some(1), Some(2), Some(0)]);
         assert_eq!(run(true, true), [Some(0), Some(1), Some(2), None]);
         assert_eq!(run(false, false), [Some(1), Some(2), Some(0), Some(1)]);
         assert_eq!(run(false, true), [Some(1), None, None, None]);
-        assert_eq!(Progress { from: 1, done: 0 }.next(&Pastime::default(), 0, || 0), None);
+        assert_eq!(Progress { from: 1, done: 0 }.next(&Pastime::default(), &[], |_| unreachable!()), None);
+    }
+
+    #[test]
+    fn a_random_marker_can_play_all_four_gestures() {
+        let mut machine = crate::game::script::Machine::load(&crate::formats::esm::EsmContents::default());
+        let mut progress = Progress { from: 1, done: 0 };
+        let pastime = Pastime { in_order: false, once: false, ..Default::default() };
+        let gestures = [11, 23, 37, 42];
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..128 {
+            seen.insert(progress.next(&pastime, &gestures, |choices| machine.draw(choices)).unwrap());
+        }
+        assert_eq!(seen, gestures.into_iter().collect());
     }
 }
