@@ -31,7 +31,7 @@ struct Magazine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Move {
     Open,
-    Load,
+    Load { more: bool },
 }
 
 impl Magazine {
@@ -48,7 +48,7 @@ impl Magazine {
         }
         if loading.rounds > 0 {
             loading.rounds -= 1;
-            return Some(Move::Load);
+            return Some(Move::Load { more: loading.rounds > 0 });
         }
         self.loading = None;
         None
@@ -107,7 +107,7 @@ impl App {
         if let Some(step) = magazine.step(dt) {
             let time = self.scene.cast_here().and_then(|cast| match step {
                 Move::Open => cast.open_breech(actor),
-                Move::Load => cast.load(actor),
+                Move::Load { more } => cast.load(actor, more),
             });
             let time = time.unwrap_or(if step == Move::Open { 0.0 } else { record.reload_time.max(0.5) });
             if let Some(magazine) = self.hostiles.magazines.held.get_mut(&actor) {
@@ -288,9 +288,9 @@ mod tests {
         assert_eq!(gun.step(0.2), Some(Move::Open));
         gun.lasts(1.0);
         assert_eq!(gun.step(0.5), None);
-        assert_eq!(gun.step(0.6), Some(Move::Load));
+        assert_eq!(gun.step(0.6), Some(Move::Load { more: true }));
         gun.lasts(0.5);
-        assert_eq!(gun.step(0.6), Some(Move::Load));
+        assert_eq!(gun.step(0.6), Some(Move::Load { more: false }));
         gun.lasts(0.5);
         assert!(gun.loading.is_some());
         assert_eq!((gun.step(0.6), gun.loading), (None, None));

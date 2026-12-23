@@ -301,6 +301,14 @@ impl Clip {
         animation::local_pose(skeleton, &self.animation, self.animation.start + time)
     }
 
+    /// Sur une arme à remplir une cartouche après l'autre, le repère `Hit` termine
+    /// l'insertion. La suite referme l'arme et ne se joue qu'après la dernière.
+    pub fn reload_time(&self, more: bool) -> f32 {
+        let end = self.animation.duration();
+        let hit = self.hit();
+        if more && hit > 0. && hit < end { hit } else { end }
+    }
+
     /// L'instant où le coup porte, depuis le début de la séquence : son repère `Hit`. À 0,03 s
     /// pour un tir, 0,3 s pour un coup de couteau, 0,57 s pour une batte, 0,33 s pour la morsure
     /// d'un gecko. Zéro pour une séquence qui n'en porte pas.
@@ -1288,6 +1296,40 @@ mod tests {
     /// Un clip vide d'une durée donnée, qui impose une allure donnée.
     fn clip(duration: f32, pace: f32) -> Clip {
         Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new(), text_keys: Vec::new() }, pace, bones: Vec::new(), feet: Vec::new() }
+    }
+
+    #[test]
+    fn only_the_last_round_plays_the_end_of_the_reload() {
+        let mut load = clip(3.75, 0.);
+        load.animation.start = 2.;
+        load.animation.text_keys.push((2.625, "hit".into()));
+        assert_eq!(load.reload_time(true), 0.625);
+        assert_eq!(load.reload_time(false), 1.75);
+    }
+
+    #[test]
+    fn a_reload_without_a_valid_hit_plays_in_full() {
+        let mut load = clip(1.5, 0.);
+        assert_eq!(load.reload_time(true), 1.5);
+        for at in [0., -1., 2., f32::NAN] {
+            load.animation.text_keys = vec![(at, "Hit".into())];
+            assert_eq!(load.reload_time(true), 1.5);
+        }
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_reload_clips_insert_before_closing() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for folder in [ACTIONS, FIRST_PERSON] {
+            let skeleton = nif::parse_skeleton(&vfs.read(&format!(r"{folder}\skeleton.nif")).unwrap()).unwrap();
+            for name in ["1hpreloadx", "2hrreloadx", "2hrreloady", "2hrreloadz"] {
+                let path = format!(r"{folder}\{name}.kf");
+                let load = read_clip(&vfs, &skeleton, &path).unwrap();
+                let insert = load.reload_time(true);
+                assert!(insert > 0. && insert < load.reload_time(false), "{path}");
+            }
+        }
     }
 
     fn moves() -> Moves {
