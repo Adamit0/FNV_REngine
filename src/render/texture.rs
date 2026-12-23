@@ -613,7 +613,8 @@ impl TextureManager {
         });
 
         if let Some(level) = extra {
-            write_level(queue, &texture, 0, 0, width, height, level, DdsFormat::Bc1);
+            let PreparedTexture::Dds(img) = prepared else { return None };
+            write_level(queue, &texture, 0, 0, width, height, level, img.format);
             self.uploaded_bytes += level.len() as u64;
         }
         match prepared {

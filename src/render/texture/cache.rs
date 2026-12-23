@@ -1,4 +1,4 @@
-//! Cache privé des niveaux BC1 calculés ici. Un seul écrivain et un quota
+//! Cache privé des niveaux ×2 calculés ici. Un seul écrivain et un quota
 //! commun aux scènes. Un fichier absent, incomplet ou modifié est un échec
 //! de lecture ordinaire. On ne parcourt jamais les dossiers du jeu.
 
@@ -31,6 +31,11 @@ pub(super) fn key(name: &str, image: &DdsImage) -> u64 {
         image.mip(i as usize).hash(&mut h);
     }
     h.finish()
+}
+
+/// Conserver les décisions BC1 déjà présentes, y compris les refus.
+pub(super) fn full_key(bc1: u64) -> u64 {
+    fingerprint((bc1, b"rgba8-v1"))
 }
 
 pub(super) struct Cache {
@@ -172,6 +177,8 @@ mod tests {
         let image = |a, b| DdsImage::from_levels(DdsFormat::Bc1, vec![(8, 8, vec![a; 32]), (4, 4, vec![b; 8])], false);
         let baseline = key("sol/a.dds", &image(1, 2));
         assert_eq!(baseline, key(r"SOL\A.DDS", &image(1, 2)));
+        assert_ne!(full_key(baseline), baseline);
+        assert_ne!(full_key(baseline), full_key(key("sol/a.dds", &image(0, 2))));
         assert_ne!(baseline, key("sol/b.dds", &image(1, 2)));
         assert_ne!(baseline, key("sol/a.dds", &image(0, 2)));
         assert_ne!(baseline, key("sol/a.dds", &image(1, 3)));

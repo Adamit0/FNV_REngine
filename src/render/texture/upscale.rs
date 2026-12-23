@@ -17,8 +17,15 @@ use std::{
 };
 
 const MIB: usize = 1024 * 1024;
-type Ready = (String, Option<(DdsImage, Vec<u8>)>);
+const BUDGET: usize = 128 * MIB;
+type Ready = (String, Option<Upgrade>);
 type Request = (Weak<Batch>, SyncSender<Ready>);
+
+struct Upgrade {
+    image: DdsImage,
+    level: Vec<u8>,
+    cost: usize,
+}
 
 struct Batch {
     source: Weak<VirtualFileSystem>,
@@ -46,7 +53,8 @@ pub(in crate::render) struct Loader {
 
 fn candidate(name: &str, image: &DdsImage) -> bool {
     let (name, _) = super::material_paths(name);
-    if image.format != DdsFormat::Bc1
+    if image.is_cube()
+        || image.format != DdsFormat::Bc1
         || image.has_alpha
         || image.mip_count() < 4
         || ![image.width, image.height].into_iter().all(|v| (32..=1024).contains(&v) && v.is_multiple_of(32))
@@ -79,7 +87,7 @@ impl Loader {
         self.mib = self.next_mib;
         self.scene = self.next_mib.filter(|_| supported).map(|mib| Scene {
             limit: u64::from(mib) * MIB as u64,
-            remaining: 128 * MIB,
+            remaining: BUDGET,
             pending: HashMap::new(),
             cell: None,
             active: None,
@@ -172,6 +180,22 @@ impl Loader {
     }
 }
 
+/// Les images les plus proches arrivent les premières. Le RGBA8 peut prendre
+/// au plus la moitié du budget, niveaux distants compris. Un seul agrandissement
+/// pèse donc au plus 4 Mio, même devant un mur qui occupe toute la vue.
+fn full_cost(image: &DdsImage, remaining: usize) -> Option<usize> {
+    let area = (image.width * image.height) as usize;
+    if area > 512 * 512 || area == 0 {
+        return None;
+    }
+    let mut cost = area * 16;
+    for i in 0..image.mip_count() {
+        let (w, h, _) = image.mip(i as usize)?;
+        cost += (w * h * 4) as usize;
+    }
+    (cost <= remaining.saturating_sub(BUDGET / 2)).then_some(cost)
+}
+
 fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
     let Some(source) = batch.source.upgrade() else { return };
     // Quand la scène abandonne sa référence, le fil de calcul est seul.
@@ -181,7 +205,7 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
     if disk.is_none() {
         eprintln!("[Textures] Cache ×2 indisponible, calcul en mémoire seulement.");
     }
-    let (mut hits, mut count, mut total) = (0, 0, 0);
+    let (mut hits, mut count, mut full, mut total) = (0, 0, 0, 0);
     let n = batch.names.len();
     for (name, id) in &batch.names {
         if cancelled() {
@@ -193,36 +217,53 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         if expected > remaining || cache::key(super::material_paths(name).0, &image) != *id {
             continue;
         }
-        let data = if let Some(bytes) = disk.as_mut().and_then(|c| c.get(*id, expected)) {
-            hits += 1;
-            bytes
-        } else {
-            let bytes = filter::generate(&image).unwrap_or_default();
-            if cancelled() {
-                return;
+        let mut cached = true;
+        let mut load = |key, size, make: fn(&DdsImage) -> Option<Vec<u8>>| {
+            if let Some(bytes) = disk.as_mut().and_then(|c| c.get(key, size)) {
+                return bytes;
             }
-            if let Some(c) = &mut disk
-                && c.put(*id, &bytes).is_err()
+            cached = false;
+            let bytes = make(&image).unwrap_or_default();
+            if !cancelled()
+                && let Some(c) = &mut disk
+                && c.put(key, &bytes).is_err()
             {
                 eprintln!("[Textures] Écriture du cache ×2 impossible, poursuite en mémoire.");
                 disk = None;
             }
             bytes
         };
-        let result = if data.is_empty() {
-            None
+        let level = load(*id, expected, filter::generate);
+        if cancelled() {
+            return;
+        }
+        let result = if !level.is_empty() {
+            Some(Upgrade { image, cost: level.len(), level })
+        } else if let Some(cost) = full_cost(&image, remaining) {
+            // Une décision BC1 négative reste valide, même si le budget
+            // de cette scène permet un deuxième essai sans recompression.
+            let level = load(cache::full_key(*id), expected * 8, filter::direct);
+            if level.is_empty() || cancelled() {
+                None
+            } else {
+                filter::expand(&image).map(|image| Upgrade { image, level, cost })
+            }
         } else {
-            remaining -= data.len();
-            total += data.len();
-            count += 1;
-            Some((image, data))
+            None
         };
+        hits += usize::from(cached);
+        if let Some(upgrade) = &result {
+            remaining -= upgrade.cost;
+            total += upgrade.cost;
+            full += usize::from(upgrade.image.format == DdsFormat::Rgba8);
+            count += 1;
+        }
         if reply.send((name.clone(), result)).is_err() {
             return;
         }
     }
     println!(
-        "[Textures] Diffuses ×2 {count}/{n}, cache {hits}/{n}, {:.2} Mio de blocs supplémentaires.",
+        "[Textures] Diffuses ×2 {count}/{n} dont {full} sans recompression, cache {hits}/{n}, {:.2} Mio réservés.",
         total as f64 / MIB as f64
     );
 }
@@ -264,8 +305,8 @@ impl TextureManager {
                 return;
             };
             scene.pending.remove(&name);
-            if let Some((image, level)) = result {
-                scene.remaining -= level.len();
+            if let Some(Upgrade { image, level, cost }) = result {
+                scene.remaining -= cost;
                 self.substitute(device, queue, groups, name, image, level);
                 if !wait {
                     return;
@@ -301,6 +342,19 @@ impl TextureManager {
 mod tests {
     use super::*;
     use crate::formats::dds::DdsFormat;
+
+    #[test]
+    fn full_color_limits_include_the_original_levels() {
+        let image = |size: u32| {
+            let levels = (0..=size.ilog2()).map(|i| (size >> i, size >> i, vec![])).collect();
+            DdsImage::from_levels(DdsFormat::Bc1, levels, false)
+        };
+        let expected = (0..=10).map(|i| 4 * (1 << (2 * i))).sum::<usize>();
+        assert_eq!(full_cost(&image(512), 64 * MIB + expected), Some(expected));
+        assert_eq!(full_cost(&image(512), 64 * MIB + expected - 1), None);
+        assert_eq!(full_cost(&image(1024), 128 * MIB), None);
+        assert_eq!(full_cost(&image(32), 0), None);
+    }
 
     #[test]
     fn a_scene_keeps_only_candidates_and_drops_late_results() {

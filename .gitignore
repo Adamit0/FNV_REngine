@@ -23,6 +23,10 @@
 *.lip
 *.fnt
 
+# Niveaux de détail dérivés des archives du joueur
+**/Textures/x2/
+bc1-????????????????.bin
+
 # Parties locales, exports et sauvegardes annexes
 *.reng
 *.fos
