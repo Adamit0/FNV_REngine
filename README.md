@@ -1,5 +1,13 @@
 # REngine pour Windows et Linux x64
 
+## Local x2+ et quinze captures comparables
+
+[Préversion v0.3.0-textures-x2.3](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.3) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/a0e00d6267465e020cf73c2a1678dd8b969bbe58) · [Guide de deux pages](v0.3.0-textures-x2.3/REngine-Textures.pdf)
+
+Choisis [Windows x64](v0.3.0-textures-x2.3/REngine-Textures-Windows-x64.zip) ou [Linux x64](v0.3.0-textures-x2.3/REngine-Textures-Linux-x64.tar.gz). Décompresse le kit dans un dossier neuf en dehors du jeu. Dépose **Data** sur **Comparer.exe** ou lance `./Comparer` et indique ton dossier. Ouvre ensuite **Voir.html** dans le dossier créé pour examiner la maison de Doc, le saloon et la route. Le bouton **Gros plan** rapproche la caméra au saloon et sur la route. En jeu, `textures 4` active le mode étendu, `textures 3` active le ×2, `textures 2` revient à la définition d’origine.
+
+Le moteur améliore les textures opaques des objets proches et du sol qui passent trois contrôles de fidélité. Il lit ta propre installation. Garde le cache du moteur et le dossier de comparaison en privé. Les exécutables sont des préversions non signées. Le binaire Windows a été essayé sous Wine. Sous Linux, prévois glibc 2.39 ou plus récente et libasound.so.2. [Sommes SHA-256](v0.3.0-textures-x2.3/SHA256SUMS.txt)
+
 ## Textures de près et comparaison locale
 
 [Préversion v0.3.0-textures-x2.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/efcc830d11c849446db9df13efe981df9dba060d) · [Guide de deux pages](v0.3.0-textures-x2.2/REngine-Textures.pdf)
