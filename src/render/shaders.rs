@@ -267,8 +267,7 @@ pub const MATERIAL_ADDITIVE: u32 = 0x2;
 pub const MATERIAL_GROUND: u32 = 0x4;
 /// Bande de transition entre les bases BTXT, avant les couches peintes.
 pub const MATERIAL_BORDER: u32 = 0x10;
-/// Le matériau porte une carte de halo : le canal alpha de sa diffuse est le masque des zones
-/// qui s'éclairent d'elles-mêmes. Voir `NifMaterial::glow`.
+/// La surface émet de la lumière, rangée dans `InstanceRaw::emissive`. Voir `materials::emittance`.
 pub const MATERIAL_GLOW: u32 = 0x8;
 /// Surface qui ploie sous le vent : herbe et feuillage.
 ///
@@ -319,7 +318,7 @@ pub struct InstanceRaw {
     /// Translation des coordonnées de texture. C'est elle qui fait défiler la fumée, la brume et
     /// la poussière : leur géométrie ne bouge pas, seule leur texture glisse dessus.
     pub uv_offset: [f32; 2],
-    /// Intensité d'auto-illumination, diamètre de pupille ou variation minérale des rochers.
+    /// Lumière émise (`materials::emittance`), diamètre de pupille ou variation minérale des rochers.
     pub emissive: f32,
     /// Fondu de niveau de détail, appliqué par tramage dans le fragment shader.
     ///
@@ -544,6 +543,18 @@ struct Frame {
     // x = réponse des matières
     materials: vec4<f32>,
     menu: vec4<f32>,
+    // Projection et rotation, l'œil à l'origine : cette image, puis la précédente
+    around: mat4x4<f32>,
+    past: mat4x4<f32>,
+    // xy = décalage de l'image, z = heure de la précédente, w = 0 éteint, 1 sans passé, 2 avec
+    temporal: vec4<f32>,
+    // x = rang de l'image dans la suite des décalages, y = air éclairé, z = fenêtres au soleil,
+    // w = portée de l'air
+    phase: vec4<f32>,
+    // Origine et écart des sondes fines, puis larges ; x = en service
+    probes: array<vec4<f32>, 3>,
+    // Couleur et direction du soleil d'une pièce, puis centre, côté et normale de chaque fenêtre
+    panes: array<vec4<f32>, 26>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -829,6 +840,17 @@ pub const MODEL_SHADER_BODY: &str = r#"
 @group(1) @binding(3) var s_normal: sampler;
 @group(1) @binding(4) var t_environment: texture_cube<f32>;
 @group(1) @binding(5) var t_mask: texture_2d<f32>;
+@group(1) @binding(6) var t_glow: texture_2d<f32>;
+
+// La lumière émise, dépliée du nombre qu'a rangé `materials::emittance`.
+fn emitted(packed: f32) -> vec3<f32> {
+    let bits = u32(packed);
+    let force = f32((bits >> 15u) & 255u) / 255.0;
+    let color = vec3<f32>(vec3<u32>(bits, bits >> 5u, bits >> 10u) & vec3<u32>(31u)) / 31.0;
+    // Les réverbères et les fenêtres habitées s'allument au soir.
+    let dusk = select(1.0, 1.0 - frame.sun_direction.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
+    return color * (force * force * BRIGHTEST * dusk);
+}
 
 // Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
 const FLAG_UNLIT: u32 = 1u;
@@ -936,7 +958,11 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 /// Bruit à gradient entrelacé (Jimenez) : un motif fin, sans structure visible, et stable d'une
 /// image à l'autre puisqu'il ne dépend que de la position du pixel à l'écran.
-fn dither_threshold(pixel: vec2<f32>) -> f32 {
+///
+/// L'anticrénelage temporel, lui, veut l'inverse : un motif qui glisse à chaque image, et dont la
+/// moyenne est un vrai fondu.
+fn dither_threshold(place: vec2<f32>) -> f32 {
+    let pixel = place + frame.phase.x * 5.588238;
     return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
 }
 
@@ -1271,8 +1297,12 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
 fn shade_model(in: VertexOutput) -> SceneOutput {
     // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
     // de sens que si les quatre du bloc les évaluent.
-    let ddx = dpdx(in.uv);
-    let ddy = dpdy(in.uv);
+    //
+    // L'anticrénelage temporel moyenne seize échantillons par pixel : la texture peut donc se
+    // lire un demi-niveau de détail plus fin sans scintiller.
+    let finer = select(1.0, 0.7071, frame.temporal.w > 0.0);
+    let ddx = dpdx(in.uv) * finer;
+    let ddy = dpdy(in.uv) * finer;
     let px = dpdx(in.world_position);
     let py = dpdy(in.world_position);
     let nx = dpdx(in.world_normal);
@@ -1347,6 +1377,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Matériau auto-illuminé : la texture *est* le résultat. L'éclairer reviendrait à
         // assombrir une flamme ou un halo censé être sa propre source de lumière.
         lit = base.rgb;
+        if ((in.flags & FLAG_GLOW) != 0u) { lit *= max(emitted(in.emissive), vec3<f32>(0.02)); }
     } else if ((in.flags & (FLAG_PARTICLE | FLAG_SKIN)) == FLAG_PARTICLE) {
         // Fumée, vapeur, poussière : un quad sans normale, qui figure un petit volume. Toute sa
         // surface voit le ciel, et la moitié environ voit l'astre — d'où une directionnelle à
@@ -1419,10 +1450,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // se recouvrent jamais, et le relais se fait tout seul au crépuscule.
         let sun = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
         let moon = max(dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
-        // Le sol renvoie une lumière plus chaude et plus sourde que le ciel : l'ambiance est
-        // teintée vers le brouillard en dessous, ce qui accroche les dessous de rochers.
-        let bounce = frame.ambient.rgb * mix(0.55, 1.0, n.z * 0.5 + 0.5)
-                   + frame.fog_color.rgb * (1.0 - (n.z * 0.5 + 0.5)) * 0.25;
+        // Le ciel d'un côté, le sable ou le mur d'en face de l'autre : voir `bounce.wgsl`.
+        let around_here = around_at(in.world_position, geometric);
+        let bounce = received(around_here, n);
         // L'ombre portée ne mord que sur la directionnelle. L'ambiance vient du ciel entier et
         // continue d'éclairer ce que le soleil ne touche plus — c'est elle qui donne sa couleur
         // à l'ombre au lieu du noir, et c'est l'occlusion ambiante, pas l'ombre portée, qui a
@@ -1451,7 +1481,14 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
-        let lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
+        var lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
+        if (frame.phase.z > 0.0) {
+            // Le soleil qui entre par la fenêtre, avec la tache qu'il pose.
+            let facing = dot(n, frame.panes[1].xyz);
+            if (facing > 0.0) {
+                lamps.diffuse += frame.panes[0].rgb * (facing * window_sun(in.world_position + geometric * 2.0));
+            }
+        }
         ambient_term = matter.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
         if (frame.materials.x > 0.0 && skin.quality == 0.0) {
@@ -1485,7 +1522,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let share = reflected_share(matter, nv);
             let ray = unit_or(mix(reflect(-eye, n), n, matter.a * matter.a), n);
             // La pièce que ses lampes éclairent se reflète elle aussi.
-            let around = surroundings(matter, ray, mix(0.4, 1.0, shade), lamps.diffuse);
+            let around = surroundings(matter, ray, around_here, mix(0.4, 1.0, shade), lamps.diffuse);
             // Ce que la surface reflète, elle ne le diffuse plus.
             let kept = vec3<f32>(1.0) - share;
             ambient_term = ambient_term * kept + share * around * rock_ao;
@@ -1541,6 +1578,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let direction = reflect(-eye, n).xzy;
             let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
             lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w));
+        }
+        if ((in.flags & FLAG_GLOW) != 0u) {
+            lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, in.uv, ddx, ddy).rgb * emitted(in.emissive);
         }
     }
 
@@ -1616,8 +1656,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     var out: SceneOutput;
     out.color = vec4<f32>(lit, opacity);
     out.surface = vec4<f32>(
-        // Repliée dans [0, 1] : la cible est en entiers non signés.
-        surface_normal * 0.5 + vec3<f32>(0.5),
+        fold_normal(surface_normal),
+        // La prise au vent, pour que l'anticrénelage sache d'où vient ce brin d'herbe.
+        select(0.0, in.color.a, (in.flags & FLAG_SWAY) != 0u),
         clamp(luminance(ambient_term * (1.0 - fog_density)) / max(luminance(lit), 1e-4), 0.0, 1.0),
     );
     return out;
@@ -1663,12 +1704,15 @@ pub fn model_shader() -> String {
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
     let lamps = super::lamps::reader_shader();
+    let bounce = super::bounce::reader_shader();
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
-         {WIND_SWAY}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{}",
+         const BRIGHTEST: f32 = {:?};\n\
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{bounce}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
+        super::materials::BRIGHTEST,
         super::windows::PANE_SHADER,
     )
 }
@@ -1785,7 +1829,28 @@ fn fs_cutout(in: VertexOutput) {
 /// numéros de pixels entiers, il n'y a ni filtrage à choisir ni demi-texel à compenser, et le
 /// GPU n'a besoin d'aucun sampler. Une recherche d'horizon veut de toute façon le pixel exact,
 /// pas une moyenne de ses voisins.
+/// Une normale en deux nombres : la sphère projetée sur un octaèdre, puis dépliée en carré. Deux
+/// octets la rendent à un degré près, la moitié de la marge que l'occlusion laisse au plan tangent
+/// (`TANGENT_BIAS`) ; le troisième octet de la cible revient à la prise au vent.
+const FOLD_NORMAL: &str = r#"
+fn fold_normal(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    let side = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    let folded = select(p, (1.0 - abs(p.yx)) * side, n.z < 0.0);
+    return folded * 0.5 + 0.5;
+}
+"#;
+
 const POST_PRELUDE: &str = r#"
+/// L'inverse de `fold_normal`, dans le shader des modèles.
+fn unfold_normal(packed: vec2<f32>) -> vec3<f32> {
+    let p = packed * 2.0 - 1.0;
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let back = max(-z, 0.0);
+    let side = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    return normalize(vec3<f32>(p - side * back, z));
+}
+
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     /// Coordonnée de texture du même point, pour les rares passes qui échantillonnent au lieu
@@ -1952,7 +2017,7 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
     // Vers l'œil. Toute la recherche se fait dans ce repère centré sur la caméra : les angles
     // et les distances y sont ceux du monde, sans avoir à passer par l'espace de vue.
     let eye = normalize(-position);
-    let normal = normalize(surface.xyz * 2.0 - vec3<f32>(1.0));
+    let normal = unfold_normal(surface.xy);
 
     // Combien de pixels couvre le rayon de recherche à cette distance. Un objet de taille R vu
     // à la distance d occupe R / (d . tan(fov/2)) de la demi-hauteur de l'écran.
@@ -2069,7 +2134,7 @@ fn blur(coord: vec2<i32>, direction: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(t_ao));
     let dimensions = vec2<f32>(size);
     let eye_distance = linear_depth(textureLoad(t_depth, coord, 0));
-    let normal = normalize(textureLoad(t_surface, coord, 0).xyz * 2.0 - vec3<f32>(1.0));
+    let normal = unfold_normal(textureLoad(t_surface, coord, 0).xy);
     let center = view_ray((vec2<f32>(coord) + 0.5) / dimensions) * eye_distance;
     // La normale étant unitaire, ce produit scalaire *est* la distance signée du plan tangent
     // à l'œil : un voisin coplanaire rend exactement la même valeur.
@@ -2116,6 +2181,26 @@ pub const COMPOSITE_SHADER: &str = r#"
 @group(1) @binding(1) var t_surface: texture_2d<f32>;
 @group(1) @binding(2) var t_ao: texture_2d<f32>;
 @group(1) @binding(3) var t_skin_depth: texture_depth_2d;
+@group(1) @binding(4) var t_air: texture_2d<f32>;
+
+// L'air est calculé à demi-taille : des neuf voisins, on garde ceux qui sont à la même distance. Neuf
+// plutôt que quatre, parce que le bruit des pas s'équilibre sur trois pixels de côté.
+fn lit_air(coord: vec2<i32>) -> vec3<f32> {
+    let depth = min(linear_depth(textureLoad(t_skin_depth, coord, 0)), 60000.0);
+    let p = (vec2<f32>(coord) - 1.0) * 0.5;
+    let base = vec2<i32>(round(p));
+    let f = p - round(p);
+    let last = vec2<i32>(textureDimensions(t_air)) - 1;
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let step = vec2<i32>(k % 3, k / 3) - 1;
+        let texel = textureLoad(t_air, clamp(base + step, vec2<i32>(0), last), 0);
+        let w = 1.5 - abs(vec2<f32>(step) - f);
+        let weight = w.x * w.y / (0.02 + abs(texel.a - depth) / depth);
+        sum += vec4<f32>(texel.rgb, 1.0) * weight;
+    }
+    return sum.rgb / sum.w;
+}
 
 // Diffusion en espace écran sur les seuls pixels de peau proches. Le rayon
 // projeté dépend de la profondeur et du champ, y compris à résolution réduite.
@@ -2136,7 +2221,7 @@ fn diffuse_skin(coord: vec2<i32>, center: vec4<f32>, normal: vec3<f32>) -> vec3<
         let other = textureLoad(t_scene, at, 0);
         if (other.a >= 0.0) { continue; }
         let dz = abs(linear_depth(textureLoad(t_skin_depth, at, 0)) - z);
-        let n = textureLoad(t_surface, at, 0).xyz * 2.0 - 1.0;
+        let n = unfold_normal(textureLoad(t_surface, at, 0).xy);
         let edge = (1.0 - smoothstep(0.12, 0.65, dz)) * smoothstep(0.35, 0.9, dot(n, normal));
         let w = select(vec3<f32>(0.46,0.25,0.16), vec3<f32>(0.23,0.054,0.015), i >= 4u) * edge * -other.a;
         sum += w * other.rgb;
@@ -2161,9 +2246,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     var rgb = scene.rgb;
     if (frame.light_count.w > 2.0 && scene.a < 0.0) {
-        rgb = diffuse_skin(coord, scene, surface.xyz * 2.0 - 1.0);
+        rgb = diffuse_skin(coord, scene, unfold_normal(surface.xy));
     }
     rgb *= 1.0 - share * (1.0 - ao);
+    if (frame.phase.y > 0.0) { rgb += lit_air(coord); }
     if (frame.water[0].w > 0.0) {
         let size = vec2<f32>(textureDimensions(t_scene));
         let ray = view_ray(in.clip_position.xy / size);
@@ -2406,9 +2492,34 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(aces(color), 1.0);
 }
 
+/// Un pixel de l'image, un peu accentué quand l'anticrénelage temporel est allumé.
+///
+/// Relire l'historique entre ses pixels, image après image, l'adoucit : caméra en mouvement, le
+/// contraste entre voisins tombe à 81 % de ce qu'il devrait être. On le remonte sans sortir de la
+/// plage des voisins, ce qui interdit les liserés clairs autour des silhouettes.
+fn crisp(at: vec2<i32>) -> vec3<f32> {
+    let here = textureLoad(t_image, at, 0).rgb;
+    if (frame.temporal.w == 0.0) { return here; }
+    let last = vec2<i32>(textureDimensions(t_image)) - vec2<i32>(1);
+    let c = tame(here);
+    let n = tame(textureLoad(t_image, max(at - vec2<i32>(0, 1), vec2<i32>(0)), 0).rgb);
+    let w = tame(textureLoad(t_image, max(at - vec2<i32>(1, 0), vec2<i32>(0)), 0).rgb);
+    let s = tame(textureLoad(t_image, min(at + vec2<i32>(0, 1), last), 0).rgb);
+    let e = tame(textureLoad(t_image, min(at + vec2<i32>(1, 0), last), 0).rgb);
+    let low = min(c, min(min(n, s), min(e, w)));
+    let high = max(c, max(max(n, s), max(e, w)));
+    let sharp = clamp(c + (c - 0.25 * (n + s + e + w)) * 0.4, low, high);
+    return sharp / max(1.0 - max(sharp.r, max(sharp.g, sharp.b)), 0.0005) / max(frame.tonemap.x, 0.0001);
+}
+
+fn tame(c: vec3<f32>) -> vec3<f32> {
+    let x = c * frame.tonemap.x;
+    return x / (1.0 + max(x.r, max(x.g, x.b)));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return develop(in, textureLoad(t_image, vec2<i32>(in.clip_position.xy), 0).rgb);
+    return develop(in, crisp(vec2<i32>(in.clip_position.xy)));
 }
 
 // En résolution réduite, agrandir au moment de développer l'image évite de
@@ -2440,6 +2551,20 @@ pub fn ao_blur_shader() -> String {
 
 pub fn composite_shader() -> String {
     format!("{}{POST_PRELUDE}{COMPOSITE_SHADER}", frame_uniform())
+}
+
+pub fn temporal_shader() -> String {
+    format!("{}{WIND_SWAY}{POST_PRELUDE}{}", frame_uniform(), include_str!("temporal.wgsl"))
+}
+
+/// L'air éclairé. Voir `render::air`.
+pub fn air_shader() -> String {
+    format!(
+        "{}{POST_PRELUDE}const SUN_GAIN: f32 = {SUN_GAIN};\n{}\n{}",
+        frame_uniform(),
+        super::bounce::panes_shader(),
+        include_str!("air.wgsl")
+    )
 }
 
 pub fn bloom_shader() -> String {

@@ -13,6 +13,7 @@ pub mod gesture;
 pub mod character;
 pub mod chargen;
 pub mod collision;
+pub mod rays;
 pub mod console;
 pub mod container;
 pub mod controls;

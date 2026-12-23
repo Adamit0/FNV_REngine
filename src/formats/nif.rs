@@ -186,6 +186,8 @@ pub struct NifMaterial {
     pub glow: Option<String>,
     /// Intensité de l'auto-illumination (`NiMaterialProperty.Emissive Mult`), 1 par défaut.
     pub emissive: f32,
+    /// Sa couleur, noire quand la surface n'émet rien.
+    pub emissive_color: [f32; 3],
     /// Exposant de brillance (`NiMaterialProperty.Glossiness`).
     pub gloss: f32,
     /// Premier mot de `BSShaderFlags`.
@@ -216,6 +218,7 @@ impl Default for NifMaterial {
             alpha: 1.0,
             glow: None,
             emissive: 1.0,
+            emissive_color: [0.0; 3],
             gloss: 10.0,
             shader_flags: 0,
             environment_scale: 1.0,
@@ -1957,7 +1960,7 @@ enum Property {
     /// `NiStencilProperty` : mode de dessin (face avant / arrière / les deux).
     Stencil { flags: u16 },
     /// `NiMaterialProperty` : l'opacité, et l'intensité de l'auto-illumination.
-    Material { alpha: f32, emissive: f32, gloss: f32 },
+    Material { alpha: f32, emissive: f32, color: [f32; 3], gloss: f32 },
 }
 
 /// Ce qu'un contrôleur scalaire fait varier.
@@ -3078,9 +3081,14 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
                     c.read_f32().ok()?;
                 }
             }
-            // Couleurs spéculaire et émissive : la première est noire 92 fois sur cent.
-            for _ in 0..6 {
+            // Couleurs spéculaire puis émissive : la première est noire 92 fois sur cent.
+            for _ in 0..3 {
                 c.read_f32().ok()?;
+            }
+            let mut color = [0.0; 3];
+            for channel in &mut color {
+                let read = c.read_f32().ok()?;
+                *channel = if read.is_finite() { read.clamp(0.0, 1.0) } else { 0.0 };
             }
             let gloss = c.read_f32().ok()?;
             let alpha = c.read_f32().ok()?;
@@ -3092,6 +3100,7 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
             Property::Material {
                 alpha: alpha.clamp(0.0, 1.0),
                 emissive: emissive.clamp(0.0, 16.0),
+                color,
                 gloss: if gloss.is_finite() { gloss } else { 10.0 },
             }
         }
@@ -4532,9 +4541,10 @@ fn resolve_material(idx: &BlockIndex, properties: &[i32]) -> NifMaterial {
                 let draw_mode = (flags & 0x0C00) >> 10;
                 mat.two_sided = draw_mode == 2 || draw_mode == 3;
             }
-            Property::Material { alpha, emissive, gloss } => {
+            Property::Material { alpha, emissive, color, gloss } => {
                 mat.alpha = *alpha;
                 mat.emissive = *emissive;
+                mat.emissive_color = *color;
                 mat.gloss = *gloss;
             }
             _ => {}

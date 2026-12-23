@@ -211,6 +211,21 @@ pub struct FrameUniform {
     pub materials: [f32; 4],
     /// x = intensité du flou derrière le verre de pause.
     pub menu: [f32; 4],
+    /// Projection et rotation de cette image, l'œil à l'origine et sans décalage.
+    pub around: Mat4,
+    /// Celles de l'image d'avant, pour un point donné relativement à l'œil d'aujourd'hui.
+    pub past: Mat4,
+    /// xy = décalage de l'image en coordonnées normalisées, z = l'heure de l'image d'avant,
+    /// w = 0 sans anticrénelage temporel, 1 sans passé utilisable, 2 avec. Voir `render::temporal`.
+    pub temporal: [f32; 4],
+    /// x = rang de l'image dans la suite des décalages, y = force de l'air éclairé, z = fenêtres au
+    /// soleil, w = portée de l'air éclairé.
+    pub phase: [f32; 4],
+    /// Première sonde de la grille fine et leur écart, puis de la grille large ; x = sondes en
+    /// service. Voir `render::bounce`.
+    pub probes: [[f32; 4]; 3],
+    /// Couleur et direction du soleil qui entre dans la pièce, puis trois lignes par fenêtre.
+    pub panes: [[f32; 4]; 2 + 3 * super::bounce::PANES],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -292,6 +307,12 @@ impl FrameUniform {
             grade: [[0.0; 4]; 4],
             materials: [1.0, 0.0, 0.0, 0.0],
             menu: [0.0; 4],
+            around: mat4_identity(),
+            past: mat4_identity(),
+            temporal: [0.0; 4],
+            phase: [0.0; 4],
+            probes: [[0.0; 4]; 3],
+            panes: [[0.0; 4]; 2 + 3 * super::bounce::PANES],
         }
     }
 
@@ -603,16 +624,26 @@ impl Camera {
         (right, vec3_normalize(up))
     }
 
+    /// La rotation se calcule l'œil à l'origine, et le déplacement s'y ajoute en double précision.
+    ///
+    /// Viser un point à une unité devant l'œil, puis lui soustraire l'œil, perdait la direction :
+    /// à 70 000 unités de l'origine — Goodsprings —, un `f32` avance par pas de 1/128, soit un
+    /// demi-degré sur un vecteur unité. La caméra tournait par à-coups, jusqu'à un pixel d'écart
+    /// d'une image à l'autre.
     pub fn build_view_projection_matrix(&self) -> Mat4 {
-        let forward = self.forward();
-        let target = [
-            self.position[0] + forward[0],
-            self.position[1] + forward[1],
-            self.position[2] + forward[2],
-        ];
-        let view = look_at_rh(self.position, target, self.up);
-        let proj = perspective_rh(self.fovy, self.aspect.max(0.01), self.znear, self.zfar);
-        mat4_mul(&proj, &view)
+        let mut out = self.around();
+        for row in 0..4 {
+            let moved: f64 = (0..3).map(|axis| f64::from(out[axis * 4 + row]) * f64::from(self.position[axis])).sum();
+            out[12 + row] = (f64::from(out[12 + row]) - moved) as f32;
+        }
+        out
+    }
+
+    /// La même, l'œil ramené à l'origine : de quoi projeter au millième de pixel un point donné
+    /// relativement à l'œil, si loin qu'on soit de l'origine du monde.
+    pub fn around(&self) -> Mat4 {
+        let view = look_at_rh([0.0; 3], self.forward(), self.up);
+        mat4_mul(&perspective_rh(self.fovy, self.aspect.max(0.01), self.znear, self.zfar), &view)
     }
 
     pub fn frustum(&self) -> Frustum {

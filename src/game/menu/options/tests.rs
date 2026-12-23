@@ -346,10 +346,17 @@ fn installed_display_menu() {
                 click(&mut menu, target);
                 assert_eq!(menu.options.display.current.windows, expected);
             }
+            menu.options.input(Input::Move(1));
+            for (target, expected) in [(Hit::Arrow(7, -1), false), (Hit::Row(7), true), (Hit::Row(7), false)] {
+                draw(&mut menu);
+                click(&mut menu, target);
+                assert_eq!(menu.options.display.current.smooth, expected);
+            }
             let bottom = |hit| menu.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
-            assert!(bottom(Hit::Row(6)).bottom() <= size.1 as f32, "la dernière ligne sort de l'écran");
+            assert!(bottom(Hit::Row(7)).bottom() <= size.1 as f32, "la dernière ligne sort de l'écran");
             click(&mut menu, Hit::Defaults);
             assert!(!menu.options.display.current.windows);
+            assert!(menu.options.display.current.smooth);
             assert_eq!(menu.options.display.current.models, crate::game::display::Display::default().models);
             assert_eq!(menu.options.display.current.mip_skip(), 0);
             assert_eq!(menu.options.display.current.upscale_mib(), None);

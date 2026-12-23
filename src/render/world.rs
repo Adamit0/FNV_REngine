@@ -3314,6 +3314,8 @@ pub fn load_world(
     // lire la pose d'un `bhkRigidBodyT`, et les deux ont été trouvés à la mesure. Une erreur sur
     // l'un ou l'autre décalerait les coques, et le joueur buterait à côté des murs.
     let mut drift: Vec<f32> = Vec::new();
+    // Quelle coque vient de quel modèle, pour lui donner sa couleur une fois les textures lues.
+    let mut shape_of: Vec<(usize, usize)> = Vec::new();
     // Les corps libres et leurs références : un numéro par référence, que les sous-maillages du
     // modèle reprendront tous. Voir `game::physics`.
     let mut physics = PhysicsWorld::new(Movement::from_settings(&contents).gravity);
@@ -3373,6 +3375,7 @@ pub fn load_world(
                 drift.push(gap / size);
             }
         }
+        shape_of.push((shape, number));
         let place = |&(position, rotation, scale): &Placement| {
             collision.place(shape, position, shaders::placement_rotation(rotation), scale)
         };
@@ -3694,6 +3697,10 @@ pub fn load_world(
             fixtures.install(form, mechanism, shapes, placement, base + parts * slot as u32, &mut collision);
         }
     }
+    let hinged = fixture_shapes.iter().flat_map(|(&number, shapes)| shapes.iter().flatten().map(move |&s| (s, number)));
+    for (shape, number) in shape_of.into_iter().chain(hinged) {
+        collision.paint(shape, renderer.paint_of(prepared[number].submeshes.iter()));
+    }
     stats.solid_bodies = collision.body_count();
     println!(
         "[World] Pièces mobiles : {} porte(s), coffre(s) et interrupteur(s) sur {} modèle(s).",
@@ -3816,7 +3823,7 @@ pub fn load_world(
                 let mut raw = shaders::create_instance_raw(pos, rot, scale, alpha_threshold, flags);
                 raw.tint[3] = opacity;
                 raw.emissive = emissive;
-                if stone {
+                if stone && emissive == 0.0 {
                     // Les roches opaques sans émission utilisent cette voie pour la variation minérale.
                     raw.emissive = hash_position(pos);
                 }
@@ -4838,7 +4845,7 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     if material.blend == nif::BlendMode::Additive {
         flags |= shaders::MATERIAL_ADDITIVE;
     }
-    if material.glow.is_some() {
+    if material_emissive(material) != 0.0 {
         flags |= shaders::MATERIAL_GLOW;
     }
     if material.eye && !material.skin && material.glow.is_none() && !material.unlit
@@ -4858,15 +4865,9 @@ pub(super) fn material_flags(material: &nif::NifMaterial) -> u32 {
     flags | super::materials::pack(material)
 }
 
-/// Intensité d'auto-illumination d'un matériau, telle qu'elle part avec chaque instance.
-///
-/// Nulle sans carte de halo : le canal alpha de la diffuse n'a alors aucune raison d'éclairer
-/// quoi que ce soit, et l'ajouter allumerait au hasard tout ce qui a une texture transparente.
+/// La lumière qu'émet un matériau, telle qu'elle part avec chaque instance.
 pub(super) fn material_emissive(material: &nif::NifMaterial) -> f32 {
-    match material.glow.is_some() {
-        true => material.emissive,
-        false => 0.0,
-    }
+    super::materials::emittance(material)
 }
 
 /// Sphère englobante d'un morceau de terrain, en étendant au passage les bornes du monde.

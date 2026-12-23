@@ -47,7 +47,7 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY],
-            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows],
+            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth],
         }
     }
 }
@@ -65,6 +65,7 @@ enum Field {
     Textures,
     Models,
     Windows,
+    Smooth,
 }
 
 impl Field {
@@ -88,6 +89,7 @@ impl Field {
             Self::Textures => ("sTextureSize", "Textures"),
             Self::Models => ("sModelDetail", "Qualité des modèles"),
             Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
+            Self::Smooth => ("sTemporalAA", "Anticrénelage"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -186,6 +188,7 @@ impl Options {
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
             Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
+            Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(Field::Textures) => self.display.current.adjust_textures(step),
@@ -532,11 +535,12 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows) => {
+                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows | Field::Smooth) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Fsr => state.display.current.scale.fsr(),
                             Field::Windows => state.display.current.windows,
+                            Field::Smooth => state.display.current.smooth,
                             _ => state.display.current.vsync,
                         };
                         tiles.set(row, "user0", self.values[usize::from(on)].as_str());

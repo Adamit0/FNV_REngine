@@ -26,6 +26,37 @@ use crate::formats::nif::{BlendMode, NifMaterial};
 /// mébioctets et autant de lecture de sommets.
 pub(super) const PACKED: u32 = 0xFFFF_0000;
 
+/// Bit 29 de `BSShaderFlags` : la lumière suit le jour et la nuit du dehors.
+const EXTERNAL_EMITTANCE: u32 = 1 << 29;
+/// Au-delà, une surface ne paraît plus éclairée mais trouée dans l'image.
+pub(super) const BRIGHTEST: f32 = 3.5;
+
+/// La lumière qu'émet une surface, rangée dans un seul nombre d'instance : cinq bits par couleur, huit
+/// pour la force, un pour les réverbères. Zéro : elle n'émet rien.
+///
+/// C'est la **couleur émissive** qui décide, pas la carte de lueur : sur 62 000 surfaces éclairées,
+/// 55 000 l'ont noire, et les modèles « éteints » (`posterlb01off`) gardent leur carte. À l'inverse les
+/// ampoules de la guirlande du saloon brillent sans carte.
+///
+/// Le jeu multiplie des couleurs d'écran, le moteur de la lumière : la force passe donc par la même
+/// courbe que les textures.
+pub(super) fn emittance(material: &NifMaterial) -> f32 {
+    // Une flamme ou un halo sont déjà leur propre lumière : seul un surcroît les change.
+    if material.unlit && (material.emissive <= 1.01 || material.blend == BlendMode::Additive) {
+        return 0.0;
+    }
+    let light = material.emissive_color.map(|c| (c * material.emissive).powf(2.2));
+    let peak = light.iter().fold(0.0f32, |a, &b| a.max(b));
+    let force = ((peak.min(BRIGHTEST) / BRIGHTEST).sqrt() * 255.0).round() as u32;
+    if force == 0 {
+        return 0.0;
+    }
+    let [r, g, b] = light.map(|c| (c / peak * 31.0).round() as u32);
+    let outside = u32::from(material.shader_flags & EXTERNAL_EMITTANCE != 0);
+    // Vingt-quatre bits : un flottant les garde tous.
+    (r | g << 5 | b << 10 | force << 15 | outside << 23) as f32
+}
+
 /// Ce qu'est la surface. Zéro : rien à refléter, le shader ne calcule que le diffus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -290,6 +321,23 @@ mod tests {
             }
         }
         assert!(SUN_GAIN > 1.0);
+    }
+
+    #[test]
+    fn a_sign_shines_only_when_its_colour_says_so() {
+        let mut sign = NifMaterial { glow: Some("sign_e.dds".into()), emissive: 2.0, ..Default::default() };
+        assert_eq!(emittance(&sign), 0.0, "carte de lueur, mais éteinte");
+        sign.emissive_color = [1.0, 0.5, 0.0];
+        let bits = emittance(&sign) as u32;
+        assert_eq!(bits as f32, emittance(&sign), "tout tient dans le flottant");
+        assert_eq!((bits & 31, bits >> 10 & 31, bits >> 23), (31, 0, 0));
+        let force = ((bits >> 15 & 255) as f32 / 255.0).powi(2) * BRIGHTEST;
+        assert!((force - BRIGHTEST).abs() < 0.05);
+        sign.shader_flags = EXTERNAL_EMITTANCE;
+        assert_eq!(emittance(&sign) as u32 >> 23, 1);
+        // Une flamme ordinaire reste telle quelle.
+        let flame = NifMaterial { unlit: true, emissive_color: [1.0; 3], ..Default::default() };
+        assert_eq!(emittance(&flame), 0.0);
     }
 
     /// Le shader entier passe la validation de naga, sans carte graphique : types, liaisons, et

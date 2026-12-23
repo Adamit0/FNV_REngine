@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Background {
     pub scene: wgpu::Texture,
-    scratch: wgpu::Texture,
+    pub(super) scratch: wgpu::Texture,
+    /// La copie du décor plein sert aussi à l'anticrénelage, même sans eau.
+    pub(super) watched: bool,
     pub bind: wgpu::BindGroup,
 }
 
@@ -66,6 +68,7 @@ impl Background {
             Self {
                 scene,
                 scratch,
+                watched: false,
                 bind,
             },
             src,
