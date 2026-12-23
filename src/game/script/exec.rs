@@ -1659,15 +1659,16 @@ impl Rng {
 
     /// Trente et un bits au hasard, pour choisir dans une liste.
     fn draw(&mut self) -> u32 {
-        self.percent();
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
         (self.0 >> 33) as u32
     }
 
     fn percent(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 33) as f32 % 100.0
+        // Le f32 ne distingue plus deux entiers voisins au-delà de 2^24.
+        // Réduire d'abord, sinon presque tous les résultats sont des multiples de quatre.
+        (self.draw() % 100) as f32
     }
 }
 
@@ -1675,6 +1676,17 @@ impl Rng {
 mod tests {
     use super::*;
     use crate::formats::esm::{Quest, QuestLogEntry, QuestStage, Reference, Script, ScriptKind};
+
+    #[test]
+    fn a_percentage_keeps_the_low_bits_and_uses_one_draw() {
+        let mut raw = Rng::new(0x5EED_1234_ABCD_0001);
+        let mut rolls = Rng::new(raw.0);
+        for _ in 0..256 {
+            let expected = raw.draw() % 100;
+            assert_eq!(rolls.percent(), expected as f32);
+            assert_eq!(rolls.0, raw.0);
+        }
+    }
 
     const SCRIPT: u32 = 0x9000;
     const QUEST: u32 = 0x1000;

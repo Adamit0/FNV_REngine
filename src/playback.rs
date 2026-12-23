@@ -24,7 +24,7 @@ use crate::formats::esm::cameras::{Moment, Shot, Who};
 use crate::formats::esm::dialogue::Condition;
 use crate::formats::esm::{Weapon, vats::Part};
 use crate::formats::nif::camera::Path;
-use crate::game::script::Swing;
+use crate::game::script::{Machine, Swing};
 use crate::game::vats::{self, Order, rounds};
 use crate::hostiles::roll;
 use crate::render::camera::vec3_dot;
@@ -85,6 +85,8 @@ struct Attack {
 #[derive(Default)]
 pub(crate) struct Playback {
     orders: VecDeque<Order>,
+    /// La file ne doit pas se poursuivre avec une arme changée pendant le ralenti.
+    weapon: u32,
     attack: Option<Attack>,
     /// Temps réel avant l'attaque suivante.
     pause: f32,
@@ -100,8 +102,8 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    pub(crate) fn new(orders: Vec<Order>, yaw: f32, pause: f32) -> Self {
-        Self { orders: orders.into(), yaw, pause, ..Default::default() }
+    pub(crate) fn new(orders: Vec<Order>, weapon: u32, yaw: f32, pause: f32) -> Self {
+        Self { orders: orders.into(), weapon, yaw, pause, ..Default::default() }
     }
 
     pub(crate) fn pace(&self) -> Pace {
@@ -172,6 +174,22 @@ impl Attack {
             }
     }
 
+    /// Rien ne part avant d'avoir retrouvé le membre et vérifié les deux réserves.
+    /// Une rafale coûte une seule fois ses PA, mais chaque départ consomme sa munition.
+    fn pay(&self, machine: &mut Machine, form: u32, weapon: &Weapon) -> bool {
+        if vats::in_hand(machine) != form || !machine.player().weapon_out || !machine.can_target(self.order.form) {
+            return false;
+        }
+        if weapon.anim_type == 13 {
+            return self.landed.is_none() && machine.throw_weapon(form, self.cost);
+        }
+        let rounds = if weapon.ammo == 0 { 0 } else { weapon.ammo_use.max(1) };
+        if machine.player().clip < rounds || (self.landed.is_none() && !machine.spend_ap(self.cost)) {
+            return false;
+        }
+        machine.spend(rounds)
+    }
+
     /// Le plan a assez duré. `last` : plus rien ne suit, ou la cible tombe, et on s'attarde.
     fn over(&self, last: bool) -> bool {
         let shot = &self.reels[self.current].shot;
@@ -193,6 +211,9 @@ impl App {
                 self.playback = Some(play);
                 return self.hold_view();
             }
+            if vats::in_hand(&self.scene.machine) != play.weapon || !self.scene.machine.player().weapon_out {
+                return self.end_playback(play);
+            }
             while let Some(order) = play.orders.pop_front() {
                 if let Some(attack) = self.begin_attack(order, &mut play) {
                     self.enter_shot(None, &attack.reels[0].shot);
@@ -209,16 +230,21 @@ impl App {
         let mut cut = attack.step(real, body);
         if attack.fires() {
             let first = attack.landed.is_none();
-            let paid = !first || self.scene.machine.spend_ap(attack.cost);
-            if !paid || !self.fire_volley(&mut attack, play.count) {
+            if self.fire_volley(&mut attack, play.count, play.weapon) {
+                play.count += 1;
+                attack.landed = Some(0.);
+                attack.next = BURST_GAP;
+                if first && let Some(next) = attack.later(Moment::Hit) && attack.reels[attack.current].shot.moment != Moment::Hit {
+                    attack.cut(next);
+                    cut = true;
+                }
+            } else if first {
+                // Pas de plan d'impact pour un coup annulé. Seul l'effet du plan précédent est actif.
+                self.scene.machine.drop_effect(before);
+                self.playback = Some(play);
+                return;
+            } else {
                 attack.volleys.clear();
-            }
-            play.count += 1;
-            attack.landed = Some(0.);
-            attack.next = BURST_GAP;
-            if first && let Some(next) = attack.later(Moment::Hit) && attack.reels[attack.current].shot.moment != Moment::Hit {
-                attack.cut(next);
-                cut = true;
             }
         }
         if cut {
@@ -327,10 +353,11 @@ impl App {
         let (limb, heart) = self.limb_place(order.form, &part.bone)?;
 
         let seed = self.scene.machine.clock().to_bits() ^ order.form.rotate_left(7) ^ play.count.wrapping_mul(0x9E37);
+        let projectiles = if weapon.anim_type == 13 { 1 } else { weapon.projectiles };
         let volleys: VecDeque<Vec<bool>> = (0..rounds(weapon))
             .map(|round| {
                 let odds = f32::from(order.chance) / 100.;
-                (0..weapon.projectiles).map(|shot| roll(seed, round * 64 + shot) < odds).collect()
+                (0..projectiles).map(|shot| roll(seed, round * 64 + shot) < odds).collect()
             })
             .collect();
         let hits = volleys.iter().flatten().filter(|&&hit| hit).count();
@@ -445,25 +472,32 @@ impl App {
         path
     }
 
-    /// Un coup de détente. Rend `false` si le chargeur est vide.
-    fn fire_volley(&mut self, attack: &mut Attack, count: u32) -> bool {
+    /// Un coup de détente. Même un tir manqué est payé s'il est parti.
+    fn fire_volley(&mut self, attack: &mut Attack, count: u32, form: u32) -> bool {
         let Some(volley) = attack.volleys.pop_front() else { return false };
-        let form = vats::in_hand(&self.scene.machine);
         let data = self.scene.contents.clone();
         let Some(weapon) = data.weapons.get(&form) else { return false };
         let blow = attack.stand.is_some();
+        let thrown = weapon.anim_type == 13;
         let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
-        if weapon.ammo != 0 && !self.scene.machine.spend(weapon.ammo_use) {
-            self.audio.play_at(weapon.sound_empty, chest);
+        let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
+        if !attack.pay(&mut self.scene.machine, form, weapon) {
+            let machine = &self.scene.machine;
+            if vats::in_hand(machine) == form && machine.player().weapon_out && machine.can_target(attack.order.form)
+                && !thrown && weapon.ammo != 0 && machine.player().clip < weapon.ammo_use.max(1)
+            {
+                self.audio.play_at(weapon.sound_empty, chest);
+            }
             return false;
         }
-        let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
-        let muzzle = self.avatar.muzzle().filter(|_| !blow);
+        let muzzle = self.avatar.muzzle().filter(|_| !blow && !thrown);
         let from = muzzle.unwrap_or(chest);
         if !blow {
             let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
             self.audio.play_at(sound, from);
-            self.resident_muzzle(muzzle, chest, limb);
+            if !thrown {
+                self.resident_muzzle(muzzle, chest, limb);
+            }
         }
 
         let player = self.scene.machine.player_form();
@@ -472,7 +506,7 @@ impl App {
         for (shot, hit) in volley.into_iter().enumerate() {
             let shot = shot as u32;
             if hit {
-                let damage = self.scene.machine.hit(attack.order.form, player, form);
+                let damage = self.scene.machine.vats_hit(attack.order.form, form);
                 self.shove(attack.order.form, limb, way, form, damage);
                 if damage > 0. {
                     self.scene.machine.wound(attack.order.form, &attack.part, damage, form, player);
@@ -642,6 +676,69 @@ mod tests {
             order, part, cost: 17., reels, current: 0, shown: 0., film: 0., real: 0., body: 0., release: 0.2, stand: None, whooshed: false,
             volleys: vec![vec![true]; volleys].into(), next: BURST_GAP, landed: None,
         }
+    }
+
+    #[test]
+    fn no_points_or_rounds_leave_before_a_valid_shot() {
+        let mut data = crate::formats::esm::EsmContents::default();
+        let gun = Weapon { anim_type: 3, ammo: 2, ammo_use: 1, clip: 2, ..Default::default() };
+        data.weapons.insert(3, gun.clone());
+        let mut m = Machine::load(&data);
+        let mut a = attack(Vec::new(), 2);
+        m.sync_action_points(80., 80.);
+        m.equip_weapon(3);
+        assert!(!a.pay(&mut m, 3, &gun), "chargeur vide");
+        assert_eq!(m.action_points(), 80.);
+        m.give(2, 2);
+        assert_eq!(m.reload(), 2);
+        m.register_object(a.order.form, true);
+        m.show(a.order.form, false);
+        assert!(!a.pay(&mut m, 3, &gun), "cible disparue");
+        m.show(a.order.form, true);
+        assert!(!a.pay(&mut m, 4, &gun), "autre arme");
+        m.set_weapon_out(false);
+        assert!(!a.pay(&mut m, 3, &gun), "arme rangée");
+        m.set_weapon_out(true);
+        a.cost = 81.;
+        assert!(!a.pay(&mut m, 3, &gun), "PA insuffisants");
+        assert_eq!((m.action_points(), m.player().clip), (80., 2));
+
+        a.cost = 17.;
+        assert!(a.pay(&mut m, 3, &gun));
+        assert_eq!((m.action_points(), m.player().clip), (63., 1));
+        a.landed = Some(0.);
+        assert!(a.pay(&mut m, 3, &gun));
+        assert_eq!((m.action_points(), m.player().clip), (63., 0));
+        assert!(!a.pay(&mut m, 3, &gun));
+    }
+
+    #[test]
+    fn a_missed_throw_costs_one_knife_but_a_cancelled_one_costs_nothing() {
+        let mut data = crate::formats::esm::EsmContents::default();
+        let knife = Weapon { anim_type: 13, ..Default::default() };
+        data.weapons.insert(3, knife.clone());
+        let mut m = Machine::load(&data);
+        let mut a = attack(Vec::new(), 1);
+        a.volleys[0][0] = false;
+        a.cost = 20.;
+        m.sync_action_points(30., 30.);
+        m.equip_weapon(3);
+        assert!(!a.pay(&mut m, 3, &knife));
+        m.give(3, 2);
+        m.register_object(a.order.form, true);
+        m.show(a.order.form, false);
+        assert!(!a.pay(&mut m, 3, &knife));
+        assert_eq!((m.throws_left(3), m.action_points()), (2, 30.));
+
+        m.show(a.order.form, true);
+        assert!(a.pay(&mut m, 3, &knife));
+        assert_eq!((m.throws_left(3), m.action_points(), m.player().weapon), (1, 10., 3));
+        assert!(!a.pay(&mut m, 3, &knife), "PA insuffisants");
+        assert_eq!((m.throws_left(3), m.action_points()), (1, 10.));
+        assert!(m.throw_weapon(3, 0.), "dernier couteau hors V.A.T.S.");
+        assert_eq!((m.throws_left(3), m.action_points(), m.player().weapon), (0, 10., 0));
+        assert!(!m.player().weapon_out);
+        assert!(!m.throw_weapon(3, 0.));
     }
 
     #[test]

@@ -290,7 +290,7 @@ impl App {
                     Refusal::LowPoints => format!("{} {}", text("sStatsAP", "PA"), text("sVATSMessageLowAP", "Limités").to_lowercase()),
                     Refusal::NoAmmo => text("sVATSMessageNoAmmo", "Vous n'avez pas assez de munitions."),
                     Refusal::NoChance => text("sVATSMessageZeroChance", "Aucune chance de frapper."),
-                    Refusal::NoGun => "les armes de jet ne s'y utilisent pas encore".into(),
+                    Refusal::NoGun => "cette arme ne se vise pas dans le V.A.T.S.".into(),
                 };
                 self.console.print(format!("V.A.T.S. — {reason}"));
             }
@@ -326,7 +326,8 @@ impl App {
         let feet = self.player.feet;
         let heart = view.current().0.heart();
         let yaw = (heart[1] - feet[1]).atan2(heart[0] - feet[0]);
-        self.playback = Some(Playback::new(view.take_queue(), yaw, pause));
+        let weapon = vats::in_hand(&self.scene.machine);
+        self.playback = Some(Playback::new(view.take_queue(), weapon, yaw, pause));
     }
 
     /// Le clic gauche attaque le membre visé, comme la gâchette de la manette.
