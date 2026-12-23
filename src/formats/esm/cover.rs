@@ -67,7 +67,8 @@ impl Covers {
             .filter(move |cover| (cover.at[0] - at[0]).hypot(cover.at[1] - at[1]) <= radius)
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.0.values().map(Vec::len).sum()
     }
 }
