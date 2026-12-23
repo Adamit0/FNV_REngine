@@ -472,7 +472,7 @@ impl App {
         for (shot, hit) in volley.into_iter().enumerate() {
             let shot = shot as u32;
             if hit {
-                let damage = self.scene.machine.hit(attack.order.form, player, form);
+                let damage = self.scene.machine.vats_hit(attack.order.form, form);
                 self.shove(attack.order.form, limb, way, form, damage);
                 if damage > 0. {
                     self.scene.machine.wound(attack.order.form, &attack.part, damage, form, player);

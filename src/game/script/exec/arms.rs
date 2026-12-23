@@ -100,13 +100,22 @@ impl Machine {
 
     /// Le même, plus fort : `force` multiplie les dégâts avant l'armure. C'est un coup puissant.
     pub fn hit_with(&mut self, target: u32, attacker: u32, weapon: u32, force: f32) -> f32 {
+        self.weapon_hit(target, attacker, weapon, force, false)
+    }
+
+    /// Le bonus du V.A.T.S. ne s'applique qu'à la cible du tir accepté.
+    pub fn vats_hit(&mut self, target: u32, weapon: u32) -> f32 {
+        self.weapon_hit(target, self.player_form, weapon, 1., true)
+    }
+
+    fn weapon_hit(&mut self, target: u32, attacker: u32, weapon: u32, force: f32, vats: bool) -> f32 {
         if !self.can_target(target) {
             return 0.;
         }
         self.budget = self.budget.max(1);
         self.fire_matching(target, Event::OnHit, attacker, attacker);
         self.fire_matching(target, Event::OnHitWith, weapon, attacker);
-        self.apply_impact(target, attacker, weapon, force)
+        self.apply_impact(target, attacker, weapon, force, vats)
     }
 
     /// `GetWeaponAnimType` : 1 pour les poings, 4 pour un pistolet. C'est le type du record, plus un.
