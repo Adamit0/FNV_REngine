@@ -493,6 +493,8 @@ impl List {
         // capitales tombe aux deux cinquièmes de la hauteur d'une ligne de texte.
         let mut rows = Vec::with_capacity(self.items.len());
         let mut y = 0.0;
+        // Ce que le texte dépasse sous sa ligne : trois unités dans le menu des options.
+        let mut below = 0.0f32;
         for (&item, row) in self.items.iter().zip(&self.shown) {
             let text = tiles.find(item, "listitemtext");
             // Sans la police, un libellé existe mais mesure zéro. Garder la
@@ -504,6 +506,7 @@ impl List {
             let height = text_height + tiles.num(item, "_verticalspacing");
             tiles.set(item, "_y", y);
             tiles.set(item, "height", height);
+            below = below.max(text_y + text_height - height);
             let centre = text_y + text_height * 0.4;
             rows.push((y, height, (centre - height / 2.0).max(0.0)));
             y += height;
@@ -511,7 +514,8 @@ impl List {
 
         if let Some(count) = self.fixed_rows {
             let row = rows.first().map_or(51.0, |r| r.1);
-            tiles.set(self.container, "height", count * row);
+            // Sans ce débord, la neuvième ligne y perdait le bas de ses lettres.
+            tiles.set(self.container, "height", count * row + below);
         }
         let view = tiles.num(self.container, "height").max(1.0);
         let delta = tiles.num(self.container, "_scroll_delta").max(1.0);

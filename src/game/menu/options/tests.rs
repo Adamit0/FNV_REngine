@@ -290,6 +290,7 @@ fn installed_display_menu() {
             click(&mut menu, Hit::Category(Display as usize));
             menu.options.display.current = Default::default();
             draw(&mut menu);
+            assert!(menu.options_fit(), "la dernière ligne sort du cadre en {size:?}");
             click(&mut menu, Hit::Arrow(0, -1));
             assert!(!menu.options.display.current.vsync);
             menu.options.input(Input::Move(1));

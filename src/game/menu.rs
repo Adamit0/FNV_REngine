@@ -258,6 +258,13 @@ pub struct Menu {
 }
 
 impl Menu {
+    #[cfg(test)]
+    fn options_fit(&self) -> bool {
+        self.interface.as_ref().is_some_and(|i| {
+            i.start.as_ref().and_then(|s| s.panel.as_ref()).is_some_and(|panel| panel.fits(&i.tiles))
+        })
+    }
+
     pub fn new(palette: Palette) -> Self {
         let mut menu = Self {
             options: Default::default(),

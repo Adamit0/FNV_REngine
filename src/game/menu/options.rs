@@ -312,6 +312,14 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// Le texte de la dernière ligne tient-il dans le cadre de la liste ?
+    #[cfg(test)]
+    pub(super) fn fits(&self, tiles: &Tiles) -> bool {
+        let Some(&last) = self.list.items.last() else { return false };
+        let Some(text) = tiles.find(last, "listitemtext") else { return false };
+        tiles.num(last, "_y") + tiles.num(text, "y") + tiles.num(text, "height") <= tiles.num(self.container, "height")
+    }
+
     pub(super) fn build(tiles: &mut Tiles, root: TileId, esm: &EsmContents) -> Option<Self> {
         let categories = tiles.find(root, "settings_container")?;
         let container = tiles.find(root, "options_container")?;
