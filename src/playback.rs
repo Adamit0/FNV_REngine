@@ -480,11 +480,12 @@ impl App {
         let Some(weapon) = data.weapons.get(&form) else { return false };
         let blow = attack.stand.is_some();
         let thrown = weapon.anim_type == 13;
-        let chest = lift(self.player.feet, self.scene.movement.eye_height * 0.75);
+        let chest = if thrown { self.chest() } else { lift(self.player.feet, self.scene.movement.eye_height * 0.75) };
         let Some((limb, heart)) = self.limb_place(attack.order.form, &attack.part.bone) else { return false };
         let muzzle = self.avatar.muzzle().filter(|_| !blow && !thrown);
         let from = muzzle.unwrap_or(chest);
-        let Some(limb) = self.vats_line(attack.order.form, from, limb) else { return false };
+        let flight = vats::flight::Flight::for_weapon(&data, &mut self.scene.machine, form, self.scene.movement.gravity);
+        let Some(limb) = self.vats_line(attack.order.form, from, limb, flight) else { return false };
         if !attack.pay(&mut self.scene.machine, form, weapon) {
             let machine = &self.scene.machine;
             if vats::in_hand(machine) == form && machine.player().weapon_out && machine.can_target(attack.order.form)
