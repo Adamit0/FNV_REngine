@@ -148,19 +148,19 @@ impl Cast {
 
     /// Lui fait ouvrir son arme pour la remplir. `None` si elle se recharge d'un seul geste.
     pub fn open_breech(&mut self, reference: u32) -> Option<f32> {
-        self.handle(reference, |kit| kit.open.clone())
+        self.handle(reference, |kit| kit.open.clone(), false)
     }
 
     /// Lui fait recharger son arme, ou y glisser une cartouche.
-    pub fn load(&mut self, reference: u32) -> Option<f32> {
-        self.handle(reference, |kit| kit.reload.clone())
+    pub fn load(&mut self, reference: u32, more: bool) -> Option<f32> {
+        self.handle(reference, |kit| kit.reload.clone(), more)
     }
 
     /// Joue un geste de son arme, et rend sa durée.
-    fn handle(&mut self, reference: u32, which: impl Fn(&Kit) -> Option<Arc<Clip>>) -> Option<f32> {
+    fn handle(&mut self, reference: u32, which: impl Fn(&Kit) -> Option<Arc<Clip>>, more: bool) -> Option<f32> {
         let person = self.resident(reference)?;
         let clip = which(&self.drawn.get(&person)?.kit)?;
-        let time = clip.animation.duration();
+        let time = clip.reload_time(more);
         self.animators.get_mut(person)?.0.perform(clip);
         Some(time)
     }
