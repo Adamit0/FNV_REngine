@@ -127,6 +127,12 @@ Le calcul se fait sur votre machine et laisse les fichiers du jeu intacts.
 Le cache contient des images dérivées de votre installation. Gardez-le hors
 du dépôt et des versions distribuées.
 
+Avec **Local x2** actif, `bTextureUpscaleLarge=1` dans `[Display]` permet
+aussi le second essai en RGBA8 au-delà de 262 144 texels. Cette option
+désactivée par défaut réserve jusqu’à 64 Mio de plus pour les grandes
+images, soit 192 Mio supplémentaires au total. Les autres textures gardent
+leur budget. La limite du cache sur disque reste indépendante.
+
 Pour désactiver le ×2 dans le fichier, remettez `bTextureUpscale=0` avant
 le prochain démarrage. Les options `--screenshot` et `--bench`
 attendent le traitement jusqu’à 60 secondes avant la capture ou la mesure.

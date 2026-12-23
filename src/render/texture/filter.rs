@@ -1,6 +1,6 @@
 //! Agrandissement ×2 des seules diffuses BC1 opaques sur le fil de préparation.
-//! Les niveaux distants viennent toujours du fichier. Seules les petites textures
-//! qui perdraient trop de détails en BC1 peuvent rester en couleurs complètes.
+//! Les niveaux distants viennent toujours du fichier. Le second essai en
+//! couleurs complètes passe les mêmes contrôles quelle que soit la taille.
 
 use crate::formats::dds::{DdsFormat, DdsImage};
 use crate::render::face::{encode_block, from_565};

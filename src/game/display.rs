@@ -82,11 +82,13 @@ pub struct Display {
     /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
     pub grass: u8,
     cache_mib: u32,
+    /// En qualité Local x2, autoriser les grandes diffuses sans recompression.
+    pub upscale_large: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
     }
 }
 
@@ -157,6 +159,11 @@ impl Settings for Display {
             Some("0") if value.texture_level == 3 => value.texture_level = 2,
             _ => {}
         }
+        match ini.get(Self::SECTION, "bTextureUpscaleLarge") {
+            Some("1") => value.upscale_large = true,
+            Some("0") => value.upscale_large = false,
+            _ => {}
+        }
         if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
             value.cache_mib = n;
         }
@@ -205,6 +212,7 @@ impl Settings for Display {
             ("bFSR1", u8::from(self.scale.fsr).to_string()),
             ("iTexMipMapSkip", self.mip_skip().to_string()),
             ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
+            ("bTextureUpscaleLarge", u8::from(self.upscale_large).to_string()),
             ("iTextureCacheMiB", self.cache_mib.to_string()),
             ("iModelDetail", self.models.to_string()),
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
@@ -220,6 +228,20 @@ impl Settings for Display {
 mod tests {
     use super::*;
     use crate::preferences::{personal, updated};
+
+    #[test]
+    fn large_diffuses_do_not_enable_upscaling_or_resize_the_cache() {
+        let base = Display::default();
+        assert!(!base.upscale_large);
+        let mut d = personal("[Display]\nbTextureUpscaleLarge=1\niTextureCacheMiB=16", base);
+        assert!(d.upscale_large);
+        assert_eq!(d.upscale_mib(), None);
+        d.set_textures(3);
+        assert_eq!(d.upscale_mib(), Some(16));
+        assert_eq!(personal(&updated("", d), base), d);
+        assert!(!personal("[Display]\nbTextureUpscaleLarge=0", d).upscale_large);
+        assert_eq!(personal("[Display]\nbTextureUpscaleLarge=2", base), base);
+    }
 
     #[test]
     fn texture_quality_preserves_the_three_original_settings_until_explicit_opt_in() {

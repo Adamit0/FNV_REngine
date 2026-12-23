@@ -140,6 +140,11 @@ impl Cache {
         Some(data)
     }
 
+    /// Un niveau de 2048² couvre à lui seul 16 Mio, avant l'en-tête.
+    pub(super) fn fits(&self, bytes: usize) -> bool {
+        self.limit.checked_sub(HEADER).is_some_and(|room| bytes as u64 <= room)
+    }
+
     pub(super) fn put(&mut self, id: u64, data: &[u8]) -> io::Result<()> {
         let len = HEADER + data.len() as u64;
         if self.entries.contains_key(&id) {
@@ -192,6 +197,8 @@ mod tests {
         {
             let mut c = Cache::open(&dir, 2 * (HEADER + 8))?;
             assert!(Cache::open(&dir, 100).is_err());
+            assert!(c.fits((HEADER + 16) as usize));
+            assert!(!c.fits((HEADER + 17) as usize));
             c.put(1, &[7; 8])?;
             c.put(2, &[8; 8])?;
             // Forcer un ordre strict, même sur disque à horloge grossière.

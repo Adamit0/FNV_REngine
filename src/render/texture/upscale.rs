@@ -18,21 +18,64 @@ use std::{
 
 const MIB: usize = 1024 * 1024;
 const BUDGET: usize = 128 * MIB;
+const LARGE_BUDGET: usize = 64 * MIB;
+const SMALL_AREA: u32 = 512 * 512;
 type Ready = (Vec<String>, Option<Upgrade>);
 type Request = (Weak<Batch>, SyncSender<Ready>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pool {
+    Bc1,
+    Rgba,
+    Large,
+}
+
+/// Le supplément ne prend aucune place aux textures déjà admises. Un solde
+/// nul peut se reconstituer au changement de lieu, l'option éteinte reste absente.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Budget {
+    remaining: usize,
+    rgba: usize,
+    large: Option<usize>,
+}
+
+impl Budget {
+    fn new(large: bool) -> Self {
+        Self { remaining: BUDGET, rgba: BUDGET / 2, large: large.then_some(LARGE_BUDGET) }
+    }
+
+    fn direct(self, image: &DdsImage) -> (Pool, Option<usize>) {
+        if image.width * image.height > SMALL_AREA {
+            (Pool::Large, self.large)
+        } else {
+            (Pool::Rgba, Some(self.remaining.min(self.rgba)))
+        }
+    }
+
+    fn reserve(&mut self, pool: Pool, cost: usize) {
+        match pool {
+            Pool::Bc1 => self.remaining -= cost,
+            Pool::Rgba => {
+                self.remaining -= cost;
+                self.rgba -= cost;
+            }
+            Pool::Large => *self.large.as_mut().expect("grandes textures activées") -= cost,
+        }
+    }
+}
 
 struct Upgrade {
     image: DdsImage,
     level: Vec<u8>,
     cost: usize,
+    pool: Pool,
 }
 
 struct Batch {
     source: Weak<VirtualFileSystem>,
     names: Vec<(Vec<String>, u64)>,
     limit: u64,
-    remaining: usize,
-    rgba: usize,
+    budget: Budget,
 }
 
 /// Une seule image, éventuellement associée à plusieurs cartes de relief.
@@ -40,13 +83,12 @@ struct Batch {
 struct Resident<T> {
     bindings: Vec<(Arc<T>, Arc<T>)>,
     cost: usize,
-    full: bool,
+    pool: Pool,
 }
 
 struct Scene {
     limit: u64,
-    remaining: usize,
-    rgba: usize,
+    budget: Budget,
     live: Vec<Resident<wgpu::BindGroup>>,
     dirty: bool,
     pending: HashMap<String, u64>,
@@ -56,9 +98,10 @@ struct Scene {
 
 #[derive(Default)]
 pub(in crate::render) struct Loader {
-    pub(in crate::render) next_mib: Option<u32>,
+    /// Cache sur disque en Mio, puis autorisation des grandes diffuses.
+    pub(in crate::render) next: Option<(u32, bool)>,
     /// Ce que `scene` applique, pour voir que le choix a changé depuis.
-    mib: Option<u32>,
+    current: Option<(u32, bool)>,
     scene: Option<Scene>,
     worker: Option<Sender<Request>>,
 }
@@ -111,15 +154,14 @@ fn aliases(ordered: impl Iterator<Item = (String, u64)>) -> Vec<(Vec<String>, u6
 
 impl Loader {
     pub(super) fn stale(&self) -> bool {
-        self.mib != self.next_mib
+        self.current != self.next
     }
 
     pub(super) fn clear(&mut self, supported: bool) {
-        self.mib = self.next_mib;
-        self.scene = self.next_mib.filter(|_| supported).map(|mib| Scene {
+        self.current = self.next;
+        self.scene = self.next.filter(|_| supported).map(|(mib, large)| Scene {
             limit: u64::from(mib) * MIB as u64,
-            remaining: BUDGET,
-            rgba: BUDGET / 2,
+            budget: Budget::new(large),
             live: Vec::new(),
             dirty: false,
             pending: HashMap::new(),
@@ -202,7 +244,7 @@ impl Loader {
             names.iter().map(|key| (Arc::as_ptr(&cache[key]), names.len()))
         }).collect();
         // À pied, les textures encore dans le voisinage restent en place.
-        (scene.remaining, scene.rgba) = retain_near(&mut scene.live, |ptr| sizes.get(&ptr).copied().unwrap_or(0));
+        scene.budget = retain_near(&mut scene.live, scene.budget.large.is_some(), |ptr| sizes.get(&ptr).copied().unwrap_or(0));
         let kept: HashMap<_, _> = scene.live.iter().flat_map(|r| &r.bindings)
             .map(|(old, new)| (Arc::as_ptr(old), new)).collect();
         if !kept.is_empty() {
@@ -213,7 +255,7 @@ impl Loader {
             }
         }
         wanted.retain(|(names, _)| !kept.contains_key(&Arc::as_ptr(&cache[&names[0]])));
-        if wanted.is_empty() || scene.remaining == 0 {
+        if wanted.is_empty() || (scene.budget.remaining == 0 && scene.budget.large.unwrap_or(0) == 0) {
             return;
         }
         if self.worker.is_none() {
@@ -242,8 +284,7 @@ impl Loader {
             names: wanted,
             source: Arc::downgrade(source),
             limit: scene.limit,
-            remaining: scene.remaining,
-            rgba: scene.rgba,
+            budget: scene.budget,
         });
         if self.worker.as_ref().unwrap().send((Arc::downgrade(&batch), reply)).is_ok() {
             scene.active = Some((batch, inbox));
@@ -255,8 +296,8 @@ impl Loader {
 
 /// Le budget est débité par image, y compris quand plusieurs matériaux
 /// l'utilisent. La dernière liaison éloignée libère la réservation entière.
-fn retain_near<T>(live: &mut Vec<Resident<T>>, users: impl Fn(*const T) -> usize) -> (usize, usize) {
-    let (mut remaining, mut rgba) = (BUDGET, BUDGET / 2);
+fn retain_near<T>(live: &mut Vec<Resident<T>>, large: bool, users: impl Fn(*const T) -> usize) -> Budget {
+    let mut budget = Budget::new(large);
     live.retain_mut(|r| {
         r.bindings.retain(|(old, _)| users(Arc::as_ptr(old)) > 0);
         // Si un autre matériau vient d'entrer, préparer tout le lot ensemble
@@ -265,13 +306,10 @@ fn retain_near<T>(live: &mut Vec<Resident<T>>, users: impl Fn(*const T) -> usize
         if users(Arc::as_ptr(first)) != r.bindings.len() {
             return false;
         }
-        remaining -= r.cost;
-        if r.full {
-            rgba -= r.cost;
-        }
+        budget.reserve(r.pool, r.cost);
         true
     });
-    (remaining, rgba)
+    budget
 }
 
 /// Le groupe natif reste prêt. La carte contient une deuxième chaîne
@@ -284,15 +322,13 @@ fn compressed_cost(image: &DdsImage) -> Option<usize> {
     Some(cost)
 }
 
-/// Les images les plus proches arrivent les premières. Le RGBA8 peut prendre
-/// au plus la moitié du budget, niveaux distants compris. Le nouveau niveau
-/// seul pèse au plus 4 Mio, même devant un mur qui occupe toute la vue.
+/// Compter toute la chaîne RGBA8, jusqu'à 16 Mio pour le seul niveau ajouté.
+/// Le filtre limite chaque côté de la texture source à 1024 texels.
 fn full_cost(image: &DdsImage, remaining: usize) -> Option<usize> {
-    let area = (image.width * image.height) as usize;
-    if area > 512 * 512 || area == 0 {
+    if ![image.width, image.height].into_iter().all(|v| (1..=1024).contains(&v)) {
         return None;
     }
-    let mut cost = area * 16;
+    let mut cost = (image.width * image.height * 16) as usize;
     for i in 0..image.mip_count() {
         let (w, h, _) = image.mip(i as usize)?;
         cost += (w * h * 4) as usize;
@@ -304,8 +340,7 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
     let Some(source) = batch.source.upgrade() else { return };
     // Quand la scène abandonne sa référence, le fil de calcul est seul.
     let cancelled = || Arc::strong_count(&batch) == 1;
-    let mut remaining = batch.remaining;
-    let mut rgba = batch.rgba;
+    let mut budget = batch.budget;
     let mut disk = crate::preferences::directory().and_then(|base| cache::Cache::open(&base, batch.limit).ok());
     if disk.is_none() {
         eprintln!("[Textures] Cache ×2 indisponible, calcul en mémoire seulement.");
@@ -321,7 +356,9 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         let Some(image) = image.filter(|img| candidate(name, img)) else { continue };
         let expected = (image.width * image.height * 2) as usize;
         let Some(cost) = compressed_cost(&image) else { continue };
-        if cost > remaining || cache::key(super::material_paths(name).0, &image) != *id {
+        let (pool, room) = budget.direct(&image);
+        let direct = room.and_then(|bytes| full_cost(&image, bytes));
+        if (cost > budget.remaining && direct.is_none()) || cache::key(super::material_paths(name).0, &image) != *id {
             continue;
         }
         let mut cached = true;
@@ -333,6 +370,7 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             let bytes = make(&image).unwrap_or_default();
             if !cancelled()
                 && let Some(c) = &mut disk
+                && c.fits(bytes.len())
                 && c.put(key, &bytes).is_err()
             {
                 eprintln!("[Textures] Écriture du cache ×2 impossible, poursuite en mémoire.");
@@ -345,17 +383,21 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             return;
         }
         let result = if !level.is_empty() {
-            Some(Upgrade { image, cost, level })
-        } else if let Some(cost) = full_cost(&image, remaining.min(rgba)) {
+            // Seul un refus visuel du BC1 autorise le second essai.
+            if cost > budget.remaining {
+                continue;
+            }
+            Some(Upgrade { image, cost, level, pool: Pool::Bc1 })
+        } else if let Some(cost) = direct {
             // Une décision BC1 négative reste valide, même si le budget
             // de cette scène permet un deuxième essai sans recompression.
             let level = load(cache::full_key(*id), expected * 8, filter::direct);
             if level.is_empty() || cancelled() {
                 None
             } else {
-                filter::expand(&image).map(|image| Upgrade { image, level, cost })
+                filter::expand(&image).map(|image| Upgrade { image, level, cost, pool })
             }
-        } else if image.width * image.height <= 512 * 512 {
+        } else if room.is_some() {
             // Un autre lieu pourra offrir la place qui manque aujourd'hui.
             hits += usize::from(cached) * names.len();
             continue;
@@ -365,10 +407,9 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
         // Compter les matériaux servis, mais ne réserver la diffuse qu’une fois.
         hits += usize::from(cached) * names.len();
         if let Some(upgrade) = &result {
-            remaining -= upgrade.cost;
+            budget.reserve(upgrade.pool, upgrade.cost);
             total += upgrade.cost;
-            if upgrade.image.format == DdsFormat::Rgba8 {
-                rgba -= upgrade.cost;
+            if upgrade.pool != Pool::Bc1 {
                 full += names.len();
             }
             count += names.len();
@@ -419,16 +460,12 @@ impl TextureManager {
                 scene.active = None;
                 return;
             };
-            if let Some(Upgrade { image, level, cost }) = result {
-                let full = image.format == DdsFormat::Rgba8;
+            if let Some(Upgrade { image, level, cost, pool }) = result {
                 let bindings = self.substitute(device, queue, groups, here, names, image, level);
                 if !bindings.is_empty() {
                     let scene = self.upscale.scene.as_mut().unwrap();
-                    scene.remaining -= cost;
-                    if full {
-                        scene.rgba -= cost;
-                    }
-                    scene.live.push(Resident { bindings, cost, full });
+                    scene.budget.reserve(pool, cost);
+                    scene.live.push(Resident { bindings, cost, pool });
                 }
                 if !wait {
                     return;
@@ -512,22 +549,22 @@ mod tests {
     fn leaving_the_last_user_releases_a_shared_image_once() {
         let pair = || (Arc::new(1), Arc::new(2));
         let mut live = vec![
-            Resident { bindings: vec![pair(), pair()], cost: 5 * MIB, full: true },
-            Resident { bindings: vec![pair()], cost: 2 * MIB, full: false },
+            Resident { bindings: vec![pair(), pair()], cost: 5 * MIB, pool: Pool::Rgba },
+            Resident { bindings: vec![pair()], cost: 2 * MIB, pool: Pool::Bc1 },
         ];
-        let remaining = (121 * MIB, 59 * MIB);
+        let remaining = Budget { remaining: 121 * MIB, rgba: 59 * MIB, large: None };
         let single = Arc::as_ptr(&live[1].bindings[0].0);
-        assert_eq!(retain_near(&mut live, |p| if p == single { 1 } else { 2 }), remaining);
+        assert_eq!(retain_near(&mut live, false, |p| if p == single { 1 } else { 2 }), remaining);
         let first = Arc::as_ptr(&live[0].bindings[0].0);
-        assert_eq!(retain_near(&mut live, |p| usize::from(p != first)), remaining);
+        assert_eq!(retain_near(&mut live, false, |p| usize::from(p != first)), remaining);
         assert_eq!(live[0].bindings.len(), 1);
         let last = Arc::as_ptr(&live[0].bindings[0].0);
         let view = Arc::downgrade(&live[0].bindings[0].1);
-        assert_eq!(retain_near(&mut live, |p| usize::from(p != last)), (126 * MIB, 64 * MIB));
+        assert_eq!(retain_near(&mut live, false, |p| usize::from(p != last)), Budget { remaining: 126 * MIB, ..Budget::new(false) });
         assert!(view.upgrade().is_none());
         // Un second matériau approche. Repartir de la vue native avant
         // de substituer les deux liaisons au prix d'une seule chaîne.
-        assert_eq!(retain_near(&mut live, |_| 2), (BUDGET, BUDGET / 2));
+        assert_eq!(retain_near(&mut live, false, |_| 2), Budget::new(false));
         assert!(live.is_empty());
     }
 
@@ -540,8 +577,44 @@ mod tests {
         let expected = (0..=10).map(|i| 4 * (1 << (2 * i))).sum::<usize>();
         assert_eq!(full_cost(&image(512), expected), Some(expected));
         assert_eq!(full_cost(&image(512), expected - 1), None);
-        assert_eq!(full_cost(&image(1024), 128 * MIB), None);
+        assert_eq!(full_cost(&image(2048), 128 * MIB), None);
         assert_eq!(full_cost(&image(32), 0), None);
+    }
+
+    #[test]
+    fn large_rgba_never_displaces_small_or_compressed_images() {
+        let levels = (0..=10).map(|i| (1024 >> i, 1024 >> i, vec![])).collect();
+        let image = DdsImage::from_levels(DdsFormat::Bc1, levels, false);
+        let rectangle = |h| DdsImage::from_levels(DdsFormat::Bc1, vec![(1024, h, vec![])], false);
+        let base = Budget::new(false);
+        assert_eq!(base.direct(&image), (Pool::Large, None));
+        assert_eq!(base.direct(&rectangle(256)), (Pool::Rgba, Some(64 * MIB)));
+        let mut budget = Budget::new(true);
+        assert_eq!(budget.direct(&rectangle(512)), (Pool::Large, Some(LARGE_BUDGET)));
+        let bytes = 22_369_620; // 2048² jusqu'à 1²
+        for _ in 0..3 {
+            let (pool, room) = budget.direct(&image);
+            assert_eq!(full_cost(&image, room.unwrap()), Some(bytes));
+            budget.reserve(pool, bytes);
+        }
+        assert_eq!(budget.direct(&image), (Pool::Large, Some(4)));
+        assert_eq!(full_cost(&image, 4), None);
+        assert_eq!(budget.remaining, base.remaining);
+        assert_eq!(budget.rgba, base.rgba);
+        budget.reserve(Pool::Rgba, 64 * MIB);
+        budget.reserve(Pool::Bc1, 64 * MIB);
+        assert_eq!(budget, Budget { remaining: 0, rgba: 0, large: Some(4) });
+    }
+
+    #[test]
+    fn a_shared_large_image_returns_its_own_reservation() {
+        let pair = || (Arc::new(1), Arc::new(2));
+        let mut live = vec![Resident { bindings: vec![pair(), pair()], cost: 20 * MIB, pool: Pool::Large }];
+        let used = Budget { large: Some(44 * MIB), ..Budget::new(true) };
+        assert_eq!(retain_near(&mut live, true, |_| 2), used);
+        let first = Arc::as_ptr(&live[0].bindings[0].0);
+        assert_eq!(retain_near(&mut live, true, |p| usize::from(p != first)), used);
+        assert_eq!(retain_near(&mut live, true, |_| 0), Budget::new(true));
     }
 
     #[test]
@@ -551,7 +624,7 @@ mod tests {
         let mut image = DdsImage::from_levels(DdsFormat::Bc1, levels.into(), false);
         loader.clear(true);
         assert!(loader.scene.is_none());
-        loader.next_mib = Some(16);
+        loader.next = Some((16, false));
         loader.clear(false);
         assert!(loader.scene.is_none());
         loader.clear(true);
@@ -578,10 +651,14 @@ mod tests {
         // Les deux groupes gardent la même empreinte disque pour la diffuse.
         assert_eq!(old.pending["sol.dds"], old.pending["sol.dds|sol_n.dds"]);
         let (tx, rx) = mpsc::sync_channel(1);
-        let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, remaining: 0, rgba: 0 });
+        let token = Arc::new(Batch { source: Weak::new(), names: vec![], limit: 0, budget: old.budget });
         let live = Arc::downgrade(&token);
         old.active = Some((token, rx));
+        assert!(!loader.stale());
+        loader.next = Some((16, true));
+        assert!(loader.stale());
         loader.clear(true);
+        assert_eq!(loader.scene.as_ref().unwrap().budget, Budget::new(true));
         assert!(live.upgrade().is_none());
         assert!(tx.send((vec!["sol.dds".to_owned()], None)).is_err());
         assert!(loader.scene.unwrap().pending.is_empty());
