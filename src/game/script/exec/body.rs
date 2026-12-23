@@ -473,10 +473,12 @@ impl Machine {
         self.body.permanent.insert(code, value);
     }
 
-    /// CritChance est une valeur dérivée tant qu'un script ne l'a pas fixée.
+    /// Dans la sauvegarde, seule la correction des scripts s'ajoute à la Chance.
+    /// Un ModAV ne doit pas figer le bonus d'un vêtement ou d'une drogue.
     fn critical_base(&self, luck: f32) -> f32 {
         let setting = |name: &str, fallback| self.settings.get(name).copied().unwrap_or(fallback);
-        setting("favdcritluckbase", 0.) + setting("favdcritluckmult", 1.) * luck
+        let extra = self.player.values.get(&CRIT_CHANCE).copied().unwrap_or(0.);
+        setting("favdcritluckbase", 0.) + setting("favdcritluckmult", 1.) * luck + extra
     }
 
     /// Une caractéristique du joueur en ce moment. Le karma et l'expérience ont leur propre compteur.
@@ -486,10 +488,7 @@ impl Machine {
             23 => self.player.karma as f32,
             24 => self.player.xp as f32,
             AP => self.action_points(),
-            CRIT_CHANCE => {
-                let base = self.player.values.get(&code).copied().unwrap_or_else(|| self.critical_base(self.player_value(LUCK)));
-                base + self.modifiers().get(code)
-            }
+            CRIT_CHANCE => self.critical_base(self.player_value(LUCK)) + self.modifiers().get(code),
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
         }
     }
@@ -498,9 +497,10 @@ impl Machine {
         if LIMBS.contains(&code) {
             return 100.;
         }
-        self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or_else(|| {
-            if code == CRIT_CHANCE { self.critical_base(self.permanent(LUCK)) } else { 0. }
-        })
+        if code == CRIT_CHANCE {
+            return self.critical_base(self.permanent(LUCK));
+        }
+        self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or(0.0)
     }
 
     /// Un gain définitif sur la fiche, que le moteur y reporte.
@@ -765,9 +765,9 @@ impl Machine {
                 match func {
                     Func::SetAV | Func::ForceAV if code == AP => self.set_ap(num(1)),
                     Func::ModAV if code == AP => self.change(AP, num(1)),
-                    Func::ModAV if code == CRIT_CHANCE => {
-                        let base = self.permanent(code);
-                        self.set_actor_value(code, base + num(1));
+                    Func::SetAV | Func::ForceAV if code == CRIT_CHANCE => {
+                        let by = num(1) - self.permanent(code);
+                        *self.player.values.entry(code).or_default() += by;
                     }
                     Func::RestoreAV => self.change(code, num(1).abs()),
                     Func::DamageActorValue => self.change(code, -num(1).abs()),

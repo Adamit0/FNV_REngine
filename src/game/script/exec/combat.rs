@@ -898,9 +898,14 @@ mod tests {
         assert_eq!(m.permanent(14), 11.);
         assert_eq!(m.player_value(14), 13.);
         m.hit(TARGET, m.player_form(), GUN);
-        let saved = m.snapshot();
+        assert_eq!(m.permanent(14), 14.);
+        assert_eq!(m.player_value(14), 16.);
         let mut restored = fixture(npc(), "");
-        restored.restore(saved);
+        restored.settings.clone_from(&m.settings);
+        restored.restore(m.snapshot());
+        restored.set_permanent(11, 4.);
+        assert_eq!(restored.player_value(14), 16.);
+        restored.set_actor_value(11, 4.);
         assert_eq!(restored.player_value(14), 14.);
     }
 
