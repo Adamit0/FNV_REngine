@@ -62,6 +62,7 @@ pub mod point {
     pub const ATTACK_SPEED: u8 = 43;
     pub const RADIATION: u8 = 44;
     pub const THRESHOLD: u8 = 56;
+    pub const THROW_SPEED: u8 = 59;
 }
 
 /// Ce qui s'ajoute à la fiche, par numéro de caractéristique.

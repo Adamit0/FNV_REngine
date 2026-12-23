@@ -32,6 +32,7 @@ fn clip(m: &Mat4, [x, y, z]: [f32; 3]) -> [f32; 4] {
 }
 
 mod cost;
+pub(crate) mod flight;
 pub use cost::rounds;
 
 /// Ce que coûte une attaque avec l'arme en main, ou rien si le V.A.T.S. ne sait pas s'en servir.

@@ -162,6 +162,7 @@ mod tests {
         for (name, cost) in [("weapnvthrowingknife", 20.), ("weapnvthrowingspear", 24.)] {
             let form = esm.forms_by_name[name];
             assert_eq!(esm.weapons[&form].anim_type, 13);
+            assert!(esm.projectiles.contains_key(&esm.weapons[&form].projectile), "{name}");
             m.give(form, 1);
             m.equip_weapon(form);
             let budget = Budget::for_weapon(&esm, &mut m, 80.).unwrap();

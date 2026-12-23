@@ -1172,6 +1172,22 @@ fn parse_item(sig: &[u8], body: &[u8]) -> Option<Item> {
     Some(Item { kind, value, weight: weight.max(0.0) })
 }
 
+/// Les trois champs de PROJ.DATA qui déterminent la portée d'un lancer.
+/// La gravité est un facteur de celle du monde, la vitesse en unités du jeu par seconde.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Projectile {
+    pub gravity: f32,
+    pub speed: f32,
+    pub range: f32,
+}
+
+fn parse_projectile(body: &[u8]) -> Option<Projectile> {
+    let data = subrecord(body, b"DATA").filter(|data| data.len() >= 16)?;
+    let (gravity, speed, range) = (f32_at(data, 4), f32_at(data, 8), f32_at(data, 12));
+    (gravity.is_finite() && gravity >= 0. && speed.is_finite() && speed > 0. && range.is_finite() && range >= 0.)
+        .then_some(Projectile { gravity, speed, range })
+}
+
 /// Ce qu'une arme dit de son tir.
 ///
 /// Relevé sur `WeapNV9mmPistol` et `WeapNVVarmintRifle`, dont on connaît les chiffres du jeu :
@@ -1214,6 +1230,8 @@ pub struct Weapon {
     pub embedded: bool,
     /// Tirs par seconde au plus (`DNAM`+88) : 3,125 pour le pistolet 9 mm.
     pub shots_per_second: f32,
+    /// FormID du projectile (`DNAM`+36), distinct du nombre de projectiles.
+    pub projectile: u32,
     /// Projectiles par tir (`DNAM`+42) : plus d'un pour un fusil à pompe.
     pub projectiles: u32,
     /// Dispersion minimale, en degrés (`DNAM`+16).
@@ -1286,6 +1304,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         automatic: byte(dnam, 12) & 0x02 != 0,
         embedded: byte(dnam, 12) & 0x20 != 0,
         shots_per_second: float(88),
+        projectile: if dnam.len() >= 40 { u32_at(dnam, 36) } else { 0 },
         projectiles: (byte(dnam, 42) as u32).max(1),
         min_spread: float(16),
         hip_spread: float(20).clamp(0.0, 90.0),
@@ -1695,6 +1714,8 @@ pub struct EsmContents {
     /// Ce que les armes (`WEAP`) disent de leur tir, par FormID. Leur prix et leur poids sont
     /// dans [`EsmContents::items`], comme ceux de tout objet.
     pub weapons: HashMap<u32, Weapon>,
+    /// Paramètres de vol par FormID du projectile.
+    pub projectiles: HashMap<u32, Projectile>,
     /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
     pub body_parts: HashMap<u32, Vec<vats::Part>>,
     /// Les styles de combat (`CSTY`), par FormID.
@@ -3092,6 +3113,9 @@ fn parse_sources(
                 }
                 if sig == b"NOTE" {
                     stores.notes.insert(form_id);
+                }
+                if sig == b"PROJ" && let Some(projectile) = parse_projectile(body) {
+                    out.projectiles.insert(form_id, projectile);
                 }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));
@@ -4538,6 +4562,39 @@ mod tests {
         out.extend_from_slice(&form_id.to_le_bytes());
         out.extend_from_slice(&[0u8; 8]); // VCS + version
         out.extend_from_slice(body);
+    }
+
+    #[test]
+    fn a_weapon_names_its_projectile_even_if_it_comes_later() {
+        let mut file = Vec::new();
+        let mut gun = Vec::new();
+        let mut dnam = [0u8; 43];
+        dnam[0] = 13;
+        dnam[36..40].copy_from_slice(&9u32.to_le_bytes());
+        dnam[42] = 2;
+        push_subrecord(&mut gun, b"DNAM", &dnam);
+        push_record(&mut file, b"WEAP", 7, 0, &gun);
+        let mut body = Vec::new();
+        let mut data = [0u8; 16];
+        data[4..8].copy_from_slice(&0.5f32.to_le_bytes());
+        data[8..12].copy_from_slice(&1200f32.to_le_bytes());
+        data[12..].copy_from_slice(&8000f32.to_le_bytes());
+        push_subrecord(&mut body, b"DATA", &data);
+        push_record(&mut file, b"PROJ", 9, 0, &body);
+        let esm = parse_groups(&file, None);
+        let w = &esm.weapons[&7];
+        assert_eq!((w.projectile, w.projectiles), (9, 2));
+        assert_eq!(esm.projectiles[&w.projectile], Projectile { gravity: 0.5, speed: 1200., range: 8000. });
+
+        for bad in [&data[..15], &[0u8; 16][..]] {
+            let mut body = Vec::new();
+            push_subrecord(&mut body, b"DATA", bad);
+            assert_eq!(parse_projectile(&body), None);
+        }
+        data[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"DATA", &data);
+        assert_eq!(parse_projectile(&body), None);
     }
 
     /// Un GRUP dont on fournit déjà le contenu sérialisé.
