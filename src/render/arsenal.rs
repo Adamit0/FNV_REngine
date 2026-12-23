@@ -33,6 +33,9 @@ pub(super) struct Kit {
     muzzle: Option<(usize, [f32; 3])>,
     /// Les gestes d'attaque : un seul pour une arme à feu, plusieurs coups de près.
     attacks: Vec<Arc<Clip>>,
+    /// Le geste de rechargement, et celui qui ouvre l'arme quand on la remplit cartouche par cartouche.
+    reload: Option<Arc<Clip>>,
+    open: Option<Arc<Clip>>,
 }
 
 /// L'arme qu'un habitant tient en ce moment.
@@ -143,6 +146,25 @@ impl Cast {
         Some(swing)
     }
 
+    /// Lui fait ouvrir son arme pour la remplir. `None` si elle se recharge d'un seul geste.
+    pub fn open_breech(&mut self, reference: u32) -> Option<f32> {
+        self.handle(reference, |kit| kit.open.clone())
+    }
+
+    /// Lui fait recharger son arme, ou y glisser une cartouche.
+    pub fn load(&mut self, reference: u32) -> Option<f32> {
+        self.handle(reference, |kit| kit.reload.clone())
+    }
+
+    /// Joue un geste de son arme, et rend sa durée.
+    fn handle(&mut self, reference: u32, which: impl Fn(&Kit) -> Option<Arc<Clip>>) -> Option<f32> {
+        let person = self.resident(reference)?;
+        let clip = which(&self.drawn.get(&person)?.kit)?;
+        let time = clip.animation.duration();
+        self.animators.get_mut(person)?.0.perform(clip);
+        Some(time)
+    }
+
     /// La bouche de son arme dans le monde, s'il en tient une à feu et qu'il est en scène.
     pub fn muzzle(&self, reference: u32) -> Option<[f32; 3]> {
         self.muzzles.iter().find(|(id, _)| *id == reference).map(|(_, point)| *point)
@@ -173,6 +195,12 @@ impl Cast {
         let code = record.map_or(255, |w| w.attack_anim);
         let attacks: Vec<Arc<Clip>> =
             animator::read_attacks(vfs, &rig.skeleton, &rig.folder, stance, code).into_iter().map(Arc::new).collect();
+        let stem = record.filter(|_| stance.shoots()).map(|w| format!(r"{}\{}reload{}", rig.folder, stance.prefix(), reload_letter(w.reload_anim)));
+        let gesture = |tail: &str| {
+            let path = format!("{}{tail}.kf", stem.as_ref()?);
+            animator::read_clip(vfs, &rig.skeleton, &path).map(Arc::new)
+        };
+        let (reload, open) = (gesture(""), gesture("start"));
         let model = weapon_model(contents, weapon).filter(|_| record.is_some_and(|w| !w.embedded));
         let mut pieces = match &model {
             Some(path) => weapon_parts(renderer, vfs, contents, rig, rank, path),
@@ -187,18 +215,28 @@ impl Cast {
             false => None,
         };
         println!(
-            "[Combat] {} : {} pièce(s), {} geste(s) d'attaque ({}).",
+            "[Combat] {} : {} pièce(s), {} geste(s) d'attaque, rechargement {:.2} s ({}).",
             model.as_deref().unwrap_or("sans arme à montrer"),
             pieces.len(),
             attacks.len(),
+            reload.as_ref().map_or(0.0, |clip| clip.animation.duration()),
             rig.folder,
         );
         let first = self.parts.len();
         // La scène des visages tient un rang par morceau : une arme n'a pas d'expression.
         self.faces.parts.extend(pieces.iter().map(|_| None));
         self.parts.extend(pieces);
-        Kit { weapon, stance, parts: (first..self.parts.len()).collect(), muzzle, attacks }
+        Kit { weapon, stance, parts: (first..self.parts.len()).collect(), muzzle, attacks, reload, open }
     }
+}
+
+/// La lettre d'une séquence de rechargement (`DNAM`+15) : de `ReloadA` à `ReloadS`, puis `ReloadW` à
+/// `ReloadZ`, comme dans les définitions de xEdit. Les fichiers le confirment : 20, 21 et 22, les seuls
+/// codes au-delà de 16, sont le .357, le fusil à pompe et le trail carbine, et seuls `x`, `y` et `z` ont
+/// un geste d'ouverture.
+fn reload_letter(code: u8) -> char {
+    let code = if code > 18 { code.saturating_add(3) } else { code };
+    char::from(b'a' + code.min(25))
 }
 
 /// Les pièces de l'arme de `animator` sont à montrer : sortie, ou en train de l'être.
@@ -307,6 +345,11 @@ pub(in crate::render) fn cutout(material: &nif::NifMaterial, soft: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revolver_reloads_with_the_sequence_that_has_an_opening() {
+        assert_eq!([0, 12, 18, 19, 20, 22, 255].map(reload_letter), ['a', 'm', 's', 'w', 'x', 'z', 'z']);
+    }
 
     #[test]
     fn the_muzzle_is_the_middle_of_the_far_end() {

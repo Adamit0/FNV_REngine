@@ -61,7 +61,8 @@ pub enum RunOn {
     LinkedReference,
 }
 
-/// Une condition (`CTDA`, 28 octets).
+/// Une condition (`CTDA`, 28 octets ; 20 pour les 123 plus anciennes, qui ne disent pas sur qui elles
+/// portent).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Condition {
     pub compare: Compare,
@@ -79,8 +80,12 @@ const CTDA_OR: u8 = 0x01;
 const CTDA_GLOBAL: u8 = 0x04;
 
 /// Décode une condition, ou rien si le bloc est trop court.
+///
+/// Les vieilles conditions de vingt octets comptent autant que les autres : ce sont elles qui réservent
+/// au joueur les gestes de `1stPersonHitReactions`. Écartées, elles les ouvraient à tout le monde, et un
+/// ennemi touché à la jambe jouait la séquence d'une caméra, le bassin au ras du sol.
 pub fn parse_condition(data: &[u8]) -> Option<Condition> {
-    if data.len() < 24 {
+    if data.len() < 20 {
         return None;
     }
     let head = data[0];
@@ -97,7 +102,7 @@ pub fn parse_condition(data: &[u8]) -> Option<Condition> {
         false => Operand::Number(f32_at(data, 4)),
     };
     let reference = data.get(24..28).map_or(0, |_| u32_at(data, 24));
-    let run_on = match u32_at(data, 20) {
+    let run_on = match data.get(20..24).map_or(0, |_| u32_at(data, 20)) {
         1 => RunOn::Target,
         2 => RunOn::Reference(reference),
         3 => RunOn::CombatTarget,
@@ -390,6 +395,10 @@ mod tests {
         assert_eq!(c.run_on, RunOn::Target);
         assert_eq!(c.operand, Operand::Number(115.0));
         assert!(!c.or);
+        // La même, comme les écrivaient les premières versions de l'éditeur.
+        let old = parse_condition(&ctda(4 << 5, 115.0, 58, 0x104c1c)[..20]).unwrap();
+        assert_eq!(old, Condition { run_on: RunOn::Subject, ..c });
+        assert_eq!(parse_condition(&[0; 19]), None);
     }
 
     #[test]

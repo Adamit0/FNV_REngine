@@ -140,6 +140,16 @@ impl Machine {
         }
     }
 
+    /// Son courage (`AIDT`+1), de 0 à 4. Moyen pour qui n'en dit rien.
+    pub(crate) fn confidence(&self, form: u32) -> u8 {
+        self.facts_of(form).map_or(2, |facts| facts.confidence)
+    }
+
+    /// Les points de vie qui restent à cet habitant.
+    pub(crate) fn health_left(&self, form: u32) -> f32 {
+        self.health_value(form, false)
+    }
+
     pub(crate) fn health_fraction(&self, form: u32) -> f32 {
         match self.max_health(form) {
             Some(max) if max > 0. => (self.health_value(form, false) / max).clamp(0., 1.),

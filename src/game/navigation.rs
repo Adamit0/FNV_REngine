@@ -435,6 +435,45 @@ impl Navigation {
         None
     }
 
+    /// Les endroits qu'on rejoint depuis `from` en marchant au plus `span` unités, par des triangles que
+    /// `open` accepte : le centre de chacun et la longueur du trajet, à vue de triangles.
+    pub fn within(&self, from: [f32; 3], span: f32, open: impl Fn([f32; 3]) -> bool) -> Vec<(u32, [f32; 3], f32)> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        /// Deux mille unités autour de soi en comptent quelques centaines dans la plupart des lieux.
+        const BUDGET: usize = 1_500;
+
+        let Some(start) = self.locate(from) else { return Vec::new() };
+        let mut best: HashMap<u32, f32> = HashMap::from([(start, 0.0)]);
+        let mut queue = BinaryHeap::from([(Reverse(0u32), start)]);
+        let mut found = Vec::new();
+        let mut done = std::collections::HashSet::new();
+        while let Some((_, triangle)) = queue.pop() {
+            if !done.insert(triangle) {
+                continue;
+            }
+            if done.len() > BUDGET {
+                break;
+            }
+            let spent = best[&triangle];
+            let here = if triangle == start { from } else { self.centre(&self.triangles[triangle as usize]) };
+            if triangle != start {
+                found.push((triangle, here, spent));
+            }
+            for next in self.ways_out(triangle).collect::<Vec<_>>() {
+                let there = self.centre(&self.triangles[next as usize]);
+                let cost = spent + distance(here, there);
+                if cost > span || best.get(&next).is_some_and(|&known| known <= cost) || !open(there) {
+                    continue;
+                }
+                best.insert(next, cost);
+                queue.push((Reverse(cost as u32), next));
+            }
+        }
+        found
+    }
+
     /// Tire un fil tendu à travers la suite de triangles : l'algorithme de l'entonnoir.
     ///
     /// Sans lui, le chemin passe par le milieu de chaque arête traversée et le personnage zigzague

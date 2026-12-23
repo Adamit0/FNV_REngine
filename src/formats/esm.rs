@@ -25,6 +25,8 @@ use std::io::Read;
 use std::{io, path::Path};
 use std::sync::Arc;
 
+pub mod combat_style;
+pub mod cover;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
@@ -951,6 +953,10 @@ pub struct Actor {
     pub karma: f32,
     /// À qui il prête main-forte (`AIDT`, octet 14) : 0 personne, 1 ses alliés, 2 ses amis aussi.
     pub assistance: u8,
+    /// Son courage (`AIDT`+1), de 0 — il fuit — à 4 — il ne fuit jamais.
+    pub confidence: u8,
+    /// Comment il se bat (`ZNAM`, un `CSTY`), ou 0.
+    pub combat_style: u32,
 }
 
 /// Ce qu'une faction change à un crime commis contre ses membres.
@@ -1188,6 +1194,12 @@ pub struct Weapon {
     pub vats_cost: Option<f32>,
     /// Portée au-delà de laquelle les dégâts tombent (`DNAM`+48), en unités du jeu.
     pub max_range: f32,
+    /// En deçà, un habitant recule plutôt que de tirer à bout portant (`DNAM`+44) : 256 pour le
+    /// pistolet 9 mm, 768 pour le fusil de service.
+    pub min_range: f32,
+    /// Les habitants y épuisent leurs munitions (`DNAM`+56, bit 1) : les lance-grenades, la dynamite. Les
+    /// autres armes n'en manquent jamais dans leurs mains.
+    pub spends_ammo: bool,
     /// Durée du rechargement, en secondes (`DNAM`+92).
     pub reload_time: f32,
     /// Le bruit du tir entendu par le tireur (`XNAM`), puis par les autres (premier `SNAM`).
@@ -1242,6 +1254,8 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         min_spread: float(16),
         hip_spread: float(20).clamp(0.0, 90.0),
         max_range: float(48),
+        min_range: float(44),
+        spends_ammo: byte(dnam, 56) & 2 != 0,
         reload_time: float(92),
         sound_2d: form(b"XNAM"),
         sound_3d: form(b"SNAM"),
@@ -1643,6 +1657,8 @@ pub struct EsmContents {
     pub weapons: HashMap<u32, Weapon>,
     /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
     pub body_parts: HashMap<u32, Vec<vats::Part>>,
+    /// Les styles de combat (`CSTY`), par FormID.
+    pub combat_styles: HashMap<u32, combat_style::CombatStyle>,
     /// Météos (`WTHR`) indexées par FormID.
     pub weathers: HashMap<u32, Weather>,
     /// Climats (`CLMT`) indexés par FormID.
@@ -1691,10 +1707,17 @@ pub struct EsmContents {
     pub action_texts: HashMap<u32, String>,
     /// Listes de niveau (`LVLI`), indexées par FormID.
     pub leveled_items: HashMap<u32, Vec<LeveledEntry>>,
+    /// Celles qui donnent toutes leurs entrées (`LVLF`, bit 2) : l'arme avec ses munitions, la tenue
+    /// avec son casque.
+    pub leveled_sets: HashSet<u32>,
+    /// Celles qui peuvent ne rien donner, et les chances sur cent que cela arrive (`LVLD`).
+    pub leveled_misses: HashMap<u32, u8>,
     /// Paquets d'IA (`PACK`), indexés par FormID.
     pub packages: HashMap<u32, Package>,
     /// Maillages de navigation (`NAVM`) des cellules extérieures, dans l'ordre du fichier.
     pub nav_meshes: Vec<NavMesh>,
+    /// Les abris que ces maillages signalent.
+    pub covers: cover::Covers,
     /// Coiffures (`HAIR`), indexées par FormID.
     pub hairs: HashMap<u32, Hair>,
     /// Yeux (`EYES`) : FormID -> texture de l'iris.
@@ -2026,6 +2049,8 @@ impl EsmContents {
             if inherit & 0x10 != 0 {
                 resolved.aggression = parent.aggression;
                 resolved.assistance = parent.assistance;
+                resolved.confidence = parent.confidence;
+                resolved.combat_style = parent.combat_style;
             }
             if inherit & 0x04 != 0 {
                 resolved.factions.clone_from(&parent.factions);
@@ -2160,6 +2185,20 @@ impl EsmContents {
         // Le tirage est mêlé à l'identité de la liste : un même personnage ne prend donc pas la
         // même branche dans deux listes différentes, et sert aussi de graine à l'étage suivant.
         let draw = shuffle(seed ^ item);
+        // `Raider2WeaponGunBackup25` ne donne son pistolet de secours qu'une fois sur quatre.
+        let miss = self.leveled_misses.get(&item).copied().unwrap_or(0);
+        if shuffle(draw ^ item) % 100 < u32::from(miss) {
+            return;
+        }
+        // Un pillard tient son fusil de `WithAmmoNVCaravanShotgunLoot`, qui range à côté trois sortes
+        // de munitions : n'en prendre qu'une entrée le désarmerait trois fois sur quatre.
+        if self.leveled_sets.contains(&item) {
+            let floor = entries.iter().map(|e| e.level).min();
+            for entry in entries.iter().filter(|e| Some(e.level) == floor) {
+                self.unroll_into(entry.item, draw, depth + 1, found);
+            }
+            return;
+        }
         let Some(picked) = lowest_entry(entries, draw) else { return };
         self.unroll_into(picked, draw, depth + 1, found);
     }
@@ -2632,7 +2671,14 @@ fn parse_sources(
             }
 
             b"LVLI" => {
-                stores.lists.insert(form_id, stores::LootList::parse(body));
+                let list = stores::LootList::parse(body);
+                if list.gives_all() {
+                    out.leveled_sets.insert(form_id);
+                }
+                if list.chance_none > 0 {
+                    out.leveled_misses.insert(form_id, list.chance_none);
+                }
+                stores.lists.insert(form_id, list);
                 out.leveled_items.insert(form_id, parse_leveled_list(body));
             }
             b"LVLN" | b"LVLC" => {
@@ -2712,6 +2758,7 @@ fn parse_sources(
             b"NAVM" if worldspace != 0 || in_interior => {
                 if let Some(mesh) = parse_nav_mesh(body, worldspace, cell_coords) {
                     out.nav_meshes.push(mesh);
+                    out.covers.read(body, worldspace);
                 }
             }
 
@@ -2738,6 +2785,11 @@ fn parse_sources(
             // `match` ne saurait pas faire.
             b"BPTD" => {
                 out.body_parts.insert(form_id, vats::read(body));
+            }
+            b"CSTY" => {
+                if let Some(style) = combat_style::CombatStyle::read(body) {
+                    out.combat_styles.insert(form_id, style);
+                }
             }
             b"NPC_" | b"CREA" => {
                 out.actors.insert(form_id, parse_actor(body, sig == b"CREA"));
@@ -3687,6 +3739,8 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
         class: u32_subrecord(body, b"CNAM").unwrap_or(0),
         karma: subrecord(body, b"ACBS").filter(|d| d.len() >= 20).map_or(0.0, |d| f32_at(d, 16)),
         assistance: subrecord(body, b"AIDT").and_then(|d| d.get(14)).copied().unwrap_or(0),
+        confidence: subrecord(body, b"AIDT").and_then(|d| d.get(1)).copied().unwrap_or(2),
+        combat_style: u32_subrecord(body, b"ZNAM").unwrap_or(0),
     }
 }
 
@@ -3910,7 +3964,7 @@ fn parse_package(body: &[u8]) -> Package {
 ///
 /// `DATA` annonce les comptes, `NVVX` porte les sommets par douze octets et `NVTR` les triangles
 /// par seize : trois rangs de sommet, trois rangs de triangle voisin, puis quatre octets de
-/// drapeaux (couvert, eau, porte) dont on n'a pas l'usage. Les comptes annoncés sont vérifiés
+/// drapeaux (couvert, eau, porte) dont seul le couvert sert, voir [`cover`]. Les comptes annoncés sont vérifiés
 /// contre la taille réelle des tableaux plutôt que crus sur parole.
 fn parse_nav_mesh(body: &[u8], worldspace: u32, grid: Option<(i32, i32)>) -> Option<NavMesh> {
     const VERTEX: usize = 12;
@@ -4850,6 +4904,31 @@ mod tests {
             worn.iter().any(|t| t == &[0xAA]) && worn.iter().any(|t| t == &[0xBB]),
             "deux figurants différents ne doivent pas porter tous la même chose : {worn:x?}"
         );
+    }
+
+    /// Le fusil d'un pillard et ses cartouches sont dans la même liste, qui donne tout.
+    #[test]
+    fn a_list_that_gives_everything_keeps_the_gun_with_its_rounds() {
+        let mut f = Vec::new();
+        leveled_list(&mut f, 0x100, &[(1, 0xAA), (1, 0xBB), (1, 0xCC)]);
+        let mut contents = parse_groups(&f, None);
+        assert_eq!(contents.unroll_item(0x100, 5).len(), 1);
+        contents.leveled_sets.insert(0x100);
+        assert_eq!(contents.unroll_item(0x100, 5), [0xAA, 0xBB, 0xCC]);
+        // Trois fois sur quatre, celle-ci ne donne rien.
+        contents.leveled_misses.insert(0x100, 75);
+        let given = (0..1000).filter(|&seed| !contents.unroll_item(0x100, seed * 77).is_empty()).count();
+        assert!((200..300).contains(&given), "{given}");
+    }
+
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_fiends_all_carry_their_guns() {
+        let esm = load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        for seed in 0..100 {
+            let found = esm.unroll_item(esm.forms_by_name["fiend2weapongunnv"], seed);
+            assert!(found.iter().any(|item| esm.weapons.contains_key(item)), "{seed} : {found:x?}");
+        }
     }
 
     /// Rien n'empêche un plugin de refermer une liste sur elle-même. Le déroulé doit s'arrêter,

@@ -21,6 +21,7 @@ use crate::game::script::Limp;
 pub use posts::Post;
 use posts::Watch;
 
+pub mod footwork;
 mod posts;
 
 /// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
@@ -345,6 +346,11 @@ pub struct Person {
     hunting: Option<[f32; 3]>,
     /// L'allure de cette poursuite, en unités par seconde.
     hunt_pace: f32,
+    /// Par où il la mène.
+    drive: footwork::Drive,
+    /// L'écart entre son pas et son regard, en radians, la gauche en plus : nul quand il marche droit
+    /// devant lui.
+    pub drift: f32,
     /// Il s'est arrêté pour parler à quelqu'un.
     meeting: Option<Meeting>,
     /// Le repère où il se tient, ou celui où il va.
@@ -393,6 +399,8 @@ impl Person {
             seed,
             hunting: None,
             hunt_pace: 0.0,
+            drive: footwork::Drive::default(),
+            drift: 0.0,
             meeting: None,
             watch: None,
             halted: false,
@@ -997,15 +1005,19 @@ impl Crowd {
         who.meeting = None;
         who.hunting = goal;
         who.hunt_pace = pace;
+        who.drive.stop_facing();
+        who.drift = 0.0;
         if goal.is_none() {
             who.speed = 0.0;
         }
         true
     }
 
-    /// Le fait quitter la place où il s'est assis de lui-même. Celui qu'un script a assis y reste.
+    /// Lui fait laisser là son occupation pour se battre : sa place assise, son repère, sa ronde.
+    /// Celui qu'un script a assis y reste. Un fumeur attaqué à son repère se remettait sans cesse
+    /// dans l'axe du mur, le dos à son agresseur.
     pub fn rise(&mut self, number: usize) {
-        if self.people[number].sitting.is_some_and(|s| s.stay.is_finite()) {
+        if self.people[number].sitting.is_none_or(|s| s.stay.is_finite()) {
             self.release(number);
             self.people[number].direct(Errand::Still);
         }
@@ -1064,6 +1076,7 @@ impl Crowd {
         let hour = self.hour;
         let Some(who) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else { return };
         who.hunting = None;
+        who.drift = 0.0;
         if std::mem::take(&mut who.ordered) {
             who.doing = usize::MAX;
             who.errand = Errand::Still;
@@ -1316,7 +1329,7 @@ impl Crowd {
             }
             if let Some(goal) = self.people[number].hunting {
                 let person = &mut self.people[number];
-                person.hunt(nav, goal, person.hunt_pace, dt);
+                person.pursue(nav, goal, dt);
                 walking += person.is_walking() as usize;
                 continue;
             }

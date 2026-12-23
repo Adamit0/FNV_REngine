@@ -81,6 +81,7 @@ pub struct ActorFacts {
     pub(super) own_karma: f32,
     /// À qui il prête main-forte : 0 personne, 1 ses alliés, 2 ses amis aussi.
     pub(super) assistance: u8,
+    pub(super) confidence: u8,
     /// Le seuil de dégâts de ce qu'il porte, voir `EsmContents::worn_threshold`.
     pub(super) threshold: f32,
 }
@@ -160,6 +161,7 @@ impl Talk {
                         karma: actor.karma,
                         own_karma: esm.actors[&base].karma,
                         assistance: actor.assistance,
+                        confidence: actor.confidence,
                         threshold,
                     },
                 ))

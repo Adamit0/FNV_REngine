@@ -30,6 +30,8 @@ pub(crate) use acting::Idler;
 pub(super) mod arsenal;
 #[path = "corpse.rs"]
 pub(super) mod corpse;
+#[path = "footwork.rs"]
+mod footwork;
 
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
@@ -1468,8 +1470,9 @@ impl Cast {
     /// Fait avancer ce que joue chaque habitant en scène, d'après ce que l'IA vient de lui faire
     /// faire.
     ///
-    /// Les habitants marchent toujours droit devant eux — l'IA les tourne vers leur prochain
-    /// point avant de les faire avancer —, donc le cap du pas est nul. Le pivot se lit sur la
+    /// Les habitants marchent droit devant eux — l'IA les tourne vers leur prochain point avant de les
+    /// faire avancer —, sauf au combat, où ils gardent l'adversaire en face : le cap du pas est alors
+    /// l'écart entre les deux ([`people::Person::drift`]). Le pivot se lit sur la
     /// variation du lacet d'une image à l'autre. Le lacet des références tourne dans le sens des
     /// aiguilles d'une montre vu d'en haut : un lacet qui croît est un tour vers la droite.
     fn step_animators(&mut self, eye: [f32; 3], dt: f32) {
@@ -1498,7 +1501,7 @@ impl Cast {
             let turned = (who.yaw - *last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             *last = who.yaw;
-            let motion = animator::Motion { speed: who.speed, heading: 0.0, turn: -turned / dt };
+            let motion = animator::Motion { speed: who.speed, heading: who.drift, turn: -turned / dt };
             let footfall = animator.step(&rig.moves, build, motion, dt);
             // L'arme vient d'être sortie, ou finit d'être rangée : ses pièces changent.
             if self.drawn.get(&person).is_some_and(|drawn| drawn.shown != animator.holding()) {
