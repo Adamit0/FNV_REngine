@@ -8,7 +8,7 @@ const STEPS: i32 = 20;
 const BEAM_STEPS: i32 = 8;
 /// Poussière du désert et d'une pièce, par unité de longueur.
 const DUST: f32 = 0.000011;
-const ROOM_DUST: f32 = 0.0009;
+const ROOM_DUST: f32 = 0.00055;
 
 /// Un point du ciel ou d'une rue : le soleil y arrive-t-il ? Un seul prélèvement, le bruit et
 /// l'accumulation des images font le reste.

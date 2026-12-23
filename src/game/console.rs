@@ -97,6 +97,8 @@ pub enum Cmd {
     Lissage(bool),
     Rebonds(bool),
     Rayons(bool),
+    /// `tm` : montrer ou cacher l'interface, comme dans le jeu.
+    ToggleMenus,
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
     Ciel(SkyMode),
@@ -513,6 +515,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez rebonds on ou rebonds off.".into()),
         },
 
+        "tm" | "togglemenus" => Ok(Cmd::ToggleMenus),
+
         "rayons" | "air" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rayons(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rayons(false)),
@@ -620,6 +624,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
+    ("tm", "cacher ou montrer l'interface, pour une photo"),
     ("rayons on|off", "rayons de soleil et faisceaux dans l'air"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
@@ -983,6 +988,7 @@ mod tests {
         assert!(parse("lissage").is_err());
         assert_eq!(parse("rebonds off"), Ok(Cmd::Rebonds(false)));
         assert_eq!(parse("rayons ON"), Ok(Cmd::Rayons(true)));
+        assert_eq!(parse("TM"), Ok(Cmd::ToggleMenus));
     }
 
     #[test]

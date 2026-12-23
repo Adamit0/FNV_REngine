@@ -53,6 +53,47 @@ pub struct Grade {
     pub brightness: f32,
 }
 
+/// L'étalonnage d'un lieu (`IMGS`), que chaque pièce désigne par son `XCIM`.
+///
+/// 320 des 388 pièces du jeu en portent un. Celui du Prospector Saloon, `ShackInteriorWaste01`,
+/// retire 18 % de saturation et teinte l'image à 40 % d'un ambre (1 ; 0,71 ; 0,27) : c'est lui qui
+/// jaunit ses vitres blanches et brunit son bois.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub saturation: f32,
+    /// Le gris autour duquel le contraste s'ouvre.
+    pub middle: f32,
+    pub contrast: f32,
+    pub brightness: f32,
+    pub tint: [f32; 4],
+}
+
+impl Look {
+    /// `DNAM` n'est qu'une suite de flottants. Ses versions de 33 et 37 valeurs rangent la couleur à
+    /// partir de la vingt-cinquième ; celle de 38 a gagné un réglage plus haut, qui la décale d'un.
+    pub fn read(body: &[u8]) -> Option<Self> {
+        let data = subrecords(body).find(|(sig, _)| *sig == *b"DNAM")?.1;
+        let first = match data.len() / 4 {
+            33 | 37 => 24,
+            38 => 25,
+            _ => return None,
+        };
+        let at = |i: usize| f32_at(data, (first + i) * 4);
+        let values: [f32; 8] = std::array::from_fn(at);
+        if !values.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let [saturation, middle, contrast, brightness, r, g, b, tint] = values;
+        Some(Self {
+            saturation: saturation.clamp(0.0, 3.0),
+            middle: middle.clamp(0.0, 1.0),
+            contrast: contrast.clamp(0.0, 3.0),
+            brightness: brightness.clamp(0.0, 3.0),
+            tint: [r, g, b, tint].map(|v| v.clamp(0.0, 1.0)),
+        })
+    }
+}
+
 impl Default for Grade {
     fn default() -> Self {
         Self {
@@ -94,7 +135,7 @@ impl Grade {
 }
 
 /// Un voile par-dessus un autre.
-fn over(under: [f32; 4], above: [f32; 4]) -> [f32; 4] {
+pub fn over(under: [f32; 4], above: [f32; 4]) -> [f32; 4] {
     let alpha = above[3] + under[3] * (1.0 - above[3]);
     if alpha <= 0.0 {
         return [above[0], above[1], above[2], 0.0];
@@ -190,6 +231,31 @@ mod tests {
 
     fn keys(values: &[f32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// Les trois tailles de `DNAM` du jeu : la plus longue décale la couleur d'une valeur.
+    #[test]
+    fn a_room_look_is_found_in_every_size_of_record() {
+        let color = [0.82, 0.07, 1.05, 1.1, 1.0, 0.71, 0.27, 0.4];
+        for (count, first) in [(33, 24), (37, 24), (38, 25)] {
+            let mut values = vec![9.0f32; count];
+            values[first..first + 8].copy_from_slice(&color);
+            let look = Look::read(&body(&[(b"DNAM", keys(&values))])).unwrap();
+            assert_eq!((look.saturation, look.middle, look.contrast, look.brightness), (0.82, 0.07, 1.05, 1.1));
+            assert_eq!(look.tint, [1.0, 0.71, 0.27, 0.4]);
+        }
+        assert!(Look::read(&body(&[(b"DNAM", keys(&[1.0; 12]))])).is_none(), "une taille inconnue ne se devine pas");
+    }
+
+    #[test]
+    #[ignore = "nécessite les données du jeu"]
+    fn the_saloon_is_amber() {
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let esm = crate::formats::esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
+        let graded = esm.interiors.values().filter(|room| esm.looks.contains_key(&room.look)).count();
+        assert!(graded >= 320, "{graded} pièces étalonnées");
+        let saloon = esm.interiors.values().find(|room| room.editor_id == "GSProspectorSaloonInterior").unwrap();
+        assert_eq!(esm.looks[&saloon.look].tint.map(|v| (v * 100.0).round()), [100.0, 71.0, 27.0, 40.0]);
     }
 
     fn body(parts: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {

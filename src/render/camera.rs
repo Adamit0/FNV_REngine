@@ -205,7 +205,7 @@ pub struct FrameUniform {
     /// du jour derrière les fenêtres du fond. Voir `render::windows`.
     pub opening: [f32; 4],
     /// Les effets d'image des scripts : `[flou, vision double, flou radial, 1 s'il y en a]`, la
-    /// teinte, le voile, puis `[saturation, contraste, luminosité, 0]`. Voir [`Self::set_grade`].
+    /// teinte, le voile, puis `[saturation, contraste, luminosité, pivot du contraste]`. Voir [`Self::set_grade`].
     pub grade: [[f32; 4]; 4],
     /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme).
     pub materials: [f32; 4],
@@ -325,18 +325,29 @@ impl FrameUniform {
     /// L'éclat est modéré. Le jeu bornait la luminance avant de l'écrire dans une image à 8 bits ;
     /// ici rien ne la borne, et l'effort pour se redresser — luminosité × 2,7, contraste × 2,
     /// luminance × 2, halo × 3, tout ensemble — blanchissait l'écran pendant quatre secondes.
-    pub fn set_grade(&mut self, grade: &esm::image::Grade) {
-        if grade.is_plain() {
+    ///
+    /// L'étalonnage de la pièce passe tel quel : il tient déjà entre 0,8 et 1,2, et l'effet d'un
+    /// script se pose par-dessus.
+    pub fn set_grade(&mut self, grade: &esm::image::Grade, look: Option<&esm::image::Look>) {
+        if grade.is_plain() && look.is_none() {
             return;
         }
+        let look = look.copied().unwrap_or(esm::image::Look {
+            saturation: 1.0, middle: 0.3, contrast: 1.0, brightness: 1.0, tint: [1.0, 1.0, 1.0, 0.0],
+        });
         let ease = |value: f32, part: f32| if value > 1.0 { 1.0 + (value - 1.0) * part } else { value.max(0.0) };
         self.tonemap[0] *= ease(grade.exposure, 0.3);
         self.tonemap[1] *= ease(grade.glow, 0.5);
         self.grade = [
             [grade.blur.max(0.0) * 0.005, grade.double, grade.radial.max(0.0), 1.0],
-            grade.tint,
+            esm::image::over(look.tint, grade.tint),
             grade.fade,
-            [grade.saturation, ease(grade.contrast, 0.25), ease(grade.brightness, 0.35), 0.0],
+            [
+                grade.saturation * look.saturation,
+                ease(grade.contrast, 0.25) * look.contrast,
+                ease(grade.brightness, 0.35) * look.brightness,
+                look.middle,
+            ],
         ];
     }
 
@@ -713,6 +724,7 @@ mod tests {
         frame.update_sky(&crate::game::sky::Atmosphere {
             fog_range: (0., f32::INFINITY),
             key: Some(0.35),
+            look: None,
             ..Default::default()
         });
         assert_eq!(frame.haze[3], 0.);

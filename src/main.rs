@@ -1672,6 +1672,8 @@ struct App {
     lock_models: Option<locks::LockModels>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
+    /// `tm` : l'interface s'efface pour une photo.
+    menus_off: bool,
     hud_events: game::hud::Events,
     notice_mood: game::hud::Mood,
     reminders: Reminders,
@@ -1772,6 +1774,7 @@ impl App {
             picking: None,
             lock_models: None,
             notice: None,
+            menus_off: false,
             hud_events: Default::default(),
             notice_mood: Default::default(),
             reminders: Reminders::default(),
@@ -2015,6 +2018,12 @@ impl App {
             if let Some(window) = &self.window {
                 window.set_cursor_visible(!custom && !self.mouse_captured);
             }
+        }
+        // Un menu ou une réponse à donner restent visibles : sans eux on ne saurait plus en sortir.
+        if self.menus_off && self.menu.screen == Screen::Playing && hud.dialog.is_none()
+            && hud.message_box.is_none() && hud.name_entry.is_none() && hud.choice.is_none()
+        {
+            self.interface.clear();
         }
         self.console.draw(&mut self.interface, size, &self.menu.palette);
         renderer.set_interface(&self.interface);
@@ -2584,6 +2593,10 @@ impl App {
                     renderer.set_bounce(enabled);
                 }
                 self.console.print(if enabled { "La lumière rebondit." } else { "Ambiance d'origine." });
+            }
+            Cmd::ToggleMenus => {
+                self.menus_off = !self.menus_off;
+                self.console.print(if self.menus_off { "Interface masquée." } else { "Interface affichée." });
             }
             Cmd::Rayons(enabled) => {
                 if let Some(renderer) = self.renderer.as_mut() {
