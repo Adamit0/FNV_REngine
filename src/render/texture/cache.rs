@@ -43,6 +43,7 @@ pub(super) struct Cache {
     _lock: File,
     limit: u64,
     size: u64,
+    writes_suspended: bool,
     entries: HashMap<u64, (u64, SystemTime)>,
 }
 
@@ -61,7 +62,7 @@ impl Cache {
         }
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
         lock.try_lock()?;
-        let mut cache = Self { root, _lock: lock, limit, size: 0, entries: HashMap::new() };
+        let mut cache = Self { root, _lock: lock, limit, size: 0, writes_suspended: false, entries: HashMap::new() };
         for file in fs::read_dir(&cache.root)? {
             let file = file?;
             let name = file.file_name();
@@ -141,11 +142,19 @@ impl Cache {
     }
 
     /// Un niveau de 2048² couvre à lui seul 16 Mio, avant l'en-tête.
-    pub(super) fn fits(&self, bytes: usize) -> bool {
+    fn fits(&self, bytes: usize) -> bool {
         self.limit.checked_sub(HEADER).is_some_and(|room| bytes as u64 <= room)
     }
 
-    pub(super) fn put(&mut self, id: u64, data: &[u8]) -> io::Result<()> {
+    /// En cas d'échec, garder les lectures vérifiées et réessayer au lot suivant.
+    pub(super) fn remember(&mut self, id: u64, data: &[u8]) {
+        if !self.writes_suspended && self.fits(data.len()) && self.put(id, data).is_err() {
+            self.writes_suspended = true;
+            eprintln!("[Textures] Écriture impossible, les autres niveaux du cache ×2 restent disponibles.");
+        }
+    }
+
+    fn put(&mut self, id: u64, data: &[u8]) -> io::Result<()> {
         let len = HEADER + data.len() as u64;
         if self.entries.contains_key(&id) {
             self.remove(id)?;
@@ -223,9 +232,19 @@ mod tests {
             c.put(1, &[9; 8])?;
             assert_eq!(c.get(1, 8), Some(vec![9; 8]));
             fs::write(c.path(4), b"autre fichier")?;
-            assert!(c.put(4, &[0; 8]).is_err());
+            c.remember(4, &[0; 8]);
+            c.remember(5, &[]);
+            assert_eq!(c.get(1, 8), Some(vec![9; 8]));
+            assert!(!c.path(5).exists());
             assert_eq!(fs::read(c.path(4))?, b"autre fichier");
         }
+        // Un refus attendu pour une entrée trop grande ne suspend pas les suivantes.
+        let mut c = Cache::open(&dir, 1024)?;
+        c.remember(6, &[0; 1024]);
+        c.remember(5, &[]);
+        assert!(!c.path(6).exists());
+        assert_eq!(c.get(5, 8), Some(vec![]));
+        drop(c);
         fs::remove_dir_all(dir)
     }
 }
