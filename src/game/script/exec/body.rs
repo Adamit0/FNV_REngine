@@ -26,7 +26,9 @@ use super::{Code, Context, Effect, EsmContents, Machine, Value};
 use crate::formats::esm::magic::{Change, Dose, EffectKind, Magic, Maths};
 use crate::formats::esm::dialogue::Condition;
 
+const LUCK: u32 = 11;
 const AP: u32 = 12;
+pub(super) const CRIT_CHANCE: u32 = 14;
 const HEALTH: u32 = 16;
 const DAMAGE_RESISTANCE: u32 = 18;
 const RADIATION_RESISTANCE: u32 = 20;
@@ -42,6 +44,8 @@ const MAX_RESISTANCE: f32 = 85.0;
 /// Les calculs que les aptitudes savent changer ici, par numéro de point d'entrée.
 pub mod point {
     pub const WEAPON_DAMAGE: u8 = 0;
+    pub const CRITICAL_CHANCE: u8 = 1;
+    pub const CRITICAL_DAMAGE: u8 = 2;
     pub const LIMB_DAMAGE: u8 = 6;
     // Valeurs PERK distinctes : Tir rapide augmente la dispersion en abaissant
     // la chance de toucher dans le V.A.T.S. Discipline fait l'inverse.
@@ -469,6 +473,12 @@ impl Machine {
         self.body.permanent.insert(code, value);
     }
 
+    /// CritChance est une valeur dérivée tant qu'un script ne l'a pas fixée.
+    fn critical_base(&self, luck: f32) -> f32 {
+        let setting = |name: &str, fallback| self.settings.get(name).copied().unwrap_or(fallback);
+        setting("favdcritluckbase", 0.) + setting("favdcritluckmult", 1.) * luck
+    }
+
     /// Une caractéristique du joueur en ce moment. Le karma et l'expérience ont leur propre compteur.
     pub(super) fn player_value(&self, code: u32) -> f32 {
         match code {
@@ -476,6 +486,10 @@ impl Machine {
             23 => self.player.karma as f32,
             24 => self.player.xp as f32,
             AP => self.action_points(),
+            CRIT_CHANCE => {
+                let base = self.player.values.get(&code).copied().unwrap_or_else(|| self.critical_base(self.player_value(LUCK)));
+                base + self.modifiers().get(code)
+            }
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
         }
     }
@@ -484,7 +498,9 @@ impl Machine {
         if LIMBS.contains(&code) {
             return 100.;
         }
-        self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or(0.0)
+        self.body.permanent.get(&code).or_else(|| self.player.values.get(&code)).copied().unwrap_or_else(|| {
+            if code == CRIT_CHANCE { self.critical_base(self.permanent(LUCK)) } else { 0. }
+        })
     }
 
     /// Un gain définitif sur la fiche, que le moteur y reporte.
@@ -749,6 +765,10 @@ impl Machine {
                 match func {
                     Func::SetAV | Func::ForceAV if code == AP => self.set_ap(num(1)),
                     Func::ModAV if code == AP => self.change(AP, num(1)),
+                    Func::ModAV if code == CRIT_CHANCE => {
+                        let base = self.permanent(code);
+                        self.set_actor_value(code, base + num(1));
+                    }
                     Func::RestoreAV => self.change(code, num(1).abs()),
                     Func::DamageActorValue => self.change(code, -num(1).abs()),
                     _ if LIMBS.contains(&code) => {

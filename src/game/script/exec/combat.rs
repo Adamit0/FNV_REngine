@@ -3,6 +3,25 @@
 use super::{Context, Effect, EsmContents, Event, Machine, Step, Value};
 use std::collections::{HashMap, VecDeque};
 
+#[derive(Clone, Copy, Default)]
+struct Damage {
+    base: f32,
+    bonus: f32,
+    multiplier: f32,
+}
+
+impl Damage {
+    fn of(weapon: &crate::formats::esm::Weapon) -> Self {
+        // Pour une automatique, le multiplicateur de l'arme est donné par seconde.
+        let rate = if weapon.automatic && weapon.shots_per_second > 0. { weapon.shots_per_second } else { 1. };
+        Self {
+            base: weapon.damage,
+            bonus: f32::from(weapon.critical_damage),
+            multiplier: weapon.critical_multiplier / rate,
+        }
+    }
+}
+
 pub(super) struct Combat {
     pub(super) health: HashMap<u32, f32>,
     pub(super) limbs: HashMap<u32, [f32; 7]>,
@@ -10,7 +29,7 @@ pub(super) struct Combat {
     pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
     player_max: f32,
-    damage: HashMap<u32, f32>,
+    damage: HashMap<u32, Damage>,
     /// Ce que chaque faction pense des autres, d'après le plugin ; voir `Machine::regard`.
     pub(super) reactions: HashMap<(u32, u32), u32>,
     endurance_mult: f32,
@@ -41,7 +60,7 @@ impl Combat {
             dealt: HashMap::new(),
             level: 1,
             player_max: 0.,
-            damage: esm.weapons.iter().map(|(&id, w)| (id, w.damage)).collect(),
+            damage: esm.weapons.iter().map(|(&id, w)| (id, Damage::of(w))).collect(),
             reactions: esm.faction_reactions.clone(),
             endurance_mult: esm.setting("fAVDNPCHealthEnduranceMult", 5.),
             level_mult: esm.setting("fAVDNPCHealthLevelMult", 5.),
@@ -184,14 +203,51 @@ impl Machine {
         self.effects.push(Effect::Message(line));
     }
 
-    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32, force: f32) -> f32 {
-        let mut damage = self.combat.damage.get(&weapon).copied().unwrap_or(0.);
-        if attacker == self.player_form {
-            damage = damage * self.weapon_skill_factor(weapon) + self.brawn(weapon);
-            damage = self.through_perks(super::point::WEAPON_DAMAGE, damage, weapon, target);
-            damage *= self.surprise(target, weapon);
+    pub(super) fn apply_impact(&mut self, target: u32, attacker: u32, weapon: u32, force: f32, vats: bool) -> f32 {
+        let profile = self.combat.damage.get(&weapon).copied().unwrap_or_default();
+        if attacker != self.player_form {
+            return self.apply_damage(target, attacker, profile.base * force);
         }
-        self.apply_damage(target, attacker, damage * force)
+        // OnHit peut avoir fait disparaître la cible. Les objets, dont les bouteilles
+        // de Sunny, ont bien reçu leurs événements mais n'ont pas de PV à perdre.
+        if target == attacker || !self.can_target(target) || self.max_health(target).is_none() {
+            return 0.;
+        }
+        let base = profile.base * self.weapon_skill_factor(weapon) + self.brawn(weapon);
+        let base = self.through_perks(super::point::WEAPON_DAMAGE, base, weapon, target) * force;
+        if !base.is_finite() || base <= 0. {
+            return 0.;
+        }
+        let surprise = self.surprise(target, weapon);
+        let mut damage = base * surprise;
+        if profile.multiplier > 0. && profile.bonus > 0.
+            && (surprise > 1. || self.critical_roll(profile.multiplier, weapon, target, vats))
+        {
+            let bonus = self.through_perks(super::point::CRITICAL_DAMAGE, profile.bonus, weapon, target);
+            if bonus.is_finite() && bonus > 0. {
+                // Chaque plomb ajoute son bonus, une seule annonce pour la décharge.
+                const NOTICE: &str = "Coup critique !";
+                if !self.effects.iter().any(|e| matches!(e, Effect::Message(s) if s == NOTICE)) {
+                    self.effects.push(Effect::Message(NOTICE.to_owned()));
+                }
+                damage += bonus;
+            }
+        }
+        // Un seul passage par le seuil, les PV et les événements de mort.
+        self.apply_damage(target, attacker, damage)
+    }
+
+    fn critical_roll(&mut self, multiplier: f32, weapon: u32, target: u32, vats: bool) -> bool {
+        let chance = self.player_value(super::body::CRIT_CHANCE) * multiplier;
+        let mut chance = self.through_perks(super::point::CRITICAL_CHANCE, chance, weapon, target);
+        if vats {
+            chance += self.settings.get("fvatscriticalchancebonus").copied().unwrap_or(5.);
+        }
+        if !chance.is_finite() || chance <= 0. {
+            return false;
+        }
+        // Préserver les fractions de pour cent, notamment sur une rafale.
+        chance >= 100. || f64::from(self.rng.draw()) * (100. / 2_147_483_648.) < f64::from(chance)
     }
 
     /// Le multiplicateur d'une attaque furtive, ou 1. `fCombatDamageBonusSneakingMult` vaut 2 dans le
@@ -749,6 +805,103 @@ mod tests {
             );
             assert_eq!(m.player().xp, xp);
         }
+    }
+
+    #[test]
+    fn critical_projectiles_apply_one_hit_each_and_one_notice() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\ndamageav leftmobilitycondition 10\nend");
+        m.combat.damage.insert(GUN, Damage { base: 1., bonus: 2., multiplier: 20. });
+        m.set_actor_value(11, 5.);
+        let player = m.player_form();
+        assert_eq!(m.hit(TARGET, player, GUN), 3.);
+        assert_eq!(m.hit(TARGET, player, GUN), 3.);
+        assert_eq!(m.health_value(TARGET, false), 2.);
+        assert_eq!(m.combat.dealt[&TARGET], 6.);
+        assert_eq!(m.limb(TARGET, 29), 80.);
+        let notices = m.effects.iter().filter(|e| matches!(e, Effect::Message(s) if s == "Coup critique !")).count();
+        assert_eq!(notices, 1);
+    }
+
+    #[test]
+    fn a_critical_crosses_armor_once_and_does_not_multiply_its_bonus() {
+        let mut esm = EsmContents::default();
+        esm.bases.insert(TARGET, BASE);
+        esm.actors.insert(BASE, Actor { inventory: vec![0xddd], ..npc() });
+        esm.armors.insert(0xddd, crate::formats::esm::Armor {
+            slots: crate::formats::esm::biped::UPPER_BODY,
+            male_model: "armor\\vest.nif".into(),
+            threshold: 3.,
+            ..Default::default()
+        });
+        esm.weapons.insert(GUN, Weapon {
+            damage: 2., critical_damage: 3, critical_multiplier: 1., anim_type: 1, ..Default::default()
+        });
+        let mut m = Machine::load(&esm);
+        m.set_actor_value(14, 100.);
+        let player = m.player_form();
+        assert_eq!(m.hit_with(TARGET, player, GUN, 2.), 4., "2 × 2 + 3 − 3");
+        assert_eq!(m.health_value(TARGET, false), 4.);
+    }
+
+    #[test]
+    fn stealth_cannot_override_a_weapon_that_forbids_criticals() {
+        let shoot = |multiplier| {
+            let mut m = fixture(npc(), "");
+            m.weapon_specs.entry(GUN).or_default().0 = 3;
+            m.combat.damage.insert(GUN, Damage { base: 2., bonus: 3., multiplier });
+            m.set_sneaking(true);
+            m.set_watchers(Default::default());
+            let before = m.rng.0;
+            let dealt = m.vats_hit(TARGET, GUN);
+            assert_eq!(m.rng.0, before, "aucun tirage si le résultat est certain");
+            dealt
+        };
+        assert_eq!(shoot(1.), 7.);
+        assert_eq!(shoot(0.), 4.);
+    }
+
+    #[test]
+    fn vats_critical_bonus_and_the_two_perk_points_are_distinct() {
+        use crate::formats::esm::magic::{Change, Maths, PerkRules};
+        let mut esm = EsmContents::default();
+        esm.bases.extend([(TARGET, BASE), (SECOND, BASE)]);
+        esm.actors.insert(BASE, npc());
+        esm.weapons.insert(GUN, Weapon {
+            damage: 1., critical_damage: 2, critical_multiplier: 2., automatic: true,
+            shots_per_second: 4., anim_type: 3, ..Default::default()
+        });
+        esm.settings.insert("fvatscriticalchancebonus".into(), 7.);
+        let point = |point, how, by| (0, 0, Change::Point { point, how, by, conditions: Vec::new() });
+        std::sync::Arc::make_mut(&mut esm.magic).perks.insert(1, PerkRules {
+            ranks: 1,
+            changes: vec![point(1, Maths::Add, 90.), point(2, Maths::Multiply, 1.5)],
+            ..Default::default()
+        });
+        let mut m = Machine::load(&esm);
+        m.set_actor_value(11, 6.);
+        assert_eq!(m.combat.damage[&GUN].multiplier, 0.5);
+        m.add_perk(1);
+        let before = m.rng.0;
+        assert_eq!(m.vats_hit(TARGET, GUN), 4., "6 × 0,5 + 90 + 7 = 100 %");
+        assert_eq!(m.rng.0, before);
+        m.hit(SECOND, m.player_form(), GUN);
+        assert_ne!(m.rng.0, before, "hors V.A.T.S., le résultat est incertain");
+    }
+
+    #[test]
+    fn critical_chance_follows_luck_and_scripts_without_a_new_save_field() {
+        let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\nplayer.modav critchance 3\nend");
+        m.settings.insert("favdcritluckbase".into(), 3.);
+        m.settings.insert("favdcritluckmult".into(), 2.);
+        m.set_permanent(11, 4.);
+        m.set_actor_value(11, 5.);
+        assert_eq!(m.permanent(14), 11.);
+        assert_eq!(m.player_value(14), 13.);
+        m.hit(TARGET, m.player_form(), GUN);
+        let saved = m.snapshot();
+        let mut restored = fixture(npc(), "");
+        restored.restore(saved);
+        assert_eq!(restored.player_value(14), 14.);
     }
 
     #[test]
