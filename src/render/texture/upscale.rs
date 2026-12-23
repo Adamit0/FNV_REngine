@@ -243,6 +243,15 @@ impl Loader {
         }
     }
 
+    /// Les liaisons natives sont toujours en mémoire. En quittant le ×2,
+    /// rétablir les originaux et couper la réponse du lot en cours.
+    pub(in crate::render) fn stop_if_disabled(&mut self, groups: &mut [DrawGroup]) {
+        if self.current.is_some() && self.next.is_none() {
+            self.restore(groups);
+            self.clear(false);
+        }
+    }
+
     pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
         let Some(scene) = &self.scene else { return };
         if scene.live.is_empty() {
@@ -769,10 +778,16 @@ mod tests {
         assert!(!loader.stale());
         loader.next = Some((16, true));
         assert!(loader.stale());
+        loader.stop_if_disabled(&mut []);
+        assert!(live.upgrade().is_some());
         loader.clear(true);
         assert_eq!(loader.scene.as_ref().unwrap().budget, Budget::new(true));
         assert!(live.upgrade().is_none());
         assert!(tx.send((vec!["sol.dds".to_owned()], None)).is_err());
-        assert!(loader.scene.unwrap().pending.is_empty());
+        assert!(loader.scene.as_ref().unwrap().pending.is_empty());
+        loader.next = None;
+        loader.stop_if_disabled(&mut []);
+        assert!(loader.scene.is_none());
+        assert!(!loader.stale());
     }
 }
