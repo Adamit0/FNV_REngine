@@ -1827,7 +1827,13 @@ impl App {
         self.menu.options.controls = preferences::Profile::load(&self.settings);
         self.menu.options.display = preferences::Profile::load(&self.settings);
         renderer.set_display(self.menu.options.display.current);
-        self.audio = Audio::new(self.menu.options.volumes.current);
+        // Une capture ou une mesure ne se regarde pas en jouant : elle ne fait pas de bruit.
+        self.audio = if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
+            println!("[Audio] Capture ou mesure : son coupe.");
+            Audio::silent()
+        } else {
+            Audio::new(self.menu.options.volumes.current)
+        };
         self.audio.mount(vfs.clone());
 
         let t = Instant::now();
