@@ -139,8 +139,11 @@ impl App {
         let contents = &self.scene.contents;
         let Some(record) = contents.weapons.get(&weapon).filter(|w| w.spends_ammo && w.ammo != 0) else { return wanted };
         let base = self.scene.machine.base_of(actor);
-        let stock = contents.resolved_actor(base).map(|actor| actor.stock).unwrap_or_default();
-        self.scene.machine.use_up(actor, &stock, record.ammo, wanted as i32).max(0) as u32
+        let Some(owner) = contents.resolved_actor(base) else { return 0 };
+        // Le même tirage que celui qui lui a mis cette arme en main.
+        let dealt = owner.inventory.iter().flat_map(|&item| contents.unroll_item(item, actor));
+        let dealt = dealt.filter(|&item| item == record.ammo).count() as i32;
+        self.scene.machine.use_up(actor, &owner.stock, record.ammo, dealt, wanted as i32).max(0) as u32
     }
 
     /// Plus rien à tirer : il prendra une autre arme, ou ses poings.
