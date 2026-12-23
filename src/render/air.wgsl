@@ -9,6 +9,8 @@ const BEAM_STEPS: i32 = 8;
 /// Poussière du désert et d'une pièce, par unité de longueur.
 const DUST: f32 = 0.000011;
 const ROOM_DUST: f32 = 0.00055;
+/// Ce que les rayons ajoutent au plus, en part de la clarté de l'horizon.
+const RAYS_OVER_SKY: f32 = 0.6;
 
 /// Un point du ciel ou d'une rue : le soleil y arrive-t-il ? Un seul prélèvement, le bruit et
 /// l'accumulation des images font le reste.
@@ -109,13 +111,25 @@ fn fs_air(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     sun *= stretch;
     if (open) {
-        let by_day = frame.sun_direction.w >= frame.sunlight.w;
+        let day = frame.sun_direction.w;
+        let night = frame.sunlight.w;
+        let by_day = day >= night;
         let star = select(frame.moon.xyz, frame.sun_direction.xyz, by_day);
-        let power = max(frame.sun_direction.w, frame.sunlight.w) * SUN_GAIN;
-        // Rasant, le soleil traverse plus de poussière : c'est l'heure des rayons.
-        // La lune, elle, ne doit pas voiler les étoiles.
-        let low = select(0.3, mix(2.2, 0.55, smoothstep(0.05, 0.6, star.z)), by_day);
-        light += frame.sunlight.rgb * (sun * DUST * low * power * (0.12 + 0.30 * forward(dot(way, star), 0.62)));
+        let dust = sun * DUST * SUN_GAIN * (0.12 + 0.30 * forward(dot(way, star), 0.62));
+        if (by_day) {
+            // Rasant, le soleil traverse plus de poussière : c'est l'heure des rayons. Couché, il n'en
+            // a plus.
+            let low = mix(2.2, 0.55, smoothstep(0.05, 0.6, star.z)) * smoothstep(-0.02, 0.10, star.z);
+            // De 19 h à 20 h, l'horizon du jeu perd neuf dixièmes de sa clarté, et son soleil passe de
+            // l'orange au blanc de la nuit. Les rayons suivent l'horizon, et ne le dépassent jamais :
+            // ajoutés tels quels, ils tendaient un voile blanc sur tout le couchant.
+            let rays = frame.sunlight.rgb * frame.horizon.rgb * (1.25 * dust * low * day);
+            let most = RAYS_OVER_SKY * dot(frame.horizon.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            light += rays * most / (most + max(rays.r, max(rays.g, rays.b)) + 1e-5);
+        } else {
+            // La lune ne doit pas voiler les étoiles. Elle prend le relais une fois le soleil éteint.
+            light += frame.sunlight.rgb * (dust * 0.3 * night * saturate(1.0 - day / max(night, 1e-4)));
+        }
     } else if (frame.phase.z > 0.0) {
         let mu = dot(way, frame.panes[1].xyz);
         light += frame.panes[0].rgb * (sun * ROOM_DUST * (0.60 + 0.40 * forward(mu, 0.3)));
