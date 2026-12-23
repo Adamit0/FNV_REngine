@@ -8,8 +8,9 @@
 //! - un habitant touché saigne, sans laisser de marque, puisqu'il bouge ;
 //! - un objet libre de bouger soulève une poussière, sans marque non plus ;
 //! - le sol prend la matière Havok de son quadrant ;
-//! - le reste du décor (rochers, murs, carcasses) fait une gerbe de pierre, faute de connaître
-//!   la matière de sa coque.
+//! - le reste du décor (rochers, murs, carcasses) prend celle de sa coque, ou la pierre.
+//!
+//! Le bruit du choc suit la même matière, dans la liste de l'arme (`formats::esm::impact`).
 //!
 //! Dans les deux derniers cas la gerbe part selon la normale de la face touchée, que le rayon
 //! d'Adamit0 (`CollisionWorld::ray_surface`) renvoie tournée vers le tireur : un éclat sur une
@@ -17,6 +18,7 @@
 
 use crate::App;
 use crate::arms::Struck;
+use crate::formats::esm::impact;
 use crate::render::effects::Effect;
 
 /// Où part l'éclair en vue subjective, depuis l'œil : devant, un peu à droite et un peu
@@ -103,8 +105,39 @@ impl App {
         renderer.emit_with_mark(Effect::Blood, at, to.map(|v| v / length), false);
     }
 
-    /// La gerbe là où une balle du joueur s'est arrêtée.
-    pub(crate) fn show_impact(&mut self, eye: [f32; 3], direction: [f32; 3], struck: &Struck) {
+    /// Ce que foulent des pieds : l'eau, le relief, ou la coque du décor sous eux.
+    pub(crate) fn floor_matter(&self, feet: [f32; 3]) -> Option<u8> {
+        const WATER: u8 = 8;
+        let relief = self.scene.relief();
+        let water = self.renderer.as_ref().and_then(|r| r.water_height_at(feet[0], feet[1]));
+        if water.is_some_and(|level| level > feet[2] + 5.0) {
+            return Some(WATER);
+        }
+        let hit = self.scene.solid().ray_surface([feet[0], feet[1], feet[2] + 40.0], [0.0, 0.0, -1.0], 80.0, relief);
+        // Un plancher dont le modèle ne dit rien est de pierre : c'est la valeur par défaut du jeu.
+        hit.and_then(|hit| hit.2).or(relief.is_none().then_some(0))
+    }
+
+    /// Le choc d'une arme sur une matière (voir [`impact`]).
+    pub(crate) fn thud(&mut self, weapon: u32, kind: usize, at: [f32; 3]) {
+        let sound = self.scene.contents.impacts.sound(weapon, kind);
+        self.audio.play_at(sound, at);
+    }
+
+    /// La gerbe là où une balle du joueur s'est arrêtée, et son bruit si on donne l'arme.
+    pub(crate) fn show_impact(&mut self, weapon: u32, eye: [f32; 3], direction: [f32; 3], struck: &Struck) {
+        let kind = match *struck {
+            Struck::Reference(target, _) if self.scene.machine.facts_of(target).is_some() => {
+                self.scene.contents.impacts.body(self.scene.machine.base_of(target))
+            }
+            // Le rayon s'arrête sur la boîte de l'objet, un peu avant sa coque.
+            Struck::Reference(_, distance) => {
+                let hit = self.scene.solid().ray_surface(eye, direction, distance + 40.0, None);
+                impact::kind_of(hit.filter(|hit| hit.0 > distance - 40.0).and_then(|hit| hit.2).unwrap_or(0))
+            }
+            Struck::Scenery(_, _, material) => impact::kind_of(material.unwrap_or(0)),
+            Struck::Nothing => return,
+        };
         let (distance, stop) = match *struck {
             Struck::Reference(target, distance) => {
                 let resident = self.scene.machine.facts_of(target).is_some();
@@ -116,8 +149,9 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         let end: [f32; 3] = std::array::from_fn(|k| eye[k] + direction[k] * distance);
         let water = renderer.water_height_at(end[0], end[1]);
-        let Splash { kind, at, normal, mark } = splash(eye, direction, distance, stop, water);
-        renderer.emit_with_mark(kind, at, normal, mark);
+        let Splash { kind: splashed, at, normal, mark } = splash(eye, direction, distance, stop, water);
+        renderer.emit_with_mark(splashed, at, normal, mark);
+        self.thud(weapon, if splashed == Effect::Water { impact::WATER } else { kind }, at);
     }
 }
 

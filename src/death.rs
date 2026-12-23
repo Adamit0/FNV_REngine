@@ -87,6 +87,7 @@ impl App {
     /// Les PV viennent de tomber à zéro.
     fn die(&mut self) {
         println!("[Combat] Vous êtes mort.");
+        self.audio.play_death();
         let player = self.scene.machine.player_form();
         for (fighter, aimed) in self.scene.machine.fighters() {
             if aimed == player {

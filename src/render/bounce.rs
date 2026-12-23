@@ -734,7 +734,9 @@ impl Renderer {
     /// Celui dont l'essentiel est ajouré ou transparent n'arrête pas la lumière.
     pub(super) fn paint_of<'a>(&self, parts: impl Iterator<Item = &'a NifSubMesh>) -> Paint {
         let (mut solid, mut total, mut tint, mut known) = (0.0f32, 0.0f32, [0.0f32; 3], 0.0f32);
+        let mut shells = 0;
         for part in parts {
+            shells |= part.material.matters;
             let area: f32 = part
                 .indices
                 .chunks_exact(3)
@@ -760,6 +762,7 @@ impl Renderer {
         Paint {
             tint: if known > 0.0 { tint.map(|v| v / known) } else { Paint::default().tint },
             opaque: solid >= 0.5 * total && total > 0.0,
+            matter: crate::game::rays::matter_of(shells),
         }
     }
 

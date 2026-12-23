@@ -528,6 +528,7 @@ impl App {
                     self.scene.play_group(*form, group, renderer);
                 }
             }
+            Effect::Music(form) => self.audio.play_music(*form),
             Effect::Sound { sound, at: 0 } => {
                 let ear = self.renderer.as_ref().map_or(self.player.feet, |r| r.camera().position);
                 self.audio.play_at(*sound, ear);

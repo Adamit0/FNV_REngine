@@ -31,11 +31,13 @@ pub mod cover;
 pub mod dialogue;
 pub mod gestures;
 pub mod image;
+pub mod impact;
 pub mod laid;
 pub mod load_order;
 pub mod magic;
 pub mod map;
 pub mod radio;
+pub mod soundscape;
 pub mod stage;
 pub mod stores;
 pub mod terminal;
@@ -413,6 +415,9 @@ pub struct Sound {
     pub curve: [u8; 5],
     /// Voir [`sound_flag`].
     pub flags: u32,
+    /// Heures où il commence et cesse de s'entendre (`SNDD`, octets 11 et 10). Égales : toujours.
+    /// Environ 146 sons en ont : les insectes de nuit de 17 h à 4 h 30, les oiseaux de 5 h 30 à 9 h 30.
+    pub hours: (f32, f32),
 }
 
 impl Sound {
@@ -424,6 +429,16 @@ impl Sound {
     /// Le son ne se place pas dans l'espace : il sort des deux enceintes à volume égal.
     pub fn flat(&self) -> bool {
         self.flags & sound_flag::TWO_D != 0
+    }
+
+    /// Est-ce son heure ? Une plage peut passer minuit.
+    pub fn heard_at(&self, hour: f32) -> bool {
+        let (start, stop) = self.hours;
+        match start.total_cmp(&stop) {
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Less => (start..stop).contains(&hour),
+            std::cmp::Ordering::Greater => hour >= start || hour < stop,
+        }
     }
 
     /// Le son se rejoue tout seul, à intervalles irréguliers, tant que son émetteur est là.
@@ -598,6 +613,11 @@ pub struct Weather {
     /// vit dans l'exécutable. Les météos de la Mojave l'emploient franchement : le ciel dégagé
     /// souffle à 0,20 et la tempête de sable à 1,00.
     pub wind_speed: f32,
+    /// `DATA[11]` : temps clair, couvert, pluie, neige, un bit chacun. C'est ce que regardent les
+    /// bruits des régions.
+    pub class: u8,
+    /// `SNAM` : ce qui s'entend tant qu'elle dure. Neuf météos en ont, dont la pluie de Zion.
+    pub sounds: Vec<u32>,
     /// Les quatre couches de nuages, indexées par `cloud_layer`.
     pub clouds: [CloudLayer; cloud_layer::COUNT],
 }
@@ -1699,6 +1719,10 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Qui fait commerce, de quoi, et dans quel coffre.
     pub trade: trade::Trade,
+    /// Ce qui joue où : repères de musique, jeux de pistes, ambiances.
+    pub soundscape: soundscape::Soundscape,
+    /// Le bruit des armes sur chaque matière.
+    pub impacts: impact::Impacts,
     /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
     pub magic: Arc<magic::Magic>,
     /// Les gestes et ce qui les fait jouer, partagés avec la scène.
@@ -2459,6 +2483,8 @@ fn parse_sources(
 
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
+        out.impacts.read(sig, form_id, body);
+        out.soundscape.read(sig, form_id, body, worldspace, cell_form);
 
         // Trois relevés qui n'appartiennent à aucune famille de records : n'importe quel record peut
         // porter un nom d'éditeur ou un nom affichable, et dix-huit signatures différentes portent
@@ -3360,6 +3386,11 @@ fn parse_sound(body: &[u8]) -> Option<Sound> {
         attenuation: i16::from_le_bytes([head[8], head[9]]) as f32 / 100.0,
         // Repli : la décroissance de très loin la plus fréquente du plugin.
         curve: [100, 50, 20, 5, 0],
+        // De 0 à 255, toute la journée.
+        hours: match (head[11], head[10]) {
+            (0, 255) => (0.0, 0.0),
+            (start, stop) => (soundscape::hour(start), soundscape::hour(stop)),
+        },
     };
     for (i, slot) in sound.curve.iter_mut().enumerate() {
         if let Some(pair) = curve.get(i * 2..i * 2 + 2) {
@@ -3380,10 +3411,14 @@ pub mod havok_material {
     /// Les cases vides sont des matières qui existent dans le format mais qu'aucune texture de
     /// sol du jeu ne porte — un fusil ou une canette ne sont pas des choses sur lesquelles on
     /// marche.
+    ///
+    /// Ce sont les familles qui existent parmi les records `FST…` : le plugin n'a ni `FSTHeavyMetal`
+    /// ni `FSTSheetMetal`, et son unique `FSTStone` n'a pas d'allure. Prendre les noms de Havok au mot
+    /// faisait sonner toute pierre et tout métal comme de la terre.
     const NAMES: [&str; 32] = [
-        "Stone", "Cloth", "Dirt", "Glass", "Grass", "Metal", "Organic", "Skin", "Water", "Wood",
-        "HeavyStone", "HeavyMetal", "HeavyWood", "Chain", "Snow", "Elevator", "HollowMetal",
-        "SheetMetal", "Sand", "ConcBroken", "", "", "", "", "", "", "", "", "", "", "", "",
+        "ConcSolid", "Dirt", "Dirt", "ConcSolid", "Grass", "MetalSolid", "Dirt", "Dirt", "Water", "Wood",
+        "ConcSolid", "MetalSolid", "Wood", "MetalSheet", "Snow", "MetalSolid", "MetalHollow",
+        "MetalSheet", "Sand", "ConcBroken", "", "", "", "", "", "", "", "", "", "", "", "",
     ];
 
     /// Nom de la matière, ou `"Dirt"` faute de mieux : c'est le sol du Mojave.
@@ -3476,6 +3511,12 @@ fn parse_weather(body: &[u8]) -> Option<Weather> {
         wind_speed: subrecord(body, b"DATA")
             .and_then(|d| d.first())
             .map_or(0.0, |&v| v as f32 / 255.0),
+        class: subrecord(body, b"DATA").and_then(|d| d.get(11)).map_or(0, |&v| v & 0xF),
+        sounds: subrecords(body)
+            .filter(|(sub, data)| *sub == b"SNAM" && data.len() >= 4)
+            .map(|(_, data)| u32_at(data, 0))
+            .filter(|&sound| sound != 0)
+            .collect(),
         clouds: parse_cloud_layers(body),
     })
 }

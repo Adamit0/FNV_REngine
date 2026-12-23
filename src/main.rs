@@ -86,6 +86,7 @@ mod play;
 mod options;
 mod preferences;
 mod saves;
+mod score;
 mod sights;
 mod stealth;
 mod street;
@@ -1093,6 +1094,7 @@ fn write_spatial_tour(clip: Arc<audio::decode::Clip>, falloff: audio::mixer::Fal
         looping: true,
         fade_in: 0.0,
         bus: Bus::Effect,
+        follow: 0,
     })));
 
     // Rendu par tranches d'un centième de seconde : c'est la cadence à laquelle le jeu déplace
@@ -1657,6 +1659,8 @@ struct App {
     passing: passing::Passing,
     /// Ceux qui se parlent entre eux : voir `chatter`.
     chatter: chatter::Chatter,
+    /// Ce que la musique et l'interface font entendre : voir `score`.
+    cues: score::Cues,
     commutes: commute::Commutes,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
     greeted: HashMap<u32, u32>,
@@ -1737,6 +1741,7 @@ impl App {
             routine_turn: 0,
             passing: Default::default(),
             chatter: Default::default(),
+            cues: Default::default(),
             commutes: Default::default(),
             greeted: HashMap::new(),
             opts,
@@ -1943,6 +1948,7 @@ impl App {
                 self.menu.stations.push(s.form);
             } else if self.menu.radio.tuned == Some(s.form) {
                 self.menu.radio.tune(&mut self.audio, None);
+                self.audio.play_interface("UIRadioSignalLost");
                 let lost = esm.text("sRadioSignalLost", "%s - signal perdu.").replace("%s", &s.name);
                 self.notice_mood = game::hud::Mood::Sad;
                 self.notice = Some((lost, Instant::now()));
@@ -2196,6 +2202,7 @@ impl App {
         self.greeted.clear();
         self.passing = Default::default();
         self.chatter = Default::default();
+        self.cues = Default::default();
         self.commutes = Default::default();
         self.routine_hour = f32::NAN;
         if let Some(id) = self.voice.take() {
@@ -2475,6 +2482,7 @@ impl App {
                 self.use_what_is_aimed_at();
             }
 
+            Cmd::Musique => self.audio.report().into_iter().for_each(|line| self.console.print(line)),
             Cmd::Ou => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let p = renderer.camera().position;
@@ -2900,6 +2908,7 @@ impl App {
         self.drop_sights();
         let Some(target) = self.aimed.clone() else {
             println!("[Jeu] E : rien sous le réticule.");
+            self.audio.play_interface("UIActivateNothing");
             return;
         };
         println!("[Jeu] E : « {} » (0x{:08X}).", target.prompt, target.form);
@@ -3464,6 +3473,7 @@ impl App {
                     self.settle_stage(Some(form));
                 }
                 game::script::Effect::WornOff(source) => {
+                    self.audio.play_interface("UIHealthChemsWearOff");
                     if let Some(name) = self.scene.contents.names.get(&source) {
                         let text = self.game_data.text("sChemsWornOff", "%s - effet épuisé.").replace("%s", name);
                         self.tell(text);
@@ -4083,6 +4093,7 @@ impl App {
                 && let Some(name) = self.scene.contents.names.get(&form)
             {
                 self.hud_events.discover(name.clone());
+                self.audio.play_interface("UIPopUpMapMarkerAdded");
                 self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
             }
             let residents = self.residents();
@@ -4151,13 +4162,12 @@ impl App {
                 on_ground: self.player.on_ground,
                 sprinting: sprint,
                 sneaking: self.stealth.on,
-                material: self.scene.relief().and_then(|relief| relief.material_at(feet[0], feet[1])),
+                material: self.floor_matter(feet),
             };
             // Les pas des habitants, posés par leurs séquences de marche pendant l'image.
             let footfalls = self.scene.cast_here().map(|cast| cast.take_footfalls()).unwrap_or_default();
             for (position, footfall) in footfalls {
-                // Sous un toit, le relief du dehors ne dit rien du plancher.
-                let material = self.scene.relief().and_then(|relief| relief.material_at(position[0], position[1]));
+                let material = self.floor_matter(position);
                 let gait = if footfall.running { "Run" } else { "Walk" };
                 self.audio.footstep(position, material, gait, footfall.left);
             }
@@ -4165,6 +4175,7 @@ impl App {
             self.audio.set_hour(self.scene.sky.hour());
             self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, real, gait);
         }
+        self.tick_score(moves, real);
         let note = self.selected_note();
         self.menu.tape.update(note, &mut self.audio, &self.scene.contents, self.vfs.as_ref());
         if self.world_loaded && matches!(self.menu.screen, Screen::Playing | Screen::Pipboy)

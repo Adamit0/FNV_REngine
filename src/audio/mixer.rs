@@ -103,6 +103,11 @@ pub struct Falloff {
 }
 
 impl Falloff {
+    /// Celui d'un record du plugin.
+    pub fn of(sound: &crate::formats::esm::Sound) -> Self {
+        Self { min: sound.min_distance, max: sound.max_distance, curve: sound.curve, fixed: sound.fixed_gain() }
+    }
+
     /// Volume linéaire à une distance donnée.
     pub fn gain_at(&self, distance: f32) -> f32 {
         if distance <= self.min {
@@ -128,6 +133,8 @@ pub enum Bus {
     Speech,
     Recording,
     Footstep,
+    /// Le fond d'un lieu : réglé comme les effets, mais il survit à une porte.
+    Ambience,
 }
 
 /// Les volumes généraux, tels que les règle le fichier de configuration du jeu.
@@ -151,7 +158,7 @@ impl Levels {
     fn of(&self, bus: Bus) -> f32 {
         self.master
             * match bus {
-                Bus::Effect => self.effects,
+                Bus::Effect | Bus::Ambience => self.effects,
                 Bus::Music => self.music,
                 Bus::Interface => self.interface,
                 Bus::Speech | Bus::Recording => self.speech,
@@ -177,6 +184,9 @@ pub struct Start {
     /// Durée de la montée en volume, en secondes. Nulle pour un son ponctuel.
     pub fade_in: f32,
     pub bus: Bus,
+    /// La voix dont reprendre la position de lecture, ou zéro. Deux couches d'une même musique
+    /// lues par deux fils décalés d'une image se brouilleraient l'une l'autre.
+    pub follow: u64,
 }
 
 /// Ce que le jeu demande au mélangeur.
@@ -195,8 +205,10 @@ pub enum Command {
         position: [f32; 3],
     },
     Levels(Levels),
-    /// Une porte arrête les sons de la pièce, le retour au menu arrête aussi la radio.
-    Silence { keep: Option<u64> },
+    /// Le retour au menu arrête tout.
+    Silence,
+    /// Une porte arrête les sons de la pièce ; la musique et les fonds passent d'eux-mêmes à la suite.
+    Leave,
 }
 
 /// Un filtre passe-bas à un pôle, celui qui tient lieu d'ombre de la tête.
@@ -475,7 +487,13 @@ impl Mixer {
                     self.dropped += 1;
                     return;
                 }
-                let voice = Voice::new(*start, self.rate, &self.listener, self.levels);
+                let led = start.follow;
+                let mut voice = Voice::new(*start, self.rate, &self.listener, self.levels);
+                if let Some(lead) = self.voices.iter().find(|v| led != 0 && v.id == led) {
+                    let seconds = lead.cursor / lead.clip.rate.max(1) as f64;
+                    let frames = voice.clip.frames().max(1) as f64;
+                    voice.cursor = (seconds * voice.clip.rate as f64).rem_euclid(frames);
+                }
                 self.voices.push(voice);
             }
             Command::Stop { id, fade } => {
@@ -490,7 +508,8 @@ impl Mixer {
                     voice.aim(&self.listener, self.rate, self.levels);
                 }
             }
-            Command::Silence { keep } => self.voices.retain(|v| Some(v.id) == keep),
+            Command::Silence => self.voices.clear(),
+            Command::Leave => self.voices.retain(|v| matches!(v.bus, Bus::Music | Bus::Ambience)),
         }
     }
 
@@ -563,6 +582,7 @@ mod tests {
             looping: false,
             fade_in: 0.0,
             bus: Bus::Effect,
+            follow: 0,
         })
     }
 
@@ -600,12 +620,12 @@ mod tests {
         for _ in 0..MAX_VOICES {
             mixer.apply(Command::Start(start(impulse(64), [0.; 3])));
         }
-        mixer.apply(Command::Silence { keep: Some(23) });
+        mixer.apply(Command::Leave);
         assert_eq!(mixer.voices.len(), 1);
         let mut out = [0.; 128];
         mixer.render(&mut out);
         assert!(out.iter().any(|&v| v > 0.));
-        mixer.apply(Command::Silence { keep: None });
+        mixer.apply(Command::Silence);
         mixer.render(&mut out);
         assert_eq!(out, [0.; 128]);
     }

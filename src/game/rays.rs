@@ -36,12 +36,26 @@ pub struct Paint {
     pub tint: V3,
     /// Un grillage arrête le joueur et laisse passer la lumière.
     pub opaque: bool,
+    /// Sa matière Havok, quand le modèle la dit : de quoi savoir ce qu'on foule et ce qu'on frappe.
+    pub matter: Option<u8>,
 }
 
 impl Default for Paint {
     /// Un bois ou une tôle ordinaires : la médiane des textures du jeu.
     fn default() -> Self {
-        Self { tint: [0.10, 0.09, 0.08], opaque: true }
+        Self { tint: [0.10, 0.09, 0.08], opaque: true, matter: None }
+    }
+}
+
+/// La matière d'un modèle d'après celles de ses coques, un bit par numéro.
+///
+/// La pierre est la valeur par défaut des modeleurs : elle ne compte que seule. La peau, sur un
+/// décor, est une erreur.
+pub fn matter_of(shells: u32) -> Option<u8> {
+    const SKIN: u32 = 1 << 7;
+    match shells & !1 & !SKIN {
+        0 => (shells & 1 != 0).then_some(0),
+        named => Some(named.trailing_zeros() as u8),
     }
 }
 
@@ -481,6 +495,14 @@ mod tests {
             field.insert((gx, gy), &heights);
         }
         field
+    }
+
+    #[test]
+    fn stone_only_counts_alone() {
+        assert_eq!(matter_of(0), None);
+        assert_eq!(matter_of(1), Some(0));
+        assert_eq!(matter_of(1 | 1 << 9), Some(9), "un plancher de bois sur ses fondations");
+        assert_eq!(matter_of(1 << 7), None);
     }
 
     /// Le parcours rapide doit rendre exactement ce que rend le tir du jeu.

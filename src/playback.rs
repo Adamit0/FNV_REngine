@@ -478,7 +478,7 @@ impl App {
                     self.scene.machine.wound(attack.order.form, &attack.part, damage, form, player);
                 }
                 let struck = Struck::Reference(attack.order.form, length(sub(limb, from)));
-                self.show_impact(from, way, &struck);
+                self.show_impact(if shot < 2 { form } else { 0 }, from, way, &struck);
                 continue;
             }
             // Un coup manqué ne va nulle part.
@@ -494,7 +494,7 @@ impl App {
             if let Struck::Reference(other, _) = struck {
                 self.scene.machine.hit(other, player, form);
             }
-            self.show_impact(from, astray, &struck);
+            self.show_impact(if shot < 2 { form } else { 0 }, from, astray, &struck);
         }
         self.apply_script_effects();
         true

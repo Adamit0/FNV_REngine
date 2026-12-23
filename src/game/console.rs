@@ -47,6 +47,8 @@ pub enum Cmd {
     Teleport([f32; 3]),
     /// Dire où l'on est.
     Ou,
+    /// Ce qui joue, et pourquoi.
+    Musique,
     /// Tuer un habitant, par son numéro.
     Tuer(u32),
     /// `troc <numéro>` : ouvre la boutique d'un marchand.
@@ -306,6 +308,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 
         "souris" | "mouse" => Ok(Cmd::Souris(number(0, "la part de largeur")?, number(1, "la part de hauteur")?)),
 
+        "musique" | "music" => Ok(Cmd::Musique),
         "ou" | "où" | "pos" | "where" => Ok(Cmd::Ou),
 
         "regard" | "look" => Ok(Cmd::Regard(number(0, "le lacet")?, number(1, "le tangage")?)),
@@ -614,6 +617,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("karma <n>", "gagner ou perdre du karma"),
     ("renommee | infamie <REPU> <n>", "réputation : infamie RepNVNCR 20"),
     ("where", "position, cellule et heure courantes"),
+    ("musique", "ce qui joue, et pourquoi"),
     ("look <lacet> <tangage>", "tourner le regard, en degrés"),
     ("activate", "activer ce qui est sous le réticule (touche E)"),
     ("time <0-24>", "régler l'heure de jeu"),
@@ -878,6 +882,7 @@ mod tests {
     /// La virgule décimale : c'est celle du clavier de l'utilisateur.
     #[test]
     fn a_comma_works_as_a_decimal_point() {
+        assert_eq!(parse("musique"), Ok(Cmd::Musique));
         assert_eq!(parse("heure 7,5"), Ok(Cmd::Heure(7.5)));
         assert_eq!(parse("tp -51200,5 -2048 8400"), Ok(Cmd::Teleport([-51200.5, -2048.0, 8400.0])));
     }

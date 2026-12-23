@@ -15,11 +15,16 @@
 //! décodés et des positions ; il ne doit jamais attendre quoi que ce soit, sous peine de laisser
 //! un blanc parfaitement audible dans la sortie.
 
+pub mod ambience;
 pub mod bank;
 pub mod decode;
+pub mod desk;
+pub mod loader;
 pub mod mixer;
 pub mod music;
 pub mod settings;
+#[cfg(test)]
+mod installed;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -31,8 +36,11 @@ use crate::formats::esm::{EsmContents, MusicTrack, Sound, havok_material};
 use crate::vfs::VirtualFileSystem;
 use bank::SoundBank;
 use mixer::{Bus, Command, Falloff, Levels, Listener, Mixer, Start};
-use music::Jukebox;
+use ambience::Ambience;
 use decode::Clip;
+use desk::{Desk, Moment};
+use loader::Loader;
+use music::Conductor;
 
 /// Nombre maximal d'émetteurs du décor entendus en même temps.
 ///
@@ -47,6 +55,15 @@ const MAX_EMITTERS: usize = 24;
 /// record `MUSC`, ni réglage du `.ini`. Le jeu d'origine le désigne dans la description XML de son
 /// interface, que le moteur ne lit pas encore.
 const MAIN_TITLE: &str = "music\\special\\maintitle.mp3";
+
+/// La chute du joueur. Le fichier est là, mais le record qui devrait le nommer (`DefaultDeath`) désigne
+/// encore `special\\death.mp3`, celui de Fallout 3, absent des archives.
+const DEATH: &str = "music\\scr\\mus_scr_deathstinger.mp3";
+
+/// De combien une conversation baisse la musique, et en combien de temps elle la baisse puis la rend
+/// (`[Audio] fDialogueFadeDecibels`, `fDialogueFadeSecondsOut` et `In` de `Fallout_default.ini`).
+const HUSH: f32 = 0.501;
+const HUSH_TIME: (f32, f32) = (1.0, 2.0);
 
 /// Période de réexamen des émetteurs, en secondes.
 ///
@@ -124,7 +141,13 @@ pub struct Audio {
     /// Ceux qui ne sont pas en scène.
     hushed: HashSet<u32>,
     active: Vec<Active>,
-    jukebox: Jukebox,
+    music: Conductor,
+    ambience: Ambience,
+    loader: Loader,
+    /// Les volumes des options, et ce qu'une conversation laisse de la musique.
+    levels: Levels,
+    hushing: f32,
+    hour: f32,
     /// Aucune station, station entre deux morceaux (0) ou numéro de la voix en cours.
     radio: Option<u64>,
 
@@ -134,6 +157,8 @@ pub struct Audio {
     stride: f32,
     /// Le pied gauche est le prochain à toucher terre.
     left_foot: bool,
+    /// Depuis combien de temps les pieds ne touchent plus rien.
+    airborne: f32,
     started: bool,
 }
 
@@ -160,8 +185,10 @@ impl Audio {
         Self::build(levels, true)
     }
 
-    pub fn set_levels(&self, levels: Levels) {
-        let _ = self.commands.send(Command::Levels(levels));
+    pub fn set_levels(&mut self, levels: Levels) {
+        self.levels = levels;
+        let music = levels.music * self.hushing;
+        let _ = self.commands.send(Command::Levels(Levels { music, ..levels }));
     }
 
     fn build(levels: Levels, open: bool) -> Self {
@@ -177,12 +204,18 @@ impl Audio {
             emitters: Vec::new(),
             hushed: HashSet::new(),
             active: Vec::new(),
-            jukebox: Jukebox::default(),
+            music: Conductor::default(),
+            ambience: Ambience::default(),
+            loader: Loader::default(),
+            levels,
+            hushing: 1.0,
+            hour: 12.0,
             radio: None,
             next_voice: 1,
             since_review: EMITTER_REVIEW,
             stride: 0.0,
             left_foot: true,
+            airborne: 0.0,
             started: false,
         };
 
@@ -214,14 +247,16 @@ impl Audio {
             t.elapsed(),
             bank.folder_count()
         );
-        self.jukebox.mount(&vfs);
+        self.loader.mount(vfs);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        self.music.shuffle(now.map_or(1, |t| t.as_nanos() as u64 | 1));
         self.bank = Some(bank);
     }
 
     /// Installe le catalogue sonore du plugin. Dès le démarrage : les menus s'en servent avant
     /// qu'aucune zone n'existe.
     pub fn set_catalogue(&mut self, data: SoundData) {
-        self.jukebox.set_catalogue(&data.music);
+        self.music.set_catalogue(&data.music);
         self.sounds = data.sounds;
         self.by_name = data.by_name;
     }
@@ -233,9 +268,7 @@ impl Audio {
 
     /// Installe les sons posés par une zone qui vient d'être chargée.
     pub fn set_emitters(&mut self, emitters: Vec<Emitter>) {
-        let keep = self.radio.filter(|&id| id != 0);
-        let _ = self.commands.send(Command::Silence { keep });
-        self.jukebox.reset();
+        let _ = self.commands.send(Command::Leave);
         self.emitters = emitters;
         self.active.clear();
         self.since_review = EMITTER_REVIEW;
@@ -256,9 +289,10 @@ impl Audio {
     /// Coupe tout — au retour au menu principal, ou avant de recharger une zone.
     pub fn silence(&mut self) {
         self.radio = None;
-        let _ = self.commands.send(Command::Silence { keep: None });
+        let _ = self.commands.send(Command::Silence);
         self.active.clear();
-        self.jukebox.reset();
+        self.music.reset();
+        self.ambience.reset();
     }
 
     /// La radio prend la place de la musique d'ambiance, jamais celle des dialogues.
@@ -267,7 +301,7 @@ impl Audio {
             self.stop_voice(id);
         }
         if on && self.started {
-            self.jukebox.interrupt(&self.commands);
+            self.music.interrupt(&self.commands);
             self.radio = Some(0);
         }
         self.radio.is_some()
@@ -303,9 +337,9 @@ impl Audio {
         self.play_at(id, position);
     }
 
-    /// L'heure de jeu, qui choisit entre musique de jour et musique de nuit.
+    /// L'heure de jeu : certains sons posés n'ont que la leur.
     pub fn set_hour(&mut self, hour: f32) {
-        self.jukebox.set_hour(hour);
+        self.hour = hour;
     }
 
     /// Une réplique et une vidéo partagent le lecteur, mais pas le curseur des voix.
@@ -336,6 +370,7 @@ impl Audio {
             looping: false,
             fade_in: 0.0,
             bus,
+            follow: 0,
         };
         self.commands.send(Command::Start(Box::new(start))).ok()?;
         Some(id)
@@ -348,7 +383,62 @@ impl Audio {
 
     /// Lance le thème du menu principal, en boucle.
     pub fn play_title_theme(&mut self) {
-        self.jukebox.play_now(MAIN_TITLE, true);
+        self.music.play_title(MAIN_TITLE);
+    }
+
+    /// `PlayMusic` : un script impose un morceau du plugin.
+    pub fn play_music(&mut self, form: u32) {
+        self.music.play_script(form);
+    }
+
+    pub fn play_death(&mut self) {
+        self.music.play_once(DEATH);
+    }
+
+    /// Un combat s'entend en ce moment.
+    pub fn fighting(&self) -> bool {
+        self.music.fighting()
+    }
+
+    /// Fait vivre la musique et le fond du lieu, une fois par image. `None` hors de toute partie.
+    pub fn accompany(&mut self, moment: Option<&Moment>, talking: bool, dt: f32) {
+        if !self.started {
+            return;
+        }
+        self.loader.tick(dt);
+        // La radio garde son volume : c'est le joueur qui l'a allumée.
+        let goal = if talking && self.radio.is_none() { HUSH } else { 1.0 };
+        if self.hushing != goal {
+            let step = dt * (1.0 - HUSH);
+            self.hushing = match goal < self.hushing {
+                true => (self.hushing - step / HUSH_TIME.0).max(goal),
+                false => (self.hushing + step / HUSH_TIME.1).min(goal),
+            };
+            self.set_levels(self.levels);
+        }
+        let mut desk = Desk {
+            commands: &self.commands,
+            next_voice: &mut self.next_voice,
+            loader: &mut self.loader,
+            bank: self.bank.as_mut(),
+            sounds: &self.sounds,
+        };
+        if let Some(moment) = moment {
+            self.ambience.update(&mut desk, moment, dt);
+        }
+        if self.radio.is_none() {
+            self.music.update(&mut desk, moment, dt);
+        }
+    }
+
+    /// Ce qui joue et pourquoi, pour la console.
+    pub fn report(&self) -> Vec<String> {
+        let mut lines = match self.radio {
+            Some(_) => vec!["Musique : la radio, qui prend toute la place.".to_string()],
+            None => self.music.report(),
+        };
+        lines.push(self.ambience.report());
+        lines
     }
 
     /// Lance une voix à partir d'un record du plugin.
@@ -374,23 +464,22 @@ impl Audio {
             1.0
         };
 
+        // Un son d'interface n'est nulle part, même quand son record oublie de le dire : placé à
+        // l'origine du monde, il ne s'entendrait qu'au menu principal. Reste son atténuation.
+        let menu = bus == Bus::Interface;
         let id = self.next_voice;
         self.next_voice += 1;
         let start = Start {
             id,
             clip,
             position,
-            falloff: (!sound.flat()).then(|| Falloff {
-                min: sound.min_distance,
-                max: sound.max_distance,
-                curve: sound.curve,
-                fixed: sound.fixed_gain(),
-            }),
-            gain,
+            falloff: (!sound.flat() && !menu).then(|| Falloff::of(&sound)),
+            gain: if menu { gain * sound.fixed_gain() } else { gain },
             pitch,
             looping: looping || sound.looping(),
             fade_in,
             bus,
+            follow: 0,
         };
         self.commands.send(Command::Start(Box::new(start))).ok()?;
         Some(id)
@@ -404,11 +493,8 @@ impl Audio {
         let listener = Listener { position, yaw, units_per_metre };
         let _ = self.commands.send(Command::Listener(listener));
 
-        self.footsteps(position, walk);
+        self.footsteps(position, walk, dt);
         self.review_emitters(position, dt);
-        if self.radio.is_none() {
-            self.jukebox.update(dt, &self.commands, &mut self.next_voice);
-        }
     }
 
     /// Choisit les émetteurs audibles et fait vivre ceux qui sont intermittents.
@@ -445,7 +531,7 @@ impl Audio {
             .enumerate()
             .filter(|(_, e)| !self.hushed.contains(&e.form))
             .filter_map(|(i, e)| {
-                let sound = self.sounds.get(&e.sound)?;
+                let sound = self.sounds.get(&e.sound).filter(|sound| sound.heard_at(self.hour))?;
                 let d2 = distance_squared(e.position, position);
                 (d2 < sound.max_distance * sound.max_distance).then_some((i, d2))
             })
@@ -495,15 +581,24 @@ impl Audio {
     }
 
     /// Joue les pas selon la distance parcourue et la matière du sol.
-    fn footsteps(&mut self, position: [f32; 3], walk: Walk) {
+    fn footsteps(&mut self, position: [f32; 3], walk: Walk, dt: f32) {
         /// Longueur d'une foulée, en unités du jeu.
         ///
         /// 1,50 m au pas de course : le personnage court à 7,6 m/s, ce qui met deux pas et demi
         /// par seconde — la cadence d'une course franche.
         const STRIDE: f32 = 1.50 * 69.99;
 
+        /// En deçà, ce n'est pas une chute mais une marche d'escalier.
+        const FALL: f32 = 0.35;
+
         if !walk.on_ground {
             self.stride = STRIDE; // le prochain contact avec le sol sonnera tout de suite
+            self.airborne += dt;
+            return;
+        }
+        if std::mem::take(&mut self.airborne) >= FALL {
+            self.stride = 0.0;
+            self.footstep(position, walk.material, "Land", self.left_foot);
             return;
         }
         self.stride += walk.travelled;
@@ -525,26 +620,32 @@ impl Audio {
     }
 
     /// Fait entendre un pas à l'endroit donné : celui du joueur, ou d'un habitant dont la
-    /// séquence de marche vient de poser le pied. `gait` vaut `Walk`, `Run` ou `Sneak`.
+    /// séquence de marche vient de poser le pied. `gait` vaut `Walk`, `Run`, `Sneak` ou `Land`.
     pub fn footstep(&mut self, position: [f32; 3], material: Option<u8>, gait: &str, left: bool) {
-        let material = havok_material::name(material.unwrap_or(2));
-        let foot = if left { "L" } else { "R" };
-
-        // `FSTDirtWalkL`, `FSTConcSolidRunR`… Le plugin ne relie nulle part une matière à son
-        // bruit : il nomme ses records ainsi, et c'est cette convention qui fait la table.
-        let name = format!("fst{material}{gait}{foot}").to_lowercase();
-        let id = self
-            .by_name
-            .get(&name)
-            .or_else(|| self.by_name.get(&format!("fst{material}{gait}").to_lowercase()))
-            .or_else(|| self.by_name.get(&format!("fstdirt{gait}{foot}").to_lowercase()))
-            .copied();
+        let id = self.step_sound(havok_material::name(material.unwrap_or(2)), gait, left);
         if let Some(id) = id {
             // Les pas du personnage ont leur propre réglage dans le `.ini` : ce sont les seuls
             // sons qu'on entend à trente centimètres de l'oreille toute la partie durant, et le
             // jeu les baisse pour cette raison.
             self.launch(id, position, false, Bus::Footstep, 0.0, 1.0);
         }
+    }
+
+    fn step_sound(&self, material: &str, gait: &str, left: bool) -> Option<u32> {
+        let foot = if left { "L" } else { "R" };
+        // La tôle creuse se marche et se court, mais n'a pas de pas de loup : celui du métal plein.
+        let material = if material == "MetalHollow" && gait == "Sneak" { "MetalSolid" } else { material };
+
+        // `FSTDirtWalkL`, `FSTConcSolidRunR`… Le plugin ne relie nulle part une matière à son
+        // bruit : il nomme ses records ainsi, et c'est cette convention qui fait la table.
+        let name = format!("fst{material}{gait}{foot}").to_lowercase();
+        self.by_name
+            .get(&name)
+            .or_else(|| self.by_name.get(&format!("fst{material}{gait}").to_lowercase()))
+            // La neige n'a pas de course, mais elle a une marche.
+            .or_else(|| self.by_name.get(&format!("fst{material}walk").to_lowercase()))
+            .or_else(|| self.by_name.get(&format!("fstdirt{gait}{foot}").to_lowercase()))
+            .copied()
     }
 }
 
