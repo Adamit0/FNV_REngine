@@ -14,11 +14,10 @@ use std::sync::mpsc::{Receiver, RecvError, SyncSender, TryRecvError, sync_channe
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use wgpu::util::DeviceExt;
 
 use super::texture::{self, PreparedTexture};
 use super::world::{self, Cast, HEAD_BONE, Rigs, Shape, Sway};
-use super::{DrawGroup, ModelVertex, Renderer, face, rocks};
+use super::{DrawGroup, ModelVertex, Renderer, face};
 use crate::formats::{esm::EsmContents, nif};
 use crate::vfs::VirtualFileSystem;
 

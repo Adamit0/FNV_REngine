@@ -29,7 +29,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::camera::{vec3_cross, vec3_dot, vec3_normalize, FrameUniform, Mat4, SceneLight, MAX_LIGHTS};
-use super::shaders::{self, InstanceRaw, ModelVertex};
+use super::shaders::{InstanceRaw, ModelVertex};
 use super::{distance2, Renderer};
 
 /// Lampes qui portent une ombre en même temps.

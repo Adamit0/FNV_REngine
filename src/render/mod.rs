@@ -3093,13 +3093,6 @@ impl Renderer {
         location_range(&self.groups, place, |group| group.location)
     }
 
-    /// Les autres lieux conservent les plages de leur dernière image. Ne les
-    /// lire ni pour la caméra ni pour le soleil avant une nouvelle sélection.
-    fn viewed_groups(&self) -> impl Iterator<Item = usize> + use<> {
-        let other = self.shown().filter(|&place| place != self.here && !self.beyond.is_empty());
-        self.groups_at(self.here).chain(other.map(|place| self.groups_at(place)).unwrap_or_default())
-    }
-
     /// La sphère de chaque vitre du dehors.
     pub fn glass(&self) -> Vec<([f32; 3], f32)> {
         let panes = self.groups.iter().filter(|group| group.location == 0 && group.glass.is_some());
