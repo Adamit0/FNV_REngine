@@ -2374,7 +2374,7 @@ impl Renderer {
         self.lively = display.lively;
         self.set_lawn(display.grass);
         self.textures.next_mip_skip = display.mip_skip();
-        self.textures.upscale.next_mib = display.upscale_mib();
+        self.textures.upscale.next = display.upscale_mib().map(|mib| (mib, display.upscale_large));
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
@@ -2555,6 +2555,7 @@ impl Renderer {
             instance.emissive = veils::softness(instance.flags, sphere.1).filter(|_| veil).unwrap_or(instance.emissive);
         }
 
+        self.textures.upscale.groups_changed(upload.location);
         self.groups.push(DrawGroup {
             vertex_buffer,
             fabric,

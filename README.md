@@ -103,17 +103,22 @@ leur taille. Dans `[Display]`, `iTexMipMapSkip` vaut 0 pour **Élevée**, 1 pour
 **Normale** et 2 pour **Basse**.
 
 **Local x2** (expérimental) ajoute un niveau de détail aux textures de couleur
-BC1 opaques des objets proches. Le moteur affiche d’abord les originaux. Un fil
-de calcul compare ensuite le filtre au bilinéaire sur trois niveaux connus de
-chaque DDS. En cas de doute, le moteur garde l’original. Les normales, la
-transparence et les menus restent inchangés. Le filtre traite les dimensions
+BC1 opaques des objets proches et du sol. Quand le sol et ses bandes de
+raccord partagent une texture, ils changent ensemble. Le moteur affiche
+d’abord les originaux. Un fil de calcul compare ensuite le filtre au bilinéaire
+sur trois niveaux connus de chaque DDS. En cas de doute, le moteur garde
+l’original. Les normales, la transparence et les menus restent inchangés.
+Le filtre traite les dimensions
 multiples de 32 entre 32 et 1024, avec au moins quatre niveaux.
 
 Le nouveau niveau reste en BC1 si possible. Si cette compression efface trop
 de détails sur une image de 262 144 texels ou moins (par exemple 512 × 512),
 le moteur refait les mêmes contrôles en RGBA8. Les niveaux pour les vues de loin
-sont alors décodés depuis le DDS. Sur les 128 Mio réservés au ×2 par scène,
-le RGBA8 peut en utiliser au plus 64, tous ses niveaux compris.
+sont alors décodés depuis le DDS. Le ×2 peut occuper 128 Mio supplémentaires,
+dont 64 Mio au plus en RGBA8, tous les niveaux compris. Les matériaux qui
+partagent une diffuse compatible ne la comptent qu’une fois. En changeant
+de lieu, le moteur rend cette place au nouveau décor. Dehors, il garde les
+textures encore proches quand on traverse une limite de cellule.
 
 Dans la console, `textures 3` active **Local x2** et `textures 2` rétablit
 **Élevée**. Pour activer le ×2 dans `Display.ini`, réglez `iTexMipMapSkip=0` et
@@ -123,6 +128,14 @@ REngine garde les résultats récents sur disque (512 Mio par défaut,
 Le calcul se fait sur votre machine et laisse les fichiers du jeu intacts.
 Le cache contient des images dérivées de votre installation. Gardez-le hors
 du dépôt et des versions distribuées.
+
+Sélectionnez **Local x2+** dans les options ou tapez `textures 4` pour
+inclure les grandes images. Revenez au ×2 ordinaire avec `textures 3`.
+Dans `Display.ini`, ajoutez `bTextureUpscaleLarge=1` aux réglages du ×2
+pour autoriser le second essai en RGBA8 au-delà de 262 144 texels. Cette option
+désactivée par défaut réserve jusqu’à 64 Mio de plus pour les grandes
+images, soit 192 Mio supplémentaires au total. Les autres textures gardent
+leur budget. La limite du cache sur disque reste indépendante.
 
 Pour désactiver le ×2 dans le fichier, remettez `bTextureUpscale=0` avant
 le prochain démarrage. Les options `--screenshot` et `--bench`

@@ -82,11 +82,13 @@ pub struct Display {
     /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
     pub grass: u8,
     cache_mib: u32,
+    /// En qualité Local x2, autoriser les grandes diffuses sans recompression.
+    pub upscale_large: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
     }
 }
 
@@ -108,8 +110,10 @@ impl Display {
         2u32.saturating_sub(self.texture_level)
     }
 
+    /// Les deux modes ×2 partagent les mêmes mips natifs. Dans l’interface,
+    /// le niveau 4 distingue le supplément pour les grandes textures.
     pub fn texture_level(self) -> u32 {
-        self.texture_level
+        if self.texture_level == 3 && self.upscale_large { 4 } else { self.texture_level }
     }
 
     pub fn upscale_mib(self) -> Option<u32> {
@@ -117,11 +121,12 @@ impl Display {
     }
 
     pub fn adjust_textures(&mut self, direction: Option<i32>) {
-        self.texture_level = step(&[0, 1, 2, 3], self.texture_level, direction);
+        self.set_textures(step(&[0, 1, 2, 3, 4], self.texture_level(), direction));
     }
 
     pub fn set_textures(&mut self, level: u32) {
         self.texture_level = level.min(3);
+        self.upscale_large = level >= 4;
     }
 
     pub fn adjust_grass(&mut self, direction: Option<i32>) {
@@ -155,6 +160,11 @@ impl Settings for Display {
         match ini.get(Self::SECTION, "bTextureUpscale") {
             Some("1") if value.mip_skip() == 0 => value.texture_level = 3,
             Some("0") if value.texture_level == 3 => value.texture_level = 2,
+            _ => {}
+        }
+        match ini.get(Self::SECTION, "bTextureUpscaleLarge") {
+            Some("1") => value.upscale_large = true,
+            Some("0") => value.upscale_large = false,
             _ => {}
         }
         if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
@@ -205,6 +215,7 @@ impl Settings for Display {
             ("bFSR1", u8::from(self.scale.fsr).to_string()),
             ("iTexMipMapSkip", self.mip_skip().to_string()),
             ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
+            ("bTextureUpscaleLarge", u8::from(self.upscale_large).to_string()),
             ("iTextureCacheMiB", self.cache_mib.to_string()),
             ("iModelDetail", self.models.to_string()),
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
@@ -222,11 +233,42 @@ mod tests {
     use crate::preferences::{personal, updated};
 
     #[test]
+    fn large_diffuses_do_not_enable_upscaling_or_resize_the_cache() {
+        let base = Display::default();
+        assert!(!base.upscale_large);
+        let mut d = personal("[Display]\nbTextureUpscaleLarge=1\niTextureCacheMiB=16", base);
+        assert!(d.upscale_large);
+        assert_eq!(d.upscale_mib(), None);
+        assert_eq!(d.texture_level(), 2);
+        d.set_textures(4);
+        assert_eq!(d.texture_level(), 4);
+        assert_eq!(d.upscale_mib(), Some(16));
+        assert_eq!(personal(&updated("", d), base), d);
+        assert!(!personal("[Display]\nbTextureUpscaleLarge=0", d).upscale_large);
+        assert_eq!(personal("[Display]\nbTextureUpscaleLarge=2", base), base);
+    }
+
+    #[test]
+    fn leaving_large_mode_keeps_the_original_cache_limit_and_grass_setting() {
+        let base = Display::default();
+        let mut d = personal("[Display]\nbTextureUpscale=1\nbTextureUpscaleLarge=1\niTextureCacheMiB=96", base);
+        d.grass = 0;
+        for level in [4, 3, 2, 4, 0, 1, 3] {
+            d.set_textures(level);
+            assert_eq!(d.texture_level(), level);
+            assert_eq!(d.upscale_large, level == 4);
+            assert_eq!(d.upscale_mib(), (level > 2).then_some(96));
+            assert_eq!(personal(&updated("", d), base), d);
+            assert_eq!(d.grass, 0);
+        }
+    }
+
+    #[test]
     fn texture_quality_preserves_the_three_original_settings_until_explicit_opt_in() {
         let mut d = Display::default();
         assert_eq!(d.mip_skip(), 0);
         assert_eq!(d.upscale_mib(), None);
-        for (skip, cache) in [(0, Some(512)), (2, None), (1, None), (0, None)] {
+        for (skip, cache) in [(0, Some(512)), (0, Some(512)), (2, None), (1, None), (0, None)] {
             d.adjust_textures(None);
             assert_eq!(d.mip_skip(), skip);
             assert_eq!(d.upscale_mib(), cache);

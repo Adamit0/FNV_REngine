@@ -337,8 +337,12 @@ impl Renderer {
         })
     }
 
-    /// Les textures en mémoire vidéo n'ont pas la qualité choisie, ou sont en train de la prendre.
-    pub fn stale_textures(&self) -> bool {
+    /// Les trois qualités maximales conservent les mêmes niveaux natifs.
+    /// Une relecture déjà commencée pour ces niveaux peut se terminer.
+    pub fn prepare_textures(&mut self) -> bool {
+        if self.textures.next_mip_skip == 0 {
+            self.textures.upscale.adjust(&mut self.groups);
+        }
         self.textures.stale() || self.quality.textures.is_some()
     }
 
@@ -388,6 +392,7 @@ impl Renderer {
 
     fn order_textures(&mut self, contents: &Arc<EsmContents>) -> Option<Job<Repainted>> {
         let vfs = self.textures.source.clone()?;
+        self.textures.upscale.restore(&mut self.groups);
         let supports_bc = self.textures.supports_bc();
         let mut near: HashMap<*const wgpu::BindGroup, f32> = HashMap::new();
         for group in self.groups.iter().filter(|g| g.location == self.here) {

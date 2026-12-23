@@ -38,11 +38,17 @@ pub(super) fn full_key(bc1: u64) -> u64 {
     fingerprint((bc1, b"rgba8-v1"))
 }
 
+/// N'invalider ni les succès ni les refus du filtre précédent.
+pub(super) fn detail_key(bc1: u64) -> u64 {
+    fingerprint((bc1, b"rgba8-detail-v1"))
+}
+
 pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
     limit: u64,
     size: u64,
+    writes_suspended: bool,
     entries: HashMap<u64, (u64, SystemTime)>,
 }
 
@@ -61,7 +67,7 @@ impl Cache {
         }
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
         lock.try_lock()?;
-        let mut cache = Self { root, _lock: lock, limit, size: 0, entries: HashMap::new() };
+        let mut cache = Self { root, _lock: lock, limit, size: 0, writes_suspended: false, entries: HashMap::new() };
         for file in fs::read_dir(&cache.root)? {
             let file = file?;
             let name = file.file_name();
@@ -140,7 +146,20 @@ impl Cache {
         Some(data)
     }
 
-    pub(super) fn put(&mut self, id: u64, data: &[u8]) -> io::Result<()> {
+    /// Un niveau de 2048² couvre à lui seul 16 Mio, avant l'en-tête.
+    fn fits(&self, bytes: usize) -> bool {
+        self.limit.checked_sub(HEADER).is_some_and(|room| bytes as u64 <= room)
+    }
+
+    /// En cas d'échec, garder les lectures vérifiées et réessayer au lot suivant.
+    pub(super) fn remember(&mut self, id: u64, data: &[u8]) {
+        if !self.writes_suspended && self.fits(data.len()) && self.put(id, data).is_err() {
+            self.writes_suspended = true;
+            eprintln!("[Textures] Écriture impossible, les autres niveaux du cache ×2 restent disponibles.");
+        }
+    }
+
+    fn put(&mut self, id: u64, data: &[u8]) -> io::Result<()> {
         let len = HEADER + data.len() as u64;
         if self.entries.contains_key(&id) {
             self.remove(id)?;
@@ -178,6 +197,9 @@ mod tests {
         let baseline = key("sol/a.dds", &image(1, 2));
         assert_eq!(baseline, key(r"SOL\A.DDS", &image(1, 2)));
         assert_ne!(full_key(baseline), baseline);
+        assert_ne!(detail_key(baseline), baseline);
+        assert_ne!(detail_key(baseline), full_key(baseline));
+        assert_ne!(detail_key(baseline), detail_key(key("sol/a.dds", &image(1, 3))));
         assert_ne!(full_key(baseline), full_key(key("sol/a.dds", &image(0, 2))));
         assert_ne!(baseline, key("sol/b.dds", &image(1, 2)));
         assert_ne!(baseline, key("sol/a.dds", &image(0, 2)));
@@ -192,6 +214,8 @@ mod tests {
         {
             let mut c = Cache::open(&dir, 2 * (HEADER + 8))?;
             assert!(Cache::open(&dir, 100).is_err());
+            assert!(c.fits((HEADER + 16) as usize));
+            assert!(!c.fits((HEADER + 17) as usize));
             c.put(1, &[7; 8])?;
             c.put(2, &[8; 8])?;
             // Forcer un ordre strict, même sur disque à horloge grossière.
@@ -216,9 +240,19 @@ mod tests {
             c.put(1, &[9; 8])?;
             assert_eq!(c.get(1, 8), Some(vec![9; 8]));
             fs::write(c.path(4), b"autre fichier")?;
-            assert!(c.put(4, &[0; 8]).is_err());
+            c.remember(4, &[0; 8]);
+            c.remember(5, &[]);
+            assert_eq!(c.get(1, 8), Some(vec![9; 8]));
+            assert!(!c.path(5).exists());
             assert_eq!(fs::read(c.path(4))?, b"autre fichier");
         }
+        // Un refus attendu pour une entrée trop grande ne suspend pas les suivantes.
+        let mut c = Cache::open(&dir, 1024)?;
+        c.remember(6, &[0; 1024]);
+        c.remember(5, &[]);
+        assert!(!c.path(6).exists());
+        assert_eq!(c.get(5, 8), Some(vec![]));
+        drop(c);
         fs::remove_dir_all(dir)
     }
 }

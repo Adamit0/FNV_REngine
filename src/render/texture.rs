@@ -302,6 +302,9 @@ impl TextureManager {
         if let PreparedTexture::Dds(image) = &image {
             self.upscale.offer(key, image);
         }
+        if let Some((_, alpha)) = self.tints.get_mut(key) {
+            *alpha = image.has_alpha();
+        }
         self.cache.insert(key.to_owned(), new.clone());
         self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
         Some((old, new))
@@ -392,6 +395,7 @@ impl TextureManager {
 
     /// Range une image faite par le programme sous un nom, comme si elle venait d'un fichier.
     pub fn keep(&mut self, key: &str, image: Arc<wgpu::BindGroup>) {
+        self.tints.remove(key);
         self.cache.insert(key.to_string(), image);
     }
 
@@ -493,7 +497,7 @@ impl TextureManager {
         queue: &wgpu::Queue,
         key: &str,
         prepared: &PreparedTexture,
-        extra: Option<&[u8]>,
+        shared: Option<&wgpu::TextureView>,
     ) -> Option<Arc<wgpu::BindGroup>> {
         let MaterialKey { diffuse, normal, cube, mask, threshold, glow } = MaterialKey::parse(key);
         if let Some(path) = cube && !self.cube_views.contains_key(path) {
@@ -520,11 +524,16 @@ impl TextureManager {
             self.insert_normal(device, queue, path, image.as_ref());
         }
         let variant = (diffuse.to_owned(), threshold);
-        if extra.is_some() || !self.diffuse_views.contains_key(&variant) {
-            let view = self.upload_levels(device, queue, diffuse, prepared, extra, true)?;
-            self.diffuse_views.insert(variant.clone(), view);
-        }
-        let view = &self.diffuse_views[&variant];
+        let view = if let Some(view) = shared {
+            // Les matériaux montés plus tard doivent recevoir la vue d’origine.
+            view
+        } else {
+            if !self.diffuse_views.contains_key(&variant) {
+                let view = self.upload_levels(device, queue, diffuse, prepared, None, true)?;
+                self.diffuse_views.insert(variant.clone(), view);
+            }
+            &self.diffuse_views[&variant]
+        };
         let blank = if normal.is_some_and(|p| self.unmasked.contains(p)) { &self.maskless } else { &self.flat };
         let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
@@ -640,6 +649,7 @@ impl TextureManager {
     /// de rendu restent valides grâce au comptage de références.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.tints.clear();
         self.renewed.clear();
         self.adopt_quality();
     }

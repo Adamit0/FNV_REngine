@@ -129,7 +129,7 @@ impl App {
                 break;
             }
         }
-        if renderer.stale_textures() {
+        if renderer.prepare_textures() {
             let changed = renderer.textures_changed();
             let done = renderer.renew_textures(&contents, budget);
             // Les nuages et la lune ne passent pas par le cache. Après, une fois la qualité adoptée.
