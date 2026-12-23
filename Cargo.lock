@@ -565,6 +565,8 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sp-fidelity",
+ "sp-fidelity-wgpu",
  "symphonia",
  "wgpu",
  "winit",
@@ -1976,6 +1978,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sp-fidelity"
+version = "0.3.8"
+
+[[package]]
+name = "sp-fidelity-wgpu"
+version = "0.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0edfdd7ad309ca90611147780a85c980a0d2a82090f244b82279835e7bed31e4"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "sp-fidelity",
+ "wgpu",
+ "wgpu-naga-bridge",
 ]
 
 [[package]]

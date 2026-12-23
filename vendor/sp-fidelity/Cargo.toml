@@ -1,0 +1,16 @@
+# Copie de sp-fidelity 0.3.8, voir LISEZMOI.md.
+[package]
+name = "sp-fidelity"
+version = "0.3.8"
+edition = "2024"
+license = "MIT"
+description = "Unofficial Rust and WGSL port of AMD FidelityFX FSR2, FSR3.1 and the FidelityFX Reflections Denoiser"
+repository = "https://github.com/stevepryde/sp-fidelity"
+publish = false
+
+[features]
+default = []
+frame-generation = []
+
+[lints.rust]
+unsafe_code = "forbid"

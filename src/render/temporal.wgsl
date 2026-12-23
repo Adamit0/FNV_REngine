@@ -61,6 +61,27 @@ fn travel(at: vec2<i32>, size: vec2<f32>) -> vec2<f32> {
     return here - (before.xy / before.w * vec2<f32>(0.5, -0.5) + 0.5);
 }
 
+struct Moves {
+    @location(0) travel: vec2<f32>,
+    @location(1) unknown: f32,
+};
+
+/// Le mouvement de chaque pixel et la part d'image que le passé ignore, pour FSR 3.
+@fragment
+fn fs_travel(in: VertexOutput) -> Moves {
+    let coord = vec2<i32>(in.clip_position.xy);
+    let moved = travel(coord, vec2<f32>(textureDimensions(t_depth)));
+    if (moved.x >= NOTHING) { return Moves(vec2<f32>(0.0), 1.0); }
+    return Moves(moved, 0.6 * veil_at(coord));
+}
+
+/// Fumée, étincelles, vitres : ce qu'elles ajoutent au décor plein, de 0 à 1.
+fn veil_at(coord: vec2<i32>) -> f32 {
+    let whole = luma(squeeze(textureLoad(t_scene, coord, 0).rgb));
+    let solid = luma(squeeze(textureLoad(t_ground, coord, 0).rgb));
+    return clamp(abs(whole - solid) * 4.0, 0.0, 1.0);
+}
+
 /// L'historique, lu par un filtre de Catmull-Rom en cinq prises. Une lecture bilinéaire flouterait
 /// un peu l'image à chaque tour, et l'image entière au bout de vingt.
 fn remembered(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
@@ -152,9 +173,7 @@ fn fs_resolve(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Fumée, étincelles, vitres : rien ne dit où elles étaient. On s'y fie moins au passé, à
     // proportion de ce qu'elles ajoutent au décor plein.
-    let whole = luma(squeeze(textureLoad(t_scene, coord, 0).rgb));
-    let solid = luma(squeeze(textureLoad(t_ground, coord, 0).rgb));
-    let veil = clamp(abs(whole - solid) * 4.0, 0.0, 1.0);
+    let veil = veil_at(coord);
 
     let pace = clamp(length(moved * size) / 24.0, 0.0, 1.0);
     let share = max(1.0 / (min(seen, MEMORY) + 1.0), max(0.05 * pace + 0.045, 0.35 * veil));

@@ -2666,6 +2666,28 @@ impl App {
                 }
                 self.console.print(if enabled { "Anticrénelage temporel actif." } else { "Anticrénelage éteint." });
             }
+            Cmd::Fsr(method, percent) => {
+                use game::display::Upscaler;
+                let display = &mut self.menu.options.display.current;
+                display.scale.set_upscaler(match method {
+                    0 => Upscaler::Plain,
+                    1 => Upscaler::Fsr1,
+                    _ => Upscaler::Fsr3,
+                });
+                if let Some(percent) = percent {
+                    display.scale.set_percent(percent);
+                }
+                let scale = display.scale;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                let name = match scale.upscaler() {
+                    Upscaler::Plain => "sans FSR",
+                    Upscaler::Fsr1 => "FSR 1",
+                    Upscaler::Fsr3 => "FSR 3",
+                };
+                self.console.print(format!("Scène à {} %, {name}.", scale.percent()));
+            }
             Cmd::Reflets(enabled) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.reflections = enabled;

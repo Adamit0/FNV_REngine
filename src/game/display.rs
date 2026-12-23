@@ -19,15 +19,31 @@ fn step(values: &[u32], current: u32, direction: Option<i32>) -> u32 {
     }
 }
 
+/// Ce qui ramène la scène réduite à la taille de l'écran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upscaler {
+    /// Le filtrage bilinéaire, ou rien à 100 %.
+    #[default]
+    Plain,
+    /// Un filtre de contours, sans mémoire. Voir `fsr.wgsl`.
+    Fsr1,
+    /// Une accumulation sur plusieurs images, utile même à 100 %. Voir `render::fsr3`.
+    Fsr3,
+}
+
+impl Upscaler {
+    const ALL: [Self; 3] = [Self::Plain, Self::Fsr1, Self::Fsr3];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
     percent: u32,
-    fsr: bool,
+    upscaler: Upscaler,
 }
 
 impl Default for Scale {
     fn default() -> Self {
-        Self { percent: 100, fsr: false }
+        Self { percent: 100, upscaler: Upscaler::Plain }
     }
 }
 
@@ -45,20 +61,55 @@ impl Scale {
 
     pub fn adjust(&mut self, direction: Option<i32>) {
         self.percent = step(SCALES, self.percent, direction);
-        self.fsr &= self.percent < 100;
+        self.settle();
     }
 
-    pub fn fsr(self) -> bool {
-        self.fsr
+    /// Une échelle précise, sans sortir de la plage du réglage.
+    pub fn set_percent(&mut self, percent: u32) {
+        self.percent = percent.clamp(50, 100);
+        self.settle();
+    }
+
+    /// FSR 1 n'a rien à agrandir à 100 %. FSR 3 y devient un anticrénelage.
+    fn settle(&mut self) {
+        if self.percent == 100 && self.upscaler == Upscaler::Fsr1 {
+            self.upscaler = Upscaler::Plain;
+        }
+    }
+
+    pub fn upscaler(self) -> Upscaler {
+        self.upscaler
     }
 
     /// En activant FSR depuis la définition native, proposer le rapport de
     /// qualité usuel (1,5×). Garder l'échelle choisie si elle est déjà réduite.
-    pub fn set_fsr(&mut self, enabled: bool) {
-        if enabled && self.percent == 100 {
+    pub fn set_upscaler(&mut self, upscaler: Upscaler) {
+        if self.upscaler == Upscaler::Plain && upscaler != Upscaler::Plain && self.percent == 100 {
             self.percent = 67;
         }
-        self.fsr = enabled;
+        self.upscaler = upscaler;
+        self.settle();
+    }
+
+    /// Les flèches s'arrêtent aux extrémités, Entrée fait le tour.
+    pub fn adjust_upscaler(&mut self, direction: Option<i32>) {
+        let (at, last) = (self.upscaler as usize, Upscaler::ALL.len() - 1);
+        let next = match direction {
+            None => (at + 1) % (last + 1),
+            Some(n) if n < 0 => at.saturating_sub(1),
+            Some(_) => (at + 1).min(last),
+        };
+        self.set_upscaler(Upscaler::ALL[next]);
+    }
+
+    /// Le même cadre pour une image isolée ou une carte incapable de FSR 3 : on se rabat sur ce qui
+    /// ne demande pas de passé.
+    pub fn without_memory(mut self) -> Self {
+        if self.upscaler == Upscaler::Fsr3 {
+            self.upscaler = Upscaler::Fsr1;
+            self.settle();
+        }
+        self
     }
 }
 
@@ -197,13 +248,19 @@ impl Settings for Display {
             _ => {}
         }
         match ini.get(Self::SECTION, "bFSR1") {
-            Some("1") => value.scale.fsr = true,
-            Some("0") => value.scale.fsr = false,
+            Some("1") => value.scale.upscaler = Upscaler::Fsr1,
+            Some("0") if value.scale.upscaler == Upscaler::Fsr1 => value.scale.upscaler = Upscaler::Plain,
+            _ => {}
+        }
+        // Si les deux sont demandés, FSR 3 l'emporte.
+        match ini.get(Self::SECTION, "bFSR3") {
+            Some("1") => value.scale.upscaler = Upscaler::Fsr3,
+            Some("0") if value.scale.upscaler == Upscaler::Fsr3 => value.scale.upscaler = Upscaler::Plain,
             _ => {}
         }
         // Un profil édité à la main peut demander les deux. 100 % garde
         // toujours le chemin natif, sans intermédiaire ni filtre de netteté.
-        value.scale.fsr &= value.scale.percent < 100;
+        value.scale.settle();
         value
     }
 
@@ -212,7 +269,8 @@ impl Settings for Display {
             ("iPresentInterval", u8::from(self.vsync).to_string()),
             ("iFPSLimit", self.limit.to_string()),
             ("iRenderScale", self.scale.percent.to_string()),
-            ("bFSR1", u8::from(self.scale.fsr).to_string()),
+            ("bFSR1", u8::from(self.scale.upscaler == Upscaler::Fsr1).to_string()),
+            ("bFSR3", u8::from(self.scale.upscaler == Upscaler::Fsr3).to_string()),
             ("iTexMipMapSkip", self.mip_skip().to_string()),
             ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
             ("bTextureUpscaleLarge", u8::from(self.upscale_large).to_string()),
@@ -323,12 +381,12 @@ mod tests {
     #[test]
     fn fsr_never_runs_at_native_size_or_overrides_a_reduced_resolution() {
         let mut d = Display::default();
-        d.scale.set_fsr(true);
+        d.scale.set_upscaler(Upscaler::Fsr1);
         assert_eq!(d.scale.size(1920, 1080), (1286, 724));
         d.scale.adjust(Some(-1));
-        d.scale.set_fsr(false);
+        d.scale.set_upscaler(Upscaler::Plain);
         assert_eq!(d.scale.percent(), 59);
-        d.scale.set_fsr(true);
+        d.scale.set_upscaler(Upscaler::Fsr1);
         assert_eq!(d.scale.percent(), 59);
         assert_eq!(personal(&updated("", d), Display::default()), d);
         assert_eq!(personal("[Display]\niRenderScale=100\nbFSR1=1", d), Display::default());
@@ -336,6 +394,33 @@ mod tests {
             d.scale.adjust(Some(1));
         }
         assert_eq!(d.scale, Scale::default());
+    }
+
+    #[test]
+    fn fsr3_stays_at_native_size_and_survives_reloading() {
+        let mut d = Display::default();
+        d.scale.set_upscaler(Upscaler::Fsr3);
+        assert_eq!((d.scale.percent(), d.scale.upscaler()), (67, Upscaler::Fsr3));
+        for _ in SCALES {
+            assert_eq!(personal(&updated("", d), Display::default()), d);
+            d.scale.adjust(Some(1));
+        }
+        assert_eq!((d.scale.percent(), d.scale.upscaler()), (100, Upscaler::Fsr3));
+        assert_eq!(d.scale.without_memory(), Scale::default());
+        let both = personal("[Display]\niRenderScale=77\nbFSR1=1\nbFSR3=1", Display::default());
+        assert_eq!(both.scale.upscaler(), Upscaler::Fsr3);
+        assert_eq!(both.scale.without_memory().upscaler(), Upscaler::Fsr1);
+        // Un ancien profil ne connaît pas la clé de FSR 3.
+        assert_eq!(personal("[Display]\niRenderScale=77\nbFSR1=1", Display::default()).scale.upscaler(), Upscaler::Fsr1);
+    }
+
+    #[test]
+    fn the_upscaler_row_stops_with_arrows_and_loops_with_enter() {
+        let mut scale = Scale::default();
+        for (step, expected) in [(Some(-1), Upscaler::Plain), (Some(1), Upscaler::Fsr1), (Some(1), Upscaler::Fsr3), (Some(1), Upscaler::Fsr3), (None, Upscaler::Plain)] {
+            scale.adjust_upscaler(step);
+            assert_eq!(scale.upscaler(), expected);
+        }
     }
 
     #[test]

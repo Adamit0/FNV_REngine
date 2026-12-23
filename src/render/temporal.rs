@@ -32,7 +32,7 @@
 
 use super::camera::{Camera, Mat4, mat4_mul};
 use super::shaders::{self, ModelVertex};
-use super::{DrawGroup, Renderer, SCENE_FORMAT, Targets};
+use super::{DrawGroup, Renderer, SCENE_FORMAT, Targets, fsr3};
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -41,9 +41,6 @@ const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// Longueur de la suite de décalages. Seize positions quadrillent le pixel au quart ; davantage
 /// demanderait à l'historique une mémoire plus longue que celle qu'on lui laisse.
 const PHASES: u32 = 16;
-
-/// Images accumulées pour une capture, dont la scène est figée.
-pub(super) const STILL: u32 = PHASES;
 
 /// Au-delà de ce déplacement en une image, la caméra n'a pas marché : elle a été posée ailleurs.
 const CUT: f32 = 300.0;
@@ -64,7 +61,7 @@ fn halton(mut index: u32, base: u32) -> f32 {
 
 /// Le décalage d'une phase, en pixels, dans [-0,5, 0,5[.
 fn offset(phase: u32) -> [f32; 2] {
-    let n = phase % PHASES + 1;
+    let n = phase + 1;
     [halton(n, 2) - 0.5, halton(n, 3) - 0.5]
 }
 
@@ -103,7 +100,14 @@ pub(super) struct Temporal {
     resolve: wgpu::RenderPipeline,
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::RenderPipeline,
+    /// Écrit les entrées de FSR 3 : mouvement de chaque pixel et masque.
+    travel: wgpu::RenderPipeline,
     pub enabled: bool,
+    /// FSR 3 fait l'accumulation à la place de `fs_resolve`.
+    pub upscaling: bool,
+    /// Longueur de la suite de décalages, et finesse de lecture des textures qu'elle permet.
+    phases: u32,
+    finer: f32,
     frame: u64,
     past: Option<Past>,
     /// Décalage de l'image en cours, en coordonnées d'écran normalisées. Nul quand rien n'accumule.
@@ -126,6 +130,8 @@ pub(super) struct History {
     views: [wgpu::TextureView; 2],
     binds: [wgpu::BindGroup; 2],
     turn: Cell<usize>,
+    /// Les cibles de FSR 3, s'il est choisi.
+    pub upscaled: Option<fsr3::Upscaled>,
 }
 
 impl Temporal {
@@ -207,7 +213,33 @@ impl Temporal {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &pair,
         };
+        let travel = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mouvements complets"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Mouvements complets"),
+                bind_group_layouts: &[Some(frame_layout), Some(&layout)],
+                immediate_size: 0,
+            })),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_travel"),
+                compilation_options: Default::default(),
+                targets: &[Some(MOTION_FORMAT.into()), Some(fsr3::MASK_FORMAT.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
+            travel,
             resolve: build("Anticrénelage temporel", &layout, "vs_main", &[], "fs_resolve", SCENE_FORMAT),
             motion: build(
                 "Mouvements",
@@ -220,6 +252,9 @@ impl Temporal {
             layout,
             motion_layout,
             enabled: true,
+            upscaling: false,
+            phases: PHASES,
+            finer: 1.0,
             frame: 1,
             past: None,
             jitter: [0.0; 2],
@@ -281,7 +316,9 @@ impl Temporal {
         if self.state == 0.0 {
             return;
         }
-        uniform.phase[0] = (self.frame % u64::from(PHASES)) as f32;
+        uniform.phase[0] = (self.frame % u64::from(self.phases)) as f32;
+        uniform.menu[1] = self.finer;
+        uniform.menu[2] = f32::from(self.upscaling);
         for column in uniform.view_proj.chunks_exact_mut(4) {
             column[0] += self.jitter[0] * column[3];
             column[1] += self.jitter[1] * column[3];
@@ -294,6 +331,12 @@ impl Temporal {
             uniform.past = mat4_mul(&past.around, &shift);
             uniform.temporal[2] = past.time;
         }
+    }
+
+    /// Images accumulées pour une capture, dont la scène est figée.
+    pub(super) fn still(&self, render: u32, output: u32) -> u32 {
+        // Un tour de décalages laisse encore les câbles en pointillés dans la grille de FSR 3.
+        if self.upscaling { 2 * fsr3::phases(render, output) } else { PHASES }
     }
 
     fn draws<'a>(&'a self, groups: &'a [DrawGroup]) -> impl Iterator<Item = (&'a Draw, &'a DrawGroup)> {
@@ -322,7 +365,11 @@ fn seen_from(eye: [f32; 3], model: &Model) -> Model {
 
 impl History {
     /// `views` : profondeur, surfaces, scène, fond opaque.
-    pub fn new(device: &wgpu::Device, temporal: &Temporal, views: [&wgpu::TextureView; 4], sampler: &wgpu::Sampler, size: wgpu::Extent3d) -> Self {
+    /// `output` : la taille de l'écran, si FSR 3 doit y mener.
+    pub fn new(
+        device: &wgpu::Device, temporal: &Temporal, views: [&wgpu::TextureView; 4], sampler: &wgpu::Sampler,
+        size: wgpu::Extent3d, output: Option<(u32, u32)>,
+    ) -> Self {
         let make = |label, format, more| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -357,21 +404,28 @@ impl History {
             layout: &temporal.motion_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(depth) }],
         });
-        Self { fresh, motion, motion_bind, kept, views: kept_views, binds, turn: Cell::new(0) }
+        let upscaled = output.map(|output| fsr3::Upscaled::new(device, size, output, MOTION_FORMAT));
+        Self { fresh, motion, motion_bind, kept, views: kept_views, binds, turn: Cell::new(0), upscaled }
     }
 }
 
 impl Renderer {
-    /// Choisit le décalage de l'image qui vient et dit si l'historique peut servir. `size` est
-    /// celle de la scène, réduction comprise.
-    pub(super) fn begin_phase(&mut self, size: (u32, u32), fresh_start: bool) {
+    /// Choisit le décalage de l'image qui vient et dit si l'historique peut servir. `output` est
+    /// la taille de sortie, avant réduction.
+    pub(super) fn begin_phase(&mut self, output: (u32, u32), fresh_start: bool) {
+        let size = self.scale.size(output.0, output.1);
         let (here, camera) = (self.here, &self.camera);
         let temporal = &mut self.temporal;
         if !temporal.enabled {
             (temporal.jitter, temporal.state) = ([0.0; 2], 0.0);
             return;
         }
-        let [x, y] = offset((temporal.frame % u64::from(PHASES)) as u32);
+        temporal.phases = if temporal.upscaling { fsr3::phases(size.0, output.0) } else { PHASES };
+        // Un demi-niveau de détail plus fin sous l'anticrénelage. FSR 3 rend en plus la finesse que
+        // l'image réduite n'a pas. AMD conseille un niveau entier : mesuré à 67 % à Goodsprings, le
+        // sol scintille alors davantage et l'image s'éloigne de celle à 100 % (3,88 contre 3,46).
+        temporal.finer = 0.7071 * if temporal.upscaling { size.0 as f32 / output.0.max(1) as f32 } else { 1.0 };
+        let [x, y] = offset((temporal.frame % u64::from(temporal.phases)) as u32);
         temporal.jitter = [2.0 * x / size.0 as f32, 2.0 * y / size.1 as f32];
         let forward = camera.forward();
         let follows = temporal.past.is_some_and(|past| {
@@ -485,11 +539,55 @@ impl Renderer {
 
         let turn = history.turn.get();
         history.turn.set(1 - turn);
+        if let Some(upscaled) = &history.upscaled {
+            self.upscale(encoder, targets, history, upscaled, &history.binds[turn]);
+            return calls + 1;
+        }
         let black = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         self.fullscreen(encoder, "Anticrénelage temporel", &temporal.resolve, &history.binds[turn], &history.views[turn], black);
         let image = &targets.layers.water.scratch;
         encoder.copy_texture_to_texture(history.kept[turn].as_image_copy(), image.as_image_copy(), image.size());
         calls
+    }
+}
+
+impl Renderer {
+    /// L'accumulation par FSR 3 : ses entrées, puis le filtre. `Targets::image` est déjà sa sortie.
+    fn upscale(
+        &self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, history: &History,
+        upscaled: &fsr3::Upscaled, inputs: &wgpu::BindGroup,
+    ) {
+        let into = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Mouvements complets"),
+            color_attachments: &[into(&upscaled.travel), into(&upscaled.mask)],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.temporal.travel);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, inputs, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+
+        let temporal = &self.temporal;
+        let size = upscaled.travel.texture().size();
+        let since = temporal.past.map_or(0.0, |past| (self.elapsed - past.time) * 1000.0);
+        upscaled.encode(&self.device, encoder, &history.fresh, &targets.layers.depth, fsr3::Shot {
+            // Les coordonnées normalisées montent, les lignes de l'image descendent.
+            jitter: [0.5 * temporal.jitter[0] * size.width as f32, -0.5 * temporal.jitter[1] * size.height as f32],
+            reset: temporal.state < 2.0,
+            elapsed: if since > 0.0 { since.clamp(1.0, 100.0) } else { 1000.0 / 60.0 },
+            near: self.camera.znear,
+            far: self.camera.zfar,
+            fovy: self.camera.fovy,
+        });
     }
 }
 

@@ -210,7 +210,8 @@ pub struct FrameUniform {
     /// x = réponse des matières (0 = celle d'avant : diffus seul et reflet uniforme), y > 0 s'il y a
     /// de la poussière en volume à composer.
     pub materials: [f32; 4],
-    /// x = intensité du flou derrière le verre de pause.
+    /// x = intensité du flou derrière le verre de pause ; y = finesse de lecture des textures sous
+    /// l'anticrénelage temporel, z = 1 si l'image est déjà accentuée. Voir `render::temporal`.
     pub menu: [f32; 4],
     /// Projection et rotation de cette image, l'œil à l'origine et sans décalage.
     pub around: Mat4,

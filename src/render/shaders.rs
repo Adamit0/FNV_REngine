@@ -1324,8 +1324,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     // de sens que si les quatre du bloc les évaluent.
     //
     // L'anticrénelage temporel moyenne seize échantillons par pixel : la texture peut donc se
-    // lire un demi-niveau de détail plus fin sans scintiller.
-    let finer = select(1.0, 0.7071, frame.temporal.w > 0.0);
+    // lire plus fin sans scintiller. Voir `Temporal::finer`.
+    let finer = select(1.0, frame.menu.y, frame.temporal.w > 0.0);
     let ddx = dpdx(in.uv) * finer;
     let ddy = dpdy(in.uv) * finer;
     let px = dpdx(in.world_position);
@@ -2585,7 +2585,8 @@ fn develop(in: VertexOutput, source: vec3<f32>) -> vec4<f32> {
 /// plage des voisins, ce qui interdit les liserés clairs autour des silhouettes.
 fn crisp(at: vec2<i32>) -> vec3<f32> {
     let here = textureLoad(t_image, at, 0).rgb;
-    if (frame.temporal.w == 0.0) { return here; }
+    // FSR 3 accentue lui-même son image.
+    if (frame.temporal.w == 0.0 || frame.menu.z > 0.0) { return here; }
     let last = vec2<i32>(textureDimensions(t_image)) - vec2<i32>(1);
     let c = tame(here);
     let n = tame(textureLoad(t_image, max(at - vec2<i32>(0, 1), vec2<i32>(0)), 0).rgb);

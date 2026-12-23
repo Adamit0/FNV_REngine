@@ -91,14 +91,14 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     assert_eq!(state.display.current.scale.percent(), 50);
     state.input(Input::Move(1));
     state.input(Input::Select);
-    assert!(state.display.current.scale.fsr());
+    assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
     assert_eq!(state.display.current.scale.percent(), 50);
     state.input(Input::Move(1));
     for (direction, expected) in [(1, 3), (1, 4), (1, 4), (-1, 3), (-1, 2), (-1, 1), (-1, 0), (-1, 0), (1, 1)] {
         state.input(Input::Adjust(direction));
         assert_eq!(state.display.current.texture_level(), expected);
         assert_eq!(state.display.current.scale.percent(), 50);
-        assert!(state.display.current.scale.fsr());
+        assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
     }
     state.input(Input::Defaults);
     assert_eq!(state.display.current, state.display.defaults);
@@ -342,7 +342,7 @@ fn installed_display_menu() {
             menu.options.input(Input::Move(1));
             draw(&mut menu);
             click(&mut menu, Hit::Arrow(3, 1));
-            assert!(menu.options.display.current.scale.fsr());
+            assert_eq!(menu.options.display.current.scale.upscaler(), Upscaler::Fsr1);
             assert_eq!(menu.options.display.current.scale.percent(), 85);
             menu.options.input(Input::Move(1));
             for (step, expected) in [(-1, 1), (-1, 2), (1, 1)] {
@@ -401,7 +401,7 @@ fn installed_display_menu() {
             assert_eq!(menu.options.display.current.mip_skip(), 0);
             assert_eq!(menu.options.display.current.upscale_mib(), None);
             assert!(menu.options.display.current.vsync);
-            assert!(!menu.options.display.current.scale.fsr());
+            assert_eq!(menu.options.display.current.scale.upscaler(), Upscaler::Plain);
             assert_eq!(menu.options.display.current.scale.percent(), 100);
             click(&mut menu, Hit::Back);
             assert!(menu.options.page == Categories);

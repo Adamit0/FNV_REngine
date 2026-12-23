@@ -102,6 +102,8 @@ pub enum Cmd {
     Herbe(u8),
     /// L'anticrénelage temporel, comme dans les options d'affichage.
     Lissage(bool),
+    /// Méthode d'agrandissement (0, 1 ou 3) et échelle de la scène en pour cent.
+    Fsr(u8, Option<u32>),
     Rebonds(bool),
     Rayons(bool),
     /// `tm` : montrer ou cacher l'interface, comme dans le jeu.
@@ -517,6 +519,15 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez lissage on ou lissage off.".into()),
         },
 
+        "fsr" => {
+            let scale = args.get(1).map(|s| s.trim_end_matches('%').parse::<u32>());
+            match (args.first().map(|s| s.parse::<u8>()), scale) {
+                (Some(Ok(n @ (0 | 1 | 3))), None) if args.len() == 1 => Ok(Cmd::Fsr(n, None)),
+                (Some(Ok(n @ (0 | 1 | 3))), Some(Ok(p @ 50..=100))) if args.len() == 2 => Ok(Cmd::Fsr(n, Some(p))),
+                _ => Err("Utilisez fsr 0, 1 ou 3, puis au besoin l'échelle de 50 à 100.".into()),
+            }
+        }
+
         "rebonds" | "sondes" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rebonds(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rebonds(false)),
@@ -650,6 +661,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
+    ("fsr 0|1|3 [échelle]", "agrandissement de la scène et taille de celle-ci, de 50 à 100 %"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
     ("tm", "cacher ou montrer l'interface, pour une photo"),
     ("rayons on|off", "rayons de soleil et faisceaux dans l'air"),
@@ -1019,6 +1031,9 @@ mod tests {
         assert!(parse("teinte").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert!(parse("lissage").is_err());
+        assert_eq!(parse("fsr 3 67"), Ok(Cmd::Fsr(3, Some(67))));
+        assert_eq!(parse("fsr 0"), Ok(Cmd::Fsr(0, None)));
+        assert!(["fsr", "fsr 2", "fsr 3 20", "fsr 3 67 1"].iter().all(|line| parse(line).is_err()));
         assert_eq!(parse("rebonds off"), Ok(Cmd::Rebonds(false)));
         assert_eq!(parse("rayons ON"), Ok(Cmd::Rayons(true)));
         assert_eq!(parse("TM"), Ok(Cmd::ToggleMenus));

@@ -84,6 +84,19 @@ ou le viseur. À 50 % sur un écran 1920 × 1080, la scène est calculée en
 accepte tout pourcentage entier de 50 à 100. Les captures et `--bench` utilisent
 la même échelle que la fenêtre.
 
+La ligne **Agrandissement** choisit la méthode : aucune, FSR 1 ou FSR 3. Dans la
+console, `fsr 3 67` fait de même avec l’échelle en second.
+
+**FSR 3** accumule plusieurs images décalées d’une fraction de pixel et retrouve
+des détails absents de l’image réduite, comme un câble ou un treillis. Il remplace
+l’anticrénelage temporel et reste utile à 100 %, où il n’agrandit plus. Il demande
+une carte qui accepte ses formats, sans quoi le moteur se rabat sur FSR 1. Son
+réglage est `bFSR3=1` dans le profil et l’emporte sur `bFSR1`. La génération
+d’images n’est pas incluse. Le filtre vient de
+[FidelityFX Super Resolution 3.1.4 d’AMD](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK),
+porté en WGSL par [sp-fidelity](https://github.com/stevepryde/sp-fidelity), sous
+licence MIT. La copie corrigée est dans [`vendor/sp-fidelity`](vendor/sp-fidelity/LISEZMOI.md).
+
 Activez **FSR 1** pour agrandir la scène avec le filtre de contours EASU puis
 le renforcement de netteté RCAS. Depuis 100 %, l’activation propose 67 %.
 Si vous avez déjà réduit l’échelle, elle reste en place. Désactiver FSR revient

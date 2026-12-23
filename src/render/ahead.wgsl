@@ -5,7 +5,7 @@
 
 @fragment
 fn fs_ahead(in: VertexOutput) {
-    let finer = select(1.0, 0.7071, frame.temporal.w > 0.0);
+    let finer = select(1.0, frame.menu.y, frame.temporal.w > 0.0);
     let ddx = dpdx(in.uv) * finer;
     let ddy = dpdy(in.uv) * finer;
     var lod_fade = in.lod_fade;

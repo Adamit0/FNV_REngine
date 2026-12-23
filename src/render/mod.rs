@@ -7,6 +7,7 @@ mod bounce;
 mod cull;
 mod dust;
 mod eyes;
+mod fsr3;
 pub mod fixtures;
 pub mod face;
 mod indices;
@@ -48,7 +49,7 @@ use winit::window::Window;
 
 use crate::formats::ini::Ini;
 use crate::formats::nif::{BlendMode, NifTransform, SubMeshAnimation};
-use crate::game::display::{Display, Scale};
+use crate::game::display::{Display, Scale, Upscaler};
 use crate::game::sky::{Atmosphere, SkyMode};
 use crate::vfs::VirtualFileSystem;
 use camera::{Camera, FrameUniform, SceneLight};
@@ -1300,7 +1301,11 @@ impl Targets {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
-            let filter = if scale.fsr() { "FSR 1" } else { "bilinéaire" };
+            let filter = match scale.upscaler() {
+                Upscaler::Plain => "bilinéaire",
+                Upscaler::Fsr1 => "FSR 1",
+                Upscaler::Fsr3 => "FSR 3",
+            };
             println!("[Affichage] Scène {width} × {height}, sortie et interface {screen_w} × {screen_h} ({filter}).");
         }
         let sized = |label: &str, format: wgpu::TextureFormat, width: u32, height: u32| {
@@ -1326,6 +1331,17 @@ impl Targets {
         let (air_view, air_bind) = air.target(device, width, height, &depth);
         let (dust_view, dust_bind) = dust.target(device, width, height, &depth);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
+
+        // FSR 3 accumule et agrandit d'un coup. Le bloom et le développement travaillent ensuite sur
+        // son image, à la taille de l'écran, comme sans réduction.
+        let upscaling = scale.upscaler() == Upscaler::Fsr3 && temporal.upscaling;
+        let history = temporal.enabled.then(|| {
+            let output = upscaling.then_some((screen_w, screen_h));
+            temporal::History::new(device, temporal, [&depth, &surface, &scene, &image], &post.sampler, water.scene.size(), output)
+        });
+        let upscaled = history.as_ref().and_then(|history| history.upscaled.as_ref());
+        let image = upscaled.map_or(image, |upscaled| upscaled.output.clone());
+        let (reduced, width, height) = if upscaled.is_some() { (false, screen_w, screen_h) } else { (reduced, width, height) };
 
         // Les étages s'arrêtent avant de devenir dégénérés : sous huit pixels de côté, le motif
         // de treize prises déborde de la texture entière et ne moyenne plus que ses bords. Il en
@@ -1379,7 +1395,7 @@ impl Targets {
             })
             .collect();
 
-        let fsr = (reduced && scale.fsr()).then(|| {
+        let fsr = (reduced && scale.upscaler() == Upscaler::Fsr1).then(|| {
             let small = make("FSR source", FSR_FORMAT);
             let large = sized("FSR agrandie", FSR_FORMAT, screen_w, screen_h);
             // Seul un redimensionnement peut changer cette grille. La caméra reste
@@ -1405,9 +1421,6 @@ impl Targets {
                 small,
                 large,
             }
-        });
-        let history = temporal.enabled.then(|| {
-            temporal::History::new(device, temporal, [&depth, &surface, &scene, &image], &post.sampler, water.scene.size())
         });
         Self {
             reduced,
@@ -1685,6 +1698,7 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
     if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION) {
         features |= cull::FEATURES & adapter.features();
     }
+    features |= fsr3::features(adapter);
     adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: features,
         required_limits: adapter.limits(),
@@ -2454,11 +2468,19 @@ impl Renderer {
             self.config.present_mode = mode;
             self.surface.configure(&self.device, &self.config);
         }
-        if display.scale != self.scale || display.smooth != self.temporal.enabled {
-            self.scale = display.scale;
-            self.temporal.enabled = display.smooth;
+        self.set_scale(display.scale, display.smooth);
+    }
+
+    fn set_scale(&mut self, wanted: Scale, smooth: bool) {
+        let scale = if fsr3::available(&self.device) { wanted } else { wanted.without_memory() };
+        let upscaling = scale.upscaler() == Upscaler::Fsr3;
+        if scale != self.scale || (smooth || upscaling) != self.temporal.enabled {
+            self.scale = scale;
+            self.temporal.enabled = smooth || upscaling;
+            self.temporal.upscaling = upscaling;
             self.temporal.forget();
             self.targets.take();
+            fsr3::sweep();
         }
     }
 
@@ -4217,8 +4239,11 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> Result<(), FrameError> {
+        if self.temporal.upscaling && !fsr3::available(&self.device) {
+            self.set_scale(self.scale, true);
+        }
         let anew = self.targets.get().is_none();
-        self.begin_phase(self.scale.size(self.config.width, self.config.height), anew);
+        self.begin_phase((self.config.width, self.config.height), anew);
         self.cull_and_upload_instances();
 
         let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| self.lamps.not_drawn())?;
@@ -4292,7 +4317,7 @@ impl Renderer {
         let (send, done) = std::sync::mpsc::channel();
         let run = |renderer: &mut Self| {
             let start = Instant::now();
-            renderer.begin_phase(renderer.scale.size(width, height), false);
+            renderer.begin_phase((width, height), false);
             renderer.cull_and_upload_instances();
             let selected = Instant::now();
             let mut encoder = renderer
@@ -4363,10 +4388,18 @@ impl Renderer {
         let (width, height) = (width.max(1), height.max(1));
         // Une vignette de sauvegarde se réduit de toute façon à l'œil : une image suffit, et la
         // partie n'attend pas.
-        let phases = if self.temporal.enabled && width >= 640 { temporal::STILL } else { 1 };
+        let still = self.temporal.enabled && width >= 640;
+        let phases = if still { self.temporal.still(self.scale.size(width, height).0, width) } else { 1 };
         self.outside_view(width, height, |r| {
+            // Monter FSR 3 pour une seule image coûterait plus que l'image elle-même.
+            let (scale, upscaling) = (r.scale, r.temporal.upscaling);
+            if !still {
+                (r.scale, r.temporal.upscaling) = (scale.without_memory(), false);
+            }
             let targets = r.make_targets(width, height);
-            r.capture(width, height, &targets, phases)
+            let result = r.capture(width, height, &targets, phases);
+            (r.scale, r.temporal.upscaling) = (scale, upscaling);
+            result
         })
     }
 
@@ -4394,7 +4427,7 @@ impl Renderer {
             view_formats: &[],
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let size = self.scale.size(width, height);
+        let size = (width, height);
         self.begin_phase(size, false);
         self.cull_and_upload_instances();
 

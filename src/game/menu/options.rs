@@ -4,6 +4,7 @@
 use super::{EsmContents, HotSpot, Rect, TileId, Tiles};
 use crate::audio::settings::{Volume, Volumes};
 use crate::game::controls::Mouse;
+use crate::game::display::Upscaler;
 use crate::game::pipboy::{List, Row};
 use crate::preferences::Profile;
 
@@ -96,7 +97,7 @@ impl Field {
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
-            Self::Fsr => ("sFSR1", "FSR 1"),
+            Self::Fsr => ("sUpscaler", "Agrandissement"),
             Self::Textures => ("sTextureSize", "Textures"),
             Self::Models => ("sModelDetail", "Qualité des modèles"),
             Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
@@ -210,10 +211,7 @@ impl Options {
             Some(Field::Textures) => self.display.current.adjust_textures(step),
             Some(Field::Models) => self.display.current.adjust_models(step),
             Some(Field::Grass) => self.display.current.adjust_grass(step),
-            Some(Field::Fsr) => {
-                let scale = &mut self.display.current.scale;
-                scale.set_fsr(toggle(scale.fsr()));
-            }
+            Some(Field::Fsr) => self.display.current.scale.adjust_upscaler(step),
             Some(_) => {
                 if let Some(n) = step {
                     let tick = (self.ticks(self.selected) as i32).saturating_add(n).clamp(0, TICKS as i32);
@@ -557,6 +555,15 @@ impl Panel {
                             _ => 1,
                         }
                     }
+                    Field::Fsr => {
+                        let (text, arrows) = match state.display.current.scale.upscaler() {
+                            Upscaler::Plain => (self.values[0].as_str(), 2),
+                            Upscaler::Fsr1 => ("FSR 1", 1),
+                            Upscaler::Fsr3 => ("FSR 3", 0),
+                        };
+                        tiles.set(row, "user0", text);
+                        arrows
+                    }
                     Field::Limit => {
                         let display = state.display.current;
                         let limit = display.limit;
@@ -573,10 +580,9 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Fsr | Field::Windows | Field::Smooth | Field::Tint | Field::Lively) => {
+                    item @ (Field::InvertY | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
-                            Field::Fsr => state.display.current.scale.fsr(),
                             Field::Windows => state.display.current.windows,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,

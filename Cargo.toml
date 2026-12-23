@@ -20,7 +20,13 @@ rayon = "1.12.0"
 memmap2 = "0.9"
 cpal = "0.18.1"
 symphonia = { version = "0.6.0", default-features = false, features = ["mp3", "vorbis", "ogg"] }
+# FSR 3.1 d'AMD, porté en WGSL. La copie corrigée est dans `vendor/`, voir son LISEZMOI.
+sp-fidelity = "=0.3.8"
+sp-fidelity-wgpu = "=0.3.8"
 mimalloc = { version = "3.7.3", default-features = false }
+
+[patch.crates-io]
+sp-fidelity = { path = "vendor/sp-fidelity" }
 
 [profile.release]
 opt-level = 3
