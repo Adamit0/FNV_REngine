@@ -93,7 +93,8 @@ Le [portage WGSL](src/render/fsr.wgsl) reprend
 [FidelityFX Super Resolution 1.0.2 d’AMD](https://github.com/GPUOpen-Effects/FidelityFX-FSR/tree/a21ffb8f6c13233ba336352bdff293894c706575)
 sous licence MIT. La notice figure en tête du fichier.
 
-La qualité des **textures** prend effet au prochain chargement de scène.
+La qualité des **textures** se règle en pleine partie. Les surfaces les plus
+proches changent en premier, pendant que le jeu continue.
 **Élevée** conserve la définition d’origine. **Normale** et **Basse** sautent
 respectivement un et deux niveaux du DDS, dans la limite des niveaux utilisables.
 Pour une texture de 1024 × 1024 avec une chaîne complète, cela donne 512 × 512
@@ -106,15 +107,25 @@ BC1 opaques des objets proches. Le moteur affiche d’abord les originaux. Un fi
 de calcul compare ensuite le filtre au bilinéaire sur trois niveaux connus de
 chaque DDS. En cas de doute, le moteur garde l’original. Les normales, la
 transparence et les menus restent inchangés. Le filtre traite les dimensions
-multiples de 32 entre 32 et 1024, avec au moins quatre niveaux. La scène accepte
-au plus 128 Mio de blocs BC1 supplémentaires.
+multiples de 32 entre 32 et 1024, avec au moins quatre niveaux.
 
-Pour l’activer dans `Display.ini`, réglez `iTexMipMapSkip=0` et
+Le nouveau niveau reste en BC1 si possible. Si cette compression efface trop
+de détails sur une image de 262 144 texels ou moins (par exemple 512 × 512),
+le moteur refait les mêmes contrôles en RGBA8. Les niveaux pour les vues de loin
+sont alors décodés depuis le DDS. Sur les 128 Mio réservés au ×2 par scène,
+le RGBA8 peut en utiliser au plus 64, tous ses niveaux compris.
+
+Dans la console, `textures 3` active **Local x2** et `textures 2` rétablit
+**Élevée**. Pour activer le ×2 dans `Display.ini`, réglez `iTexMipMapSkip=0` et
 `bTextureUpscale=1` dans `[Display]`. Le cache `Textures/x2` du profil
 REngine garde les résultats récents sur disque (512 Mio par défaut,
 `iTextureCacheMiB` de 16 à 8192). Vous pouvez effacer ce cache moteur fermé.
-Les fichiers du jeu restent intacts. Pour comparer avec **Élevée**, repassez
-à `bTextureUpscale=0` et rechargez la scène. `--screenshot` et `--bench`
+Le calcul se fait sur votre machine et laisse les fichiers du jeu intacts.
+Le cache contient des images dérivées de votre installation. Gardez-le hors
+du dépôt et des versions distribuées.
+
+Pour désactiver le ×2 dans le fichier, remettez `bTextureUpscale=0` avant
+le prochain démarrage. Les options `--screenshot` et `--bench`
 attendent le traitement jusqu’à 60 secondes avant la capture ou la mesure.
 En jeu, même avec F2, le rendu continue pendant le calcul.
 
