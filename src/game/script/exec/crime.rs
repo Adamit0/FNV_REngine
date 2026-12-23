@@ -304,6 +304,14 @@ impl Machine {
         verdict
     }
 
+    /// Ce qu'une faction pense du joueur : neutre, ennemie, alliée ou amie, dans l'ordre du plugin.
+    pub fn regard_of(&self, faction: u32) -> u32 {
+        match self.law.record.enemies.contains_key(&faction) {
+            true => ENEMY,
+            false => self.regard(&[(faction, 0)], &self.ranks_of(self.player_form)),
+        }
+    }
+
     /// `actor` est l'adversaire déclaré de `target`, par ses factions ou par son tempérament.
     pub(super) fn hostile_to(&self, actor: u32, target: u32) -> bool {
         let Some(aggression) = self.facts_of(actor).map(|f| f.aggression) else { return false };

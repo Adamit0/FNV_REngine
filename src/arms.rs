@@ -57,7 +57,7 @@ pub(crate) enum Struck {
     /// Une référence : un objet, ou quelqu'un.
     Reference(u32, f32),
     /// Le décor, à cette distance : la normale de la face touchée, tournée vers le tireur, et
-    /// la matière Havok quand c'est le relief (une coque du décor n'en porte pas).
+    /// la matière Havok, quand le relief ou le modèle la dit.
     Scenery(f32, [f32; 3], Option<u8>),
     Nothing,
 }
@@ -285,7 +285,8 @@ impl App {
                 Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
                 Struck::Nothing => {}
             }
-            self.show_impact(eye, direction, &struck);
+            // Neuf plombs font un seul fracas : deux chocs suffisent à le dire.
+            self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
         }
         self.apply_script_effects();
         // Le chargeur vidé par ce tir se recharge de lui-même, comme dans le jeu.
@@ -394,7 +395,7 @@ impl App {
             }
         }
         // Le sang jaillit du corps, là où passe le regard, et non du bout d'un rayon qui le manque.
-        self.show_impact(eye, forward, &struck);
+        self.show_impact(form, eye, forward, &struck);
         self.apply_script_effects();
     }
 

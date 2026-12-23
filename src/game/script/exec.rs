@@ -160,6 +160,8 @@ pub enum Effect {
     Group { form: u32, group: String },
     /// `PlaySound`, et `PlaySound3D` quand `at` désigne la référence qui sonne.
     Sound { sound: u32, at: u32 },
+    /// `PlayMusic` : un record `MUSC`.
+    Music(u32),
     /// `PlayIdle` : quelqu'un joue un geste nommé.
     Gesture { who: u32, idle: u32 },
     /// `Look` : quelqu'un garde les yeux sur une référence, ou les rend à lui-même si `at` vaut 0.
@@ -1432,7 +1434,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::ShowBarterMenu => {
+            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {

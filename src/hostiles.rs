@@ -19,7 +19,7 @@
 //! [`Machine::fighters`]: crate::game::script::exec::Machine::fighters
 
 use crate::App;
-use crate::formats::esm::{EsmContents, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
+use crate::formats::esm::{EsmContents, impact::FLESH, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
 use crate::flight::Nerve;
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
@@ -566,6 +566,7 @@ impl App {
         let seed = self.scene.machine.clock().to_bits() ^ actor.rotate_left(13);
         let landed = (0..attack.projectiles).filter(|&shot| roll(seed, shot) < chance).count() as f32;
         let player = self.scene.machine.player_form();
+        let arm = if attack.weapon != 0 { attack.weapon } else { self.scene.machine.base_of(actor) };
         if landed <= 0.0 {
             println!("[Combat] {} manque {}.", attack.name, if target == player { "le joueur" } else { "sa cible" });
             return;
@@ -593,6 +594,8 @@ impl App {
                 }
             }
             self.resident_wound(aim, raise(feet));
+            let body = self.scene.contents.impacts.body(self.scene.machine.base_of(target));
+            self.thud(arm, body, aim);
             self.shove(target, aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), attack.weapon, worst);
             return;
         }
@@ -608,6 +611,7 @@ impl App {
                 machine.wound(player, p, per_shot, attack.weapon, actor);
             }
         }
+        self.thud(arm, FLESH, aim);
         let character = &mut self.character;
         if damage > 0. {
             self.hud_events.hit(feet, self.player.feet);

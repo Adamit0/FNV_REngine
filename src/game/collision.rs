@@ -405,7 +405,7 @@ fn ray_shape(
             let t = t * scale;
             if t <= range && best.is_none_or(|hit| t < hit.0) {
                 let n = face_normal(a, b, c, dir);
-                *best = Some((t, body.rotation.map(|row| dot(row, n)), None));
+                *best = Some((t, body.rotation.map(|row| dot(row, n)), shape.paint.matter));
             }
         }
     }

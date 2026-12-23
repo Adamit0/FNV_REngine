@@ -274,6 +274,7 @@ impl Machine {
                 }
             }
             Func::PlaySound => self.effects.push(Effect::Sound { sound: form(0), at: 0 }),
+            Func::PlayMusic => self.effects.push(Effect::Music(form(0))),
             Func::PlaySound3D => self.effects.push(Effect::Sound { sound: form(0), at: on }),
             Func::AddItem | Func::RemoveItem => {
                 let count = num(1).max(0.0) as i32;

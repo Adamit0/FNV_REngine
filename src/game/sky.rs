@@ -359,6 +359,22 @@ impl Sky {
         self.day as f32 + self.hour / 24.0
     }
 
+    /// La météo en cours, pour ce qu'elle fait entendre.
+    pub fn weather(&self) -> Option<&Weather> {
+        self.weather.as_ref()
+    }
+
+    /// Le moment de la journée : 0 l'aube, 1 le jour, 2 le crépuscule, 3 la nuit.
+    pub fn part_of_day(&self) -> usize {
+        let (rise, set) = (self.climate.sunrise, self.climate.sunset);
+        match self.hour {
+            h if h < rise.0 || h >= set.1 => 3,
+            h if h < rise.1 => 0,
+            h if h < set.0 => 1,
+            _ => 2,
+        }
+    }
+
     /// Avance l'horloge de `dt` secondes réelles.
     pub fn advance(&mut self, dt: f32) {
         if !self.running || dt <= 0.0 {
@@ -632,6 +648,8 @@ mod tests {
                 fog_power: (1.0, 1.0),
                 sun_glare: 0.5,
                 wind_speed: 0.5,
+                class: 1,
+                sounds: Vec::new(),
                 clouds: Default::default(),
             }),
             wind_range: (DEFAULT_WIND_MIN, DEFAULT_WIND_MAX),
