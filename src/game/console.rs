@@ -620,7 +620,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
-    ("rayons on|off", "rayons de soleil, faisceaux et halos dans l'air"),
+    ("rayons on|off", "rayons de soleil et faisceaux dans l'air"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("ombres lampes on|off", "ombres portées par les lampes, à l'intérieur"),

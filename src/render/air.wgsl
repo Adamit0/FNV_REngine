@@ -1,4 +1,4 @@
-// L'air éclairé : rayons de soleil, faisceaux des fenêtres, halos des lampes. Voir `air.rs`.
+// L'air éclairé : rayons de soleil, faisceaux des fenêtres. Voir `air.rs`.
 // Précédé de l'uniforme d'image, du prélude plein écran et de `panes.wgsl`.
 @group(1) @binding(0) var t_depth: texture_depth_2d;
 @group(2) @binding(0) var t_shadow: texture_depth_2d_array;
@@ -9,8 +9,6 @@ const BEAM_STEPS: i32 = 8;
 /// Poussière du désert et d'une pièce, par unité de longueur.
 const DUST: f32 = 0.000011;
 const ROOM_DUST: f32 = 0.0009;
-/// La lueur d'une lampe se voit bien au-delà de ce qu'elle éclaire.
-const HALO: f32 = 0.0011;
 
 /// Un point du ciel ou d'une rue : le soleil y arrive-t-il ? Un seul prélèvement, le bruit et
 /// l'accumulation des images font le reste.
@@ -81,30 +79,6 @@ fn beams(ray: vec3<f32>, end: f32, grain: f32) -> f32 {
     return sum;
 }
 
-fn halos(way: vec3<f32>, reach: f32) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    for (var i = 0u; i < u32(frame.light_count.x); i++) {
-        let lamp = frame.light_position[i];
-        let to = lamp.xyz - frame.camera_pos.xyz;
-        let near = dot(to, way);
-        let gap2 = max(dot(to, to) - near * near, 0.0);
-        let r2 = lamp.w * lamp.w;
-        if (gap2 >= r2) { continue; }
-        // La portion du regard qui traverse la portée de la lampe, puis l'intégrale exacte de la
-        // lumière reçue en chemin, qui décroît comme le carré de la distance.
-        let half = sqrt(r2 - gap2);
-        let from_ = max(near - half, 0.0);
-        let to_ = min(near + half, reach);
-        if (to_ <= from_) { continue; }
-        let h = sqrt(gap2 + 400.0);
-        let edge = 1.0 - gap2 / r2;
-        let size = min(0.12 * lamp.w, 60.0);
-        sum += frame.light_color[i].rgb
-             * ((atan((to_ - near) / h) - atan((from_ - near) / h)) / h * size * size * edge * edge);
-    }
-    return sum;
-}
-
 @fragment
 fn fs_air(in: VertexOutput) -> @location(0) vec4<f32> {
     let full = vec2<i32>(textureDimensions(t_depth));
@@ -116,10 +90,7 @@ fn fs_air(in: VertexOutput) -> @location(0) vec4<f32> {
     let open = frame.haze.w > 0.5;
     let strength = frame.phase.y;
 
-    // Dedans, le jeu pose des lampes d'appoint au milieu du vide pour éclairer une salle : un halo les
-    // montrerait, en boule de lumière sans ampoule.
     var light = vec3<f32>(0.0);
-    if (open) { light = halos(way, depth * stretch) * HALO; }
 
     // Un bruit réparti régulièrement, glissé à chaque image : l'anticrénelage temporel le moyenne.
     let grain = fract(52.9829189 * fract(dot(floor(in.clip_position.xy) + 5.588238 * frame.phase.x,
