@@ -14,26 +14,29 @@ const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
 const TEXTURE_QUALITY: [&str; 4] = ["Basse", "Normale", "Élevée", "Local x2"];
 const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
+const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 
 use Page::{Categories, Closed, Edit};
-use Section::{Audio, Controls, Display, Gameplay};
+use Section::{Audio, Controls, Display, Distance, Gameplay};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Audio,
     Controls,
     Display,
+    Distance,
     Gameplay,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [Audio, Controls, Display, Gameplay];
+    const ALL: [Self; 5] = [Audio, Controls, Display, Distance, Gameplay];
 
     fn heading(self) -> (&'static str, &'static str) {
         match self {
             Audio => ("sAudio", "Audio"),
             Controls => ("sControls", "Commandes"),
             Display => ("sDisplay", "Affichage"),
+            Distance => ("sViewDistance", "Distance de vision"),
             Gameplay => ("sGameplay", "Jouabil."),
         }
     }
@@ -51,6 +54,7 @@ impl Section {
             Controls => &[Sensitivity, InvertY],
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
+            Distance => &[Grass],
             Gameplay => &[Lively],
         }
     }
@@ -71,6 +75,7 @@ enum Field {
     Windows,
     Smooth,
     Tint,
+    Grass,
     Lively,
 }
 
@@ -97,6 +102,7 @@ impl Field {
             Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
             Self::Smooth => ("sTemporalAA", "Anticrénelage"),
             Self::Tint => ("sOriginalTint", "Teinte d'origine"),
+            Self::Grass => ("sGrassDetail", "Herbe"),
             Self::Lively => ("sSmartAnimations", "Animations améliorées"),
         };
         let row = Row::new(esm.text(key, fallback));
@@ -203,6 +209,7 @@ impl Options {
             Some(Field::Scale) => self.display.current.scale.adjust(step),
             Some(Field::Textures) => self.display.current.adjust_textures(step),
             Some(Field::Models) => self.display.current.adjust_models(step),
+            Some(Field::Grass) => self.display.current.adjust_grass(step),
             Some(Field::Fsr) => {
                 let scale = &mut self.display.current.scale;
                 scale.set_fsr(toggle(scale.fsr()));
@@ -251,10 +258,11 @@ impl Options {
             (Edit(Audio), Input::Defaults) => self.volumes.current = self.volumes.defaults,
             (Edit(Controls), Input::Defaults) => self.controls.current = self.controls.defaults,
             (Edit(Display), Input::Defaults) => {
-                let lively = self.display.current.lively;
+                let (lively, grass) = (self.display.current.lively, self.display.current.grass);
                 self.display.current = self.display.defaults;
-                self.display.current.lively = lively;
+                (self.display.current.lively, self.display.current.grass) = (lively, grass);
             }
+            (Edit(Distance), Input::Defaults) => self.display.current.grass = self.display.defaults.grass,
             (Edit(Gameplay), Input::Defaults) => self.display.current.lively = self.display.defaults.lively,
             _ => {}
         }
@@ -434,6 +442,7 @@ impl Panel {
                     Field::Scale => &["100 %", "85 %"],
                     Field::Textures => &TEXTURE_QUALITY,
                     Field::Models => &MODEL_QUALITY,
+                    Field::Grass => &GRASS,
                     _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
@@ -513,7 +522,7 @@ impl Panel {
             let axis = match section {
                 Audio => "user3",
                 Controls => "user4",
-                Display => "user2",
+                Display | Distance => "user2",
                 Gameplay => "user1",
             };
             tiles.set(root, "_center_x", tiles.num(root, axis));
@@ -523,6 +532,11 @@ impl Panel {
                     Field::Models => {
                         let level = state.display.current.models;
                         tiles.set(row, "user0", MODEL_QUALITY[level as usize]);
+                        2 - i32::from(level)
+                    }
+                    Field::Grass => {
+                        let level = state.display.current.grass;
+                        tiles.set(row, "user0", GRASS[level as usize]);
                         2 - i32::from(level)
                     }
                     Field::Textures => {

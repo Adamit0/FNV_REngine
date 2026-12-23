@@ -418,6 +418,8 @@ struct DrawGroup {
     /// Tout un quartier en un seul maillage : ses pixels apparaissent chacun à leur distance.
     /// Voir [`piece_fade`].
     pieced: bool,
+    /// De l'herbe : chaque touffe a sa portée. Voir [`world::grass::Lawn`].
+    grass: bool,
     /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
     ///
     /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
@@ -1585,6 +1587,7 @@ pub struct Renderer {
     tinted: bool,
     /// Les animations améliorées : voir [`crate::game::poise`].
     pub(crate) lively: bool,
+    lawn: world::grass::Lawn,
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
     /// Réponse propre à chaque matière (voir [`materials`]).
@@ -1986,6 +1989,7 @@ impl Renderer {
             see_through: false,
             tinted: false,
             lively: true,
+            lawn: Default::default(),
             normal_maps: true,
             reflections: true,
             materials: true,
@@ -2368,6 +2372,7 @@ impl Renderer {
         self.see_through = display.windows;
         self.tinted = display.tint;
         self.lively = display.lively;
+        self.set_lawn(display.grass);
         self.textures.next_mip_skip = display.mip_skip();
         self.textures.upscale.next_mib = display.upscale_mib();
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
@@ -2599,6 +2604,7 @@ impl Renderer {
             visible_to: upload.visible_to,
             fade_band: upload.fade_band,
             pieced: false,
+            grass: false,
             location: upload.location,
         });
     }
@@ -2689,6 +2695,7 @@ impl Renderer {
                 visible_to: f32::INFINITY,
                 fade_band: LOD_FADE_BAND,
                 pieced: false,
+            grass: false,
                 // Chaque lieu a son casting. Entrer dans une cellule close éteint donc d'office
                 // celui du dehors, ce qui est exactement ce qu'il faut : les repères se recouvrant,
                 // un emplacement rempli d'après la position du joueur y montrerait un passant de
@@ -3317,6 +3324,7 @@ impl Renderer {
 
         let mut drawn = 0u32;
         let (here, shown) = (self.here, self.shown());
+        let lawn = self.lawn;
         for visit in &self.visited {
             let index = visit.group as usize;
             let at_reach = &self.at_reach[visit.clusters.start as usize..visit.clusters.end as usize];
@@ -3369,6 +3377,7 @@ impl Renderer {
                     // On recopie le bloc sans l'examiner — c'est le cas courant du décor proche,
                     // et il remplace soixante-quatre tests par un `memcpy`.
                     if group.visible_from <= 0.0
+                        && !group.grass
                         && distance + cluster.radius <= solid_until
                         && frusta.iter().any(|f| f.contains_sphere(cluster.center, cluster.radius))
                     {
@@ -3382,6 +3391,17 @@ impl Renderer {
                         let squared = distance2(center, eye);
                         let limit = far + radius;
                         if squared > limit * limit {
+                            continue;
+                        }
+                        if group.grass {
+                            let mut instance = group.instances[index];
+                            let surface = (squared.sqrt() - radius).max(0.0);
+                            if let Some(lod_fade) = lawn.fade(instance.lod_fade, surface)
+                                && frusta.iter().any(|f| f.intersects_sphere(center, radius))
+                            {
+                                instance.lod_fade = lod_fade;
+                                self.visible_scratch.push(instance);
+                            }
                             continue;
                         }
                         if !frusta.iter().any(|f| f.intersects_sphere(center, radius)) {
@@ -3489,7 +3509,8 @@ impl Renderer {
                     // Le niveau de détail se choisit toujours d'après la caméra : c'est la
                     // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
                     // cesseraient de coïncider.
-                    if !group.casts_at((distance2(center, eye).sqrt() - radius).max(0.0)) {
+                    let surface = (distance2(center, eye).sqrt() - radius).max(0.0);
+                    if !group.casts_at(surface) || group.grass && !lawn.casts(group.instances[index].lod_fade, surface) {
                         continue;
                     }
                     let at = frame.cascades.to_light(center);

@@ -2618,6 +2618,14 @@ impl App {
                 }
                 self.console.print(if enabled { "Teinte d'origine." } else { "Couleurs sans teinte." });
             }
+            Cmd::Herbe(level) => {
+                let display = &mut self.menu.options.display.current;
+                display.grass = level;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(format!("Herbe : niveau {level}."));
+            }
             Cmd::Aisance(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.lively = enabled;

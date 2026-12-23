@@ -125,6 +125,24 @@ fn smart_animations_have_their_own_page_and_default() {
 }
 
 #[test]
+fn grass_has_its_own_page_and_default() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    assert_eq!(state.display.current.grass, 2, "dense par défaut");
+    assert!(state.open(Distance));
+    for (step, expected) in [(1, 2), (-1, 1), (-1, 0), (-1, 0)] {
+        state.input(Input::Adjust(step));
+        assert_eq!(state.display.current.grass, expected);
+    }
+    // « Affichage » ne remet que ses propres lignes.
+    assert!(state.open(Display));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current.grass, 0);
+    assert!(state.open(Distance));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current.grass, 2);
+}
+
+#[test]
 fn xml_options_use_the_drawn_targets_for_arrows_and_dragging() {
     let mut library = Library::default();
     library.add_file(

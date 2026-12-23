@@ -34,6 +34,9 @@ pub(super) mod corpse;
 mod footwork;
 #[path = "lively.rs"]
 mod lively;
+#[path = "grass.rs"]
+pub(super) mod grass;
+use grass::{grass_fade_range, sow_grass};
 
 use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
@@ -277,12 +280,11 @@ pub(super) fn particle_group(
 /// à mordre. Réglable par `--lod`.
 pub const DEFAULT_LOD_DISTANCE: f32 = 16.0 * CELL_SIZE;
 
-/// Rayon par défaut du semis d'herbe, en cellules autour du centre chargé.
+/// Rayon par défaut du semis d'herbe, en cellules autour du centre chargé : toute la carte.
 ///
-/// Huit cellules font trente-deux mille unités de marche dans toutes les directions, soit sept
-/// fois la portée à laquelle l'herbe s'efface, pour quelques dizaines de milliers de touffes.
-/// Réglable par `--herbe`.
-pub const DEFAULT_GRASS_CELLS: i32 = 8;
+/// Il valait huit, et l'herbe s'arrêtait donc à Goodsprings pour qui y commençait sa partie. Semer partout
+/// ne se voit pas dans le temps d'une image : ce qui coûte est ce qu'on dessine. Réglable par `--herbe`.
+pub const DEFAULT_GRASS_CELLS: i32 = 1_000;
 
 /// Le squelette humanoïde du jeu.
 ///
@@ -361,8 +363,6 @@ pub struct WorldConfig {
     ///
     /// L'herbe est le seul décor dont le nombre d'instances soit proportionnel à la **surface**
     /// chargée : plusieurs centaines de touffes par cellule, contre quelques dizaines d'objets.
-    /// La semer sur la Mojave entière coûterait des millions d'instances pour rien, puisqu'elle
-    /// s'efface au bout de 4 500 unités — un peu plus d'une cellule.
     pub grass_cells: i32,
 }
 
@@ -3326,8 +3326,6 @@ pub fn load_world(
         Vec::new()
     };
 
-    // L'herbe ne se voit que sur quelques milliers d'unités : en semer sur la Mojave entière
-    // reviendrait à garder en mémoire des millions de touffes qu'on ne verra jamais.
     let sown_lands: Vec<&esm::Land> = match config.grass_cells > 0 {
         false => Vec::new(),
         true => lands_in_region
@@ -3339,7 +3337,8 @@ pub fn load_world(
             .collect(),
     };
     let grass = sow_grass(&contents, &sown_lands, &settings, tile_size, &mut by_model);
-    let grass_fade = grass_fade_range(&settings);
+    renderer.lawn.origin = grass_fade_range(&settings);
+    let grass_fade = renderer.lawn.range();
     stats.grass_clumps = grass.clumps;
 
     let mut kind_summary: Vec<(&str, usize)> = by_kind.into_iter().collect();
@@ -4021,6 +4020,7 @@ pub fn load_world(
                 // l'amplitude, et sans elle un champ entier a exactement la même couleur, ce qui
                 // se voit tout de suite comme un motif répété.
                 if let Some(range) = grass_tint {
+                    raw.lod_fade = grass::rank(pos, rot);
                     let shade = 1.0 - hash_position(pos) * range.clamp(0.0, 1.0);
                     for channel in raw.tint[..3].iter_mut() {
                         *channel = (f32::from(*channel) * shade) as u8;
@@ -4080,6 +4080,7 @@ pub fn load_world(
             match (glass, super::dust::matter(sub, false)) {
                 (Some(_), _) => renderer.add_glass(group, super::windows::triangles(sub)),
                 (None, Some(matter)) => renderer.add_dust(group, matter),
+                (None, None) if grass_tint.is_some() => renderer.add_grass(group),
                 (None, None) => renderer.add_group(group),
             }
             renderer.trace_groups(from, number, part, sway);
@@ -5514,178 +5515,6 @@ fn quadrant_origin(quadrant: usize) -> (usize, usize) {
     (row, col)
 }
 
-// --- Semis de l'herbe -------------------------------------------------------------------------
-
-/// Côté d'une case de semis quand le `.ini` du jeu est introuvable (`[Grass] iMinGrassSize`).
-const DEFAULT_GRASS_SIZE: f32 = 80.0;
-
-/// Nombre d'herbes qu'une texture de sol peut semer, faute de mieux (`iMaxGrassTypesPerTexure`).
-const DEFAULT_GRASS_TYPES: usize = 2;
-
-/// Distance à laquelle l'herbe commence à s'effacer (`fGrassDefaultStartFadeDistance`).
-const DEFAULT_GRASS_FADE_START: f32 = 3500.0;
-
-/// Largeur de la bande sur laquelle elle finit de disparaître (`fGrassFadeRange`).
-const DEFAULT_GRASS_FADE_RANGE: f32 = 1000.0;
-
-/// Ce que le semis a produit, pour le compte rendu et pour le rendu lui-même.
-#[derive(Default)]
-struct GrassSown {
-    clumps: usize,
-    cells: usize,
-    /// Maillage semé -> amplitude de variation de teinte de l'espèce (`GRAS.DATA`).
-    ///
-    /// C'est aussi ce qui identifie l'herbe plus loin dans le chargement : ses lots ne
-    /// s'effacent pas comme un rocher mais à la distance que le moteur lui réserve.
-    models: HashMap<String, f32>,
-}
-
-/// Sème l'herbe des textures de sol sur le relief, et verse les touffes dans `by_model`.
-///
-/// L'herbe de Fallout n'est placée par aucune référence : le plugin dit seulement quelles textures
-/// de sol en portent (`LTEX.GNAM`) et comment chaque plante se comporte (`GRAS`), et c'est le
-/// moteur qui la dissémine. Deux jeux de règles se rencontrent donc ici.
-///
-/// Du **plugin** viennent la densité, les pentes admissibles, la dispersion autour du point de
-/// grille et la variation de taille. De la **configuration du moteur** vient la maille du semis :
-/// `[Grass] iMinGrassSize` donne le côté d'une case, 80 unités dans New Vegas — c'est le réglage
-/// que les moddeurs abaissent à 20 pour épaissir la végétation, ce qui confirme qu'il s'agit bien
-/// du pas de la grille et non d'autre chose. La densité se lit alors comme la chance, sur 255,
-/// qu'une case porte une touffe : 25 pour l'herbe verte du Mojave, soit une case sur dix.
-///
-/// Les touffes rejoignent `by_model` comme n'importe quel rocher. Elles profitent ainsi sans un
-/// mot de plus de la lecture parallèle des maillages, de la déduplication des textures, de
-/// l'instanciation et du culling par grappes — un seul appel de dessin pour des milliers de brins.
-fn sow_grass(
-    contents: &esm::EsmContents,
-    lands: &[&esm::Land],
-    settings: &ini::Ini,
-    tile_size: f32,
-    by_model: &mut ModelPlacements,
-) -> GrassSown {
-    let size = settings.float("Grass", "iMinGrassSize", DEFAULT_GRASS_SIZE).clamp(8.0, 512.0);
-    let max_types = settings
-        .float("Grass", "iMaxGrassTypesPerTexure", DEFAULT_GRASS_TYPES as f32)
-        .clamp(1.0, 8.0) as usize;
-    // Opacité minimale qu'une texture doit atteindre en un point pour y semer. Le jeu la laisse
-    // à zéro : le moindre soupçon de la texture suffit.
-    let threshold = settings.float("Grass", "fTexturePctThreshold", 0.0).clamp(0.0, 1.0);
-
-    let steps = (CELL_SIZE / size).round().max(1.0) as usize;
-    let step = CELL_SIZE / steps as f32;
-
-    let mut sown = GrassSown::default();
-
-    for land in lands {
-        let coverage = grass_coverage(land, contents);
-        if coverage.is_empty() {
-            continue;
-        }
-        let grid = TerrainGrid::new(land, tile_size);
-        sown.cells += 1;
-
-        for row in 0..steps {
-            for col in 0..steps {
-                // Graine dérivée de la cellule et de la case : deux exécutions sèment le même
-                // champ, et deux cases voisines ne se ressemblent pas.
-                let mut rng = GrassRng::new(land.grid, row, col);
-                let x = grid.origin[0] + (col as f32 + 0.5) * step;
-                let y = grid.origin[1] + (row as f32 + 0.5) * step;
-
-                // La texture qui domine ce point l'emporte : c'est elle qu'on voit au sol, et
-                // c'est donc la sienne qui doit décider de ce qui y pousse.
-                let Some((&texture, alpha)) = coverage
-                    .iter()
-                    .map(|(texture, alphas)| (texture, grid.sample_alpha(alphas, x, y)))
-                    .max_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(b.0)))
-                else {
-                    continue;
-                };
-                if alpha <= threshold {
-                    continue;
-                }
-
-                let candidates = &contents.land_grass[&texture];
-                let candidates = &candidates[..candidates.len().min(max_types)];
-                let pick = (rng.unit() * candidates.len() as f32) as usize;
-                let Some(grass) = contents.grasses.get(&candidates[pick.min(candidates.len() - 1)])
-                else {
-                    continue;
-                };
-
-                if rng.unit() * 255.0 >= f32::from(grass.density) {
-                    continue;
-                }
-
-                // La dispersion écarte la touffe de son point de grille, sans quoi le semis
-                // dessinerait un damier régulier parfaitement visible au sol.
-                let spread = grass.position_range.clamp(0.0, size);
-                let (px, py) = (x + rng.signed() * spread, y + rng.signed() * spread);
-                let (z, slope) = grid.height_and_slope(px, py);
-                if slope < grass.slope.0 || slope > grass.slope.1 {
-                    continue;
-                }
-
-                let scale = (1.0 + rng.signed() * grass.height_range).clamp(0.25, 4.0);
-                by_model.entry(grass.model.clone()).or_default().push((
-                    [px, py, z],
-                    [0.0, 0.0, rng.unit() * std::f32::consts::TAU],
-                    scale,
-                ));
-                sown.models.insert(grass.model.clone(), grass.color_range);
-                sown.clumps += 1;
-            }
-        }
-    }
-
-    sown
-}
-
-/// Opacité de chaque texture **porteuse d'herbe** sur la grille d'une cellule.
-///
-/// Une texture de base couvre son quadrant en entier ; une couche peinte apporte son masque
-/// `VTXT`. Les textures sans herbe sont écartées tout de suite : elles sont soixante-neuf sur
-/// quatre-vingt-neuf, et les garder ferait comparer pour rien quatre-vingt-neuf tableaux par case.
-fn grass_coverage(
-    land: &esm::Land,
-    contents: &esm::EsmContents,
-) -> HashMap<u32, [[f32; LAND_GRID]; LAND_GRID]> {
-    let mut coverage: HashMap<u32, [[f32; LAND_GRID]; LAND_GRID]> = HashMap::new();
-    let sows = |texture: u32| {
-        contents
-            .land_grass
-            .get(&texture)
-            .is_some_and(|list| list.iter().any(|g| contents.grasses.contains_key(g)))
-    };
-
-    for (quadrant, base) in land.base_textures.iter().enumerate() {
-        let Some(texture) = base.filter(|&t| sows(t)) else { continue };
-        let (row0, col0) = quadrant_origin(quadrant);
-        let alphas = coverage.entry(texture).or_insert([[0.0; LAND_GRID]; LAND_GRID]);
-        for qr in 0..QUADRANT_SIDE {
-            for qc in 0..QUADRANT_SIDE {
-                alphas[row0 + qr][col0 + qc] = 1.0;
-            }
-        }
-    }
-
-    for layer in &land.layers {
-        if !sows(layer.texture) {
-            continue;
-        }
-        let (row0, col0) = quadrant_origin(layer.quadrant);
-        let alphas = coverage.entry(layer.texture).or_insert([[0.0; LAND_GRID]; LAND_GRID]);
-        for qr in 0..QUADRANT_SIDE {
-            for qc in 0..QUADRANT_SIDE {
-                let cell = &mut alphas[row0 + qr][col0 + qc];
-                *cell = cell.max(layer.alphas[qr * QUADRANT_SIDE + qc]);
-            }
-        }
-    }
-
-    coverage
-}
-
 /// Un nombre de `[0, 1)` tiré d'une position monde : de quoi varier une instance sans lui ajouter
 /// de champ, et de façon reproductible d'une exécution à l'autre.
 fn hash_position(p: [f32; 3]) -> f32 {
@@ -5695,49 +5524,6 @@ fn hash_position(p: [f32; 3]) -> f32 {
     state ^= state >> 7;
     state ^= state << 17;
     (state >> 40) as f32 / (1u32 << 24) as f32
-}
-
-/// Portée de l'herbe : distance à laquelle elle disparaît, et largeur de son fondu.
-///
-/// Rien de tout cela n'est dans le plugin : c'est un réglage du moteur, que Fallout publie dans
-/// `Fallout_default.ini` sous `[Grass]`. Le jeu commence à effacer l'herbe à 3 500 unités et a
-/// fini 1 000 unités plus loin.
-fn grass_fade_range(settings: &ini::Ini) -> (f32, f32) {
-    let start = settings
-        .float("Grass", "fGrassDefaultStartFadeDistance", DEFAULT_GRASS_FADE_START)
-        .clamp(256.0, 100_000.0);
-    let band = settings
-        .float("Grass", "fGrassFadeRange", DEFAULT_GRASS_FADE_RANGE)
-        .clamp(64.0, 100_000.0);
-    (start + band, band)
-}
-
-/// Générateur reproductible propre à une case de semis.
-///
-/// Le hasard du semis doit tenir dans la position : deux lancements du moteur doivent semer le
-/// même champ, et un champ ne peut pas dépendre de l'ordre dans lequel les cellules sont lues.
-struct GrassRng(u64);
-
-impl GrassRng {
-    fn new(cell: (i32, i32), row: usize, col: usize) -> Self {
-        let mixed = (cell.0 as i64 as u64)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ (cell.1 as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-            ^ (row as u64).wrapping_mul(0x1656_67B1_9E37_79F9)
-            ^ (col as u64).wrapping_mul(0x9E37_79B1_85EB_CA87);
-        Self(mixed | 1)
-    }
-
-    fn unit(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 40) as f32 / (1u32 << 24) as f32
-    }
-
-    fn signed(&mut self) -> f32 {
-        self.unit() * 2.0 - 1.0
-    }
 }
 
 /// Une couche de sol peinte, prête à être dessinée par-dessus la texture de base.
@@ -5937,7 +5723,7 @@ mod tests {
         }
     }
 
-    fn flat_land(base: f32) -> esm::Land {
+    pub(super) fn flat_land(base: f32) -> esm::Land {
         esm::Land {
             worldspace: 1,
             grid: (0, 0),
@@ -5967,80 +5753,6 @@ mod tests {
             alphas[position] = alpha;
         }
         esm::LandLayer { texture, quadrant, layer: order, alphas }
-    }
-
-    /// Un plugin réduit à ce qu'il faut pour semer : une texture de sol, son herbe, sa cellule.
-    fn grass_plugin(density: u8, slope: (f32, f32)) -> (esm::EsmContents, esm::Land) {
-        let mut contents = esm::EsmContents::default();
-        contents.land_grass.insert(7, vec![42]);
-        contents.grasses.insert(
-            42,
-            esm::Grass {
-                model: "landscape\\grass\\test.nif".into(),
-                density,
-                slope,
-                position_range: 20.0,
-                height_range: 0.3,
-                color_range: 0.2,
-            },
-        );
-
-        let mut land = flat_land(1000.0);
-        land.base_textures = [Some(7); 4];
-        (contents, land)
-    }
-
-    /// Le semis suit la densité du plugin : c'est elle, et le pas de la grille du moteur, qui
-    /// donnent le nombre de touffes d'une cellule.
-    #[test]
-    fn grass_density_sets_how_much_is_sown() {
-        let (contents, land) = grass_plugin(255, (0.0, 90.0));
-        let mut placements: ModelPlacements = HashMap::new();
-        let sown = sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements);
-
-        // Densité maximale : chaque case de 80 unités porte sa touffe, soit 51 x 51 par cellule.
-        let steps = (CELL_SIZE / DEFAULT_GRASS_SIZE).round() as usize;
-        assert_eq!(sown.clumps, steps * steps);
-        assert_eq!(placements["landscape\\grass\\test.nif"].len(), sown.clumps);
-
-        // Et rien du tout à densité nulle, sans que la texture cesse pour autant d'être peinte.
-        let (contents, land) = grass_plugin(0, (0.0, 90.0));
-        let mut placements: ModelPlacements = HashMap::new();
-        assert_eq!(sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements).clumps, 0);
-    }
-
-    /// Une plante refuse les pentes que son record n'accepte pas — un terrain plat n'est donc
-    /// semé que si l'intervalle contient zéro.
-    #[test]
-    fn grass_refuses_slopes_outside_its_range() {
-        let (contents, land) = grass_plugin(255, (30.0, 90.0));
-        let mut placements: ModelPlacements = HashMap::new();
-        assert_eq!(
-            sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements).clumps,
-            0,
-            "une plante de versant ne pousse pas sur du plat"
-        );
-    }
-
-    /// Les touffes se posent bien **sur** le relief, et se dispersent autour de leur case.
-    #[test]
-    fn grass_lands_on_the_terrain_and_scatters() {
-        let (contents, land) = grass_plugin(255, (0.0, 90.0));
-        let mut placements: ModelPlacements = HashMap::new();
-        sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements);
-        let clumps = &placements["landscape\\grass\\test.nif"];
-
-        // `flat_land(1000)` place le sol à 1000 x 8 unités : toutes les touffes doivent y être.
-        assert!(clumps.iter().all(|&(pos, _, _)| (pos[2] - 8000.0).abs() < 1e-2));
-        // Et deux touffes voisines ne doivent pas tomber sur une grille régulière.
-        let offsets: Vec<f32> = clumps
-            .iter()
-            .take(64)
-            .map(|&(pos, _, _)| (pos[0] / DEFAULT_GRASS_SIZE).fract())
-            .collect();
-        let spread = offsets.iter().cloned().fold(0.0f32, f32::max)
-            - offsets.iter().cloned().fold(1.0f32, f32::min);
-        assert!(spread > 0.3, "les touffes restent alignées sur la grille : {spread}");
     }
 
     /// Les réglages livrés par le jeu : rayon x 10 x 5, plancher 500, fondu sur les derniers 40 %.

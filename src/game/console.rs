@@ -99,6 +99,7 @@ pub enum Cmd {
     Teinte(bool),
     /// Les animations améliorées, ou celles du jeu telles quelles.
     Aisance(bool),
+    Herbe(u8),
     /// L'anticrénelage temporel, comme dans les options d'affichage.
     Lissage(bool),
     Rebonds(bool),
@@ -535,6 +536,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Teinte(false)),
             _ => Err("Utilisez teinte on ou teinte off.".into()),
         },
+        "herbe" => match args.as_slice() {
+            [a] if matches!(a.parse::<u8>(), Ok(0..=2)) => Ok(Cmd::Herbe(a.parse().unwrap_or_default())),
+            _ => Err("Utilisez herbe 0 (celle du jeu), 1 (fournie) ou 2 (dense).".into()),
+        },
         "aisance" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Aisance(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Aisance(false)),
@@ -641,6 +646,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("modeles [0|1|2]", "lissage des modèles, tout de suite (non, moyen, élevé)"),
     ("textures [0..3]", "qualité des textures, tout de suite (basse, normale, élevée, doublée)"),
     ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
+    ("herbe 0|1|2", "celle du jeu, fournie, dense"),
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
@@ -1007,6 +1013,8 @@ mod tests {
         assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Vitres(false)));
         assert!(parse("vitres").is_err());
         assert_eq!(parse("teinte ON"), Ok(Cmd::Teinte(true)));
+        assert_eq!(parse("herbe 2"), Ok(Cmd::Herbe(2)));
+        assert!(parse("herbe 3").is_err());
         assert!(parse("teinte").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert!(parse("lissage").is_err());

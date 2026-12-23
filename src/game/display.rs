@@ -79,12 +79,14 @@ pub struct Display {
     pub tint: bool,
     /// Les animations améliorées : voir [`crate::game::poise`]. Allumées par défaut.
     pub lively: bool,
+    /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
+    pub grass: u8,
     cache_mib: u32,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false, lively: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
     }
 }
 
@@ -122,6 +124,10 @@ impl Display {
         self.texture_level = level.min(3);
     }
 
+    pub fn adjust_grass(&mut self, direction: Option<i32>) {
+        self.grass = step(&[0, 1, 2], u32::from(self.grass), direction) as u8;
+    }
+
     pub fn adjust_models(&mut self, direction: Option<i32>) {
         self.models = step(&[0, 1, 2], u32::from(self.models), direction) as u8;
     }
@@ -156,6 +162,9 @@ impl Settings for Display {
         }
         if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
             value.models = n;
+        }
+        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iGrassDetail").and_then(|s| s.parse().ok()) {
+            value.grass = n;
         }
         match ini.get(Self::SECTION, "bSeeThroughWindows") {
             Some("1") => value.windows = true,
@@ -202,6 +211,7 @@ impl Settings for Display {
             ("bTemporalAA", u8::from(self.smooth).to_string()),
             ("bOriginalTint", u8::from(self.tint).to_string()),
             ("bSmartAnimations", u8::from(self.lively).to_string()),
+            ("iGrassDetail", self.grass.to_string()),
         ]
     }
 }
