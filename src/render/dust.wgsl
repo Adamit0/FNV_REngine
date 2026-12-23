@@ -7,7 +7,8 @@ struct Cloud {
     color: vec4<f32>,
     /// x = matière par unité de longueur, y = taille des volutes, z = part montrée, w = vitesse.
     matter: vec4<f32>,
-    /// x = écrasement des volutes, y = largeur de leurs bords.
+    /// x = écrasement des volutes, y = largeur de leurs bords, z = plus petit pas,
+    /// w = clarté propre : le jeu n'éclaire pas ses brumes de cave, elles se voient sans lampe.
     shape: vec4<f32>,
 }
 struct Dust {
@@ -26,10 +27,11 @@ struct Dust {
 
 const STEPS: i32 = 72;
 /// Le pas s'allonge avec la distance : une volute lointaine tient dans quelques pixels.
-const NEAR_STRIDE: f32 = 55.0;
 const STRIDE_GROWTH: f32 = 0.034;
 /// Au-delà, les petites volutes sont plus fines qu'un pas.
 const FINE_REACH: f32 = 9000.0;
+/// De là à là, les volutes se fondent : de Helios One, celles de la carrière mouchetaient la colline.
+const MERGE: vec2<f32> = vec2<f32>(9000.0, 26000.0);
 
 fn sun_reaches(world: vec3<f32>, along: f32) -> f32 {
     if (frame.shadow_light.w <= 0.0) { return 1.0; }
@@ -67,6 +69,17 @@ fn thickness(i: i32, world: vec3<f32>, there: f32, fine: bool) -> f32 {
         shape = large * 0.68 + small * 0.32;
     }
     return smoothstep(0.0, dust.clouds[i].shape.y, shape - 1.0 + 0.80 * there) * there;
+}
+
+/// Les lampes qui baignent ce point : dans une cave, ce sont elles qui font voir la brume.
+fn lamps_at(world: vec3<f32>) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    for (var i = 0; i < i32(frame.light_count.x); i++) {
+        let lamp = frame.light_position[i];
+        let away = distance(lamp.xyz, world) / lamp.w;
+        if (away < 1.0) { light += frame.light_color[i].rgb * pow(1.0 - away * away, frame.light_color[i].w); }
+    }
+    return light;
 }
 
 fn forward(mu: f32, g: f32) -> f32 {
@@ -126,9 +139,12 @@ fn fs_dust(in: VertexOutput) -> @location(0) vec4<f32> {
         var ambient = 0.0;
         var weight = 0.0;
         var reach = 0.0;
+        var lamps = vec3<f32>(0.0);
+        var next_lamp = 0.0;
+        var near_lamps = vec3<f32>(0.0);
         let before = through;
         for (var k = 0; k < STEPS; k++) {
-            let stride = NEAR_STRIDE + along * STRIDE_GROWTH;
+            let stride = cloud.shape.z + along * STRIDE_GROWTH;
             let here = along + stride * grain;
             if (here >= leave) { break; }
             let world = eye + ray * here;
@@ -139,7 +155,8 @@ fn fs_dust(in: VertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             along += stride;
-            let thick = thickness(i, world, there, here < FINE_REACH);
+            let thick = mix(thickness(i, world, there, here < FINE_REACH), 0.30 * there * there,
+                0.85 * smoothstep(MERGE.x, MERGE.y, here));
             if (thick < 0.004) { continue; }
             let taken = 1.0 - exp(-cloud.matter.x * cloud.matter.z * thick * stride * stretch);
             // L'ombre du décor, puis celle que le nuage se fait à lui-même.
@@ -150,6 +167,13 @@ fn fs_dust(in: VertexOutput) -> @location(0) vec4<f32> {
             direct += share * sun_reaches(world, here) * (0.12 + 0.88 * exp(-3.0 * cover));
             ambient += share * (1.0 - 0.45 * thick);
             weight += share;
+            // Une lampe éclaire large : la relire toutes les deux volutes suffit.
+            next_lamp -= 1.0;
+            if (next_lamp < 0.0 && here < 6000.0) {
+                near_lamps = lamps_at(world);
+                next_lamp = 3.0;
+            }
+            lamps += share * near_lamps;
             reach += share * here;
             through *= 1.0 - taken;
             if (through < 0.02) { break; }
@@ -157,7 +181,8 @@ fn fs_dust(in: VertexOutput) -> @location(0) vec4<f32> {
         if (weight <= 0.0) { continue; }
         let far = reach / weight * stretch;
         let lit = cloud.color.rgb * frame.dusk.w
-            * (frame.ambient.rgb * (ambient * (1.0 - 0.35 * frame.horizon.w)) + frame.sunlight.rgb * (direct * phase * power * SUN_GAIN));
+            * (frame.ambient.rgb * (ambient * (1.0 - 0.35 * frame.horizon.w)) + frame.sunlight.rgb * (direct * phase * power * SUN_GAIN))
+            + cloud.color.rgb * (lamps * 0.35 + weight * cloud.shape.w);
         let beyond = frame.haze.w * smoothstep(4096.0, 16384.0, far);
         light += mix(lit, mix(frame.fog_color.rgb, distant_air(), beyond) * weight, haze_share(eye + way * far, far));
     }

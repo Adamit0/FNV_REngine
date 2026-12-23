@@ -25,6 +25,7 @@ pub mod viewmodel;
 pub mod bust;
 pub mod machine;
 pub mod particles;
+mod puffs;
 pub mod props;
 pub mod shaders;
 pub mod sightline;
@@ -1455,7 +1456,7 @@ pub struct Renderer {
     /// Particules douces, alpha puis additives : elles lisent la profondeur du décor, et ne se
     /// dessinent donc que dans la passe reprise après les opaques (voir `water::resume`).
     /// Par mélange, puis à double face ou non : seules les nappes ont un envers.
-    particle_pipelines: [wgpu::RenderPipeline; 4],
+    particle_pipelines: [wgpu::RenderPipeline; 7],
     water: water::Levels,
     /// Le ciel : un seul triangle, aucun sommet à téléverser.
     sky_pipeline: wgpu::RenderPipeline,
@@ -1725,11 +1726,13 @@ impl Renderer {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 },
                 count: None,
-            }, rocks::binding(2, false), rocks::binding(3, true), bounce::Bounce::layout(4), rocks::binding(5, false)],
+            }, rocks::binding(2, false), rocks::binding(3, true), bounce::Bounce::layout(4), rocks::binding(5, false), bounce::Bounce::layout(6)],
         });
         let rocks = rocks::Field::new(&device);
         let bounce = bounce::Bounce::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
+        let noise = dust::Dust::blank_noise(&device);
+        let noise_view = noise.create_view(&wgpu::TextureViewDescriptor::default());
 
         let aspect = config.width as f32 / config.height as f32;
         let camera = Camera::spawn([0.0, 0.0, 0.0], aspect, 1000.0);
@@ -1753,6 +1756,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&rocks.contact_view) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&bounce.view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bounce.panes_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&noise_view) },
             ],
         });
 
@@ -1864,7 +1868,7 @@ impl Renderer {
 
         let post = Post::new(&device, &camera_bind_group_layout, config.format);
         let air = air::Air::new(&device, &camera_bind_group_layout, &shadows.read_layout);
-        let dust = dust::Dust::new(&device, &camera_bind_group_layout, &shadows.read_layout);
+        let dust = dust::Dust::new(&device, &camera_bind_group_layout, &shadows.read_layout, noise);
 
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Eau"),
@@ -1872,8 +1876,16 @@ impl Renderer {
             push_constant_ranges: &[],
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
-        let particle_pipelines = [(BlendMode::Alpha, true), (BlendMode::Additive, true), (BlendMode::Alpha, false), (BlendMode::Additive, false)]
-            .map(|(blend, two_sided)| make_particle_pipeline(&device, &water_layout, &model_shader, blend, two_sided));
+        let particle_pipelines = [
+            ("fs_particle", BlendMode::Alpha, true),
+            ("fs_particle", BlendMode::Additive, true),
+            ("fs_particle", BlendMode::Alpha, false),
+            ("fs_particle", BlendMode::Additive, false),
+            ("fs_puff", BlendMode::Alpha, true),
+            ("fs_flame", BlendMode::Additive, true),
+            ("fs_plume", BlendMode::Alpha, true),
+        ]
+        .map(|(entry, blend, two_sided)| make_particle_pipeline(&device, &water_layout, &model_shader, entry, blend, two_sided));
         let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
@@ -2444,6 +2456,9 @@ impl Renderer {
         let instances_origin = upload.instances[0].model_matrix[3];
         let instance_count = upload.instances.len();
         let has_particles = upload.particles.is_some();
+        if upload.particles.as_ref().is_some_and(|system| system.volume_rank().is_some()) {
+            self.dust.stir(&self.queue);
+        }
 
         let mut instances = upload.instances;
         let mut instance_spheres = upload.instance_spheres;
@@ -3803,8 +3818,8 @@ impl Renderer {
                 usize::MAX - 1
             } else if group.layer == Layer::Water {
                 PIPELINE_COUNT
-            } else if group.particles.is_some() {
-                PIPELINE_COUNT + 1 + usize::from(group.blend == BlendMode::Additive)
+            } else if let Some(system) = &group.particles {
+                PIPELINE_COUNT + 1 + system.volume_rank().map_or(usize::from(group.blend == BlendMode::Additive), |rank| 4 + rank)
             } else if group.veil && group.layer == Layer::Translucent {
                 PIPELINE_COUNT + 1 + usize::from(group.blend == BlendMode::Additive) + 2 * usize::from(!group.two_sided)
             } else {
@@ -4382,6 +4397,7 @@ fn make_particle_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    entry_point: &str,
     blend: BlendMode,
     two_sided: bool,
 ) -> wgpu::RenderPipeline {
@@ -4398,12 +4414,16 @@ fn make_particle_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: "vs_main",
+            entry_point: match entry_point {
+                "fs_particle" => "vs_main",
+                "fs_plume" => "vs_plume",
+                _ => "vs_volume",
+            },
             buffers: &[ModelVertex::desc(), InstanceRaw::desc()],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: "fs_particle",
+            entry_point,
             targets: &scene_targets(
                 match blend {
                     BlendMode::Additive => additive,
@@ -4418,7 +4438,12 @@ fn make_particle_pipeline(
             cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
             ..Default::default()
         },
-        depth_stencil: Some(depth_state(false)),
+        // Un volume se mesure lui-même au décor : son quad passe par son milieu, et le sol en
+        // couperait la moitié avancée.
+        depth_stencil: Some(match entry_point {
+            "fs_particle" => depth_state(false),
+            _ => wgpu::DepthStencilState { depth_compare: wgpu::CompareFunction::Always, ..depth_state(false) },
+        }),
         multisample: wgpu::MultisampleState::default(),
         multiview: None,
     })

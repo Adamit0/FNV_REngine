@@ -19,19 +19,19 @@ use rayon::prelude::*;
 use super::camera::FrameUniform;
 use super::shaders::{InstanceRaw, ModelVertex};
 use super::{GroupUpload, Renderer, SCENE_FORMAT, shaders};
-use crate::formats::nif::NifMaterial;
+use crate::formats::nif::{BlendMode, NifSubMesh};
 
 /// Nuages traversés par une même image, les plus proches d'abord. Ceux d'Ivanpah se touchent.
-pub(super) const CLOUDS: usize = 6;
+pub(super) const CLOUDS: usize = 10;
 /// Côté et hauteur d'une grille. À la carrière, 8 200 unités de large : des cases de 128 × 108 × 75.
 const SIDE: usize = 64;
 pub(super) const HEIGHT: usize = 24;
 /// Géométries différentes qu'on sait garder ; au-delà, les nappes restent des nappes.
-pub(super) const GRIDS: usize = 4;
+pub(super) const GRIDS: usize = 12;
 /// Côté de la texture de bruit, qui se répète sans couture.
 const NOISE: usize = 64;
-/// Demi-épaisseur que prend une feuille en se répandant, en unités du modèle.
-const SPREAD: f32 = 120.0;
+/// Demi-épaisseur que prend une feuille en se répandant : une part du modèle, jusqu'à tant d'unités.
+const SPREAD: (f32, f32) = (0.08, 120.0);
 
 /// Une matière : sa couleur, ce qu'elle arrête de lumière par unité, la taille et la vitesse de ses
 /// volutes. Les couleurs sont les moyennes linéaires des textures, pesées par leur opacité.
@@ -43,18 +43,39 @@ pub(super) struct Matter {
     speed: f32,
     /// Écrasement des volutes, et largeur de leurs bords : une brume est couchée et floue.
     shape: [f32; 2],
+    /// Clarté propre d'une brume de cave, que le jeu dessine sans l'éclairer.
+    glow: f32,
 }
 
-/// La matière d'une nappe qu'on sait mettre en volume.
-pub(super) fn matter(material: &NifMaterial) -> Option<Matter> {
-    let path = material.diffuse.as_ref()?.to_ascii_lowercase();
-    if path.ends_with("fx_limestoneduststorm.dds") {
-        return Some(Matter { color: [0.560, 0.491, 0.342], density: 0.0036, size: 340.0, speed: 1.0, shape: [1.35, 0.42] });
+/// La matière d'une nappe qu'on sait mettre en volume. Celles qui se déplacent restent des nappes :
+/// leur grille est figée dans la boîte du modèle.
+pub(super) fn matter(sub: &NifSubMesh, inside: bool) -> Option<Matter> {
+    if !sub.animation.motion.is_empty() || sub.material.blend != BlendMode::Alpha {
+        return None;
     }
-    if path.ends_with("dlcpittsideclouds.dds") {
-        return Some(Matter { color: [0.72, 0.73, 0.75], density: 0.0021, size: 400.0, speed: 0.6, shape: [2.4, 0.75] });
+    let path = sub.material.diffuse.as_ref()?.to_ascii_lowercase();
+    let [low, high] = reach(sub.positions.iter().copied());
+    let sides: [f32; 3] = std::array::from_fn(|axis| high[axis] - low[axis]);
+    let largest = sides.into_iter().fold(0.0, f32::max);
+    // Un filet de fumée est peint sur une seule feuille plate, et c'est son dessin qu'on regarde.
+    let flat = sides.into_iter().fold(f32::MAX, f32::min) < 40.0;
+    let mut matter = match path.rsplit(['\\', '/']).next()? {
+        "fx_limestoneduststorm.dds" => Matter { color: [0.560, 0.491, 0.342], density: 0.0036, size: 340.0, speed: 1.0, shape: [1.35, 0.42], glow: 0.0 },
+        "dlcpittsideclouds.dds" => Matter { color: [0.72, 0.73, 0.75], density: 0.0021, size: 400.0, speed: 0.6, shape: [2.4, 0.75], glow: 0.0 },
+        // Le sable de Lonesome Road, qui court.
+        "duststorm.dds" => Matter { color: [0.30, 0.235, 0.145], density: 0.0030, size: 420.0, speed: 2.2, shape: [1.5, 0.50], glow: 0.0 },
+        // Les brumes basses des caves, des grottes et du lac : 542 nappes sous un toit, 116 dehors.
+        "smokewispstile.dds" if !flat => Matter { color: [0.62, 0.63, 0.65], density: 0.0014, size: 150.0, speed: 0.30, shape: [2.2, 0.48], glow: if inside { 0.16 } else { 0.0 } },
+        // Le nuage de la Sierra Madre, au ras du sol.
+        "groundfogscroll.dds" => Matter { color: [0.16, 0.035, 0.025], density: 0.0060, size: 110.0, speed: 0.35, shape: [1.5, 0.60], glow: 0.0 },
+        _ => return None,
+    };
+    // Des volutes plus grandes que la nappe n'y laisseraient qu'une tache.
+    if largest < 200.0 {
+        return None;
     }
-    None
+    matter.size = matter.size.min(0.45 * largest);
+    Some(matter)
 }
 
 /// Les nuages d'un lot de nappes : leur grille, et le passage du modèle à sa boîte.
@@ -96,7 +117,19 @@ pub(super) struct Dust {
 }
 
 impl Dust {
-    pub(super) fn new(device: &wgpu::Device, frame: &wgpu::BindGroupLayout, shadows: &wgpu::BindGroupLayout) -> Self {
+    /// La texture du bruit, vide : les fumées la lisent aussi, par le groupe de la caméra.
+    pub(super) fn blank_noise(device: &wgpu::Device) -> wgpu::Texture {
+        texture(device, "Bruit de poussière", [NOISE; 3], wgpu::TextureFormat::Rg8Unorm)
+    }
+
+    /// Remplit le bruit, une fois, quand la scène a de quoi s'en servir.
+    pub(super) fn stir(&mut self, queue: &wgpu::Queue) {
+        if !std::mem::replace(&mut self.noisy, true) {
+            upload(queue, &self.noise, &noise(), [NOISE; 3], 0, 2);
+        }
+    }
+
+    pub(super) fn new(device: &wgpu::Device, frame: &wgpu::BindGroupLayout, shadows: &wgpu::BindGroupLayout, noise: wgpu::Texture) -> Self {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let read = |view_dimension, sample_type| wgpu::BindingType::Texture { multisampled: false, view_dimension, sample_type };
         let volume = read(wgpu::TextureViewDimension::D3, wgpu::TextureSampleType::Float { filterable: true });
@@ -139,18 +172,6 @@ impl Dust {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
-        let volume = |label, [x, y, z]: [usize; 3], format| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: x as u32, height: y as u32, depth_or_array_layers: z as u32 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
         let sampler = |address| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Poussière"),
@@ -169,8 +190,8 @@ impl Dust {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            grid: volume("Grilles de poussière", [SIDE, SIDE, HEIGHT * GRIDS], wgpu::TextureFormat::R8Unorm),
-            noise: volume("Bruit de poussière", [NOISE; 3], wgpu::TextureFormat::Rg8Unorm),
+            grid: texture(device, "Grilles de poussière", [SIDE, SIDE, HEIGHT * GRIDS], wgpu::TextureFormat::R8Unorm),
+            noise,
             samplers: [sampler(wgpu::AddressMode::ClampToEdge), sampler(wgpu::AddressMode::Repeat)],
             layout,
             pipeline,
@@ -220,10 +241,7 @@ impl Dust {
             upload(queue, &self.grid, &cells, [SIDE, SIDE, HEIGHT], rank * HEIGHT, 1);
             self.grids.push(cells);
         }
-        if !self.noisy {
-            upload(queue, &self.noise, &noise(), [NOISE; 3], 0, 2);
-            self.noisy = true;
-        }
+        self.stir(queue);
         Some((rank, bounds))
     }
 
@@ -239,6 +257,12 @@ impl Dust {
     /// Envoie les nuages de l'image, et dit à la composition s'il y en a.
     pub(super) fn write(&mut self, queue: &wgpu::Queue, frame: &wgpu::Buffer) {
         self.seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Une cave en a parfois quarante : la dernière montrée s'efface quand une autre va la remplacer.
+        if let Some(limit) = self.seen.get(CLOUDS).map(|next| next.0.sqrt()) {
+            for (distance, cloud) in &mut self.seen {
+                cloud.matter[2] *= ((limit - distance.sqrt()) / (0.25 * limit).max(1.0)).clamp(0.0, 1.0);
+            }
+        }
         self.seen.truncate(CLOUDS);
         let mut uniform = DustUniform { count: [self.seen.len() as f32, 0.0, 0.0, 0.0], clouds: bytemuck::Zeroable::zeroed() };
         for (to, (_, cloud)) in uniform.clouds.iter_mut().zip(&self.seen) {
@@ -255,7 +279,7 @@ impl Dust {
         let middle = std::array::from_fn::<f32, 3, _>(|i| (cloud.bounds[0][i] + cloud.bounds[1][i]) * 0.5);
         let middle = super::world::transform_point(&instance.model_matrix, middle);
         let scale = length([instance.model_matrix[0][0], instance.model_matrix[0][1], instance.model_matrix[0][2]]);
-        let Matter { color: [r, g, b], density, size, speed, shape: [flat, blur] } = cloud.matter;
+        let Matter { color: [r, g, b], density, size, speed, shape: [flat, blur], glow } = cloud.matter;
         // Une version qui s'efface porte une part négative : voir `DrawGroup::lod_fade`.
         let shown = if instance.lod_fade < 0.0 { 1.0 + instance.lod_fade } else { instance.lod_fade };
         self.seen.push((
@@ -264,7 +288,7 @@ impl Dust {
                 to_box,
                 color: [r, g, b, cloud.grid as f32],
                 matter: [density / scale.max(0.01), size, shown.clamp(0.0, 1.0), speed],
-                shape: [flat, blur, 0.0, 0.0],
+                shape: [flat, blur, (0.16 * size).min(55.0), glow],
             },
         ));
     }
@@ -296,15 +320,18 @@ fn to_box(model: &[[f32; 4]; 4], [low, high]: [[f32; 3]; 2]) -> Option<[[f32; 4]
 }
 
 /// Répand les nappes dans une grille : ce que chacune porte d'opacité, étalé de part et d'autre.
+fn reach(points: impl Iterator<Item = [f32; 3]>) -> [[f32; 3]; 2] {
+    points.fold([[f32::MAX; 3], [f32::MIN; 3]], |[low, high], p| {
+        [std::array::from_fn(|i| low[i].min(p[i])), std::array::from_fn(|i| high[i].max(p[i]))]
+    })
+}
+
 fn spread(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<u8>, [[f32; 3]; 2]) {
     const SIZE: [usize; 3] = [SIDE, SIDE, HEIGHT];
-    let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for vertex in vertices {
-        for i in 0..3 {
-            low[i] = low[i].min(vertex.position[i] - 2.5 * SPREAD);
-            high[i] = high[i].max(vertex.position[i] + 2.5 * SPREAD);
-        }
-    }
+    let [low, high] = reach(vertices.iter().map(|vertex| vertex.position));
+    let largest = (0..3).map(|i| high[i] - low[i]).fold(0.0, f32::max);
+    let thick = (SPREAD.0 * largest).clamp(1.0, SPREAD.1);
+    let (low, high) = (low.map(|v| v - 2.5 * thick), high.map(|v| v + 2.5 * thick));
     let cell: [f32; 3] = std::array::from_fn(|i| (high[i] - low[i]) / SIZE[i] as f32);
     let room = cell[0] * cell[1] * cell[2];
     let mut cells = vec![0.0f32; SIDE * SIDE * HEIGHT];
@@ -316,7 +343,7 @@ fn spread(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<u8>, [[f32; 3]; 2])
         let (ab, ac) = (side(a, b), side(a, c));
         let area = 0.5 * length(super::camera::vec3_cross(ab, ac));
         // Des points plus serrés que les cases, pour ne pas y laisser de rayures.
-        let n = ((length(ab).max(length(ac)).max(length(side(b, c))) / 40.0).ceil() as usize).clamp(1, 200);
+        let n = ((length(ab).max(length(ac)).max(length(side(b, c))) / (0.33 * thick)).ceil() as usize).clamp(1, 200);
         let part = area / (n * (n + 1) / 2) as f32 / room;
         for u in 0..n {
             for v in 0..n - u {
@@ -332,7 +359,7 @@ fn spread(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<u8>, [[f32; 3]; 2])
     // Un flou par axe, répété jusqu'à la même épaisseur en unités quelle que soit la case.
     let pace = [1, SIDE, SIDE * SIDE];
     for axis in 0..3 {
-        let turns = (2.0 * (SPREAD / cell[axis]).powi(2)).round().clamp(1.0, 30.0) as usize;
+        let turns = (2.0 * (thick / cell[axis]).powi(2)).round().clamp(1.0, 30.0) as usize;
         for _ in 0..turns {
             let from = cells.clone();
             cells.par_iter_mut().enumerate().for_each(|(i, out)| {
@@ -343,8 +370,8 @@ fn spread(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<u8>, [[f32; 3]; 2])
             });
         }
     }
-    // Au milieu d'une feuille opaque isolée, le flou laisse 1 / (2,5 × SPREAD) de matière.
-    let whole = 2.5 * SPREAD * 1.6;
+    // Au milieu d'une feuille opaque isolée, le flou laisse 1 / (2,5 × l'épaisseur) de matière.
+    let whole = 2.5 * thick * 1.6;
     let cells = cells
         .iter()
         .enumerate()
@@ -355,6 +382,19 @@ fn spread(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<u8>, [[f32; 3]; 2])
         })
         .collect();
     (cells, [low, high])
+}
+
+fn texture(device: &wgpu::Device, label: &str, [x, y, z]: [usize; 3], format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: x as u32, height: y as u32, depth_or_array_layers: z as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 
 fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[u8], [x, y, z]: [usize; 3], from: usize, bytes: usize) {

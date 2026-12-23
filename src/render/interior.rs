@@ -101,6 +101,8 @@ struct MountStats {
 struct Prepared {
     path: String,
     submeshes: Vec<nif::NifSubMesh>,
+    /// Ses flammes et ses fumées : 230 pièces du jeu en ont.
+    particle_systems: Vec<nif::NifParticleSystem>,
     collision: nif::CollisionMesh,
     placements: Vec<Placement>,
     /// Les formes animables, dans leur posture d'origine : vide hors des corps d'habitants.
@@ -253,9 +255,11 @@ pub fn prepare(
                     false => rig.pose(&mut model, rig.idle.start, worn),
                 };
             }
+            model.particle_systems.retain(|system| !system.awaits_trigger);
             Ok(Prepared {
                 path,
                 submeshes: model.submeshes,
+                particle_systems: model.particle_systems,
                 collision: model.collision,
                 placements,
                 rest,
@@ -285,13 +289,12 @@ pub fn prepare(
     // payer une porte de saloon et non la moitié d'un atlas de la Mojave.
     let mut wanted: HashSet<String> = HashSet::new();
     for model in &prepared {
-        for sub in &model.submeshes {
-            if let Some(path) = sub.material.diffuse.as_ref() {
-                if !known.contains(path) {
-                    wanted.insert(path.clone());
-                } else {
-                    stats.textures_reused += 1;
-                }
+        let painted = model.submeshes.iter().filter_map(|sub| sub.material.diffuse.as_ref());
+        for path in painted.chain(model.particle_systems.iter().filter_map(|system| system.texture.as_ref())) {
+            if !known.contains(path) {
+                wanted.insert(path.clone());
+            } else {
+                stats.textures_reused += 1;
             }
         }
     }
@@ -514,7 +517,7 @@ pub fn install(
             stats.triangles += sub.triangle_count() * instances.len();
 
             let from = renderer.groups.len();
-            renderer.add_group(GroupUpload {
+            let group = GroupUpload {
                 vertices: world::build_vertices_swaying(sub, Sway::None),
                 indices: sub.indices.clone(),
                 texture,
@@ -535,8 +538,25 @@ pub fn install(
                 visible_to: f32::INFINITY,
                 fade_band: super::LOD_FADE_BAND,
                 location,
-            });
+            };
+            match super::dust::matter(sub, true) {
+                Some(matter) => renderer.add_dust(group, matter),
+                None => renderer.add_group(group),
+            }
             renderer.trace_groups(from, number, part, Sway::None);
+        }
+        for system in &model.particle_systems {
+            let Some(texture) = system.texture.as_ref().and_then(|path| renderer.textures.get(path)) else { continue };
+            for (slot, &(position, rotation, scale)) in model.placements.iter().enumerate() {
+                let bearer = match fixture_base.get(model.path.as_str()) {
+                    Some(&base) => Some(base + (slot * model.submeshes.len()) as u32),
+                    None => prop_handles.get(model.path.as_str()).and_then(|list| list.get(slot)).copied(),
+                };
+                let matrix = shaders::create_instance_raw(position, rotation, scale, 0.0, 0).model_matrix;
+                let mut simulation = super::particles::ParticleSystem::instantiate(system, &matrix);
+                simulation.settle();
+                renderer.add_group(world::particle_group(system, simulation, texture.clone(), bearer, f32::INFINITY, location));
+            }
         }
     }
 

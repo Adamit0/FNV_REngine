@@ -1755,16 +1755,19 @@ pub fn model_shader() -> String {
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
     let veils = include_str!("veils.wgsl");
+    let puffs = include_str!("puffs.wgsl");
     let lamps = super::lamps::reader_shader();
     let bounce = super::bounce::reader_shader();
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{lamps}\n{bounce}\n{}",
+         const FLAME_GAIN: f32 = {:?};\n\
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
+        super::puffs::FLAME_GAIN,
         super::windows::PANE_SHADER,
     )
 }

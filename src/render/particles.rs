@@ -23,6 +23,7 @@ use crate::formats::nif::{
     self, EmitterShape, FloatTrack, NifParticleSystem, NodeMotion, ParticleColorCurve, ParticleSpin,
 };
 
+use super::puffs::{self, Volume};
 use super::shaders::{self, InstanceRaw, ModelVertex};
 
 /// Une particule vivante.
@@ -37,6 +38,8 @@ struct Particle {
     /// Angle dans le plan de l'écran, et sa vitesse, en radians et radians par seconde.
     angle: f32,
     spin: f32,
+    /// Ce qui distingue sa volute des voisines, quand elle est en volume.
+    seed: f32,
 }
 
 /// Générateur pseudo-aléatoire xorshift.
@@ -125,6 +128,8 @@ pub struct ParticleSystem {
     spin: Option<ParticleSpin>,
     /// Drapeaux de matériau de chaque particule : additive ou non, éclairée ou non.
     flags: u32,
+    /// Fumée ou feu montrés en volume, à l'échelle du monde. `None` : la photo du jeu.
+    volume: Option<Volume>,
 
     particles: Vec<Particle>,
     /// Fraction de particule restant à faire naître, reportée d'une image à l'autre : sans elle,
@@ -148,7 +153,13 @@ impl ParticleSystem {
         });
 
         let life_span = system.life_span.max(0.05);
-        let capacity = system.max_particles.max(1) as usize;
+        let volume = puffs::volume(system).map(|volume| match volume {
+            Volume::Flame { wide, tall } => Volume::Flame { wide: wide * scale, tall: tall * scale },
+            Volume::Plume(plume) => Volume::Plume(plume.placed(|v| transform_direction(model_matrix, v), scale)),
+            smoke => smoke,
+        });
+        // Un feu ou un panache est un seul volume.
+        let capacity = if matches!(volume, Some(Volume::Flame { .. } | Volume::Plume(_))) { 1 } else { system.max_particles.max(1) as usize };
 
         // La surface d'émission arrive à l'échelle du fichier ; celle de la référence s'y ajoute
         // comme pour les dimensions des autres émetteurs.
@@ -196,7 +207,12 @@ impl ParticleSystem {
             fade_time: system.fade_time,
             base_scale: system.base_scale,
             color: system.color,
-            color_curve: system.color_curve,
+            // Le dégradé est écrit en gamma, comme celui des flammes : lu tel quel, la « fumée noire »
+            // de Primm sortait beige.
+            color_curve: match volume {
+                Some(Volume::Smoke { .. }) => system.color_curve.map(puffs::linear),
+                _ => system.color_curve,
+            },
             alpha: system.alpha.clone(),
             elapsed: 0.0,
             // Le débit vient du fichier quand il s'y trouve. Le repli — remplir exactement le
@@ -211,12 +227,30 @@ impl ParticleSystem {
             capacity,
             atlas: system.atlas.clone(),
             spin: system.spin,
-            flags: particle_flags(system),
+            flags: volume.map_or(particle_flags(system), Volume::flags),
+            volume,
             particles: Vec::with_capacity(capacity),
             pending: 0.0,
             // La position dans le monde sert de graine : deux exemplaires du même effet posés à
             // deux endroits n'auront pas des particules synchronisées.
             rng: Rng::new(seed_from_position(origin)),
+        }
+    }
+
+    /// Le rang de son pipeline parmi ceux des volumes.
+    pub(super) fn volume_rank(&self) -> Option<usize> {
+        self.volume.map(|volume| match volume {
+            Volume::Smoke { .. } => 0,
+            Volume::Flame { .. } => 1,
+            Volume::Plume(_) => 2,
+        })
+    }
+
+    /// Simule d'avance une vie entière : la pièce où l'on entre a déjà sa fumée au plafond.
+    pub(super) fn settle(&mut self) {
+        const STEP: f32 = 1.0 / 20.0;
+        for _ in 0..((self.max_life() / STEP).ceil() as usize).min(400) {
+            self.step(STEP);
         }
     }
 
@@ -246,6 +280,13 @@ impl ParticleSystem {
             EmitterShape::Sphere { radius } => radius,
             EmitterShape::Cylinder { radius, height } => (radius * radius + 0.25 * height * height).sqrt(),
         };
+        if let Some(Volume::Flame { wide, tall }) = self.volume {
+            return ([self.origin_rest[0], self.origin_rest[1], self.origin_rest[2] + 0.45 * tall], (1.45 * wide).hypot(0.6 * tall));
+        }
+        if let Some(Volume::Plume(plume)) = &self.volume {
+            let (middle, radius) = plume.sphere();
+            return (std::array::from_fn(|k| self.origin_rest[k] + middle[k]), radius);
+        }
         let particle_extent = self.radius + self.radius_variation.abs();
         let emitter_extent = emitter_extent.max(self.surface_extent);
         // Le parcours de l'émetteur compte au même titre que celui des particules : sans lui,
@@ -258,6 +299,9 @@ impl ParticleSystem {
     /// Fait avancer la simulation de `dt` secondes.
     pub fn step(&mut self, dt: f32) {
         self.elapsed += dt.max(0.0);
+        if matches!(self.volume, Some(Volume::Flame { .. } | Volume::Plume(_))) {
+            return;
+        }
 
         // L'émetteur suit le nœud qui le porte quand celui-ci est animé. Seules les naissances
         // en dépendent : les particules déjà vivantes gardent leur trajectoire propre, et c'est
@@ -356,7 +400,10 @@ impl ParticleSystem {
             }
         };
 
+        // Lue dans les tirages déjà faits : un de plus changerait la suite des particules.
+        let seed = (life * 91.7 + radius * 3.3).fract();
         Particle {
+            seed,
             position: self.to_world(local_position),
             velocity: {
                 let d = self.to_world_direction(local_direction);
@@ -420,6 +467,23 @@ impl ParticleSystem {
     /// coupent entre eux quand ils se chevauchent.
     pub fn write_instances(&self, right: [f32; 3], up: [f32; 3], out: &mut [InstanceRaw]) -> usize {
         debug_assert_eq!(out.len(), self.capacity);
+        match self.volume {
+            Some(Volume::Flame { wide, tall }) => {
+                let half = (1.45 * wide).hypot(0.5 * tall);
+                let middle = [self.origin[0], self.origin[1], self.origin[2] + 0.45 * tall];
+                let shown = if self.alpha.is_empty() { 1.0 } else { self.alpha.sample(self.elapsed).clamp(0.0, 1.0) };
+                let seed = ((self.origin[0] * 0.37 + self.origin[1] * 0.73) * 0.1).fract().abs();
+                let tint = [255, 255, 255, to_u8(self.color[3] * shown)];
+                out[0] = puffs::quad(middle, half, self.origin, wide, [tall, seed], tint, self.flags);
+                return usize::from(shown > 0.0);
+            }
+            Some(Volume::Plume(plume)) => {
+                out[0] = plume.instance(self.origin, ((self.origin[0] * 0.37 + self.origin[1] * 0.73) * 0.1).fract().abs(), self.flags);
+                return 1;
+            }
+            Some(Volume::Smoke { color, opacity, .. }) => return self.write_puffs(right, up, color, opacity, out),
+            None => {}
+        }
 
         for (slot, instance) in out.iter_mut().enumerate() {
             let Some(p) = self.particles.get(slot) else {
@@ -469,6 +533,30 @@ impl ParticleSystem {
         }
 
         self.particles.len().min(out.len())
+    }
+
+    /// Les bouffées vivantes, de la plus lointaine à la plus proche : elles se cachent l'une l'autre.
+    fn write_puffs(&self, right: [f32; 3], up: [f32; 3], color: [f32; 3], opacity: f32, out: &mut [InstanceRaw]) -> usize {
+        let away = [right[1] * up[2] - right[2] * up[1], right[2] * up[0] - right[0] * up[2], right[0] * up[1] - right[1] * up[0]];
+        let depth = |p: &Particle| p.position[0] * away[0] + p.position[1] * away[1] + p.position[2] * away[2];
+        let mut order: Vec<&Particle> = self.particles.iter().collect();
+        order.sort_unstable_by(|a, b| depth(a).total_cmp(&depth(b)));
+        let mut written = 0;
+        for p in order {
+            let mut tint = self.color_at(p);
+            for (channel, matter) in tint.iter_mut().zip(color) {
+                *channel *= matter;
+            }
+            tint[3] *= opacity;
+            if tint[3] < 0.004 {
+                continue;
+            }
+            let radius = p.radius * self.growth(p);
+            // Vue de près, une boule déborde du disque de même rayon.
+            out[written] = puffs::quad(p.position, radius * 1.12, p.position, radius, [p.age / p.life, p.seed], tint.map(to_u8), self.flags);
+            written += 1;
+        }
+        written
     }
 
     /// Facteur de taille : une particule part de `base_scale`, atteint sa pleine taille en
@@ -597,7 +685,7 @@ fn transform_point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|axis| m[0][axis] * p[0] + m[1][axis] * p[1] + m[2][axis] * p[2] + m[3][axis])
 }
 
-fn transform_direction(m: &[[f32; 4]; 4], v: [f32; 3]) -> [f32; 3] {
+pub(super) fn transform_direction(m: &[[f32; 4]; 4], v: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|axis| m[0][axis] * v[0] + m[1][axis] * v[1] + m[2][axis] * v[2])
 }
 
@@ -628,7 +716,7 @@ fn seed_from_position(p: [f32; 3]) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn identity() -> [[f32; 4]; 4] {
@@ -640,7 +728,7 @@ mod tests {
         ]
     }
 
-    fn sample_system() -> NifParticleSystem {
+    pub(in crate::render) fn sample_system() -> NifParticleSystem {
         NifParticleSystem {
             origin: [10.0, 20.0, 30.0],
             rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],

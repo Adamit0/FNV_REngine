@@ -259,8 +259,10 @@ pub fn read_model(
             nif::refine::model(&mut model, path, tints.detail);
             // Le feu d'un baril est un effet partagé, que son modèle ne fait que désigner. Les
             // épaves et les décors qui en appellent aussi attendent d'être regardés un par un :
-            // une voiture n'en fume qu'une fois détruite.
-            if contents.lamp_models.contains(path) {
+            // une voiture n'en fume qu'une fois détruite. Un modèle du dossier des effets n'est que
+            // cela : 210 feux de camp et 80 fumées restaient éteints.
+            let effect = path.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("effects\\"));
+            if effect || contents.lamp_models.contains(path) {
                 for (index, at) in std::mem::take(&mut model.addons) {
                     let Some(effect) = contents.addons.get(&index).and_then(|path| parse(path).ok()) else { continue };
                     model.particle_systems.extend(effect.particle_systems.iter().map(|system| {
@@ -268,10 +270,9 @@ pub fn read_model(
                         // le dégradé, écrit en gamma. Pris pour du linéaire, l'orangé (1 ; 0,74 ;
                         // 0,32) sortait en papier jauni (255, 222, 153).
                         let mut system = system.attached(&at);
-                        for color in system.color_curve.iter_mut().flat_map(|curve| &mut curve.colors) {
-                            for channel in &mut color[..3] {
-                                *channel = super::camera::srgb_to_linear(*channel);
-                            }
+                        // Une fumée en volume s'en charge elle-même.
+                        if super::puffs::volume(&system).is_none_or(|_| system.additive) {
+                            system.color_curve = system.color_curve.map(super::puffs::linear);
                         }
                         system
                     }));

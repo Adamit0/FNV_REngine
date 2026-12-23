@@ -221,6 +221,41 @@ pub(super) fn skip_reason(model_path: &str) -> Option<SkipReason> {
     None
 }
 
+/// Le lot d'un système de particules posé dans le lieu `location`. L'effet s'éteint avec `bearer`,
+/// l'objet qui le porte.
+pub(super) fn particle_group(
+    system: &nif::NifParticleSystem,
+    simulation: particles::ParticleSystem,
+    texture: std::sync::Arc<wgpu::BindGroup>,
+    bearer: Option<u32>,
+    visible_to: f32,
+    location: u16,
+) -> GroupUpload {
+    let (vertices, indices) = particles::quad_mesh();
+    let capacity = simulation.capacity();
+    GroupUpload {
+        vertices,
+        indices,
+        texture,
+        // Les particules sont presque toujours additives ; sinon un nuage de fumée dense
+        // masquerait complètement ce qu'il y a derrière.
+        blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
+        layer: super::Layer::Translucent,
+        // Un quad orienté face caméra n'a pas d'orientation propre fiable : on désactive le
+        // culling plutôt que de dépendre du sens des sommets.
+        two_sided: true,
+        instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
+        instance_spheres: vec![simulation.bounds(system); capacity],
+        mobile: bearer.into_iter().collect(),
+        particles: Some(simulation),
+        animation: SubMeshAnimation::default(),
+        visible_from: 0.0,
+        visible_to,
+        fade_band: super::LOD_FADE_BAND,
+        location,
+    }
+}
+
 /// Distance par défaut à laquelle la géométrie fine cède la place aux niveaux de détail.
 ///
 /// Le moteur d'origine tenait cinq cellules de décor fin autour du joueur, ce qu'imposait la
@@ -3973,7 +4008,7 @@ pub fn load_world(
             if stone {
                 rocks::split(renderer, &mut group);
             }
-            match (glass, super::dust::matter(&sub.material)) {
+            match (glass, super::dust::matter(sub, false)) {
                 (Some(_), _) => renderer.add_glass(group, super::windows::triangles(sub)),
                 (None, Some(matter)) => renderer.add_dust(group, matter),
                 (None, None) => renderer.add_group(group),
@@ -4006,33 +4041,9 @@ pub fn load_world(
                     world_max[i] = world_max[i].max(sphere.0[i] + sphere.1);
                 }
 
-                let (vertices, indices) = particles::quad_mesh();
                 stats.particle_systems += 1;
                 stats.particles_max += capacity;
-
-                renderer.add_group(GroupUpload {
-                    vertices,
-                    indices,
-                    texture: texture.clone(),
-                    // Les particules sont presque toujours additives ; sinon un nuage de fumée
-                    // dense masquerait complètement ce qu'il y a derrière.
-                    blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
-                    layer: super::Layer::Translucent,
-                    // Un quad orienté face caméra n'a pas d'orientation propre fiable : on
-                    // désactive le culling plutôt que de dépendre du sens des sommets.
-                    two_sided: true,
-                    instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
-                    instance_spheres: vec![sphere; capacity],
-                    mobile: bearer.into_iter().collect(),
-                    particles: Some(simulation),
-                    animation: SubMeshAnimation::default(),
-                    visible_from: 0.0,
-                    visible_to: fine_until,
-                    fade_band: super::LOD_FADE_BAND,
-                    // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
-                    // qu'on n'est entré nulle part.
-                    location: 0,
-                });
+                renderer.add_group(particle_group(system, simulation, texture.clone(), bearer, fine_until, 0));
             }
         }
     }
@@ -4745,32 +4756,9 @@ pub fn load_single_mesh(
         };
 
         let simulation = particles::ParticleSystem::instantiate(system, &shaders::identity_instance(0.0, 0).model_matrix);
-        let sphere = simulation.bounds(system);
-        let capacity = simulation.capacity();
-        let (vertices, indices) = particles::quad_mesh();
-
         stats.particle_systems += 1;
-        stats.particles_max += capacity;
-
-        renderer.add_group(GroupUpload {
-            vertices,
-            indices,
-            texture,
-            blend: if system.additive { nif::BlendMode::Additive } else { nif::BlendMode::Alpha },
-            layer: super::Layer::Translucent,
-            two_sided: true,
-            instances: vec![shaders::identity_instance(0.0, particles::particle_flags(system)); capacity],
-            instance_spheres: vec![sphere; capacity],
-            mobile: Vec::new(),
-            particles: Some(simulation),
-            animation: SubMeshAnimation::default(),
-            visible_from: 0.0,
-            visible_to: f32::INFINITY,
-            fade_band: super::LOD_FADE_BAND,
-            // Le monde extérieur : c'est le lieu 0, celui qu'on dessine tant
-            // qu'on n'est entré nulle part.
-            location: 0,
-        });
+        stats.particles_max += simulation.capacity();
+        renderer.add_group(particle_group(system, simulation, texture, None, f32::INFINITY, 0));
     }
 
     renderer.finalize_scene();
