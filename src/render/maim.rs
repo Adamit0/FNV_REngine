@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::{Cast, Hold, Part, Rig};
+use super::{Cast, Hold, Part};
 use crate::formats::esm::vats;
 use crate::formats::nif::{NifTransform, Skeleton, SkinBinding};
 use crate::game::script::Wounds;

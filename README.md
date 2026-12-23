@@ -54,7 +54,8 @@ les lieux visibles du plugin. Pas encore de voyage rapide ni de gain d'XP à la 
 Une arme s'équipe depuis l'onglet **Objets** du Pip-Boy avec **Entrée**. Le **clic gauche**
 la sort puis tire, **R** recharge. Le compteur de munitions s'affiche sous la jauge des PA.
 À Goodsprings, les bouteilles de Sunny Smiles comptent les tirs comme dans le jeu.
-Les dégâts aux personnages et l'arme vue en main restent à implémenter.
+Un membre assez abîmé s'arrache ou éclate à la mort, selon l'arme et les chances écrites dans le
+plugin. Bouteilles et vaisselle se brisent sous les balles.
 
 ## Options
 
