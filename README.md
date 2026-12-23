@@ -1,5 +1,13 @@
 # REngine pour Windows et Linux x64
 
+## Textures de près et comparaison locale
+
+[Préversion v0.3.0-textures-x2.2](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-textures-x2.2) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/efcc830d11c849446db9df13efe981df9dba060d) · [Guide de deux pages](v0.3.0-textures-x2.2/REngine-Textures.pdf)
+
+Choisis [Windows x64](v0.3.0-textures-x2.2/REngine-Textures-Windows-x64.zip) ou [Linux x64](v0.3.0-textures-x2.2/REngine-Textures-Linux-x64.tar.gz). Décompresse le kit dans un dossier neuf en dehors du jeu. Dépose **Data** sur **Comparer.exe** ou lance `./Comparer` et indique ton dossier. Ouvre ensuite **Voir.html** dans le dossier créé pour examiner les boiseries de Doc et le mobilier du saloon. En jeu, `textures 3` active le ×2, `textures 2` revient à la définition d’origine.
+
+Le moteur améliore les textures opaques proches qui passent trois contrôles de fidélité. Il lit ta propre installation. Garde le cache du moteur et le dossier de comparaison en privé. Les exécutables sont des préversions non signées. Le binaire Windows a été essayé sous Wine. Sous Linux, prévois glibc 2.39 ou plus récente et libasound.so.2. [Sommes SHA-256](v0.3.0-textures-x2.2/SHA256SUMS.txt)
+
 ## Visée V.A.T.S., blessures et soins
 
 [Préversion v0.3.0-vats.1](https://github.com/Adamit0/FNV_REngine/releases/tag/v0.3.0-vats.1) · [Sources exactes](https://github.com/Adamit0/FNV_REngine/tree/d99d9662bdd52417c0227289eafaecd375ce0b6e) · [Guide de deux pages](v0.3.0-vats.1/REngine-VATS.pdf)
