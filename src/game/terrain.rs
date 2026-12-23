@@ -15,7 +15,7 @@ use crate::formats::esm::{CELL_SIZE, LAND_GRID};
 use super::collision::{SurfaceHit, face_normal, ray_triangle};
 
 /// Pas de la grille de relief : 4096 unités divisées en 32 carreaux.
-const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
+pub(super) const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
 
 /// Les hauteurs de terrain des cellules chargées, et ce dont ce sol est fait.
 /// Le rendu des pierres partage la grille avec la simulation après chargement.
@@ -51,6 +51,17 @@ impl HeightField {
         // Moitié est ? bit 0. Moitié nord ? bit 1.
         let half = |v: f32, origin: i32| usize::from(v - origin as f32 * CELL_SIZE >= CELL_SIZE / 2.0);
         Some(quadrants[half(x, grid.0) + half(y, grid.1) * 2])
+    }
+
+    /// Hauteur d'un point de la grille, compté en carreaux depuis l'origine du monde.
+    pub(super) fn corner(&self, x: i32, y: i32) -> Option<f32> {
+        const SIDE: i32 = LAND_GRID as i32 - 1;
+        // Le bord est commun à deux cellules : à défaut de l'une, l'autre le connaît.
+        [(0, 0), (-1, 0), (0, -1), (-1, -1)].into_iter().find_map(|(dx, dy)| {
+            let (gx, gy) = ((x + dx).div_euclid(SIDE), (y + dy).div_euclid(SIDE));
+            let heights = self.cells.get(&(gx, gy))?;
+            heights.get(((y - gy * SIDE) * LAND_GRID as i32 + x - gx * SIDE) as usize).copied()
+        })
     }
 
     pub fn is_empty(&self) -> bool {

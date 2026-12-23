@@ -549,8 +549,13 @@ struct Frame {
     past: mat4x4<f32>,
     // xy = décalage de l'image, z = heure de la précédente, w = 0 éteint, 1 sans passé, 2 avec
     temporal: vec4<f32>,
-    // x = rang de l'image dans la suite des décalages
+    // x = rang de l'image dans la suite des décalages, y = air éclairé, z = fenêtres au soleil,
+    // w = portée de l'air
     phase: vec4<f32>,
+    // Origine et écart des sondes fines, puis larges ; x = en service
+    probes: array<vec4<f32>, 3>,
+    // Couleur et direction du soleil d'une pièce, puis centre, côté et normale de chaque fenêtre
+    panes: array<vec4<f32>, 26>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -1434,10 +1439,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // se recouvrent jamais, et le relais se fait tout seul au crépuscule.
         let sun = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
         let moon = max(dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
-        // Le sol renvoie une lumière plus chaude et plus sourde que le ciel : l'ambiance est
-        // teintée vers le brouillard en dessous, ce qui accroche les dessous de rochers.
-        let bounce = frame.ambient.rgb * mix(0.55, 1.0, n.z * 0.5 + 0.5)
-                   + frame.fog_color.rgb * (1.0 - (n.z * 0.5 + 0.5)) * 0.25;
+        // Le ciel d'un côté, le sable ou le mur d'en face de l'autre : voir `bounce.wgsl`.
+        let around_here = around_at(in.world_position, geometric);
+        let bounce = received(around_here, n);
         // L'ombre portée ne mord que sur la directionnelle. L'ambiance vient du ciel entier et
         // continue d'éclairer ce que le soleil ne touche plus — c'est elle qui donne sa couleur
         // à l'ombre au lieu du noir, et c'est l'occlusion ambiante, pas l'ombre portée, qui a
@@ -1466,7 +1470,14 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
-        let lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
+        var lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
+        if (frame.phase.z > 0.0) {
+            // Le soleil qui entre par la fenêtre, avec la tache qu'il pose.
+            let facing = dot(n, frame.panes[1].xyz);
+            if (facing > 0.0) {
+                lamps.diffuse += frame.panes[0].rgb * (facing * window_sun(in.world_position + geometric * 2.0));
+            }
+        }
         ambient_term = matter.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
         if (frame.materials.x > 0.0 && skin.quality == 0.0) {
@@ -1500,7 +1511,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let share = reflected_share(matter, nv);
             let ray = unit_or(mix(reflect(-eye, n), n, matter.a * matter.a), n);
             // La pièce que ses lampes éclairent se reflète elle aussi.
-            let around = surroundings(matter, ray, mix(0.4, 1.0, shade), lamps.diffuse);
+            let around = surroundings(matter, ray, around_here, mix(0.4, 1.0, shade), lamps.diffuse);
             // Ce que la surface reflète, elle ne le diffuse plus.
             let kept = vec3<f32>(1.0) - share;
             ambient_term = ambient_term * kept + share * around * rock_ao;
@@ -1679,10 +1690,11 @@ pub fn model_shader() -> String {
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
     let lamps = super::lamps::reader_shader();
+    let bounce = super::bounce::reader_shader();
     format!(
         "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{lamps}\n{bounce}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::windows::PANE_SHADER,
@@ -2153,6 +2165,26 @@ pub const COMPOSITE_SHADER: &str = r#"
 @group(1) @binding(1) var t_surface: texture_2d<f32>;
 @group(1) @binding(2) var t_ao: texture_2d<f32>;
 @group(1) @binding(3) var t_skin_depth: texture_depth_2d;
+@group(1) @binding(4) var t_air: texture_2d<f32>;
+
+// L'air est calculé à demi-taille : des neuf voisins, on garde ceux qui sont à la même distance. Neuf
+// plutôt que quatre, parce que le bruit des pas s'équilibre sur trois pixels de côté.
+fn lit_air(coord: vec2<i32>) -> vec3<f32> {
+    let depth = min(linear_depth(textureLoad(t_skin_depth, coord, 0)), 60000.0);
+    let p = (vec2<f32>(coord) - 1.0) * 0.5;
+    let base = vec2<i32>(round(p));
+    let f = p - round(p);
+    let last = vec2<i32>(textureDimensions(t_air)) - 1;
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let step = vec2<i32>(k % 3, k / 3) - 1;
+        let texel = textureLoad(t_air, clamp(base + step, vec2<i32>(0), last), 0);
+        let w = 1.5 - abs(vec2<f32>(step) - f);
+        let weight = w.x * w.y / (0.02 + abs(texel.a - depth) / depth);
+        sum += vec4<f32>(texel.rgb, 1.0) * weight;
+    }
+    return sum.rgb / sum.w;
+}
 
 // Diffusion en espace écran sur les seuls pixels de peau proches. Le rayon
 // projeté dépend de la profondeur et du champ, y compris à résolution réduite.
@@ -2201,6 +2233,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         rgb = diffuse_skin(coord, scene, unfold_normal(surface.xy));
     }
     rgb *= 1.0 - share * (1.0 - ao);
+    if (frame.phase.y > 0.0) { rgb += lit_air(coord); }
     if (frame.water[0].w > 0.0) {
         let size = vec2<f32>(textureDimensions(t_scene));
         let ray = view_ray(in.clip_position.xy / size);
@@ -2506,6 +2539,16 @@ pub fn composite_shader() -> String {
 
 pub fn temporal_shader() -> String {
     format!("{}{WIND_SWAY}{POST_PRELUDE}{}", frame_uniform(), include_str!("temporal.wgsl"))
+}
+
+/// L'air éclairé. Voir `render::air`.
+pub fn air_shader() -> String {
+    format!(
+        "{}{POST_PRELUDE}const SUN_GAIN: f32 = {SUN_GAIN};\n{}\n{}",
+        frame_uniform(),
+        super::bounce::panes_shader(),
+        include_str!("air.wgsl")
+    )
 }
 
 pub fn bloom_shader() -> String {

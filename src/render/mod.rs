@@ -2,6 +2,8 @@
 
 pub mod camera;
 pub mod effects;
+mod air;
+mod bounce;
 mod eyes;
 pub mod fixtures;
 pub mod face;
@@ -1020,7 +1022,7 @@ impl Post {
         let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
         let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
         let composite_layout =
-            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth)]);
+            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color)]);
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
             layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
@@ -1153,6 +1155,8 @@ struct Targets {
     occlusion_bind: wgpu::BindGroup,
     blur_bind: [wgpu::BindGroup; 2],
     composite_bind: wgpu::BindGroup,
+    /// L'air éclairé, à demi-taille, et la profondeur qu'il lit.
+    air: (wgpu::TextureView, wgpu::BindGroup),
     /// Un groupe par source possible du bloom : l'image en tête, puis chaque étage. La descente
     /// lit le rang `n` pour écrire le `n + 1`, la remontée fait le trajet inverse.
     bloom_bind: Vec<wgpu::BindGroup>,
@@ -1229,7 +1233,7 @@ impl Through {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
+    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, air: &air::Air, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
@@ -1256,6 +1260,7 @@ impl Targets {
         let (mut water, scene, image) = water::Background::new(device, width, height, &depth, &post.occlusion_layout);
         water.watched = temporal.enabled;
         let surface = make("Surfaces", SURFACE_FORMAT);
+        let (air_view, air_bind) = air.target(device, width, height, &depth);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
 
         // Les étages s'arrêtent avant de devenir dégénérés : sous huit pixels de côté, le motif
@@ -1350,7 +1355,8 @@ impl Targets {
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
                 bind("Débruitage Y", &post.blur_layout, &[&depth, &surface, &occlusion[1]]),
             ],
-            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth]),
+            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth, &air_view]),
+            air: (air_view, air_bind),
             tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
             bloom_bind,
             layers: Layers { water, depth, scene, surface },
@@ -1462,6 +1468,10 @@ pub struct Renderer {
     lamp_shadows: bool,
     /// Le lieu dessiné est sous le ciel : la Mojave, ou un petit monde comme Freeside.
     open_air: bool,
+    /// La lumière que le décor se renvoie. Voir [`bounce`].
+    bounce: bounce::Bounce,
+    /// Les rayons et les halos. Voir [`air`].
+    air: air::Air,
 
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
@@ -1645,9 +1655,10 @@ impl Renderer {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 },
                 count: None,
-            }, rocks::binding(2, false), rocks::binding(3, true)],
+            }, rocks::binding(2, false), rocks::binding(3, true), bounce::Bounce::layout(4), rocks::binding(5, false)],
         });
         let rocks = rocks::Field::new(&device);
+        let bounce = bounce::Bounce::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
 
         let aspect = config.width as f32 / config.height as f32;
@@ -1670,6 +1681,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&skin_lut) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&rocks.height_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&rocks.contact_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&bounce.view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bounce.panes_view) },
             ],
         });
 
@@ -1780,6 +1793,7 @@ impl Renderer {
         });
 
         let post = Post::new(&device, &camera_bind_group_layout, config.format);
+        let air = air::Air::new(&device, &camera_bind_group_layout, &shadows.read_layout);
 
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Eau"),
@@ -1844,6 +1858,8 @@ impl Renderer {
             lamps: Default::default(),
             lamp_shadows: true,
             open_air: true,
+            air,
+            bounce,
             post,
             temporal,
             reel: None,
@@ -2158,6 +2174,7 @@ impl Renderer {
         let shadows = self.shadow_frame.as_ref().filter(|_| self.open_air);
         let mut uniform = self.frame_uniform(&self.camera, &self.atmosphere, &self.lights, self.here, shadows);
         uniform.menu[0] = self.interface.pause_blur;
+        self.write_air(&mut uniform);
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
             // celle qu'elle aurait eue là-bas.
@@ -2208,6 +2225,7 @@ impl Renderer {
         uniform.update_lights(lights, camera.position, self.elapsed);
         if place == self.here {
             self.lamps.write(&mut uniform);
+            self.bounce.write(&mut uniform, place);
             self.effects.bursts.light(&mut uniform);
         }
         uniform.light_count[1] = f32::from(self.normal_maps);
@@ -2254,7 +2272,7 @@ impl Renderer {
     // Même traitement pour la fenêtre, les captures et la mesure hors écran.
     // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
     fn make_targets(&self, width: u32, height: u32) -> Targets {
-        Targets::new(&self.device, &self.post, &self.temporal, self.scale, width, height)
+        Targets::new(&self.device, &self.post, &self.temporal, &self.air, self.scale, width, height)
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
@@ -2286,6 +2304,7 @@ impl Renderer {
         self.mobile.clear();
         self.cast.clear();
         self.temporal.forget();
+        self.bounce.forget();
         self.bodies_claimed = 0;
         self.forget_quality();
         self.textures.clear();
@@ -3675,9 +3694,13 @@ impl Renderer {
             steps.push(("Débruitage X", &self.post.blur[0], &targets.blur_bind[0], &targets.occlusion[1], clear));
             steps.push(("Débruitage Y", &self.post.blur[1], &targets.blur_bind[1], &targets.occlusion[0], clear));
         }
+        let mut calls = 0;
+        if self.air_shows() {
+            self.encode_air(encoder, &targets.air.0, &targets.air.1);
+            calls += 1;
+        }
         let composed = targets.history.as_ref().map_or(&targets.image, |history| &history.fresh);
         steps.push(("Composition", &self.post.composite, &targets.composite_bind, composed, clear));
-        let mut calls = 0;
         if let Some(history) = &targets.history {
             for (label, pipeline, bind, view, load) in steps.drain(..) {
                 self.fullscreen(encoder, label, pipeline, bind, view, load);

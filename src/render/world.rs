@@ -3288,6 +3288,8 @@ pub fn load_world(
     // lire la pose d'un `bhkRigidBodyT`, et les deux ont été trouvés à la mesure. Une erreur sur
     // l'un ou l'autre décalerait les coques, et le joueur buterait à côté des murs.
     let mut drift: Vec<f32> = Vec::new();
+    // Quelle coque vient de quel modèle, pour lui donner sa couleur une fois les textures lues.
+    let mut shape_of: Vec<(usize, usize)> = Vec::new();
     // Les corps libres et leurs références : un numéro par référence, que les sous-maillages du
     // modèle reprendront tous. Voir `game::physics`.
     let mut physics = PhysicsWorld::new(Movement::from_settings(&contents).gravity);
@@ -3347,6 +3349,7 @@ pub fn load_world(
                 drift.push(gap / size);
             }
         }
+        shape_of.push((shape, number));
         let place = |&(position, rotation, scale): &Placement| {
             collision.place(shape, position, shaders::placement_rotation(rotation), scale)
         };
@@ -3667,6 +3670,10 @@ pub fn load_world(
             let form = openables.get(&(model.path.clone(), slot)).copied().unwrap_or(0);
             fixtures.install(form, mechanism, shapes, placement, base + parts * slot as u32, &mut collision);
         }
+    }
+    let hinged = fixture_shapes.iter().flat_map(|(&number, shapes)| shapes.iter().flatten().map(move |&s| (s, number)));
+    for (shape, number) in shape_of.into_iter().chain(hinged) {
+        collision.paint(shape, renderer.paint_of(prepared[number].submeshes.iter()));
     }
     stats.solid_bodies = collision.body_count();
     println!(

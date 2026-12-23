@@ -157,11 +157,11 @@ fn rough_diffuse(rough: f32, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> 
 // donc jamais plus clair que la pièce. Un métal, lui, n'a que ce reflet pour
 // rendre la lumière que son diffus a perdue, et garde l'essentiel de l'ambiance.
 // Dehors, un poli laisse reconnaître le ciel.
-fn surroundings(m: Matter, ray: vec3<f32>, open: f32, lamps: vec3<f32>) -> vec3<f32> {
-    let up = ray.z * 0.5 + 0.5;
-    let light = frame.ambient.rgb * mix(0.55, 1.0, up) + frame.fog_color.rgb * ((1.0 - up) * 0.25) + lamps * 0.5;
+fn surroundings(m: Matter, ray: vec3<f32>, near: Around, open: f32, lamps: vec3<f32>) -> vec3<f32> {
+    let light = received(near, ray) + lamps * 0.5;
     let soft = light * mix(mix(0.22, 0.38, frame.haze.w), 0.85, m.metal);
-    let sharp = frame.haze.w * open * clamp(1.15 - 1.5 * m.rough, 0.0, 1.0);
+    // Sous un toit ou au fond d'une ruelle, il n'y a pas de ciel à refléter.
+    let sharp = frame.haze.w * open * clamp(1.15 - 1.5 * m.rough, 0.0, 1.0) * smoothstep(0.02, 0.3, near.mean.w);
     if (sharp <= 0.0) { return soft; }
     let sky = mix(frame.horizon.rgb, frame.sky_upper.rgb, smoothstep(0.0, 0.6, ray.z));
     // Au ras du sol, collines et maisons cachent l'horizon : le ciel ne se montre qu'au-dessus.

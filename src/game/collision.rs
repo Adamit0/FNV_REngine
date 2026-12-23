@@ -17,8 +17,10 @@
 //! divisions.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::formats::esm::CELL_SIZE;
+use super::rays::{Paint, Solid, Tree};
 use super::terrain::HeightField;
 
 /// Distance le long du rayon, normale tournée vers son origine et matière
@@ -48,12 +50,21 @@ const WALKABLE_NORMAL_Z: f32 = 0.7;
 const RESOLVE_PASSES: usize = 4;
 
 /// Une coque de collision, dans le repère de son fichier.
-struct Shape {
+pub(super) struct Shape {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
     /// Rayon de la sphère englobante, centrée sur l'origine du fichier : sert à écarter d'un test
     /// un objet dont on est manifestement loin.
     radius: f32,
+    /// Ce qu'elle renvoie de lumière. Voir [`super::rays`].
+    pub(super) paint: Paint,
+    tree: OnceLock<Tree>,
+}
+
+impl Shape {
+    pub(super) fn tree(&self) -> &Tree {
+        self.tree.get_or_init(|| Tree::new(&self.vertices, &self.triangles))
+    }
 }
 
 /// Un objet solide posé dans le monde.
@@ -72,10 +83,12 @@ struct Body {
 /// Le décor solide de la zone chargée.
 #[derive(Default)]
 pub struct CollisionWorld {
-    shapes: Vec<Shape>,
+    shapes: Vec<Arc<Shape>>,
     bodies: Vec<Body>,
     /// Case de la grille -> objets qui la touchent.
     grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Avance chaque fois qu'un objet bouge, paraît ou s'en va.
+    revision: u64,
 }
 
 impl CollisionWorld {
@@ -91,12 +104,41 @@ impl CollisionWorld {
             .iter()
             .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
             .fold(0.0f32, f32::max);
-        self.shapes.push(Shape {
+        self.shapes.push(Arc::new(Shape {
             vertices: vertices.to_vec(),
             triangles: triangles.to_vec(),
             radius,
-        });
+            paint: Paint::default(),
+            tree: OnceLock::new(),
+        }));
         Some(self.shapes.len() - 1)
+    }
+
+    /// Donne sa couleur à une coque, à faire avant que quiconque n'en prenne une photo.
+    pub fn paint(&mut self, shape: usize, paint: Paint) {
+        if let Some(shape) = self.shapes.get_mut(shape).and_then(Arc::get_mut) {
+            shape.paint = paint;
+        }
+    }
+
+    /// Change dès que le décor n'est plus celui d'avant.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Ce qui arrête la lumière à moins de `reach` d'un point, pour [`super::rays::Stage`].
+    pub fn solids_near(&self, at: [f32; 3], reach: f32) -> Vec<Solid> {
+        let near = |body: &&Body| {
+            let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
+            !body.absent && d2 <= (body.radius + reach).powi(2) && self.shapes[body.shape].paint.opaque
+        };
+        let solid = |body: &Body| Solid {
+            shape: self.shapes[body.shape].clone(),
+            position: body.position,
+            rotation: body.rotation,
+            scale: body.scale,
+        };
+        self.bodies.iter().filter(near).map(solid).collect()
     }
 
     /// Pose une occurrence d'une coque dans le monde, et rend son numéro, à donner à
@@ -106,6 +148,7 @@ impl CollisionWorld {
         let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
         let radius = source.radius * scale.abs();
         let index = self.bodies.len() as u32;
+        self.revision += 1;
         self.bodies.push(Body { shape, position, rotation, scale, radius, absent: false });
 
         let (lo, hi) = cell_range(position, radius);
@@ -123,6 +166,7 @@ impl CollisionWorld {
     /// un battant qui tourne sur ses gonds.
     pub fn shift(&mut self, index: u32, position: [f32; 3], rotation: [[f32; 3]; 3]) {
         let Some(body) = self.bodies.get_mut(index as usize) else { return };
+        self.revision += u64::from(body.position != position || body.rotation != rotation);
         let (old, new) = (cell_range(body.position, body.radius), cell_range(position, body.radius));
         body.position = position;
         body.rotation = rotation;
@@ -146,6 +190,7 @@ impl CollisionWorld {
     /// Retire un objet du décor, ou l'y remet.
     pub fn set_present(&mut self, index: u32, present: bool) {
         if let Some(body) = self.bodies.get_mut(index as usize) {
+            self.revision += u64::from(body.absent == present);
             body.absent = !present;
         }
     }

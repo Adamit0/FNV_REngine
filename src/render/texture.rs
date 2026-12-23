@@ -170,6 +170,7 @@ pub struct TextureManager {
     /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
     /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
     renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
+    tints: HashMap<String, ([f32; 3], bool)>,
 }
 
 impl TextureManager {
@@ -254,6 +255,7 @@ impl TextureManager {
             next_mip_skip: 0,
             upscale: upscale::Loader::default(),
             renewed: HashMap::new(),
+            tints: HashMap::new(),
         }
     }
 
@@ -358,6 +360,11 @@ impl TextureManager {
 
     /// Récupère un bind group déjà en cache.
     /// Les chemins déjà en mémoire vidéo.
+    /// Couleur moyenne d'une texture, en linéaire, et si elle a une transparence.
+    pub(super) fn tint(&self, key: &str) -> Option<([f32; 3], bool)> {
+        self.tints.get(key).copied()
+    }
+
     pub fn known(&self) -> std::collections::HashSet<String> {
         self.cache.keys().cloned().collect()
     }
@@ -434,6 +441,9 @@ impl TextureManager {
 
         if let PreparedTexture::Dds(image) = &prepared {
             self.upscale.offer(key, image);
+        }
+        if let Some(tint) = average(&prepared) {
+            self.tints.insert(key.to_string(), (tint, prepared.has_alpha()));
         }
         self.cache.insert(key.to_string(), bind_group.clone());
         bind_group
@@ -614,6 +624,54 @@ impl TextureManager {
 
 /// Le bruit d'une eau, sous une clé à part : le même fichier peut servir d'image ordinaire.
 const WATER_PREFIX: &str = "water|";
+
+/// La couleur moyenne d'une image, en linéaire.
+///
+/// Un des derniers niveaux a déjà fait la moyenne : soixante-quatre blocs y suffisent. Des formats
+/// compressés on ne lit que les deux couleurs extrêmes de chaque bloc, dont le milieu est la
+/// moyenne à quelques pour cent près.
+fn average(prepared: &PreparedTexture) -> Option<[f32; 3]> {
+    const SAMPLES: usize = 64;
+    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let mut sum = [0.0f32; 3];
+    let mut count = 0.0f32;
+    let mut take = |rgb: [f32; 3]| {
+        for (total, value) in sum.iter_mut().zip(rgb) {
+            *total += linear(value);
+        }
+        count += 1.0;
+    };
+    let raw = |data: &[u8], take: &mut dyn FnMut([f32; 3])| {
+        let texels = data.len() / 4;
+        for i in (0..texels).step_by((texels / SAMPLES).max(1)) {
+            take(std::array::from_fn(|c| f32::from(data[4 * i + c]) / 255.0));
+        }
+    };
+    match prepared {
+        PreparedTexture::Rgba8 { pixels, .. } => raw(pixels, &mut take),
+        PreparedTexture::Dds(img) => {
+            let (_, _, data) = (0..img.mip_count() as usize)
+                .rev()
+                .filter_map(|level| img.mip(level))
+                .find(|(w, h, _)| *w.min(h) >= 16)
+                .or_else(|| img.mip(0))?;
+            if !img.format.is_block_compressed() {
+                raw(data, &mut take);
+            } else {
+                let (size, at) = if img.format == DdsFormat::Bc1 { (8, 0) } else { (16, 8) };
+                let blocks = data.len() / size;
+                for i in (0..blocks).step_by((blocks / SAMPLES).max(1)) {
+                    for end in 0..2 {
+                        let from = i * size + at + 2 * end;
+                        let c = u16::from_le_bytes([data[from], data[from + 1]]);
+                        take([f32::from(c >> 11) / 31.0, f32::from(c >> 5 & 63) / 63.0, f32::from(c & 31) / 31.0]);
+                    }
+                }
+            }
+        }
+    }
+    (count > 0.0).then(|| sum.map(|v| v / count))
+}
 
 fn is_interface(key: &str) -> bool {
     key.starts_with(UI_PREFIX)

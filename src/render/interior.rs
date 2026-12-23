@@ -418,6 +418,8 @@ pub fn install(
     for model in &prepared {
         if let Some(mechanism) = mechanisms.get(&model.path).filter(|m| m.parts() == model.submeshes.len()) {
             let shapes = Fixtures::shapes(mechanism, &mut collision);
+            let paint = renderer.paint_of(model.submeshes.iter());
+            shapes.iter().flatten().for_each(|&shape| collision.paint(shape, paint));
             let parts = mechanism.parts() as u32;
             let base = renderer.claim_bodies(parts * model.placements.len() as u32);
             fixture_base.insert(&model.path, base);
@@ -433,6 +435,7 @@ pub fn install(
         let solids: Option<Vec<u32>> = collision
             .add_shape(&model.collision.vertices, &model.collision.triangles)
             .map(|shape| {
+                collision.paint(shape, renderer.paint_of(model.submeshes.iter()));
                 let place = |&(position, rotation, scale): &Placement| {
                     collision.place(shape, position, shaders::placement_rotation(rotation), scale)
                 };

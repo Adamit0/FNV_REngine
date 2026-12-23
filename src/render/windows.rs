@@ -72,6 +72,11 @@ impl Seam {
         std::array::from_fn(|i| moved[i] + self.outside[i])
     }
 
+    /// Une direction du monde extérieur, vue de la pièce.
+    pub fn inward(&self, way: [f32; 3]) -> [f32; 3] {
+        spin(way, -self.turn)
+    }
+
     /// Le passage à rebours, du monde extérieur vers la pièce.
     pub fn reversed(&self) -> Self {
         Self { turn: -self.turn, inside: self.outside, outside: self.inside }
@@ -383,6 +388,10 @@ pub struct Bay {
 }
 
 impl Bay {
+    pub fn middle(&self) -> [f32; 3] {
+        std::array::from_fn(|a| (self.low[a] + self.high[a]) / 2.0)
+    }
+
     pub fn half_width(&self) -> f32 {
         (self.high[0] - self.low[0]).hypot(self.high[1] - self.low[1]) / 2.0
     }

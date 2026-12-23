@@ -2569,6 +2569,18 @@ impl App {
                 }
                 self.console.print(if enabled { "On voit à travers les vitres." } else { "Vitres d'origine." });
             }
+            Cmd::Rebonds(enabled) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_bounce(enabled);
+                }
+                self.console.print(if enabled { "La lumière rebondit." } else { "Ambiance d'origine." });
+            }
+            Cmd::Rayons(enabled) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_air(enabled);
+                }
+                self.console.print(if enabled { "L'air prend la lumière." } else { "Air sans rayons." });
+            }
             Cmd::Lissage(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.smooth = enabled;
@@ -3469,6 +3481,24 @@ impl App {
         }
     }
 
+    /// Tient à jour la lumière que le décor se renvoie. `wait` finit le calcul : une capture n'a pas
+    /// d'image suivante.
+    fn tick_light(&mut self, wait: bool) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        let ground = match self.scene.interiors.get(&self.scene.here) {
+            Some(mounted) => mounted.relief.as_ref(),
+            None => Some(&self.scene.heights),
+        };
+        let sky = self.scene.sky.atmosphere();
+        renderer.sun_outside(self.scene.interiors.get(&self.scene.here).and_then(|mounted| {
+            Some((mounted.seam.as_ref()?, mounted.openings.as_slice(), &sky))
+        }));
+        renderer.light_around(self.scene.solid(), ground);
+        if wait {
+            renderer.settle_light();
+        }
+    }
+
     /// Enregistre `count` images de jeu successives, `nom_000.png` et suivantes. Une capture seule
     /// ne montre ni traînée ni scintillement : il faut les voir s'enchaîner.
     fn film(&mut self, path: &std::path::Path, count: u32, turn: f32, walk: f32) {
@@ -3708,6 +3738,7 @@ impl App {
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
                 self.advance_third_person();
                 self.tick_street(0.0, true);
+                self.tick_light(true);
                 self.pose_residents_beyond();
                 self.aim_now();
                 self.tick_vigor(0.0);
@@ -4001,6 +4032,7 @@ impl App {
             self.tick_playback(real, body);
             self.tick_street(dt, false);
         }
+        self.tick_light(false);
         self.aim_now();
         if let Some(frame) = script_frame {
             if frame.here == 0 && !matches!(self.player.mode, Mode::God)
@@ -4246,6 +4278,7 @@ impl ApplicationHandler for App {
                 self.advance_third_person();
             }
             self.tick_street(0.0, true);
+            self.tick_light(true);
             self.pose_residents_beyond();
             let Some(renderer) = self.renderer.as_mut() else {
                 event_loop.exit();

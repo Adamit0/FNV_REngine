@@ -93,6 +93,8 @@ pub enum Cmd {
     Vitres(bool),
     /// L'anticrénelage temporel, comme dans les options d'affichage.
     Lissage(bool),
+    Rebonds(bool),
+    Rayons(bool),
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
     Peau(u8),
     Ciel(SkyMode),
@@ -502,6 +504,18 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez lissage on ou lissage off.".into()),
         },
 
+        "rebonds" | "sondes" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rebonds(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rebonds(false)),
+            _ => Err("Utilisez rebonds on ou rebonds off.".into()),
+        },
+
+        "rayons" | "air" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rayons(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rayons(false)),
+            _ => Err("Utilisez rayons on ou rayons off.".into()),
+        },
+
         "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
@@ -601,6 +615,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("textures [0..3]", "qualité des textures, tout de suite (basse, normale, élevée, doublée)"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
+    ("rebonds on|off", "lumière que le décor se renvoie"),
+    ("rayons on|off", "rayons de soleil, faisceaux et halos dans l'air"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
     ("ombres lampes on|off", "ombres portées par les lampes, à l'intérieur"),
@@ -961,6 +977,8 @@ mod tests {
         assert!(parse("vitres").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert!(parse("lissage").is_err());
+        assert_eq!(parse("rebonds off"), Ok(Cmd::Rebonds(false)));
+        assert_eq!(parse("rayons ON"), Ok(Cmd::Rayons(true)));
     }
 
     #[test]

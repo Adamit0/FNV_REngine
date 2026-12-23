@@ -218,8 +218,14 @@ pub struct FrameUniform {
     /// xy = décalage de l'image en coordonnées normalisées, z = l'heure de l'image d'avant,
     /// w = 0 sans anticrénelage temporel, 1 sans passé utilisable, 2 avec. Voir `render::temporal`.
     pub temporal: [f32; 4],
-    /// x = rang de l'image dans la suite des décalages.
+    /// x = rang de l'image dans la suite des décalages, y = force de l'air éclairé, z = fenêtres au
+    /// soleil, w = portée de l'air éclairé.
     pub phase: [f32; 4],
+    /// Première sonde de la grille fine et leur écart, puis de la grille large ; x = sondes en
+    /// service. Voir `render::bounce`.
+    pub probes: [[f32; 4]; 3],
+    /// Couleur et direction du soleil qui entre dans la pièce, puis trois lignes par fenêtre.
+    pub panes: [[f32; 4]; 2 + 3 * super::bounce::PANES],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -305,6 +311,8 @@ impl FrameUniform {
             past: mat4_identity(),
             temporal: [0.0; 4],
             phase: [0.0; 4],
+            probes: [[0.0; 4]; 3],
+            panes: [[0.0; 4]; 2 + 3 * super::bounce::PANES],
         }
     }
 

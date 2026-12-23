@@ -274,7 +274,7 @@ impl Temporal {
         if self.state == 0.0 {
             return;
         }
-        uniform.phase = [(self.frame % u64::from(PHASES)) as f32, 0.0, 0.0, 0.0];
+        uniform.phase[0] = (self.frame % u64::from(PHASES)) as f32;
         for column in uniform.view_proj.chunks_exact_mut(4) {
             column[0] += self.jitter[0] * column[3];
             column[1] += self.jitter[1] * column[3];
