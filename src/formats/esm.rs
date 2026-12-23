@@ -349,6 +349,8 @@ pub struct Interior {
     /// techniques que rien ne mène à visiter.
     pub name: String,
     pub lighting: Lighting,
+    /// Son étalonnage (`XCIM`), nul quand elle n'en a pas. Voir [`EsmContents::looks`].
+    pub look: u32,
     /// Le décor et les objets.
     pub references: Vec<Reference>,
     /// Les habitants (`ACHR`, `ACRE`).
@@ -1681,6 +1683,8 @@ pub struct EsmContents {
     pub cameras: Arc<cameras::Cameras>,
     /// Les effets d'image (`IMAD`), partagés avec la machine à scripts.
     pub image_effects: Arc<HashMap<u32, image::ImageEffect>>,
+    /// Les étalonnages (`IMGS`), que les pièces désignent par leur `XCIM`.
+    pub looks: HashMap<u32, image::Look>,
     /// Le milieu de chaque modèle de porte (`OBND`), dans son repère. L'origine d'une porte est
     /// souvent sur ses gonds : 238 des 1 108 portes de passage l'ont à plus de 25 unités du milieu.
     pub door_centres: HashMap<u32, [f32; 3]>,
@@ -2529,6 +2533,7 @@ fn parse_sources(
                             lighting: subrecord(body, b"XCLL")
                                 .and_then(parse_lighting)
                                 .unwrap_or_default(),
+                            look: u32_subrecord(body, b"XCIM").unwrap_or(0),
                             ..held
                         },
                     );
@@ -2666,6 +2671,11 @@ fn parse_sources(
             b"IDLM" => gestures.read_marker(form_id, body),
             b"CAMS" => cameras.read_shot(form_id, body),
             b"CPTH" => cameras.read_path(form_id, body),
+            b"IMGS" => {
+                if let Some(look) = image::Look::read(body) {
+                    out.looks.insert(form_id, look);
+                }
+            }
             b"IMAD" => {
                 image_effects.insert(form_id, image::ImageEffect::read(body));
             }

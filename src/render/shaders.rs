@@ -980,6 +980,19 @@ fn dither_threshold(place: vec2<f32>) -> f32 {
 // zéro avec une pente nulle, donc sans le cercle net qu'un `1 - d/r` laisserait au sol. Le plugin
 // donne un exposant par lumière ; il vaut 1 pour 288 des 305, et le reste se partage entre un
 // halo plus large (0,5) et plus resserré (2).
+// Les artistes empilent des lampes sans ombre : une table du saloon en reçoit pour 1,4, soit quatre
+// fois le blanc de l'écran une fois l'exposition de la pièce appliquée. Le jeu les écrêtait. On
+// plie plutôt la somme : rien ne change jusqu'au genou, et le plafond laisse au bois sa couleur.
+fn tempered(light: vec3<f32>) -> vec3<f32> {
+    let knee = 0.6;
+    let ceiling = 1.15;
+    if (frame.haze.w > 0.5) { return light; }
+    let level = max(light.r, max(light.g, light.b)) * frame.tonemap.x;
+    if (level <= knee) { return light; }
+    let room = ceiling - knee;
+    return light * ((knee + room * (1.0 - exp((knee - level) / room))) / level);
+}
+
 struct Lighting {
     diffuse: vec3<f32>,
     specular: vec3<f32>,
@@ -1489,6 +1502,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
                 lamps.diffuse += frame.panes[0].rgb * (facing * window_sun(in.world_position + geometric * 2.0));
             }
         }
+        lamps.diffuse = tempered(lamps.diffuse);
         ambient_term = matter.albedo * bounce * rock_ao;
         var direct = vec3<f32>(sun + moon);
         if (frame.materials.x > 0.0 && skin.quality == 0.0) {
@@ -2441,7 +2455,7 @@ fn graded(linear: vec3<f32>) -> vec3<f32> {
     let level = dot(c, vec3<f32>(0.299, 0.587, 0.114));
     c = mix(vec3<f32>(level), c, g.x);
     c = mix(c, frame.grade[1].rgb * level, frame.grade[1].a);
-    c = (c * g.z - 0.3) * g.y + 0.3;
+    c = (c * g.z - g.w) * g.y + g.w;
     c = mix(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), frame.grade[2].rgb, frame.grade[2].a);
     return pow(c, vec3<f32>(2.2));
 }

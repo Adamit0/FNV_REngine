@@ -56,12 +56,14 @@ impl Lighting {
     /// Un seuil fixe de 1 prenait un mur blanc pour une lampe. À Zion à 14 h, le soleil et le ciel
     /// donnent ensemble 3,2 à un blanc parfait et 1,9 au sable : la courbe filmique les rendait
     /// à 94 et 87 % d'écran, puis leur propre halo les poussait au blanc pur sur dix mètres.
-    /// La nuit et dans une pièce, aucun soleil ne porte de surface au-delà de 1 : le seuil y reste.
+    /// La nuit, aucun soleil ne porte de surface au-delà de 1 : le seuil y reste.
     pub fn glow_threshold(self, sky: &Atmosphere, exposure: f32) -> f32 {
         /// Le blanc le plus clair des textures éclairées, une peinture fraîche.
         const WHITEST: f32 = 0.9;
+        // Sous un toit, un panneau blanc que rien n'éclaire sort à la valeur du gain : une vitre du
+        // saloon valait 2,9, et son halo couvrait la moitié du mur. C'est du blanc, pas une lampe.
         if sky.key.is_some() {
-            return 1.0;
+            return (exposure * 0.8).max(1.0);
         }
         let peak = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
         let received = peak(sky.ambient) * self.ambient + peak(sky.sunlight) * sky.daylight() * SUN_GAIN;
@@ -132,8 +134,14 @@ mod tests {
             assert!((now - previous).abs() < 0.05, "saut de {previous} à {now}");
             previous = now;
         }
+        // Dans une pièce, une vitre blanche sort à la valeur du gain : à peine au-dessus du seuil,
+        // elle garde un liseré et perd sa nappe.
         sky.key = Some(0.35);
-        assert_eq!(threshold(&sky).0, 1.0);
+        let (indoors, gain) = threshold(&sky);
+        assert_eq!(indoors, gain * 0.8);
+        assert!(gain > 3.0);
+        sky.key = Some(3.0);
+        assert_eq!(threshold(&sky).0, 1.0, "un hall inondé de lumière garde le seuil du dehors");
     }
 
     #[test]

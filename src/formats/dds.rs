@@ -112,6 +112,23 @@ pub struct DdsImage {
     faces: usize,
 }
 
+/// L'alpha des seize texels d'un bloc DXT3 (quatre bits chacun) ou DXT5 (deux bornes et leur rampe).
+fn block_alpha(format: DdsFormat, block: &[u8]) -> [u8; 16] {
+    if format == DdsFormat::Bc2 {
+        return std::array::from_fn(|i| (block[i / 2] >> (4 * (i % 2)) & 15) * 17);
+    }
+    let (a, b) = (u32::from(block[0]), u32::from(block[1]));
+    let codes = block[2..8].iter().rev().fold(0u64, |sum, &byte| sum << 8 | u64::from(byte));
+    std::array::from_fn(|i| match (codes >> (3 * i) & 7) as u32 {
+        0 => a as u8,
+        1 => b as u8,
+        c if a > b => (((8 - c) * a + (c - 1) * b) / 7) as u8,
+        6 => 0,
+        7 => 255,
+        c => (((6 - c) * a + (c - 1) * b) / 5) as u8,
+    })
+}
+
 impl DdsImage {
     /// Une image fabriquée par le moteur plutôt que lue : ses niveaux de mip, du plus grand au
     /// plus petit, déjà dans le `format` voulu.
@@ -140,6 +157,24 @@ impl DdsImage {
         if self.is_cube() { return None; }
         let m = self.mips.get(level)?;
         self.data.get_mut(m.offset..m.offset + m.len)
+    }
+
+    /// Une image pleine, à quelques trous francs près : neuf texels sur dix sont opaques, et presque
+    /// aucun ne tombe entre les deux. Le DXT1 n'est pas concerné, `has_alpha` répond déjà pour lui.
+    pub fn is_pierced(&self) -> bool {
+        if !matches!(self.format, DdsFormat::Bc2 | DdsFormat::Bc3) || self.is_cube() {
+            return false;
+        }
+        let Some((_, _, blocks)) = self.mip(0) else { return false };
+        let (mut full, mut between, mut all) = (0usize, 0usize, 0usize);
+        for block in blocks.chunks_exact(16) {
+            for alpha in block_alpha(self.format, block) {
+                full += usize::from(alpha >= 230);
+                between += usize::from((26..230).contains(&alpha));
+                all += 1;
+            }
+        }
+        all > 0 && full * 10 >= all * 9 && between * 33 <= all
     }
 
     pub fn is_cube(&self) -> bool {
@@ -511,6 +546,23 @@ mod tests {
                 std::str::from_utf8(four_cc).unwrap()
             );
         }
+    }
+
+    /// Une tôle à trous francs est une découpe ; un verre, ou une affiche à demi effacée, non.
+    #[test]
+    fn a_pierced_sheet_is_not_a_glass() {
+        let block = |a: u8, b: u8| [a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let image = |holes: usize, glass: usize| {
+            let mut payload = Vec::new();
+            for i in 0..64 {
+                payload.extend(if i < holes { block(0, 0) } else if i < holes + glass { block(128, 0) } else { block(255, 0) });
+            }
+            parse(build_dds_with(b"DXT5", 32, 32, 1, &payload, DDPF_FOURCC)).unwrap().is_pierced()
+        };
+        assert!(image(2, 0) && image(0, 0));
+        assert!(!image(0, 4), "6 % de texels à demi transparents");
+        assert!(!image(16, 0), "un quart de trous : le jeu a voulu autre chose");
+        assert_eq!(block_alpha(DdsFormat::Bc3, &[255, 0, 0b10_001_000, 0, 0, 0, 0, 0])[..3], [255, 0, 218]);
     }
 
     #[test]

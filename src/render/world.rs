@@ -141,6 +141,27 @@ pub(super) fn scene_light(light: &esm::Light, reference: &esm::Reference) -> sup
     }
 }
 
+/// Le seuil d'une découpe que le fichier ne donne pas.
+pub(super) const CUTOUT: f32 = 0.5;
+
+/// Une surface que le jeu mélange alors que sa texture est pleine, à quelques trous francs près.
+///
+/// La citerne de Goodsprings est de celles-là : 97 % de tôle pleine, 2 % de trous. Mélangée, elle
+/// n'écrit pas sa profondeur, et l'arbre mort derrière elle se dessinait par-dessus. Découpée, elle
+/// donne la même image et cache ce qu'elle cache. Un décalque reste mélangé : il est posé à même un mur.
+pub(super) fn as_cutout(sub: &nif::NifSubMesh, pierced: &HashSet<String>) -> bool {
+    /// `Decal_Single_Pass` et `Dynamic_Decal_Single_Pass`.
+    const DECAL: u32 = 1 << 26 | 1 << 27;
+    let material = &sub.material;
+    material.blend == nif::BlendMode::Alpha
+        && material.alpha >= 1.0
+        && material.alpha_threshold.is_none()
+        && material.shader_flags & DECAL == 0
+        && !material.unlit
+        && sub.colors.iter().all(|c| c[3] >= 250)
+        && material.diffuse.as_ref().is_some_and(|path| pierced.contains(path))
+}
+
 /// Décide si un modèle doit être écarté, et pourquoi. `None` = à afficher normalement.
 pub(super) fn skip_reason(model_path: &str) -> Option<SkipReason> {
     let lower = model_path.to_lowercase().replace('/', "\\");
@@ -323,9 +344,12 @@ struct ObjectFade {
 
 impl ObjectFade {
     fn from_settings(settings: &ini::Ini) -> Self {
+        /// Le multiplicateur du préréglage « ultra » (`VeryHigh.ini`). `Fallout_default.ini` ne donne
+        /// que 5 : une clôture de Goodsprings, 69 unités de rayon, s’effaçait dès 30 mètres.
+        const ULTRA: f32 = 15.0;
         Self {
             radius_mult: settings.float("LOD", "fLODBoundRadiusMult", 10.0).max(0.0)
-                * settings.float("LOD", "fLODFadeOutMultObjects", 5.0).max(0.0),
+                * settings.float("LOD", "fLODFadeOutMultObjects", 5.0).max(ULTRA),
             minimum: settings.float("LOD", "iFadeNodeMinNearDistance", 500.0).max(0.0),
             start: settings.float("LOD", "fLODFadeOutPercent", 0.6).clamp(0.0, 0.95),
         }
@@ -3599,7 +3623,11 @@ pub fn load_world(
     // Quelles textures portent vraiment une transparence. Voir `DdsImage::has_alpha` : c'est ce
     // qui décide si le mélange alpha d'un matériau a un sens ou non.
     let mut textures_without_alpha: HashSet<String> = HashSet::new();
+    let mut pierced: HashSet<String> = HashSet::new();
     for (path, prepared) in decoded {
+        if prepared.is_pierced() {
+            pierced.insert(path.clone());
+        }
         if !prepared.has_alpha() {
             textures_without_alpha.insert(path.clone());
         }
@@ -3754,10 +3782,12 @@ pub fn load_world(
                     .diffuse
                     .as_ref()
                     .is_some_and(|path| textures_without_alpha.contains(path));
-            let blend = if solid { nif::BlendMode::Opaque } else { sub.material.blend };
-            let alpha_threshold = match solid {
-                true => 0.0,
-                false => sub.material.alpha_threshold.unwrap_or(0.0),
+            let cut = as_cutout(sub, &pierced);
+            let blend = if solid || cut { nif::BlendMode::Opaque } else { sub.material.blend };
+            let alpha_threshold = match (solid, cut) {
+                (true, _) => 0.0,
+                (_, true) => CUTOUT,
+                _ => sub.material.alpha_threshold.unwrap_or(0.0),
             };
             stats.submeshes_forced_opaque += usize::from(solid && sub.material.blend != nif::BlendMode::Opaque);
 

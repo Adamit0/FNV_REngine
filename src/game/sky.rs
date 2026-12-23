@@ -139,6 +139,8 @@ pub struct Atmosphere {
     /// C'est une constante par cellule, calculée une fois au montage : rien ne dépend de ce qu'on
     /// regarde, et deux captures du même endroit restent comparables.
     pub key: Option<f32>,
+    /// L'étalonnage que le jeu donne à la pièce.
+    pub look: Option<crate::formats::esm::image::Look>,
 }
 
 impl Default for Atmosphere {
@@ -165,6 +167,7 @@ impl Default for Atmosphere {
             fog_power: 0.5,
             wind: [0.83, 0.56, 0.0],
             key: None,
+            look: None,
         }
     }
 }
@@ -219,6 +222,7 @@ impl Atmosphere {
             wind: [0.0; 3],
             // Rempli par l'appelant, qui seul connaît les lampes posées dans la pièce.
             key: None,
+            look: None,
             ..Atmosphere::default()
         }
     }
@@ -495,6 +499,7 @@ impl Sky {
             wind: self.wind(weather.wind_speed),
             // Dehors, l'exposition se déduit du ciel : rien à lui imposer.
             key: None,
+            look: None,
         }
     }
 

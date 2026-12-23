@@ -120,6 +120,8 @@ pub struct Room {
     textures: Vec<(String, PreparedTexture)>,
     /// Celles de ses textures qui ne portent aucune transparence.
     opaque_textures: HashSet<String>,
+    /// Celles qui ne sont trouées que franchement. Voir [`world::as_cutout`].
+    pierced: HashSet<String>,
     openables: HashMap<(String, usize), u32>,
     staged: props::Slots,
     mechanisms: HashMap<String, Arc<fixtures::Mechanism>>,
@@ -315,6 +317,8 @@ pub fn prepare(
     // sur une image pleine donne le même pixel qu'un opaque, et coûte le tri en moins.
     let opaque_textures = textures.iter().filter(|(_, image)| !image.has_alpha()).map(|(path, _)| path.clone()).collect();
 
+    let pierced = textures.iter().filter(|(_, image)| image.is_pierced()).map(|(path, _)| path.clone()).collect();
+
     // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
     let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
@@ -326,6 +330,7 @@ pub fn prepare(
         detail: super::face::detail(),
         textures,
         opaque_textures,
+        pierced,
         openables,
         staged,
         mechanisms,
@@ -390,7 +395,7 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, on_head, detail, opaque_textures, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
+    let Room { cell, prepared, on_head, detail, opaque_textures, pierced, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     if let Some(relief) = &relief {
@@ -482,10 +487,12 @@ pub fn install(
 
             let solid = sub.material.alpha >= 1.0
                 && sub.material.diffuse.as_ref().is_some_and(|p| opaque_textures.contains(p));
-            let blend = if solid { nif::BlendMode::Opaque } else { sub.material.blend };
-            let alpha_threshold = match solid {
-                true => 0.0,
-                false => sub.material.alpha_threshold.unwrap_or(0.0),
+            let cut = world::as_cutout(sub, &pierced);
+            let blend = if solid || cut { nif::BlendMode::Opaque } else { sub.material.blend };
+            let alpha_threshold = match (solid, cut) {
+                (true, _) => 0.0,
+                (_, true) => world::CUTOUT,
+                _ => sub.material.alpha_threshold.unwrap_or(0.0),
             };
             let flags = material_flags(&sub.material);
             let opacity = material_opacity(&sub.material);
@@ -597,6 +604,7 @@ pub fn install(
 
     let mut atmosphere = Atmosphere::indoors(&interior.lighting);
     atmosphere.key = Some(room_light(&atmosphere, &lights));
+    atmosphere.look = contents.looks.get(&interior.look).copied();
 
     let name = match interior.name.is_empty() {
         true => interior.editor_id.clone(),

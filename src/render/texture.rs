@@ -46,6 +46,11 @@ impl PreparedTexture {
             PreparedTexture::Rgba8 { .. } => true,
         }
     }
+
+    /// Pleine, à quelques trous francs près. Voir `DdsImage::is_pierced`.
+    pub fn is_pierced(&self) -> bool {
+        matches!(self, PreparedTexture::Dds(img) if img.is_pierced())
+    }
 }
 
 /// Décode des octets de texture. Purement CPU, sans accès GPU : appelable en parallèle.

@@ -2240,7 +2240,7 @@ impl Renderer {
         // que vaut un mur blanc : voir [`night::Lighting::glow_threshold`].
         let exposure = self.exposure(sky, light);
         uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
-        uniform.set_grade(&self.grade);
+        uniform.set_grade(&self.grade, sky.look.as_ref());
         uniform.wind = self.wind_uniform();
         self.temporal.write(&mut uniform, camera);
         uniform.water = self.water.uniform(place, camera.position);
