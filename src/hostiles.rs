@@ -594,11 +594,12 @@ impl App {
             for shot in 0..landed as u32 {
                 let dealt = machine.strike(target, actor, attack.weapon, attack.damage);
                 worst = worst.max(dealt);
-                if let Some(p) = part(shot) {
+                if let Some(p) = part(shot).filter(|_| dealt > 0.0) {
                     machine.wound(target, p, dealt, attack.weapon, actor);
+                    machine.maim(target, parts, p, attack.weapon);
                 }
             }
-            self.resident_wound(aim, raise(feet));
+            self.resident_wound(target, aim, raise(feet));
             let body = self.scene.contents.impacts.body(self.scene.machine.base_of(target));
             self.thud(arm, body, aim);
             self.shove(target, aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), attack.weapon, worst);
@@ -748,7 +749,7 @@ mod tests {
     #[test]
     fn a_blow_without_a_ray_draws_only_from_the_victims_present_limbs() {
         let head = Part { name: String::new(), bone: String::new(), root: String::new(),
-            kind: 1, value: 25, health: 20, chance: 30, absolute: false };
+            kind: 1, value: 25, health: 20, chance: 30, absolute: false, ..Default::default() };
         let parts = [Part { value: 255, ..head.clone() }, Part { health: 0, ..head.clone() },
             head.clone(), Part { value: 26, health: 60, ..head }];
         assert_eq!(struck_part(&parts[..2], 0.), None);

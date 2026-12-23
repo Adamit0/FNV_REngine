@@ -212,7 +212,9 @@ fn divide(s: &mut NifSubMesh, ids: &[u32], cuts: &HashMap<Pair, Point>, parents:
     let original = std::mem::take(&mut s.indices);
     s.indices.reserve(2 * original.len());
     let mut indices = HashMap::new();
-    for tri in original.as_chunks::<3>().0 {
+    // Chaque morceau d'un triangle habille la même partie du corps que lui.
+    let sections = std::mem::take(&mut s.sections);
+    for (rank, tri) in original.as_chunks::<3>().0.iter().enumerate() {
         let mut p = [tri[0], tri[1], tri[2]];
         let mut mid = [(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
             let pair = ordered(p[a], p[b]);
@@ -249,6 +251,9 @@ fn divide(s: &mut NifSubMesh, ids: &[u32], cuts: &HashMap<Pair, Point>, parents:
             }
             [Some(u), None, None] => s.indices.extend([a, u, c, u, b, c]),
             _ => s.indices.extend_from_slice(tri),
+        }
+        if let Some(&section) = sections.get(rank) {
+            s.sections.resize(s.indices.len() / 3, section);
         }
     }
 }

@@ -425,7 +425,7 @@ mod tests {
     fn absolute_chance_and_ceiling() {
         let mut m = Machine::load(&EsmContents::default());
         let mut aim = Aim { weapon: 7, base: 20., loss: 0.01, reach: None };
-        let mut part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 1, value: 25, health: 20, chance: 80, absolute: false };
+        let mut part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 1, value: 25, health: 20, chance: 80, absolute: false, ..Default::default() };
         assert_eq!(aim.estimate(&mut m, 1, &part, 10.), 95);
         assert_eq!(aim.estimate(&mut m, 1, &part, 2000.), 80);
         assert_eq!(aim.estimate(&mut m, 1, &part, 11000.), 0);

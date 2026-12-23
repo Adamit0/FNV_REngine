@@ -51,6 +51,8 @@ pub enum Cmd {
     Musique,
     /// Tuer un habitant, par son numéro.
     Tuer(u32),
+    /// `demembrer <numéro> <membre> [eclate]` : 0 le tronc, 1 la tête, 3 et 5 les bras, 7 et 10 les jambes.
+    Demembrer(u32, u8, bool),
     /// `troc <numéro>` : ouvre la boutique d'un marchand.
     Troc(u32),
     /// `inconscient <numéro>` : lui fait perdre conscience, ou la lui rend.
@@ -268,6 +270,15 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 }
                 _ => Cmd::Devant(form),
             })
+        }
+
+        "demembrer" | "démembrer" => {
+            let form = args.first().and_then(|raw| u32::from_str_radix(raw.trim_start_matches("0x"), 16).ok());
+            let kind = args.get(1).and_then(|raw| raw.parse::<u8>().ok()).filter(|&kind| kind <= 13);
+            let (Some(form), Some(kind)) = (form, kind) else {
+                return Err("demembrer <numéro hexadécimal> <membre> [eclate] : 1 la tête, 3 et 5 les bras, 7 et 10 les jambes, 0 le tronc.".into());
+            };
+            Ok(Cmd::Demembrer(form, kind, args.len() > 2))
         }
 
         "setav" | "getav" => {
@@ -635,6 +646,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
     ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),
     ("tuer <numéro>", "tuer un habitant"),
+    ("demembrer <numéro> <membre> [eclate]", "lui arracher un membre : 1 la tête, 3 et 5 les bras, 7 et 10 les jambes"),
     ("troc <numéro>", "commercer avec un marchand"),
     ("enable | disable <numéro>", "faire venir ou disparaître une référence"),
     ("karma <n>", "gagner ou perdre du karma"),

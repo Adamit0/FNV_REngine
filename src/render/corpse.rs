@@ -17,11 +17,13 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use super::{Cast, Rig};
+use super::{Cast, Rig, maim};
+use crate::formats::esm::vats;
 use crate::formats::esm::laid::Laid;
 use crate::formats::nif::NifTransform;
 use crate::game::people::Presence;
 use crate::game::ragdoll::{Doll, Surroundings};
+use crate::game::script::Wounds;
 use crate::render::shaders::placement_rotation;
 
 /// Combien de temps un coup attend la mort qu'il a causée : les dégâts, la mort et la scène se suivent
@@ -43,28 +45,39 @@ const WEAPON_MASS: f32 = 3.0;
 const WEAPON_GIRTH: f32 = 2.0;
 
 /// Un mort et sa poupée.
-struct Corpse {
-    doll: Doll,
+pub(super) struct Corpse {
+    pub(super) doll: Doll,
     /// Sa pose dans le repère du modèle, prop compris : voir `Cast::poses`.
-    pose: Vec<NifTransform>,
+    pub(super) pose: Vec<NifTransform>,
     /// De combien le bassin est au-dessus de la place de l'habitant, et jusqu'où vont ses membres.
     rise: f32,
-    extent: f32,
+    pub(super) extent: f32,
     /// La chute se joue hors de vue : on montre encore la statue.
-    unseen: bool,
+    pub(super) unseen: bool,
     /// Combien d'images on l'a dessiné depuis qu'il dort.
-    drawn: u32,
+    pub(super) drawn: u32,
+    /// Les membres qu'il a perdus.
+    pub(super) cut: maim::Cut,
 }
 
 /// La scène telle qu'on l'a dessinée : de quoi savoir d'où tombe un corps, et à quelle vitesse.
 #[derive(Default)]
-struct Shot {
+pub(super) struct Shot {
     /// La place et la pose de chaque habitant en scène.
     people: Vec<(usize, NifTransform, Vec<NifTransform>)>,
     dt: f32,
 }
 
 impl Shot {
+    /// Sa pose et sa place, telles qu'on les a dessinées.
+    pub(super) fn pose(&self, person: usize) -> Option<&Vec<NifTransform>> {
+        self.people.iter().find(|(who, ..)| *who == person).map(|(_, _, pose)| pose)
+    }
+
+    pub(super) fn placed(&self, person: usize) -> Option<&NifTransform> {
+        self.people.iter().find(|(who, ..)| *who == person).map(|(_, placed, _)| placed)
+    }
+
     /// Les os de cet habitant dans le monde.
     fn world(&self, person: usize) -> Option<Vec<NifTransform>> {
         let (_, placed, pose) = self.people.iter().find(|(who, ..)| *who == person)?;
@@ -82,9 +95,9 @@ struct Shove {
 
 #[derive(Default)]
 pub(super) struct Morgue {
-    corpses: HashMap<usize, Corpse>,
+    pub(super) corpses: HashMap<usize, Corpse>,
     /// L'image précédente, et celle d'avant.
-    last: Shot,
+    pub(super) last: Shot,
     before: Shot,
     shoves: HashMap<u32, Shove>,
     /// Ceux dont la chute vient de finir : voir [`Cast::take_rested`].
@@ -207,6 +220,11 @@ impl Cast {
         self.morgue.shoves.insert(reference, Shove { point, momentum, age: 0.0 });
     }
 
+    /// Est-il encore debout à l'écran, quoi qu'en disent les scripts ?
+    pub fn stands(&self, reference: u32) -> bool {
+        self.resident(reference).is_some_and(|person| matches!(self.crowd.people()[person].presence, Presence::Here))
+    }
+
     /// Ceux que les scripts disent morts l'étaient déjà : ils sont au sol, sans rejouer leur chute. À
     /// appeler quand une partie vient d'être chargée.
     pub fn lay_the_dead(&mut self) {
@@ -216,7 +234,11 @@ impl Cast {
     }
 
     /// Fait tomber les morts de la scène, avant de la dessiner.
-    pub fn tumble(&mut self, eye: [f32; 3], dt: f32, around: Surroundings, laid: &HashMap<u32, Laid>) {
+    ///
+    /// `maimed` : ceux d'entre eux à qui il manque un membre, voir [`maim`].
+    pub fn tumble(
+        &mut self, eye: [f32; 3], dt: f32, around: Surroundings, laid: &HashMap<u32, Laid>, maimed: &[(u32, Wounds, &[vats::Part])],
+    ) {
         if self.crowd.is_empty() {
             return;
         }
@@ -236,6 +258,8 @@ impl Cast {
                 self.morgue.corpses.insert(person, corpse);
             }
         }
+
+        self.carve(maimed);
 
         // Les coups : ceux qui touchent un corps le poussent, les autres s'oublient.
         let mut shoves = std::mem::take(&mut self.morgue.shoves);
@@ -309,7 +333,7 @@ impl Cast {
                 }
             }
         };
-        Some(Corpse { doll, pose: Vec::new(), rise: 0.0, extent: 0.0, unseen, drawn: 0 })
+        Some(Corpse { doll, pose: Vec::new(), rise: 0.0, extent: 0.0, unseen, drawn: 0, cut: Default::default() })
     }
 
     /// Un mort qu'on n'a pas vu mourir, debout à sa place et près de tomber.
@@ -357,6 +381,7 @@ impl Cast {
         let placed = frame_of(&matrix, who.scale.abs().max(1e-3));
         let mut pose = corpse.doll.pose(&self.rig_of(person).skeleton, &placed);
         pose.push(self.prop_frame(person, &pose));
+        corpse.cut.extend(&self.rig_of(person).skeleton, &mut pose);
         let (rise, extent) = (corpse.doll.heart()[2] - at[2], corpse.doll.extent());
         let revealed = corpse.unseen;
         if let Some(corpse) = self.morgue.corpses.get_mut(&person) {

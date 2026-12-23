@@ -67,6 +67,7 @@ mod chatter;
 mod commute;
 mod arms;
 mod breakage;
+mod gore;
 mod corpses;
 mod death;
 mod flight;
@@ -1708,6 +1709,8 @@ struct App {
     hidden: HashSet<u32>,
     /// Les modèles déjà lus pour être mis en morceaux.
     broken: breakage::Broken,
+    /// Ce qui saigne encore.
+    gore: gore::Gore,
     /// Lieux visités ou révélés par les quêtes, propres à cette partie.
     discoveries: game::pipboy::maps::Discoveries,
     /// Un script peut retirer les commandes au joueur, le temps d'une scène.
@@ -1811,6 +1814,7 @@ impl App {
             reminders: Reminders::default(),
             hidden: HashSet::new(),
             broken: Default::default(),
+            gore: Default::default(),
             discoveries: Default::default(),
             controls_allowed: true,
             unapplied: HashSet::new(),
@@ -2476,6 +2480,15 @@ impl App {
             Cmd::Tuer(form) => {
                 self.scene.machine.slay(form);
                 self.apply_script_effects();
+            }
+            Cmd::Demembrer(form, kind, burst) => {
+                if !self.scene.machine.is_dead(form) {
+                    self.scene.machine.slay(form);
+                    self.apply_script_effects();
+                }
+                if !self.tear_off(form, kind, burst) {
+                    self.console.print(format!("{form:08X} n'a pas de membre {kind}."));
+                }
             }
             Cmd::Membre(code, value) => {
                 let machine = &mut self.scene.machine;
@@ -4233,6 +4246,7 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+            self.tick_gore(dt);
             self.tick_stealth(dt);
             self.tick_flinches(dt);
             self.tick_hostiles(dt);

@@ -7,7 +7,23 @@ use super::{decode_string, subrecords};
 /// DefaultBodyPartData, employé par les NPC_. Un CREA a sa propre référence PNAM.
 pub const HUMANOID: u32 = 0x1d;
 
-#[derive(Debug, Clone, PartialEq)]
+/// Comment un membre s'arrache, et ce qu'il en reste.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Gore {
+    /// Il se tranche (BPND + 4, bit 0), ou éclate (bit 3).
+    pub severable: bool,
+    pub explodable: bool,
+    /// La chance qu'il éclate, sur cent (BPND + 9) : 30 pour une tête d'homme, 95 pour celle d'un
+    /// écorcheur.
+    pub burst: u8,
+    /// Les lambeaux (`DEBR`) et leur nombre, quand il se tranche puis quand il éclate.
+    pub severed_bits: (u32, u32),
+    pub burst_bits: (u32, u32),
+    /// Le modèle qui remplace le membre éclaté (NAM1) : mâchoire, crâne et yeux d'une tête.
+    pub inside: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
     pub name: String,
     pub bone: String,
@@ -22,6 +38,34 @@ pub struct Part {
     pub chance: u8,
     /// Le bit 6 de BPND impose la chance du membre, indépendamment de l'arme.
     pub absolute: bool,
+    pub gore: Gore,
+}
+
+/// Les lambeaux d'un `DEBR` : la chance de chacun, sur cent, et son modèle.
+pub(super) fn read_debris(body: &[u8]) -> Vec<(u8, String)> {
+    subrecords(body)
+        .filter(|(sig, data)| *sig == b"DATA" && data.len() > 2)
+        .map(|(_, data)| {
+            let path = &data[1..];
+            let end = path.iter().position(|&b| b == 0).unwrap_or(path.len());
+            (data[0], decode_string(&path[..end]).trim().to_owned())
+        })
+        .filter(|(_, path)| !path.is_empty())
+        .collect()
+}
+
+fn gore(data: &[u8]) -> Gore {
+    let long = |at: usize| data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    /// Un nombre de lambeaux au-delà n'est pas un nombre.
+    const MOST: u32 = 24;
+    Gore {
+        severable: data[4] & 1 != 0,
+        explodable: data[4] & 8 != 0,
+        burst: data.get(9).copied().unwrap_or(0),
+        severed_bits: (long(32), long(28).min(MOST)),
+        burst_bits: (long(12), (long(8) >> 16).min(MOST)),
+        inside: String::new(),
+    }
 }
 
 pub(super) fn read(body: &[u8]) -> Vec<Part> {
@@ -42,7 +86,13 @@ pub(super) fn read(body: &[u8]) -> Vec<Part> {
                 let root = std::mem::take(&mut root);
                 // Un nom absent ou un BPND tronqué ne doit rien léguer au membre suivant.
                 if data.len() >= 9 && !name.is_empty() && !bone.is_empty() {
-                    parts.push(Part { name, bone, root, kind: data[5], health: data[6], value: data[7], chance: data[8], absolute: data[4] & 64 != 0 });
+                    parts.push(Part { name, bone, root, kind: data[5], health: data[6], value: data[7], chance: data[8], absolute: data[4] & 64 != 0, gore: gore(data) });
+                }
+            }
+            // Le modèle suit le BPND de son membre.
+            b"NAM1" => {
+                if let Some(part) = parts.last_mut() {
+                    part.gore.inside = decode_string(data).trim().to_owned();
                 }
             }
             _ => {}
@@ -78,7 +128,7 @@ mod tests {
         field(&mut b, b"BPND", &data);
         field(&mut b, b"BPTN", b"Sans os\0");
         field(&mut b, b"BPND", &data);
-        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), root: "Neck".into(), kind: 1, value: 25, health: 20, chance: 30, absolute: true }]);
+        assert_eq!(read(&b), [Part { name: "Tête".into(), bone: "Head".into(), root: "Neck".into(), kind: 1, value: 25, health: 20, chance: 30, absolute: true, gore: Gore { severable: true, explodable: true, ..Default::default() } }]);
     }
 
     #[test]

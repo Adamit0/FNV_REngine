@@ -201,6 +201,7 @@ mod tests {
             health: 0,
             chance: 0,
             absolute: false,
+            ..Default::default()
         };
         let parts = [part(0, "", "Tronc"), part(1, "Inconnu", "Tête"), part(3, "Bras", "Main")];
         let arm = Limb::new(&skeleton, &parts, 3);

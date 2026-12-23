@@ -146,7 +146,11 @@ pub struct Doll {
     seen: Vec<(V3, Quat)>,
     /// Les triangles proches, et d'où on les a relevés.
     walls: Vec<[V3; 3]>,
-    gathered: Option<V3>,
+    /// Une boule par morceau du corps : voir [`Doll::gather`].
+    gathered: Vec<(V3, f32)>,
+    /// Le morceau auquel tient chaque corps : 0 pour le tronc, puis un par membre arraché. Vide tant
+    /// que le corps est entier.
+    piece: Vec<usize>,
 }
 
 impl Doll {
@@ -244,7 +248,7 @@ impl Doll {
                 None => *frame,
             })
             .collect();
-        Some(Doll { bodies, links, pairs, locals, driver, scale, age: 0.0, still: 0.0, asleep: false, watch: 0.0, seen: Vec::new(), walls: Vec::new(), gathered: None })
+        Some(Doll { bodies, links, pairs, locals, driver, scale, age: 0.0, still: 0.0, asleep: false, watch: 0.0, seen: Vec::new(), walls: Vec::new(), gathered: Vec::new(), piece: Vec::new() })
     }
 
     /// Un corps que le plugin a posé tombé : figé dans sa pose, sans rien simuler.
@@ -296,6 +300,90 @@ impl Doll {
         });
     }
 
+    /// Détache tout ce qui pend sous l'os `root`, et le lance à la vitesse `flung`. Renvoie l'os qui
+    /// mène le membre, ou `None` quand rien n'y pend : le squelette n'a pas prévu qu'il tombe seul.
+    ///
+    /// `whole` à faux : le membre n'est plus que des lambeaux, et ses corps s'en vont avec lui.
+    pub fn sever(&mut self, skeleton: &Skeleton, root: usize, flung: Option<V3>, whole: bool) -> Option<usize> {
+        // Ce qui pend sous la coupe. Un parent précède toujours ses enfants : une passe suffit.
+        let mut below = vec![false; skeleton.bones.len()];
+        for (number, bone) in skeleton.bones.iter().enumerate() {
+            below[number] = number == root || bone.parent.is_some_and(|p| below[p]);
+        }
+        if self.piece.is_empty() {
+            self.piece = vec![0; self.bodies.len()];
+        }
+        self.piece.resize(self.bodies.len(), 0);
+        // L'arme lâchée pend encore sous la main pour le squelette, mais ne tient plus à elle.
+        let mut held: Vec<bool> = self.piece.iter().map(|&piece| piece != 0).collect();
+        for link in &self.links {
+            held[link.child] = true;
+            held[link.parent] = true;
+        }
+        let gone: Vec<bool> = self.bodies.iter().zip(&held).map(|(body, &held)| held && below[body.bone]).collect();
+        let limb: Vec<usize> = (0..self.bodies.len()).filter(|&b| gone[b]).collect();
+        let lead = limb.iter().copied().min_by_key(|&b| self.bodies[b].bone)?;
+        // Tout le corps ne s'arrache pas de lui-même.
+        if gone[0] {
+            return None;
+        }
+        self.links.retain(|l| gone[l.child] == gone[l.parent]);
+        let from = self.piece[lead];
+        let number = self.piece.iter().max().map_or(1, |most| most + 1);
+        for &b in &limb {
+            if self.piece[b] == from {
+                self.piece[b] = number;
+            }
+        }
+        let bone = self.bodies[lead].bone;
+        if !whole {
+            // Ses corps restent dans la liste, dont les rangs servent partout, mais ne pèsent ni ne
+            // touchent plus rien : posés sur le bassin, ils n'étirent pas non plus sa sphère.
+            let heart = self.heart();
+            self.links.retain(|l| !gone[l.child]);
+            for &b in &limb {
+                let body = &mut self.bodies[b];
+                (body.position, body.before.0) = (heart, heart);
+                (body.velocity, body.spin) = ([0.0; 3], [0.0; 3]);
+                body.probes.clear();
+                body.reach = 0.0;
+                body.inverse_mass = 0.0;
+            }
+        }
+        self.pairs = strangers(&self.bodies, &self.links);
+        let real = |b: usize| self.bodies[b].inverse_mass > 0.0;
+        self.pairs.retain(|&(a, b, _)| real(a) && real(b));
+        self.gathered.clear();
+        if let Some(flung) = flung.filter(|_| whole) {
+            for &b in limb.iter().filter(|&&b| self.piece[b] == number) {
+                self.bodies[b].velocity = capped(add(self.bodies[b].velocity, flung), MAX_SPEED);
+            }
+            // Il part en tournoyant, d'autant plus qu'il part vite.
+            let axis = unit(cross(flung, [0.3, 0.2, 1.0]));
+            let body = &mut self.bodies[lead];
+            body.spin = capped(add(body.spin, scaled(axis, length(flung) * 0.06)), MAX_SPIN);
+        }
+        self.wake();
+        Some(bone)
+    }
+
+    /// À quelle distance ce rayon touche un membre, et l'os que mène ce membre.
+    pub fn ray(&self, origin: V3, way: V3, range: f32) -> Option<(f32, usize)> {
+        let far = add(origin, scaled(way, range));
+        self.bodies
+            .iter()
+            .filter(|b| b.inverse_mass > 0.0 && !b.probes.is_empty())
+            .filter_map(|body| {
+                let (on_ray, on_body) = closest_between(&[origin, far], &body.segment());
+                // Les vêtements dépassent un peu de la capsule.
+                let radius = body.core.1 * 1.15 + 1.0;
+                let off = length(sub(on_ray, on_body));
+                let along = dot(sub(on_ray, origin), way) - (radius * radius - off * off).max(0.0).sqrt();
+                (off <= radius).then_some((along.max(0.0), body.bone))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     /// Pousse le corps : une quantité de mouvement (masse × unités par seconde) appliquée en `point`.
     ///
     /// Le membre le plus proche en prend le quart, le reste emporte le corps entier : c'est ce qui
@@ -305,15 +393,20 @@ impl Doll {
         if !momentum.iter().chain(&point).all(|v| v.is_finite()) || self.bodies.is_empty() {
             return;
         }
-        let total: f32 = self.bodies.iter().map(|b| 1.0 / b.inverse_mass).sum();
-        let shared = scaled(momentum, (1.0 - LOCAL) / total);
-        for body in &mut self.bodies {
-            body.velocity = capped(add(body.velocity, shared), MAX_SPEED);
-        }
-        let nearest = (0..self.bodies.len())
-            .map(|i| (i, closest_on(&self.bodies[i].segment(), point)))
+        let real: Vec<usize> = (0..self.bodies.len()).filter(|&b| self.bodies[b].inverse_mass > 0.0).collect();
+        let nearest = real
+            .iter()
+            .map(|&i| (i, closest_on(&self.bodies[i].segment(), point)))
             .min_by(|a, b| length(sub(a.1, point)).total_cmp(&length(sub(b.1, point))));
         if let Some((struck, at)) = nearest {
+            // Seul le morceau touché part : la jambe arrachée ne suit pas le tronc qu'on pousse.
+            let piece = |b: usize| self.piece.get(b).copied().unwrap_or(0);
+            let whole: Vec<usize> = real.into_iter().filter(|&b| piece(b) == piece(struck)).collect();
+            let total: f32 = whole.iter().map(|&b| 1.0 / self.bodies[b].inverse_mass).sum();
+            let shared = scaled(momentum, (1.0 - LOCAL) / total);
+            for b in whole {
+                self.bodies[b].velocity = capped(add(self.bodies[b].velocity, shared), MAX_SPEED);
+            }
             let body = &mut self.bodies[struck];
             let blow = scaled(momentum, LOCAL);
             body.velocity = capped(add(body.velocity, scaled(blow, body.inverse_mass)), MAX_SPEED);
@@ -354,7 +447,7 @@ impl Doll {
         /// Les mains, les pieds et les cheveux dépassent de leur capsule.
         const FLESH: f32 = 15.0;
         let heart = self.heart();
-        self.bodies.iter().map(|b| length(sub(b.position, heart)) + b.reach).fold(0.0, f32::max) + FLESH
+        self.bodies.iter().filter(|b| b.inverse_mass > 0.0).map(|b| length(sub(b.position, heart)) + b.reach).fold(0.0, f32::max) + FLESH
     }
 
     /// Le point le plus bas de ses membres.
@@ -435,15 +528,23 @@ impl Doll {
 
     /// Relève les triangles autour du corps, quand il s'est éloigné d'où on l'avait fait.
     fn gather(&mut self, solid: &CollisionWorld, dt: f32) {
-        let heart = self.heart();
-        if self.gathered.is_some_and(|at| length(sub(at, heart)) < RENEW) {
+        let pieces = self.piece.iter().max().map_or(1, |most| most + 1);
+        let piece = |b: usize| self.piece.get(b).copied().unwrap_or(0);
+        let ball = |number: usize| {
+            let mut parts = (0..self.bodies.len()).filter(|&b| piece(b) == number).map(|b| &self.bodies[b]).peekable();
+            let middle = parts.peek().map_or([0.0; 3], |b| b.position);
+            parts.fold((middle, 0.0f32), |(at, far), b| (at, far.max(length(sub(b.position, at)) + b.reach + length(b.velocity) * dt)))
+        };
+        let balls: Vec<(V3, f32)> = (0..pieces).map(ball).collect();
+        let held = |(now, then): (&(V3, f32), &(V3, f32))| length(sub(now.0, then.0)) + now.1 <= then.1 - (MARGIN - RENEW);
+        if self.gathered.len() == balls.len() && balls.iter().zip(&self.gathered).all(held) {
             return;
         }
-        let spread = self.bodies.iter().map(|b| length(sub(b.position, heart)) + b.reach).fold(0.0, f32::max);
-        let fast = self.bodies.iter().map(|b| length(b.velocity)).fold(0.0, f32::max);
         self.walls.clear();
-        solid.triangles_near(heart, spread + MARGIN + fast * dt, &mut self.walls);
-        self.gathered = Some(heart);
+        self.gathered = balls.into_iter().map(|(at, far)| (at, far + MARGIN)).collect();
+        for &(at, far) in &self.gathered {
+            solid.triangles_near(at, far, &mut self.walls);
+        }
     }
 
     /// Un membre qu'un mur sépare de celui qui le porte est passé au travers : son dernier point sûr
@@ -501,7 +602,7 @@ impl Doll {
     }
 
     fn substep(&mut self, h: f32, near: &[Vec<Facet>], ground: Option<&HeightField>) {
-        for body in &mut self.bodies {
+        for body in self.bodies.iter_mut().filter(|b| b.inverse_mass > 0.0) {
             body.before = (body.position, body.turn);
             body.velocity[2] -= GRAVITY * h;
             body.position = add(body.position, scaled(body.velocity, h));
@@ -577,7 +678,7 @@ impl Doll {
             self.asleep = true;
             self.walls = Vec::new();
             self.seen = Vec::new();
-            self.gathered = None;
+            self.gathered.clear();
             for body in &mut self.bodies {
                 (body.velocity, body.spin) = ([0.0; 3], [0.0; 3]);
             }
@@ -1102,6 +1203,41 @@ mod tests {
             assert!(worst_gap(&doll) < 0.5, "disloqué de {}", worst_gap(&doll));
             assert!(time < 8.0, "{time} s");
         }
+    }
+
+    #[test]
+    fn a_severed_limb_falls_on_its_own() {
+        let (ragdoll, skeleton, pose) = chain(5, 1.0, ball());
+        let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
+        assert_eq!(doll.sever(&skeleton, 0, None, true), None, "tout le corps ne se quitte pas");
+        assert_eq!(doll.sever(&skeleton, 3, Some([300.0, 0.0, 100.0]), true), Some(3));
+        assert_eq!(doll.links.len(), 3);
+        assert_eq!(doll.piece, [0, 0, 0, 1, 1]);
+        let solid = floor();
+        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        assert!(doll.floor() > -0.5 && worst_gap(&doll) < 0.5);
+        assert!(doll.bodies[3].position[0] - doll.heart()[0] > 30.0, "{:?}", doll.bodies[3].position);
+        // Le pousser ne pousse plus le corps.
+        let heart = doll.heart();
+        doll.push(doll.bodies[4].position, [3_000.0, 0.0, 0.0]);
+        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        assert!(length(sub(doll.heart(), heart)) < 3.0);
+    }
+
+    #[test]
+    fn a_burst_limb_weighs_nothing_any_more() {
+        let (ragdoll, skeleton, pose) = chain(4, 1.0, ball());
+        let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
+        assert_eq!(doll.sever(&skeleton, 2, None, false), Some(2));
+        doll.push([0.0, 0.0, 30.0], [600.0, 0.0, 0.0]);
+        let solid = floor();
+        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        assert_eq!(doll.links.len(), 1);
+        assert!(doll.floor() > -0.5);
+        // Un rayon passe là où il était.
+        let above = add(doll.bodies[0].position, [0.0, 0.0, 200.0]);
+        let struck = doll.ray(above, [0.0, 0.0, -1.0], 400.0).expect("le tronc est dessous");
+        assert!(struck.1 < 2, "os {}", struck.1);
     }
 
     #[test]

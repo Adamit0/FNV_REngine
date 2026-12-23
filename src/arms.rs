@@ -270,12 +270,22 @@ impl App {
             match struck {
                 Struck::Reference(target, distance) => {
                     println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
+                    if self.scene.machine.is_dead(target) {
+                        // Tombé, le corps dit lui-même ce que la balle touche ; mort à l'instant, sous
+                        // les plombs d'avant, il est encore debout.
+                        let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
+                        let part = along_ray(eye, direction, pose);
+                        self.desecrate(target, eye, direction, part, form, 1.0);
+                        self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
+                        continue;
+                    }
                     let damage = self.scene.machine.hit(target, player, form);
                     self.shove(target, std::array::from_fn(|k| eye[k] + direction[k] * distance), direction, form, damage);
-                    if damage > 0. && !self.scene.machine.is_dead(target) {
+                    if damage > 0. {
                         let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
                         if let Some(part) = along_ray(eye, direction, pose) {
                             self.scene.machine.wound(target, part, damage, form, player);
+                            self.maim(target, part, form);
                         }
                     }
                 }
@@ -384,12 +394,16 @@ impl App {
         if let Struck::Reference(target, distance) = struck {
             println!("[Armes] Coup porté : 0x{target:08X} à {distance:.0} unités.");
             let data = self.scene.contents.clone();
+            if self.scene.machine.is_dead(target) {
+                self.desecrate(target, eye, forward, None, form, force);
+            }
             let damage = self.scene.machine.hit_with(target, player, form, force);
             self.shove(target, std::array::from_fn(|k| eye[k] + forward[k] * distance), forward, form, damage);
-            if damage > 0. && !self.scene.machine.is_dead(target) {
+            if damage > 0. {
                 let pose = self.pose_of(&data, target, eye);
                 if let Some(part) = along_ray(eye, forward, &pose) {
                     self.scene.machine.wound(target, part, damage, form, player);
+                    self.maim(target, part, form);
                 }
             }
         }
@@ -479,8 +493,12 @@ impl App {
             .map(|(form, distance)| (distance, form));
 
         // Les habitants : un cylindre debout, des pieds au sommet du crâne.
+        let cast = self.scene.cast_seen();
         for (reference, feet) in self.residents() {
-            if reference == spared || hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
+            // Mort à l'instant, il est encore debout jusqu'à l'image suivante.
+            let there = self.scene.machine.can_target(reference)
+                || self.scene.machine.is_present(reference) && cast.is_some_and(|cast| cast.stands(reference));
+            if reference == spared || hidden.contains(&reference) || !there {
                 continue;
             }
             // Le corps se tient là où il est dessiné, à hauteur de marche près ; on ne le cherche que pour
@@ -496,6 +514,13 @@ impl App {
                     best = Some((distance, reference));
                 }
             }
+        }
+        // Les morts, membre par membre.
+        let nearest = best.map_or(range, |(distance, _)| distance);
+        if let Some((form, distance, _)) = cast.and_then(|cast| cast.corpse_struck(eye, direction, nearest))
+            && form != spared && !hidden.contains(&form)
+        {
+            best = Some((distance, form));
         }
         // Ce que rien ne nomme : la physique le connaît, et sa boîte est plus juste qu'une sphère.
         let nearest = best.map_or(range, |(distance, _)| distance);
@@ -598,7 +623,7 @@ mod tests {
     #[test]
     fn impact_prefers_the_bone_on_the_ray_even_when_the_arm_is_closer_to_the_eye() {
         let head = Part { name: String::new(), bone: String::new(), root: String::new(),
-            kind: 1, value: 25, health: 20, chance: 30, absolute: false };
+            kind: 1, value: 25, health: 20, chance: 30, absolute: false, ..Default::default() };
         let arm = Part { value: 27, ..head.clone() };
         let bones = [(&arm, [50., 3., 1.]), (&head, [65., 1., 1.]), (&arm, [-1., 1., 1.])];
         let dir = [1., 0., 0.];

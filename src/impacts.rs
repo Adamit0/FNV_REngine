@@ -100,11 +100,10 @@ impl App {
     }
 
     /// Le sang d'un habitant touché par un autre.
-    pub(crate) fn resident_wound(&mut self, at: [f32; 3], from: [f32; 3]) {
-        let Some(renderer) = self.renderer.as_mut() else { return };
-        let to: [f32; 3] = std::array::from_fn(|k| from[k] - at[k]);
+    pub(crate) fn resident_wound(&mut self, who: u32, at: [f32; 3], from: [f32; 3]) {
+        let to: [f32; 3] = std::array::from_fn(|k| at[k] - from[k]);
         let length = to.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-        renderer.emit_with_mark(Effect::Blood, at, to.map(|v| v / length), false);
+        self.wound_at(who, at, to.map(|v| v / length));
     }
 
     /// Ce que foulent des pieds : l'eau, le relief, ou la coque du décor sous eux.
@@ -155,7 +154,12 @@ impl App {
         let end: [f32; 3] = std::array::from_fn(|k| eye[k] + direction[k] * distance);
         let water = renderer.water_height_at(end[0], end[1]);
         let Splash { kind: splashed, at, normal, mark } = splash(eye, direction, distance, stop, water);
-        renderer.emit_with_mark(splashed, at, normal, mark);
+        match *struck {
+            Struck::Reference(target, _) if splashed == Effect::Blood && matches!(stop, Stop::Resident) => {
+                self.wound_at(target, at, direction)
+            }
+            _ => renderer.emit_with_mark(splashed, at, normal, mark),
+        }
         self.thud(weapon, if splashed == Effect::Water { impact::WATER } else { kind }, at);
     }
 }

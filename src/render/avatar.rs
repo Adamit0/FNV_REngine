@@ -172,6 +172,8 @@ impl Avatar {
                     bare: false,
                     opacity: world::material_opacity(&sub.material),
                     emissive: world::material_emissive(&sub.material),
+                    sections: Vec::new(),
+                    cap: false,
                 });
             }
         }

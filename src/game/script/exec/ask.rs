@@ -35,6 +35,8 @@ pub(super) struct Ledger {
     essential: HashMap<u32, bool>,
     /// Le paquet qu'un script impose à quelqu'un, jusqu'à ce qu'il l'ait achevé.
     orders: HashMap<u32, u32>,
+    /// Les membres que les morts ont perdus.
+    pub(super) maimed: HashMap<u32, super::maim::Wounds>,
 }
 
 /// Le côté d'une cellule du dehors.

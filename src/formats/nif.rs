@@ -604,6 +604,10 @@ pub struct NifSubMesh {
     /// personnage un anneau sanglant au cou, aux poignets et aux genoux — c'est exactement ce que
     /// donnait le premier essai de rendu des PNJ.
     pub dismember_cap: bool,
+    /// Par triangle, la partie du corps qu'il habille : de 0 à 13 le numéro du jeu (voir
+    /// `esm::vats::Part::kind`), 100 de plus pour le capuchon d'un membre arraché, 200 pour celui du
+    /// corps qui l'a perdu. Vide quand le fichier ne le dit pas.
+    pub sections: Vec<u16>,
     /// Attache au squelette, pour les corps et les vêtements. `None` pour tout le décor.
     pub skin: Option<SkinBinding>,
     /// Nom de la forme dans le fichier. Une coiffure en porte deux, `NoHat` et `Hat` : la
@@ -3213,6 +3217,9 @@ struct SkinRef {
     bones: Vec<i32>,
     /// Toutes les parties du corps déclarées sont des capuchons de démembrement.
     all_caps: bool,
+    /// `NiSkinPartition`, qui range les triangles par partie du corps, et ces parties dans l'ordre.
+    partition: i32,
+    parts: Vec<u16>,
 }
 
 /// Décode un `NiSkinInstance`, ou son cousin `BSDismemberSkinInstance` qui dit en plus quelles
@@ -3235,7 +3242,7 @@ fn parse_skin_instance(c: &mut Cursor, dismember: bool) -> Option<SkinRef> {
     const MAX_BONES: u32 = 4096;
 
     let data = c.read_i32().ok()?;
-    let _partition = c.read_i32().ok()?;
+    let partition = c.read_i32().ok()?;
     let _skeleton_root = c.read_i32().ok()?;
     let bone_count = c.read_u32().ok()?;
     if bone_count > MAX_BONES {
@@ -3247,7 +3254,7 @@ fn parse_skin_instance(c: &mut Cursor, dismember: bool) -> Option<SkinRef> {
     }
 
     if !dismember {
-        return Some(SkinRef { data, bones, all_caps: false });
+        return Some(SkinRef { data, bones, all_caps: false, partition, parts: Vec::new() });
     }
 
     let partitions = c.read_u32().ok()?;
@@ -3255,12 +3262,98 @@ fn parse_skin_instance(c: &mut Cursor, dismember: bool) -> Option<SkinRef> {
         return None;
     }
 
-    let mut all_caps = true;
+    let mut parts = Vec::with_capacity(partitions as usize);
     for _ in 0..partitions {
         let _flags = c.read_u16().ok()?;
-        all_caps &= c.read_u16().ok()? >= FIRST_CAP;
+        parts.push(c.read_u16().ok()?);
     }
-    Some(SkinRef { data, bones, all_caps })
+    let all_caps = parts.iter().all(|&part| part >= FIRST_CAP);
+    Some(SkinRef { data, bones, all_caps, partition, parts })
+}
+
+/// Lit la partie du corps de chaque triangle, dans l'ordre d'`indices`.
+///
+/// Le `NiSkinPartition` range ses propres copies des triangles, numérotées dans ses propres listes de
+/// sommets : on les ramène à ceux de la forme, et on les reconnaît à leurs trois sommets. Vide si le
+/// bloc ne se lit pas ou n'en reconnaît pas la grande majorité.
+fn read_sections(c: &mut Cursor, start: usize, parts: &[u16], indices: &[u32]) -> Option<Vec<u16>> {
+    let key = |mut t: [u32; 3]| {
+        t.sort_unstable();
+        t
+    };
+    c.seek(start).ok()?;
+    let count = c.read_u32().ok()? as usize;
+    if count != parts.len() {
+        return None;
+    }
+    let mut of: HashMap<[u32; 3], u16> = HashMap::with_capacity(indices.len() / 3);
+    for &part in parts {
+        let [vertices, triangles, bones, strips, weights] = {
+            let mut head = [0usize; 5];
+            for value in &mut head {
+                *value = c.read_u16().ok()? as usize;
+            }
+            head
+        };
+        for _ in 0..bones {
+            c.read_u16().ok()?;
+        }
+        let mut map: Vec<u32> = (0..vertices as u32).collect();
+        if c.read_u8().ok()? != 0 {
+            for slot in &mut map {
+                *slot = c.read_u16().ok()?.into();
+            }
+        }
+        if c.read_u8().ok()? != 0 {
+            for _ in 0..vertices * weights {
+                c.read_f32().ok()?;
+            }
+        }
+        let lengths: Vec<usize> = (0..strips).map(|_| c.read_u16().ok().map(usize::from)).collect::<Option<_>>()?;
+        let mut note = |t: [u16; 3]| -> Option<()> {
+            let mut corners = [0; 3];
+            for (corner, &local) in corners.iter_mut().zip(&t) {
+                *corner = *map.get(local as usize)?;
+            }
+            of.insert(key(corners), part);
+            Some(())
+        };
+        if c.read_u8().ok()? != 0 {
+            match strips {
+                0 => {
+                    for _ in 0..triangles {
+                        note([c.read_u16().ok()?, c.read_u16().ok()?, c.read_u16().ok()?])?;
+                    }
+                }
+                _ => {
+                    for length in lengths {
+                        let strip: Vec<u16> = (0..length).map(|_| c.read_u16().ok()).collect::<Option<_>>()?;
+                        for t in strip.windows(3) {
+                            note([t[0], t[1], t[2]])?;
+                        }
+                    }
+                }
+            }
+        }
+        if c.read_u8().ok()? != 0 {
+            for _ in 0..vertices * weights {
+                c.read_u8().ok()?;
+            }
+        }
+    }
+    let mut found = 0;
+    let mut last = *parts.first()?;
+    let sections: Vec<u16> = indices
+        .chunks_exact(3)
+        .map(|t| {
+            if let Some(&part) = of.get(&key([t[0], t[1], t[2]])) {
+                found += 1;
+                last = part;
+            }
+            last
+        })
+        .collect();
+    (found * 10 >= sections.len() * 9).then_some(sections)
 }
 
 /// Ce qu'un `NiSkinData` donne pour un os : sa matrice de repos inverse, et qui il tire.
@@ -4221,6 +4314,7 @@ fn parse_tri_shape_data(c: &mut Cursor, bs_version: u32) -> Result<NifSubMesh, N
         material: NifMaterial::default(),
         animation: SubMeshAnimation::default(),
         dismember_cap: false,
+        sections: Vec::new(),
         skin: None,
         name: String::new(),
     })
@@ -4269,6 +4363,7 @@ fn parse_tri_strips_data(c: &mut Cursor, bs_version: u32) -> Result<NifSubMesh, 
         material: NifMaterial::default(),
         animation: SubMeshAnimation::default(),
         dismember_cap: false,
+        sections: Vec::new(),
         skin: None,
         name: String::new(),
     })
@@ -4953,6 +5048,13 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
             .is_ok_and(|skin| idx.dismember_caps.contains(&skin));
         sub.skin =
             resolve_skin(&mut c, &idx, &header, shape.skin_ref, sub.positions.len(), &transform);
+        if let Some(skin) = usize::try_from(shape.skin_ref).ok().and_then(|skin| idx.skins.get(&skin)) {
+            sub.sections = usize::try_from(skin.partition)
+                .ok()
+                .and_then(|block| header.block_offsets.get(block))
+                .and_then(|&start| read_sections(&mut c, start, &skin.parts, &sub.indices))
+                .unwrap_or_default();
+        }
         if let Some(fabric) = fabric(&idx, shape, &sub) {
             sub.animation.motion.clear();
             sub.animation.fabric = Some(fabric);

@@ -35,12 +35,14 @@ mod flinch;
 mod image;
 mod limbs;
 mod lists;
+mod maim;
 mod slumber;
 mod talk;
 mod things;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
+pub use maim::Wounds;
 pub use slumber::Limp;
 pub use talk::{Menu, Situation, Swing, actor_value_code};
 

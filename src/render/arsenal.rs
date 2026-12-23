@@ -318,6 +318,8 @@ pub(in crate::render) fn weapon_parts(
             bare: false,
             opacity: material_opacity(&sub.material),
             emissive: material_emissive(&sub.material),
+            sections: Vec::new(),
+            cap: false,
         })
         .collect()
 }

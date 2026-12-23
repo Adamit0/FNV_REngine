@@ -513,6 +513,10 @@ impl App {
                 self.shove(attack.order.form, limb, way, form, damage);
                 if damage > 0. {
                     self.scene.machine.wound(attack.order.form, &attack.part, damage, form, player);
+                    self.maim(attack.order.form, &attack.part, form);
+                } else if self.scene.machine.is_dead(attack.order.form) {
+                    // La décharge continue sur celui que ses premiers plombs ont tué.
+                    self.desecrate(attack.order.form, from, way, Some(&attack.part), form, 1.0);
                 }
                 let struck = Struck::Reference(attack.order.form, length(sub(limb, from)));
                 self.show_impact(if shot < 2 { form } else { 0 }, from, way, &struck);
@@ -675,7 +679,7 @@ mod tests {
     }
 
     fn attack(reels: Vec<Reel>, volleys: usize) -> Attack {
-        let part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 0, value: 26, health: 20, chance: 50, absolute: false };
+        let part = Part { name: String::new(), bone: String::new(), root: String::new(), kind: 0, value: 26, health: 20, chance: 50, absolute: false, ..Default::default() };
         let order = Order { form: 1, name: String::new(), limb: String::new(), kind: 0, chance: 50 };
         Attack {
             order, part, cost: 17., reels, current: 0, shown: 0., film: 0., real: 0., body: 0., release: 0.2, stand: None, whooshed: false,

@@ -4,6 +4,7 @@
 //! Ces effets ne remplacent pas les systèmes de particules des modèles NIF.
 
 use super::Renderer;
+use super::blood::{self, Blood};
 use super::camera::{
     Camera, FrameUniform, MAX_LIGHTS, vec3_cross as cross, vec3_dot as dot, vec3_normalize as unit,
 };
@@ -14,7 +15,7 @@ const UP: V = [0., 0., 1.];
 // Un coup de fusil à pompe ne doit pas effacer immédiatement toutes les traces.
 // Le tampon GPU peut contenir 64 explosions simultanées, le cas le plus chargé.
 const MAX_EVENTS: usize = 64;
-const CAPACITY: usize = MAX_EVENTS * 48;
+const CAPACITY: usize = MAX_EVENTS * 48 + blood::SPRITES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -106,7 +107,7 @@ fn basis(n: V) -> (V, V) {
 // Le fragment utilise les mêmes formes, dans le même ordre (effects.wgsl).
 #[repr(u8)]
 #[derive(Clone, Copy)]
-enum Shape {
+pub(super) enum Shape {
     Smoke,
     Spark,
     Chip,
@@ -114,29 +115,34 @@ enum Shape {
     Ring,
     Fire,
     Drop,
+    /// Une goutte de sang, puis la tache qu'elle laisse : voir [`blood`].
+    Blood,
+    Stain,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Debug, PartialEq)]
-struct Sprite {
-    centre: V,
-    u: V,
-    v: V,
-    tint: [f32; 4],
-    shape: f32,
-    seed: f32,
+pub(super) struct Sprite {
+    pub(super) centre: V,
+    pub(super) u: V,
+    pub(super) v: V,
+    pub(super) tint: [f32; 4],
+    pub(super) shape: f32,
+    pub(super) seed: f32,
 }
 
 #[derive(Default)]
 pub(super) struct Bursts {
     events: std::collections::VecDeque<Event>,
     sprites: Vec<Sprite>,
+    pub(super) blood: Blood,
 }
 
 impl Bursts {
     pub(super) fn clear(&mut self) {
         self.events.clear();
         self.sprites.clear();
+        self.blood.clear();
     }
 
     fn emit(&mut self, kind: Effect, at: V, normal: V, age: f32, mark: bool) {
@@ -162,6 +168,7 @@ impl Bursts {
 
     pub(super) fn advance(&mut self, dt: f32) {
         if dt.is_finite() && dt > 0. {
+            self.blood.advance(dt);
             self.events.retain_mut(|e| {
                 e.age += dt;
                 e.age < e.life()
@@ -194,7 +201,8 @@ impl Bursts {
 
     fn prepare(&mut self, camera: &Camera) {
         self.sprites.clear();
-        if self.events.is_empty() {
+        self.blood.sprites(camera, &mut self.sprites);
+        if self.events.is_empty() && self.sprites.is_empty() {
             return;
         }
         let view = camera.screen_axes();
@@ -225,6 +233,11 @@ impl Bursts {
 }
 
 impl Renderer {
+    /// Le sang de l'endroit où l'on est.
+    pub fn blood(&mut self) -> &mut Blood {
+        &mut self.effects.bursts.blood
+    }
+
     /// Coordonnées monde. La normale pointe hors de la matière, ou dans
     /// la direction du tir pour Muzzle. L'appel ne modifie ni la VM ni la visée.
     pub fn emit(&mut self, kind: Effect, point: V, normal: V) {
@@ -445,6 +458,7 @@ pub(super) struct Effects {
     pub(super) bursts: Bursts,
     pipeline: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
+    pub(super) mist: blood::MistBuffers,
 }
 
 impl Effects {
@@ -502,11 +516,13 @@ impl Effects {
             bursts: Bursts::default(),
             pipeline,
             buffer,
+            mist: blood::MistBuffers::new(device),
         }
     }
 
     pub(super) fn prepare(&mut self, camera: &Camera, queue: &wgpu::Queue) {
         self.bursts.prepare(camera);
+        self.mist.prepare(&mut self.bursts.blood, camera, queue);
         let sprites = &self.bursts.sprites;
         if !sprites.is_empty() {
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(sprites));

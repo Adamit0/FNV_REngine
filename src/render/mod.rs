@@ -5,6 +5,8 @@ pub mod effects;
 mod air;
 mod bounce;
 mod cull;
+mod blood;
+pub use blood::Fall;
 pub mod debris;
 mod dust;
 mod eyes;
@@ -4114,6 +4116,20 @@ impl Renderer {
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             }
             self.highlight.draw(&mut pass, frame, &self.groups, stats);
+            // La brume s'arrête sur le décor : comme les fumées, elle en lit la profondeur.
+            if !self.effects.mist.is_empty() {
+                if !resumed && !targets.water.watched {
+                    drop(pass);
+                    pass = water::resume(encoder, targets);
+                }
+                let nothing = self.textures.default_bind_group();
+                pass.set_pipeline(&self.particle_pipelines[4]);
+                pass.set_bind_group(0, frame, &[]);
+                pass.set_bind_group(1, nothing.as_ref(), &[]);
+                pass.set_bind_group(2, read, &[]);
+                pass.set_bind_group(3, &targets.water.bind, &[]);
+                self.effects.mist.draw(&mut pass, stats);
+            }
             self.effects.draw(&mut pass, frame, stats);
         }
     }

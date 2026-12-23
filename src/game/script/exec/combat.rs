@@ -4,10 +4,12 @@ use super::{Context, Effect, EsmContents, Event, Machine, Step, Value};
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, Default)]
-struct Damage {
-    base: f32,
+pub(super) struct Damage {
+    pub(super) base: f32,
     bonus: f32,
     multiplier: f32,
+    /// Voir `Weapon::on_hit`.
+    pub(super) on_hit: u8,
 }
 
 impl Damage {
@@ -18,6 +20,7 @@ impl Damage {
             base: weapon.damage,
             bonus: f32::from(weapon.critical_damage),
             multiplier: weapon.critical_multiplier / rate,
+            on_hit: weapon.on_hit,
         }
     }
 }
@@ -29,7 +32,12 @@ pub(super) struct Combat {
     pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
     player_max: f32,
-    damage: HashMap<u32, Damage>,
+    pub(super) damage: HashMap<u32, Damage>,
+    /// Ce que valait le dernier coup une fois l'armure passée, sans le borner aux PV qui restaient :
+    /// c'est lui qui décide d'un membre.
+    pub(super) blow: f32,
+    /// L'atout « Carnage sanglant ».
+    pub(super) bloody: u32,
     /// Ce que chaque faction pense des autres, d'après le plugin ; voir `Machine::regard`.
     pub(super) reactions: HashMap<(u32, u32), u32>,
     endurance_mult: f32,
@@ -61,6 +69,8 @@ impl Combat {
             level: 1,
             player_max: 0.,
             damage: esm.weapons.iter().map(|(&id, w)| (id, Damage::of(w))).collect(),
+            blow: 0.,
+            bloody: esm.forms_by_name.get("bloodymess").copied().unwrap_or(0),
             reactions: esm.faction_reactions.clone(),
             endurance_mult: esm.setting("fAVDNPCHealthEnduranceMult", 5.),
             level_mult: esm.setting("fAVDNPCHealthLevelMult", 5.),
@@ -300,6 +310,7 @@ impl Machine {
         }
         let threshold = self.facts_of(target).map_or(0., |f| f.threshold);
         let damage = through_armor(damage, threshold, self.combat.min_damage);
+        self.combat.blow = damage;
         let hp = self.health_value(target, false);
         if hp <= 0. {
             return 0.;
@@ -421,6 +432,7 @@ impl Machine {
         {
             self.combat.health.remove(&target);
             self.mend_limbs(target);
+            self.ledger.maimed.remove(&target);
             self.combat_log(format!("{target:08X} revient à la vie."));
         }
     }
@@ -602,8 +614,7 @@ mod tests {
         assert_eq!(damage, 2.);
         let arm = crate::formats::esm::vats::Part {
             name: String::new(), bone: String::new(), root: String::new(),
-            kind: 3, value: 27, health: 50, chance: 45, absolute: false,
-        };
+            kind: 3, value: 27, health: 50, chance: 45, absolute: false, ..Default::default() };
         m.wound(TARGET, &arm, damage, 0, m.player_form());
         assert_eq!(m.health_value(TARGET, false), 6., "8 PV, 5 de dégâts moins 3 de seuil");
         assert_eq!(m.limb(TARGET, 27), 50., "les 2 dégâts retirent la moitié des 4 PV du bras");
@@ -645,8 +656,7 @@ mod tests {
         assert_eq!(m.limb(TARGET, 29), 90., "le script OnHit a déjà blessé la jambe");
         let mut leg = crate::formats::esm::vats::Part {
             name: String::new(), bone: String::new(), root: String::new(),
-            kind: 5, value: 29, health: 0, chance: 40, absolute: false,
-        };
+            kind: 5, value: 29, health: 0, chance: 40, absolute: false, ..Default::default() };
         m.wound(TARGET, &leg, dealt, GUN, p);
         leg.health = 100;
         m.wound(TARGET, &leg, f32::NAN, GUN, p);
@@ -813,7 +823,7 @@ mod tests {
     #[test]
     fn critical_projectiles_apply_one_hit_each_and_one_notice() {
         let mut m = fixture(npc(), "scn CombatTest\nbegin OnHit\ndamageav leftmobilitycondition 10\nend");
-        m.combat.damage.insert(GUN, Damage { base: 1., bonus: 2., multiplier: 20. });
+        m.combat.damage.insert(GUN, Damage { base: 1., bonus: 2., multiplier: 20., on_hit: 0 });
         m.set_actor_value(11, 5.);
         let player = m.player_form();
         assert_eq!(m.hit(TARGET, player, GUN), 3.);
@@ -851,7 +861,7 @@ mod tests {
         let shoot = |multiplier| {
             let mut m = fixture(npc(), "");
             m.weapon_specs.entry(GUN).or_default().0 = 3;
-            m.combat.damage.insert(GUN, Damage { base: 2., bonus: 3., multiplier });
+            m.combat.damage.insert(GUN, Damage { base: 2., bonus: 3., multiplier, on_hit: 0 });
             m.set_sneaking(true);
             m.set_watchers(Default::default());
             let before = m.rng.0;

@@ -60,7 +60,15 @@ impl Scene {
             }
         };
         let Some(cast) = cast else { return };
-        cast.tumble(eye, dt, around, &contents.laid);
+        let machine = &self.machine;
+        let maimed: Vec<_> = machine
+            .maimed()
+            .filter_map(|(who, wounds)| {
+                let body = contents.resolved_actor(machine.base_of(who))?.body_data;
+                Some((who, wounds, contents.body_parts.get(&body)?.as_slice()))
+            })
+            .collect();
+        cast.tumble(eye, dt, around, &contents.laid, &maimed);
         cast.feel(eye, around);
         // Là où un corps s'est arrêté, il reste : la partie qu'on sauve le retrouvera.
         for (form, position, yaw) in cast.take_rested() {

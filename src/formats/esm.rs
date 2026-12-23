@@ -1251,6 +1251,9 @@ pub struct Weapon {
     /// Les habitants y épuisent leurs munitions (`DNAM`+56, bit 1) : les lance-grenades, la dynamite. Les
     /// autres armes n'en manquent jamais dans leurs mains.
     pub spends_ammo: bool,
+    /// Ce qu'elle fait d'un membre à bout (`DNAM`+52) : 0 selon le membre, 1 le tranche toujours, 2 le
+    /// fait toujours éclater, 3 le laisse entier.
+    pub on_hit: u8,
     /// Durée du rechargement, en secondes (`DNAM`+92).
     pub reload_time: f32,
     /// Le bruit du tir entendu par le tireur (`XNAM`), puis par les autres (premier `SNAM`).
@@ -1311,6 +1314,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         max_range: float(48),
         min_range: float(44),
         spends_ammo: byte(dnam, 56) & 2 != 0,
+        on_hit: byte(dnam, 52),
         reload_time: float(92),
         sound_2d: form(b"XNAM"),
         sound_3d: form(b"SNAM"),
@@ -1749,6 +1753,8 @@ pub struct EsmContents {
     pub projectiles: HashMap<u32, Projectile>,
     /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
     pub body_parts: HashMap<u32, Vec<vats::Part>>,
+    /// Les lambeaux que laisse un membre arraché (`DEBR`).
+    pub debris: HashMap<u32, Vec<(u8, String)>>,
     /// Les styles de combat (`CSTY`), par FormID.
     pub combat_styles: HashMap<u32, combat_style::CombatStyle>,
     /// Météos (`WTHR`) indexées par FormID.
@@ -2941,6 +2947,9 @@ fn parse_sources(
             // `match` ne saurait pas faire.
             b"BPTD" => {
                 out.body_parts.insert(form_id, vats::read(body));
+            }
+            b"DEBR" => {
+                out.debris.insert(form_id, vats::read_debris(body));
             }
             b"CSTY" => {
                 if let Some(style) = combat_style::CombatStyle::read(body) {

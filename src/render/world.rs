@@ -30,6 +30,8 @@ pub(crate) use acting::Idler;
 pub(super) mod arsenal;
 #[path = "corpse.rs"]
 pub(super) mod corpse;
+#[path = "maim.rs"]
+pub mod maim;
 #[path = "footwork.rs"]
 mod footwork;
 #[path = "lively.rs"]
@@ -823,7 +825,7 @@ impl Rig {
         match *hold {
             Hold::Rigid(bone) => world[bone],
             Hold::Bone(bone) => self.attachment(world, bone),
-            Hold::Skin(_) => nif::NifTransform::identity(),
+            Hold::Skin(_) | Hold::Cut(..) => nif::NifTransform::identity(),
         }
     }
 
@@ -884,6 +886,9 @@ pub(super) enum Hold {
     /// En bloc, dans le repère même de l'os : une arme, modelée dans celui du nœud `Weapon` que
     /// le squelette porte au creux de la main droite.
     Rigid(usize),
+    /// Comme [`Hold::Skin`], sur un corps à qui il manque un membre : le rang de chaque os dans la
+    /// pose, étendue d'un squelette par morceau. Voir [`maim`].
+    Cut(nif::SkinBinding, Vec<usize>),
 }
 
 /// La géométrie de repos d'une forme animable, mise de côté avant que la pose du chargement ne
@@ -900,6 +905,9 @@ pub(super) struct RestShape {
     pub(super) positions: Vec<[f32; 3]>,
     pub(super) normals: Vec<[f32; 3]>,
     pub(super) hold: Hold,
+    /// La partie du corps que couvre chaque triangle, et si la forme n'est que la chair d'une coupe.
+    sections: Vec<u16>,
+    cap: bool,
 }
 
 /// Met de côté les formes animables d'un modèle, dans leur posture d'origine.
@@ -908,10 +916,18 @@ pub(super) struct RestShape {
 /// matrices de la peau savent défaire. `on_head` désigne une coiffure, qui suit l'os de la tête
 /// en bloc au lieu d'être habillée sommet par sommet.
 pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool) -> Vec<RestShape> {
+    let mut rest = all_shapes(rig, model, on_head, worn);
+    rest.retain(|shape| !shape.cap);
+    rest
+}
+
+/// Les mêmes, avec la chair que découvre un membre arraché.
+fn all_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool) -> Vec<RestShape> {
     let mut rest = Vec::new();
     for (number, sub) in model.submeshes.iter().enumerate() {
         let hold = match (on_head, &sub.skin) {
-            _ if sub.dismember_cap => None,
+            // Ce que le chargement a voulu cacher se dit de la même façon, mais n'a pas de sections.
+            _ if sub.dismember_cap && (on_head || sub.sections.is_empty()) => None,
             (true, _) => rig.skeleton.find(HEAD_BONE).map(Hold::Bone),
             (false, Some(skin)) => Some(Hold::Skin(skin.clone())),
             (false, None) => rig.carry(model.carrier.as_deref()).filter(|_| worn),
@@ -923,6 +939,8 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn:
             positions: sub.positions.clone(),
             normals: normals_or_computed(sub),
             hold,
+            sections: sub.sections.clone(),
+            cap: sub.dismember_cap,
         });
     }
     rest
@@ -933,7 +951,7 @@ pub(super) fn rest_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn:
 pub(super) fn living_shapes(
     rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool, library: &face::motion::Library, path: &str,
 ) -> Vec<RestShape> {
-    let mut rest = rest_shapes(rig, model, on_head, worn);
+    let mut rest = all_shapes(rig, model, on_head, worn);
     for shape in &mut rest {
         shape.morphs = library.get(path, shape.sub);
     }
@@ -959,6 +977,9 @@ pub(super) struct Part {
     pub(super) bare: bool,
     pub(super) opacity: u8,
     pub(super) emissive: f32,
+    /// Voir [`RestShape`].
+    pub(super) sections: Vec<u16>,
+    pub(super) cap: bool,
 }
 
 /// Ce qu'un morceau de corps change quand la finesse des modèles change : sa géométrie, et
@@ -972,6 +993,7 @@ pub(super) struct Shape {
     indices: Vec<u32>,
     hold: Hold,
     morphs: Option<face::motion::Shapes>,
+    sections: Vec<u16>,
 }
 
 impl Shape {
@@ -985,6 +1007,7 @@ impl Shape {
             indices: sub.indices.clone(),
             hold: rest.hold,
             morphs: rest.morphs,
+            sections: rest.sections,
         }
     }
 }
@@ -996,6 +1019,8 @@ struct Outfit {
     /// Rangs dans `Cast::parts`. Plusieurs tenues partagent les mêmes morceaux — deux gardes en
     /// uniforme portent le même manteau —, donc rien n'est dupliqué ici.
     parts: Vec<usize>,
+    /// La chair de ses coupes, qui ne se montre que sur un corps entamé.
+    caps: Vec<usize>,
     /// Sphère englobante dans le repère du modèle, élargie de ce que l'animation fait bouger.
     center: [f32; 3],
     radius: f32,
@@ -1031,6 +1056,9 @@ pub struct Cast {
     /// et rang dans `parts`.
     origins: Vec<(usize, usize, usize)>,
     faces: face::motion::Stage,
+    /// Les morceaux déjà retaillés pour un corps entamé, et ce qui vient d'être arraché.
+    slices: HashMap<maim::Slice, Option<usize>>,
+    tears: Vec<maim::Tear>,
     outfits: Vec<Outfit>,
     crowd: Crowd,
     /// Premier numéro de corps réservé aux habitants : celui d'un habitant est ce nombre plus son
@@ -1215,6 +1243,18 @@ fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTr
                     }
                 },
             );
+        }
+        Hold::Cut(skin, ranks) => {
+            let still = nif::NifTransform::identity();
+            let bone = |rank: &usize| world.get(*rank).unwrap_or(&still);
+            let palette: Vec<_> =
+                ranks.iter().zip(&skin.inverse_bind).map(|(rank, bind)| nif::NifTransform::combine(bone(rank), bind)).collect();
+            animation::deform_each(positions, &source.normals, skin, &palette, |vertex, moved, turned| {
+                if let Some(slot) = out.get_mut(vertex) {
+                    slot.position = moved;
+                    slot.normal = turned;
+                }
+            });
         }
         hold => {
             let attachment = rig.frame(world, hold);
@@ -1823,7 +1863,8 @@ impl Cast {
 
         for (rank, person) in stage.into_iter().enumerate() {
             let outfit = self.crowd.people()[person].body;
-            let mut pieces = self.outfits[outfit].parts.clone();
+            let pieces = self.outfits[outfit].parts.clone();
+            let mut pieces = self.carved(person, pieces, outfit);
             let parts = pieces.len();
             // Un habitant entre en scène tout entier ou pas du tout : à moitié dessiné, il serait
             // à la fois animé et statufié, chaque moitié dans une pose différente. Et une tenue
@@ -1974,6 +2015,8 @@ impl Cast {
                     bare: face::awaits_complexion(path, &sub.material),
                     opacity: material_opacity(&sub.material),
                     emissive: material_emissive(&sub.material),
+                    sections: shape.sections.clone(),
+                    cap: shape.cap,
                 });
             }
             if !mine.is_empty() {
@@ -1992,16 +2035,17 @@ impl Cast {
         }
 
         let catalogue_rig: Vec<usize> = parts.iter().map(|part| part.rig).collect();
+        let gory: Vec<bool> = parts.iter().map(|part| part.cap).collect();
         let outfits: Vec<Outfit> = people
             .wardrobe
             .iter()
             .map(|worn| {
-                let parts: Vec<usize> = worn
+                let (caps, parts): (Vec<usize>, Vec<usize>) = worn
                     .iter()
                     .filter_map(|model| by_path.get(model.as_str()))
                     .flatten()
                     .copied()
-                    .collect();
+                    .partition(|&part| gory[part]);
                 let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);
                 for &part in &parts {
                     for a in 0..3 {
@@ -2021,7 +2065,7 @@ impl Cast {
                 let radius = radius.max(1.0);
                 let (fade_to, fade_band) = fade(radius);
                 let rig = parts.first().map_or(0, |&part| catalogue_rig[part]);
-                Outfit { rig, parts, center, radius, fade_to, fade_band }
+                Outfit { rig, parts, caps, center, radius, fade_to, fade_band }
             })
             .collect();
 
@@ -2031,7 +2075,9 @@ impl Cast {
 
         let crowd = Crowd::new(people.crowd);
         // Une cabane d'un seul habitant n'en réserve pas pour vingt-quatre.
-        let slots = people::STAGE_SIZE.min(crowd.people().len()) * per_person;
+        // Et de quoi montrer la chair d'une poignée de corps entamés.
+        const GORE_SLOTS: usize = 32;
+        let slots = people::STAGE_SIZE.min(crowd.people().len()) * per_person + GORE_SLOTS;
         let animators = crowd
             .people()
             .iter()
@@ -2053,6 +2099,8 @@ impl Cast {
             parts,
             origins,
             faces,
+            slices: HashMap::new(),
+            tears: Vec::new(),
             outfits,
             animators,
             gazes: vec![Gaze::default(); crowd.people().len()],
@@ -2095,7 +2143,11 @@ impl Cast {
             part.vertices = shape.vertices;
             part.indices = shape.indices;
             part.hold = shape.hold;
+            part.sections = shape.sections;
             changed = true;
+        }
+        if changed {
+            self.slices.clear();
         }
         self.dirty |= changed;
         changed
@@ -6018,6 +6070,7 @@ mod tests {
             material: Default::default(),
             animation: Default::default(),
             dismember_cap: false,
+            sections: Vec::new(),
             skin: None,
             name: String::new(),
         };
@@ -6066,6 +6119,7 @@ mod tests {
             material: Default::default(),
             animation: Default::default(),
             dismember_cap: false,
+            sections: Vec::new(),
             skin: None,
             name: String::new(),
         };
@@ -6091,6 +6145,7 @@ mod tests {
             material: Default::default(),
             animation: Default::default(),
             dismember_cap: false,
+            sections: Vec::new(),
             skin: None,
             name: String::new(),
         };
@@ -6113,6 +6168,7 @@ mod tests {
             material: Default::default(),
             animation: Default::default(),
             dismember_cap: false,
+            sections: Vec::new(),
             skin: None,
             name: String::new(),
         };

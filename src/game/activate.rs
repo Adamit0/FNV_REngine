@@ -109,6 +109,13 @@ impl Leaf {
         (self.placed.apply_point(centre), half * self.placed.scale)
     }
 
+    /// Ce point est-il dedans, à `slack` unités près ?
+    fn holds(&self, point: [f32; 3], slack: f32) -> bool {
+        let local = self.placed.inverse().apply_point(point);
+        let slack = slack / self.placed.scale.abs().max(1e-3);
+        (0..3).all(|k| (self.low[k] - slack..=self.high[k] + slack).contains(&local[k]))
+    }
+
     /// Distance à laquelle le rayon entre dans la boîte, comme [`ray_hits_sphere`].
     fn hit(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
         let back = self.placed.inverse();
@@ -350,14 +357,40 @@ impl Reachables {
         }
     }
 
-    /// Ce qu'une balle rencontre en premier le long du rayon, jusqu'à `range` : sa référence et
-    /// sa distance.
+    /// Ce qu'une balle rencontre le long du rayon, avant le décor qui l'arrête à `range` : sa
+    /// référence et sa distance.
     ///
-    /// Les mêmes sphères que pour viser à la main. Elles sont grossières — un personnage entier
-    /// tient dans la sienne —, mais ce sont celles qui désignent déjà ce qu'on active : une
-    /// bouteille qu'on peut prendre est aussi une bouteille qu'on peut toucher.
+    /// Les sphères qu'on vise à la main ne conviennent pas : celle d'un tabouret fait 72 unités, et le
+    /// joueur accoudé au comptoir du Prospector Saloon était dedans. Toutes ses balles s'arrêtaient au
+    /// bout du canon. Un objet fixe se touche donc là où sa coque a arrêté la balle, et l'on ne fait
+    /// que lui donner un nom ; un objet libre se touche par la physique, qui connaît sa boîte.
     pub fn shoot(&self, eye: [f32; 3], forward: [f32; 3], range: f32, hidden: &dyn Fn(u32) -> bool) -> Option<(u32, f32)> {
-        self.first_along(eye, forward, range, hidden, false).map(|(distance, item)| (item.form, distance))
+        let end: [f32; 3] = std::array::from_fn(|k| eye[k] + forward[k] * range);
+        let named = |item: &Activatable| matches!(&item.kind, b"DOOR" | b"ACTI" | b"TERM");
+        let fixed = self
+            .grid
+            .get(&span(end, 0.0).0)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.items[index as usize])
+            .filter(|entry| entry.body.is_none() && named(&entry.item) && !hidden(entry.item.form))
+            .filter_map(|entry| {
+                // L'objet se dresse de son origine jusqu'à deux fois la hauteur de son centre.
+                let (foot, middle) = (entry.item.position[2], entry.centre[2]);
+                let z = end[2].clamp(foot.min(middle), foot.max(2.0 * middle - foot));
+                let far = (entry.centre[0] - end[0]).hypot(entry.centre[1] - end[1]).hypot(z - end[2]);
+                let reached = match &entry.item.leaf {
+                    Some(leaf) => leaf.holds(end, 10.0),
+                    None => far <= entry.radius * 0.6,
+                };
+                reached.then_some((far, entry.item.form))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, form)| (form, range));
+        // Un objet qu'on ramasse, mais que la physique ne connaît pas : sa petite sphère suffit.
+        let loose = |form: u32| hidden(form) || self.body_of(form).is_some() || !self.get(form).is_some_and(|item| item.is_portable());
+        let small = self.first_along(eye, forward, range, &loose, false).map(|(distance, item)| (item.form, distance));
+        small.or(fixed)
     }
 
     /// L'objet le plus proche le long du rayon, à moins de `reach`.
@@ -575,7 +608,8 @@ mod tests {
         targets.move_body(0, [GRID_STEP, -GRID_STEP, 0.0]);
         assert_eq!(targets.aim(old, down, &nothing_hidden).unwrap().form, 12);
         assert_eq!(targets.aim(new, down, &nothing_hidden).unwrap().count, 3);
-        assert_eq!(targets.shoot(new, down, 200.0, &nothing_hidden).unwrap().0, 11);
+        // Son corps le connaît mieux que sa sphère : une balle ne le trouve plus par ici.
+        assert_eq!(targets.shoot(new, down, 200.0, &nothing_hidden), None);
         assert!(targets.aim(new, down, &|id| id == 11).is_none());
         assert_eq!(targets.get(11).unwrap().position, start);
         targets.move_body(0, start);
@@ -601,8 +635,8 @@ mod tests {
             false
         };
         let eye = [-2.0 * GRID_STEP, 0.0, PICK_LIFT];
-        let hit = targets.shoot(eye, [1.0, 0.0, 0.0], 4.0 * GRID_STEP, &hidden);
-        assert_eq!(hit, Some((7, 2.0 * GRID_STEP - PICK_RADIUS)));
+        let hit = targets.first_along(eye, [1.0, 0.0, 0.0], 4.0 * GRID_STEP, &hidden, false);
+        assert_eq!(hit.map(|(far, item)| (item.form, far)), Some((7, 2.0 * GRID_STEP - PICK_RADIUS)));
         assert_eq!(visits.get(), 2);
     }
 
@@ -673,7 +707,9 @@ mod tests {
             assert_eq!(objects.aim(EYE, forward, &|id| id == 2).unwrap().form, 1);
             assert_eq!(objects.aim(EYE, [0.8, 0.0, -0.6], &nothing_hidden).unwrap().form, 1);
             assert_eq!(objects.aim(EYE, [0.8, 0.6, 0.0], &nothing_hidden).unwrap().form, 1);
-            assert_eq!(objects.shoot(EYE, forward, 500.0, &nothing_hidden), Some((1, 0.0)));
+            // La balle, elle, traverse la sphère du bureau, et nomme l'écran si c'est lui qui l'arrête.
+            assert_eq!(objects.shoot(EYE, forward, 45.0, &nothing_hidden), None);
+            assert_eq!(objects.shoot(EYE, forward, 96.0, &nothing_hidden), Some((2, 96.0)));
         }
     }
 
