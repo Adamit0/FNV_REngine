@@ -57,6 +57,8 @@ pub(crate) struct Trigger {
 pub(crate) enum Struck {
     /// Une référence : un objet, ou quelqu'un.
     Reference(u32, f32),
+    /// Un objet que rien ne nomme mais que la physique fait bouger : un pneu, une caisse.
+    Loose(u32, f32),
     /// Le décor, à cette distance : la normale de la face touchée, tournée vers le tireur, et
     /// la matière Havok, quand le relief ou le modèle la dit.
     Scenery(f32, [f32; 3], Option<u8>),
@@ -277,11 +279,13 @@ impl App {
                         }
                     }
                 }
+                Struck::Loose(_, distance) => println!("[Armes] Objet touché à {distance:.0} unités."),
                 Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
                 Struck::Nothing => {}
             }
             // Neuf plombs font un seul fracas : deux chocs suffisent à le dire.
             self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
+            self.knock_at(&struck, eye, direction, form);
         }
         self.apply_script_effects();
         // Le chargeur vidé par ce tir se recharge de lui-même, comme dans le jeu.
@@ -391,7 +395,15 @@ impl App {
         }
         // Le sang jaillit du corps, là où passe le regard, et non du bout d'un rayon qui le manque.
         self.show_impact(form, eye, forward, &struck);
+        self.knock_at(&struck, eye, forward, form);
         self.apply_script_effects();
+    }
+
+    /// Ce coup touche un objet au bout de son chemin : il part, ou il se casse.
+    pub(crate) fn knock_at(&mut self, struck: &Struck, eye: [f32; 3], way: [f32; 3], weapon: u32) {
+        if let Struck::Reference(_, distance) | Struck::Loose(_, distance) = *struck {
+            self.knock(struck, std::array::from_fn(|k| eye[k] + way[k] * distance), way, weapon);
+        }
     }
 
     /// Rien de solide entre l'œil et le torse de quelqu'un.
@@ -483,6 +495,15 @@ impl App {
                 if distance <= range && best.is_none_or(|(d, _)| distance < d) {
                     best = Some((distance, reference));
                 }
+            }
+        }
+        // Ce que rien ne nomme : la physique le connaît, et sa boîte est plus juste qu'une sphère.
+        let nearest = best.map_or(range, |(distance, _)| distance);
+        if let Some((body, distance)) = self.scene.loose().ray(eye, direction, nearest) {
+            match self.scene.reachables().form_of(body) {
+                None => return Struck::Loose(body, distance),
+                Some(form) if form != spared && !hidden.contains(&form) => return Struck::Reference(form, distance),
+                Some(_) => {}
             }
         }
         match (best, wall) {

@@ -101,8 +101,8 @@ impl crate::Scene {
     pub(crate) fn settle_props(&mut self, place: u32, only: Option<u32>, renderer: &mut crate::Renderer) {
         let (machine, vistas, around) = (&self.machine, &self.contents.vistas, &self.around);
         let (props, collision, fixtures, physics) = match self.interiors.get_mut(&place) {
-            Some(m) => (&mut m.props, &mut m.collision, &mut m.fixtures, None),
-            None => (&mut self.props, &mut self.collision, &mut self.fixtures, Some(&mut self.physics)),
+            Some(m) => (&mut m.props, &mut m.collision, &mut m.fixtures, &mut m.physics),
+            None => (&mut self.props, &mut self.collision, &mut self.fixtures, &mut self.physics),
         };
         let mut set = crate::render::props::Set { renderer, collision, fixtures, physics };
         props.settle(only, &|form| machine.is_present(form) && vistas.shows(form, around), &mut set);

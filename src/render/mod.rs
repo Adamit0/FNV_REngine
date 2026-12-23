@@ -5,6 +5,7 @@ pub mod effects;
 mod air;
 mod bounce;
 mod cull;
+pub mod debris;
 mod dust;
 mod eyes;
 mod fsr3;

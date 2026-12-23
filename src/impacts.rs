@@ -19,6 +19,7 @@
 use crate::App;
 use crate::arms::Struck;
 use crate::formats::esm::impact;
+use crate::game::physics::Stuff;
 use crate::render::effects::Effect;
 
 /// Où part l'éclair en vue subjective, depuis l'œil : devant, un peu à droite et un peu
@@ -41,7 +42,8 @@ pub(crate) struct Splash {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Stop {
     Resident,
-    Object,
+    /// Un objet, et sa matière Havok s'il est libre de bouger.
+    Object(Option<u8>),
     /// Le décor : la normale de la face touchée, et la matière Havok quand c'est le relief.
     Scenery { normal: [f32; 3], material: Option<u8> },
 }
@@ -63,7 +65,7 @@ pub(crate) fn splash(eye: [f32; 3], direction: [f32; 3], distance: f32, stop: St
     }
     match stop {
         Stop::Resident => Splash { kind: Effect::Blood, at, normal: facing, mark: false },
-        Stop::Object => Splash { kind: Effect::Dirt, at, normal: facing, mark: false },
+        Stop::Object(matter) => Splash { kind: matter.map_or(Effect::Dirt, Effect::from), at, normal: facing, mark: false },
         Stop::Scenery { normal, material } => {
             Splash { kind: material.map_or(Effect::Stone, Effect::from), at, normal, mark: true }
         }
@@ -126,7 +128,9 @@ impl App {
 
     /// La gerbe là où une balle du joueur s'est arrêtée, et son bruit si on donne l'arme.
     pub(crate) fn show_impact(&mut self, weapon: u32, eye: [f32; 3], direction: [f32; 3], struck: &Struck) {
+        let matter = self.scene.stuff_struck(struck).map(Stuff::matter);
         let kind = match *struck {
+            Struck::Reference(..) | Struck::Loose(..) if matter.is_some() => impact::kind_of(matter.unwrap_or(0)),
             Struck::Reference(target, _) if self.scene.machine.facts_of(target).is_some() => {
                 self.scene.contents.impacts.body(self.scene.machine.base_of(target))
             }
@@ -136,13 +140,14 @@ impl App {
                 impact::kind_of(hit.filter(|hit| hit.0 > distance - 40.0).and_then(|hit| hit.2).unwrap_or(0))
             }
             Struck::Scenery(_, _, material) => impact::kind_of(material.unwrap_or(0)),
-            Struck::Nothing => return,
+            Struck::Loose(..) | Struck::Nothing => return,
         };
         let (distance, stop) = match *struck {
             Struck::Reference(target, distance) => {
                 let resident = self.scene.machine.facts_of(target).is_some();
-                (distance, if resident { Stop::Resident } else { Stop::Object })
+                (distance, if resident { Stop::Resident } else { Stop::Object(matter) })
             }
+            Struck::Loose(_, distance) => (distance, Stop::Object(matter)),
             Struck::Scenery(distance, normal, material) => (distance, Stop::Scenery { normal, material }),
             Struck::Nothing => return,
         };

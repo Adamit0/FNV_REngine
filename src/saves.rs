@@ -1091,16 +1091,22 @@ impl App {
         let mounted = self.scene.interiors.get(&cell);
         let location = mounted.map_or(0, |m| m.location);
         let reachables = mounted.map_or(&self.scene.reachables, |m| &m.reachables);
+        let mut gone = Vec::new();
         for id in &self.hidden {
             let Some(item) = reachables.get(*id).filter(|i| i.is_portable()) else {
                 continue;
             };
             let pos = item.position;
             r.hide_at(pos, location);
-            if location == 0
-                && let Some(body) = self.scene.physics.retire_at(pos)
-            {
-                r.hide_body(body);
+            gone.push(pos);
+        }
+        let physics = match self.scene.interiors.get_mut(&cell) {
+            Some(mounted) => &mut mounted.physics,
+            None => &mut self.scene.physics,
+        };
+        for pos in gone {
+            if let Some(body) = physics.retire_at(pos) {
+                r.hide_body(physics.handle(body));
             }
         }
     }

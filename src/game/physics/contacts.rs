@@ -16,7 +16,7 @@ impl Solid {
     }
 
     /// Demi-largeur de la projection de la boîte sur un axe unitaire.
-    fn extent(&self, n: [f32; 3]) -> f32 {
+    pub(super) fn extent(&self, n: [f32; 3]) -> f32 {
         (0..3)
             .map(|i| dot(n, self.axis(i)).abs() * self.half[i])
             .sum()

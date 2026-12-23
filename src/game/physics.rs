@@ -25,12 +25,20 @@
 //! bien plus que ce que la scène y gagnerait. Une boîte a huit coins : elle se pose à plat, elle
 //! bascule sur une arête, elle culbute. C'est tout ce qu'on demande à une assiette qui tombe.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rayon::prelude::*;
+
 use crate::formats::nif::RigidBodyMotion;
 use crate::game::collision::CollisionWorld;
 use crate::game::player::UNITS_PER_METRE;
 use crate::game::terrain::HeightField;
 
 mod contacts;
+mod walls;
+
+use walls::{Touch, Walls};
 
 /// Distance au joueur au-delà de laquelle un corps ne peut ni se réveiller ni rester éveillé.
 ///
@@ -141,6 +149,54 @@ struct Solid {
     supported: bool,
     /// Temps passé sous les seuils d'immobilité.
     still: f32,
+    /// L'axe autour duquel il est rond, s'il l'est : une bouteille roule, une caisse bascule.
+    round: Option<usize>,
+    /// Le décor à sa portée, tant qu'il est éveillé.
+    walls: Walls,
+    stuff: Stuff,
+}
+
+/// De quoi un corps est fait : son modèle, et ses matières Havok, un bit par numéro.
+#[derive(Debug, Clone, Default)]
+pub struct Stuff {
+    pub model: Arc<str>,
+    pub matters: u32,
+}
+
+/// La matière des bouteilles dans les fichiers du jeu, qui n'est pas celle des vitres (3).
+const BOTTLE: u32 = 24;
+const CAN: u32 = 25;
+const GLASS: u32 = 3;
+
+impl Stuff {
+    /// Se brise-t-il sous un coup ? Tout ce que le jeu fait en matière de bouteille, et ce qu'il fait en
+    /// verre si son nom dit que c'en est : il range aussi ses boîtes de comprimés parmi le verre. Les
+    /// objets de quête restent entiers, on en a besoin.
+    pub fn brittle(&self) -> bool {
+        const VESSELS: [&str; 11] = ["bottle", "glass", "plate", "mug", "jar", "vodka", "lamp", "bulb", "whiskey", "cocktail", "jug"];
+        const KEPT: [&str; 4] = ["questitems", "snowglobes", "bottlecap", "hotplate"];
+        let name = self.model.to_ascii_lowercase();
+        !KEPT.iter().any(|kept| name.contains(kept))
+            && (self.matters & 1 << BOTTLE != 0 || self.matters & 1 << GLASS != 0 && VESSELS.iter().any(|v| name.contains(v)))
+    }
+
+    /// La matière à voir et à entendre sous une balle.
+    pub fn matter(&self) -> u8 {
+        match self.matters {
+            0 => 0,
+            m if m & (1 << BOTTLE) != 0 || self.brittle() => GLASS as u8,
+            m if m & (1 << CAN) != 0 => 5,
+            m => (m.trailing_zeros() as u8).min(31),
+        }
+    }
+}
+
+/// Le côté d'une case de la grille des corps.
+const CASE: f32 = 256.0;
+type Case = (i32, i32);
+
+fn case_of(at: [f32; 3]) -> Case {
+    ((at[0] / CASE).floor() as i32, (at[1] / CASE).floor() as i32)
 }
 
 /// Les corps libres de la zone chargée.
@@ -150,9 +206,20 @@ pub struct PhysicsWorld {
     gravity: f32,
     /// Corps dont la pose a changé à la dernière image : c'est la seule liste que le rendu relit.
     moved: Vec<u32>,
-    /// Voisins à portée et paires à examiner. Réutilisés d'une image à l'autre.
+    /// Ceux qui bougent. Tous les autres ne coûtent rien, pas même d'être parcourus.
+    active: Vec<usize>,
+    /// Les corps par case, rangés à leur centre, et le plus grand de leurs rayons.
+    grid: HashMap<Case, Vec<u32>>,
+    widest: f32,
+    /// Voisins et paires à examiner. Réutilisés d'une image à l'autre.
     nearby: Vec<usize>,
     pairs: Vec<(usize, usize)>,
+    /// Le numéro que le renderer donne au premier corps : chaque lieu a les siens.
+    first: u32,
+    /// Des débris, qui se traversent entre eux.
+    solitary: bool,
+    /// Les numéros rendus par [`Self::discard`].
+    spare: Vec<u32>,
 }
 
 impl PhysicsWorld {
@@ -186,12 +253,16 @@ impl PhysicsWorld {
         let inertia = |a: usize, b: usize| mass * (full[a] * full[a] + full[b] * full[b]) / 12.0;
         let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
 
-        self.bodies.push(Solid {
+        let centre = add(position, rotate(&rotation, scaled(pivot, scale)));
+        let number = self.spare.pop().unwrap_or(self.bodies.len() as u32);
+        self.grid.entry(case_of(centre)).or_default().push(number);
+        self.widest = self.widest.max(radius);
+        let solid = Solid {
             pivot,
             half,
             scale,
             rotation,
-            position: add(position, rotate(&rotation, scaled(pivot, scale))),
+            position: centre,
             velocity: [0.0; 3],
             spin: [0.0; 3],
             inverse_mass: 1.0 / mass,
@@ -203,14 +274,162 @@ impl PhysicsWorld {
             friction: motion.friction.clamp(0.0, 1.0),
             restitution: motion.restitution.clamp(0.0, 0.95),
             radius,
-            origin: (add(position, rotate(&rotation, scaled(pivot, scale))), rotation),
+            origin: (centre, rotation),
             placed: position,
             retired: false,
             awake: false,
             supported: false,
             still: 0.0,
-        });
-        (self.bodies.len() - 1) as u32
+            round: None,
+            walls: Walls::default(),
+            stuff: Stuff::default(),
+        };
+        match self.bodies.get_mut(number as usize) {
+            Some(old) => *old = solid,
+            None => self.bodies.push(solid),
+        }
+        number
+    }
+
+    /// Ajoute un corps là où une matrice de modèle le met.
+    pub fn add_at(&mut self, motion: &RigidBodyMotion, bounds: ([f32; 3], [f32; 3]), at: &[[f32; 4]; 4]) -> u32 {
+        let scale = (0..3).map(|k| at[0][k] * at[0][k]).sum::<f32>().sqrt().max(1e-6);
+        let rotation = std::array::from_fn(|row| std::array::from_fn(|column| at[column][row] / scale));
+        self.add(motion, bounds, [at[3][0], at[3][1], at[3][2]], rotation, scale)
+    }
+
+    /// Enlève un corps et rend son numéro à qui le voudra : réservé à ce que rien d'autre ne connaît.
+    pub fn discard(&mut self, body: u32) {
+        if self.bodies.get(body as usize).is_none_or(|solid| solid.retired) {
+            return;
+        }
+        self.retire(body);
+        self.active.retain(|&index| index != body as usize);
+        if let Some(case) = self.grid.get_mut(&case_of(self.bodies[body as usize].position)) {
+            case.retain(|&other| other != body);
+        }
+        self.spare.push(body);
+    }
+
+    /// Les corps de ce monde ne se touchent pas entre eux.
+    pub fn ignore_each_other(&mut self) {
+        self.solitary = true;
+    }
+
+    /// Dit de quoi est fait un corps. Une bouteille ou une boîte de conserve, aussi large que
+    /// profonde, y gagne d'être ronde : elle roule.
+    pub fn describe(&mut self, body: u32, stuff: Stuff) {
+        const ROUND: [&str; 9] = ["bottle", "can0", "tincan", "barrel", "drum", "tire", "glass", "vodka", "jar"];
+        let Some(solid) = self.bodies.get_mut(body as usize) else { return };
+        let name = stuff.model.to_ascii_lowercase();
+        if stuff.matters & (1 << BOTTLE | 1 << CAN) != 0 || ROUND.iter().any(|round| name.contains(round)) {
+            let half = solid.half;
+            let even = |axis: usize| {
+                let (a, b) = (half[(axis + 1) % 3], half[(axis + 2) % 3]);
+                (a - b).abs() / a.max(b)
+            };
+            solid.round = (0..3).min_by(|&a, &b| even(a).total_cmp(&even(b))).filter(|&axis| even(axis) < 0.08);
+        }
+        solid.stuff = stuff;
+    }
+
+    pub fn stuff(&self, body: u32) -> Option<&Stuff> {
+        self.bodies.get(body as usize).map(|solid| &solid.stuff)
+    }
+
+    pub fn velocity(&self, body: u32) -> [f32; 3] {
+        self.bodies.get(body as usize).map_or([0.0; 3], |solid| solid.velocity)
+    }
+
+    /// Les numéros de rendu de ces corps commencent à `first`.
+    pub fn number_from(&mut self, first: u32) {
+        self.first = first;
+    }
+
+    /// Le numéro sous lequel le renderer connaît ce corps.
+    pub fn handle(&self, body: u32) -> u32 {
+        self.first + body
+    }
+
+    /// Les corps dont la sphère peut toucher celle-ci.
+    fn around(&self, at: [f32; 3], reach: f32, out: &mut Vec<usize>) {
+        out.clear();
+        let far = reach + self.widest;
+        let (low, high) = (case_of([at[0] - far, at[1] - far, 0.0]), case_of([at[0] + far, at[1] + far, 0.0]));
+        for x in low.0..=high.0 {
+            for y in low.1..=high.1 {
+                for &index in self.grid.get(&(x, y)).into_iter().flatten() {
+                    let body = &self.bodies[index as usize];
+                    let span = reach + body.radius;
+                    if !body.retired && distance2(body.position, at) <= span * span {
+                        out.push(index as usize);
+                    }
+                }
+            }
+        }
+        // Le même ordre que celui des numéros, quelle que soit la case : deux parties identiques
+        // doivent tomber pareil.
+        out.sort_unstable();
+    }
+
+    /// Change un corps de case, s'il a quitté la sienne.
+    fn refile(&mut self, index: usize, from: Case) {
+        let to = case_of(self.bodies[index].position);
+        if from == to {
+            return;
+        }
+        if let Some(old) = self.grid.get_mut(&from) {
+            old.retain(|&other| other != index as u32);
+        }
+        self.grid.entry(to).or_default().push(index as u32);
+    }
+
+    fn rouse(&mut self, index: usize) {
+        self.bodies[index].awake = true;
+        self.bodies[index].still = 0.0;
+        if !self.active.contains(&index) {
+            self.active.push(index);
+        }
+    }
+
+    /// Le premier corps que rencontre un rayon, et à quelle distance. Dans sa boîte, pas dans sa
+    /// sphère : une planche ne s'arrête pas là où il n'y a que de l'air.
+    pub fn ray(&self, origin: [f32; 3], direction: [f32; 3], range: f32) -> Option<(u32, f32)> {
+        let mut best: Option<(u32, f32)> = None;
+        for (index, body) in self.bodies.iter().enumerate().filter(|(_, body)| !body.retired) {
+            let to = sub(body.position, origin);
+            let along = dot(to, direction);
+            if along < -body.radius || along - body.radius > best.map_or(range, |hit| hit.1) || dot(to, to) - along * along > body.radius * body.radius {
+                continue;
+            }
+            if let Some(far) = body.pierced_by(origin, direction).filter(|&far| far <= best.map_or(range, |hit| hit.1)) {
+                best = Some((index as u32, far));
+            }
+        }
+        best
+    }
+
+    /// Lance un corps qu'on vient de poser : un éclat, un lambeau.
+    pub fn throw(&mut self, body: u32, velocity: [f32; 3], spin: [f32; 3]) {
+        let index = body as usize;
+        if index < self.bodies.len() {
+            self.rouse(index);
+            self.bodies[index].velocity = velocity;
+            self.bodies[index].spin = spin;
+        }
+    }
+
+    pub fn mass(&self, body: u32) -> f32 {
+        self.bodies.get(body as usize).map_or(0.0, |body| 1.0 / body.inverse_mass)
+    }
+
+    pub fn is_awake(&self, body: u32) -> bool {
+        self.bodies.get(body as usize).is_some_and(|body| body.awake)
+    }
+
+    /// Oublie tous les corps, et leurs numéros avec eux.
+    pub fn clear(&mut self) {
+        *self = Self { gravity: self.gravity, first: self.first, solitary: self.solitary, ..Self::default() };
     }
 
     pub fn body_count(&self) -> usize {
@@ -231,10 +450,8 @@ impl PhysicsWorld {
         if !target.awake {
             self.wake_above(index);
         }
-        let target = &mut self.bodies[index];
-        target.awake = true;
-        target.still = 0.0;
-        push(target, lever, momentum);
+        self.rouse(index);
+        push(&mut self.bodies[index], lever, momentum);
         true
     }
 
@@ -242,11 +459,13 @@ impl PhysicsWorld {
     /// Le tas reste endormi au chargement et le parcours ne dépend pas de l'ordre des références.
     fn wake_above(&mut self, index: usize) {
         let mut pending = vec![index];
+        let mut close = Vec::new();
         while let Some(lower) = pending.pop() {
-            for upper in 0..self.bodies.len() {
+            self.around(self.bodies[lower].position, self.bodies[lower].radius + 1.0, &mut close);
+            for &upper in &close {
                 let b = &self.bodies[upper];
-                if !b.awake && !b.retired && b.rests_on(&self.bodies[lower]) {
-                    self.bodies[upper].awake = true;
+                if !b.awake && b.rests_on(&self.bodies[lower]) {
+                    self.rouse(upper);
                     pending.push(upper);
                 }
             }
@@ -264,13 +483,19 @@ impl PhysicsWorld {
             .bodies
             .iter()
             .position(|b| !b.retired && distance2(b.placed, placed) < RETIRE_TOLERANCE * RETIRE_TOLERANCE)?;
-        self.wake_above(index);
-        let body = &mut self.bodies[index];
-        body.retired = true;
-        body.awake = false;
-        body.velocity = [0.0; 3];
-        body.spin = [0.0; 3];
+        self.retire(index as u32);
         Some(index as u32)
+    }
+
+    /// Retire un corps du monde pour de bon.
+    pub fn retire(&mut self, body: u32) {
+        let index = body as usize;
+        if self.bodies.get(index).is_none_or(|body| body.retired) {
+            return;
+        }
+        self.wake_above(index);
+        self.bodies[index].retired = true;
+        self.sleep(index);
     }
 
     /// Retire un corps du monde, ou l'y remet, endormi, là où le plugin le pose.
@@ -282,19 +507,18 @@ impl PhysicsWorld {
         if !present && !self.bodies[index].retired {
             self.wake_above(index);
         }
+        self.sleep(index);
+        let from = case_of(self.bodies[index].position);
         let body = &mut self.bodies[index];
         body.retired = !present;
-        body.awake = false;
-        body.still = 0.0;
-        body.velocity = [0.0; 3];
-        body.spin = [0.0; 3];
         if present {
             (body.position, body.rotation) = body.origin;
+            self.refile(index, from);
         }
     }
 
     pub fn awake_count(&self) -> usize {
-        self.bodies.iter().filter(|b| b.awake).count()
+        self.active.iter().filter(|&&index| self.bodies[index].awake).count()
     }
 
     /// Les corps dont la pose a changé à la dernière image.
@@ -326,82 +550,105 @@ impl PhysicsWorld {
 
     /// Avance la simulation, réveille ce que le joueur bouscule, et endort le reste.
     ///
-    /// Rien n'est simulé au-delà de `SIMULATION_REACH` : le balayage qui trie les corps est un
-    /// simple test de distance sur les 4 950 corps de la carte, soit moins de travail qu'une seule
-    /// grappe d'instances du culling. Ce qui coûte, c'est le solveur, et il ne voit que les corps
-    /// réveillés — une poignée, sauf à renverser une étagère entière.
-    pub fn step(&mut self, dt: f32, walker: Walker, solid: &CollisionWorld, ground: &HeightField) {
+    /// Rien n'est simulé au-delà de `SIMULATION_REACH`, et rien n'est même regardé de ce qui dort :
+    /// une grille donne ceux que le joueur frôle et les voisins de ceux qui bougent. Mesuré à
+    /// Goodsprings, un objet éveillé coûtait 0,58 ms par image quand chacun de ses coins rouvrait les
+    /// coques du décor à chaque passe ; il en garde maintenant les triangles proches ([`Walls`]).
+    pub fn step<'a>(&mut self, dt: f32, walker: Walker, solid: &CollisionWorld, ground: impl Into<Option<&'a HeightField>>) {
         self.moved.clear();
         if dt <= 0.0 {
             return;
         }
+        let ground = ground.into();
+
+        let mut close = std::mem::take(&mut self.nearby);
+        let middle = [walker.feet[0], walker.feet[1], walker.feet[2] + walker.height * 0.5];
+        self.around(middle, walker.height * 0.5 + walker.radius, &mut close);
+        for &index in &close {
+            self.shove(index, &walker);
+        }
+        self.nearby = close;
 
         let reach2 = SIMULATION_REACH * SIMULATION_REACH;
-        self.nearby.clear();
-        for index in 0..self.bodies.len() {
-            let body = &self.bodies[index];
-            if body.retired {
-                continue;
-            }
-            if distance2(body.position, walker.feet) <= reach2 {
-                self.nearby.push(index);
-                self.shove(index, &walker);
-            } else if body.awake {
+        for index in self.active.clone() {
+            if distance2(self.bodies[index].position, walker.feet) > reach2 {
                 self.sleep(index);
                 self.moved.push(index as u32);
             }
         }
-
-        // Une poussée peut réveiller un appui d'indice inférieur déjà examiné.
-        for &index in &self.nearby {
-            if self.bodies[index].awake {
-                self.moved.push(index as u32);
-            }
+        self.active.retain(|&index| self.bodies[index].awake);
+        self.active.sort_unstable();
+        if self.active.is_empty() {
+            return;
         }
+
         let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let h = (dt / steps as f32).min(SUBSTEP);
+        let gravity = self.gravity;
         for _ in 0..steps {
-            if self.moved.is_empty() {
-                break;
-            }
-            self.substep(h, solid, ground);
+            self.substep(h, solid, ground, gravity);
         }
+        self.moved.extend(self.active.iter().map(|&index| index as u32));
+        self.active.retain(|&index| self.bodies[index].awake);
     }
 
-    fn substep(&mut self, h: f32, world: &CollisionWorld, ground: &HeightField) {
-        for i in 0..self.moved.len() {
-            let index = self.moved[i] as usize;
-            if self.bodies[index].awake {
-                self.integrate(index, h, world);
+    /// Sort du monde les corps éveillés, le temps de travailler dessus chacun sur son fil.
+    fn each_active(&mut self, work: impl Fn(&mut Solid) + Sync) {
+        /// En deçà, réveiller les fils coûte plus que ce qu'ils portent.
+        const CROWD: usize = 12;
+        if self.active.len() < CROWD {
+            for &index in &self.active {
+                let body = &mut self.bodies[index];
+                if body.awake {
+                    work(body);
+                }
             }
+            return;
+        }
+        // `active` est trié et sans doublon : une seule traversée donne à chacun son emprunt.
+        let mut out: Vec<&mut Solid> = Vec::with_capacity(self.active.len());
+        let (mut rest, mut before) = (&mut self.bodies[..], 0);
+        for &index in &self.active {
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(index + 1 - before);
+            let body = &mut head[index - before];
+            if body.awake {
+                out.push(body);
+            }
+            (rest, before) = (tail, index + 1);
+        }
+        out.par_iter_mut().with_min_len(4).for_each(|body| work(body));
+    }
+
+    fn substep(&mut self, h: f32, world: &CollisionWorld, ground: Option<&HeightField>, gravity: f32) {
+        self.active.sort_unstable();
+        let homes: Vec<(usize, Case)> = self.active.iter().map(|&i| (i, case_of(self.bodies[i].position))).collect();
+        self.each_active(|body| body.integrate(h, world, gravity));
+        for (index, from) in homes {
+            self.refile(index, from);
         }
 
         // Ne comparer que les corps actifs à leurs voisins. Figer les paires avant
         // de résoudre les chocs évite de compter deux fois un corps juste réveillé.
-        self.pairs.clear();
-        for &id in &self.moved {
-            let i = id as usize;
+        let (mut pairs, mut close) = (std::mem::take(&mut self.pairs), std::mem::take(&mut self.nearby));
+        pairs.clear();
+        for &i in &self.active {
             let a = &self.bodies[i];
-            if !a.awake {
+            if !a.awake || self.solitary {
                 continue;
             }
-            for &j in &self.nearby {
+            self.around(a.position, a.radius + 1.0, &mut close);
+            for &j in &close {
                 let b = &self.bodies[j];
-                if (i < j || !b.awake) && a.near(b) {
-                    self.pairs.push((i.min(j), i.max(j)));
+                if i != j && (i < j || !b.awake) && a.near(b) {
+                    pairs.push((i.min(j), i.max(j)));
                 }
             }
         }
+        self.nearby = close;
 
         for _ in 0..SOLVER_PASSES {
-            for i in 0..self.moved.len() {
-                let index = self.moved[i] as usize;
-                if self.bodies[index].awake && self.solve_contacts(index, world, ground) {
-                    self.bodies[index].supported = true;
-                }
-            }
-            for pair in 0..self.pairs.len() {
-                let (i, j) = self.pairs[pair];
+            self.each_active(|body| body.solve_contacts(ground));
+            for &(i, j) in &pairs {
                 let (left, right) = self.bodies.split_at_mut(j);
                 let (a, b) = (&mut left[i], &mut right[0]);
                 let before = (a.awake, b.awake);
@@ -409,15 +656,14 @@ impl PhysicsWorld {
                 for (k, woke) in [(i, !before.0 && a.awake), (j, !before.1 && b.awake)] {
                     if woke {
                         self.wake_above(k);
-                        if !self.moved.contains(&(k as u32)) {
-                            self.moved.push(k as u32);
-                        }
+                        self.rouse(k);
                     }
                 }
             }
+            self.active.sort_unstable();
         }
-        for i in 0..self.moved.len() {
-            let index = self.moved[i] as usize;
+        self.pairs = pairs;
+        for index in self.active.clone() {
             if self.bodies[index].awake {
                 self.finish_step(index, h);
             }
@@ -469,49 +715,14 @@ impl PhysicsWorld {
         }
     }
 
-    fn integrate(&mut self, index: usize, dt: f32, world: &CollisionWorld) {
-        let body = &mut self.bodies[index];
-        body.supported = false;
-        body.velocity[2] -= self.gravity * dt;
-        let turn = |h| orthonormalise(&integrate_rotation(&body.rotation, body.spin, h));
-        let mut rotation = turn(dt);
-        let travel = scaled(body.velocity, dt);
-        let mut fraction = 1.0_f32;
-        // Un coin peut traverser entièrement une table entre deux poses. Balayer
-        // les coins rapides et les arrêter du bon côté, à portée du solveur.
-        let reach = CONTACT_RADIUS * 0.5;
-        let motion = dot(travel, travel).sqrt() + body.radius * dot(body.spin, body.spin).sqrt() * dt;
-        if motion > reach && world.body_count() != 0 {
-            for corner in body.local_corners() {
-                let offset = rotate(&body.rotation, corner);
-                let from = add(body.position, offset);
-                let delta = add(travel, sub(rotate(&rotation, corner), offset));
-                let len = dot(delta, delta).sqrt();
-                if len > reach && let Some(hit) = world.ray(from, scaled(delta, len.recip()), len) {
-                    fraction = fraction.min(((hit - reach) / len).max(0.0));
-                }
-            }
-            if fraction < 1.0 {
-                rotation = turn(dt * fraction);
-            }
-        }
-        body.position = add(body.position, scaled(travel, fraction));
-        body.rotation = rotation;
-
-        let linear = (1.0 - LINEAR_DAMPING * dt).max(0.0);
-        let angular = (1.0 - ANGULAR_DAMPING * dt).max(0.0);
-        for a in 0..3 {
-            body.velocity[a] *= linear;
-            body.spin[a] *= angular;
-        }
-    }
-
     fn finish_step(&mut self, index: usize, dt: f32) {
         let body = &mut self.bodies[index];
         // Passé sous le monde : le corps a traversé quelque chose, on le rend à sa pose d'origine
         // plutôt que de le laisser tomber pour l'éternité.
         if body.origin.0[2] - body.position[2] > FALL_LIMIT {
+            let from = case_of(body.position);
             (body.position, body.rotation) = body.origin;
+            self.refile(index, from);
             self.sleep(index);
             return;
         }
@@ -529,64 +740,6 @@ impl PhysicsWorld {
         }
     }
 
-    /// Une passe du solveur : contacts aux huit coins, impulsions, puis dégagement du plus profond.
-    ///
-    /// Deux coins à la même profondeur sur un plan forment un seul appui. Les traiter
-    /// l'un après l'autre donnait toujours le premier coup au même coin et faisait
-    /// basculer une pile de boîtes pourtant centrée. Pour le dégagement, garder
-    /// l'enfoncement maximal au lieu d'ajouter ceux des quatre coins d'une face.
-    fn solve_contacts(
-        &mut self,
-        index: usize,
-        world: &CollisionWorld,
-        ground: &HeightField,
-    ) -> bool {
-        let body = &self.bodies[index];
-        let corners = body.local_corners().map(|c| add(body.position, rotate(&body.rotation, c)));
-        let mut deepest: Option<([f32; 3], f32)> = None;
-        let mut touched = false;
-        let mut patch: Option<([f32; 3], f32, [f32; 3], f32)> = None;
-
-        for corner in corners {
-            let mut contacts: [Option<([f32; 3], f32)>; 2] = [None, None];
-            // Le relief d'abord : c'est le sol de la Mojave, celui que 80 % des objets touchent.
-            if let Some(height) = ground.height_at(corner[0], corner[1]) && corner[2] < height {
-                contacts[0] = Some((ground_normal(ground, corner), height - corner[2]));
-            }
-            // Puis le décor solide : planchers, tables, rochers — tout ce qui passe au-dessus.
-            contacts[1] = world.sphere_contact(corner, CONTACT_RADIUS);
-
-            for (normal, depth) in contacts.into_iter().flatten() {
-                touched |= normal[2] > 0.5;
-                if let Some((n, d, sum, count)) = &mut patch
-                    && dot(*n, normal) > 0.9999 && (*d - depth).abs() < 0.001
-                {
-                    *sum = add(*sum, corner);
-                    *count += 1.0;
-                } else {
-                    if let Some((n, _, sum, count)) = patch {
-                        contacts::respond(&mut self.bodies[index], None, scaled(sum, 1.0 / count), n);
-                    }
-                    patch = Some((normal, depth, corner, 1.0));
-                }
-                if deepest.is_none_or(|(_, d)| depth > d) {
-                    deepest = Some((normal, depth));
-                }
-            }
-        }
-
-        if let Some((n, _, sum, count)) = patch {
-            contacts::respond(&mut self.bodies[index], None, scaled(sum, 1.0 / count), n);
-        }
-        if let Some((normal, depth)) = deepest {
-            let body = &mut self.bodies[index];
-            for a in 0..3 {
-                body.position[a] += normal[a] * depth * CORRECTION;
-            }
-        }
-        touched
-    }
-
     fn sleep(&mut self, index: usize) {
         let body = &mut self.bodies[index];
         body.awake = false;
@@ -594,10 +747,124 @@ impl PhysicsWorld {
         body.supported = false;
         body.velocity = [0.0; 3];
         body.spin = [0.0; 3];
+        body.walls.clear();
     }
 }
 
 impl Solid {
+    fn integrate(&mut self, dt: f32, world: &CollisionWorld, gravity: f32) {
+        let body = self;
+        body.supported = false;
+        body.velocity[2] -= gravity * dt;
+        let turn = |h| orthonormalise(&integrate_rotation(&body.rotation, body.spin, h));
+        let mut rotation = turn(dt);
+        let travel = scaled(body.velocity, dt);
+        let mut fraction = 1.0_f32;
+        // Un coin peut traverser entièrement une table entre deux poses. Balayer
+        // les coins rapides et les arrêter du bon côté, à portée du solveur.
+        let reach = CONTACT_RADIUS * 0.5;
+        let far = dot(travel, travel).sqrt();
+        body.walls.gather(world, body.position, body.radius, far);
+        let motion = far + body.radius * dot(body.spin, body.spin).sqrt() * dt;
+        if motion > reach {
+            for corner in body.local_corners() {
+                let offset = rotate(&body.rotation, corner);
+                let from = add(body.position, offset);
+                let delta = add(travel, sub(rotate(&rotation, corner), offset));
+                let len = dot(delta, delta).sqrt();
+                if len > reach && let Some(hit) = body.walls.clear_way(from, add(from, delta)) {
+                    fraction = fraction.min((hit - reach / len).max(0.0));
+                }
+            }
+            if fraction < 1.0 {
+                rotation = turn(dt * fraction);
+            }
+        }
+        body.position = add(body.position, scaled(travel, fraction));
+        body.rotation = rotation;
+
+        let linear = (1.0 - LINEAR_DAMPING * dt).max(0.0);
+        let angular = (1.0 - ANGULAR_DAMPING * dt).max(0.0);
+        for a in 0..3 {
+            body.velocity[a] *= linear;
+            body.spin[a] *= angular;
+        }
+    }
+
+    /// Une passe du solveur : contacts avec le décor, impulsions, puis dégagement du plus profond.
+    ///
+    /// Deux coins à la même profondeur sur un plan forment un seul appui. Les traiter
+    /// l'un après l'autre donnait toujours le premier coup au même coin et faisait
+    /// basculer une pile de boîtes pourtant centrée. Pour le dégagement, garder
+    /// l'enfoncement maximal au lieu d'ajouter ceux des quatre coins d'une face.
+    fn solve_contacts(&mut self, ground: Option<&HeightField>) {
+        thread_local!(static TOUCHES: std::cell::RefCell<Vec<Touch>> = const { std::cell::RefCell::new(Vec::new()) });
+        TOUCHES.with_borrow_mut(|touches| {
+            self.touches(&self.walls, ground, touches);
+            let mut deepest: Option<([f32; 3], f32)> = None;
+            let mut patch: Option<([f32; 3], f32, [f32; 3], f32)> = None;
+            for &Touch { point, normal, depth } in touches.iter() {
+                self.supported |= normal[2] > 0.5;
+                if let Some((n, d, sum, count)) = &mut patch
+                    && dot(*n, normal) > 0.9999 && (*d - depth).abs() < 0.001
+                {
+                    *sum = add(*sum, point);
+                    *count += 1.0;
+                } else {
+                    if let Some((n, _, sum, count)) = patch {
+                        contacts::respond(self, None, scaled(sum, 1.0 / count), n);
+                    }
+                    patch = Some((normal, depth, point, 1.0));
+                }
+                if deepest.is_none_or(|(_, d)| depth > d) {
+                    deepest = Some((normal, depth));
+                }
+            }
+            if let Some((n, _, sum, count)) = patch {
+                contacts::respond(self, None, scaled(sum, 1.0 / count), n);
+            }
+            if let Some((normal, depth)) = deepest {
+                self.position = add(self.position, scaled(normal, depth * CORRECTION));
+            }
+        });
+    }
+
+    /// Où palper le décor : les huit coins, ou le tour des deux bouts d'un objet rond.
+    fn feelers(&self) -> impl Iterator<Item = [f32; 3]> {
+        const SIDES: usize = 10;
+        let (half, round) = (self.half, self.round);
+        let corners = self.local_corners();
+        (0..if round.is_some() { 2 * SIDES } else { 8 }).map(move |i| {
+            let Some(axis) = round else { return corners[i] };
+            let (sin, cos) = ((i / 2) as f32 * std::f32::consts::TAU / SIDES as f32).sin_cos();
+            let mut at = [0.0; 3];
+            at[axis] = if i % 2 == 0 { -half[axis] } else { half[axis] };
+            at[(axis + 1) % 3] = cos * half[(axis + 1) % 3];
+            at[(axis + 2) % 3] = sin * half[(axis + 2) % 3];
+            at
+        })
+    }
+
+    /// À quelle distance un rayon entre dans la boîte.
+    fn pierced_by(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+        let inward = |v: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|i| self.rotation[0][i] * v[0] + self.rotation[1][i] * v[1] + self.rotation[2][i] * v[2])
+        };
+        let (from, way) = (inward(sub(origin, self.position)), inward(direction));
+        let (mut enter, mut leave) = (0.0f32, f32::INFINITY);
+        for i in 0..3 {
+            if way[i].abs() < 1e-6 {
+                if from[i].abs() > self.half[i] {
+                    return None;
+                }
+                continue;
+            }
+            let (s, t) = ((-self.half[i] - from[i]) / way[i], (self.half[i] - from[i]) / way[i]);
+            (enter, leave) = (enter.max(s.min(t)), leave.min(s.max(t)));
+        }
+        (enter <= leave).then_some(enter)
+    }
+
     fn local_corners(&self) -> [[f32; 3]; 8] {
         std::array::from_fn(|i| {
             std::array::from_fn(|a| if i >> a & 1 == 0 { -self.half[a] } else { self.half[a] })
@@ -799,7 +1066,7 @@ mod tests {
             let vb = world.bodies[b as usize].velocity[2];
             assert!((va + 3.0 * vb - before).abs() < 0.01);
             assert!((va - vb + 0.4 * before).abs() < 0.01);
-            assert_eq!(world.moved(), &[a, b]);
+            assert_eq!(world.moved(), &[a.min(b), a.max(b)]);
         }
     }
 
@@ -971,8 +1238,8 @@ mod tests {
         for heights in [[5.0, 19.0, 32.0], [32.0, 19.0, 5.0]] {
             let mut world = PhysicsWorld::new(GRAVITY);
             let ids = heights.map(|z| crate_at(&mut world, z, 2.0));
-            for body in &mut world.bodies {
-                body.awake = true;
+            for &id in &ids {
+                world.rouse(id as usize);
             }
             let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
             let (walls, ground) = (CollisionWorld::default(), flat_ground());

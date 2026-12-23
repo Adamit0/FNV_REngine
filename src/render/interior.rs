@@ -28,6 +28,8 @@ use crate::formats::nif;
 use crate::game::activate::Reachables;
 use crate::game::collision::CollisionWorld;
 use crate::game::navigation::Navigation;
+use crate::game::physics::PhysicsWorld;
+use crate::game::player::Movement;
 use crate::game::script;
 use crate::game::sky::Atmosphere;
 use crate::game::terrain::HeightField;
@@ -35,6 +37,7 @@ use crate::render::texture::PreparedTexture;
 use crate::vfs::VirtualFileSystem;
 
 use super::camera::SceneLight;
+use super::debris::Debris;
 use super::fixtures::{self, Fixtures};
 use super::props::{self, Props};
 use super::shaders;
@@ -58,6 +61,9 @@ pub struct Mounted {
     /// Les murs et les meubles de cette pièce, et rien d'autre : le décor de la Mojave n'y a pas
     /// sa place, et l'y laisser ferait buter le joueur sur un rocher qui est ailleurs.
     pub collision: CollisionWorld,
+    /// Ses objets libres de bouger, et ce qui s'y brise.
+    pub physics: PhysicsWorld,
+    pub debris: Debris,
     /// Ses portes, ses coffres et ses interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
     /// Ce que les scripts y font paraître et disparaître.
@@ -126,6 +132,9 @@ pub struct Room {
     pierced: HashSet<String>,
     openables: HashMap<(String, usize), u32>,
     staged: props::Slots,
+    /// Ce qu'on peut ramasser, par modèle et par rang, et ce que le plugin pose comme décor.
+    portables: HashMap<(String, usize), u32>,
+    anchored: HashSet<(String, usize)>,
     mechanisms: HashMap<String, Arc<fixtures::Mechanism>>,
     people: PeopleStats,
     rigs: Option<world::Rigs>,
@@ -178,6 +187,8 @@ pub fn prepare(
     // les modèles, jamais les poses de l'un d'eux.
     let mut openables: HashMap<(String, usize), u32> = HashMap::new();
     let mut staged = props::Slots::new();
+    let mut portables: HashMap<(String, usize), u32> = HashMap::new();
+    let mut anchored: HashSet<(String, usize)> = HashSet::new();
     let mut on_head: HashSet<String> = HashSet::new();
     let mut people = PeopleStats::default();
 
@@ -190,8 +201,13 @@ pub fn prepare(
                 if fixtures::may_move(contents, reference.base_id) {
                     openables.insert((base.model.clone(), placements.len()), reference.form_id);
                 }
+                if contents.items.contains_key(&reference.base_id) {
+                    portables.insert((base.model.clone(), placements.len()), reference.form_id);
+                }
                 if contents.stage.is_movable(reference.form_id) {
                     staged.entry(base.model.clone()).or_default().push((placements.len(), reference.form_id));
+                } else if matches!(&base.kind, b"STAT" | b"SCOL") {
+                    anchored.insert((base.model.clone(), placements.len()));
                 }
                 placements.push((reference.position, reference.rotation, reference.scale));
             }
@@ -333,6 +349,8 @@ pub fn prepare(
         pierced,
         openables,
         staged,
+        portables,
+        anchored,
         mechanisms,
         people,
         rigs,
@@ -406,7 +424,7 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, on_head, detail, mut opaque_textures, pierced, openables, staged, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
+    let Room { cell, prepared, on_head, detail, mut opaque_textures, pierced, openables, staged, portables, anchored, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     let paths = prepared.iter().flat_map(|m| m.submeshes.iter()).filter_map(|s| s.material.diffuse.as_ref());
     reuse_opacity(&mut opaque_textures, paths, |key| renderer.textures.tint(key).map(|(_, alpha)| alpha));
@@ -425,15 +443,17 @@ pub fn install(
 
     // --- Décor solide ---
     //
-    // Tout est statique ici, y compris ce que le fichier Havok déclare libre de bouger : une
-    // bouteille sur un comptoir devient un obstacle plutôt qu'un corps simulé. C'est un manque
-    // assumé — la physique numérote ses corps pour un seul monde à la fois, et deux mondes montés
-    // ensemble se disputeraient ces numéros.
+    // Ce que le fichier Havok déclare libre de bouger l'est aussi : la bouteille du comptoir tombe
+    // quand on la bouscule. Les corps se numérotent ici depuis zéro, et la plage que le renderer leur
+    // réserve ensuite les sépare de ceux du dehors.
     let mut collision = CollisionWorld::default();
     let mut fixtures = Fixtures::default();
     let mut fixture_base: HashMap<&str, u32> = HashMap::new();
     let mut props = Props::default();
     let mut prop_handles: HashMap<&str, Vec<u32>> = HashMap::new();
+    let gravity = Movement::from_settings(contents).gravity;
+    let mut physics = PhysicsWorld::new(gravity);
+    let mut loose: HashMap<&str, Vec<u32>> = HashMap::new();
     for model in &prepared {
         if let Some(mechanism) = mechanisms.get(&model.path).filter(|m| m.parts() == model.submeshes.len()) {
             let shapes = Fixtures::shapes(mechanism, &mut collision);
@@ -451,6 +471,40 @@ pub fn install(
             }
             continue;
         }
+        let slot_of = |slot: usize| (model.path.clone(), slot);
+        let held = |slot: usize| anchored.contains(&slot_of(slot));
+        let slots = model.placements.len();
+        if let Some(motion) = model.collision.motion.filter(|motion| motion.dynamic && !(0..slots).all(held))
+            && let Some(bounds) = bounds_of(&model.submeshes)
+        {
+            let stuff = world::stuff_of(&model.path, &model.submeshes);
+            let shape = (0..slots)
+                .any(held)
+                .then(|| collision.add_shape(&model.collision.vertices, &model.collision.triangles))
+                .flatten();
+            let mut bodies = Vec::with_capacity(slots);
+            for (slot, &(position, rotation, scale)) in model.placements.iter().enumerate() {
+                let rotation = shaders::placement_rotation(rotation);
+                if held(slot) {
+                    if let Some(shape) = shape {
+                        collision.place(shape, position, rotation, scale);
+                    }
+                    bodies.push(props::FIXED);
+                    continue;
+                }
+                let body = physics.add(&motion, bounds, position, rotation, scale);
+                physics.describe(body, stuff.clone());
+                if let Some(&form) = portables.get(&slot_of(slot)) {
+                    reachables.bind_body(body, form);
+                }
+                bodies.push(body);
+            }
+            for &(slot, form) in staged.get(&model.path).into_iter().flatten() {
+                props.loose(form, bodies[slot]);
+            }
+            loose.insert(&model.path, bodies);
+            continue;
+        }
         let solids: Option<Vec<u32>> = collision
             .add_shape(&model.collision.vertices, &model.collision.triangles)
             .map(|shape| {
@@ -466,6 +520,12 @@ pub fn install(
         }
     }
     stats.solid_bodies = collision.body_count();
+    physics.number_from(renderer.claim_bodies(physics.body_count() as u32));
+    for (path, bodies) in loose {
+        let handle = |body: u32| if body == props::FIXED { body } else { physics.handle(body) };
+        prop_handles.insert(path, bodies.into_iter().map(handle).collect());
+    }
+    let debris = Debris::reserve(renderer, location, gravity);
 
     // --- Lots ---
     //
@@ -667,6 +727,8 @@ pub fn install(
         relief,
         name,
         collision,
+        physics,
+        debris,
         fixtures,
         props,
         reachables,
@@ -676,6 +738,14 @@ pub fn install(
         seam,
         openings,
         cast,
+    })
+}
+
+/// La boîte d'un modèle visible.
+fn bounds_of(submeshes: &[nif::NifSubMesh]) -> Option<([f32; 3], [f32; 3])> {
+    submeshes.iter().flat_map(|sub| &sub.positions).fold(None, |bounds, p| {
+        let (low, high) = bounds.unwrap_or((*p, *p));
+        Some((std::array::from_fn(|a| low[a].min(p[a])), std::array::from_fn(|a| high[a].max(p[a]))))
     })
 }
 

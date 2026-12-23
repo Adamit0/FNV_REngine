@@ -532,6 +532,7 @@ impl App {
                 self.scene.machine.hit(other, player, form);
             }
             self.show_impact(if shot < 2 { form } else { 0 }, from, astray, &struck);
+            self.knock_at(&struck, from, astray, form);
         }
         self.apply_script_effects();
         true

@@ -296,6 +296,11 @@ impl Reachables {
         self.items[*self.by_form.get(&form)? as usize].body
     }
 
+    /// Et la physique, qui trouve un corps sur le chemin d'une balle, veut savoir ce que c'est.
+    pub fn form_of(&self, body: u32) -> Option<u32> {
+        self.by_body.get(&body).map(|&index| self.items[index as usize].item.form)
+    }
+
     /// Seuls les objets qui franchissent un bord de case demandent de retoucher la grille.
     pub fn move_body(&mut self, body: u32, centre: [f32; 3]) {
         let Some(&index) = self.by_body.get(&body) else { return };

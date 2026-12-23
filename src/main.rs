@@ -66,6 +66,7 @@ mod brawl;
 mod chatter;
 mod commute;
 mod arms;
+mod breakage;
 mod corpses;
 mod death;
 mod flight;
@@ -641,6 +642,8 @@ struct Scene {
     collision: CollisionWorld,
     /// Les objets libres de bouger, et le solveur qui les fait tomber quand on les bouscule.
     physics: PhysicsWorld,
+    /// Ce qui s'y est brisé.
+    debris: render::debris::Debris,
     /// Les portes, les couvercles et les leviers du dehors.
     fixtures: render::fixtures::Fixtures,
     /// Ce que les scripts y font paraître et disparaître.
@@ -864,6 +867,7 @@ fn load_scene(
                         heights: loaded.heights,
                         collision: loaded.collision,
                         physics: loaded.physics,
+                        debris: loaded.debris,
                         fixtures: loaded.fixtures,
                         props: loaded.props,
                         movement: loaded.movement,
@@ -1702,6 +1706,8 @@ struct App {
     reminders: Reminders,
     /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
     hidden: HashSet<u32>,
+    /// Les modèles déjà lus pour être mis en morceaux.
+    broken: breakage::Broken,
     /// Lieux visités ou révélés par les quêtes, propres à cette partie.
     discoveries: game::pipboy::maps::Discoveries,
     /// Un script peut retirer les commandes au joueur, le temps d'une scène.
@@ -1804,6 +1810,7 @@ impl App {
             notice_mood: Default::default(),
             reminders: Reminders::default(),
             hidden: HashSet::new(),
+            broken: Default::default(),
             discoveries: Default::default(),
             controls_allowed: true,
             unapplied: HashSet::new(),
@@ -3046,11 +3053,10 @@ impl App {
         let location = self.scene.interiors.get(&self.scene.here).map_or(0, |m| m.location);
         if let Some(renderer) = self.renderer.as_mut() {
             let mut erased = renderer.hide_at(position, location);
-            if self.scene.here == 0 {
-                if let Some(body) = self.scene.physics.retire_at(position) {
-                    renderer.hide_body(body);
-                    erased += 1;
-                }
+            let physics = self.scene.loose_mut();
+            if let Some(body) = physics.retire_at(position) {
+                renderer.hide_body(physics.handle(body));
+                erased += 1;
             }
             if erased == 0 {
                 println!("[Jeu] 0x{form:08X} ramassé, mais aucune instance à cette position.");
@@ -4113,19 +4119,10 @@ impl App {
                     false => std::array::from_fn(|a| (feet[a] - self.last_feet[a]) / dt),
                 },
             };
-            // Les corps libres et les habitants animés sont ceux du dehors. Sous un toit, les
-            // laisser tourner les ferait vivre à des coordonnées qui ne sont plus les leurs : les
-            // repères des cellules closes recouvrent celui de la Mojave, et le tonneau qu'on
-            // pousserait alors est à trois kilomètres de là.
+            // Seul vit l'endroit où l'on est. Les repères des cellules closes recouvrent celui de la
+            // Mojave, et le tonneau qu'on pousserait dehors depuis le saloon est à trois kilomètres.
+            self.scene.tick_loose(renderer, walker, dt);
             if self.scene.here == 0 {
-                self.scene.physics.step(dt, walker, &self.scene.collision, &self.scene.heights);
-                for &body in self.scene.physics.moved() {
-                    let pose = self.scene.physics.model_matrix(body);
-                    let bounds = self.scene.physics.bounding_sphere(body);
-                    self.scene.reachables.move_body(body, bounds.0);
-                    renderer.move_body(body, pose, bounds);
-                }
-
                 // Les habitants proches respirent et vaquent, comme la physique ne réveille que
                 // les corps proches : c'est la même borne, et pour la même raison. L'heure de jeu
                 // décide de qui est de service — les paquets d'IA du plugin ont des horaires.

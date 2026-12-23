@@ -51,7 +51,7 @@ use crate::game::player::Movement;
 use crate::game::script::{self, Limp};
 use crate::game::sky::Sky;
 use crate::game::collision::CollisionWorld;
-use crate::game::physics::PhysicsWorld;
+use crate::game::physics::{PhysicsWorld, Stuff};
 use crate::game::terrain::HeightField;
 use crate::render::particles;
 use crate::render::texture::{self, PreparedTexture};
@@ -3054,6 +3054,11 @@ impl PreparedModel {
     }
 }
 
+/// De quoi est fait un modèle libre de bouger.
+pub(super) fn stuff_of(path: &str, submeshes: &[NifSubMesh]) -> Stuff {
+    Stuff { model: path.into(), matters: submeshes.iter().fold(0, |all, sub| all | sub.material.matters) }
+}
+
 /// Tout ce qu'un chargement de zone produit, au-delà des lots envoyés au renderer.
 pub struct LoadedWorld {
     pub stats: WorldStats,
@@ -3063,6 +3068,8 @@ pub struct LoadedWorld {
     pub collision: CollisionWorld,
     /// Les objets libres de bouger, tous endormis à la pose que le plugin leur a donnée.
     pub physics: PhysicsWorld,
+    /// Ce qui s'y brise.
+    pub debris: super::debris::Debris,
     /// Les portes, coffres et interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
     /// Ce que les scripts font paraître et disparaître.
@@ -3523,6 +3530,7 @@ pub fn load_world(
         if let (Some(motion), Some(bounds)) = (model.collision.motion, model.bounds()) {
             let held = |slot: usize| anchored.contains(&(model.path.as_str(), slot));
             if motion.dynamic && !(0..model.placements.len()).all(held) {
+                let stuff = stuff_of(&model.path, &model.submeshes);
                 // Le même modèle peut servir aux deux : le tonneau qui roule et celui d'une pile.
                 let shape = (0..model.placements.len())
                     .any(held)
@@ -3543,6 +3551,7 @@ pub fn load_world(
                                 return props::FIXED;
                             }
                             let body = physics.add(&motion, bounds, position, rotation, scale);
+                            physics.describe(body, stuff.clone());
                             if let Some(&form) = portables.get(&(model.path.as_str(), slot)) {
                                 reachables.bind_body(body, form);
                             }
@@ -4395,6 +4404,7 @@ pub fn load_world(
         cast
     });
 
+    let debris = super::debris::Debris::reserve(renderer, 0, Movement::from_settings(&contents).gravity);
     renderer.finalize_scene();
     if stats.particle_systems > 0 {
         println!(
@@ -4537,6 +4547,7 @@ pub fn load_world(
         heights,
         collision,
         physics,
+        debris,
         fixtures,
         props,
         movement,

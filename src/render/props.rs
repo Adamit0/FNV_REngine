@@ -42,8 +42,7 @@ pub struct Set<'a> {
     pub renderer: &'a mut Renderer,
     pub collision: &'a mut CollisionWorld,
     pub fixtures: &'a mut Fixtures,
-    /// Les corps libres, qui n'existent que dehors.
-    pub physics: Option<&'a mut PhysicsWorld>,
+    pub physics: &'a mut PhysicsWorld,
 }
 
 /// Tous les accessoires d'un lieu.
@@ -127,12 +126,12 @@ impl Prop {
                 }
             }
             Means::Loose(body) => {
-                let Some(physics) = set.physics.as_deref_mut() else { return };
+                let physics = &mut *set.physics;
                 physics.set_present(body, visible);
-                let model = physics.model_matrix(body);
+                let (model, handle) = (physics.model_matrix(body), physics.handle(body));
                 match visible {
-                    true => set.renderer.move_body(body, model, physics.bounding_sphere(body)),
-                    false => vanish(set.renderer, body, model[3]),
+                    true => set.renderer.move_body(handle, model, physics.bounding_sphere(body)),
+                    false => vanish(set.renderer, handle, model[3]),
                 }
             }
             Means::Fixture => set.fixtures.set_present(form, visible, set.renderer, set.collision),
