@@ -67,8 +67,8 @@ impl Machine {
     ///
     /// Rend le nombre de balles ajoutées.
     pub fn reload(&mut self) -> u32 {
-        let Some(&(_, ammo, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
-        if ammo == 0 {
+        let Some(&(kind, ammo, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
+        if kind == 13 || ammo == 0 {
             return 0;
         }
         let held = self.player.inventory.get(&ammo).copied().unwrap_or(0).max(0) as u32;
@@ -78,6 +78,24 @@ impl Machine {
             self.player.clip += wanted;
         }
         wanted
+    }
+
+    /// Les lances et les couteaux de jet (type 13) sont leur propre munition.
+    pub fn throws_left(&self, form: u32) -> u32 {
+        self.player.inventory.get(&form).copied().unwrap_or(0).max(0) as u32
+    }
+
+    /// Au lâcher, même un raté coûte une arme. La main se vide au dernier exemplaire.
+    /// Hors V.A.T.S., le lancer ne coûte aucun PA.
+    pub fn throw_weapon(&mut self, form: u32, cost: f32) -> bool {
+        if self.player.weapon != form || !self.player.weapon_out
+            || !self.weapon_specs.get(&form).is_some_and(|s| s.0 == 13)
+            || self.throws_left(form) == 0 || (cost != 0. && !self.spend_ap(cost))
+        {
+            return false;
+        }
+        self.give(form, -1);
+        true
     }
 
     /// Consomme `count` balles du chargeur. Rend `false` s'il n'y en a pas assez.
@@ -100,13 +118,22 @@ impl Machine {
 
     /// Le même, plus fort : `force` multiplie les dégâts avant l'armure. C'est un coup puissant.
     pub fn hit_with(&mut self, target: u32, attacker: u32, weapon: u32, force: f32) -> f32 {
+        self.weapon_hit(target, attacker, weapon, force, false)
+    }
+
+    /// Le bonus du V.A.T.S. ne s'applique qu'à la cible du tir accepté.
+    pub fn vats_hit(&mut self, target: u32, weapon: u32) -> f32 {
+        self.weapon_hit(target, self.player_form, weapon, 1., true)
+    }
+
+    fn weapon_hit(&mut self, target: u32, attacker: u32, weapon: u32, force: f32, vats: bool) -> f32 {
         if !self.can_target(target) {
             return 0.;
         }
         self.budget = self.budget.max(1);
         self.fire_matching(target, Event::OnHit, attacker, attacker);
         self.fire_matching(target, Event::OnHitWith, weapon, attacker);
-        self.apply_impact(target, attacker, weapon, force)
+        self.apply_impact(target, attacker, weapon, force, vats)
     }
 
     /// `GetWeaponAnimType` : 1 pour les poings, 4 pour un pistolet. C'est le type du record, plus un.

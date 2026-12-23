@@ -4,6 +4,7 @@
 //! Comme dans le jeu, la vue se tourne vers la cible et se resserre sur elle. Les chances, elles,
 //! restent celles qu'on avait d'où l'on se tenait en ouvrant.
 
+use crate::game::vats::flight::Flight;
 use crate::game::vats::{self, Action, Aim, Limb, Outcome, Refusal, Selection, Target};
 use crate::playback::Playback;
 use crate::render::camera::vec3_dot;
@@ -171,6 +172,9 @@ impl App {
         });
 
         let aim = Aim::new(&data, &mut self.scene.machine, &self.current.skills);
+        let form = vats::in_hand(&self.scene.machine);
+        let flight = Flight::for_weapon(&data, &mut self.scene.machine, form, self.scene.movement.gravity);
+        let hand = self.chest();
         let mut targets = Vec::new();
         for (form, name, bones) in poses {
             let mut limbs = Vec::new();
@@ -178,7 +182,12 @@ impl App {
             let apart = aim.as_ref().and_then(|a| a.reach).map(|_| self.apart(form));
             for (part, position) in bones {
                 let Some(distance) = self.visible_distance(eye, position) else { continue };
-                let chance = aim.as_ref().map(|a| a.estimate(&mut self.scene.machine, form, part, apart.unwrap_or(distance)));
+                let chance = aim.as_ref().map(|a| {
+                    if flight.is_some() && self.vats_line(form, hand, Some(position), flight).is_none() {
+                        return 0;
+                    }
+                    a.estimate(&mut self.scene.machine, form, part, apart.unwrap_or(distance))
+                });
                 let condition = self.scene.machine.limb(form, u32::from(part.value)) / 100.;
                 limbs.push(Limb { name: part.name.clone(), kind: part.kind, world: position, point: [0.5; 2], chance, condition });
             }
@@ -206,16 +215,37 @@ impl App {
         }
     }
 
+    /// Entre le choix et chaque départ, la cible peut s'être abritée. Repartir du tireur,
+    /// même si la caméra du ralenti voit encore le membre de l'autre côté du mur.
+    pub(crate) fn vats_line(
+        &self, form: u32, from: [f32; 3], limb: Option<[f32; 3]>, flight: Option<Flight>,
+    ) -> Option<[f32; 3]> {
+        if self.hidden.contains(&form) {
+            return None;
+        }
+        limb.filter(|&at| match flight {
+            None => self.visible_distance(from, at).is_some(),
+            Some(flight) => flight.clear(from, at, |a, b, last| {
+                self.clear_distance(a, b, if last { 1. } else { 0. }).is_some()
+            }),
+        })
+    }
+
     /// Comme un tir, le rayon s'arrête au premier mur ou à la première crête.
     /// Une tête qui dépasse ne donne pas accès au reste du corps.
     fn visible_distance(&self, eye: [f32; 3], position: [f32; 3]) -> Option<f32> {
+        self.clear_distance(eye, position, 1.)
+    }
+
+    // Une unité de marge devant l'os, aucune entre deux segments d'une trajectoire.
+    fn clear_distance(&self, eye: [f32; 3], position: [f32; 3], margin: f32) -> Option<f32> {
         let delta = std::array::from_fn(|i| position[i] - eye[i]);
         let distance = vec3_dot(delta, delta).sqrt();
-        if !distance.is_finite() || distance <= 1. {
+        if !distance.is_finite() || distance <= margin {
             return None;
         }
         let direction = delta.map(|v| v / distance);
-        self.scene.solid().ray_surface(eye, direction, distance - 1., self.scene.relief()).is_none().then_some(distance)
+        self.scene.solid().ray_surface(eye, direction, distance - margin, self.scene.relief()).is_none().then_some(distance)
     }
 
     pub(crate) fn open_vats(&mut self) {
@@ -290,7 +320,7 @@ impl App {
                     Refusal::LowPoints => format!("{} {}", text("sStatsAP", "PA"), text("sVATSMessageLowAP", "Limités").to_lowercase()),
                     Refusal::NoAmmo => text("sVATSMessageNoAmmo", "Vous n'avez pas assez de munitions."),
                     Refusal::NoChance => text("sVATSMessageZeroChance", "Aucune chance de frapper."),
-                    Refusal::NoGun => "les armes de jet ne s'y utilisent pas encore".into(),
+                    Refusal::NoGun => "cette arme ne se vise pas dans le V.A.T.S.".into(),
                 };
                 self.console.print(format!("V.A.T.S. — {reason}"));
             }
@@ -326,7 +356,8 @@ impl App {
         let feet = self.player.feet;
         let heart = view.current().0.heart();
         let yaw = (heart[1] - feet[1]).atan2(heart[0] - feet[0]);
-        self.playback = Some(Playback::new(view.take_queue(), yaw, pause));
+        let weapon = vats::in_hand(&self.scene.machine);
+        self.playback = Some(Playback::new(view.take_queue(), weapon, yaw, pause));
     }
 
     /// Le clic gauche attaque le membre visé, comme la gâchette de la manette.
@@ -361,18 +392,60 @@ impl App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cover_is_checked_for_each_bone() {
-        let mut app = App::new(crate::Options::default());
+    fn cover(app: &mut App) {
         let wall = &mut app.scene.collision;
         let vertices = [[0., -50., 0.], [0., 50., 0.], [0., 50., 80.], [0., -50., 80.]];
         let id = wall.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3]]).unwrap();
         wall.place(id, [100., 0., 0.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], 1.);
+    }
+
+    #[test]
+    fn cover_is_checked_for_each_bone() {
+        let mut app = App::new(crate::Options::default());
+        cover(&mut app);
         let eye = [0., 0., 60.];
         assert_eq!(app.visible_distance(eye, eye), None);
         assert_eq!(app.visible_distance(eye, [50., 0., 60.]), Some(50.));
         assert_eq!(app.visible_distance(eye, [200., 0., 60.]), None);
         assert!(app.visible_distance(eye, [200., 0., 130.]).is_some());
+    }
+
+    #[test]
+    fn the_shooter_must_still_see_the_chosen_bone_at_release() {
+        let mut app = App::new(crate::Options::default());
+        let from = [0., 0., 60.];
+        let bone = Some([200., 0., 60.]);
+        assert_eq!(app.vats_line(1, from, bone, None), bone);
+        assert_eq!(app.vats_line(1, from, None, None), None, "perdre l'os ne vise pas le torse");
+        app.hidden.insert(1);
+        assert_eq!(app.vats_line(1, from, bone, None), None);
+        app.hidden.remove(&1);
+
+        cover(&mut app);
+        assert_eq!(app.vats_line(1, from, bone, None), None);
+        assert_eq!(app.vats_line(1, [150., 0., 60.], bone, None), bone, "depuis la caméra");
+        let head = Some([200., 0., 130.]);
+        assert_eq!(app.vats_line(1, from, head, None), head);
+    }
+
+    #[test]
+    fn a_visible_bone_under_a_roof_can_be_out_of_reach_for_a_knife() {
+        use crate::formats::esm::{EsmContents, Projectile, Weapon};
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, Weapon { anim_type: 13, projectile: 4, ..Default::default() });
+        data.projectiles.insert(4, Projectile { speed: 100., gravity: 1., range: 500. });
+        let toss = Flight::for_weapon(&data, &mut app.scene.machine, 1, 100.).unwrap();
+        let from = [0., 0., 60.];
+        let to = Some([100., 0., 60.]);
+        assert_eq!(app.vats_line(2, from, to, Some(toss)), to);
+        // À la limite de portée le sommet est à 85, au-dessus du plafond à 80.
+        let roof = &mut app.scene.collision;
+        let vertices = [[0., -50., 0.], [0., 50., 0.], [100., 50., 0.], [100., -50., 0.]];
+        let id = roof.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        roof.place(id, [0., 0., 80.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], 1.);
+        assert_eq!(app.vats_line(2, from, to, None), to);
+        assert_eq!(app.vats_line(2, from, to, Some(toss)), None);
     }
 
     #[test]
