@@ -1061,6 +1061,11 @@ impl Animator {
         self.out || self.action.is_some()
     }
 
+    /// Ce qu'il a en main tire : le corps le pointe sur la cible.
+    pub fn points(&self) -> bool {
+        self.holding() && self.stance.shoots()
+    }
+
     /// Le groupe joué en ce moment.
     pub fn group(&self) -> Group {
         self.current.group

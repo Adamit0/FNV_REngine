@@ -14,12 +14,18 @@ impl Cast {
             return;
         }
         let Cast { crowd, poises, .. } = self;
-        crowd.on_stage().to_vec().into_par_iter().map(|person| {
+        let mut feels = vec![None; poises.len()];
+        for &person in crowd.on_stage() {
             let who = &crowd.people()[person];
             let near = (0..3).map(|a| (who.position[a] - eye[a]).powi(2)).sum::<f32>() < NEARBY * NEARBY;
             let up = who.presence == people::Presence::Here && who.sitting.is_none();
-            (person, (near && up).then(|| poises[person].felt(around, who.position)))
-        }).collect::<Vec<_>>().into_iter().for_each(|(person, found)| poises[person].ground(found));
+            feels[person] = Some((near && up).then_some(who.position));
+        }
+        poises.par_iter_mut().zip(feels).with_min_len(64).for_each(|(poise, feels)| match feels {
+            Some(Some(feet)) => poise.feel(around, feet),
+            Some(None) => poise.ground(None),
+            None => {}
+        });
     }
 
     /// Corrige la pose d'un habitant.
@@ -43,6 +49,14 @@ impl Cast {
         self.poises.get_mut(person)
     }
 
+    /// De combien il est dessiné plus bas que sa position : voir [`Poise::sag`].
+    pub fn sag(&self, reference: u32) -> f32 {
+        match self.resident(reference).filter(|_| self.lively) {
+            Some(person) => self.poises[person].sag(),
+            None => 0.0,
+        }
+    }
+
     /// Un coup l'ébranle : voir [`Poise::jolt`].
     pub fn jolt(&mut self, reference: u32, point: [f32; 3], direction: [f32; 3], strength: f32) {
         if let Some(poise) = self.poise_of(reference) {
@@ -57,8 +71,12 @@ impl Cast {
         }
     }
 
-    /// Il vise ce point : à redire à chaque image.
+    /// Il vise ce point : à redire à chaque image. Le combat vise un habitant à la taille, d'où il juge si
+    /// la vue est libre ; le canon, lui, se pointe sur la poitrine. Le joueur est déjà visé là.
     pub(super) fn aim(&mut self, reference: u32, point: [f32; 3]) {
+        const CHEST: f32 = 28.0;
+        let someone = self.crowd.people().iter().any(|who| (who.position[0] - point[0]).hypot(who.position[1] - point[1]) < 1.0);
+        let point = [point[0], point[1], point[2] + if someone { CHEST } else { 0.0 }];
         if let Some(poise) = self.poise_of(reference) {
             poise.aim_at(point);
         }

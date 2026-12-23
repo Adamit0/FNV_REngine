@@ -31,7 +31,7 @@ const SCIENCE: usize = 8;
 const DOOR_REACH: f32 = 110.0;
 const DOOR_CLEAR: f32 = 190.0;
 /// La hauteur d'une poignée : un mètre.
-const HANDLE: f32 = 70.0;
+pub(crate) const HANDLE: f32 = 70.0;
 /// Les habitants plus loin du joueur ne poussent pas les portes : on ne le verrait pas.
 const DOOR_WITNESS: f32 = 4_000.0;
 

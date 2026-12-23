@@ -486,6 +486,14 @@ impl App {
             if reference == spared || hidden.contains(&reference) || !self.scene.machine.can_target(reference) {
                 continue;
             }
+            // Le corps se tient là où il est dessiné, à hauteur de marche près ; on ne le cherche que pour
+            // ceux que le rayon frôle.
+            const LOOSE: f32 = 40.0;
+            let around = [feet[0], feet[1], feet[2] - LOOSE];
+            if hits_upright(eye, direction, around, BODY_RADIUS, BODY_HEIGHT + 2.0 * LOOSE).is_none() {
+                continue;
+            }
+            let feet = [feet[0], feet[1], feet[2] - self.scene.cast_seen().map_or(0.0, |cast| cast.sag(reference))];
             if let Some(distance) = hits_upright(eye, direction, feet, BODY_RADIUS, BODY_HEIGHT) {
                 if distance <= range && best.is_none_or(|(d, _)| distance < d) {
                     best = Some((distance, reference));

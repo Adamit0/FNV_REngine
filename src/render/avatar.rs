@@ -18,7 +18,7 @@ use crate::brawl::Lunge;
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
-use crate::game::poise::{ARMED, Bearing, Poise, RELAXED};
+use crate::game::poise::{ARMED, Bearing, GUARDED, Poise, RELAXED};
 use crate::game::ragdoll::{Doll, Surroundings};
 use crate::vfs::VirtualFileSystem;
 
@@ -320,8 +320,7 @@ impl Avatar {
 
     /// Sonde le sol sous ses pieds.
     pub fn feel(&mut self, feet: [f32; 3], around: Surroundings) {
-        let found = self.poise.felt(around, feet);
-        self.poise.ground(Some(found));
+        self.poise.feel(around, feet);
     }
 
     /// Le corps vient d'être tourné d'un coup : ne pas le faire pivoter sur place.
@@ -451,7 +450,11 @@ impl Avatar {
             && let Some(anatomy) = rig.anatomy.as_ref()
         {
             let armed = animator.holding();
-            let shares = if armed { ARMED } else { RELAXED };
+            let shares = match armed {
+                true if animator.points() => ARMED,
+                true => GUARDED,
+                false => RELAXED,
+            };
             anatomy.turn_gaze(&mut world, self.gaze, [1.0, 0.0, 0.0], shares);
             self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: true, armed }, elapsed);
         }

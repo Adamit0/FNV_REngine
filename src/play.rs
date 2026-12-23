@@ -1035,11 +1035,7 @@ impl App {
 
     /// Les habitants animés de la pièce, par référence.
     pub(crate) fn residents(&self) -> Vec<(u32, [f32; 3])> {
-        let cast = match self.scene.here {
-            0 => self.scene.cast.as_ref(),
-            cell => self.scene.interiors.get(&cell).and_then(|m| m.cast.as_ref()),
-        };
-        cast.map(|c| c.residents()).unwrap_or_default()
+        self.scene.cast_seen().map(|c| c.residents()).unwrap_or_default()
     }
 
     /// Réévalue les paquets d'un personnage, comme `EVP` : le premier dont les conditions

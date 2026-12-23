@@ -39,7 +39,7 @@ use crate::formats::esm::{self, CELL_SIZE, LAND_GRID};
 use crate::audio::Emitter;
 use crate::formats::ini;
 use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
-use crate::game::poise::{ARMED, Anatomy, Poise, RELAXED};
+use crate::game::poise::{ARMED, Anatomy, GUARDED, Poise, RELAXED};
 use crate::game::activate::{Activatable, Leaf, Reachables};
 use crate::game::{animation, animator};
 use crate::game::navigation;
@@ -1576,7 +1576,19 @@ impl Cast {
                     let watched = self.repertoire.gazes.get(&who.reference).copied().or_else(|| who.company());
                     let aim = watched.and_then(|at| self.head_position(at)).or_else(|| poises[person].aim());
                     let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
-                    self.glance(&mut gazes[person], &mut world, person, aim.unwrap_or(eye), held);
+                    let mut mark = aim.unwrap_or(eye);
+                    if self.lively {
+                        // Le sol l'a peut-être descendu, et une arme se lève depuis l'épaule, pas depuis
+                        // les yeux : c'est de là que se mesure l'angle.
+                        let poise = &poises[person];
+                        mark[2] += poise.sag();
+                        if let Some(point) = poise.aim().filter(|&point| Some(point) == aim)
+                            && let Some(anatomy) = rig.anatomy.as_ref()
+                        {
+                            mark[2] = point[2] + poise.sag() + anatomy.eyes_over_shoulders(&world) * who.scale;
+                        }
+                    }
+                    self.glance(&mut gazes[person], &mut world, person, mark, held);
                 }
                 self.enliven(&mut poises[person], person, &matrix, &mut world);
                 if world.len() == rig.skeleton.bones.len() {
@@ -1735,11 +1747,12 @@ impl Cast {
         // Améliorées, les animations font tourner le buste aussi. Arme en main, il garde le cap et ne
         // fait que se lever ou se baisser vers la cible, et l'arme avec lui.
         if let Some(anatomy) = self.rig.anatomy.as_ref().filter(|_| self.lively) {
-            let armed = self.animators.get(person).is_some_and(|(animator, _)| animator.holding());
-            let shares = match (armed, who.sitting) {
-                (true, _) => ARMED,
-                (false, None) => RELAXED,
-                (false, Some(_)) => [[0.08, 0.22, 0.7], [0.0, 0.3, 0.7]],
+            let animator = self.animators.get(person).map(|(animator, _)| animator);
+            let shares = match (animator, who.sitting) {
+                (Some(a), _) if a.points() => ARMED,
+                (Some(a), _) if a.holding() => GUARDED,
+                (_, None) => RELAXED,
+                (_, Some(_)) => [[0.08, 0.22, 0.7], [0.0, 0.3, 0.7]],
             };
             return anatomy.turn_gaze(world, [turn, pitch], right, shares);
         }

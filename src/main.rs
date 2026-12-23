@@ -724,6 +724,14 @@ impl Scene {
         }
     }
 
+    /// Les habitants d'ici, sans y toucher.
+    fn cast_seen(&self) -> Option<&render::world::Cast> {
+        match self.here {
+            0 => self.cast.as_ref(),
+            cell => self.interiors.get(&cell).and_then(|mounted| mounted.cast.as_ref()),
+        }
+    }
+
     fn cast_here(&mut self) -> Option<&mut render::world::Cast> {
         self.cast_of(self.here)
     }

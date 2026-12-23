@@ -50,8 +50,11 @@ const ANKLE: f32 = 0.5;
 /// Ce que prennent du regard le buste, le cou et la tête, en lacet puis en tangage. Dans ces squelettes
 /// les clavicules pendent au cou : ce qu'il prend, les épaules et les bras le suivent.
 pub const RELAXED: [[f32; 3]; 2] = [[0.16, 0.2, 0.64], [0.15, 0.25, 0.6]];
-/// Arme en main, elle garde le cap du corps, et se lève exactement comme le regard.
+/// Une arme à feu en main garde le cap du corps, et se lève exactement comme le regard.
 pub const ARMED: [[f32; 3]; 2] = [[0.0, 0.15, 0.85], [0.8, 0.2, 0.0]];
+/// En garde, seule la tête suit : le dos est déjà penché, et le plier vers le torse d'en face cassait
+/// les gens en deux.
+pub const GUARDED: [[f32; 3]; 2] = [[0.0, 0.15, 0.85], [0.0, 0.2, 0.8]];
 
 /// Le geste de la main : aller, tenir, revenir, en secondes.
 const REACH: [f32; 3] = [0.16, 0.14, 0.32];
@@ -111,6 +114,12 @@ impl Anatomy {
         (upright && !anatomy.spine.is_empty()).then_some(Anatomy { ankle, ..anatomy })
     }
 
+    /// La tête au-dessus des épaules, dans cette pose.
+    pub fn eyes_over_shoulders(&self, world: &[NifTransform]) -> f32 {
+        let height = |branch: &Branch| world[branch[0]].translation[2];
+        height(&self.head) - 0.5 * (height(&self.arms[0].upper) + height(&self.arms[1].upper))
+    }
+
     /// Tourne et lève le regard. `shares` : ce qu'en prennent le buste, le cou et la tête, pour le lacet
     /// puis pour le tangage ; chaque trio vaut un. `right` est la droite du corps.
     pub fn turn_gaze(&self, world: &mut [NifTransform], [turn, pitch]: [f32; 2], right: V3, shares: [[f32; 3]; 2]) {
@@ -160,8 +169,11 @@ pub type Ground = [Option<(f32, V3)>; 2];
 struct Sole {
     /// Où il était à la dernière image, dans le monde : c'est là qu'on sonde.
     at: V3,
-    /// Le sol sous lui.
+    /// Le sol sous lui, et d'où on l'a sondé : un pied qui ne bouge pas n'a rien à redemander.
     found: Option<(f32, V3)>,
+    from: V3,
+    /// Images écoulées depuis ce sondage.
+    age: u8,
     /// Sa hauteur au-dessus du plan des pieds, et sa pente, adoucies.
     height: f32,
     normal: V3,
@@ -169,7 +181,7 @@ struct Sole {
 
 impl Default for Sole {
     fn default() -> Self {
-        Sole { at: [0.0; 3], found: None, height: 0.0, normal: UP }
+        Sole { at: [0.0; 3], found: None, from: [f32::MAX; 3], age: 0, height: 0.0, normal: UP }
     }
 }
 
@@ -241,6 +253,11 @@ impl Poise {
         self.reach = Some(Reach { point, right, time: 0.0 });
     }
 
+    /// De combien il se tient plus bas que sa position, en unités du monde : ce que le sol lui a pris.
+    pub fn sag(&self) -> f32 {
+        -self.hips * self.afoot
+    }
+
     /// Il tient ce point en joue.
     pub fn aim_at(&mut self, point: V3) {
         self.aim = Some((point, 0.0));
@@ -250,24 +267,32 @@ impl Poise {
         self.aim.map(|(point, _)| point)
     }
 
-    /// Cherche le sol sous chaque pied : sa hauteur et sa pente.
-    pub fn felt(&self, around: Surroundings, feet: V3) -> Ground {
-        std::array::from_fn(|side| {
-            let [x, y, _] = self.soles[side].at;
-            // Rien n'a encore été posé, ou il vient d'arriver ici.
-            if (x - feet[0]).hypot(y - feet[1]) > 100.0 {
-                return None;
-            }
+    /// Cherche le sol sous chaque pied : sa hauteur et sa pente. Un pied immobile garde sa réponse un quart
+    /// de seconde ; la plupart des habitants sont debout sans bouger.
+    pub fn feel(&mut self, around: Surroundings, feet: V3) {
+        const SAME: f32 = 1.5;
+        for sole in &mut self.soles {
+            let [x, y, _] = sole.at;
             let from = [x, y, feet[2] + KNEE];
-            let (far, normal, _) = around.solid.ray_surface(from, [0.0, 0.0, -1.0], KNEE + STEP, around.ground)?;
-            Some((from[2] - far, if normal[2] < 0.0 { normal.map(|v| -v) } else { normal }))
-        })
+            sole.age = sole.age.saturating_add(1);
+            // Chacun à son tour : tous ensemble, ils feraient une image longue sur quinze.
+            let patience = 12 + (x.abs() as u32 % 8) as u8;
+            if sole.age < patience && (0..3).all(|a| (from[a] - sole.from[a]).abs() < SAME) {
+                continue;
+            }
+            (sole.from, sole.age) = (from, 0);
+            // Rien n'a encore été posé, ou il vient d'arriver ici.
+            sole.found = ((x - feet[0]).hypot(y - feet[1]) <= 100.0)
+                .then(|| around.solid.ray_surface(from, [0.0, 0.0, -1.0], KNEE + STEP, around.ground))
+                .flatten()
+                .map(|(far, normal, _)| (from[2] - far, if normal[2] < 0.0 { normal.map(|v| -v) } else { normal }));
+        }
     }
 
-    /// Le sol que [`Poise::felt`] a trouvé. `None` : personne ne l'a cherché.
+    /// Le sol sous ses pieds, déjà connu. `None` : personne ne l'a cherché.
     pub fn ground(&mut self, found: Option<Ground>) {
         for (sole, found) in self.soles.iter_mut().zip(found.unwrap_or_default()) {
-            sole.found = found;
+            (sole.found, sole.from) = (found, [f32::MAX; 3]);
         }
     }
 

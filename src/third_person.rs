@@ -143,15 +143,20 @@ impl App {
         Some(eye)
     }
 
-    /// Vu de l'extérieur, le joueur tend la main vers ce qu'il ouvre ou ramasse. Pas vers quelqu'un.
+    /// Vu de l'extérieur, le joueur tend la main vers la porte, le bouton ou l'objet qu'il prend. Un coffre
+    /// ou un terminal arrête le monde dès qu'il s'ouvre : la main ne partirait qu'une fois le menu
+    /// refermé. Et l'on s'assoit sans les mains.
     pub(crate) fn hand_out(&mut self, target: &crate::game::activate::Target) {
-        let Some(renderer) = self.renderer.as_ref().filter(|_| self.third_person) else { return };
-        if self.scene.machine.can_target(target.form) {
+        if !self.third_person {
             return;
         }
-        let camera = renderer.camera();
-        let (eye, ahead) = (camera.position, camera.forward());
-        self.avatar.poise.reach(std::array::from_fn(|k| eye[k] + ahead[k] * target.distance), true);
+        let Some(item) = self.scene.reachables().get(target.form) else { return };
+        if !item.is_door() && !item.is_portable() && &item.kind != b"ACTI" {
+            return;
+        }
+        let [x, y, z] = item.centre.unwrap_or(item.position);
+        let height = if item.is_door() { self.player.feet[2] + crate::interact::HANDLE } else { z };
+        self.avatar.poise.reach([x, y, height], true);
     }
 
     /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous
