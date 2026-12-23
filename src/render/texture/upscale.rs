@@ -370,11 +370,8 @@ fn run(batch: Arc<Batch>, reply: SyncSender<Ready>) {
             let bytes = make(&image).unwrap_or_default();
             if !cancelled()
                 && let Some(c) = &mut disk
-                && c.fits(bytes.len())
-                && c.put(key, &bytes).is_err()
             {
-                eprintln!("[Textures] Écriture du cache ×2 impossible, poursuite en mémoire.");
-                disk = None;
+                c.remember(key, &bytes);
             }
             bytes
         };
