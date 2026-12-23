@@ -3,7 +3,7 @@
 //! couleurs complètes passe les mêmes contrôles quelle que soit la taille.
 
 use crate::formats::dds::{DdsFormat, DdsImage};
-use crate::render::face::{encode_block, from_565};
+use crate::render::face::encode_block;
 use image::{ImageBuffer, Pixel, Rgb, RgbImage, Rgba};
 
 enum Method {
@@ -38,7 +38,7 @@ fn checked(image: &DdsImage, method: Method) -> Option<RgbImage> {
             Method::Direct => full(&small, Rgb)?,
             Method::Detail => refined(&small, Rgb)?,
         };
-        let native = similarity(&large, &RgbImage::from_fn(w, h, bilinear(&small)));
+        let native = similarity(&large, &bilinear_image(&small));
         let candidate = similarity(&large, &trial);
         if candidate.0 - native.0 < 0.25 || candidate.1 - native.1 < 0.01 {
             return None;
@@ -81,7 +81,11 @@ type Palette = fn(u16, u16) -> [Rgb<u8>; 4];
 
 /// Garder les arrondis de l'encodeur et les décisions BC1 déjà en cache.
 fn bc1_palette(a: u16, b: u16) -> [Rgb<u8>; 4] {
-    let [p, q] = [a, b].map(|v| from_565(v).map(|c| c.round() as u16));
+    // 31 et 63 sont impairs, donc la valeur à arrondir ne tombe jamais à mi-chemin.
+    let [p, q] = [a, b].map(|v| {
+        let scale = |n: u16, max: u16| (255 * n + max / 2) / max;
+        [scale(v >> 11, 31), scale((v >> 5) & 63, 63), scale(v & 31, 31)]
+    });
     let ramp = |l: u16, r: u16, d: u16| std::array::from_fn(|c| (l * p[c] + r * q[c] + u16::from(d == 3)) / d);
     [p, q, if a > b { ramp(2, 1, 3) } else { ramp(1, 1, 2) }, ramp(1, 2, 3)].map(|p| Rgb(p.map(|c| c as u8)))
 }
@@ -100,19 +104,14 @@ fn display_palette(a: u16, b: u16) -> [Rgb<u8>; 4] {
 }
 
 fn unpack(block: &[u8; 8], palette: Palette) -> Option<[Rgb<u8>; 16]> {
+    if crate::formats::dds::bc1_punches_a_hole(block) {
+        return None;
+    }
     let a = u16::from_le_bytes([block[0], block[1]]);
     let b = u16::from_le_bytes([block[2], block[3]]);
     let colors = palette(a, b);
-    let mut pixels = [Rgb([0; 3]); 16];
-    for (i, rgb) in pixels.iter_mut().enumerate() {
-        let code = (block[4 + i / 4] >> (2 * (i % 4))) & 3;
-        // L'alpha fourni par le lecteur DDS ne concerne que le premier niveau.
-        if a <= b && code == 3 {
-            return None;
-        }
-        *rgb = colors[code as usize];
-    }
-    Some(pixels)
+    let codes = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+    Some(std::array::from_fn(|i| colors[((codes >> (2 * i)) & 3) as usize]))
 }
 
 fn decode(w: u32, h: u32, blocks: &[u8]) -> Option<RgbImage> {
@@ -135,13 +134,19 @@ fn decode_as<P: Pixel<Subpixel = u8>>(
         return None;
     }
     let mut pixels = ImageBuffer::new(w, h);
-    for (index, block) in blocks.as_chunks::<8>().0.iter().enumerate() {
-        let x = index as u32 % w.div_ceil(4) * 4;
-        let y = index as u32 / w.div_ceil(4) * 4;
-        for (i, rgb) in unpack(block, palette)?.into_iter().enumerate() {
-            let (x, y) = (x + i as u32 % 4, y + i as u32 / 4);
-            if x < w && y < h {
-                pixels.put_pixel(x, y, color(rgb.0));
+    let cols = w.div_ceil(4) as usize;
+    let channels = P::CHANNEL_COUNT as usize;
+    let stride = w as usize * channels;
+    // Le zip s'arrête au bord droit ou inférieur, même pour un bloc partiel.
+    let lines = blocks.as_chunks::<8>().0.chunks_exact(cols);
+    for (line, dst) in lines.zip(pixels.as_mut().chunks_mut(4 * stride)) {
+        for (x, block) in line.iter().enumerate() {
+            let decoded = unpack(block, palette)?;
+            for (row, colors) in dst.chunks_exact_mut(stride).zip(decoded.chunks_exact(4)) {
+                let span = &mut row[4 * x * channels..];
+                for (pixel, rgb) in span.chunks_exact_mut(channels).zip(colors) {
+                    pixel.copy_from_slice(color(rgb.0).channels());
+                }
             }
         }
     }
@@ -157,7 +162,7 @@ fn four([a, b, c, d, e, f]: [i32; 6]) -> [i32; 4] {
     [at(d, c, b, a), at(b, c, d, e), at(e, d, c, b), at(c, d, e, f)]
 }
 
-fn blocks(img: &RgbImage, mut emit: impl FnMut(u32, u32, &[[f32; 3]; 16]) -> Option<()>) -> Option<()> {
+fn blocks(img: &RgbImage, mut emit: impl FnMut(u32, u32, &[[u8; 3]; 16]) -> Option<()>) -> Option<()> {
     let w = img.width() as usize;
     let h = img.height() as usize;
     let pixels = img.as_raw().as_chunks::<3>().0;
@@ -179,12 +184,12 @@ fn blocks(img: &RgbImage, mut emit: impl FnMut(u32, u32, &[[f32; 3]; 16]) -> Opt
             }
         }
         for (p, _) in rows[0].iter().enumerate() {
-            let mut block = [[0.; 3]; 16];
+            let mut block = [[0; 3]; 16];
             for x in 0..4 {
                 for c in 0..3 {
                     let values = four(std::array::from_fn(|i| rows[i][p][x][c]));
                     for j in 0..4 {
-                        block[4 * j + x][c] = ((values[j] + 8192) >> 14) as f32;
+                        block[4 * j + x][c] = ((values[j] + 8192) >> 14) as u8;
                     }
                 }
             }
@@ -198,7 +203,7 @@ fn full<P: Pixel<Subpixel = u8>>(img: &RgbImage, color: impl Fn([u8; 3]) -> P) -
     let mut out = ImageBuffer::new(2 * img.width(), 2 * img.height());
     blocks(img, |x, y, block| {
         for (i, pixel) in block.iter().enumerate() {
-            out.put_pixel(x + i as u32 % 4, y + i as u32 / 4, color(pixel.map(|c| c as u8)));
+            out.put_pixel(x + i as u32 % 4, y + i as u32 / 4, color(*pixel));
         }
         Some(())
     })?;
@@ -251,17 +256,17 @@ fn double(img: &RgbImage, check: bool) -> Option<Vec<u8>> {
     let (mut loss, mut baseline) = (0u64, 0u64);
     let mut out = Vec::with_capacity((img.width() * img.height() * 2) as usize);
     blocks(img, |x, y, block| {
-        let encoded = encode_block(block);
+        let encoded = encode_block(&block.map(|rgb| rgb.map(f32::from)));
         if check {
             // Sans référence plus grande, borner la perte à l'encodage.
             // Si le bilinéaire approche mieux notre filtre que le BC1
             // produit, le niveau supplémentaire ne vaut pas son coût.
+            let native = sample(x, y);
             for (i, pixel) in unpack(&encoded, bc1_palette)?.iter().enumerate() {
-                let native = sample(x + i as u32 % 4, y + i as u32 / 4);
                 for c in 0..3 {
-                    let ideal = block[i][c] as i32;
+                    let ideal = i32::from(block[i][c]);
                     loss += (i32::from(pixel[c]) - ideal).pow(2) as u64;
-                    baseline += (i32::from(native[c]) - ideal).pow(2) as u64;
+                    baseline += (i32::from(native[i][c]) - ideal).pow(2) as u64;
                 }
             }
         }
@@ -276,23 +281,27 @@ fn similarity(a: &RgbImage, b: &RgbImage) -> (f64, f64) {
     let (w, h) = a.dimensions();
     debug_assert_eq!(b.dimensions(), (w, h));
     debug_assert_eq!(w % 8 + h % 8, 0);
-    let mut err = 0f64;
+    let a = a.as_raw().as_chunks::<3>().0;
+    let b = b.as_raw().as_chunks::<3>().0;
+    let mut err = 0u64;
     let mut sim = 0f64;
-    let gray = |p: &image::Rgb<u8>| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+    let gray = |p: &[u8; 3]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
     for row in (0..h).step_by(8) {
         for col in (0..w).step_by(8) {
             let (mut x, mut y, mut xx, mut yy, mut xy) = (0., 0., 0., 0., 0.);
-            for i in 0..64 {
-                let p = a.get_pixel(col + i % 8, row + i / 8);
-                let q = b.get_pixel(col + i % 8, row + i / 8);
-                let (u, v) = (gray(p), gray(q));
-                x += u;
-                y += v;
-                xx += u * u;
-                yy += v * v;
-                xy += u * v;
-                for k in 0..3 {
-                    err += (p[k] as f64 - q[k] as f64).powi(2);
+            // L'ordre des additions en virgule flottante reste celui des lignes.
+            for line in row..row + 8 {
+                let i = (line * w + col) as usize;
+                for (p, q) in a[i..i + 8].iter().zip(&b[i..i + 8]) {
+                    let (u, v) = (gray(p), gray(q));
+                    x += u;
+                    y += v;
+                    xx += u * u;
+                    yy += v * v;
+                    xy += u * v;
+                    for k in 0..3 {
+                        err += u64::from(p[k].abs_diff(q[k])).pow(2);
+                    }
                 }
             }
             x /= 64.;
@@ -303,13 +312,13 @@ fn similarity(a: &RgbImage, b: &RgbImage) -> (f64, f64) {
         }
     }
     let count = (w * h) as f64;
-    let psnr = 10. * (255f64.powi(2) * 3. * count / err.max(1e-10)).log10();
+    let psnr = 10. * (255f64.powi(2) * 3. * count / (err as f64).max(1e-10)).log10();
     (psnr, sim * 64. / count)
 }
 
 // Le sampler sRGB interpole en lumière linéaire. À l'échelle ×2, le pixel
 // central compte pour 9/16, ses deux voisins pour 3/16 et la diagonale pour 1/16.
-fn bilinear(img: &RgbImage) -> impl Fn(u32, u32) -> Rgb<u8> + '_ {
+fn bilinear(img: &RgbImage) -> impl Fn(u32, u32) -> [[u8; 3]; 16] + '_ {
     // Calculer la conversion non linéaire une fois. Le contrôle de qualité
     // examine jusqu'à 4 millions de texels pour une seule diffuse.
     static SRGB: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
@@ -320,21 +329,52 @@ fn bilinear(img: &RgbImage) -> impl Fn(u32, u32) -> Rgb<u8> + '_ {
             (s * 255.).round() as u8
         })
     });
-    let light: [u32; 256] = std::array::from_fn(|i| {
+    static LIGHT: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let light = LIGHT.get_or_init(|| std::array::from_fn(|i| {
         let s = i as f32 / 255.;
         let l = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
         (65535. * l).round() as u32
-    });
-    let near = |i: u32, n| if i.is_multiple_of(2) { (i / 2).saturating_sub(1) } else { (i / 2 + 1).min(n - 1) };
+    }));
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let pixels = img.as_raw().as_chunks::<3>().0;
+    // Un bloc de sortie lit le même carré de 4×4. Convertir ses couleurs une seule fois.
     move |x, y| {
-        let (u, v) = (near(x, img.width()), near(y, img.height()));
-        let (x, y) = (x / 2, y / 2);
-        Rgb(std::array::from_fn(|c| {
-            let at = |a, b| light[img.get_pixel(a, b)[c] as usize];
-            let sum = 9 * at(x, y) + 3 * (at(x, v) + at(u, y)) + at(u, v);
-            srgb[((sum + 8) / 16) as usize]
-        }))
+        let indices = |i: u32, n: usize| -> [usize; 4] {
+            std::array::from_fn(|j| ((i / 2) as usize + j).saturating_sub(1).min(n - 1))
+        };
+        let xs = indices(x, w);
+        let lines = indices(y, h).map(|j| {
+            let row = &pixels[j * w..][..w];
+            xs.map(|i| row[i].map(|c| light[c as usize]))
+        });
+        // Sur chaque axe, choisir le centre puis son voisin du côté du quart de texel.
+        let pairs = [(1, 0), (1, 2), (2, 1), (2, 3)];
+        std::array::from_fn(|i| {
+            let (x, u) = pairs[i % 4];
+            let (y, v) = pairs[i / 4];
+            std::array::from_fn(|c| {
+                let sum = 9 * lines[y][x][c] + 3 * (lines[v][x][c] + lines[y][u][c]) + lines[v][u][c];
+                srgb[((sum + 8) / 16) as usize]
+            })
+        })
     }
+}
+
+fn bilinear_image(img: &RgbImage) -> RgbImage {
+    let sample = bilinear(img);
+    let (w, h) = (2 * img.width(), 2 * img.height());
+    debug_assert_eq!(w % 4 + h % 4, 0);
+    let mut image = RgbImage::new(w, h);
+    let out = image.as_mut().as_chunks_mut::<3>().0;
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            for (k, line) in sample(x, y).chunks_exact(4).enumerate() {
+                let i = (y as usize + k) * w as usize + x as usize;
+                out[i..i + 4].copy_from_slice(line);
+            }
+        }
+    }
+    image
 }
 
 #[cfg(test)]
@@ -444,6 +484,17 @@ mod tests {
         assert_eq!(colors[..4], [Rgb([255, 0, 0]), Rgb([0, 0, 255]), Rgb([170, 0, 84]), Rgb([85, 0, 169])]);
         let half = unpack(&[0, 0, 255, 255, 2, 0, 0, 0], display_palette).unwrap();
         assert_eq!(half[0], Rgb([128, 128, 128]));
+    }
+
+    #[test]
+    fn bilinear_keeps_edges_and_interpolates_across_blocks_in_linear_light() {
+        let img = RgbImage::from_fn(4, 2, |x, y| Rgb([if x < 2 { 0 } else { 255 }, (255 * y) as u8, 42]));
+        let out = bilinear_image(&img);
+        let horizontal = [0, 0, 0, 137, 225, 255, 255, 255];
+        let vertical = [0, 137, 225, 255];
+        for (x, y, p) in out.enumerate_pixels() {
+            assert_eq!(p.0, [horizontal[x as usize], vertical[y as usize], 42]);
+        }
     }
 
     #[test]
