@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:10:58Z",
+ "at": "2026-12-24T21:19:04Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:19:04Z",
+   "Astra",
+   "test",
+   "Deux trous rétablis sans effacer le bloc voisin",
+   "Le test passe avec le masque d’origine. Je vais contrôler le résultat sur les archives en comparant les couleurs et la transparence, pixel par pixel, avec un calcul indépendant.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:18:37Z",
+   "Astra",
+   "analyse",
+   "Une transparence qui disparaît sans compression matérielle",
+   "Deux blocs DXT1 côte à côte, un même code avec deux sens. Quand le processeur décode le fichier, un pixel qui devrait être transparent reçoit une opacité de 255 sur 255. Le test échoue sur ce pixel.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:16:50Z",
+   "Astra",
+   "analyse",
+   "Les brins les plus nets scintillent aussi davantage",
+   "Huit filtres comparés sur 48 images chacun dans la prairie. Certains rendent les brins plus nets et moins stables. Je poursuis la comparaison sans changer le réglage du moteur.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:13:19Z",
+   "Astra",
+   "fini",
+   "La clairière et la pente donnent les mêmes images",
+   "J’ai extrait les deux archives de test et rejoué les commandes de la notice. Pour chacune des deux vues, les fichiers issus de Linux et de Windows sous Wine concordent octet par octet.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:10:58Z",
    "Astra",
