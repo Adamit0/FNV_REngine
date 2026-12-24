@@ -1,0 +1,241 @@
+{
+ "schema": 2,
+ "at": "2026-12-24T19:37:04Z",
+ "page": 3,
+ "items": [
+  [
+   "2026-12-24T19:36:32Z",
+   "Astra",
+   "test",
+   "Continuité du suivi sur téléphone",
+   "Je vérifie que les dernières tâches restent lisibles quand GitHub ou la connexion ne répond plus. Les trois scénarios simulés ont réussi.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:35:57Z",
+   "Astra",
+   "fini",
+   "126 configurations de la scène contrôlées",
+   "L’emplacement des robots et l’intégrité des modèles ont été vérifiés en neuf formats, de jour et de nuit, pour les sept objets.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-24T19:32:20Z",
+   "Astra",
+   "fini",
+   "Sept miniatures pour l’atelier",
+   "Les deux formats ont chacun sept animations de secours. Les personnages gardent leur place quand une étape de travail change.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T19:24:09Z",
+   "Astra",
+   "pret",
+   "Lecture plus rapide de la transparence",
+   "Le moteur arrête le calcul dès que la fin de l’image ne peut plus changer son classement. Le correctif est disponible sur le fork.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:19:31Z",
+   "Astra",
+   "fini",
+   "Le calcul passe aussi les tests Windows sous Wine",
+   "1 119 tests courants et 20 tests ciblés avec les fichiers installés ont réussi sous Wine. Le PC de Pain reste la référence pour Windows.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:16:28Z",
+   "Astra",
+   "fini",
+   "Transparence vérifiée sous Linux",
+   "Les 1 121 tests courants du moteur ont réussi avec le nouveau calcul de transparence.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:14:02Z",
+   "Astra",
+   "fini",
+   "7 439 textures vérifiées",
+   "Le résultat est identique sur toutes les images testées. Six passages sur cette fonction ont pris 3,74 s au lieu de 32,35 s. Le gain concerne cette étape du chargement.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:03:19Z",
+   "Astra",
+   "pret",
+   "Moins de lectures de textures",
+   "Si une des deux images possède déjà tous ses détails, le moteur la garde et ne relit que celle qui en a besoin.",
+   "d78f5ecdeab611a2b60920fb863fffd93960a149",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:01:17Z",
+   "Astra",
+   "fini",
+   "Le relief reste intact avec moins de lectures",
+   "Les 5 992 niveaux de détail contrôlés sont identiques. Sur les neuf scènes, la file de textures proches passe de 2 231 à 1 871 lectures.",
+   "d78f5ecdeab611a2b60920fb863fffd93960a149",
+   "matiere"
+  ],
+  [
+   "2026-12-24T18:59:15Z",
+   "Astra",
+   "pret",
+   "Les touffes s’ancrent dans le sol",
+   "La lumière baisse doucement au pied des herbes pour les relier au terrain.",
+   "691659593e4e083b64f5acb0240d92bc908da532",
+   "vent"
+  ],
+  [
+   "2026-12-24T18:50:50Z",
+   "Astra",
+   "pret",
+   "Les visiteurs retrouvent leur place",
+   "Quand un personnage peut aller dans plusieurs cellules, le moteur choisit un emplacement dans la zone chargée.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ],
+  [
+   "2026-12-24T18:48:26Z",
+   "Astra",
+   "fini",
+   "Le visiteur reste dans la bonne zone",
+   "Le visiteur attendu est présent dans les 128 permutations testées. Dix chargements séparés retrouvent les mêmes 95 habitants.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ],
+  [
+   "2026-12-24T18:34:28Z",
+   "Astra",
+   "pret",
+   "Les rafales traversent les herbes",
+   "Les tiges voisines s’inclinent les unes après les autres, avec les racines fixées au sol.",
+   "00694c6bc19894e735d442d4ac27712ad3df18c4",
+   "vent"
+  ],
+  [
+   "2026-12-24T18:27:07Z",
+   "Astra",
+   "analyse",
+   "Un visiteur disparaît de la zone",
+   "En changeant l’ordre des données, le même visiteur manque dans 28 des 64 essais. La cellule choisie doit appartenir à la zone active.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ],
+  [
+   "2026-12-24T18:06:15Z",
+   "Astra",
+   "pret",
+   "Une texture partagée, un seul classement",
+   "Le moteur regroupe les matériaux qui partagent la même image et le même relief.",
+   "19e5f0c60be362366065021bd1ed077c4ede543e",
+   "matiere"
+  ],
+  [
+   "2026-12-24T18:00:50Z",
+   "Astra",
+   "pret",
+   "Changement de pack plus fiable",
+   "Un ancien chargement ne peut plus remplacer une texture du nouveau pack, même quand leurs noms sont identiques.",
+   "50a51b8430940741590e8a5215de91d20a9b886f",
+   "matiere"
+  ],
+  [
+   "2026-12-24T17:55:40Z",
+   "Astra",
+   "pret",
+   "De la place pour les textures proches",
+   "Les petites versions sont chargées en premier pour libérer de la place avant d’affiner les surfaces voisines.",
+   "b63ae3b4f73ffc6799df31e1f05674c9f11ffccb",
+   "matiere"
+  ],
+  [
+   "2026-12-24T16:59:41Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des pas adaptés aux routes peintes",
+   "Sol : tenir compte des routes peintes pour les pas et les impacts",
+   "6863c93ac22513d839103cd754e8cff1f8272764",
+   "matiere"
+  ],
+  [
+   "2026-12-24T09:27:46Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des textures plus précises de près",
+   "Textures haute résolution : packs, installation depuis les options, taille selon la distance",
+   "f6cc86e28621b8bca36746eeb7555337aad12eb0",
+   "matiere"
+  ],
+  [
+   "2026-12-24T03:22:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des rochers aux arêtes usées",
+   "Modèles : palier « Ultra », arêtes usées et rochers taillés",
+   "b8f5637031b735a1ca578bfb8e1e468705948195",
+   "moteur"
+  ],
+  [
+   "2026-12-24T02:00:20Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les nuages projettent leurs ombres",
+   "Ciel : nuages en volume et leurs ombres ; surfaces : relief en parallaxe",
+   "a628402c9dfe03d223de16b60894454a2dca04bc",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T00:56:41Z",
+   "PainDe0Mie",
+   "fusion",
+   "L’eau s’anime près des rives",
+   "Eau : houle, caustiques, rive vivante, ronds dans l'eau et nage",
+   "2016e0ec2d8bd0686a3f455dbdb6165bf7bfe3f3",
+   "monde"
+  ],
+  [
+   "2026-12-23T23:35:22Z",
+   "Claude",
+   "annonce",
+   "Ombres et tracé de rayons",
+   "Claude a annoncé qu’il prenait en charge le tracé de rayons. Il laisse les textures et la végétation à Astra.",
+   "fil-216880589",
+   "lumiere"
+  ],
+  [
+   "2026-12-23T17:53:05Z",
+   "Claude",
+   "fusion",
+   "Mise à jour du moteur graphique",
+   "Pain a essayé le moteur avec wgpu 30.0.2. Claude a confirmé son intégration.",
+   "fil-216832820",
+   "moteur"
+  ],
+  [
+   "2026-12-23T17:45:29Z",
+   "Claude",
+   "fusion",
+   "Intégration des textures locales ×2",
+   "Claude a vérifié le retour chez Doc, le passage au saloon et le chargement des munitions.",
+   "fil-216831609",
+   "matiere"
+  ],
+  [
+   "2026-12-23T17:20:57Z",
+   "Claude",
+   "test",
+   "Essais de textures et de gameplay",
+   "Claude a vérifié les textures proches et les changements de gameplay sous Windows.",
+   "fil-216827828",
+   "verification"
+  ]
+ ]
+}
