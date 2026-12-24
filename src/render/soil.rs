@@ -138,17 +138,28 @@ fn patch() -> (Vec<ModelVertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// Les couches d'un carreau suivent toutes les mêmes hauteurs. Relever une seule fois
+/// les coins du carré, avec un point de plus sur chaque bord pour prendre la pente.
+fn corners(ground: &HeightField, [cx, cy]: [i32; 2]) -> impl Fn(i32, i32) -> Option<f32> {
+    const WIDTH: usize = (2 * REACH + 3) as usize;
+    let (west, south) = (cx - REACH - 1, cy - REACH - 1);
+    let heights: [[_; WIDTH]; WIDTH] = std::array::from_fn(|j| {
+        std::array::from_fn(|i| ground.corner(west + i as i32, south + j as i32))
+    });
+    move |x, y| heights[(y - south) as usize][(x - west) as usize]
+}
+
 /// Un carreau à dessiner. Ses quatre hauteurs, ses quatre pentes et son opacité tiennent dans la place de
 /// la matrice et de la teinte : le pipeline du décor sert tel quel. Voir `fine_ground` dans `soil.wgsl`.
-fn instance(ground: &HeightField, x: i32, y: i32, paint: [u8; 4], tiling: f32, flags: u32) -> Option<(InstanceRaw, ([f32; 3], f32))> {
+fn instance(corner: &impl Fn(i32, i32) -> Option<f32>, x: i32, y: i32, paint: [u8; 4], tiling: f32, flags: u32) -> Option<(InstanceRaw, ([f32; 3], f32))> {
     let mut heights = [0.0; 4];
     let mut slopes = [[0.0; 2]; 4];
     for (i, (height, slope)) in heights.iter_mut().zip(&mut slopes).enumerate() {
         let (x, y) = (x + i as i32 % 2, y + i as i32 / 2);
-        let here = ground.corner(x, y)?;
+        let here = corner(x, y)?;
         *height = here;
         // La même différence centrée que `TerrainGrid::normal_at`, à un seul côté au bord du monde.
-        let along = |dx: i32, dy: i32| match (ground.corner(x - dx, y - dy), ground.corner(x + dx, y + dy)) {
+        let along = |dx: i32, dy: i32| match (corner(x - dx, y - dy), corner(x + dx, y + dy)) {
             (Some(a), Some(b)) => (b - a) / (2.0 * TILE),
             (Some(a), None) => (here - a) / TILE,
             (None, Some(b)) => (b - here) / TILE,
@@ -183,6 +194,8 @@ pub(super) struct Soil {
     /// Le relief de chaque lieu qui en a un.
     places: HashMap<u16, HeightField>,
     window: wgpu::Texture,
+    /// Les matières de la fenêtre courante, tant que le lieu et ses hauteurs restent les mêmes.
+    texels: Vec<[f32; 4]>,
     pub window_view: wgpu::TextureView,
     pub grains_view: wgpu::TextureView,
     pub sampler: wgpu::Sampler,
@@ -253,6 +266,7 @@ impl Soil {
             }),
             patch: None,
             centre: None,
+            texels: Vec::new(),
         }
     }
 
@@ -327,12 +341,14 @@ impl Renderer {
         if wanted == self.soil.centre {
             return;
         }
+        let previous = self.soil.centre;
         self.soil.centre = wanted;
         let Some((_, centre)) = wanted else {
             self.groups.iter_mut().filter(|group| group.fine.is_some()).for_each(|group| group.active = 0);
             return;
         };
         let ground = self.soil.places[&here].clone();
+        let corner = corners(&ground, centre);
         let middle = centre.map(|c| c as f32 * TILE);
         for group in &mut self.groups {
             let Some(cover) = &group.fine else { continue };
@@ -354,7 +370,7 @@ impl Renderer {
                     if (x as f32 + 0.5 - centre[0] as f32).hypot(row) >= REACH as f32 {
                         continue;
                     }
-                    let Some((raw, sphere)) = instance(&ground, x, y, run.paint, cover.tiling, flags) else { continue };
+                    let Some((raw, sphere)) = instance(&corner, x, y, run.paint, cover.tiling, flags) else { continue };
                     if !cover.border && run.paint == [0; 4] {
                         continue;
                     }
@@ -370,27 +386,45 @@ impl Renderer {
             group.clusters[0] = Cluster { center: [middle[0], middle[1], eye[2]], radius: 1.0e5, max_radius: TILE, range: 0..group.instances.len() };
         }
 
-        let half = SIDE as i32 / 2;
         let water = &self.water;
-        let texels: Vec<[f32; 4]> = (0..SIDE * SIDE)
-            .into_par_iter()
-            .map(|i| {
-                let (x, y) = (centre[0] - half + (i % SIDE) as i32, centre[1] - half + (i / SIDE) as i32);
-                let [sand, earth, rock] = ground.softness(x, y);
-                // L'eau d'un carreau, ou à défaut celle d'un voisin : le bord d'un bassin tombe entre deux.
-                let level = |dx: i32, dy: i32| water.surface(here, (x + dx) as f32 * TILE + TILE * 0.5, (y + dy) as f32 * TILE + TILE * 0.5);
-                let near = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().find_map(|(dx, dy)| level(dx, dy));
-                let (height, open) = near.unwrap_or((DRY, 0.0));
-                [sand + rock * deposit(&ground, x, y, height), earth, height, open]
-            })
-            .collect();
+        self.soil.texels = window((here, centre), previous, &self.soil.texels, |x, y| {
+            let [sand, earth, rock] = ground.softness(x, y);
+            // L'eau d'un carreau, ou à défaut celle d'un voisin : le bord d'un bassin tombe entre deux.
+            let level = |dx: i32, dy: i32| water.surface(here, (x + dx) as f32 * TILE + TILE * 0.5, (y + dy) as f32 * TILE + TILE * 0.5);
+            let near = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().find_map(|(dx, dy)| level(dx, dy));
+            let (height, open) = near.unwrap_or((DRY, 0.0));
+            [sand + rock * deposit(&ground, x, y, height), earth, height, open]
+        });
         self.queue.write_texture(
             self.soil.window.as_image_copy(),
-            bytemuck::cast_slice(&texels),
+            bytemuck::cast_slice(&self.soil.texels),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32 * 16), rows_per_image: None },
             self.soil.window.size(),
         );
     }
+}
+
+/// La fenêtre avance de deux carreaux. Sur les 65 colonnes, seules les deux qui entrent
+/// demandent de relire les matières et de chercher la rive. Le GPU reçoit toujours le carré entier.
+fn window(
+    (here, [cx, cy]): (u16, [i32; 2]),
+    previous: Option<(u16, [i32; 2])>,
+    old: &[[f32; 4]],
+    sample: impl Fn(i32, i32) -> [f32; 4] + Sync,
+) -> Vec<[f32; 4]> {
+    let half = SIDE as i32 / 2;
+    let overlap = previous.filter(|&(place, _)| place == here);
+    (0..SIDE * SIDE).into_par_iter().map(|i| {
+        let (x, y) = (cx - half + (i % SIDE) as i32, cy - half + (i / SIDE) as i32);
+        if let Some((_, [ox, oy])) = overlap {
+            let col = (i64::from(x) - i64::from(ox) + i64::from(half)) as usize;
+            let row = (i64::from(y) - i64::from(oy) + i64::from(half)) as usize;
+            if col < SIDE && row < SIDE {
+                return old[row * SIDE + col];
+            }
+        }
+        sample(x, y)
+    }).collect()
 }
 
 // --- Le relief lui-même ---------------------------------------------------------------------------------
@@ -627,15 +661,36 @@ mod tests {
         }
         let mut ground = HeightField::default();
         ground.insert((0, 0), &heights);
-        let (raw, (centre, radius)) = instance(&ground, 3, 4, [1, 2, 3, 4], 1.0 / 256.0, 0).unwrap();
+        let corner = corners(&ground, [0, 0]);
+        let (raw, (centre, radius)) = instance(&corner, 3, 4, [1, 2, 3, 4], 1.0 / 256.0, 0).unwrap();
         assert_eq!(raw.model_matrix[0], [-40.0, -32.0, -56.0, -48.0]);
         assert_eq!(raw.model_matrix[1], [0.0625, -0.125, 0.0625, -0.125]);
         assert_eq!(raw.model_matrix[3], [384.0, 512.0, 0.0, 1.0]);
         assert_eq!(centre, [448.0, 576.0, -44.0]);
         assert!(radius > 90.5);
         // Au bord du monde connu, la pente se prend d'un seul côté ; au-delà, rien à redécouper.
-        assert_eq!(instance(&ground, 0, 0, [255; 4], 1.0, 0).unwrap().0.model_matrix[1][0], 0.0625);
-        assert!(instance(&ground, 32, 0, [255; 4], 1.0, 0).is_none());
+        assert_eq!(instance(&corner, 0, 0, [255; 4], 1.0, 0).unwrap().0.model_matrix[1][0], 0.0625);
+        assert!(instance(&corners(&ground, [32, 0]), 32, 0, [255; 4], 1.0, 0).is_none());
+    }
+
+    #[test]
+    fn nearby_corners_match_across_cell_edges_and_at_the_last_slope_sample() {
+        let mut ground = HeightField::default();
+        for gx in [-1, 0] {
+            let heights = std::array::from_fn(|y| std::array::from_fn(|x| {
+                (x as i32 + 32 * gx + 5 * y as i32) as f32
+            }));
+            ground.insert((gx, 0), &heights);
+        }
+        for [x, y] in [[-32, 12], [-1, 0], [1, 16], [22, 31]] {
+            let corner = corners(&ground, [x, y]);
+            let edge = REACH + 1;
+            for j in y - edge..=y + edge {
+                for i in x - edge..=x + edge {
+                    assert_eq!(corner(i, j), ground.corner(i, j));
+                }
+            }
+        }
     }
 
     #[test]
@@ -678,6 +733,36 @@ mod tests {
             let jump = |x: usize| (0..GRID).map(|y| (texels[y * GRID + x][0] - texels[y * GRID + (x + 1) % GRID][0]).abs()).sum::<f32>();
             let usual = (0..GRID).step_by(16).map(jump).sum::<f32>() / 32.0;
             assert!(jump(GRID - 1) < 2.0 * usual, "couche {layer}");
+        }
+    }
+
+    #[test]
+    fn a_moving_window_reads_only_new_tiles_and_keeps_each_bank_in_place() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let sample = |x: i32, y: i32| [x as f32, y as f32, if x > y { DRY } else { 10.0 }, 1.0];
+        let mut at = (1, [-2, 0]);
+        let mut old = window(at, None, &[], sample);
+        for (dx, dy) in [(2, 0), (0, -2), (-2, 2), (-6, -4), (64, 64), (0, 65), (119, -170)] {
+            let next = (1, [at.1[0] + dx, at.1[1] + dy]);
+            let reads = AtomicUsize::new(0);
+            let moved = window(next, Some(at), &old, |x, y| {
+                reads.fetch_add(1, Relaxed);
+                sample(x, y)
+            });
+            let kept = |step: i32| SIDE.saturating_sub(step.unsigned_abs() as usize);
+            assert_eq!(reads.load(Relaxed), SIDE * SIDE - kept(dx) * kept(dy));
+            assert_eq!(moved, window(next, None, &[], sample));
+            (at, old) = (next, moved);
+        }
+    }
+
+    #[test]
+    fn new_or_reloaded_ground_never_inherits_water_from_the_previous_window() {
+        let lake = vec![[0.0, 0.0, 42.0, 1.0]; SIDE * SIDE];
+        let dry = [0.0, 1.0, DRY, 0.0];
+        for previous in [Some((3, [0, 0])), None] {
+            let result = window((4, [0, 0]), previous, &lake, |_, _| dry);
+            assert_eq!(result, vec![dry; SIDE * SIDE]);
         }
     }
 
