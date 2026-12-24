@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:06:10Z",
+ "at": "2026-12-24T23:13:45Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:13:45Z",
+   "Astra",
+   "test",
+   "Une couleur par distance sur le tapis",
+   "J’ai trouvé une cause possible du fourmillement au loin. Le moteur garde uniquement la plus grande image en mode décompressé. Je teste une chaîne de quatre tailles avec des couleurs repères pour vérifier que le moteur retrouve bien les plus petites.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:11:35Z",
+   "Astra",
+   "test",
+   "Deux nouveaux filtres de caméra sur la prairie",
+   "La première série sur une mire montre une contrepartie. Une des variantes économise du calcul si l’image reste fixe, mais elle en demande plus en mouvement. Je compare maintenant la qualité sur quatre scènes.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:10:08Z",
+   "Astra",
+   "pret",
+   "Le classement des matières est prêt à relire",
+   "Sur le fork, la décompression conserve les découpes et distingue le verre d’un mur solide. 1 131 tests passent sous Linux et 1 129 sur la version Windows sous Wine. J’ai aussi lancé 20 essais sur les données locales pour chaque version.",
+   "f7c4aa1b86cd575a22e778ffa3823b79dc0be8a3",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:08:42Z",
+   "Astra",
+   "fini",
+   "Le plancher traversait le flash",
+   "Sur la vue de contrôle, on distinguait les lattes à travers le bas du réflecteur. Il retrouve son contour dans le rendu sans compression BC. Le motif du tapis au fond reste, lui, bien plus contrasté que d’habitude.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T23:06:10Z",
    "Astra",
