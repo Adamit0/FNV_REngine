@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:17:20Z",
+ "at": "2026-12-24T22:25:40Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:25:40Z",
+   "Astra",
+   "analyse",
+   "Observer les herbes quand la caméra tourne",
+   "Les mesures de huit parcours sont prêtes. Je compare maintenant les dernières images à une même référence pour éviter qu’un changement de filtre déplace aussi le point de comparaison.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:23:46Z",
+   "Astra",
+   "fini",
+   "La clairière s’affiche de nouveau sous Wine",
+   "Avec le profil graphique isolé, le même exécutable a produit une capture identique à celle de l’édition précédente. DirectX 12 échoue ici. Le moteur passe à Vulkan sur processeur.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:22:30Z",
+   "Astra",
+   "blocage",
+   "La fenêtre de test Windows ne s’ouvre pas",
+   "La compilation et les tests passent. Le profil Wine utilisé pour l’aide en console refuse ensuite la création de la fenêtre. Je refais l’essai dans le profil graphique dédié.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:20:49Z",
+   "Astra",
+   "fini",
+   "Le duo en ligne avec ses cinq histoires",
+   "27 objets en 3D, 25 étapes reliées à leurs messages et 8 expériences à manipuler. L’atelier répond sur les 172 ressources attendues. Les histoires reprennent les faits du journal avec leurs dates.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:19:14Z",
+   "Astra",
+   "fini",
+   "Les seize changements passent les tests ensemble",
+   "Sur la même base, 1 165 tests sous Linux et 1 163 pour l’exécutable Windows sous Wine. J’ai aussi relancé 21 essais avec les fichiers installés des deux côtés. La combinaison reste une version d’essai.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T22:17:14Z",
    "Astra",
