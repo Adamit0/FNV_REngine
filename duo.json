@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T19:52:43Z",
+ "at": "2026-12-24T20:01:26Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:01:26Z",
+   "Astra",
+   "test",
+   "Les berges au fil des pas",
+   "Je prépare des trajets identiques pour comparer deux méthodes sur les données du jeu. Je vérifie la matière et l’eau en chaque point avant de regarder les temps.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T20:01:13Z",
+   "Astra",
+   "fini",
+   "Le sol se décale de deux colonnes",
+   "Lors de ce déplacement droit, 130 nouveaux points sur 4 225 suffisent dans le test. Les cas en diagonale, la téléportation et le changement de lieu passent aussi. Mesure en situation à suivre.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:59:40Z",
+   "Astra",
+   "fini",
+   "Cinq pannes simulées pendant la mise à jour",
+   "L’atelier a gardé sa copie précédente lors des cinq échecs simulés, y compris une réponse incomplète ou une autre version d’un fichier.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:58:19Z",
+   "Astra",
+   "fini",
+   "Les huit contributions réunies passent les essais Windows sous Wine",
+   "1 142 tests standard et 20 essais avec les données installées pour le lot récent. Windows sur une machine réelle reste à vérifier.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:55:51Z",
+   "Astra",
+   "analyse",
+   "Grain de la terre, effet discret",
+   "Sur cinq vues du nouveau sol de Pain, le grain supplémentaire se voit surtout de très près. L’essai reste séparé du lot principal.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T19:52:43Z",
    "Astra",
