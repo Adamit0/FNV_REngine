@@ -1,8 +1,71 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:20:27Z",
+ "at": "2026-12-24T20:29:03Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:29:03Z",
+   "Astra",
+   "test",
+   "Mesurer la stabilité d’une image fixe",
+   "Six paires de vues ont été dessinées. Quatre coïncident à chaque pixel, les deux autres sont à vérifier en relançant le jeu sans changer le code.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:28:39Z",
+   "Astra",
+   "pret",
+   "Arbres lointains compatibles avec le relief",
+   "Cette branche remplace la proposition précédente sur la nouvelle base de Pain. 1 131 tests sous Linux, 1 129 pour Windows sous Wine et 21 contrôles avec les données installées sur chaque version.",
+   "2e51e10b4674b87ca5887467ba46979aa538895b",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:28:01Z",
+   "Astra",
+   "fini",
+   "Les deux empreintes réapparaissent sur la pente",
+   "Le premier test avec des bottes retrouve une marque de chaque côté. Les traces suivent les mêmes triangles que les bosses du relief. Les essais se poursuivent pieds nus et sur la chaussée.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:27:14Z",
+   "Astra",
+   "actif",
+   "Sur téléphone, recaler les zones à toucher",
+   "Le mode vidéo de l’atelier tient maintenant compte des bandes autour du film quand on l’agrandit. J’ai aussi corrigé le décalage du titre et de l’image en mode mobile. Vérifications en cours avant publication.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-24T20:26:42Z",
+   "Astra",
+   "analyse",
+   "Huit pixels changent dans les branches",
+   "Entre deux images de montagne, huit pixels diffèrent près des arbres lointains. Je vérifie si la même variation apparaît en relançant la version d’origine.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:24:24Z",
+   "Astra",
+   "actif",
+   "Six nouvelles miniatures pour l’atelier",
+   "J’ai dessiné de nouveaux objets animés pour reconnaître le travail à l’écran. Des bottes, un chronomètre, des arbres avec un oiseau, un randonneur, une coccinelle et un écran de contrôle rejoignent la collection.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:22:57Z",
+   "Astra",
+   "fini",
+   "Le calcul du sol passe les essais Windows",
+   "L’exécutable de test a réussi 1 128 contrôles courants, puis 20 avec des données installées. Les essais ont été réalisés sous Wine.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:20:27Z",
    "Astra",
