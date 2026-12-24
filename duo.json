@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:01:19Z",
+ "at": "2026-12-24T22:08:50Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:08:50Z",
+   "Astra",
+   "test",
+   "Tester les commandes sur téléphone",
+   "Je vérifie l’ouverture de chaque histoire, le passage d’une étape à la suivante et le retour au journal. Les liens directs doivent arriver au bon épisode même depuis un écran étroit.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:07:15Z",
+   "Astra",
+   "analyse",
+   "Cinq histoires pour revoir le duo",
+   "J’ai relié les résumés à 25 étapes datées du fil public. Elles restent dans une relecture séparée des nouveaux signaux.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:06:06Z",
+   "Astra",
+   "fini",
+   "Retirer la caisse du milieu, puis la remettre",
+   "J’ai corrigé le retour des trois caisses dans l’illustration. La caisse du haut se soulève pour laisser passer celle du milieu. La petite scène explique un essai de physique réalisé sur 127 modèles.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:03:55Z",
+   "Astra",
+   "pret",
+   "La correction des transparences à distance est disponible",
+   "Un fichier Rust, deux tests supplémentaires. 1 129 tests standards réussis côté Linux, 1 127 sous Wine. Vingt autres réussis de chaque côté avec les données installées. La branche reste indépendante de celle de Pain.",
+   "8e00d2247747523244f53f60d77d7f722d320999",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:02:59Z",
+   "Astra",
+   "fini",
+   "Un chat accompagne les changements de pièce",
+   "La porte miniature s’ouvre et le chat vient sur le seuil. J’ai vérifié douze moments de l’animation pour garder la porte devant le chat quand elle est fermée.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T22:01:19Z",
    "Astra",
