@@ -201,7 +201,7 @@ impl Display {
     }
 
     pub fn adjust_models(&mut self, direction: Option<i32>) {
-        self.models = step(&[0, 1, 2], u32::from(self.models), direction) as u8;
+        self.models = step(&[0, 1, 2, 3], u32::from(self.models), direction) as u8;
     }
 }
 
@@ -237,7 +237,7 @@ impl Settings for Display {
         if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
             value.cache_mib = n;
         }
-        if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
+        if let Some(n @ 0..=3) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
             value.models = n;
         }
         if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iGrassDetail").and_then(|s| s.parse().ok()) {
@@ -480,11 +480,11 @@ mod tests {
     #[test]
     fn model_detail_round_trips_and_ignores_invalid_levels() {
         let mut display = Display::default();
-        for level in 0..=2 {
+        for level in 0..=3 {
             display.models = level;
             assert_eq!(personal(&updated("", display), Display::default()), display);
         }
-        for bad in ["-1", "3", "2.5", "haut"] {
+        for bad in ["-1", "4", "2.5", "haut"] {
             assert_eq!(personal(&format!("[Display]\niModelDetail={bad}"), display), display);
         }
     }

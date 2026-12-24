@@ -22,6 +22,7 @@ mod veils;
 mod night;
 mod offscreen;
 mod rocks;
+mod sculpt;
 mod temporal;
 pub mod quality;
 pub mod interior;
@@ -626,7 +627,7 @@ impl DrawGroup {
     // d'origine, est beaucoup plus court que celui du LOD à l'horizon.
     fn entry_band(&self) -> f32 {
         if self.visible_from > 0. && self.visible_to.is_finite() {
-            rocks::DETAIL_BAND
+            rocks::band(self.visible_from)
         } else {
             self.fade_band.max(1.)
         }

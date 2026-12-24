@@ -417,8 +417,8 @@ fn parse_args() -> Result<Options, String> {
             "--ao-debug" => opts.ao_debug = true,
             "--modeles" | "--models" => {
                 opts.models = match next("--modeles")?.parse::<u8>() {
-                    Ok(n @ 0..=2) => Some(n),
-                    _ => return Err("--modeles attend 0, 1 ou 2".into()),
+                    Ok(n @ 0..=3) => Some(n),
+                    _ => return Err("--modeles attend 0, 1, 2 ou 3".into()),
                 };
             }
             "--ombres" | "--shadows" => {
@@ -580,7 +580,7 @@ OPTIONS
   --ao <force>             occlusion ambiante : 0 l'éteint, 1 laisse le résultat
                            physique, au-delà creuse les recoins (défaut : 1)
   --ao-debug               affiche l'occlusion seule, en niveaux de gris
-  --modeles <0|1|2>        lissage des modèles pour cette partie (non, moyen, élevé)
+  --modeles <0|1|2|3>      finesse des modèles pour cette partie (origine, moyenne, élevée, ultra)
   --ombres <texels>        finesse des ombres portées, par cascade : de 128 à 8192
                            (défaut : 2048 ; 0 les éteint)
   --expo <facteur>         corrige la luminosité, en multiple de l'exposition que

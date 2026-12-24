@@ -505,10 +505,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "modeles" | "modèles" | "models" => match args.as_slice() {
             [] => Ok(Cmd::Models(None)),
             [s] => match s.parse() {
-                Ok(n @ 0..=2) => Ok(Cmd::Models(Some(n))),
-                _ => Err("Utilisez modeles 0, 1 ou 2.".into()),
+                Ok(n @ 0..=3) => Ok(Cmd::Models(Some(n))),
+                _ => Err("Utilisez modeles 0, 1, 2 ou 3.".into()),
             },
-            _ => Err("Utilisez modeles, ou modeles 0, 1 ou 2.".into()),
+            _ => Err("Utilisez modeles, ou modeles 0, 1, 2 ou 3.".into()),
         },
         "textures" => match args.as_slice() {
             [] => Ok(Cmd::Textures(None)),
@@ -687,7 +687,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("peau sang auto|0..100", "aperçu de la circulation sur tous les personnages, sans changer les PV"),
     ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
     ("matieres on|off", "réponse de chaque matière à la lumière : rugosité, métal, translucidité"),
-    ("modeles [0|1|2]", "lissage des modèles, tout de suite (non, moyen, élevé)"),
+    ("modeles [0|1|2|3]", "finesse des modèles, tout de suite (origine, moyenne, élevée, ultra)"),
     ("textures [0..4]", "qualité des textures (2 élevée, 3 Local x2, 4 Local x2+ pour les grandes)"),
     ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),
@@ -1031,11 +1031,12 @@ mod tests {
         assert_eq!(parse("models 0"), Ok(Cmd::Models(Some(0))));
         assert_eq!(parse("modèles 1"), Ok(Cmd::Models(Some(1))));
         assert_eq!(parse("modeles 2"), Ok(Cmd::Models(Some(2))));
+        assert_eq!(parse("modeles 3"), Ok(Cmd::Models(Some(3))));
         assert_eq!(parse("textures 3"), Ok(Cmd::Textures(Some(3))));
         assert_eq!(parse("textures"), Ok(Cmd::Textures(None)));
         assert_eq!(parse("textures 4"), Ok(Cmd::Textures(Some(4))));
         assert!(parse("textures 5").is_err());
-        for cmd in ["modeles 3", "modeles -1", "modeles 1 2", "modeles ?"] {
+        for cmd in ["modeles 4", "modeles -1", "modeles 1 2", "modeles ?"] {
             assert!(parse(cmd).is_err());
         }
     }

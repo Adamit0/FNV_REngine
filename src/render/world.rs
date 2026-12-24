@@ -3980,6 +3980,7 @@ pub fn load_world(
     println!("[World] Accessoires : {} référence(s) qu'un script peut montrer ou cacher.", props.len());
 
     let mut rocky = Vec::new();
+    let mut carved = rocks::carve_all(prepared.par_iter().map(|m| (m.path.as_str(), &m.submeshes[..])), face::detail());
     for (number, model) in prepared.iter().enumerate() {
         // Les numéros de corps du modèle, s'il est libre de bouger : les mêmes pour tous ses
         // sous-maillages, faute de quoi une moto poussée laisserait son guidon sur place. Les
@@ -4125,7 +4126,7 @@ pub fn load_world(
                 }
 
                 instances.push(raw);
-                let margin = if stone { 3.4 * scale.abs() } else { 0. };
+                let margin = if stone { rocks::SWELL * scale.abs() } else { 0. };
                 spheres.push((center, radius + margin));
             }
 
@@ -4158,7 +4159,7 @@ pub fn load_world(
             };
             let from = renderer.groups.len();
             if stone {
-                rocks::split(renderer, &mut group);
+                rocks::split(renderer, &mut group, carved.remove(&(number, part)), (&model.submeshes, part), face::detail());
             }
             match (glass, super::dust::matter(sub, false)) {
                 (Some(_), _) => renderer.add_glass(group, super::windows::triangles(sub)),

@@ -14,7 +14,7 @@ mod tests;
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
 const TEXTURE_QUALITY: [&str; 5] = ["Basse", "Normale", "Élevée", "Local x2", "Local x2+"];
-const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
+const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
 
@@ -543,7 +543,11 @@ impl Panel {
                     Field::Models => {
                         let level = state.display.current.models;
                         tiles.set(row, "user0", MODEL_QUALITY[level as usize]);
-                        2 - i32::from(level)
+                        match level {
+                            0 => 2,
+                            3 => 0,
+                            _ => 1,
+                        }
                     }
                     Field::Grass => {
                         let level = state.display.current.grass;

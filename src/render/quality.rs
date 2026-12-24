@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::texture::{self, PreparedTexture};
 use super::world::{self, Cast, HEAD_BONE, Rigs, Shape, Sway};
-use super::{DrawGroup, ModelVertex, Renderer, face};
+use super::{DrawGroup, ModelVertex, Renderer, face, rocks};
 use crate::formats::{esm::EsmContents, nif};
 use crate::vfs::VirtualFileSystem;
 
@@ -51,6 +51,8 @@ pub(super) struct Origin {
     pub sway: Sway,
     /// La version creusée d'une roche, celle de près.
     pub near: bool,
+    /// Cette version de près a été taillée au palier « Ultra ».
+    pub carved: bool,
 }
 
 /// Les modèles d'un lieu, et la finesse qu'ils ont en mémoire vidéo.
@@ -174,14 +176,21 @@ fn distance(group: &DrawGroup, eye: [f32; 3]) -> f32 {
     near.fold(f32::INFINITY, f32::min).max(0.0)
 }
 
+fn carves(level: u8) -> bool {
+    level >= nif::refine::ULTRA
+}
+
 /// Relit un modèle et le met en pose comme au chargement. `None` si rien n'a changé.
 fn refine(vfs: &VirtualFileSystem, contents: &EsmContents, shelf: (&Recipe, Option<&Rigs>), tints: &face::SkinTints, order: &Order) -> Option<Refined> {
     let (recipe, rigs) = shelf;
     let mut model = face::read_model(vfs, contents, &recipe.path, tints).ok()?;
     let size = |part: usize| model.submeshes.get(part).map(|sub| sub.indices.len() as u32);
     let wants: Vec<&Want> = order.wants.iter()
-        // La version creusée a son propre compte, et les rochers ne se lissent pas.
-        .filter(|w| !w.origin.near && size(w.origin.part as usize).is_some_and(|n| n != w.count))
+        // La version de près d'une roche ne change qu'en passant par le palier qui la taille.
+        .filter(|w| match w.origin.near {
+            true => w.origin.carved != carves(tints.detail),
+            false => size(w.origin.part as usize).is_some_and(|n| n != w.count),
+        })
         .collect();
     let bodies: HashSet<usize> =
         order.bodies.iter().filter(|&&(part, count)| size(part).is_some_and(|n| n != count)).map(|b| b.0).collect();
@@ -200,7 +209,12 @@ fn refine(vfs: &VirtualFileSystem, contents: &EsmContents, shelf: (&Recipe, Opti
     }
     let groups = wants.iter().map(|w| {
         let sub = &model.submeshes[w.origin.part as usize];
-        (w.origin.part, w.origin.near, world::build_vertices_swaying(sub, w.origin.sway), sub.indices.clone())
+        let vertices = world::build_vertices_swaying(sub, w.origin.sway);
+        let (vertices, indices) = match w.origin.near {
+            true => rocks::near(&vertices, &sub.indices, (&model.submeshes, w.origin.part as usize), tints.detail),
+            false => (vertices, sub.indices.clone()),
+        };
+        (w.origin.part, w.origin.near, vertices, indices)
     });
     Some(Refined {
         model: order.model,
@@ -221,7 +235,7 @@ impl Renderer {
         let added = self.groups.len().saturating_sub(from);
         for (rank, group) in self.groups.iter_mut().skip(from).enumerate() {
             let near = added == 2 && rank == 0;
-            group.origin = Some(Origin { model: model as u32, part: part as u32, sway, near });
+            group.origin = Some(Origin { model: model as u32, part: part as u32, sway, near, carved: near && carves(face::detail()) });
         }
     }
 
@@ -270,7 +284,24 @@ impl Renderer {
         });
         if !fresh.is_empty() {
             changed = true;
+            // Les deux versions d'une roche se relaient à la même distance, qui dépend du palier.
+            let stones: HashSet<(u32, u32)> = fresh.keys().filter(|k| k.2).map(|k| (k.0, k.1)).collect();
+            let whole = |g: &DrawGroup| g.origin.is_some_and(|o| !o.near && stones.contains(&(o.model, o.part)));
+            let relays: HashMap<(u32, u32), (f32, f32)> = self.groups.iter().filter(|g| g.location == location && whole(g)).filter_map(|g| {
+                let o = g.origin?;
+                Some(((o.model, o.part), rocks::reach(level, g.visible_to - g.fade_band)?))
+            }).collect();
             for group in self.groups.iter_mut().filter(|g| g.location == location && g.fabric.is_none()) {
+                if let Some(o) = &mut group.origin
+                    && let Some(&(start, band)) = relays.get(&(o.model, o.part))
+                {
+                    if o.near {
+                        o.carved = carves(level);
+                        (group.visible_to, group.fade_band) = (start + band, band);
+                    } else {
+                        group.visible_from = start;
+                    }
+                }
                 if let Some(o) = group.origin
                     && let Some((vertices, indices, count, corners, bounds, leaves)) = fresh.remove(&(o.model, o.part, o.near))
                 {
@@ -317,7 +348,8 @@ impl Renderer {
         orders.retain(|(_, order)| {
             let path = &shelf.recipes[order.model].path;
             let path = face::mesh_path(path);
-            !(order.wants.is_empty() && order.bodies.is_empty()) && nif::refine::reaches(path)
+            let stone = order.wants.iter().any(|w| w.origin.near && w.origin.carved != carves(level));
+            !(order.wants.is_empty() && order.bodies.is_empty()) && (stone || nif::refine::reaches(path))
         });
         orders.sort_by(|a, b| a.0.total_cmp(&b.0));
         let recipes: Vec<(Recipe, Order)> = orders

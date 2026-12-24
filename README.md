@@ -194,6 +194,22 @@ droit.
 En 2560 × 1440 sur une RTX 5070 Ti portable, les nuages coûtent de 0,4 à 0,6 ms par image,
 et le relief de 0,4 à 0,6 ms en regardant le sol de près.
 
+### Qualité des modèles
+
+Une ligne de la page « Affichage », en quatre paliers. Dans la console : `modeles 0` à
+`modeles 3` ; dans le profil : `iModelDetail`. Le changement se fait en jeu, sans recharger.
+
+- **Moyenne** et **Élevée** arrondissent ce que le jeu dessine comme rond : fûts, tuyaux,
+  pneus, visages.
+- **Ultra** ajoute deux choses. Les arêtes vives des objets, des meubles, des armes et des
+  bâtiments sont cassées par un biseau de deux millimètres à deux centimètres, qui accroche la
+  lumière. Les rochers et les falaises sont redécoupés et taillés en éclats jusqu’à trente
+  mètres. Les collisions restent celles du jeu : là où l’on marche, la pierre ne bouge que
+  de quelques centimètres.
+
+En 2560 × 1440 sur une RTX 5070 Ti portable, Ultra coûte de 0,3 à 0,7 ms par image de plus
+qu’Élevée, et environ 120 Mo.
+
 ### Lancer de rayons
 
 La ligne **Lancer de rayons**, dans « Distance de vision », a quatre positions ; la

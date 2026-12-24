@@ -53,7 +53,7 @@ thread_local! {
 }
 
 pub fn set_detail(level: u8) {
-    DETAIL.set(level.min(2));
+    DETAIL.set(level.min(nif::refine::ULTRA));
 }
 
 pub fn detail() -> u8 {
@@ -205,7 +205,7 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 pub struct SkinTints {
     colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
     pub(super) motion: motion::Library,
-    detail: u8,
+    pub(super) detail: u8,
 }
 
 impl SkinTints {

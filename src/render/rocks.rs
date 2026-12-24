@@ -1,12 +1,12 @@
 //! Rochers extérieurs. Le relief et l'empreinte d'occlusion restent en coordonnées
 //! monde. Seule la fenêtre autour de la caméra voyage au GPU, par pas de 512 unités.
 use super::{
-    GroupUpload, Layer, ModelVertex, Renderer,
+    GroupUpload, Layer, ModelVertex, Renderer, sculpt,
     shaders::{self, InstanceRaw},
     world::{Placement, transform_point},
 };
 use crate::{
-    formats::nif::{BlendMode, NifMaterial, NifSubMesh, SubMeshAnimation},
+    formats::nif::{BlendMode, NifMaterial, NifSubMesh, SubMeshAnimation, refine::ULTRA},
     game::terrain::HeightField,
 };
 use rayon::prelude::*;
@@ -423,19 +423,57 @@ fn imprint(map: &mut [u8], x: i32, y: i32) {
     }
 }
 
-// Même seuil et même bande pour les deux versions, y compris dans les ombres.
-pub(super) const DETAIL_START: f32 = 525.;
-pub(super) const DETAIL_BAND: f32 = 175.;
+/// Où la version de près commence à céder la place, et sur quelle largeur. Même seuil et même bande pour
+/// les deux versions, y compris dans les ombres. Taillée au palier « Ultra », une roche garde son volume
+/// jusqu'à trente mètres.
+/// `solid_until` est la distance où la roche elle-même commence à s'effacer : le relais doit être fini.
+pub(super) fn reach(level: u8, solid_until: f32) -> Option<(f32, f32)> {
+    let far = (level >= ULTRA).then_some((1700., 400.));
+    far.into_iter().chain([(525., 175.)]).find(|(start, band)| start + band <= solid_until)
+}
 
-pub(super) fn split(renderer: &mut Renderer, group: &mut GroupUpload) {
-    if group.visible_to - group.fade_band < DETAIL_START + DETAIL_BAND
-        || group.indices.len() > 24_000
-        || group.indices.is_empty()
-    {
+/// De combien une version de près dépasse au plus de l'original.
+pub(super) const SWELL: f32 = 12.;
+
+/// La largeur du relais qui commence à `from`.
+pub(super) fn band(from: f32) -> f32 {
+    if from > 1000. { 400. } else { 175. }
+}
+
+/// Une version de près : ses sommets et ses triangles.
+pub(super) type Close = (Vec<ModelVertex>, Vec<u32>);
+
+/// Au palier « Ultra », tailler les roches d'une zone prend une seconde sur un seul cœur. Elles le sont
+/// toutes ensemble avant le montage, rangées par modèle et par pièce.
+pub(super) fn carve_all<'a>(models: impl IndexedParallelIterator<Item = (&'a str, &'a [NifSubMesh])>, level: u8) -> HashMap<(usize, usize), Close> {
+    if level < ULTRA {
+        return HashMap::new();
+    }
+    models.enumerate().filter(|(_, (path, _))| is_rock(path)).flat_map_iter(|(number, (_, shapes))| {
+        shapes.iter().enumerate().filter(|(_, s)| is_stone(&s.material) && s.indices.len() <= 24_000).map(move |(part, s)| {
+            ((number, part), near(&super::world::build_vertices_swaying(s, super::world::Sway::None), &s.indices, (shapes, part), level))
+        })
+    }).collect()
+}
+
+/// Le maillage de près de la pièce `part` d'une roche, à la finesse `level`.
+pub(super) fn near(vertices: &[ModelVertex], indices: &[u32], (shapes, part): (&[NifSubMesh], usize), level: u8) -> (Vec<ModelVertex>, Vec<u32>) {
+    match level >= ULTRA {
+        true => {
+            let others = shapes.iter().enumerate().filter(|(rank, s)| *rank != part && !is_stone(&s.material)).map(|(_, s)| s);
+            sculpt::carve(vertices, indices, &sculpt::Laid::new(others)).unwrap_or_else(|| (vertices.to_vec(), indices.to_vec()))
+        }
+        false => erode(vertices, indices),
+    }
+}
+
+pub(super) fn split(renderer: &mut Renderer, group: &mut GroupUpload, close: Option<Close>, model: (&[NifSubMesh], usize), level: u8) {
+    let Some((start, band)) = reach(level, group.visible_to - group.fade_band) else { return };
+    if group.indices.len() > 24_000 || group.indices.is_empty() {
         return;
     }
-    let (vertices, indices) = erode(&group.vertices, &group.indices);
-    group.visible_from = DETAIL_START;
+    let (vertices, indices) = close.unwrap_or_else(|| near(&group.vertices, &group.indices, model, level));
+    group.visible_from = start;
     renderer.add_group(GroupUpload {
         vertices,
         indices,
@@ -449,8 +487,8 @@ pub(super) fn split(renderer: &mut Renderer, group: &mut GroupUpload) {
         particles: None,
         animation: SubMeshAnimation::default(),
         visible_from: 0.,
-        visible_to: DETAIL_START + DETAIL_BAND,
-        fade_band: DETAIL_BAND,
+        visible_to: start + band,
+        fade_band: band,
         location: 0,
     });
 }

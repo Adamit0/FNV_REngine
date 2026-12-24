@@ -372,7 +372,7 @@ fn installed_display_menu() {
             click(&mut menu, Hit::Row(4));
             assert_eq!(menu.options.display.current.mip_skip(), 2);
             menu.options.input(Input::Move(1));
-            for (target, expected) in [(Hit::Arrow(5, 1), 1), (Hit::Arrow(5, 1), 2), (Hit::Row(5), 0)] {
+            for (target, expected) in [(Hit::Arrow(5, 1), 1), (Hit::Arrow(5, 1), 2), (Hit::Arrow(5, 1), 3), (Hit::Row(5), 0)] {
                 draw(&mut menu);
                 click(&mut menu, target);
                 assert_eq!(menu.options.display.current.models, expected);

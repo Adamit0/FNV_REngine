@@ -8,10 +8,14 @@
 use super::{NifSubMesh, SkinBinding};
 use std::collections::HashMap;
 
+mod bevel;
 mod round;
 
 type Point = [f32; 3];
 type Pair = [u32; 2];
+
+/// Le palier où, en plus des courbes, les arêtes s'usent et les rochers prennent du volume.
+pub const ULTRA: u8 = 3;
 
 /// Le lissage peut-il toucher ce modèle ? Ses dossiers suffisent à écarter ceux qu'il ignore.
 pub fn reaches(path: &str) -> bool {
@@ -30,7 +34,8 @@ pub fn model(model: &mut super::NifModel, path: &str, level: u8) {
         return;
     }
     let mut limits = vec![0; model.submeshes.len()];
-    for (s, limit) in model.submeshes.iter_mut().zip(&mut limits) {
+    let mut worn = vec![false; model.submeshes.len()];
+    for ((s, limit), worn) in model.submeshes.iter_mut().zip(&mut limits).zip(&mut worn) {
         let count = s.triangle_count();
         if !s.animation.is_empty() || s.material.unlit {
             continue;
@@ -45,10 +50,17 @@ pub fn model(model: &mut super::NifModel, path: &str, level: u8) {
             || (s.material.blend == super::BlendMode::Alpha && s.material.alpha < 1.0);
         if !faded && sound(s) {
             // Les montagnes russes de Primm tiennent en une forme de 16 844 triangles.
-            *limit = if count <= 32_768 { level } else { 0 };
+            *limit = if count <= 32_768 { level.min(2) } else { 0 };
+            // Une feuille découpée ou une bâche à deux faces n'a pas d'épaisseur à user.
+            *worn = level >= ULTRA && s.material.blend == super::BlendMode::Opaque && s.material.alpha_threshold.is_none() && !s.material.two_sided && s.sections.is_empty();
         }
     }
     round::shapes(&mut model.submeshes, &limits);
+    // Après l'arrondi : le bord d'un fût s'use comme les autres.
+    for (s, worn) in model.submeshes.iter().zip(&mut worn) {
+        *worn &= s.triangle_count() <= 16_384;
+    }
+    bevel::shapes(&mut model.submeshes, &worn, path);
 }
 
 fn dot(a: Point, b: Point) -> f32 {
