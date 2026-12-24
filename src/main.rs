@@ -4169,6 +4169,9 @@ impl App {
             };
             // Seul vit l'endroit où l'on est. Les repères des cellules closes recouvrent celui de la
             // Mojave, et le tonneau qu'on pousserait dehors depuis le saloon est à trois kilomètres.
+            if !flying && self.player.on_ground && !self.player.swimming && self.seated.is_none() && self.wake.is_none() {
+                renderer.brush_grass(walker.feet, walker.velocity);
+            }
             self.scene.tick_loose(renderer, walker, dt);
             if self.scene.here == 0 {
                 // Les habitants proches respirent et vaquent, comme la physique ne réveille que

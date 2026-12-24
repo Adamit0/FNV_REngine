@@ -1655,6 +1655,7 @@ pub struct Renderer {
     /// Les animations améliorées : voir [`crate::game::poise`].
     pub(crate) lively: bool,
     lawn: world::grass::Lawn,
+    trail: world::grass::Trail,
     pub(crate) normal_maps: bool,
     pub(crate) reflections: bool,
     /// Réponse propre à chaque matière (voir [`materials`]).
@@ -2170,6 +2171,7 @@ impl Renderer {
             tinted: false,
             lively: true,
             lawn: Default::default(),
+            trail: Default::default(),
             normal_maps: true,
             reflections: true,
             materials: true,
@@ -2630,6 +2632,7 @@ impl Renderer {
     // --- Contenu de la scène ------------------------------------------------------------------
 
     pub fn clear_scene(&mut self) {
+        self.trail = Default::default();
         self.close_windows();
         self.groups.clear();
         self.reaches.clear();
@@ -3233,6 +3236,7 @@ impl Renderer {
         self.beat = self.beat.wrapping_add(1);
         self.effects.bursts.advance(dt);
         self.ripples.advance(&self.queue, dt, self.camera.position);
+        self.trail.advance(dt);
         let outdoors = self.outlook.as_ref().filter(|_| !self.open_air).map_or(&self.atmosphere, |outlook| &outlook.atmosphere);
         self.clouds.advance(dt, outdoors);
         self.write_camera_uniform();
@@ -3445,6 +3449,7 @@ impl Renderer {
     /// `open` dit qu'on y est à ciel ouvert : le soleil y porte ses ombres.
     pub fn enter(&mut self, location: u16, open: bool) {
         if location != self.here {
+            self.trail = Default::default();
             self.effects.bursts.clear();
         }
         self.here = location;
@@ -3712,6 +3717,7 @@ impl Renderer {
                                 && frusta.iter().any(|f| f.intersects_sphere(center, radius))
                             {
                                 instance.lod_fade = lod_fade;
+                                self.trail.bend(&mut instance, surface);
                                 self.visible_scratch.push(instance);
                             }
                             continue;
@@ -3833,6 +3839,9 @@ impl Renderer {
                         let mut instance = group.instances[index];
                         // Pas de tramage dans une carte d'ombre : voir `casts_at`.
                         instance.lod_fade = 1.0;
+                        if group.grass {
+                            self.trail.bend(&mut instance, surface);
+                        }
                         self.shadow_scratch[slot].push(instance);
                     }
                 }
