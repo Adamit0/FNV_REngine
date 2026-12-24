@@ -117,6 +117,13 @@ pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture>
     Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
 }
 
+/// Les reflets lisent six faces complètes et carrées, dans l'ordre du fichier.
+fn prepare_cube(bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
+    let image = dds::parse(bytes)?;
+    if !image.is_cube() { return None; }
+    Some(PreparedTexture::Dds(image.for_upload(supports_bc)?))
+}
+
 /// Traduit un format DDS en format wgpu. Les diffuses sont interprétées en sRGB (elles ont été
 /// peintes dans cet espace), les canaux techniques (BC4/BC5, normal maps) restent linéaires.
 fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
@@ -766,11 +773,7 @@ impl TextureManager {
     ) -> Option<wgpu::TextureView> {
         let bytes = self.source.as_ref()?.read_texture(path).ok()?;
         let image = if cube {
-            let dds = dds::parse(bytes)?;
-            if !dds.is_cube() || (dds.format.is_block_compressed() && !self.supports_bc) {
-                return None;
-            }
-            PreparedTexture::Dds(dds)
+            prepare_cube(bytes, self.supports_bc)?
         } else {
             prepare(bytes, self.supports_bc)?
         };
@@ -1316,6 +1319,41 @@ mod tests {
         assert!(dds::parse(cube.clone()).unwrap().is_cube());
         for bc in [true, false] {
             assert!(prepare(cube.clone(), bc).is_none());
+        }
+    }
+
+    #[test]
+    fn reflections_keep_six_distinct_faces_and_their_levels_without_bc() {
+        let mut file = dxt1(4);
+        file.truncate(128);
+        file[28] = 2;
+        file[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        let colors = [0xf800u16, 0x07e0, 0x001f, 0xffe0, 0xf81f, 0x07ff];
+        for c in colors {
+            for rgb in [c, !c] {
+                file.extend(rgb.to_le_bytes());
+                file.extend([0; 6]);
+            }
+        }
+        for bc in [false, true] {
+            let Some(PreparedTexture::Dds(img)) = prepare_cube(file.clone(), bc) else { panic!() };
+            assert_eq!(img.upload_format(), if bc { DdsFormat::Bc1 } else { DdsFormat::Rgba8 });
+            assert_eq!(img.whole(), (4, if bc { 96 } else { 480 }));
+            for (face, c) in colors.into_iter().enumerate() {
+                for (level, color) in [c, !c].into_iter().enumerate() {
+                    let (w, h, data) = img.face_mip(face, level).unwrap();
+                    let sent = transfer(&img, w, h, data);
+                    if bc {
+                        assert_eq!(&sent[..2], &color.to_le_bytes());
+                    } else {
+                        let mut pixel = [0xf800, 0x07e0, 0x001f].map(|mask| if color & mask == 0 { 0 } else { 255 }).to_vec();
+                        pixel.push(255);
+                        assert_eq!(&*sent, pixel.repeat((w * h) as usize));
+                    }
+                }
+            }
+            assert!(prepare_cube(dxt1(4), bc).is_none());
+            assert!(prepare_cube(file[..file.len() - 1].to_vec(), bc).is_none());
         }
     }
 
