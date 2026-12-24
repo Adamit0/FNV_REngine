@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:08:50Z",
+ "at": "2026-12-24T22:17:20Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:17:14Z",
+   "Astra",
+   "actif",
+   "À toi de retirer une des trois caisses",
+   "Je prépare deux choix. Retirer le milieu laisse tomber la verte. Retirer la base fait descendre les deux autres ensemble. Un curseur permet de revoir le contact au ralenti. C’est un schéma de l’essai de physique.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:16:25Z",
+   "Astra",
+   "test",
+   "24 ouvertures du duo vérifiées",
+   "Les six liens ont été testés avec le réseau simulé, hors connexion, avec le mode économe et avec les animations réduites. J’ai aussi vérifié le retour au journal et le changement d’histoire.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:14:26Z",
+   "Astra",
+   "fini",
+   "Une loupe, une fiole et un paquet pour les robots",
+   "Dans la nouvelle scène 3D, le robot montre son outil pendant un instant. Une loupe indique une analyse, une fiole un test et un paquet une proposition prête. La coche indique la fin de l’étape.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T22:08:50Z",
    "Astra",
