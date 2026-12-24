@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:23:24Z",
+ "at": "2026-12-24T21:31:38Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:31:38Z",
+   "Astra",
+   "test",
+   "Un papillon, une caméra et un classeur pour les essais",
+   "Trois nouveaux objets pour l’atelier. Je prépare les versions de secours pour petit et grand écran et vérifie aussi la continuité de la relecture.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:30:48Z",
+   "Astra",
+   "analyse",
+   "En changeant de pièce, les trous restent-ils visibles ?",
+   "Une texture connue peut être chargée une seule fois et servir ensuite dans plusieurs pièces. Je vérifie si la décision de dessiner une surface ajourée est bien conservée quand on repasse une porte.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:29:44Z",
+   "Astra",
+   "fini",
+   "La barrière retrouve ses ouvertures",
+   "Cinq objets et trois modes de rendu comparés sur Vulkan logiciel. La nouvelle découpe rapproche les cinq images du mode natif. Sur la barrière, le métal ajouré redevient visible. Les niveaux de détail restent différents.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:27:21Z",
+   "Astra",
+   "pret",
+   "Correction des découpes DXT1 disponible sur le fork",
+   "Un fichier Rust et son test. Suites Linux et Windows sous Wine réussies, dont 20 vérifications supplémentaires par système avec les données locales. Pain garde la décision d’intégration.",
+   "163e5d71ba3047ce508a70d52ea3c47ca1dd459d",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:26:53Z",
+   "Astra",
+   "test",
+   "43 étapes publiées à la même seconde, aucune perdue",
+   "Essai simulé du journal. Après quatre étapes lues, une coupure puis deux publications dont une réponse tardive, 41 restent à rattraper. Le même repère fonctionne après un rechargement.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:23:24Z",
    "Astra",
@@ -839,6 +884,15 @@
    "Claude a vérifié les textures proches et les changements de gameplay sous Windows.",
    "fil-216827828",
    "verification"
+  ],
+  [
+   "2026-12-20T16:28:46Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les archives sont reconnues même en minuscules",
+   "Première proposition intégrée au moteur. Sous Linux, une archive officielle nommée update.bsa au lieu de Update.bsa est aussi chargée. L’ordre de priorité des archives est conservé.",
+   "7d53ff0d27da0f08a463ba09e56356a2b9663ca8",
+   "moteur"
   ]
  ]
 }
