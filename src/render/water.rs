@@ -25,6 +25,7 @@ impl Background {
         height: u32,
         depth: &wgpu::TextureView,
         layout: &wgpu::BindGroupLayout,
+        rings: &wgpu::TextureView,
     ) -> (Self, wgpu::TextureView, wgpu::TextureView) {
         let color = |label, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -61,6 +62,10 @@ impl Background {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&dst),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(rings),
                 },
             ],
         });
@@ -193,6 +198,7 @@ impl Levels {
         }
         best
     }
+    /// Le milieu où baigne l'œil : sa teinte, puis sa surface et son absorption.
     pub fn uniform(&self, here: u16, [x, y, z]: [f32; 3]) -> [[f32; 4]; 2] {
         let Some(l) = self.at(here, x, y).filter(|l| z < l.height) else {
             return [[0.; 4]; 2];
@@ -204,7 +210,6 @@ impl Levels {
 
 impl Renderer {
     /// Surface la plus haute du lieu courant, sans test de terrain ou de collision.
-    #[allow(dead_code)] // Point d'entrée pour les effets de contact et la physique.
     pub fn water_height_at(&self, x: f32, y: f32) -> Option<f32> {
         self.water.at(self.here, x, y).map(|l| l.height)
     }

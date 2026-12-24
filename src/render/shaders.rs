@@ -534,7 +534,8 @@ struct Frame {
     light_color: array<vec4<f32>, MAX_LIGHTS>,
     // Rang de la carte d'ombre plus un, poids dans la partie fractionnaire ; 0 = sans ombre
     lamp_shadow: array<vec4<f32>, 8>,
-    water: array<vec4<f32>, 2>,
+    // Le milieu où baigne l'œil, deux fois ; puis la fenêtre des ronds dans l'eau
+    water: array<vec4<f32>, 3>,
     // x = rapport d'exposition des fenêtres (-1 = vue à travers elles), y = leur ouverture
     opening: vec4<f32>,
     // Les effets d'image : flou, vision double, flou radial, actif ; teinte ; voile ;
@@ -1800,7 +1801,7 @@ pub fn gather_shader() -> String {
 fn model_shader_with(rays: &str) -> String {
     let skin = include_str!("skin.wgsl");
     let eyes = include_str!("eyes.wgsl");
-    let water = include_str!("water.wgsl");
+    let water = concat!(include_str!("waves.wgsl"), include_str!("water.wgsl"));
     let ground = include_str!("ground.wgsl");
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
@@ -2429,6 +2430,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let exit_z = (medium.x - frame.camera_pos.z) / max(ray.z, 0.00001);
         let path = select(depth, min(depth, exit_z), ray.z > 0.0) * length(ray);
         let absorb = max(0.0, path - medium.y) * medium.z;
+        // Le soleil danse au fond. L'ombre n'est pas connue ici.
+        let ground = frame.camera_pos.xyz + ray * depth;
+        let bright = max(frame.sun_direction.z, 0.0) * frame.sun_direction.w;
+        rgb *= caustic_gain(ground, medium.x, min(1.3 * bright, 1.0), depth * frame.camera_right.w * 2.0 / size.y);
         let tint = frame.water[0].rgb * (frame.ambient.rgb + frame.sunlight.rgb * 0.18);
         rgb = mix(tint, rgb, exp(-absorb * vec3<f32>(1.95, 1.0, 0.86)));
     }
@@ -2723,7 +2728,7 @@ pub fn ao_blur_shader() -> String {
 }
 
 pub fn composite_shader() -> String {
-    format!("{}{POST_PRELUDE}{COMPOSITE_SHADER}", frame_uniform())
+    format!("{}{POST_PRELUDE}{}{COMPOSITE_SHADER}", frame_uniform(), include_str!("waves.wgsl"))
 }
 
 pub fn temporal_shader() -> String {

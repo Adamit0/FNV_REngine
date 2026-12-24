@@ -99,6 +99,7 @@ mod score;
 mod sights;
 mod stealth;
 mod street;
+mod swim;
 mod vfs;
 
 use std::collections::{HashMap, HashSet};
@@ -1642,6 +1643,7 @@ struct App {
     hostiles: hostiles::Hostiles,
     /// Accroupi, repéré, cherché.
     stealth: stealth::Stealth,
+    swim: swim::Swim,
     /// L'arme à l'œil.
     sights: sights::Sights,
     brawl: brawl::Brawl,
@@ -1747,6 +1749,7 @@ impl App {
             trigger: arms::Trigger::default(),
             hostiles: hostiles::Hostiles::default(),
             stealth: Default::default(),
+            swim: Default::default(),
             sights: Default::default(),
             brawl: Default::default(),
             strolling: false,
@@ -1951,6 +1954,7 @@ impl App {
             hits,
             xp: self.hud_events.xp(),
             stealth: self.stealth_label(),
+            air: self.air(),
             scope: self.scope_in_view(),
             weapon_condition: drawn.then_some(1.),
             prompt,
@@ -4088,7 +4092,9 @@ impl App {
                     let yaw = renderer.camera().yaw;
                     let feet = self.player.feet;
                     let ground = self.scene.ground_under(feet);
-                    let input = player::Input { forward: f, right: r, jump, sprint, walk };
+                    let water = renderer.water_height_at(feet[0], feet[1]);
+                    let pitch = renderer.camera().pitch;
+                    let input = player::Input { forward: f, right: r, jump, sprint, walk, rise: up, pitch, water };
                     // Drogues et aptitudes : la vitesse est la caractéristique 21, en pour cent.
                     let haste = 1.0 + self.applied.get(21) / 100.0;
                     let haste = self.scene.machine.through_perks(game::script::point::RUN_SPEED, haste, 0, 0);
@@ -4264,6 +4270,7 @@ impl App {
             self.tick_weapon(dt);
             self.tick_gore(dt);
             self.tick_stealth(dt);
+            self.tick_swim(dt);
             self.tick_flinches(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);

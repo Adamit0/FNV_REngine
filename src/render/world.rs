@@ -1522,6 +1522,11 @@ impl Cast {
             if skin.update(dt, who.speed, dead, 0., 0.) {
                 renderer.body_skin(self.handle_base + person as u32, *skin);
             }
+            // Qui patauge près d'ici laisse un sillage.
+            let near: f32 = (0..2).map(|a| (who.position[a] - eye[a]).powi(2)).sum();
+            if !dead && who.speed > 0.0 && near < 1000.0 * 1000.0 {
+                renderer.wade(who.position, 110.0, 18.0, [who.speed, 0.0, 0.0], dt);
+            }
         }
         // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
         // et non sur celles de l'image précédente.

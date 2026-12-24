@@ -37,6 +37,9 @@ pub struct Avatar {
     /// Les séquences accroupies, lues la première fois qu'il se baisse, et où en est ce mouvement.
     sneaking: Option<animator::Moves>,
     crouch: f32,
+    /// Celles de la nage, de même.
+    swimming: Option<animator::Moves>,
+    afloat: f32,
     parts: Vec<Part>,
     skinned: Vec<Vec<ModelVertex>>,
     animator: Option<Animator>,
@@ -86,6 +89,8 @@ impl Avatar {
             rig: None,
             sneaking: None,
             crouch: 0.0,
+            swimming: None,
+            afloat: 0.0,
             parts: Vec::new(),
             skinned: Vec::new(),
             animator: None,
@@ -390,6 +395,16 @@ impl Avatar {
         }
     }
 
+    /// Le corps se couche dans l'eau, ou se redresse.
+    pub fn swim(&mut self, vfs: &VirtualFileSystem, afloat: bool, dt: f32) {
+        const LAUNCH: f32 = 0.35;
+        let step = dt / LAUNCH;
+        self.afloat += (f32::from(afloat) - self.afloat).clamp(-step, step);
+        if self.afloat > 0.0 && self.swimming.is_none() {
+            self.swimming = self.rig.as_ref().map(|rig| animator::Moves::load_swimming(vfs, &rig.skeleton));
+        }
+    }
+
     /// Fait avancer l'animation d'après ce que fait le joueur. `velocity` est la vitesse des
     /// pieds dans le monde, `yaw` le cap du regard (radians, depuis +X vers +Y).
     pub fn step(&mut self, velocity: [f32; 3], yaw: f32, dt: f32) {
@@ -410,6 +425,7 @@ impl Avatar {
         self.last_yaw = Some(yaw);
         let motion = Motion { speed: ahead.hypot(left), heading: left.atan2(ahead), turn: turned / dt };
         let moves = self.sneaking.as_ref().filter(|_| self.crouch > 0.5).unwrap_or(&rig.moves);
+        let moves = self.swimming.as_ref().filter(|_| self.afloat > 0.5).unwrap_or(moves);
         animator.step(moves, self.build, motion, dt);
     }
 
@@ -419,10 +435,18 @@ impl Avatar {
     fn stance(&self, rig: &Rig, animator: &Animator, loading: Option<(bool, f32)>) -> Vec<nif::NifTransform> {
         let reload = self.reload.at(loading);
         let pose = |moves| animator.pose_with(moves, self.build, &rig.skeleton, reload);
-        match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
+        let swimming = self.swimming.as_ref().filter(|_| self.afloat > 0.0);
+        if let Some(stroke) = swimming.filter(|_| self.afloat >= 1.0) {
+            return pose(stroke);
+        }
+        let ashore = match self.sneaking.as_ref().filter(|_| self.crouch > 0.0) {
             Some(low) if self.crouch >= 1.0 => pose(low),
             Some(low) => crate::game::animation::blend(&pose(&rig.moves), &pose(low), self.crouch),
             None => pose(&rig.moves),
+        };
+        match swimming {
+            Some(stroke) => crate::game::animation::blend(&ashore, &pose(stroke), self.afloat),
+            None => ashore,
         }
     }
 
@@ -465,7 +489,7 @@ impl Avatar {
                 false => RELAXED,
             };
             anatomy.turn_gaze(&mut world, self.gaze, [1.0, 0.0, 0.0], shares);
-            self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: true, armed }, elapsed);
+            self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: self.afloat <= 0.0, armed }, elapsed);
         }
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
         let sphere = self.doll.as_ref().map_or((center, RADIUS), |doll| (doll.heart(), doll.extent()));

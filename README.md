@@ -166,6 +166,16 @@ Pour vérifier les cibles avec vos propres XML et polices, lancez
 Si nécessaire, indiquez le dossier `Data` dans la variable d’environnement
 `FNV_DATA` avant le test.
 
+### Nager
+
+Dès que l’eau arrive au cou, on nage : **avant** va où l’on regarde, **Espace**
+remonte, **Ctrl** descend, **Maj** accélère. En surface, on y reste tant qu’on ne
+regarde pas franchement vers le bas ; **Espace** contre un ponton ou une berge hisse
+hors de l’eau. L’arme se range d’elle-même et revient au sec. La tête sous l’eau, le
+cadran O₂ du jeu se vide en 10 secondes, plus 2 par point d’Endurance, puis les
+points de vie baissent. Ces durées et la vitesse de nage sont propres au moteur : le
+plugin n’a pas gardé celles du jeu.
+
 ### Lancer de rayons
 
 La ligne **Lancer de rayons**, dans « Distance de vision », a quatre positions ; la

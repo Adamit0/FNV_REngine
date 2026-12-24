@@ -159,7 +159,7 @@ impl App {
     }
 
     fn can_sneak(&self) -> bool {
-        self.player.mode == Mode::FirstPerson && self.seated.is_none() && self.wake.is_none() && self.character.health > 0.0
+        self.player.mode == Mode::FirstPerson && !self.player.swimming && self.seated.is_none() && self.wake.is_none() && self.character.health > 0.0
     }
 
     /// La part de sa hauteur qu'il reste au joueur : 1 debout, moins accroupi.

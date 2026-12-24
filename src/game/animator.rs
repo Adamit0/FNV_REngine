@@ -569,6 +569,13 @@ impl Moves {
         moves
     }
 
+    /// Les séquences de nage, à la racine elles aussi (`swimmtforward.kf`…).
+    pub fn load_swimming(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Moves {
+        let clip = |group: Group| read_clip(vfs, skeleton, &format!(r"{ACTIONS}\swimmt{}.kf", group.stem()));
+        let clips = Group::ALL.into_iter().filter_map(|group| Some(((Build::Male, group), clip(group)?))).collect();
+        Moves { clips, upper: upper_body(skeleton), ..Moves::default() }
+    }
+
     /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer et
     /// rengainer. Pas de pas ni de pivots : la vue subjective ne montre pas les jambes, et le
     /// jeu n'en a pas dans ce dossier.

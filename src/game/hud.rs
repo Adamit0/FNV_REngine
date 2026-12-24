@@ -179,6 +179,8 @@ pub struct HudState {
     pub xp: Option<Experience>,
     /// Accroupi : « [CACHÉ] », « [DÉTECTÉ] »…
     pub stealth: Option<String>,
+    /// Le souffle qui reste sous l'eau, de 0 à 1.
+    pub air: Option<f32>,
     /// La lunette devant l'œil.
     pub scope: Option<std::sync::Arc<crate::sights::Scope>>,
 }

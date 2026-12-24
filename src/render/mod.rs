@@ -44,6 +44,7 @@ mod trees;
 pub mod ui;
 pub mod world;
 mod water;
+mod ripples;
 mod highlight;
 
 use std::collections::HashMap;
@@ -1045,6 +1046,9 @@ struct Post {
     /// Profondeur + surfaces -> occlusion.
     occlusion_layout: wgpu::BindGroupLayout,
     occlusion: wgpu::RenderPipeline,
+    /// Profondeur + fond + ronds -> ce que lisent l'eau et les fumées.
+    water_layout: wgpu::BindGroupLayout,
+    rings: wgpu::Texture,
     /// Profondeur + occlusion -> occlusion lissée. Deux pipelines, un par axe.
     blur_layout: wgpu::BindGroupLayout,
     blur: [wgpu::RenderPipeline; 2],
@@ -1102,6 +1106,7 @@ impl Post {
         };
 
         let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
+        let water_layout = layout("Eau Layout", &[read(0, depth), read(1, color), read(2, filtered)]);
         let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
         let composite_layout =
             layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color), read(5, color), read(6, color), read(7, color)]);
@@ -1208,6 +1213,8 @@ impl Post {
                 ..Default::default()
             }),
             occlusion_layout,
+            water_layout,
+            rings: ripples::Ripples::texture(device),
             blur_layout,
             composite_layout,
             bloom_layout,
@@ -1305,13 +1312,14 @@ impl Through {
         };
         let size = like.water.scene.size();
         let depth = make("Profondeur du dehors", DEPTH_FORMAT);
-        let (water, scene, _) = water::Background::new(device, size.width, size.height, &depth, &post.occlusion_layout);
+        let (water, scene, _) = water::Background::new(device, size.width, size.height, &depth, &post.water_layout, &post.rings.create_view(&Default::default()));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Vue des fenêtres"),
-            layout: &post.occlusion_layout,
+            layout: &post.water_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&scene) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&post.rings.create_view(&Default::default())) },
             ],
         });
         Self {
@@ -1351,7 +1359,7 @@ impl Targets {
         let make = |label: &str, format: wgpu::TextureFormat| sized(label, format, width, height);
 
         let depth = make("Profondeur", DEPTH_FORMAT);
-        let (mut water, scene, image) = water::Background::new(device, width, height, &depth, &post.occlusion_layout);
+        let (mut water, scene, image) = water::Background::new(device, width, height, &depth, &post.water_layout, &post.rings.create_view(&Default::default()));
         water.watched = temporal.enabled;
         let surface = make("Surfaces", SURFACE_FORMAT);
         let (air_view, air_bind) = air.target(device, width, height, &depth);
@@ -1656,6 +1664,7 @@ pub struct Renderer {
     /// Le calque 2D, dessiné par-dessus la scène.
     interface: Arc<UiRenderer>,
     effects: effects::Effects,
+    ripples: ripples::Ripples,
     /// Polices et images de l'interface. `None` tant que le VFS n'est pas monté — le renderer
     /// s'initialise avant lui, et doit pouvoir dessiner une image sans interface.
     interface_assets: Option<UiAssets>,
@@ -2030,7 +2039,7 @@ impl Renderer {
 
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Eau"),
-            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&textures.layout), Some(&shadows.read_layout), Some(&post.occlusion_layout)],
+            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&textures.layout), Some(&shadows.read_layout), Some(&post.water_layout)],
             immediate_size: 0,
         });
         let water_pipeline = make_model_pipeline(&device, &water_layout, &model_shader, BlendMode::Opaque, true, false, true);
@@ -2047,7 +2056,8 @@ impl Renderer {
         let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
-        let tracer = trace::Tracer::new([&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.occlusion_layout]);
+        let ripples = ripples::Ripples::new(post.rings.clone());
+        let tracer = trace::Tracer::new([&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.water_layout]);
         let more = trace::readable(&device);
         let temporal = temporal::Temporal::new(&device, &camera_bind_group_layout);
 
@@ -2063,6 +2073,7 @@ impl Renderer {
             textures,
             interface: Arc::new(interface),
             effects,
+            ripples,
             interface_assets: None,
             streamed: HashMap::new(),
             debug_pipeline,
@@ -2506,7 +2517,9 @@ impl Renderer {
         uniform.set_grade(&self.grade, sky.look.as_ref().filter(|_| self.tinted));
         uniform.wind = self.wind_uniform();
         self.temporal.write(&mut uniform, camera);
-        uniform.water = self.water.uniform(place, camera.position);
+        let [tint, medium] = self.water.uniform(place, camera.position);
+        let rings = if place == self.here { self.ripples.uniform() } else { [0.0; 4] };
+        uniform.water = [tint, medium, rings];
         if let Some(frame) = shadows {
             frame.cascades.write(&mut uniform, frame.light, frame.strength);
         }
@@ -3187,6 +3200,7 @@ impl Renderer {
         self.elapsed += dt;
         self.beat = self.beat.wrapping_add(1);
         self.effects.bursts.advance(dt);
+        self.ripples.advance(&self.queue, dt, self.camera.position);
         self.write_camera_uniform();
 
         // Chaque lieu se simule autour de l'œil qui le regarde ; un lieu que personne ne regarde

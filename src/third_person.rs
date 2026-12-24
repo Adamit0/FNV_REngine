@@ -110,6 +110,7 @@ impl App {
         // La caméra peut tourner autour du joueur : le corps, lui, regarde où il regardait.
         let body = played.unwrap_or(yaw - self.orbit);
         self.avatar.crouch(&vfs, self.stealth.level);
+        self.avatar.swim(&vfs, self.player.swimming, dt);
         self.avatar.step(velocity, body, dt);
         self.avatar.tumble(feet, body, velocity, dt, self.scene.surroundings());
         self.avatar.look(if played.is_some() { 0.0 } else { self.orbit }, if played.is_some() { 0.0 } else { pitch }, dt);

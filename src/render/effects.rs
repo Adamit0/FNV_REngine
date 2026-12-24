@@ -248,6 +248,9 @@ impl Renderer {
     /// suspendre une trace dans le vide quand l'objet bouge ou disparaît.
     pub fn emit_with_mark(&mut self, kind: Effect, point: V, normal: V, mark: bool) {
         self.effects.bursts.emit(kind, point, normal, 0., mark);
+        if kind == Effect::Water {
+            self.stir(point, 11., 9.);
+        }
     }
 
     /// La console peut regarder le résultat à un âge précis, sans avancer les
@@ -344,7 +347,8 @@ impl Event {
                 } else {
                     [1., 0.64, 0.38]
                 },
-                (1. - a) * 0.85,
+                // Le rond lui-même est dans l'eau, voir `render::ripples` : il n'en reste que l'écume.
+                (1. - a) * if kind == Water { 0.25 } else { 0.85 },
                 0.,
             );
         }

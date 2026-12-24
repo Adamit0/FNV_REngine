@@ -337,6 +337,16 @@ impl Audio {
         self.play_at(id, position);
     }
 
+    /// Un fond qui tourne jusqu'à [`Self::stop_loop`].
+    pub fn play_loop(&mut self, name: &str) -> Option<u64> {
+        let id = self.by_name.get(&name.to_lowercase()).copied()?;
+        self.launch(id, [0.0; 3], true, Bus::Interface, 0.3, 1.0)
+    }
+
+    pub fn stop_loop(&mut self, voice: u64) {
+        let _ = self.commands.send(Command::Stop { id: voice, fade: 0.3 });
+    }
+
     /// L'heure de jeu : certains sons posés n'ont que la leur.
     pub fn set_hour(&mut self, hour: f32) {
         self.hour = hour;

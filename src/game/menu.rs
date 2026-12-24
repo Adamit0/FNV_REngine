@@ -655,6 +655,10 @@ impl Menu {
                     let placement = Placement { alpha: self.palette.opacity, ..Placement::default() };
                     list.with_hud(self.palette.hud_fx, |list| {
                         tiles.draw(hud.root, list, &colors, placement);
+                        if let Some(air) = hud_state.air {
+                            let tint = Color { a: colors.hud_main.a * placement.alpha, ..colors.hud_main };
+                            crate::swim::dial(list, [canvas.width * 0.5, canvas.height - 110.0], air, tint);
+                        }
                     });
                 }
                 if let (Some(view), Some(dialog)) = (&hud_state.dialog, interface.dialog.as_mut()) {

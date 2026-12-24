@@ -68,6 +68,8 @@ pub struct Movement {
     /// Vitesse verticale initiale d'un saut, calculée pour atteindre `JUMP_HEIGHT`.
     pub jump_speed: f32,
     pub eye_height: f32,
+    /// Vitesse verticale du saut qui sort de l'eau : `fJumpSwimmingMult` fois la hauteur du saut.
+    pub leap: f32,
 }
 
 impl Default for Movement {
@@ -88,6 +90,7 @@ impl Movement {
             // Vitesse nécessaire pour culminer à `JUMP_HEIGHT` : v = racine(2 g h).
             jump_speed: (2.0 * gravity * JUMP_HEIGHT).sqrt(),
             eye_height: EYE_HEIGHT,
+            leap: (2.0 * gravity * JUMP_HEIGHT * esm.setting("fJumpSwimmingMult", 2.0).clamp(0.5, 4.0)).sqrt(),
         }
     }
 }
@@ -104,7 +107,28 @@ pub struct Input {
     pub sprint: bool,
     /// Marche (Verr. Maj) : la vitesse lente du jeu, au lieu de la course par défaut.
     pub walk: bool,
+    /// Dans l'eau : monter (+1) ou descendre (-1).
+    pub rise: f32,
+    /// L'inclinaison du regard, en radians : sous l'eau, on nage où l'on regarde.
+    pub pitch: f32,
+    /// L'altitude de l'eau à la verticale du personnage, s'il y en a.
+    pub water: Option<f32>,
 }
+
+/// La nage. Le plugin n'a gardé aucun de ses réglages, hors la hauteur du saut : ces allures sont les
+/// nôtres, en part de la course.
+const SWIM_PACE: f32 = 0.5;
+const SWIM_SLOW: f32 = 0.3;
+const SWIM_HASTE: f32 = 1.6;
+/// À quelle vitesse l'élan rejoint ce que demandent les touches, par seconde.
+const SWIM_GRIP: f32 = 4.0;
+/// Ce qui remonte un nageur immobile, en unités par seconde.
+const BUOYANCY: f32 = 45.0;
+/// L'œil d'un nageur en surface, au-dessus de l'eau.
+const AFLOAT: f32 = 14.0;
+/// L'eau à cette part de la hauteur des yeux fait perdre pied ; un peu moins haut, on le reprend.
+const LOSES_FOOTING: f32 = 0.82;
+const FINDS_FOOTING: f32 = 0.74;
 
 /// Ce qui porte le personnage sous les pieds.
 ///
@@ -131,11 +155,14 @@ pub struct Player {
     /// `true` quand les pieds touchent le sol — ce qui autorise le saut.
     pub on_ground: bool,
     pub mode: Mode,
+    /// Il nage : l'eau le porte, et il va où il regarde.
+    pub swimming: bool,
+    drift: [f32; 3],
 }
 
 impl Player {
     pub fn new(feet: [f32; 3], mode: Mode) -> Self {
-        Self { feet, vertical_speed: 0.0, on_ground: false, mode }
+        Self { feet, vertical_speed: 0.0, on_ground: false, mode, swimming: false, drift: [0.0; 3] }
     }
 
     /// Position de la caméra : les yeux, au-dessus des pieds.
@@ -161,6 +188,7 @@ impl Player {
             return false;
         }
         self.mode = mode;
+        self.swimming = false;
         self.feet = [eye[0], eye[1], eye[2] - movement.eye_height];
         self.vertical_speed = 0.0;
         self.on_ground = false;
@@ -194,8 +222,22 @@ impl Player {
         movement: &Movement,
         dt: f32,
     ) -> [f32; 3] {
+        let depth = input.water.filter(|_| ground != Ground::Void).map_or(0.0, |level| level - self.feet[2]);
+        if !self.swimming && depth > movement.eye_height * LOSES_FOOTING && self.vertical_speed <= 0.0 {
+            self.swimming = true;
+            // Le plongeon s'amortit dans l'eau.
+            self.drift = [0.0, 0.0, self.vertical_speed * 0.4];
+        }
+        if let (true, Some(level)) = (self.swimming && depth > 0.0, input.water) {
+            return self.stroke(level, ground, solid, yaw, input, movement, dt);
+        }
+        self.swimming = false;
+
+        // L'eau freine dès le genou.
+        let wading = 1.0 - 0.4 * ((depth - 30.0) / 60.0).clamp(0.0, 1.0);
         let speed = if input.walk { movement.walk } else { movement.run }
-            * if input.sprint { SPRINT_MULT } else { 1.0 };
+            * if input.sprint { SPRINT_MULT } else { 1.0 }
+            * wading;
 
         // Le déplacement suit le lacet seul : lever les yeux vers le ciel ne doit pas faire
         // décoller, contrairement à la caméra libre qui avance dans l'axe du regard.
@@ -238,6 +280,68 @@ impl Player {
             self.vertical_speed = self.vertical_speed.max(0.0);
         }
 
+        self.eye(movement)
+    }
+
+    /// Un pas de nage, sous une eau à l'altitude `level`.
+    #[allow(clippy::too_many_arguments)]
+    fn stroke(
+        &mut self, level: f32, ground: Ground, solid: &CollisionWorld, yaw: f32, input: Input, movement: &Movement, dt: f32,
+    ) -> [f32; 3] {
+        let highest = level - (movement.eye_height - AFLOAT);
+        let surfaced = self.feet[2] > highest - 4.0;
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (mut sin_pitch, mut cos_pitch) = input.pitch.sin_cos();
+        // En surface, on y reste tant qu'on ne regarde pas franchement vers le bas.
+        if surfaced && sin_pitch > -0.35 {
+            (sin_pitch, cos_pitch) = (0.0, 1.0);
+        }
+        let ahead = cos_pitch * input.forward;
+        let mut way = [
+            cos_yaw * ahead + sin_yaw * input.right,
+            sin_yaw * ahead - cos_yaw * input.right,
+            sin_pitch * input.forward + input.rise,
+        ];
+        let length = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let pace = movement.run
+            * if input.walk { SWIM_SLOW } else { SWIM_PACE }
+            * if input.sprint { SWIM_HASTE } else { 1.0 };
+        way = way.map(|v| v / length.max(1.0) * pace);
+        if length < 0.01 {
+            way[2] = BUOYANCY;
+        }
+        if surfaced && way[2] >= 0.0 {
+            way[2] = (highest - self.feet[2]) * 4.0;
+        }
+        let grip = (SWIM_GRIP * dt).min(1.0);
+        let before = self.feet;
+        for axis in 0..3 {
+            self.drift[axis] += (way[axis] - self.drift[axis]) * grip;
+            self.feet[axis] += self.drift[axis] * dt;
+        }
+        self.feet[2] = self.feet[2].min(highest.max(before[2]));
+
+        let mut footing = false;
+        if let Ground::Terrain(altitude) = ground
+            && self.feet[2] <= altitude
+        {
+            self.feet[2] = altitude;
+            footing = true;
+        }
+        let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
+        let pushed = (contact.position[0] - self.feet[0]).hypot(contact.position[1] - self.feet[1]);
+        self.feet = contact.position;
+        footing |= contact.grounded;
+        if footing {
+            self.drift[2] = self.drift[2].max(0.0);
+        }
+        (self.vertical_speed, self.on_ground) = (0.0, false);
+        // Contre un ponton ou une berge raide, Espace hisse hors de l'eau.
+        if surfaced && input.rise > 0.0 && (pushed > 0.2 || footing) {
+            (self.swimming, self.vertical_speed) = (false, movement.leap);
+        } else if footing && level - self.feet[2] < movement.eye_height * FINDS_FOOTING {
+            (self.swimming, self.on_ground) = (false, true);
+        }
         self.eye(movement)
     }
 }
@@ -415,6 +519,75 @@ mod tests {
             player.feet[2]
         );
         assert_eq!(player.vertical_speed, 0.0, "la chute doit s'être arrêtée");
+    }
+
+    /// Fait nager dix secondes au plus au-dessus d'un fond à zéro, l'eau à `level`.
+    fn swim(player: &mut Player, movement: &Movement, level: f32, seconds: f32, input: Input) {
+        let input = Input { water: Some(level), ..input };
+        for _ in 0..(seconds / DT) as usize {
+            player.step(Ground::Terrain(0.0), &CollisionWorld::default(), 0.0, input, movement, DT);
+        }
+    }
+
+    #[test]
+    fn falling_into_deep_water_one_floats_with_the_eyes_out() {
+        let (mut player, movement, _) = walker(900.0);
+        swim(&mut player, &movement, 600.0, 12.0, Input::default());
+        assert!(player.swimming && !player.on_ground);
+        let eye = player.eye(&movement)[2];
+        assert!((eye - 600.0 - AFLOAT).abs() < 2.0, "l'œil est à {eye}");
+        let far = player.feet[0];
+        swim(&mut player, &movement, 600.0, 2.0, Input { forward: 1.0, pitch: -0.2, ..Input::default() });
+        assert!(player.feet[0] - far > 150.0 && (player.eye(&movement)[2] - eye).abs() < 2.0, "il nage en surface");
+    }
+
+    #[test]
+    fn one_dives_where_one_looks_and_comes_back_up() {
+        let (mut player, movement, _) = walker(500.0);
+        swim(&mut player, &movement, 600.0, 3.0, Input::default());
+        let top = player.feet[2];
+        swim(&mut player, &movement, 600.0, 2.0, Input { forward: 1.0, pitch: -1.0, ..Input::default() });
+        assert!(player.feet[2] < top - 120.0, "il plonge");
+        swim(&mut player, &movement, 600.0, 10.0, Input { rise: -1.0, ..Input::default() });
+        assert!(player.feet[2].abs() < 1.0 && player.swimming, "il touche le fond sans marcher");
+        swim(&mut player, &movement, 600.0, 6.0, Input { rise: 1.0, ..Input::default() });
+        assert!((player.feet[2] - top).abs() < 2.0, "il remonte sans sortir de l'eau : {}", player.feet[2]);
+    }
+
+    #[test]
+    fn shallow_water_is_walked_and_slows() {
+        let (mut player, movement, _) = walker(0.0);
+        let run = Input { forward: 1.0, ..Input::default() };
+        swim(&mut player, &movement, 60.0, 1.0, run);
+        assert!(!player.swimming && player.on_ground);
+        assert!(player.feet[0] < movement.run * 0.95 && player.feet[0] > movement.run * 0.6);
+        // Le fond remonte sous un nageur : il reprend pied.
+        player.feet[2] = 200.0;
+        swim(&mut player, &movement, 300.0, 2.0, Input::default());
+        assert!(player.swimming);
+        swim(&mut player, &movement, 80.0, 2.0, Input::default());
+        assert!(!player.swimming && player.on_ground);
+    }
+
+    #[test]
+    fn space_hoists_the_swimmer_onto_a_pier() {
+        let (mut player, movement, mut solid) = walker(200.0);
+        let (deck, face) = (330.0, 60.0);
+        let vertices = [
+            [face, -300.0, 0.0], [face, 300.0, 0.0], [face, 300.0, deck], [face, -300.0, deck],
+            [face + 2000.0, 300.0, deck], [face + 2000.0, -300.0, deck],
+        ];
+        let shape = solid.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3], [3, 2, 4], [3, 4, 5]]).unwrap();
+        solid.place(shape, [0.0; 3], IDENTITY, 1.0);
+        let mut input = Input { water: Some(300.0), forward: 1.0, ..Input::default() };
+        for frame in 0..360 {
+            input.rise = if frame > 180 { 1.0 } else { 0.0 };
+            player.step(Ground::Terrain(0.0), &solid, 0.0, input, &movement, DT);
+            if frame == 180 {
+                assert!(player.swimming && player.feet[0] < face, "le ponton l'arrête");
+            }
+        }
+        assert!(player.on_ground && (player.feet[2] - deck).abs() < 2.0, "pieds à {:?}", player.feet);
     }
 
     /// Quitter le vol libre repose les pieds sous la caméra, pas là où on avait décollé.

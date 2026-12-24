@@ -199,7 +199,7 @@ pub struct FrameUniform {
     /// un, et le poids de l'ombre dans la partie fractionnaire. Voir `render::lamps`.
     pub lamp_shadow: [[f32; 4]; MAX_LIGHTS / 4],
     /// Teinte de la colonne d'eau, puis cote, début et coefficient de brume.
-    pub water: [[f32; 4]; 2],
+    pub water: [[f32; 4]; 3],
     /// La vue par les fenêtres. x = rapport des deux expositions, ou −1 dans la vue elle-même ;
     /// y = ouverture des vitres des façades, de 0 à 1. Dans la vue elle-même, yzw = la couleur
     /// du jour derrière les fenêtres du fond. Voir `render::windows`.
@@ -307,7 +307,7 @@ impl FrameUniform {
             light_position: [[0.0; 4]; MAX_LIGHTS],
             light_color: [[0.0; 4]; MAX_LIGHTS],
             lamp_shadow: [[0.0; 4]; MAX_LIGHTS / 4],
-            water: [[0.0; 4]; 2],
+            water: [[0.0; 4]; 3],
             opening: [0.0; 4],
             grade: [[0.0; 4]; 4],
             materials: [1.0, 0.0, 0.0, 0.0],

@@ -169,6 +169,10 @@ impl App {
 
     /// R : sort l'arme rangée, ou recharge celle qu'on tient.
     pub(crate) fn ready_or_reload(&mut self) {
+        // On nage des deux mains.
+        if self.player.swimming {
+            return;
+        }
         let Some((_, weapon)) = self.weapon() else { return };
         if !self.scene.machine.player().weapon_out {
             self.scene.machine.set_weapon_out(true);
@@ -218,6 +222,9 @@ impl App {
 
     /// Un coup de détente.
     fn fire(&mut self) {
+        if self.player.swimming {
+            return;
+        }
         let Some((form, weapon)) = self.weapon() else { return };
         if !self.scene.machine.player().weapon_out {
             // Le premier clic sort l'arme, comme dans le jeu : on ne tire pas arme rangée.

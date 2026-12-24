@@ -149,6 +149,8 @@ struct Solid {
     supported: bool,
     /// Temps passé sous les seuils d'immobilité.
     still: f32,
+    /// La surface de l'eau à sa verticale, s'il y en a une.
+    water: Option<f32>,
     /// L'axe autour duquel il est rond, s'il l'est : une bouteille roule, une caisse bascule.
     round: Option<usize>,
     /// Le décor à sa portée, tant qu'il est éveillé.
@@ -178,6 +180,13 @@ impl Stuff {
         let name = self.model.to_ascii_lowercase();
         !KEPT.iter().any(|kept| name.contains(kept))
             && (self.matters & 1 << BOTTLE != 0 || self.matters & 1 << GLASS != 0 && VESSELS.iter().any(|v| name.contains(v)))
+    }
+
+    /// Flotte-t-il ? Le bois, le caoutchouc, et ce qui est creux et fermé : bouteilles, canettes, fûts.
+    /// Les masses du jeu n'y aident pas, elles ne suivent aucun volume.
+    pub fn floats(&self) -> bool {
+        const LIGHT: u32 = 1 << 6 | 1 << 9 | 1 << 12 | 1 << BOTTLE | 1 << CAN | 1 << 30 | 1 << 31;
+        self.matters & LIGHT != 0 || self.model.to_ascii_lowercase().contains("barrel")
     }
 
     /// La matière à voir et à entendre sous une balle.
@@ -280,6 +289,7 @@ impl PhysicsWorld {
             awake: false,
             supported: false,
             still: 0.0,
+            water: None,
             round: None,
             walls: Walls::default(),
             stuff: Stuff::default(),
@@ -592,6 +602,14 @@ impl PhysicsWorld {
         self.active.retain(|&index| self.bodies[index].awake);
     }
 
+    /// Dit à chaque corps éveillé où est la surface de l'eau à sa verticale.
+    pub fn flood(&mut self, level: impl Fn(f32, f32) -> Option<f32>) {
+        for &index in &self.active {
+            let body = &mut self.bodies[index];
+            body.water = level(body.position[0], body.position[1]);
+        }
+    }
+
     /// Sort du monde les corps éveillés, le temps de travailler dessus chacun sur son fil.
     fn each_active(&mut self, work: impl Fn(&mut Solid) + Sync) {
         /// En deçà, réveiller les fils coûte plus que ce qu'ils portent.
@@ -752,10 +770,32 @@ impl PhysicsWorld {
 }
 
 impl Solid {
+    /// La poussée d'Archimède et la traînée, à la mesure de ce qui trempe.
+    fn swim(&mut self, dt: f32, gravity: f32) {
+        /// Poussée d'un corps immergé, en pesanteurs : ce qui flotte s'enfonce d'un peu plus de moitié.
+        const BUOYANT: f32 = 1.8;
+        const HEAVY: f32 = 0.35;
+        const DRAG: f32 = 3.0;
+        let Some(level) = self.water else { return };
+        let tall: f32 = (0..3).map(|k| (self.rotation[2][k] * self.half[k]).abs()).sum::<f32>().max(0.1);
+        let sunk = ((level - self.position[2] + tall) / (2.0 * tall)).clamp(0.0, 1.0);
+        if sunk == 0.0 {
+            return;
+        }
+        let floats = self.stuff.floats();
+        self.velocity[2] += gravity * sunk * dt * if floats { BUOYANT } else { HEAVY };
+        let kept = (1.0 - DRAG * sunk * dt).max(0.0);
+        self.velocity = scaled(self.velocity, kept);
+        self.spin = scaled(self.spin, kept);
+        // Porté par l'eau, il a le droit de s'endormir comme sur un sol.
+        self.supported |= floats;
+    }
+
     fn integrate(&mut self, dt: f32, world: &CollisionWorld, gravity: f32) {
         let body = self;
         body.supported = false;
         body.velocity[2] -= gravity * dt;
+        body.swim(dt, gravity);
         let turn = |h| orthonormalise(&integrate_rotation(&body.rotation, body.spin, h));
         let mut rotation = turn(dt);
         let travel = scaled(body.velocity, dt);
@@ -1068,6 +1108,24 @@ mod tests {
             assert!((va - vb + 0.4 * before).abs() < 0.01);
             assert_eq!(world.moved(), &[a.min(b), a.max(b)]);
         }
+    }
+
+    #[test]
+    fn a_bottle_floats_and_a_gun_sinks() {
+        let fall = |matter: u32| {
+            let mut world = PhysicsWorld::new(686.0);
+            let body = crate_at(&mut world, 160.0, 1.0);
+            world.describe(body, Stuff { model: "x.nif".into(), matters: 1 << matter });
+            world.throw(body, [0.0; 3], [0.0; 3]);
+            for _ in 0..600 {
+                world.flood(|_, _| Some(100.0));
+                world.step(1.0 / 60.0, walker_at([900.0, 0.0, 0.0], [0.0; 3]), &CollisionWorld::default(), &flat_ground());
+            }
+            (world.bounding_sphere(body).0[2], world.is_awake(body))
+        };
+        let (height, awake) = fall(BOTTLE);
+        assert!((height - 100.0).abs() < 4.0 && !awake, "la bouteille se pose sur l'eau : {height}");
+        assert!(fall(5).0 < 12.0, "l'arme va au fond");
     }
 
     #[test]

@@ -48,9 +48,13 @@ impl Scene {
             Some(m) => (&mut m.physics, &mut m.reachables, &m.collision, m.relief.as_ref()),
             None => (&mut self.physics, &mut self.reachables, &self.collision, Some(&self.heights)),
         };
+        physics.flood(|x, y| renderer.water_height_at(x, y));
         physics.step(dt, walker, solid, ground);
         for &body in physics.moved() {
             let bounds = physics.bounding_sphere(body);
+            let (centre, radius) = bounds;
+            let low = [centre[0], centre[1], centre[2] - radius];
+            renderer.wade(low, radius * 2.0, radius * 0.7, physics.velocity(body), dt);
             reachables.move_body(body, bounds.0);
             renderer.move_body(physics.handle(body), physics.model_matrix(body), bounds);
         }

@@ -249,7 +249,7 @@ impl App {
     }
 
     pub(crate) fn open_vats(&mut self) {
-        if !self.world_loaded || self.menu.screen != Screen::Playing || !self.in_control() || self.talk_menu_open() {
+        if !self.world_loaded || self.menu.screen != Screen::Playing || !self.in_control() || self.talk_menu_open() || self.player.swimming {
             return;
         }
         if !self.menu.has_vats() {
