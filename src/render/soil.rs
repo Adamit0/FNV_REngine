@@ -47,15 +47,20 @@ const SPANS: [f32; 4] = [1024.0, 512.0, 256.0, 48.0];
 /// Ce que couvre l'image des plaques, et le nombre de plaques par côté de ses quatre bruits.
 const PATCHES: (f32, [i32; 4]) = (4096.0, [9, 10, 11, 17]);
 
-pub(super) fn shader() -> String {
+/// Les traces et le sol lisent le même relief, dans les mêmes images.
+pub(super) fn height_shader() -> String {
     format!(
-        "const SOIL_SIDE: i32 = {SIDE};\nconst SOIL_TILE: f32 = {TILE:?};\nconst SOIL_FADE: vec2<f32> = vec2<f32>({:?}, {:?});\n\
+        "const SOIL_SIDE: i32 = {SIDE};\nconst SOIL_TILE: f32 = {TILE:?};\nconst SOIL_STEP: f32 = {:?};\nconst SOIL_FADE: vec2<f32> = vec2<f32>({:?}, {:?});\n\
          const SOIL_SWELL: vec2<f32> = vec2<f32>({:?}, {:?});\n\
          const SOIL_SPANS: vec4<f32> = vec4<f32>({:?}, {:?}, {:?}, {:?});\nconst SOIL_PATCHES: f32 = {:?};\nconst FLAG_FINE: u32 = {}u;\n{}",
-        FADE[0], FADE[1], SWELL[0], SWELL[1], SPANS[0], SPANS[1], SPANS[2], SPANS[3], PATCHES.0,
+        TILE / CUTS as f32, FADE[0], FADE[1], SWELL[0], SWELL[1], SPANS[0], SPANS[1], SPANS[2], SPANS[3], PATCHES.0,
         shaders::MATERIAL_FINE,
-        include_str!("soil.wgsl"),
+        include_str!("soil_height.wgsl"),
     )
+}
+
+pub(super) fn shader() -> String {
+    height_shader() + include_str!("soil.wgsl")
 }
 
 /// Des carreaux voisins d'une même ligne, peints pareil.
