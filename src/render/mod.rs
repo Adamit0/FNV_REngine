@@ -444,6 +444,8 @@ struct DrawGroup {
     pieced: bool,
     /// De l'herbe : chaque touffe a sa portée. Voir [`world::grass::Lawn`].
     grass: bool,
+    /// Les trois niveaux de feuillage suivent la taille de chaque arbre.
+    foliage: Option<trees::Detail>,
     /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
     ///
     /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
@@ -683,7 +685,10 @@ impl DrawGroup {
     /// de pixels à se partager : les deux géométries se disputeraient la profondeur, et la plus
     /// haute des deux ombrerait l'autre en travers de toute la bande. On tranche donc net au
     /// milieu, là où les deux versions se relaient exactement.
-    fn casts_at(&self, distance: f32) -> bool {
+    fn casts_at(&self, distance: f32, index: usize, eye: [f32; 3]) -> bool {
+        if self.foliage.is_some_and(|detail| !detail.casts(&self.instances[index], eye, distance)) {
+            return false;
+        }
         let half = self.fade_band * 0.5;
         let from = match self.visible_from > 0.0 {
             true => self.visible_from + self.entry_band() * 0.5,
@@ -2834,6 +2839,7 @@ impl Renderer {
             fade_band: upload.fade_band,
             pieced: false,
             grass: false,
+            foliage: None,
             location: upload.location,
         });
     }
@@ -2926,7 +2932,8 @@ impl Renderer {
                 visible_to: f32::INFINITY,
                 fade_band: LOD_FADE_BAND,
                 pieced: false,
-            grass: false,
+                grass: false,
+                foliage: None,
                 // Chaque lieu a son casting. Entrer dans une cellule close éteint donc d'office
                 // celui du dehors, ce qui est exactement ce qu'il faut : les repères se recouvrant,
                 // un emplacement rempli d'après la position du joueur y montrerait un passant de
@@ -3690,6 +3697,7 @@ impl Renderer {
                     // et il remplace soixante-quatre tests par un `memcpy`.
                     if group.visible_from <= 0.0
                         && !group.grass
+                        && group.foliage.is_none()
                         && distance + cluster.radius <= solid_until
                         && frusta.iter().any(|f| f.contains_sphere(cluster.center, cluster.radius))
                     {
@@ -3742,10 +3750,14 @@ impl Renderer {
 
                         let mut instance = group.instances[index];
                         instance.lod_fade = group.lod_fade(surface);
+                        if let Some(detail) = group.foliage {
+                            let Some(fade) = detail.fade(&instance, eye, surface, instance.lod_fade) else { continue };
+                            instance.lod_fade = fade;
+                        }
                         self.visible_scratch.push(instance);
                     }
                 }
-            } else {
+            } else if !matches!(group.foliage, Some(trees::Detail::Panels(_))) {
                 self.visible_scratch.extend_from_slice(&group.instances[..group.active]);
             }
 
@@ -3822,7 +3834,7 @@ impl Renderer {
                     // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
                     // cesseraient de coïncider.
                     let surface = (distance2(center, eye).sqrt() - radius).max(0.0);
-                    if !group.casts_at(surface) || group.grass && !lawn.casts(group.instances[index].lod_fade, surface) {
+                    if !group.casts_at(surface, index, eye) || group.grass && !lawn.casts(group.instances[index].lod_fade, surface) {
                         continue;
                     }
                     let at = frame.cascades.to_light(center);

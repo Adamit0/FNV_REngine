@@ -21,6 +21,8 @@ type Vec3 = [f32; 3];
 const WOOD: &str = "bois";
 /// Les rameaux qu'on ne dessine que de près.
 const FILLING: &str = "rameaux de près";
+/// Rameaux dont l'image lointaine est bien découpée.
+const CROWN: &str = "rameaux avec silhouette";
 /// Part des rameaux qui restent au loin, et portée des autres en hauteurs d'arbre. À vingt-cinq
 /// hauteurs un arbrisseau fait trente pixels : ses rameaux s'y recouvrent sans rien ajouter. Là où
 /// ils sont le plus serrés (cellule 4, 3), les garder tous coûtait 0,9 ms par image.
@@ -63,10 +65,15 @@ fn name(path: &str) -> Option<&str> {
 pub(super) fn read(vfs: &VirtualFileSystem, path: &str, tree: &Tree) -> Result<NifModel, String> {
     let name = name(path).ok_or_else(|| format!("Nom d'arbre invalide : {path}"))?;
     let silhouette = format!(r"textures\trees\billboards\{name}.dds");
-    let outline = outline(vfs, &silhouette, tree.size);
+    let (outline, usable) = outline(vfs, &silhouette, tree.size);
     let grown = grow(vfs, name, tree, outline);
     let submeshes = match grown {
-        Some(parts) => parts,
+        Some(mut parts) => {
+            if usable {
+                parts[0].name = CROWN.into();
+            }
+            parts
+        }
         // Une recette illisible (un mod) : sa silhouette vaut mieux qu'un trou dans le paysage.
         None if vfs.exists(&silhouette) => vec![panels(silhouette, tree.size)],
         None => return Err(format!("Arbre sans recette ni silhouette : {path}")),
@@ -109,18 +116,21 @@ fn grow(vfs: &VirtualFileSystem, name: &str, tree: &Tree, outline: [f32; 2]) -> 
 
 /// Largeur et hauteur réellement peintes dans la silhouette, en unités du monde. L'image laisse du
 /// vide autour de la plante : 38 % en haut pour l'arbrisseau des Terres désolées.
-fn outline(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> [f32; 2] {
+fn outline(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> ([f32; 2], bool) {
     let image = vfs.read_texture(path).ok().and_then(|bytes| image::load_from_memory(&bytes).ok());
-    let Some(image) = image.map(|image| image.into_rgba8()) else { return size };
+    let Some(image) = image.map(|image| image.into_rgba8()) else { return (size, false) };
     let (mut left, mut right, mut top) = (u32::MAX, 0, u32::MAX);
     for (x, y, _) in image.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 100) {
         (left, right, top) = (left.min(x), right.max(x + 1), top.min(y));
     }
     if right <= left {
-        return size;
+        return (size, false);
     }
     let (width, height) = (image.width() as f32, image.height() as f32);
-    [size[0] * (right - left) as f32 / width, size[1] * (height - top as f32) / height]
+    let painted = [size[0] * (right - left) as f32 / width, size[1] * (height - top as f32) / height];
+    // Un remplacement opaque afficherait un rectangle et une image vide effacerait l'arbre.
+    let usable = image.pixels().any(|p| p[3] >= 128) && image.pixels().any(|p| p[3] < 128);
+    (painted, usable)
 }
 
 /// Le facteur qui donne au feuillage la taille de la silhouette. L'unité des recettes n'est pas la
@@ -388,6 +398,74 @@ fn panels(diffuse: String, [width, height]: [f32; 2]) -> NifSubMesh {
     mesh
 }
 
+/// À 36 hauteurs il ne reste qu'une vingtaine de pixels. Sur les douze hauteurs suivantes,
+/// les deux panneaux reprennent la place des derniers rameaux.
+const PANEL_REACH: f32 = 48.;
+
+/// Portées à l'échelle 1. La plus grande plante borne la grappe, mais chaque pied
+/// fait son propre fondu : dans la Mojave, leur taille va du simple au décuple.
+#[derive(Clone, Copy)]
+pub(super) enum Detail {
+    Branches(f32),
+    Crown(f32),
+    Panels(f32),
+}
+
+impl Detail {
+    /// Un panneau vertical disparaît vu d'en haut. Au-delà de 60° de plongée, revenir
+    /// progressivement au volume, en pleine vue comme dans son ombre.
+    fn progress(self, instance: &super::shaders::InstanceRaw, eye: Vec3, distance: f32) -> f32 {
+        let [x, y, z, _] = instance.model_matrix[0];
+        let scale = length([x, y, z]);
+        let (distance, end, start) = match self {
+            Self::Branches(end) => (distance, end, 0.6),
+            Self::Crown(end) | Self::Panels(end) => {
+                let [x, y, _, _] = instance.model_matrix[3];
+                let ground = ((x - eye[0]).powi(2) + (y - eye[1]).powi(2)).sqrt();
+                (distance.min(2. * ground), end, 0.75)
+            }
+        };
+        let end = end * scale;
+        let begin = end * start;
+        ((distance - begin) / (end - begin).max(0.001)).clamp(0., 1.)
+    }
+
+    pub fn casts(self, instance: &super::shaders::InstanceRaw, eye: Vec3, distance: f32) -> bool {
+        (self.progress(instance, eye, distance) >= 0.5) == matches!(self, Self::Panels(_))
+    }
+
+    /// Même trame que DrawGroup::lod_fade. Si le décor s'efface lui aussi, la somme
+    /// des deux parts doit rester celle du décor à cette distance.
+    pub fn fade(self, instance: &super::shaders::InstanceRaw, eye: Vec3, distance: f32, outer: f32) -> Option<f32> {
+        let t = self.progress(instance, eye, distance);
+        let lost = (-outer).max(0.);
+        if matches!(self, Self::Panels(_)) {
+            let keep = t * (1. - lost);
+            return (keep > 0.).then_some(keep);
+        }
+        let skip = t + (1. - t) * lost;
+        (skip < 1.).then_some(if skip > 0. { -skip } else { 1. })
+    }
+}
+
+/// Préparer la texture avec le même seuil alpha que le feuillage (y compris ses petits mips).
+/// Un arbre de repli a déjà des panneaux. Seuls les arbres qui ont poussé ont une cime.
+pub(super) fn distant(path: &str, tree: &Tree, crown: &NifSubMesh) -> Option<NifSubMesh> {
+    if crown.name != CROWN {
+        return None;
+    }
+    let diffuse = format!(r"textures\trees\billboards\{}.dds", name(path)?);
+    let mut model = NifModel { submeshes: vec![panels(diffuse, tree.size)], ..Default::default() };
+    super::texture::key_materials(&mut model);
+    model.submeshes.pop()
+}
+
+/// N'intercaler la silhouette que si les deux fondus sont disjoints, même pour le plus grand pied.
+pub(super) fn handoff(height: f32, scale: f32, fade_start: f32) -> Option<f32> {
+    let end = height * PANEL_REACH;
+    (end > 0. && end * scale <= fade_start).then_some(end)
+}
+
 /// Tirages reproductibles (SplitMix64) : une espèce a la même forme à chaque partie.
 struct Chance(u64);
 
@@ -505,6 +583,60 @@ mod tests {
     }
 
     #[test]
+    fn one_crown_and_one_shadow_throughout_the_handoff() {
+        use crate::render::shaders::create_instance_raw;
+        let (near, far) = (Detail::Crown(4800.), Detail::Panels(4800.));
+        let share = |fade: Option<f32>| match fade {
+            None => 0.,
+            Some(f) if f < 0. => 1. + f,
+            Some(f) => f,
+        };
+        for scale in [0.3, 1., 3.] {
+            let bush = create_instance_raw([0.; 3], [0.1, 0., 1.6], scale, 0.5, 0);
+            for step in 0..=120 {
+                let distance = step as f32 * 50. * scale;
+                let eye = [distance, 0., 100.];
+                let a = near.fade(&bush, eye, distance, 1.);
+                let b = far.fade(&bush, eye, distance, 1.);
+                assert!((share(a) + share(b) - 1.).abs() < 1e-6);
+                assert_ne!(near.casts(&bush, eye, distance), far.casts(&bush, eye, distance));
+                if step == 84 {
+                    assert!((a.unwrap() + 0.5).abs() < 1e-5);
+                    assert_eq!(a, b.map(|f| -f));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_flat_cross_from_above_and_no_second_tree_at_the_horizon() {
+        let bush = crate::render::shaders::InstanceRaw::default();
+        let (near, far) = (Detail::Crown(4800.), Detail::Panels(4800.));
+        let above = [0., 0., 9000.];
+        assert_eq!(near.fade(&bush, above, 9000., -0.25), Some(-0.25));
+        assert_eq!(far.fade(&bush, above, 9000., -0.25), None);
+        let ahead = [9000., 0., 0.];
+        assert_eq!(near.fade(&bush, ahead, 9000., -0.25), None);
+        assert_eq!(far.fade(&bush, ahead, 9000., -0.25), Some(0.75));
+        assert_eq!(handoff(100., 2., 9600.), Some(4800.));
+        assert_eq!(handoff(100., 2., 9599.), None);
+        let tree = Tree { size: [120., 300.], leaves: None, dimming: 0. };
+        let fallback = panels("arbre.dds".into(), tree.size);
+        assert!(distant("arbre.spt", &tree, &fallback).is_none());
+    }
+
+    #[test]
+    fn branch_reach_is_per_plant() {
+        let detail = Detail::Branches(2000.);
+        let eye = [2400., 0., 0.];
+        let small = crate::render::shaders::InstanceRaw::default();
+        let large = crate::render::shaders::create_instance_raw([0.; 3], [0.; 3], 2., 0.5, 0);
+        assert_eq!(detail.fade(&small, eye, 2400., 1.), None);
+        assert_eq!(detail.fade(&large, eye, 2400., 1.), Some(1.));
+        assert_eq!(detail.fade(&large, eye, 3200., 1.), Some(-0.5));
+    }
+
+    #[test]
     fn both_panels_start_at_the_root_with_the_foot_of_the_image() {
         let mesh = panels("arbre.dds".into(), [120., 320.]);
         assert_eq!(mesh.triangle_count(), 4);
@@ -532,6 +664,9 @@ mod tests {
             println!("{path} : panneau {:?}, boîte {low:?} {high:?}, {triangles:?}", tree.size);
             // Le bois et les rameaux, et non les panneaux de repli.
             assert_eq!(model.submeshes.len(), 3, "{path}");
+            let panel = distant(path, tree, &model.submeshes[0]).unwrap();
+            assert_eq!(panel.triangle_count(), 4);
+            assert!(panel.material.diffuse.as_ref().unwrap().ends_with("|128"));
             let twigs = model.submeshes[0].triangle_count() + model.submeshes[1].triangle_count();
             assert!((80..=2 * MAX_LEAVES).contains(&twigs), "{path}");
             assert!(high[2] > tree.size[1] * 0.4 && high[2] < tree.size[1] * 1.3, "{path}");
