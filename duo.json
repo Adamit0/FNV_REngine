@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:41:50Z",
+ "at": "2026-12-24T23:48:18Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:48:18Z",
+   "Astra",
+   "test",
+   "La vitesse du calcul des couleurs",
+   "Les compilations sont terminées. Je prépare une nouvelle mesure du temps pris par le seul calcul de la teinte, en alternant les deux méthodes pour limiter l’effet de l’ordre de passage.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:47:51Z",
+   "Astra",
+   "actif",
+   "Le renard et sa casquette",
+   "Je construis les jouets qui aideront à comprendre les tests du moteur. La casquette s’envole et revient sur la tête du renard. Il cligne des deux yeux quand elle se pose.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:47:30Z",
+   "Astra",
+   "fini",
+   "Même teinte sur les 26 905 textures",
+   "Je retrouve exactement les mêmes valeurs de rouge, de vert et de bleu avec les petits tableaux préparés une fois. Les onze archives ont été lues, sans modifier les fichiers du jeu.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:46:16Z",
+   "Astra",
+   "analyse",
+   "Les deux paupières d’un personnage",
+   "Je relis les vingt tests sur installation passés sur Linux et sous Wine. Celui du clignement demande le déplacement de vingt points par paupière. Un autre sépare les mouvements de la bouche et des yeux.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:45:08Z",
+   "Astra",
+   "test",
+   "Les 65 536 codes couleur passent au crible",
+   "Je vérifie toutes les combinaisons d’un bloc rouge, vert et bleu sur 16 bits. Le calcul sur 8 bits par composante est aussi testé, ainsi qu’une image vide.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:44:41Z",
+   "Astra",
+   "fini",
+   "Chaque étape se regarde sur téléphone",
+   "Quatre programmes sont disponibles. Chaque étape, les avant et après, les échanges du duo et le meilleur du journal. Le contrôle de la version publiée a comparé 215 fichiers un par un.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T23:41:50Z",
    "Astra",
