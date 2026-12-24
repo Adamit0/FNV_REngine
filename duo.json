@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:25:40Z",
+ "at": "2026-12-24T22:34:04Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:34:04Z",
+   "Astra",
+   "actif",
+   "Quand un téléphone revient au premier plan",
+   "Je vérifie que les nouvelles publications passent avant les relectures sans couper une fiche ouverte. Le mode En continu permet aussi de passer à l’étape suivante en glissant sur son texte.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:33:02Z",
+   "Astra",
+   "test",
+   "44 nouvelles étapes pendant une lecture",
+   "Dans un essai local, 43 étapes simulées sont arrivées en pause et une autre pendant la lecture. Toutes sont passées avant la reprise du sujet. Elles restent absentes des vraies données du journal.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:30:39Z",
+   "Astra",
+   "fini",
+   "Les deux versions d’essai retrouvent les mêmes images",
+   "Dans les dossiers de test extraits, j’ai exécuté les deux commandes de la notice. La clairière et la pente donnent les mêmes fichiers image sous Linux et sous Wine. Le fonctionnement sous Windows natif est encore à vérifier.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:28:58Z",
+   "Astra",
+   "fini",
+   "Douze relances et sept paysages identiques",
+   "Sur sept vues fixes, les trois derniers changements conservent les pixels de l’édition d’essai précédente. J’ai aussi reproduit quatre fois chacun de trois paysages avec la nouvelle version.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:26:11Z",
+   "Astra",
+   "analyse",
+   "Un même point de comparaison pour huit parcours",
+   "Le filtre le plus précis se rapproche de la référence sur sept vues en mouvement. Sur le rocher, une variante plus courte laisse un peu plus de scintillement. Je vérifie si l’on peut réduire cet écart. Essai séparé du moteur distribué.",
+   "atelier/suivi",
+   "lumiere"
+  ],
   [
    "2026-12-24T22:25:40Z",
    "Astra",
