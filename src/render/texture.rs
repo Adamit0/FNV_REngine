@@ -394,10 +394,7 @@ impl TextureManager {
         let old = self.get(key)?;
         let new = self.bind(device, queue, key, &image, true)?;
         self.near.offer(key);
-        if let Some((_, alpha)) = self.tints.get_mut(key) {
-            *alpha = opacity;
-        }
-        self.cache.insert(key.to_owned(), new.clone());
+        self.remember(key, &image, opacity, &new);
         self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
         Some((old, new))
     }
@@ -1099,6 +1096,27 @@ fn material_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_texture_changes_the_light_it_reflects() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        let key = "mur.dds";
+        let wall = |rgba: [u8; 4]| {
+            PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, rgba.to_vec())], rgba[3] < 255))
+        };
+        let red = wall([255, 0, 0, 128]);
+        let first = textures.insert_ready(&device, &queue, key, red, Opacity::Other);
+        assert_eq!(textures.tint(key), Some(([1.0, 0.0, 0.0], true)));
+
+        textures.reread();
+        textures.restart();
+        let blue = wall([0, 0, 255, 255]);
+        let (_, fresh) = textures.renew(&device, &queue, key, blue, Opacity::Solid).unwrap();
+        assert!(Arc::ptr_eq(&textures.current(&first).unwrap(), &fresh));
+        assert_eq!(textures.tint(key), Some(([0.0, 0.0, 1.0], false)));
+    }
 
     #[test]
     fn only_menu_images_keep_their_sampling_and_quality() {
