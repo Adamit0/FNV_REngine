@@ -16,7 +16,7 @@ fn palette(a: u8, b: u8) -> [u8; 8] {
     p
 }
 
-fn block_alpha(format: DdsFormat, b: &[u8]) -> [u8; 16] {
+pub(super) fn block_alpha(format: DdsFormat, b: &[u8]) -> [u8; 16] {
     let bits = u64::from_le_bytes(b[..8].try_into().unwrap());
     match format {
         DdsFormat::Bc1 => {

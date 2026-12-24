@@ -345,7 +345,7 @@ impl Worker {
         let mut cost = 0;
         let mut send = |path: &str, image: &DdsImage, srgb| {
             let levels = mip_levels(image, path, side)?;
-            cost += levels.filter_map(|i| image.mip(i as usize)).map(|(_, _, bytes)| bytes.len()).sum::<usize>();
+            cost += levels.filter_map(|i| image.mip(i as usize)).map(|(w, h, _)| image.upload_size(w, h)).sum::<usize>();
             upload(&self.device, &self.queue, path, image, srgb, side)
         };
         let color = send(&variant.color, &image, true)?;
@@ -367,7 +367,7 @@ pub(super) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, key: &str, imag
         mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu_format(image.format, srgb),
+        format: wgpu_format(image.upload_format(), srgb),
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -376,11 +376,13 @@ pub(super) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, key: &str, imag
         let (row, rows) = (image.format.bytes_per_row(w) as usize, image.format.rows(h));
         // Quatre lignes de points par rangée de blocs.
         let tall = if image.format.is_block_compressed() { 4 } else { 1 };
-        let step = (SLICE / row.max(1)).max(1) as u32;
+        let size = if image.upload_format() == image.format { row } else { image.upload_size(w, tall) };
+        let step = (SLICE / size.max(1)).max(1) as u32;
         for from in (0..rows).step_by(step as usize) {
             let (top, bottom) = (from * tall, ((from + step) * tall).min(h));
             let bytes = data.get(from as usize * row..((from + step).min(rows)) as usize * row)?;
-            write_level(queue, &texture, [0, target as u32, top], w, bottom - top, bytes, image.format);
+            let bytes = super::transfer(image, w, bottom - top, bytes);
+            write_level(queue, &texture, [0, target as u32, top], w, bottom - top, &bytes, image.upload_format());
         }
     }
     Some(view_of(&texture, false))

@@ -51,17 +51,49 @@ impl PreparedTexture {
     }
 }
 
+/// Le même lecteur de couleurs que pour le relief et le même alpha que
+/// pour les découpes. Les blocs en bordure débordent sur les petits niveaux.
+fn transfer<'a>(image: &dds::DdsImage, w: u32, h: u32, blocks: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    let format = image.format;
+    if image.upload_format() == format {
+        return std::borrow::Cow::Borrowed(blocks);
+    }
+    let mut dst = vec![0; image.upload_size(w, h)];
+    let (width, height) = (w as usize, h as usize);
+    let bc1 = format == DdsFormat::Bc1;
+    let stride = if bc1 { 8 } else { 16 };
+    let across = width.div_ceil(4);
+    for (i, block) in blocks.chunks_exact(stride).enumerate() {
+        let x = i % across * 4;
+        let y = i / across * 4;
+        let rgb = super::relief::colors(&block[stride - 8..], bc1);
+        let alpha = coverage::block_alpha(format, block);
+        for row in 0..4.min(height - y) {
+            for col in 0..4.min(width - x) {
+                let n = row * 4 + col;
+                let at = 4 * ((y + row) * width + x + col);
+                // Le code 3 d'un DXT1 transparent est du noir transparent.
+                if !bc1 || alpha[n] != 0 {
+                    let [r, g, b] = rgb[n].map(|v| (v * 255.0 + 0.5) as u8);
+                    dst[at..at + 4].copy_from_slice(&[r, g, b, alpha[n]]);
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(dst)
+}
+
 /// Décode des octets de texture. Purement CPU, sans accès GPU : appelable en parallèle.
 ///
 /// `supports_bc` indique si le GPU sait échantillonner les formats par blocs. Dans le cas
-/// contraire (très rare sur desktop), on repasse par `image` pour obtenir du RGBA8.
+/// contraire, garder toute la chaîne de niveaux des textures DXT.
 pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture> {
-    if let Some(img) = dds::parse_or_keep(&mut bytes, supports_bc) {
-        return (!img.is_cube()).then_some(PreparedTexture::Dds(img));
+    if let Some(img) = dds::parse_or_keep(&mut bytes, true) {
+        if img.is_cube() { return None; }
+        return Some(PreparedTexture::Dds(img.for_upload(supports_bc)?));
     }
 
-    // Repli : `image` sait décoder les DDS DXT1/3/5 vers du RGBA8, ainsi que PNG/TGA/BMP pour
-    // les textures de remplacement posées en fichiers libres par les mods.
+    // Formats de remplacement et DDS que notre lecteur ne reconnaît pas.
     let decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
     let (width, height) = decoded.dimensions();
     Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
@@ -773,7 +805,7 @@ impl TextureManager {
             PreparedTexture::Dds(img) => {
                 let levels = mip_levels(img, key, side)?;
                 let (w, h, _) = img.mip(levels.start as usize)?;
-                (wgpu_format(img.format, srgb), w, h, levels)
+                (wgpu_format(img.upload_format(), srgb), w, h, levels)
             }
             PreparedTexture::Rgba8 { width, height, .. } => {
                 (wgpu_format(DdsFormat::Rgba8, srgb), *width, *height, 0..1)
@@ -802,7 +834,8 @@ impl TextureManager {
                 for face in 0..if cube { 6 } else { 1 } {
                     for (target, source) in levels.clone().enumerate() {
                         let (w, h, data) = img.face_mip(face, source as usize)?;
-                        write_level(queue, &texture, [face as u32, target as u32, 0], w, h, data, img.format);
+                        let data = transfer(img, w, h, data);
+                        write_level(queue, &texture, [face as u32, target as u32, 0], w, h, &data, img.upload_format());
                         self.uploaded_bytes += data.len() as u64;
                     }
                 }
@@ -941,6 +974,10 @@ fn mip_levels(img: &dds::DdsImage, key: &str, side: u32) -> Option<std::ops::Ran
         aligned = (0..end)
             .take_while(|&i| img.mip(i as usize).is_some_and(|(w, h, _)| w % 4 == 0 && h % 4 == 0))
             .count() as u32;
+        // Une image entière de moins d'un bloc peut se transférer en RGBA.
+        if aligned == 0 && !img.upload_format().is_block_compressed() {
+            aligned = end;
+        }
     }
     let last = aligned.checked_sub(1)?;
     // Les menus et les polices gardent exactement leur échantillonnage.
@@ -1165,18 +1202,133 @@ mod tests {
         assert_eq!(mip_levels(&image, "menus2/icon.dds", 2), Some(1..3));
     }
 
-    #[test]
-    fn block_texture_keeps_the_source_allocation_and_alpha() {
-        // Un bloc DXT1 dont le premier texel est transparent.
-        let mut file = vec![0u8; 128 + 8];
+    fn dxt1(width: u8) -> Vec<u8> {
+        let mut file = vec![0u8; 128 + width as usize / 4 * 8];
         file[..4].copy_from_slice(b"DDS ");
         file[4] = 124;
+        file[8..12].copy_from_slice(&0x1007u32.to_le_bytes());
         file[12] = 4;
-        file[16] = 4;
+        file[16] = width;
         file[28] = 1;
         file[76] = 32;
         file[80] = 4;
         file[84..88].copy_from_slice(b"DXT1");
+        file[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn fallback_keeps_dxt1_cutouts_only_in_three_color_blocks() {
+        let mut file = dxt1(8);
+        // Code 3 dans deux coins à gauche (trous) et partout à droite (couleur interpolée).
+        file[128..136].copy_from_slice(&[0, 0, 255, 255, 3, 0, 0, 192]);
+        file[136..144].copy_from_slice(&[255, 255, 0, 0, 255, 255, 255, 255]);
+        let Some(PreparedTexture::Dds(img)) = prepare(file, false) else {
+            panic!("DXT1 non décodé");
+        };
+        let (width, height, blocks) = img.mip(0).unwrap();
+        let pixels = transfer(&img, width, height, blocks);
+        assert_eq!((width, height, pixels.len()), (8, 4, 128));
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            assert_eq!(pixel[3], if i == 0 || i == 27 { 0 } else { 255 }, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn software_decoding_keeps_the_material_class() {
+        let check = |file: Vec<u8>, expected| {
+            for bc in [true, false] {
+                let Some(PreparedTexture::Dds(image)) = prepare(file.clone(), bc) else { panic!() };
+                assert_eq!((image.format == DdsFormat::Bc1, image.has_alpha, image.is_pierced()), expected);
+            }
+        };
+        let mut wall = dxt1(4);
+        check(wall.clone(), (true, false, false));
+        wall[132] = 3;
+        check(wall, (true, true, false));
+        for code in [b"DXT3", b"DXT5"] {
+            let mut sheet = dxt1(4);
+            sheet[84..88].copy_from_slice(code);
+            sheet.resize(144, 0);
+            sheet[128..136].fill(255);
+            // Un trou franc sur seize texels, puis une vitre translucide.
+            if code == b"DXT3" {
+                sheet[128] = 240;
+            } else {
+                sheet[129] = 0;
+                sheet[130..136].fill(0);
+                sheet[130] = 1;
+            }
+            check(sheet.clone(), (false, true, true));
+            sheet[128..136].fill(136);
+            check(sheet, (false, true, false));
+        }
+    }
+
+    #[test]
+    fn a_cube_is_not_a_flat_picture_in_either_path() {
+        let mut cube = dxt1(4);
+        cube[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        cube.resize(128 + 6 * 8, 0);
+        assert!(dds::parse(cube.clone()).unwrap().is_cube());
+        for bc in [true, false] {
+            assert!(prepare(cube.clone(), bc).is_none());
+        }
+    }
+
+    #[test]
+    fn fallback_preserves_each_authored_level_and_crops_partial_blocks() {
+        for code in [b"DXT1", b"DXT3", b"DXT5"] {
+            let mut file = dxt1(8);
+            file[84..88].copy_from_slice(code);
+            file.truncate(128);
+            file[28] = 4;
+            // Rouge/vert au premier niveau, bleu puis des couleurs sans rapport.
+            for rgb in [0xf800u16, 0x07e0, 0x001f, 0xffff, 0x0000] {
+                if code != b"DXT1" { file.extend([255; 8]); }
+                file.extend(rgb.to_le_bytes());
+                file.extend([0; 6]);
+            }
+            let Some(PreparedTexture::Dds(mut img)) = prepare(file, false) else { panic!() };
+            assert_eq!(img.upload_format(), DdsFormat::Rgba8);
+            assert_eq!(img.mip_count(), 4);
+            assert_eq!(img.whole(), (8, (32 + 8 + 2 + 1) * 4));
+            let pixels = |level| {
+                let (w, h, bytes) = img.mip(level).unwrap();
+                transfer(&img, w, h, bytes)
+            };
+            assert_eq!(&pixels(0)[..4], &[255, 0, 0, 255]);
+            assert_eq!(&pixels(0)[16..20], &[0, 255, 0, 255]);
+            assert_eq!(&*pixels(1), [0, 0, 255, 255].repeat(8));
+            assert_eq!(&*pixels(2), [255; 8]);
+            assert_eq!(&*pixels(3), [0, 0, 0, 255]);
+            let before = (img.format, img.has_alpha, img.is_pierced(), img.whole());
+            img.trim(2);
+            assert_eq!(before, (img.format, img.has_alpha, img.is_pierced(), img.whole()));
+            assert_eq!((img.width, img.height, img.mip_count()), (2, 1, 2));
+        }
+    }
+
+    #[test]
+    fn partial_rows_decode_identically_in_one_or_several_transfers() {
+        for format in [DdsFormat::Bc1, DdsFormat::Bc2, DdsFormat::Bc3] {
+            let row = format.bytes_per_row(7) as usize;
+            let src: Vec<_> = (0..3 * row).map(|i| (i * 43 + 1) as u8).collect();
+            let img = dds::DdsImage::from_levels(format, vec![(7, 10, src.clone())], true).for_upload(false).unwrap();
+            assert_eq!(mip_levels(&img, "mur.dds", FULL), Some(0..1));
+            let mut joined = Vec::new();
+            for (block, height) in src.chunks_exact(row).zip([4, 4, 2]) {
+                joined.extend_from_slice(&transfer(&img, 7, height, block));
+            }
+            assert_eq!(joined.len(), 7 * 10 * 4);
+            assert_eq!(joined, &*transfer(&img, 7, 10, &src));
+        }
+    }
+
+    #[test]
+    fn block_texture_keeps_the_source_allocation_and_alpha() {
+        // Un bloc DXT1 dont le premier texel est transparent.
+        let mut file = dxt1(4);
         file[132] = 3;
         let first = file[128..].as_ptr();
         let prepared = prepare(file, true).unwrap();
@@ -1185,6 +1337,7 @@ mod tests {
         let (w, h, pixels) = image.mip(0).unwrap();
         assert_eq!((w, h, pixels.len()), (4, 4, 8));
         assert_eq!(pixels.as_ptr(), first);
+        assert_eq!(transfer(&image, w, h, pixels).as_ptr(), first);
     }
 
     #[test]
