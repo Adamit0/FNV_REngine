@@ -335,17 +335,17 @@ fn star_on(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let power = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w
               + max(dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
     if (power <= 0.0 || frame.haze.w < 0.5) { return vec3<f32>(0.0); }
-    var seen = 1.0;
+    var seen = cloud_shade(at);
     if (frame.shadow_light.w > 0.0) {
         let start = at + n * 1.0;
-        seen = 1.0 - frame.shadow_light.w * select(0.0, 1.0, blocked(start, frame.shadow_light.xyz, 0.0, SUN_REACH, SOLIDS | PLANTS));
+        seen *= 1.0 - frame.shadow_light.w * select(0.0, 1.0, blocked(start, frame.shadow_light.xyz, 0.0, SUN_REACH, SOLIDS | PLANTS));
     }
     return frame.sunlight.rgb * (power * SUN_GAIN * seen);
 }
 
-// Le ciel sans ses nuages, tel que le reflètent l'eau et les vernis.
+// Le ciel sans ses voiles peints, tel que le reflètent l'eau et les vernis.
 fn open_sky(way: vec3<f32>) -> vec3<f32> {
-    return mix(frame.horizon.rgb, frame.sky_upper.rgb, smoothstep(0.0, 0.6, way.z));
+    return clouds_mirrored(mix(frame.horizon.rgb, frame.sky_upper.rgb, smoothstep(0.0, 0.6, way.z)), way);
 }
 
 // Ce que l'œil verrait dans cette direction, ou `room` si le rayon se perd.

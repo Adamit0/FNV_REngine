@@ -104,7 +104,8 @@ fn fs_air(in: VertexOutput) -> @location(0) vec4<f32> {
             // Des pas plus serrés près de l'œil, où un rayon est net.
             let u = (f32(i) + grain) / f32(STEPS);
             let along = end * u * sqrt(u);
-            sun += end * 1.5 * sqrt(u) / f32(STEPS) * sun_reaches(frame.camera_pos.xyz + ray * along, along);
+            let at = frame.camera_pos.xyz + ray * along;
+            sun += end * 1.5 * sqrt(u) / f32(STEPS) * sun_reaches(at, along) * cloud_shade(at);
         }
     } else {
         sun = beams(ray, end, grain);

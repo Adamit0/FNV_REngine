@@ -116,6 +116,8 @@ pub struct Atmosphere {
     pub moon_fraction: f32,
     /// Les quatre couches de nuages, dans l'ordre de dessin de `cloud_layer`.
     pub clouds: [CloudLayerState; cloud_layer::COUNT],
+    /// Part du ciel que couvrent les cumulus, de 0 à 1. Voir [`cover_of`].
+    pub cover: f32,
     /// Visibilité des étoiles, de 0 en plein jour à 1 au cœur de la nuit.
     pub stars: f32,
     /// Intensité du halo autour du soleil (`WTHR.DATA`).
@@ -165,6 +167,7 @@ impl Default for Atmosphere {
             moon_phase: 0,
             moon_fraction: 0.0,
             clouds: [CloudLayerState::default(); cloud_layer::COUNT],
+            cover: 0.0,
             stars: 0.0,
             glare: 0.5,
             fog_range: (12_000.0, 90_000.0),
@@ -534,6 +537,7 @@ impl Sky {
                 color: self.blend_cloud(weather, layer),
                 speed: weather.clouds[layer].speed,
             }),
+            cover: cover_of(weather),
             // Les étoiles n'apparaissent qu'une fois le soleil bien sous l'horizon : les faire
             // surgir au moment exact du coucher les ferait clignoter dans le crépuscule.
             stars: 1.0 - smoothstep(-0.25, 0.02, sun_direction[2]),
@@ -606,6 +610,23 @@ impl Sky {
 }
 
 /// Formate une heure décimale comme le jeu l'affiche.
+/// Ce que la météo couvre de ciel. Le jeu ne le chiffre nulle part : il choisit ses images, et leur
+/// nom le dit. Vingt et une des trente-neuf météos de la Mojave prennent `NVCloudlight`, le voile clair.
+pub fn cover_of(weather: &Weather) -> f32 {
+    let cover = |path: &str| {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+        match name.as_str() {
+            "" | "alpha.dds" => 0.0,
+            _ if name.contains("starfield") => 0.0,
+            _ if name.contains("overcast") => 0.86,
+            _ if name.contains("cloudy") => 0.62,
+            _ if name.contains("uppersky") => 0.50,
+            _ => 0.46,
+        }
+    };
+    weather.clouds.iter().map(|layer| cover(&layer.texture)).fold(0.0, f32::max)
+}
+
 fn clock(hour: f32) -> String {
     let total = (hour.rem_euclid(24.0) * 60.0).round() as i32;
     format!("{:02}h{:02}", (total / 60) % 24, total % 60)

@@ -38,6 +38,8 @@ pub mod sightline;
 pub(crate) mod skin;
 pub mod shadow;
 pub mod sky;
+mod clouds;
+mod relief;
 pub mod texture;
 mod trace;
 mod trees;
@@ -1529,6 +1531,9 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     atmosphere_pipeline: wgpu::RenderPipeline,
     pub sky_mode: SkyMode,
+    clouds: clouds::Clouds,
+    /// Les surfaces montrent leurs creux. Voir [`relief`].
+    embossed: bool,
     /// Les nuages et la lune que le plugin lui donne.
     sky_textures: SkyTextures,
 
@@ -1879,12 +1884,27 @@ impl Renderer {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 },
                 count: None,
-            }, rocks::binding(2, false), rocks::binding(3, true), bounce::Bounce::layout(4), rocks::binding(5, false), bounce::Bounce::layout(6)],
+            }, rocks::binding(2, false), rocks::binding(3, true), bounce::Bounce::layout(4), rocks::binding(5, false), bounce::Bounce::layout(6), rocks::binding(7, true), wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            }, wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
+            }],
         });
         let rocks = rocks::Field::new(&device);
         let bounce = bounce::Bounce::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
         let noise = dust::Dust::blank_noise(&device);
+        let clouds = clouds::Clouds::new(&device);
         let noise_view = noise.create_view(&wgpu::TextureViewDescriptor::default());
 
         let aspect = config.width as f32 / config.height as f32;
@@ -1910,6 +1930,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&bounce.view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bounce.panes_view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&noise_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&clouds.shadow_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&clouds.sampler) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&clouds.map_view) },
             ],
         });
 
@@ -2088,6 +2111,8 @@ impl Renderer {
             cull,
             atmosphere_pipeline,
             sky_mode: SkyMode::default(),
+            clouds,
+            embossed: true,
             sky_textures,
             camera,
             atmosphere,
@@ -2506,6 +2531,7 @@ impl Renderer {
         uniform.light_count[2] = f32::from(self.reflections);
         uniform.light_count[3] = f32::from(self.skin_quality);
         uniform.materials[0] = f32::from(self.materials);
+        uniform.relief[0] = f32::from(self.embossed);
         uniform.ambient[3] = self.eyes.setting();
         uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);
@@ -2520,6 +2546,9 @@ impl Renderer {
         let [tint, medium] = self.water.uniform(place, camera.position);
         let rings = if place == self.here { self.ripples.uniform() } else { [0.0; 4] };
         uniform.water = [tint, medium, rings];
+        if place == 0 {
+            self.clouds.write(&mut uniform, camera.position);
+        }
         if let Some(frame) = shadows {
             frame.cascades.write(&mut uniform, frame.light, frame.strength);
         }
@@ -2534,6 +2563,8 @@ impl Renderer {
         self.lively = display.lively;
         self.set_lawn(display.grass);
         self.set_rays(display.rays);
+        self.clouds.enabled = display.clouds;
+        self.embossed = display.relief;
         self.textures.next_mip_skip = display.mip_skip();
         self.textures.upscale.next = display.upscale_mib().map(|mib| (mib, display.upscale_large));
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
@@ -3201,6 +3232,8 @@ impl Renderer {
         self.beat = self.beat.wrapping_add(1);
         self.effects.bursts.advance(dt);
         self.ripples.advance(&self.queue, dt, self.camera.position);
+        let outdoors = self.outlook.as_ref().filter(|_| !self.open_air).map_or(&self.atmosphere, |outlook| &outlook.atmosphere);
+        self.clouds.advance(dt, outdoors);
         self.write_camera_uniform();
 
         // Chaque lieu se simule autour de l'œil qui le regarde ; un lieu que personne ne regarde
@@ -3581,6 +3614,7 @@ impl Renderer {
             _ => None,
         };
         self.prepare_lamps();
+        self.prepare_clouds();
         let inside = (vec![self.camera.frustum()], self.camera.position, self.write_camera_uniform());
         let through = self
             .write_beyond_uniforms()
@@ -3842,6 +3876,18 @@ impl Renderer {
         }
         self.plan_draws();
         self.gather_motion();
+    }
+
+    /// Le ciel qu'on voit, d'ici ou par une fenêtre. Le ciel d'origine garde ses nuages peints.
+    fn prepare_clouds(&mut self) {
+        let sky = match (self.beyond.last(), &self.outlook) {
+            _ if self.sky_mode != SkyMode::Atmosphere => None,
+            _ if self.here == 0 => Some((&self.atmosphere, self.camera.position)),
+            (Some(view), Some(outlook)) if outlook.place == 0 => Some((&outlook.atmosphere, view.camera.position)),
+            _ => None,
+        };
+        let eye = sky.map_or([0.0; 3], |(_, eye)| eye);
+        self.clouds.prepare(&self.queue, sky.map(|(sky, _)| sky), eye);
     }
 
     /// L'astre qui porte les ombres de cette image, et les cascades cadrées sur lui.
@@ -4444,6 +4490,7 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
 
+        self.clouds.encode(&mut encoder);
         let shadow_calls = self.encode_shadows(&mut encoder);
         let targets = self.targets.get_or_init(|| self.make_targets(self.config.width, self.config.height));
         self.stats = self.encode_scene(&mut encoder, targets);
@@ -4515,6 +4562,7 @@ impl Renderer {
             let mut encoder = renderer
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mesure") });
+            renderer.clouds.encode(&mut encoder);
             let shadow_calls = renderer.encode_shadows(&mut encoder);
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
@@ -4637,6 +4685,7 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Capture Encoder") });
+        self.clouds.encode(&mut encoder);
         let shadow_calls = self.encode_shadows(&mut encoder);
         // La scène est figée : on la redessine à chaque phase, avec la même sélection.
         for _ in 1..phases {

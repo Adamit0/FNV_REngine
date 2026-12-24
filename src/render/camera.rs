@@ -204,6 +204,11 @@ pub struct FrameUniform {
     /// y = ouverture des vitres des façades, de 0 à 1. Dans la vue elle-même, yzw = la couleur
     /// du jour derrière les fenêtres du fond. Voir `render::windows`.
     pub opening: [f32; 4],
+    /// Direction vers l'astre et force de l'ombre des nuages ; décalage de celle-ci, fondu des deux
+    /// cartes, 1 s'il y en a ; ce dont chacune a bougé ; leurs rangs. Voir `render::clouds`.
+    pub clouds: [[f32; 4]; 4],
+    /// x = force des creux des surfaces, voir `render::relief`.
+    pub relief: [f32; 4],
     /// Les effets d'image des scripts : `[flou, vision double, flou radial, 1 s'il y en a]`, la
     /// teinte, le voile, puis `[saturation, contraste, luminosité, pivot du contraste]`. Voir [`Self::set_grade`].
     pub grade: [[f32; 4]; 4],
@@ -309,6 +314,8 @@ impl FrameUniform {
             lamp_shadow: [[0.0; 4]; MAX_LIGHTS / 4],
             water: [[0.0; 4]; 3],
             opening: [0.0; 4],
+            clouds: [[0.0; 4]; 4],
+            relief: [0.0; 4],
             grade: [[0.0; 4]; 4],
             materials: [1.0, 0.0, 0.0, 0.0],
             menu: [0.0; 4],

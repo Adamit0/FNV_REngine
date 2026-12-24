@@ -538,6 +538,10 @@ struct Frame {
     water: array<vec4<f32>, 3>,
     // x = rapport d'exposition des fenêtres (-1 = vue à travers elles), y = leur ouverture
     opening: vec4<f32>,
+    // Les nuages en volume, voir `clouds_read.wgsl`
+    clouds: array<vec4<f32>, 4>,
+    // x = force des creux, voir `relief.wgsl`
+    relief: vec4<f32>,
     // Les effets d'image : flou, vision double, flou radial, actif ; teinte ; voile ;
     // saturation, contraste, luminosité
     grade: array<vec4<f32>, 4>,
@@ -876,6 +880,8 @@ const FLAG_UNLIT: u32 = 1u;
 const FLAG_ADDITIVE: u32 = 2u;
 const FLAG_GROUND: u32 = 4u;
 const FLAG_BORDER: u32 = 16u;
+// Ce qui n'a pas de creux à montrer : lumières, fumées, feuillages, peaux.
+const FLAG_SMOOTH: u32 = 1u | 2u | 32u | 128u;
 const FLAG_GLOW: u32 = 8u;
 const FLAG_SWAY: u32 = 32u;
 const FLAG_TINTED: u32 = 64u;
@@ -1159,6 +1165,11 @@ fn shadow_in_cascade(slice: i32, layer: i32, world_position: vec3<f32>, n: vec3<
 
 /// Part de lumière directionnelle qui atteint réellement ce point.
 fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
+    let cloudy = cloud_shade(world_position);
+    return cloudy * cast_shadow(world_position, n);
+}
+
+fn cast_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
     if (!RAYS || frame.materials.z < 1.0) { return mapped_shadow(world_position, n, 0); }
     let strength = frame.shadow_light.w;
     if (strength <= 0.0) { return 1.0; }
@@ -1341,8 +1352,10 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     // L'anticrénelage temporel moyenne seize échantillons par pixel : la texture peut donc se
     // lire plus fin sans scintiller. Voir `Temporal::finer`.
     let finer = select(1.0, frame.menu.y, frame.temporal.w > 0.0);
-    let ddx = dpdx(in.uv) * finer;
-    let ddy = dpdy(in.uv) * finer;
+    let rawx = dpdx(in.uv);
+    let rawy = dpdy(in.uv);
+    let ddx = rawx * finer;
+    let ddy = rawy * finer;
     let px = dpdx(in.world_position);
     let py = dpdy(in.world_position);
     let nx = dpdx(in.world_normal);
@@ -1369,6 +1382,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     }
 
     var tex_color: vec4<f32>;
+    var hollow = Relief(in.uv, 1.0, 1.0);
     var ground_slope = vec3<f32>(0.0, 0.0, 1.0);
     var vertex_color = in.color;
     let has_normal = frame.light_count.y > 0.0 && any(textureDimensions(t_normal, 0) > vec2<u32>(1u));
@@ -1381,14 +1395,19 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             vertex_color = vec4<f32>(1.0, 1.0, 1.0, weight);
         }
         if (vertex_color.a <= 0.0) { discard; }
-        let ground = sample_ground(in.uv, ddx, ddy, has_normal && relief > 0.0);
+        if (has_normal) { hollow = relief_at(in.uv, rawx, rawy, in.world_position, px, py, normalize(in.world_normal), true); }
+        let ground = sample_ground(hollow.uv, ddx, ddy, has_normal && relief > 0.0);
         tex_color = ground.color;
         if (border) { tex_color.a = 1.0; }
         ground_slope = ground.slope;
     } else {
         // Après le rejet de certains fragments, réutiliser les dérivées
         // du bloc complet. Sinon le bloom étale des taches noires sous llvmpipe.
-        tex_color = textureSampleGrad(t_diffuse, s_diffuse, in.uv, ddx, ddy);
+        let solid = in.alpha_threshold <= 0.0 && (in.flags & FLAG_SMOOTH) == 0u && (in.flags & 0xFFFFu) != 1024u;
+        if (has_normal && solid) {
+            hollow = relief_at(in.uv, rawx, rawy, in.world_position, px, py, normalize(in.world_normal), false);
+        }
+        tex_color = textureSampleGrad(t_diffuse, s_diffuse, hollow.uv, ddx, ddy);
     }
     // La couleur par sommet module la diffuse : occlusion pré-calculée sur les modèles, et
     // opacité des couches de terrain (routes fondues dans la terre).
@@ -1462,7 +1481,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let surface = mapped_surface(geometric, px, py, ddx, ddy, sample);
             n = normalize(mix(geometric, surface.xyz, 0.55 * relief));
         } else if (has_normal && !is_ground) {
-            let texel = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy);
+            let texel = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy);
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
             n = surface.xyz;
             normal_alpha = texel.a;
@@ -1471,7 +1490,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // du tissu viraient au blanc malgré le masque de brillance.
             gloss = surface.w * 0.035;
         }
-        var rock_ao = 1.0;
+        var rock_ao = hollow.open;
         let dist = distance(frame.camera_pos.xyz, in.world_position);
         if ((in.flags & 0xFFFFu) == 1024u) {
             let stone = stone_surface(in.world_position, geometric, n, base.rgb,
@@ -1481,7 +1500,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             rock_ao = stone.ambient;
         } else if (is_ground && dist < 700.0) {
             let contact = textureSampleLevel(t_rock_contact, s_diffuse, rock_patch(in.world_position.xy) / 2048.0, 0.0).r;
-            rock_ao = 1.0 - 0.86 * contact * (1.0 - smoothstep(430.0, 700.0, dist));
+            rock_ao *= 1.0 - 0.86 * contact * (1.0 - smoothstep(430.0, 700.0, dist));
         }
         var cornea: Cornea;
         if (eye_enabled(in.flags)) {
@@ -1517,7 +1536,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Une feuille éclairée par derrière se cherche du côté de l'astre.
         let leaf = (in.flags & FLAG_SWAY) != 0u && frame.materials.x > 0.0;
         let lee = select(1.0, sign(dot(geometric, frame.shadow_light.xyz)), leaf);
-        let shade = sun_shadow(in.world_position, geometric * lee);
+        let shade = sun_shadow(in.world_position, geometric * lee) * hollow.sun;
         let eye = normalize(frame.camera_pos.xyz - in.world_position);
         let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
         let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
@@ -1596,7 +1615,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             }
             var mirror_mask = spec_mask;
             if (any(textureDimensions(t_mask, 0) > vec2<u32>(1u))) {
-                mirror_mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
+                mirror_mask = luminance(textureSampleGrad(t_mask, s_diffuse, hollow.uv, ddx, ddy).rgb);
             }
             let received = luminance(bounce + 0.5 * lamps.diffuse);
             reflected += painted * painted_mirror(matter, in.flags, ray, nv, mirror_mask, received);
@@ -1631,9 +1650,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             && frame.light_count.z > 0.0 && textureDimensions(t_environment, 0).x > 1u) {
             var mask = normal_alpha;
             if (any(textureDimensions(t_mask, 0) > vec2<u32>(1u))) {
-                mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
+                mask = luminance(textureSampleGrad(t_mask, s_diffuse, hollow.uv, ddx, ddy).rgb);
             } else if (frame.light_count.y == 0.0) {
-                mask = textureSampleGrad(t_normal, s_normal, in.uv, ddx, ddy).a;
+                mask = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy).a;
             }
             // Z vertical en Mojave, Y vertical dans le cube DirectX.
             // Le premier mip adoucit les hautes lumières des cubes 32×32.
@@ -1642,7 +1661,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w) * frame.dusk.w);
         }
         if ((in.flags & FLAG_GLOW) != 0u) {
-            lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, in.uv, ddx, ddy).rgb * emitted(in.emissive);
+            lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, hollow.uv, ddx, ddy).rgb * emitted(in.emissive);
         }
     }
 
@@ -1789,8 +1808,9 @@ pub fn traced_model_shader() -> String {
 /// La lumière indirecte par rayons. Voir `render::gather`.
 pub fn gather_shader() -> String {
     format!(
-        "{RAY_EXTENSIONS}{}const SUN_GAIN: f32 = {SUN_GAIN};\nconst BRIGHTEST: f32 = {:?};\n{GLOW_AND_LAMPS}{POST_PRELUDE}{}\n{}\n{}",
+        "{RAY_EXTENSIONS}{}{}const SUN_GAIN: f32 = {SUN_GAIN};\nconst BRIGHTEST: f32 = {:?};\n{GLOW_AND_LAMPS}{POST_PRELUDE}{}\n{}\n{}",
         frame_uniform(),
+        super::clouds::reader_shader(),
         super::materials::BRIGHTEST,
         super::bounce::reader_shader(),
         super::trace::shader(),
@@ -1808,15 +1828,17 @@ fn model_shader_with(rays: &str) -> String {
     let veils = include_str!("veils.wgsl");
     let puffs = include_str!("puffs.wgsl");
     let ahead = include_str!("ahead.wgsl");
+    let relief = super::relief::shader();
     let lamps = super::lamps::reader_shader();
     let bounce = super::bounce::reader_shader();
     format!(
-        "{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
+        "{}{}const SUN_GAIN: f32 = {SUN_GAIN};\n\
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
         frame_uniform(),
+        super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
         super::puffs::FLAME_GAIN,
@@ -1826,7 +1848,7 @@ fn model_shader_with(rays: &str) -> String {
 
 /// Source complète du shader de ciel.
 pub fn sky_shader() -> String {
-    format!("{}{SKY_SHADER}", frame_uniform())
+    format!("{}{}{SKY_SHADER}", frame_uniform(), super::clouds::reader_shader())
 }
 
 // ==========================================================================================
@@ -2738,8 +2760,9 @@ pub fn temporal_shader() -> String {
 /// L'air éclairé. Voir `render::air`.
 pub fn air_shader() -> String {
     format!(
-        "{}{POST_PRELUDE}const SUN_GAIN: f32 = {SUN_GAIN};\n{}\n{}",
+        "{}{}{POST_PRELUDE}const SUN_GAIN: f32 = {SUN_GAIN};\n{}\n{}",
         frame_uniform(),
+        super::clouds::reader_shader(),
         super::bounce::panes_shader(),
         include_str!("air.wgsl")
     )

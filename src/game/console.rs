@@ -110,6 +110,10 @@ pub enum Cmd {
     Rayons(bool),
     /// Lancer de rayons : 0 rien, 1 ombres, 2 reflets, 3 lumière indirecte.
     LancerDeRayons(u8),
+    /// Les nuages en volume et leur ombre.
+    Nuages(bool),
+    /// Les creux des surfaces.
+    Relief(bool),
     /// `tm` : montrer ou cacher l'interface, comme dans le jeu.
     ToggleMenus,
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
@@ -556,6 +560,14 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             },
             _ => Err("raytracing 0|1|2|3".to_string()),
         },
+        "nuages" | "relief" => {
+            let on = match args.as_slice() {
+                [a] if a.eq_ignore_ascii_case("on") => true,
+                [a] if a.eq_ignore_ascii_case("off") => false,
+                _ => return Err(format!("Utilisez {verb} on ou {verb} off.")),
+            };
+            Ok(if verb.eq_ignore_ascii_case("nuages") { Cmd::Nuages(on) } else { Cmd::Relief(on) })
+        }
         "rayons" | "air" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rayons(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rayons(false)),
@@ -686,6 +698,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("rebonds on|off", "lumière que le décor se renvoie"),
     ("tm", "cacher ou montrer l'interface, pour une photo"),
     ("raytracing [0|1|2|3]", "lancer de rayons : rien, ombres, reflets, lumière indirecte"),
+    ("nuages on|off", "nuages en volume et leur ombre"),
+    ("relief on|off", "creux des sols, des murs et des routes"),
     ("rayons on|off", "rayons de soleil et faisceaux dans l'air"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
@@ -1054,6 +1068,9 @@ mod tests {
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert_eq!(parse("raytracing 3"), Ok(Cmd::LancerDeRayons(3)));
         assert!(parse("raytracing 4").is_err());
+        assert_eq!(parse("nuages off"), Ok(Cmd::Nuages(false)));
+        assert_eq!(parse("relief on"), Ok(Cmd::Relief(true)));
+        assert!(parse("relief").is_err());
         assert_eq!(parse("rayons off"), Ok(Cmd::Rayons(false)));
         assert!(parse("lissage").is_err());
         assert_eq!(parse("fsr 3 67"), Ok(Cmd::Fsr(3, Some(67))));

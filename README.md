@@ -176,6 +176,24 @@ cadran O₂ du jeu se vide en 10 secondes, plus 2 par point d’Endurance, puis 
 points de vie baissent. Ces durées et la vitesse de nage sont propres au moteur : le
 plugin n’a pas gardé celles du jeu.
 
+### Nuages en volume et relief des surfaces
+
+Deux lignes de « Distance de vision », allumées par défaut. Dans la console : `nuages on|off`
+et `relief on|off` ; dans le profil : `bVolumetricClouds` et `bSurfaceRelief`.
+
+**Nuages en volume** fait flotter de vrais cumulus au-dessus du désert. Ils prennent la
+lumière du soleil, du couchant ou de la lune, et leur ombre glisse sur le sol. La météo du
+jeu décide de la part du ciel couverte, et ses voiles d’altitude restent peints. Avec
+`ciel original`, tout le ciel redevient celui du jeu.
+
+**Relief des surfaces** creuse les sols, les murs et les routes vus à moins de 24 mètres.
+Le jeu n’a pas de carte de hauteurs : le moteur les calcule à partir de ses cartes de
+normales, en exagérant les creux trop faibles pour se voir. Le bord des objets, lui, reste
+droit.
+
+En 2560 × 1440 sur une RTX 5070 Ti portable, les nuages coûtent de 0,4 à 0,6 ms par image,
+et le relief de 0,4 à 0,6 ms en regardant le sol de près.
+
 ### Lancer de rayons
 
 La ligne **Lancer de rayons**, dans « Distance de vision », a quatre positions ; la

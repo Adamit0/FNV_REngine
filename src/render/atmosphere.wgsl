@@ -102,15 +102,18 @@ fn fs_atmosphere(in: VertexOutput) -> SceneOutput {
     let backlight = vec3<f32>(0.12, 0.17, 0.24) * moonlight + daylight * day * (0.5 + glare * pow(facing, 6.0))
                   + twilight * (0.15 + 0.92 * haze);
     let fade = smoothstep(0.0, 0.19, altitude);
+    // Les nuages en volume prennent la place des cumulus peints ; les voiles d'altitude restent.
+    let volume = frame.clouds[1].w;
+    let veils = 1.0 - 0.35 * volume;
     let upper = frame.cloud_layers[0];
     let u = cloud_plane(ray, 0.58, 0.68, vec2<f32>(time * upper.w * 0.005, 0.0));
     let high = textureSample(t_cloud_upper, s_wrap, u);
     color = lit_cloud(color, high, textureSample(t_cloud_upper, s_wrap, u + sunward).a,
-                      upper.rgb, backlight, fade);
+                      upper.rgb, backlight, fade * veils);
 
     let near = frame.cloud_layers[1];
     let far = frame.cloud_layers[2];
-    let band = smoothstep(0.0, 0.04, altitude);
+    let band = smoothstep(0.0, 0.04, altitude) * (1.0 - volume);
     color = cloud_over(color, textureSample(t_cloud_horizon_near, s_wrap,
         cloud_band(ray, 0.52, time * near.w * 0.004)), near.rgb, band);
     color = cloud_over(color, textureSample(t_cloud_horizon_far, s_wrap,
@@ -120,7 +123,13 @@ fn fs_atmosphere(in: VertexOutput) -> SceneOutput {
     let v = cloud_plane(ray, 0.31, 0.47, vec2<f32>(time * lower.w * 0.007, 0.0));
     let low_cloud = textureSample(t_cloud_lower, s_wrap, v);
     color = lit_cloud(color, low_cloud, textureSample(t_cloud_lower, s_wrap, v + sunward).a,
-                      lower.rgb, backlight, fade);
+                      lower.rgb, backlight, fade * veils);
+    // Les cumulus passent sous ces voiles. L'astre leur donne sa couleur, le ciel et la poussière du
+    // désert la leur ; au ras de l'horizon, l'air les efface.
+    let star = daylight * day * 1.05 + twilight * 0.55
+             + frame.sunlight.rgb * (0.10 * frame.sunlight.w * (1.0 - day));
+    let dome = mix(frame.sky_upper.rgb, frame.horizon.rgb, 0.45) * 0.80 + twilight * 0.10;
+    color = clouds_over(color, ray, star, dome);
     // Sous le relief, éteindre les halos sans ramener la couche basse
     // vers une couleur uniforme à la hauteur de l'horizon.
     color = mix(low, color, smoothstep(-0.35, 0.0, ray.z));

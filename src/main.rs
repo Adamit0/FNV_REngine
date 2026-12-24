@@ -2687,6 +2687,19 @@ impl App {
                 }
                 self.console.print(if enabled { "L'air prend la lumière." } else { "Air sans rayons." });
             }
+            Cmd::Nuages(on) | Cmd::Relief(on) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                let display = &mut self.menu.options.display.current;
+                let what = if matches!(command, Cmd::Nuages(_)) {
+                    display.clouds = on;
+                    "Nuages en volume"
+                } else {
+                    display.relief = on;
+                    "Relief des surfaces"
+                };
+                renderer.set_display(*display);
+                self.console.print(format!("{what} : {}.", if on { "oui" } else { "non" }));
+            }
             Cmd::LancerDeRayons(level) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 if level > 0 && !renderer.rays_available() {

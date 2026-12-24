@@ -49,9 +49,12 @@ fn mirror(pos: vec3<f32>, ray: vec3<f32>, size: vec2<f32>, z: f32, trace: bool) 
     let below = pos.z > frame.camera_pos.z;
     let haze = mix(frame.horizon.rgb * 0.42, frame.sky_upper.rgb, altitude);
     var sky = select(haze, frame.ambient.rgb * vec3<f32>(0.18, 0.36, 0.32), below);
-    if (direction.w <= 0.001) { return sky; }
     let at = water_uv(direction);
-    if (all(at > vec2<f32>(0.0)) && all(at < vec2<f32>(1.0))) {
+    let framed = direction.w > 0.001 && all(at > vec2<f32>(0.0)) && all(at < vec2<f32>(1.0));
+    // Les nuages ne se cherchent dans leur carte que là où l'image ne les montre pas.
+    if (!below && (!framed || any(abs(at - 0.5) > vec2<f32>(0.38)))) { sky = clouds_mirrored(haze, ray); }
+    if (direction.w <= 0.001) { return sky; }
+    if (framed) {
         let pixel = vec2<i32>(at * size);
         let backdrop = min(textureLoad(water_scene, pixel, 0).rgb, vec3<f32>(2.0));
         let margin = min(at, vec2<f32>(1.0) - at);

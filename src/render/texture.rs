@@ -164,6 +164,9 @@ pub struct TextureManager {
     mask_views: HashMap<String, Option<wgpu::TextureView>>,
     black_cube: wgpu::TextureView,
     normal_views: HashMap<String, Option<wgpu::TextureView>>,
+    /// Les creux tirés de ces cartes, pour celles qui en ont. Voir [`super::relief`].
+    hollow_views: HashMap<String, wgpu::TextureView>,
+    level: wgpu::TextureView,
     /// Cartes de normales sans canal alpha : le bind group le signale par un masque plein.
     unmasked: std::collections::HashSet<String>,
     maskless: wgpu::TextureView,
@@ -232,6 +235,7 @@ impl TextureManager {
                 texture_entry(4, wgpu::TextureViewDimension::Cube),
                 texture_entry(5, wgpu::TextureViewDimension::D2),
                 texture_entry(6, wgpu::TextureViewDimension::D2),
+                texture_entry(7, wgpu::TextureViewDimension::D2),
             ],
         });
 
@@ -253,7 +257,8 @@ impl TextureManager {
         let flat = solid_view(device, queue, [128, 128, 255, 0], false, false);
         let maskless = solid_view(device, queue, [255; 4], false, false);
         let black_cube = solid_view(device, queue, [0; 4], false, true);
-        let default = material_group(device, &layout, &sampler, &white, &flat, &black_cube, &flat, &white);
+        let level = solid_view(device, queue, [0; 4], false, false);
+        let default = material_group(device, &layout, &sampler, [&white, &flat, &black_cube, &flat, &white, &level]);
 
         Self {
             source: None,
@@ -266,6 +271,8 @@ impl TextureManager {
             black: solid_view(device, queue, [0, 0, 0, 255], true, false),
             black_cube,
             normal_views: HashMap::new(),
+            hollow_views: HashMap::new(),
+            level,
             unmasked: Default::default(),
             maskless,
             flat,
@@ -381,7 +388,7 @@ impl TextureManager {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.bound(device, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
+        let bind_group = self.bound(device, [&view, &self.flat, &self.black_cube, &self.flat, &self.white, &self.level]);
         (texture, bind_group)
     }
 
@@ -431,7 +438,7 @@ impl TextureManager {
                 .or_else(|| prepare(bytes, false))?
         };
         let view = self.upload_levels(device, queue, path, &image, None, false)?;
-        let group = self.bound(device, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
+        let group = self.bound(device, [&view, &self.flat, &self.black_cube, &self.flat, &self.white, &self.level]);
         self.cache.insert(key, group.clone());
         Some(group)
     }
@@ -486,6 +493,9 @@ impl TextureManager {
         if matches!(image, Some(PreparedTexture::Dds(img)) if img.format == DdsFormat::Bc1) {
             self.unmasked.insert(path.to_owned());
         }
+        if let Some(view) = image.and_then(|image| super::relief::view_of(device, queue, path, image)) {
+            self.hollow_views.insert(path.to_owned(), view);
+        }
         // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
         self.normal_views.insert(path.to_owned(), view);
     }
@@ -538,6 +548,7 @@ impl TextureManager {
             &self.diffuse_views[&variant]
         };
         let blank = if normal.is_some_and(|p| self.unmasked.contains(p)) { &self.maskless } else { &self.flat };
+        let level = normal.and_then(|p| self.hollow_views.get(p)).unwrap_or(&self.level);
         let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
         let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(blank);
@@ -546,17 +557,16 @@ impl TextureManager {
             Some(path) => self.glow_views.get(path).and_then(Option::as_ref).unwrap_or(&self.black),
             None => &self.white,
         };
-        Some(self.bound(device, view, normal, cube, mask, glow))
+        Some(self.bound(device, [view, normal, cube, mask, glow, level]))
     }
 
     fn bound(
-        &self, device: &wgpu::Device, diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
-        cube: &wgpu::TextureView, mask: &wgpu::TextureView, glow: &wgpu::TextureView,
+        &self, device: &wgpu::Device, views: [&wgpu::TextureView; 6],
     ) -> Arc<wgpu::BindGroup> {
-        let group = material_group(device, &self.layout, &self.sampler, diffuse, normal, cube, mask, glow);
+        let group = material_group(device, &self.layout, &self.sampler, views);
         if super::trace::available(device) {
             let mut painted = self.painted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            painted.insert(Arc::as_ptr(&group) as usize, (Arc::downgrade(&group), [diffuse.clone(), glow.clone()]));
+            painted.insert(Arc::as_ptr(&group) as usize, (Arc::downgrade(&group), [views[0].clone(), views[4].clone()]));
         }
         group
     }
@@ -691,6 +701,7 @@ impl TextureManager {
         self.mask_views.clear();
         self.glow_views.clear();
         self.normal_views.clear();
+        self.hollow_views.clear();
         self.unmasked.clear();
         self.uploaded_bytes = 0;
         self.mip_skip = self.next_mip_skip;
@@ -848,11 +859,10 @@ fn solid_view(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4], srgb: b
     view_of(&texture, cube)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Dans l'ordre : couleur, normales, environnement, masque, lueur et creux.
 fn material_group(
     device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler,
-    diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
-    cube: &wgpu::TextureView, mask: &wgpu::TextureView, glow: &wgpu::TextureView,
+    [diffuse, normal, cube, mask, glow, level]: [&wgpu::TextureView; 6],
 ) -> Arc<wgpu::BindGroup> {
     Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Diffuse et normale"),
@@ -865,6 +875,7 @@ fn material_group(
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(cube) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mask) },
             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(glow) },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(level) },
         ],
     }))
 }

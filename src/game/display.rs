@@ -135,6 +135,10 @@ pub struct Display {
     /// Le lancer de rayons : rien, les ombres, puis les reflets, puis la lumière indirecte. Éteint par
     /// défaut : il demande une carte récente. Voir `render::trace`.
     pub rays: u8,
+    /// Les nuages en volume et leur ombre. Voir `render::clouds`.
+    pub clouds: bool,
+    /// Les creux des surfaces. Voir `render::relief`.
+    pub relief: bool,
     cache_mib: u32,
     /// En qualité Local x2, autoriser les grandes diffuses sans recompression.
     pub upscale_large: bool,
@@ -142,7 +146,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0, clouds: true, relief: true }
     }
 }
 
@@ -185,6 +189,11 @@ impl Display {
 
     pub fn adjust_grass(&mut self, direction: Option<i32>) {
         self.grass = step(&[0, 1, 2], u32::from(self.grass), direction) as u8;
+    }
+
+    /// Reprend d'un autre jeu de réglages ceux de la page « Distance de vision ».
+    pub fn take_distance(&mut self, from: Self) {
+        (self.grass, self.rays, self.clouds, self.relief) = (from.grass, from.rays, from.clouds, from.relief);
     }
 
     pub fn adjust_rays(&mut self, direction: Option<i32>) {
@@ -257,6 +266,13 @@ impl Settings for Display {
             Some("0") => value.lively = false,
             _ => {}
         }
+        for (key, field) in [("bVolumetricClouds", &mut value.clouds), ("bSurfaceRelief", &mut value.relief)] {
+            match ini.get(Self::SECTION, key) {
+                Some("1") => *field = true,
+                Some("0") => *field = false,
+                _ => {}
+            }
+        }
         match ini.get(Self::SECTION, "bFSR1") {
             Some("1") => value.scale.upscaler = Upscaler::Fsr1,
             Some("0") if value.scale.upscaler == Upscaler::Fsr1 => value.scale.upscaler = Upscaler::Plain,
@@ -292,6 +308,8 @@ impl Settings for Display {
             ("bSmartAnimations", u8::from(self.lively).to_string()),
             ("iGrassDetail", self.grass.to_string()),
             ("iRayTracing", self.rays.to_string()),
+            ("bVolumetricClouds", u8::from(self.clouds).to_string()),
+            ("bSurfaceRelief", u8::from(self.relief).to_string()),
         ]
     }
 }
@@ -315,6 +333,17 @@ mod tests {
         assert_eq!(personal(&updated("", d), base), d);
         assert!(!personal("[Display]\nbTextureUpscaleLarge=0", d).upscale_large);
         assert_eq!(personal("[Display]\nbTextureUpscaleLarge=2", base), base);
+    }
+
+    #[test]
+    fn clouds_and_relief_are_on_and_survive_a_restart_separately() {
+        let base = Display::default();
+        assert!(base.clouds && base.relief);
+        for (clouds, relief) in [(false, true), (true, false), (false, false)] {
+            let d = Display { clouds, relief, ..base };
+            assert_eq!(personal(&updated("", d), base), d);
+        }
+        assert_eq!(personal("[Display]\nbVolumetricClouds=2", base), base);
     }
 
     #[test]
