@@ -40,7 +40,16 @@ struct Variant {
 /// lâche sa référence.
 struct Order {
     source: Weak<VirtualFileSystem>,
-    wanted: Vec<(Variant, u32)>,
+    wanted: Vec<Request>,
+}
+
+/// La couleur et le relief n'ont pas forcément la même taille. Une vue déjà entière
+/// suit la demande de sa voisine sans être relue ni envoyée à nouveau.
+struct Request {
+    variant: Variant,
+    side: u32,
+    color: Option<wgpu::TextureView>,
+    normal: Option<wgpu::TextureView>,
 }
 
 struct Sharp {
@@ -117,7 +126,12 @@ struct Seen {
 }
 
 impl Seen {
-    /// Ce que pèse la matière quand aucun côté ne dépasse `side`. Moitié moins large, quatre fois moins.
+    /// Une image déjà entière ne coûte plus rien au voisinage.
+    fn reduced(&self) -> impl Iterator<Item = &Source> {
+        self.files.iter().flatten().filter(|file| file.held < file.side)
+    }
+
+    /// Ce que la matière ajoute quand aucun côté ne dépasse `side`.
     fn cost(&self, side: u32) -> usize {
         let one = |file: &Source| {
             let mut bytes = file.bytes;
@@ -127,12 +141,12 @@ impl Seen {
             }
             bytes
         };
-        self.files.iter().flatten().map(one).sum()
+        self.reduced().map(one).sum()
     }
 
     /// Le côté utile à cette distance, s'il dépasse celui que la matière garde partout.
     fn ideal(&self, side: u32, base: u32) -> Option<u32> {
-        let whole = self.files.iter().flatten().map(|file| file.side).max()?;
+        let whole = self.reduced().map(|file| file.side).max()?;
         let mut useful = side;
         while useful > base && self.distance > REACH * 2048. / useful as f32 {
             useful /= 2;
@@ -324,13 +338,13 @@ impl Worker {
             while let Ok(newer) = self.inbox.try_recv() {
                 order = newer;
             }
-            for (variant, side) in &order.wanted {
+            for request in &order.wanted {
                 // Le fil de rendu a changé d'avis quand il ne reste que notre référence.
                 if Arc::strong_count(&order) == 1 {
                     break;
                 }
                 let Some(vfs) = order.source.upgrade() else { break };
-                if let Some(sharp) = self.sharpen(&vfs, variant, *side)
+                if let Some(sharp) = self.sharpen(&vfs, request)
                     && self.reply.send(Ready::Install(sharp)).is_err()
                 {
                     return;
@@ -342,24 +356,34 @@ impl Worker {
         }
     }
 
-    fn sharpen(&self, vfs: &VirtualFileSystem, variant: &Variant, side: u32) -> Option<Sharp> {
+    fn sharpen(&self, vfs: &VirtualFileSystem, request: &Request) -> Option<Sharp> {
+        let (variant, side) = (&request.variant, request.side);
         let read = |path: &str| match super::prepare(vfs.read_texture(path).ok()?, self.supports_bc)? {
             PreparedTexture::Dds(image) if !image.is_cube() => Some(image),
             _ => None,
         };
-        let mut image = read(&variant.color)?;
-        if variant.threshold > 0 && image.has_alpha {
-            coverage::correct(&mut image, variant.threshold);
-        }
         let mut cost = 0;
         let mut send = |path: &str, image: &DdsImage, srgb| {
             let levels = mip_levels(image, path, side)?;
+            let view = upload(&self.device, &self.queue, path, image, srgb, side)?;
             cost += levels.filter_map(|i| image.mip(i as usize)).map(|(_, _, bytes)| bytes.len()).sum::<usize>();
-            upload(&self.device, &self.queue, path, image, srgb, side)
+            Some(view)
         };
-        let color = send(&variant.color, &image, true)?;
-        let normal = variant.normal.as_deref().and_then(|path| send(path, &read(path)?, false));
-        Some(Sharp { variant: variant.clone(), side, color, normal, cost })
+        let color = if let Some(view) = &request.color {
+            view.clone()
+        } else {
+            let mut image = read(&variant.color)?;
+            if variant.threshold > 0 && image.has_alpha {
+                coverage::correct(&mut image, variant.threshold);
+            }
+            send(&variant.color, &image, true)?
+        };
+        let normal = request.normal.clone().or_else(|| {
+            let path = variant.normal.as_deref()?;
+            send(path, &read(path)?, false)
+        });
+        // Une carte de relief manquante ne doit pas faire passer la couleur d'origine pour un gain.
+        (cost > 0).then(|| Sharp { variant: variant.clone(), side, color, normal, cost })
     }
 }
 
@@ -470,6 +494,17 @@ impl TextureManager {
         self.memory.saturating_sub(everywhere).max(self.memory / 8) as usize
     }
 
+    fn request(&self, variant: Variant, side: u32) -> Request {
+        let whole = |key: &str| self.sources.get(key).is_some_and(|file| file.held >= file.side);
+        let color = if whole(&variant.color) {
+            self.diffuse_views.get(&(variant.color.clone(), variant.threshold)).cloned()
+        } else {
+            None
+        };
+        let normal = variant.normal.as_deref().filter(|path| whole(path)).and_then(|path| self.normal_views.get(path)?.clone());
+        Request { variant, side, color, normal }
+    }
+
     /// Refait la liste des textures voulues quand le joueur se déplace ou que le décor change.
     fn rank(&mut self, device: &wgpu::Device, groups: &mut [DrawGroup], eye: [f32; 3], here: u16, wait: bool) {
         let grid = |v: f32| (v / (CELL_SIZE / 4.)).floor() as i32;
@@ -507,10 +542,11 @@ impl TextureManager {
         let room = self.room();
         let live = |v: &Variant| self.near.live.get(v).map(|r| (r.sharp.side, r.sharp.cost));
         let (kept, asked) = share(&seen, live, self.side, self.base, room);
+        self.near.wanted = asked.iter().cloned().collect();
+        let wanted = asked.into_iter().map(|(v, side)| self.request(v, side)).collect();
+        let order = Arc::new(Order { source: Arc::downgrade(source), wanted });
         let near = &mut self.near;
         near.live.retain(|variant, _| kept.contains(variant));
-        near.wanted = asked.iter().cloned().collect();
-        let order = Arc::new(Order { source: Arc::downgrade(source), wanted: asked });
         // Remplacer l'ancien ordre l'annule.
         near.order = Some(order.clone());
         if let Some(link) = &near.link {
@@ -628,6 +664,27 @@ mod tests {
     }
 
     #[test]
+    fn a_normal_map_already_whole_does_not_cut_the_color_budget() {
+        let mut wall = seen("mur", 0., 2048);
+        wall.variant.normal = Some("mur_n".into());
+        wall.files[1] = Some(Source { side: 512, held: 512, bytes: 512 * 512 });
+        // Un deuxième exemplaire du relief ferait passer la couleur en 1K.
+        let (kept, asked) = share(std::slice::from_ref(&wall), |_| None, 2048, 512, 4 * MIB);
+        assert!(kept.is_empty());
+        assert_eq!(asked, [(wall.variant, 2048)]);
+    }
+
+    #[test]
+    fn a_color_without_smaller_levels_only_needs_a_sharper_normal() {
+        let mut wall = seen("mur", 0., 2048);
+        wall.files[0].as_mut().unwrap().held = 2048;
+        assert_eq!(wall.ideal(2048, 512), None);
+        wall.files[1] = Some(Source { side: 1024, held: 512, bytes: MIB });
+        assert_eq!(wall.ideal(2048, 512), Some(1024));
+        assert_eq!(wall.cost(1024), MIB);
+    }
+
+    #[test]
     fn only_actual_instances_break_a_tie_at_zero_distance() {
         let eye = [0.; 3];
         let gap = [([-10., 0., 0.], 1.), ([10., 0., 0.], 1.), (eye, 0.)];
@@ -657,6 +714,41 @@ mod tests {
     }
 
     #[test]
+    fn a_full_mask_does_not_make_the_normal_from_the_same_path_full() {
+        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let levels = vec![(8, 16, vec![255; 512]), (4, 8, vec![255; 128])];
+        let img = PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8, levels, false));
+        let mut wall = variant("mur.dds");
+        let path = "mur_n.dds";
+        wall.normal = Some(path.into());
+        manager.base = 8;
+        manager.insert_normal(&device, &queue, path, Some(&img), true);
+        assert_eq!(manager.normal_views[path].as_ref().unwrap().texture().height(), 8);
+        let mask = manager.upload_levels(&device, &queue, path, &img, false, 16).unwrap();
+        assert_eq!(mask.texture().height(), 16);
+        assert_eq!(manager.sources[path].held, 8);
+        assert!(manager.request(wall, 16).normal.is_none());
+    }
+
+    #[test]
+    fn a_shared_color_still_obeys_its_cutout_and_a_reduced_normal_is_read_again() {
+        let Some((_device, _queue, mut manager, _send)) = loading() else { return };
+        let mut leaf = variant("feuille.dds");
+        leaf.normal = Some("n.dds".into());
+        manager.sources.insert(leaf.color.clone(), Source { side: 512, held: 512, bytes: 512 * 512 });
+        manager.sources.insert("n.dds".into(), Source { side: 2048, held: 512, bytes: 4 * MIB });
+        manager.diffuse_views.insert((leaf.color.clone(), 128), manager.white.clone());
+        manager.normal_views.insert("n.dds".into(), Some(manager.flat.clone()));
+        assert!(manager.request(leaf.clone(), 2048).color.is_none());
+        leaf.threshold = 128;
+        let request = manager.request(leaf.clone(), 2048);
+        assert!(request.color.is_some());
+        assert!(request.normal.is_none());
+        manager.sources.get_mut("n.dds").unwrap().held = 2048;
+        assert!(manager.request(leaf, 2048).normal.is_some());
+    }
+
+    #[test]
     fn a_reloaded_pack_cannot_take_the_previous_image_with_the_same_name_and_size() {
         let Some((device, queue, mut manager, send)) = loading() else { return };
         let key = variant("mur.dds");
@@ -665,7 +757,7 @@ mod tests {
 
         // Le changement de pack peut arriver entre l'envoi et l'image suivante.
         manager.near.clear();
-        manager.near.order = Some(Arc::new(Order { source: Weak::new(), wanted: vec![(key.clone(), 2048)] }));
+        manager.near.order = Some(Arc::new(Order { source: Weak::new(), wanted: vec![manager.request(key.clone(), 2048)] }));
         manager.near.wanted.insert(key.clone(), 2048);
         manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
         assert!(!manager.near.live.contains_key(&key));
@@ -675,10 +767,10 @@ mod tests {
     #[test]
     fn only_the_latest_completion_ends_the_wait_for_a_missing_image() {
         let Some((device, queue, mut manager, send)) = loading() else { return };
-        let request = || Arc::new(Order { source: Weak::new(), wanted: vec![(variant("absente.dds"), 2048)] });
+        let request = || Arc::new(Order { source: Weak::new(), wanted: vec![manager.request(variant("absente.dds"), 2048)] });
         let (old, current) = (request(), request());
         manager.near.order = Some(current.clone());
-        manager.near.wanted.extend(current.wanted.iter().cloned());
+        manager.near.wanted.insert(variant("absente.dds"), 2048);
         assert!(send.send(Ready::Done(Arc::downgrade(&old))).is_ok());
         manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
         assert_eq!(manager.progress(), (0, 1));
@@ -693,11 +785,14 @@ mod tests {
         let Some((device, queue)) = test_device() else { return };
         let mut loader = Loader::default();
         assert!(loader.connect(&device, &queue, true));
-        let order = Arc::new(Order { source: Weak::new(), wanted: vec![(variant("rien.dds"), 2048)] });
         let link = loader.link.take().unwrap();
-        link.orders.send(order.clone()).unwrap();
-        let answer = link.ready.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(answer, Ready::Done(o) if o.as_ptr() == Arc::as_ptr(&order)));
+        let missing = Request { variant: variant("rien.dds"), side: 2048, color: None, normal: None };
+        for wanted in [Vec::new(), vec![missing]] {
+            let order = Arc::new(Order { source: Weak::new(), wanted });
+            link.orders.send(order.clone()).unwrap();
+            let answer = link.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(answer, Ready::Done(o) if o.as_ptr() == Arc::as_ptr(&order)));
+        }
         drop(link.orders);
         assert_eq!(link.ready.recv_timeout(Duration::from_secs(20)).err(), Some(RecvTimeoutError::Disconnected));
     }
