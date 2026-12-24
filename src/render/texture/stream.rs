@@ -218,6 +218,9 @@ impl Loader {
 
     /// Oublie tout ce qui vient des textures en place, qui vont être relues.
     pub(super) fn clear(&mut self) {
+        // Un nouveau pack peut redonner le même nom et la même taille à une autre image.
+        // Fermer aussi la file des réponses, y compris celles déjà en route.
+        self.link = None;
         self.names.clear();
         self.forget();
     }
@@ -226,9 +229,15 @@ impl Loader {
         self.live.clear();
         self.shown.clear();
         self.originals.clear();
-        self.wanted.clear();
-        (self.place, self.order) = (None, None);
+        self.finish();
+        self.place = None;
         self.dirty = true;
+    }
+
+    /// Les images encore sans réponse sont illisibles ou n'arriveront plus.
+    fn finish(&mut self) {
+        self.order = None;
+        self.wanted.clear();
     }
 
     pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
@@ -409,6 +418,9 @@ impl TextureManager {
             return;
         }
         self.rank(device, groups, eye, here, wait);
+        if self.near.order.is_none() {
+            return;
+        }
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let mut fresh = false;
@@ -422,26 +434,28 @@ impl TextureManager {
                     Ok(Ready::Install(sharp)) => fresh |= self.install(device, sharp),
                     Ok(Ready::Done(order)) => {
                         let current = self.near.order.as_ref().is_some_and(|o| std::ptr::eq(order.as_ptr(), Arc::as_ptr(o)));
-                        if wait && current {
-                            self.near.dress(groups);
-                            return;
+                        if current {
+                            self.near.finish();
+                            break;
                         }
                     }
                     Err(false) => break,
                     Err(true) => {
-                        // Le fil s'est arrêté : un autre reprendra au prochain changement de lieu.
-                        (self.near.link, self.near.order) = (None, None);
-                        return;
+                        // Le fil s'est arrêté. Reprendre au prochain classement.
+                        self.near.link = None;
+                        self.near.finish();
+                        self.near.dirty = true;
+                        break;
                     }
                 }
             }
             if fresh {
                 self.near.dress(groups);
             }
-            if !wait {
+            if !wait || self.near.order.is_none() {
                 return;
             }
-            if self.near.order.is_none() || Instant::now() > deadline {
+            if Instant::now() > deadline {
                 eprintln!("[Textures] Attente des textures proches interrompue, résultat partiel.");
                 return;
             }
@@ -630,6 +644,48 @@ mod tests {
         let mut further = Proximity::FAR;
         further.include(0.25, eye, &[([1.25, 0., 0.], 1.)]);
         assert!(empty.compare(further).is_lt());
+    }
+
+    fn loading() -> Option<(wgpu::Device, wgpu::Queue, TextureManager, SyncSender<Ready>)> {
+        let (device, queue) = test_device()?;
+        let mut manager = TextureManager::new(&device, &queue, false, 1);
+        manager.base = 512;
+        let (orders, _read) = mpsc::channel();
+        let (send, ready) = mpsc::sync_channel(1);
+        manager.near.link = Some(Link { orders, ready });
+        Some((device, queue, manager, send))
+    }
+
+    #[test]
+    fn a_reloaded_pack_cannot_take_the_previous_image_with_the_same_name_and_size() {
+        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let key = variant("mur.dds");
+        let old = Sharp { variant: key.clone(), side: 2048, color: manager.white.clone(), normal: None, cost: 4 };
+        assert!(send.send(Ready::Install(old)).is_ok());
+
+        // Le changement de pack peut arriver entre l'envoi et l'image suivante.
+        manager.near.clear();
+        manager.near.order = Some(Arc::new(Order { source: Weak::new(), wanted: vec![(key.clone(), 2048)] }));
+        manager.near.wanted.insert(key.clone(), 2048);
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert!(!manager.near.live.contains_key(&key));
+        assert_eq!(manager.near.wanted[&key], 2048);
+    }
+
+    #[test]
+    fn only_the_latest_completion_ends_the_wait_for_a_missing_image() {
+        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let request = || Arc::new(Order { source: Weak::new(), wanted: vec![(variant("absente.dds"), 2048)] });
+        let (old, current) = (request(), request());
+        manager.near.order = Some(current.clone());
+        manager.near.wanted.extend(current.wanted.iter().cloned());
+        assert!(send.send(Ready::Done(Arc::downgrade(&old))).is_ok());
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert_eq!(manager.progress(), (0, 1));
+        assert!(send.send(Ready::Done(Arc::downgrade(&current))).is_ok());
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert_eq!(manager.progress(), (0, 0));
+        assert!(manager.near.order.is_none());
     }
 
     #[test]
