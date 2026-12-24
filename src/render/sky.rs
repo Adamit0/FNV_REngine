@@ -188,7 +188,7 @@ fn blank(
     queue: &wgpu::Queue,
     textures: &mut TextureManager,
 ) -> wgpu::TextureView {
-    let prepared = PreparedTexture::Rgba8 { width: 1, height: 1, pixels: vec![0, 0, 0, 0] };
+    let prepared = PreparedTexture::rgba8(1, 1, vec![0, 0, 0, 0]);
     textures
         .upload(device, queue, "ciel:vide", prepared)
         .expect("une texture 1x1 est toujours uploadable")

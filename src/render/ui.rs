@@ -287,7 +287,7 @@ impl UiAssets {
                 if width.max(height) > device.limits().max_texture_dimension_2d {
                     return None;
                 }
-                let image = texture::PreparedTexture::Rgba8 { width, height, pixels: raw.into_rgba() };
+                let image = texture::PreparedTexture::rgba8(width, height, raw.into_rgba());
                 Some(textures.insert(device, queue, &key, image))
             });
             let Some(atlas) = atlas else {

@@ -30,24 +30,46 @@ pub enum PreparedTexture {
     /// Cas courant : données par blocs, transmises sans transformation.
     Dds(dds::DdsImage),
     /// Repli pour les formats que `dds` ne gère pas (DX10) ou les fichiers non-DDS.
-    Rgba8 { width: u32, height: u32, pixels: Vec<u8> },
+    Rgba8 { width: u32, height: u32, pixels: Vec<u8>, alpha: Alpha },
+}
+
+/// Une fois les blocs dépliés, les quatre octets d'un pixel ne disent plus si le
+/// fichier portait un masque. Conserver la même décision que sur une carte BC.
+pub enum Alpha {
+    Channel,
+    Opaque,
+    Dxt1 { has_alpha: bool },
+    Pierced,
 }
 
 impl PreparedTexture {
+    pub fn rgba8(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        Self::Rgba8 { width, height, pixels, alpha: Alpha::Channel }
+    }
+
+    fn is_dxt1(&self) -> bool {
+        match self {
+            Self::Dds(img) => img.format == DdsFormat::Bc1,
+            Self::Rgba8 { alpha, .. } => matches!(alpha, Alpha::Dxt1 { .. }),
+        }
+    }
+
     /// La texture porte-t-elle une transparence exploitable ? Voir `DdsImage::has_alpha`.
-    ///
-    /// Le repli RGBA8 en a toujours un : soit le fichier en avait un, soit `image` l'a rempli
-    /// d'opaque, et dans les deux cas l'alpha échantillonné veut dire ce qu'il dit.
     pub fn has_alpha(&self) -> bool {
         match self {
-            PreparedTexture::Dds(img) => img.has_alpha,
-            PreparedTexture::Rgba8 { .. } => true,
+            Self::Dds(img) => img.has_alpha,
+            Self::Rgba8 { alpha: Alpha::Opaque, .. } => false,
+            Self::Rgba8 { alpha: Alpha::Dxt1 { has_alpha }, .. } => *has_alpha,
+            Self::Rgba8 { .. } => true,
         }
     }
 
     /// Pleine, à quelques trous francs près. Voir `DdsImage::is_pierced`.
     pub fn is_pierced(&self) -> bool {
-        matches!(self, PreparedTexture::Dds(img) if img.is_pierced())
+        match self {
+            Self::Dds(img) => img.is_pierced(),
+            Self::Rgba8 { alpha, .. } => matches!(alpha, Alpha::Pierced),
+        }
     }
 }
 
@@ -64,19 +86,24 @@ pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture>
     // les textures de remplacement posées en fichiers libres par les mods.
     let mut decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
     let (width, height) = decoded.dimensions();
-    // Pour le DXT1, `image` ne décode que le RVB. Sans les trous du bloc d'origine,
-    // les feuilles et les grillages se retrouvent sur des rectangles noirs.
-    if !supports_bc
-        && let Some(img) = dds::parse(bytes)
-        && img.format == DdsFormat::Bc1 && img.has_alpha && !img.is_cube()
-    {
-        let (w, h, blocks) = img.mip(0)?;
-        let alpha = coverage::plane(img.format, w as usize, h as usize, blocks);
-        for (pixel, a) in decoded.pixels_mut().zip(alpha) {
-            pixel[3] = a;
+    let mut alpha = Alpha::Channel;
+    if !supports_bc && let Some(img) = dds::parse(bytes) {
+        if img.is_cube() { return None; }
+        if img.format == DdsFormat::Bc1 {
+            alpha = Alpha::Dxt1 { has_alpha: img.has_alpha };
+            // Pour le DXT1, `image` ne décode que le RVB. Rétablir les trous du bloc d'origine.
+            if img.has_alpha {
+                let (w, h, blocks) = img.mip(0)?;
+                let plane = coverage::plane(img.format, w as usize, h as usize, blocks);
+                for (pixel, a) in decoded.pixels_mut().zip(plane) {
+                    pixel[3] = a;
+                }
+            }
+        } else if img.is_pierced() {
+            alpha = Alpha::Pierced;
         }
     }
-    Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
+    Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw(), alpha })
 }
 
 /// Traduit un format DDS en format wgpu. Les diffuses sont interprétées en sRGB (elles ont été
@@ -610,7 +637,7 @@ impl TextureManager {
         let side = self.limit(path, scenery);
         let view = image.and_then(|image| self.upload_levels(device, queue, path, image, false, side));
         // Un DXT1 se lit à 1 partout : 4 050 des 7 609 cartes du jeu, trottoirs et béton en tête.
-        if matches!(image, Some(PreparedTexture::Dds(img)) if img.format == DdsFormat::Bc1) {
+        if image.is_some_and(PreparedTexture::is_dxt1) {
             self.unmasked.insert(path.to_owned());
         }
         if let Some(view) = image.and_then(|image| super::relief::view_of(device, queue, path, image)) {
@@ -819,7 +846,7 @@ impl TextureManager {
                     }
                 }
             }
-            PreparedTexture::Rgba8 { width, height, pixels } => {
+            PreparedTexture::Rgba8 { width, height, pixels, .. } => {
                 write_level(queue, &texture, [0; 3], *width, *height, pixels, DdsFormat::Rgba8);
                 self.uploaded_bytes += pixels.len() as u64;
             }
@@ -1198,12 +1225,54 @@ mod tests {
         // Code 3 dans deux coins à gauche (trous) et partout à droite (couleur interpolée).
         file[128..136].copy_from_slice(&[0, 0, 255, 255, 3, 0, 0, 192]);
         file[136..144].copy_from_slice(&[255, 255, 0, 0, 255, 255, 255, 255]);
-        let Some(PreparedTexture::Rgba8 { width, height, pixels }) = prepare(file, false) else {
+        let Some(PreparedTexture::Rgba8 { width, height, pixels, .. }) = prepare(file, false) else {
             panic!("DXT1 non décodé");
         };
         assert_eq!((width, height, pixels.len()), (8, 4, 128));
         for (i, pixel) in pixels.chunks_exact(4).enumerate() {
             assert_eq!(pixel[3], if i == 0 || i == 27 { 0 } else { 255 }, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn software_decoding_keeps_the_material_class() {
+        let check = |file: Vec<u8>, expected| {
+            for bc in [true, false] {
+                let image = prepare(file.clone(), bc).unwrap();
+                assert_eq!((image.is_dxt1(), image.has_alpha(), image.is_pierced()), expected);
+            }
+        };
+        let mut wall = dxt1(4);
+        check(wall.clone(), (true, false, false));
+        wall[132] = 3;
+        check(wall, (true, true, false));
+        for code in [b"DXT3", b"DXT5"] {
+            let mut sheet = dxt1(4);
+            sheet[84..88].copy_from_slice(code);
+            sheet.resize(144, 0);
+            sheet[128..136].fill(255);
+            // Un trou franc sur seize texels, puis une vitre translucide.
+            if code == b"DXT3" {
+                sheet[128] = 240;
+            } else {
+                sheet[129] = 0;
+                sheet[130..136].fill(0);
+                sheet[130] = 1;
+            }
+            check(sheet.clone(), (false, true, true));
+            sheet[128..136].fill(136);
+            check(sheet, (false, true, false));
+        }
+    }
+
+    #[test]
+    fn a_cube_is_not_a_flat_picture_in_either_path() {
+        let mut cube = dxt1(4);
+        cube[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        cube.resize(128 + 6 * 8, 0);
+        assert!(dds::parse(cube.clone()).unwrap().is_cube());
+        for bc in [true, false] {
+            assert!(prepare(cube.clone(), bc).is_none());
         }
     }
 
@@ -1229,7 +1298,7 @@ mod tests {
         image.write_to(&mut output, image::ImageFormat::Png).unwrap();
         for bc in [true, false] {
             let result = prepare(output.get_ref().clone(), bc);
-            let Some(PreparedTexture::Rgba8 { width, height, pixels: rgba }) = result else {
+            let Some(PreparedTexture::Rgba8 { width, height, pixels: rgba, alpha: Alpha::Channel }) = result else {
                 panic!("PNG non décodé");
             };
             assert_eq!((width, height), (1, 1));

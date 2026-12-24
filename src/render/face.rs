@@ -815,7 +815,8 @@ fn bilinear<const N: usize>(w: u32, h: u32, u: f32, v: f32, at: impl Fn(u32, u32
 /// Monte la chaîne de mips d'une image RGBA carrée et la compresse en BC1 si le GPU le permet.
 fn pack(level0: Vec<u8>, size: u32, supports_bc: bool) -> PreparedTexture {
     if !supports_bc {
-        return PreparedTexture::Rgba8 { width: size, height: size, pixels: level0 };
+        // La composition rend tous les texels opaques, même sans compression BC1.
+        return PreparedTexture::Rgba8 { width: size, height: size, pixels: level0, alpha: texture::Alpha::Opaque };
     }
     let mut levels = Vec::new();
     let (mut pixels, mut side) = (level0, size);
@@ -1293,6 +1294,14 @@ mod tests {
                 }
                 assert_eq!(*value, 127.5 + 0.5 * sum);
             }
+        }
+    }
+
+    #[test]
+    fn composed_skin_is_opaque_with_or_without_bc() {
+        for bc in [true, false] {
+            let face = pack([55, 128, 190, 255].repeat(16), 4, bc);
+            assert!(!face.has_alpha() && !face.is_pierced());
         }
     }
 
