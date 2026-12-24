@@ -112,8 +112,9 @@ pub(in crate::render) fn relief(
         for (texture, mesh) in strips {
             push(texture, mesh, true, super::shaders::MATERIAL_BORDER);
         }
-        for layer in super::build_terrain_layers(land, &grid) {
+        for (order, layer) in super::build_terrain_layers(land, &grid).into_iter().enumerate() {
             if let Some(texture) = keys.get(&layer.texture) {
+                layer.mark(&mut found.heights, &contents.land_materials, land.grid, order);
                 push(texture, layer.mesh, true, 0);
             }
         }

@@ -4292,8 +4292,10 @@ pub fn load_world(
                     continue;
                 }
                 stats.terrain_layers += 1;
-                match painted.iter_mut().find(|(texture, _)| *texture == layer.texture) {
-                    Some((_, mesh)) => append_mesh(mesh, layer.mesh),
+                let index = painted.iter().position(|(texture, _)| *texture == layer.texture);
+                layer.mark(&mut heights, &contents.land_materials, land.grid, index.unwrap_or(painted.len()));
+                match index {
+                    Some(i) => append_mesh(&mut painted[i].1, layer.mesh),
                     None => painted.push((layer.texture, layer.mesh)),
                 }
             }
@@ -5628,6 +5630,17 @@ struct TerrainLayer {
     /// FormID du `LTEX`.
     texture: u32,
     mesh: TerrainMesh,
+    rect: [usize; 4],
+}
+
+impl TerrainLayer {
+    /// Les pas et les impacts reprennent les opacités envoyées à la carte graphique.
+    fn mark(&self, field: &mut HeightField, materials: &HashMap<u32, u8>, grid: (i32, i32), order: usize) {
+        if let Some(&material) = materials.get(&self.texture) {
+            let alpha = self.mesh.vertices.iter().map(|v| v.color[3]).collect();
+            field.paint(grid, order, material, self.rect, alpha);
+        }
+    }
 }
 
 /// Assemble les couches peintes d'une cellule (`ATXT`/`VTXT`) en maillages dessinables.
@@ -5678,9 +5691,10 @@ fn build_terrain_layers(land: &esm::Land, grid: &TerrainGrid) -> Vec<TerrainLaye
         .into_iter()
         .filter_map(|(texture, alphas, _)| {
             let (rows, cols) = painted_bounds(&alphas)?;
+            let rect = [cols.start, rows.start, cols.len(), rows.len()];
             let mut mesh = grid.patch(rows, cols, |row, col| (alphas[row][col] * 255.0 + 0.5) as u8);
             keep_painted(&mut mesh);
-            Some(TerrainLayer { texture, mesh })
+            Some(TerrainLayer { texture, mesh, rect })
         })
         .collect()
 }
@@ -5850,6 +5864,28 @@ mod tests {
             alphas[position] = alpha;
         }
         esm::LandLayer { texture, quadrant, layer: order, alphas }
+    }
+
+    #[test]
+    fn painted_matter_follows_the_cropped_mesh_across_quadrants() {
+        let mut land = flat_land(0.);
+        land.grid = (-1, 1);
+        // Le bord est du premier quadrant est le bord ouest du second.
+        land.layers.push(layer(42, 0, 0, &[(3 * QUADRANT_SIDE - 1, 0.4)]));
+        land.layers.push(layer(42, 1, 0, &[(2 * QUADRANT_SIDE, 0.9)]));
+        land.layers.push(layer(43, 1, 1, &[(2 * QUADRANT_SIDE, 1.)]));
+        let mut heights = HeightField::default();
+        heights.set_materials(land.grid, [2; 4]);
+        let materials = HashMap::from([(42, 19)]); // Le second LTEX ne déclare pas de matière.
+        let layers = build_terrain_layers(&land, &TerrainGrid::new(&land, 256.));
+        for (i, layer) in layers.iter().enumerate() {
+            layer.mark(&mut heights, &materials, land.grid, i);
+        }
+        let (x, y) = (-CELL_SIZE / 2., CELL_SIZE + 2. * HEIGHTMAP_STEP);
+        for offset in [-32., 0., 32.] {
+            assert_eq!(heights.material_at(x + offset, y), Some(19));
+        }
+        assert_eq!(heights.material_at(x, y + 96.), Some(2));
     }
 
     /// Les réglages livrés par le jeu : rayon x 10 x 5, plancher 500, fondu sur les derniers 40 %.
