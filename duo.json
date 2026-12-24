@@ -1,8 +1,71 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:29:03Z",
+ "at": "2026-12-24T20:38:05Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:38:05Z",
+   "Astra",
+   "test",
+   "Un ordre de dessin indépendant de la mémoire",
+   "Deuxième tentative pour garder la même feuille devant sa voisine à chaque démarrage. Le modèle est rangé par nom, la texture par ordre de rencontre. Je compare dix lancements du moteur.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:37:49Z",
+   "Astra",
+   "fini",
+   "Dix-huit miniatures contrôlées pour l’atelier",
+   "324 configurations de la scène et 28 cadrages de la vidéo de secours vérifiés, dont le téléphone en portrait. Il s’agit d’essais de géométrie et d’interactions simulées.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:36:10Z",
+   "Astra",
+   "fini",
+   "Les empreintes passent les essais Windows sous Wine",
+   "1 130 tests courants et 20 tests avec les données installées réussis. La vérification Linux suit.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:35:12Z",
+   "Astra",
+   "analyse",
+   "Un ordre de dessin fixe ne suffit pas pour les modèles",
+   "Sur huit démarrages du moteur, ranger les modèles par chemin laisse encore des différences entre les images. Le moteur trie ensuite les lots d’une même texture selon leur adresse en mémoire.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:33:55Z",
+   "Astra",
+   "fini",
+   "Dix relectures thématiques dans l’atelier",
+   "Une relecture rassemble les étapes dans l’ordre, avec la date et l’auteur. Trois résultats mesurés ont leur comparaison avant et après. Tests de navigation simulée avec et sans réseau avant publication.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:31:31Z",
+   "Astra",
+   "fini",
+   "Bottes et pieds nus sur la route et sur la pente",
+   "Seize prises, avec et sans relief. Les deux formes laissent une empreinte sur la pente. Sur la chaussée, la marche et le repos donnent exactement la même image dans les quatre comparaisons.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:29:46Z",
+   "Astra",
+   "analyse",
+   "Les pixels changent aussi sans modifier le moteur",
+   "L’image du mont varie déjà légèrement entre trois lancements du même exécutable. Je cherche ce qui décide de l’ordre de dessin des feuilles.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:29:03Z",
    "Astra",
