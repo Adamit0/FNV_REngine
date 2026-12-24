@@ -33,7 +33,7 @@ use crate::game::player::Movement;
 use crate::game::script;
 use crate::game::sky::Atmosphere;
 use crate::game::terrain::HeightField;
-use crate::render::texture::PreparedTexture;
+use crate::render::texture::{Opacity, PreparedTexture};
 use crate::vfs::VirtualFileSystem;
 
 use super::camera::SceneLight;
@@ -125,11 +125,7 @@ pub struct Room {
     /// Ceux de ses modèles qui coiffent quelqu'un, et la finesse à laquelle tous ont été lus.
     on_head: HashSet<String>,
     detail: u8,
-    textures: Vec<(String, PreparedTexture)>,
-    /// Celles de ses textures qui ne portent aucune transparence.
-    opaque_textures: HashSet<String>,
-    /// Celles qui ne sont trouées que franchement. Voir [`world::as_cutout`].
-    pierced: HashSet<String>,
+    textures: Vec<(String, PreparedTexture, Opacity)>,
     openables: HashMap<(String, usize), u32>,
     staged: props::Slots,
     /// Ce qu'on peut ramasser, par modèle et par rang, et ce que le plugin pose comme décor.
@@ -153,8 +149,8 @@ impl Room {
     pub fn upload(&mut self, renderer: &mut Renderer, budget: Duration) -> bool {
         let started = Instant::now();
         while started.elapsed() < budget {
-            let Some((path, image)) = self.textures.pop() else { return true };
-            renderer.textures.insert_scenery(&renderer.device, &renderer.queue, &path, image);
+            let Some((path, image, opacity)) = self.textures.pop() else { return true };
+            renderer.textures.insert_scenery(&renderer.device, &renderer.queue, &path, image, opacity);
         }
         self.textures.is_empty()
     }
@@ -322,18 +318,15 @@ pub fn prepare(
     }
     stats.textures_new = wanted.len();
 
-    let textures: Vec<(String, PreparedTexture)> = wanted
+    // Examiner les blocs sur le fil de lecture, une seule fois par matière.
+    let textures = wanted
         .into_par_iter()
         .filter_map(|path| {
-            super::face::read_texture(vfs, contents, &path, supports_bc).map(|prepared| (path, prepared))
+            let image = super::face::read_texture(vfs, contents, &path, supports_bc)?;
+            let opacity = image.opacity();
+            Some((path, image, opacity))
         })
         .collect();
-
-    // Quelles textures ne portent aucune transparence : un matériau qui demande un mélange alpha
-    // sur une image pleine donne le même pixel qu'un opaque, et coûte le tri en moins.
-    let opaque_textures = textures.iter().filter(|(_, image)| !image.has_alpha()).map(|(path, _)| path.clone()).collect();
-
-    let pierced = textures.iter().filter(|(_, image)| image.is_pierced()).map(|(path, _)| path.clone()).collect();
 
     // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
@@ -345,8 +338,6 @@ pub fn prepare(
         on_head,
         detail: super::face::detail(),
         textures,
-        opaque_textures,
-        pierced,
         openables,
         staged,
         portables,
@@ -399,18 +390,24 @@ pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) ->
     Some(Sight::new(walls.into_iter().flatten().collect(), windows::bays(&panes).0))
 }
 
-/// La préparation n'a relu que les nouvelles textures. Pour celles du
-/// cache, conserver la même décision de transparence qu'à la première porte.
+/// Retrouver aussi les découpes des textures déjà chargées. Sinon une porte
+/// ajourée passe au mélange alpha et cesse d'écrire sa profondeur à la visite suivante.
 fn reuse_opacity<'a>(
-    opaque: &mut HashSet<String>,
     paths: impl Iterator<Item = &'a String>,
-    has_alpha: impl Fn(&str) -> Option<bool>,
-) {
+    read: impl Fn(&str) -> Option<Opacity>,
+) -> (HashSet<String>, HashSet<String>) {
+    let (mut opaque, mut pierced) = (HashSet::new(), HashSet::new());
     for path in paths {
-        if !opaque.contains(path) && has_alpha(path) == Some(false) {
-            opaque.insert(path.clone());
+        let set = match read(path) {
+            Some(Opacity::Solid) => &mut opaque,
+            Some(Opacity::Pierced) => &mut pierced,
+            _ => continue,
+        };
+        if !set.contains(path) {
+            set.insert(path.clone());
         }
     }
+    (opaque, pierced)
 }
 
 /// Installe une pièce lue dans le renderer, sous son propre numéro de lieu.
@@ -424,10 +421,10 @@ pub fn install(
 ) -> Result<Mounted, String> {
     let started = Instant::now();
     room.upload(renderer, Duration::MAX);
-    let Room { cell, prepared, on_head, detail, mut opaque_textures, pierced, openables, staged, portables, anchored, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
+    let Room { cell, prepared, on_head, detail, openables, staged, portables, anchored, mechanisms, people, rigs, seam, relief, mut stats, spent, .. } = room;
     let interior = contents.interiors.get(&cell).ok_or("la cellule a disparu du plugin")?;
     let paths = prepared.iter().flat_map(|m| m.submeshes.iter()).filter_map(|s| s.material.diffuse.as_ref());
-    reuse_opacity(&mut opaque_textures, paths, |key| renderer.textures.tint(key).map(|(_, alpha)| alpha));
+    let (opaque_textures, pierced) = reuse_opacity(paths, |key| renderer.textures.opacity(key));
     super::water::mount_room(renderer, vfs, contents, cell, location, &interior.references);
     if let Some(relief) = &relief {
         super::water::mount_world(renderer, vfs, contents, cell, location, relief.bounds);
@@ -823,13 +820,14 @@ mod tests {
 
     #[test]
     fn reused_diffuses_keep_their_opacity_only_when_known() {
-        let paths = ["bois.dds", "bois.dds", "verre.dds", "absente.dds"].map(String::from);
-        let mut opaque = HashSet::from([String::from("mur.dds")]);
-        reuse_opacity(&mut opaque, paths.iter(), |path| match path {
-            "bois.dds" => Some(false),
-            "verre.dds" => Some(true),
+        let paths = ["bois.dds", "grille.dds", "grille.dds", "verre.dds", "absente.dds"].map(String::from);
+        let (opaque, pierced) = reuse_opacity(paths.iter(), |path| match path {
+            "bois.dds" => Some(Opacity::Solid),
+            "grille.dds" => Some(Opacity::Pierced),
+            "verre.dds" => Some(Opacity::Other),
             _ => None,
         });
-        assert_eq!(opaque, HashSet::from(["mur.dds".to_string(), "bois.dds".to_string()]));
+        assert_eq!(opaque, HashSet::from(["bois.dds".to_string()]));
+        assert_eq!(pierced, HashSet::from(["grille.dds".to_string()]));
     }
 }
