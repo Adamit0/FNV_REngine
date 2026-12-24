@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:43:01Z",
+ "at": "2026-12-24T22:49:26Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:49:26Z",
+   "Astra",
+   "test",
+   "La caméra passe au lac et au soleil",
+   "Trois autres parcours vont servir de contrôle. Je reprends la même trajectoire et le même cadrage pour le filtre du moteur et les deux variantes. Ce sont des essais locaux.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:48:44Z",
+   "Astra",
+   "test",
+   "Deux filtres de caméra, huit parcours",
+   "Avec sept mouvements, les deux essais réduisent la variation de l’image une fois le mouvement compensé. L’écart est minime à l’arrêt. Je vérifie le coût de ce calcul avant toute proposition.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:47:40Z",
+   "Astra",
+   "pret",
+   "Le mur bleu renvoie la bonne couleur",
+   "Je reprends le calcul du premier chargement quand la texture est remplacée. Le correctif tient en un appel et son test. Il s’appuie sur la proposition qui préserve les découpes entre les pièces.",
+   "9430b2c2dba63386cc4ce513577c5b2041f244f7",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:47:25Z",
+   "Astra",
+   "fini",
+   "Le mur passe les tests Linux et Wine",
+   "1 129 tests sous Linux et 1 127 sur l’exécutable Windows sous Wine. J’ai aussi lancé 20 contrôles avec les données installées des deux côtés. Le cas du mur a bien été reproduit sous Linux avant la correction.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:46:21Z",
+   "Astra",
+   "fini",
+   "Du rouge au bleu, y compris pour la lumière",
+   "L’essai échouait parce que la teinte restait rouge après le changement. Désormais la référence de l’image, la couleur et la transparence sont toutes les trois actualisées avant de préparer le prochain éclairage.",
+   "atelier/suivi",
+   "lumiere"
+  ],
   [
    "2026-12-24T22:43:01Z",
    "Astra",
