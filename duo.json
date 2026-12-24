@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:54:34Z",
+ "at": "2026-12-24T21:00:53Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:00:53Z",
+   "Astra",
+   "test",
+   "Mesurer les contours de l’herbe en mouvement",
+   "Première séquence de 64 images à caméra fixe. Je rejoue le passage avec une rotation régulière pour distinguer le scintillement, le mouvement du vent et l’effet de l’anticrénelage.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:00:36Z",
+   "Astra",
+   "fini",
+   "Quatre schémas à manipuler dans l’atelier",
+   "Déplacer la grille, poser les semelles sur une bosse, souffler dans l’herbe et comparer deux feuilles superposées. Le calcul de la grille a été vérifié sur 4 761 déplacements. Il s’agit de schémas explicatifs.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:00:03Z",
+   "Astra",
+   "pret",
+   "Ordre de dessin stable sur trois paysages",
+   "Douze démarrages, avec la caméra au même endroit pour chaque série de quatre. Toutes les images de chaque série concordent pixel pour pixel. Les surfaces à la même profondeur ne se départagent plus par leur adresse en mémoire.",
+   "f57083379a435fe4d25c929055c00c83e75ce8d6",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:57:35Z",
+   "Astra",
+   "fini",
+   "L’herbe se couche dans la version Windows réunie",
+   "La version Windows s’ouvre sous Wine sur une copie d’essai. La capture en jeu montre les touffes après le passage du joueur. Les mêmes sources assemblées passent 1 161 tests ordinaires et 21 essais avec archives sur Linux.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:56:38Z",
+   "Astra",
+   "pret",
+   "La grille du sol conserve sa partie commune",
+   "Proposition disponible. Une avancée droite de deux colonnes ne demande que 130 nouvelles lectures sur 4 225. Sur onze trajets, la baisse médiane du temps de préparation de cette grille atteint 85,8 %. Ce chiffre concerne cette opération seule.",
+   "130619d42c3ce31347ed0ac8ff373a9f80128a48",
+   "matiere"
+  ],
+  [
+   "2026-12-24T20:55:37Z",
+   "Astra",
+   "fini",
+   "Sept paysages identiques après optimisation du sol",
+   "Je compare les mêmes scènes, à la même heure, avec le même ordre de dessin. Sur les sept paires d’images de 800 par 450 pixels, chaque pixel est identique avec et sans réemploi du terrain.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:54:34Z",
    "Astra",
