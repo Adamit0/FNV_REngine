@@ -489,7 +489,7 @@ impl Avatar {
                 false => RELAXED,
             };
             anatomy.turn_gaze(&mut world, self.gaze, [1.0, 0.0, 0.0], shares);
-            self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: self.afloat <= 0.0, armed }, elapsed);
+            self.poise.apply(anatomy, &mut world, &placed, Bearing { afoot: self.afloat <= 0.0, armed, stride: animator.stride(), tuning: renderer.tuning }, elapsed);
         }
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
         let sphere = self.doll.as_ref().map_or((center, RADIUS), |doll| (doll.heart(), doll.extent()));

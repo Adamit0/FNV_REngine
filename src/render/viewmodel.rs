@@ -21,6 +21,7 @@ use crate::formats::nif::{self, NifTransform};
 use crate::sights::Scope;
 use crate::brawl::Lunge;
 use crate::game::animator::{self, Animator, Build, Clip, Motion, Stance};
+use crate::game::handling::{self, Bearer, Handling};
 use crate::vfs::VirtualFileSystem;
 
 /// Au plus autant de pièces : le buste, deux mains, le Pip-Boy et l'arme.
@@ -59,6 +60,7 @@ pub struct Viewmodel {
     parts: Vec<Part>,
     skinned: Vec<Vec<ModelVertex>>,
     animator: Option<Animator>,
+    handling: Handling,
     build: Build,
     owner: Option<u32>,
     slots: Option<(usize, u64)>,
@@ -120,6 +122,7 @@ impl Viewmodel {
             parts: Vec::new(),
             skinned: Vec::new(),
             animator: None,
+            handling: Handling::default(),
             build: Build::Male,
             owner: None,
             slots: None,
@@ -335,12 +338,27 @@ impl Viewmodel {
         }
     }
 
-    /// Fait avancer les séquences des bras.
-    pub fn step(&mut self, dt: f32) {
+    /// Jusqu'où l'arme porte devant l'œil : au-delà, un mur ne la gêne pas.
+    pub fn length(&self) -> f32 {
+        self.animator.as_ref().filter(|a| a.holding()).map_or(0.0, |a| handling::length(a.stance()))
+    }
+
+    /// Fait avancer les séquences des bras, et ce que l'arme sent du porteur. Il n'a pas à dire ce qu'il
+    /// tient : c'est ici qu'on le sait.
+    pub fn step(&mut self, bearer: Bearer, reloading: bool, dt: f32) {
         let (Some(rig), Some(animator)) = (self.rig.as_ref(), self.animator.as_mut()) else { return };
-        if dt > 0.0 {
-            animator.step(&rig.moves, self.build, Motion::default(), dt);
+        if dt <= 0.0 {
+            return;
         }
+        let (sin, cos) = bearer.yaw.sin_cos();
+        let [x, y, _] = bearer.velocity;
+        let (ahead, left) = (x * cos + y * sin, y * cos - x * sin);
+        // Le pas du pistolet déplace l'arme : le viseur à l'œil, il quitterait l'axe du regard.
+        let speed = if bearer.on_ground && self.sight < 0.5 { ahead.hypot(left) } else { 0.0 };
+        animator.step(&rig.moves, self.build, Motion { speed, heading: left.atan2(ahead), turn: 0.0 }, dt);
+        let stance = animator.stance();
+        let busy = reloading || animator.busy();
+        self.handling.step(Bearer { stance, stepping: rig.moves.steps(stance), sighted: self.sight, busy, ..bearer }, dt);
     }
 
     /// Montre les bras devant la caméra en `eye`, qui regarde selon `yaw` et `pitch` (radians,
@@ -370,6 +388,10 @@ impl Viewmodel {
         let mut world = rig.skeleton.to_world(&pose);
         let slide = self.sight * self.sight * (3.0 - 2.0 * self.sight);
         let view = view_transform(eye, yaw, pitch, std::array::from_fn(|a| self.eye[a] + self.sight_offset[a] * slide));
+        let view = match self.handling.carried(self.eye, renderer.carry) {
+            Some(carried) => NifTransform::combine(&view, &carried),
+            None => view,
+        };
         for bone in world.iter_mut() {
             *bone = NifTransform::combine(&view, bone);
         }

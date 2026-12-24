@@ -10,6 +10,7 @@ pub mod animation;
 pub mod animator;
 pub mod barter;
 pub mod gesture;
+pub mod handling;
 pub mod character;
 pub mod chargen;
 pub mod collision;

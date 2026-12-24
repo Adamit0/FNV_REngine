@@ -6,6 +6,7 @@
 
 use crate::formats::esm::{Actor, EsmContents};
 use crate::game::character::Character;
+use crate::game::handling::Bearer;
 use crate::game::player::Mode;
 use crate::game::reflectron::Appearance;
 use crate::game::script::Machine;
@@ -161,6 +162,28 @@ impl App {
         self.avatar.poise.reach([x, y, height], true);
     }
 
+    /// Ce que les bras sentent du joueur pendant cette image.
+    fn bearer(&self, dt: f32) -> Bearer {
+        let Some(camera) = self.renderer.as_ref().map(|renderer| renderer.camera()) else { return Bearer::default() };
+        let feet = self.player.feet;
+        let velocity = match dt > 0.0 {
+            true => std::array::from_fn(|a| (feet[a] - self.last_feet[a]) / dt),
+            false => [0.0; 3],
+        };
+        let reach = self.viewmodel.length();
+        let wall = (reach > 0.0).then(|| self.scene.solid().ray(camera.position, camera.forward(), reach)).flatten();
+        Bearer {
+            yaw: camera.yaw,
+            pitch: camera.pitch,
+            velocity,
+            vertical: self.player.vertical_speed,
+            // Dans l'eau, rien ne tombe.
+            on_ground: self.player.on_ground || self.player.swimming,
+            wall,
+            ..Default::default()
+        }
+    }
+
     /// Une image des bras en vue subjective : habillés si besoin, armés, animés, et posés sous
     /// la caméra. Cachés en vue à la troisième personne, au réveil, et hors du mode joueur.
     fn tick_first_person(&mut self, dt: f32, loading: Option<(bool, f32)>) {
@@ -171,10 +194,11 @@ impl App {
             && self.wake.is_none();
         // Derrière une lunette, on ne voit qu'elle.
         let behind = self.scope_in_view().is_some();
+        let bearer = self.bearer(dt);
         let Some(renderer) = self.renderer.as_mut() else { return };
         if behind {
             self.viewmodel.hide(renderer);
-            self.viewmodel.step(dt);
+            self.viewmodel.step(bearer, loading.is_some(), dt);
             return;
         }
         if !shown {
@@ -194,7 +218,7 @@ impl App {
         let out = self.scene.machine.player().weapon_out;
         self.viewmodel.arm(renderer, &vfs, &contents, weapon, out);
         self.viewmodel.sight(self.sights.level);
-        self.viewmodel.step(dt);
+        self.viewmodel.step(bearer, loading.is_some(), dt);
         let camera = renderer.camera();
         let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);
         let (fovy, aspect) = (camera.fovy, camera.aspect);

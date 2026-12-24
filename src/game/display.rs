@@ -2,6 +2,7 @@
 //! la cadence limite les images qu'on lui demande, même si la souris bouge.
 
 use crate::formats::ini::Ini;
+use crate::game::poise::Tuning;
 use crate::preferences::Settings;
 use std::time::Duration;
 
@@ -130,6 +131,12 @@ pub struct Display {
     pub tint: bool,
     /// Les animations améliorées : voir [`crate::game::poise`]. Allumées par défaut.
     pub lively: bool,
+    /// Ce qu'elles y mettent, de rien à ample : l'arme en vue subjective, l'élan des corps, les coups
+    /// reçus. Et si les pieds cherchent le sol. Voir [`crate::game::poise::Tuning`].
+    pub weapon_motion: u8,
+    pub body_motion: u8,
+    pub hit_motion: u8,
+    pub feet: bool,
     /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
     pub grass: u8,
     /// Le lancer de rayons : rien, les ombres, puis les reflets, puis la lumière indirecte. Éteint par
@@ -148,7 +155,7 @@ pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0, clouds: true, relief: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, grass: 2, rays: 0, clouds: true, relief: true }
     }
 }
 
@@ -191,6 +198,30 @@ impl Display {
     /// Reprend d'un autre jeu de réglages ceux de la page « Distance de vision ».
     pub fn take_distance(&mut self, from: Self) {
         (self.grass, self.rays, self.clouds, self.relief) = (from.grass, from.rays, from.clouds, from.relief);
+    }
+
+    /// Reprend d'un autre jeu de réglages ceux de la page « Jouabilité ».
+    pub fn take_gameplay(&mut self, from: Self) {
+        (self.lively, self.weapon_motion, self.body_motion, self.hit_motion, self.feet) =
+            (from.lively, from.weapon_motion, from.body_motion, from.hit_motion, from.feet);
+    }
+
+    /// Les réglages des corps ; ceux du jeu seul quand l'option est éteinte.
+    pub fn tuning(self) -> Tuning {
+        let level = |n: u8| Tuning::LEVELS[usize::from(n).min(3)];
+        match self.lively {
+            true => Tuning { lean: level(self.body_motion), blows: level(self.hit_motion), feet: self.feet },
+            false => Tuning::PLAIN,
+        }
+    }
+
+    /// Ce que l'arme en vue subjective sent du porteur.
+    pub fn carry(self) -> f32 {
+        if self.lively { Tuning::LEVELS[usize::from(self.weapon_motion).min(3)] } else { 0.0 }
+    }
+
+    pub fn adjust_motion(level: &mut u8, direction: Option<i32>) {
+        *level = step(&[0, 1, 2, 3], u32::from(*level), direction) as u8;
     }
 
     pub fn adjust_rays(&mut self, direction: Option<i32>) {
@@ -256,7 +287,16 @@ impl Settings for Display {
             Some("0") => value.lively = false,
             _ => {}
         }
-        for (key, field) in [("bVolumetricClouds", &mut value.clouds), ("bSurfaceRelief", &mut value.relief)] {
+        for (key, field) in [
+            ("iWeaponMotion", &mut value.weapon_motion),
+            ("iBodyMotion", &mut value.body_motion),
+            ("iHitReaction", &mut value.hit_motion),
+        ] {
+            if let Some(n @ 0..=3) = ini.get(Self::SECTION, key).and_then(|s| s.parse().ok()) {
+                *field = n;
+            }
+        }
+        for (key, field) in [("bFootPlacement", &mut value.feet), ("bVolumetricClouds", &mut value.clouds), ("bSurfaceRelief", &mut value.relief)] {
             match ini.get(Self::SECTION, key) {
                 Some("1") => *field = true,
                 Some("0") => *field = false,
@@ -294,6 +334,10 @@ impl Settings for Display {
             ("bTemporalAA", u8::from(self.smooth).to_string()),
             ("bOriginalTint", u8::from(self.tint).to_string()),
             ("bSmartAnimations", u8::from(self.lively).to_string()),
+            ("iWeaponMotion", self.weapon_motion.to_string()),
+            ("iBodyMotion", self.body_motion.to_string()),
+            ("iHitReaction", self.hit_motion.to_string()),
+            ("bFootPlacement", u8::from(self.feet).to_string()),
             ("iGrassDetail", self.grass.to_string()),
             ("iRayTracing", self.rays.to_string()),
             ("bVolumetricClouds", u8::from(self.clouds).to_string()),
@@ -306,6 +350,18 @@ impl Settings for Display {
 mod tests {
     use super::*;
     use crate::preferences::{personal, updated};
+
+    #[test]
+    fn animation_settings_survive_a_restart_and_the_main_switch_wins() {
+        let base = Display::default();
+        assert_eq!((base.tuning(), base.carry()), (Tuning::default(), 1.0));
+        let set = Display { weapon_motion: 3, body_motion: 0, hit_motion: 1, feet: false, ..base };
+        assert_eq!(personal(&updated("", set), base), set);
+        assert_eq!(set.tuning(), Tuning { lean: 0.0, blows: 0.5, feet: false });
+        let off = Display { lively: false, ..set };
+        assert_eq!((off.tuning(), off.carry()), (Tuning::PLAIN, 0.0));
+        assert_eq!(personal("[Display]\niWeaponMotion=4\nbFootPlacement=x", base), base);
+    }
 
     #[test]
     fn clouds_and_relief_are_on_and_survive_a_restart_separately() {

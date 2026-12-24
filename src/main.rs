@@ -385,6 +385,7 @@ fn parse_args() -> Result<Options, String> {
                     "principal" | "main" => Screen::Main,
                     "audio" => { opts.section = Some(Section::Audio); Screen::Main }
                     "commandes" | "controls" => { opts.section = Some(Section::Controls); Screen::Main }
+                    "jouabilite" | "jouabilité" | "gameplay" => { opts.section = Some(Section::Gameplay); Screen::Main }
                     "affichage" | "display" => { opts.section = Some(Section::Display); Screen::Main }
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
@@ -585,6 +586,7 @@ OPTIONS
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
+  --menu jouabilite        régler les animations
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
   --menu notes            avec --play, lire les notes du Pip-Boy (molette ou Page haut/bas)
@@ -2698,6 +2700,19 @@ impl App {
                 }
                 self.console.print(if enabled { "Animations améliorées." } else { "Animations du jeu." });
             }
+            Cmd::Ampleur(what, level) => {
+                let display = &mut self.menu.options.display.current;
+                match what.as_str() {
+                    "arme" => display.weapon_motion = level,
+                    "corps" => display.body_motion = level,
+                    "coups" => display.hit_motion = level,
+                    _ => display.feet = level > 0,
+                }
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_display(*display);
+                }
+                self.console.print(format!("Animations, {what} : {level}."));
+            }
             Cmd::Vitres(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.windows = enabled;
@@ -4375,7 +4390,6 @@ impl App {
                 && !self.player.swimming
                 && self.seated.is_none()
                 && self.wake.is_none()
-                && matches!(gait.material, Some(2 | 18))
                 && let Some(field) = self.scene.relief()
                 && let Some(renderer) = self.renderer.as_mut()
             {

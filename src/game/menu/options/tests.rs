@@ -123,6 +123,17 @@ fn smart_animations_have_their_own_page_and_default() {
     assert!(state.open(Gameplay));
     state.input(Input::Defaults);
     assert!(state.display.current.lively);
+    // Chaque effet se règle à part, et la page remet les siens.
+    for step in [1, 1, 1] {
+        state.input(Input::Move(1));
+        state.input(Input::Adjust(step));
+    }
+    state.input(Input::Move(1));
+    state.input(Input::Adjust(-1));
+    let set = state.display.current;
+    assert_eq!((set.weapon_motion, set.body_motion, set.hit_motion, set.feet), (3, 3, 3, false));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current, state.display.defaults);
 }
 
 #[test]

@@ -101,6 +101,8 @@ pub enum Cmd {
     Teinte(bool),
     /// Les animations améliorées, ou celles du jeu telles quelles.
     Aisance(bool),
+    /// L'un des réglages des animations améliorées : son nom et sa valeur, de 0 à 3.
+    Ampleur(String, u8),
     Herbe(u8),
     /// L'anticrénelage temporel, comme dans les options d'affichage.
     Lissage(bool),
@@ -586,7 +588,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "aisance" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Aisance(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Aisance(false)),
-            _ => Err("Utilisez aisance on ou aisance off.".into()),
+            [what, level] if ["arme", "corps", "coups", "pieds"].contains(&what.to_lowercase().as_str()) => match level.parse() {
+                Ok(level @ 0..=3) => Ok(Cmd::Ampleur(what.to_lowercase(), level)),
+                _ => Err("L'ampleur va de 0 (aucun) à 3 (ample).".into()),
+            },
+            _ => Err("Utilisez aisance on, aisance off, ou aisance arme|corps|coups|pieds 0 à 3.".into()),
         },
 
         "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
@@ -692,6 +698,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
+    ("aisance <quoi> 0..3", "ampleur de chacune : arme, corps, coups, pieds"),
     ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
     ("lissage on|off", "anticrénelage temporel"),
     ("fsr 0|1|3 [échelle]", "agrandissement de la scène et taille de celle-ci, de 50 à 100 %"),

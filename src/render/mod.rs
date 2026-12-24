@@ -1762,6 +1762,9 @@ pub struct Renderer {
     tinted: bool,
     /// Les animations améliorées : voir [`crate::game::poise`].
     pub(crate) lively: bool,
+    pub(crate) tuning: crate::game::poise::Tuning,
+    /// L'ampleur de ce que sent l'arme en vue subjective : voir [`crate::game::handling`].
+    pub(crate) carry: f32,
     lawn: world::grass::Lawn,
     trail: world::grass::Trail,
     pub(crate) normal_maps: bool,
@@ -2311,6 +2314,8 @@ impl Renderer {
             video_memory: video_memory(&adapter),
             tinted: false,
             lively: true,
+            tuning: Default::default(),
+            carry: 1.0,
             lawn: Default::default(),
             trail: Default::default(),
             normal_maps: true,
@@ -2706,6 +2711,8 @@ impl Renderer {
         self.see_through = display.windows;
         self.tinted = display.tint;
         self.lively = display.lively;
+        self.tuning = display.tuning();
+        self.carry = display.carry();
         self.set_lawn(display.grass);
         self.set_rays(display.rays);
         self.clouds.enabled = display.clouds;

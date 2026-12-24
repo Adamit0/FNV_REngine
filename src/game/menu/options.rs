@@ -15,6 +15,7 @@ mod tests;
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
 const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
+const MOTION: [&str; 4] = ["Aucun", "Léger", "Normal", "Ample"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
 
@@ -57,7 +58,7 @@ impl Section {
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
             Distance => &[Grass, Rays, Clouds, Relief],
-            Gameplay => &[Lively],
+            Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet],
         }
     }
 }
@@ -82,11 +83,24 @@ enum Field {
     Clouds,
     Relief,
     Lively,
+    WeaponMotion,
+    BodyMotion,
+    HitMotion,
+    Feet,
 }
 
 impl Field {
     fn gauge(self) -> bool {
         matches!(self, Self::Level(_) | Self::Sensitivity)
+    }
+
+    /// Le réglage d'ampleur que cette ligne tient.
+    fn motion(self, display: &mut crate::game::display::Display) -> &mut u8 {
+        match self {
+            Self::WeaponMotion => &mut display.weapon_motion,
+            Self::BodyMotion => &mut display.body_motion,
+            _ => &mut display.hit_motion,
+        }
     }
 
     fn row(self, esm: &EsmContents) -> Row {
@@ -112,6 +126,10 @@ impl Field {
             Self::Clouds => ("sVolumetricClouds", "Nuages en volume"),
             Self::Relief => ("sSurfaceRelief", "Relief des surfaces"),
             Self::Lively => ("sSmartAnimations", "Animations améliorées"),
+            Self::WeaponMotion => ("sWeaponMotion", "Mouvement de l'arme"),
+            Self::BodyMotion => ("sBodyMotion", "Élan des corps"),
+            Self::HitMotion => ("sHitReaction", "Réaction aux coups"),
+            Self::Feet => ("sFootPlacement", "Appui des pieds"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -297,6 +315,10 @@ impl Options {
             Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
             Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
+            Some(Field::Feet) => self.display.current.feet = toggle(self.display.current.feet),
+            Some(field @ (Field::WeaponMotion | Field::BodyMotion | Field::HitMotion)) => {
+                crate::game::display::Display::adjust_motion(field.motion(&mut self.display.current), step);
+            }
             Some(Field::Clouds) => self.display.current.clouds = toggle(self.display.current.clouds),
             Some(Field::Relief) => self.display.current.relief = toggle(self.display.current.relief),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
@@ -360,11 +382,11 @@ impl Options {
                 // Les autres pages gardent leurs réglages.
                 let kept = self.display.current;
                 self.display.current = self.display.defaults;
-                self.display.current.lively = kept.lively;
+                self.display.current.take_gameplay(kept);
                 self.display.current.take_distance(kept);
             }
             (Edit(Distance), Input::Defaults) => self.display.current.take_distance(self.display.defaults),
-            (Edit(Gameplay), Input::Defaults) => self.display.current.lively = self.display.defaults.lively,
+            (Edit(Gameplay), Input::Defaults) => self.display.current.take_gameplay(self.display.defaults),
             _ => {}
         }
     }
@@ -564,6 +586,7 @@ impl Panel {
                     Field::Models => &MODEL_QUALITY,
                     Field::Grass => &GRASS,
                     Field::Rays => &RAYS,
+                    Field::WeaponMotion | Field::BodyMotion | Field::HitMotion => &MOTION,
                     _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
@@ -666,6 +689,15 @@ impl Panel {
                         tiles.set(row, "user0", GRASS[level as usize]);
                         2 - i32::from(level)
                     }
+                    field @ (Field::WeaponMotion | Field::BodyMotion | Field::HitMotion) => {
+                        let level = *field.motion(&mut { state.display.current });
+                        tiles.set(row, "user0", MOTION[usize::from(level)]);
+                        match level {
+                            0 => 2,
+                            3 => 0,
+                            _ => 1,
+                        }
+                    }
                     Field::Rays => {
                         let level = state.display.current.rays;
                         tiles.set(row, "user0", RAYS[level as usize]);
@@ -725,13 +757,14 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Clouds | Field::Relief) => {
+                    item @ (Field::InvertY | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Windows => state.display.current.windows,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,
                             Field::Lively => state.display.current.lively,
+                            Field::Feet => state.display.current.feet,
                             Field::Clouds => state.display.current.clouds,
                             Field::Relief => state.display.current.relief,
                             _ => state.display.current.vsync,

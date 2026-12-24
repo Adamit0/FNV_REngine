@@ -1103,6 +1103,7 @@ pub struct Cast {
     /// Ce que chacun ajoute de lui-même à ses séquences, si l'option le demande.
     pub(super) poises: Vec<Poise>,
     pub(super) lively: bool,
+    tuning: crate::game::poise::Tuning,
     elapsed: f32,
     /// Rang, parmi tous les emplacements du renderer, du premier qui revient à cette scène.
     ///
@@ -1513,6 +1514,7 @@ impl Cast {
         // borne la liste quand le son ne tourne pas — les captures, par exemple.
         self.footfalls.clear();
         self.lively = renderer.lively;
+        self.tuning = renderer.tuning;
         if self.crowd.is_empty() {
             return 0;
         }
@@ -2116,6 +2118,7 @@ impl Cast {
             gazes: vec![Gaze::default(); crowd.people().len()],
             poises: vec![Poise::default(); crowd.people().len()],
             lively: false,
+            tuning: Default::default(),
             elapsed: 0.0,
             crowd,
             handle_base,

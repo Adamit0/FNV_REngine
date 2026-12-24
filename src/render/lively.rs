@@ -40,6 +40,8 @@ impl Cast {
         let bearing = Bearing {
             afoot: who.sitting.is_none() && !laid,
             armed: animator.is_some_and(|a| a.holding()),
+            stride: animator.and_then(|a| a.stride()),
+            tuning: self.tuning,
         };
         poise.apply(anatomy, world, matrix, bearing, self.elapsed);
     }

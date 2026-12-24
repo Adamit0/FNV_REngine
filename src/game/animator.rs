@@ -121,6 +121,22 @@ impl Group {
         !matches!(self, Group::Idle | Group::TurnLeft | Group::TurnRight)
     }
 
+    fn fast(self) -> bool {
+        matches!(self, Group::FastForward | Group::FastBackward | Group::FastLeft | Group::FastRight)
+    }
+
+    /// Vers où il va, dans la mesure de [`Motion::heading`].
+    fn direction(self) -> Option<f32> {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        match self {
+            Group::Forward | Group::FastForward => Some(0.0),
+            Group::Left | Group::FastLeft => Some(FRAC_PI_2),
+            Group::Right | Group::FastRight => Some(-FRAC_PI_2),
+            Group::Backward | Group::FastBackward => Some(PI),
+            _ => None,
+        }
+    }
+
     /// Le pas qui va dans cette direction, au pas ou en courant.
     fn heading(angle: f32, fast: bool) -> Group {
         use std::f32::consts::FRAC_PI_4;
@@ -576,9 +592,9 @@ impl Moves {
         Moves { clips, upper: upper_body(skeleton), ..Moves::default() }
     }
 
-    /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer et
-    /// rengainer. Pas de pas ni de pivots : la vue subjective ne montre pas les jambes, et le
-    /// jeu n'en a pas dans ce dossier.
+    /// Les séquences des bras en vue subjective : pour chaque arme, viser, dégainer, rengainer, et ses pas.
+    /// Le jeu n'en a que pour le pistolet et l'arme de mêlée à une main ; `mtforward` et les autres ne
+    /// bougent aucun os des bras, et ne servent ici qu'à dire l'allure et la durée d'une foulée.
     pub fn load_first_person(vfs: &VirtualFileSystem, skeleton: &Skeleton) -> Moves {
         let mut actions = HashMap::new();
         for stance in Stance::ARMED {
@@ -588,9 +604,23 @@ impl Moves {
                 }
             }
         }
+        let read = |prefix: &str, group: Group| {
+            read_clip(vfs, skeleton, &format!(r"{FIRST_PERSON}\locomotion\{prefix}{}.kf", group.stem()))
+        };
+        let steps = || Group::ALL.into_iter().filter(|group| group.moves());
+        let clips = steps().filter_map(|group| Some(((Build::Male, group), read("mt", group)?))).collect();
+        let armed = Stance::ARMED.into_iter()
+            .flat_map(|stance| steps().map(move |group| (stance, group)))
+            .filter_map(|(stance, group)| Some(((stance, group), read(stance.prefix(), group)?)))
+            .collect();
         // Tout le squelette est « le haut » : il n'y a que des bras.
         let upper = vec![true; skeleton.bones.len()];
-        Moves { clips: HashMap::new(), armed: HashMap::new(), actions, upper }
+        Moves { clips, armed, actions, upper }
+    }
+
+    /// Cette tenue a-t-elle ses propres pas ?
+    pub fn steps(&self, stance: Stance) -> bool {
+        self.armed.contains_key(&(stance, Group::Forward))
     }
 
     /// Combien de séquences d'arme ont été lues : pas, pivots, et actions.
@@ -1063,6 +1093,16 @@ impl Animator {
         self.out
     }
 
+    /// Vers où marche la séquence en cours, en radians depuis l'avant, positif à gauche.
+    pub fn stride(&self) -> Option<f32> {
+        self.current.group.direction()
+    }
+
+    /// Un tir, un coup, dégainer ou rengainer est en cours.
+    pub fn busy(&self) -> bool {
+        self.once.is_some() || self.action.is_some()
+    }
+
     /// L'arme est dans la main : sortie, ou en train d'être dégainée ou rengainée.
     pub fn holding(&self) -> bool {
         self.out || self.action.is_some()
@@ -1095,6 +1135,20 @@ impl Animator {
         Group::heading(motion.heading, motion.speed > moves.running_from(build))
     }
 
+    /// Deux touches à la fois font marcher à 45°, pile entre deux séquences : on garde celle qui joue
+    /// jusqu'à 50°, sans quoi un rien ferait hésiter les jambes.
+    fn keep_heading(&self, wanted: Group, motion: Motion) -> Group {
+        use std::f32::consts::{PI, TAU};
+        let current = self.current.group;
+        match current.direction() {
+            Some(way) if wanted.moves() && wanted.fast() == current.fast() => {
+                let off = ((motion.heading - way + PI).rem_euclid(TAU) - PI).abs();
+                if off < 50f32.to_radians() { current } else { wanted }
+            }
+            _ => wanted,
+        }
+    }
+
     /// Avance d'un pas de temps : change de séquence si le corps a changé d'allure, et fait
     /// progresser la lecture à la cadence qui empêche les pieds de patiner. Rend le pied qui
     /// vient de toucher le sol, s'il y en a un.
@@ -1103,7 +1157,7 @@ impl Animator {
         if self.frozen && settled {
             return None;
         }
-        let group = self.forced.unwrap_or_else(|| Self::choose(moves, build, motion));
+        let group = self.forced.unwrap_or_else(|| self.keep_heading(Self::choose(moves, build, motion), motion));
         if group != self.current.group {
             // D'un pas à un autre, on garde l'avancée dans le cycle : le pied qui était devant le
             // reste, et le fondu ne croise pas deux jambes. Vers le repos, on repart du début.
@@ -1419,6 +1473,22 @@ mod tests {
         // Course au-delà de la mi-chemin entre 85 et 354 u/s.
         assert_eq!(pick(walking(200.0, 0.0)), Group::Forward);
         assert_eq!(pick(walking(250.0, 0.0)), Group::FastForward);
+    }
+
+    #[test]
+    fn a_diagonal_walk_does_not_hesitate_between_two_steps() {
+        let moves = moves();
+        let mut animator = Animator::new(&moves, Build::Male, 0.0);
+        let mut seen = Vec::new();
+        for frame in 0..60 {
+            let shiver = if frame % 2 == 0 { 0.02 } else { -0.02 };
+            animator.step(&moves, Build::Male, walking(85.0, std::f32::consts::FRAC_PI_4 + shiver), 1.0 / 60.0);
+            seen.push(animator.group());
+        }
+        seen.dedup();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        animator.step(&moves, Build::Male, walking(85.0, 1.4), 1.0 / 60.0);
+        assert_eq!(animator.group(), Group::Left);
     }
 
     #[test]

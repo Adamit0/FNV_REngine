@@ -4,6 +4,9 @@
 //! dérange. Elle reste la base de tout ce qui bouge ici ; ce module la corrige après coup, dans la
 //! pose déjà composée du squelette :
 //!
+//! - les **hanches** s'orientent dans le sens de la marche, et le buste reste face au regard : le jeu n'a
+//!   de pas que droit devant, derrière et de côté ;
+//! - le pied d'**appui** ne glisse pas : tant qu'il porte, il reste où il s'est posé ;
 //! - les **pieds** se posent sur le sol qu'ils ont sous eux, et le bassin descend pour les y laisser
 //!   arriver : pente, marche, trottoir ;
 //! - le corps **penche** du côté où il accélère : départ, arrêt, virage ;
@@ -44,6 +47,12 @@ const KNEE: f32 = 38.0;
 const SINK: (f32, f32) = (-STEP, STEP);
 /// Un pied plus haut que cela au-dessus de sa position d'appui est en l'air.
 const LIFTED: f32 = 9.0;
+/// Un huitième de tour : au-delà, une autre séquence convient mieux.
+const MOST_WARP: f32 = 0.82;
+/// Sous cette hauteur, un pied peut porter le corps ; il lâche son appui quand il en est à cette distance.
+/// La hauteur ne suffit pas : au pas, le pied qui avance rase le sol à moins de trois unités.
+const BEARING: f32 = 3.5;
+const TETHER: f32 = 12.0;
 /// L'inclinaison la plus forte qu'une cheville suit.
 const ANKLE: f32 = 0.5;
 
@@ -134,9 +143,9 @@ impl Anatomy {
 
 /// Un ressort amorti vers une consigne.
 #[derive(Debug, Clone, Copy)]
-struct Spring<const N: usize> {
-    at: [f32; N],
-    speed: [f32; N],
+pub(super) struct Spring<const N: usize> {
+    pub at: [f32; N],
+    pub speed: [f32; N],
 }
 
 impl<const N: usize> Default for Spring<N> {
@@ -147,7 +156,7 @@ impl<const N: usize> Default for Spring<N> {
 
 impl<const N: usize> Spring<N> {
     /// `pace` est sa pulsation ; `damping` vaut un pour qu'il n'oscille pas.
-    fn pull(&mut self, goal: [f32; N], pace: f32, damping: f32, dt: f32) {
+    pub fn pull(&mut self, goal: [f32; N], pace: f32, damping: f32, dt: f32) {
         // Une image longue se découpe : un pas trop grand ferait diverger le ressort.
         let steps = (dt * pace / 0.25).ceil().clamp(1.0, 16.0);
         let dt = (dt / steps).min(0.25 / pace);
@@ -174,6 +183,13 @@ struct Sole {
     from: V3,
     /// Images écoulées depuis ce sondage.
     age: u8,
+    /// Où la séquence l'avait mis à l'image d'avant : c'est son allure qui dit s'il porte.
+    was: Option<V3>,
+    /// Où il s'est posé, tant qu'il porte ; et s'il a dû lâcher cet appui avant de se lever.
+    pin: Option<[f32; 2]>,
+    lost: bool,
+    /// De combien l'appui le retient, dans le monde.
+    slide: [f32; 2],
     /// Sa hauteur au-dessus du plan des pieds, et sa pente, adoucies.
     height: f32,
     normal: V3,
@@ -181,7 +197,28 @@ struct Sole {
 
 impl Default for Sole {
     fn default() -> Self {
-        Sole { at: [0.0; 3], found: None, from: [f32::MAX; 3], age: 0, height: 0.0, normal: UP }
+        Sole { at: [0.0; 3], found: None, from: [f32::MAX; 3], age: 0, was: None, pin: None, lost: false, slide: [0.0; 2], height: 0.0, normal: UP }
+    }
+}
+
+impl Sole {
+    /// Retient un pied qui porte. La séquence, jouée à l'allure du corps, le laisse à peu près en place
+    /// quand on marche droit devant ; en biais, en virage ou pendant un fondu, il patinait.
+    fn hold(&mut self, bears: bool, dt: f32) {
+        let at = [self.at[0], self.at[1]];
+        if !bears {
+            (self.pin, self.lost) = (None, false);
+        } else if !self.lost {
+            // L'appui reprend le décalage qui s'efface encore : le pied ne saute pas en se posant.
+            let pin = *self.pin.get_or_insert([at[0] + self.slide[0], at[1] + self.slide[1]]);
+            let slide = [pin[0] - at[0], pin[1] - at[1]];
+            if slide[0].hypot(slide[1]) < TETHER {
+                self.slide = slide;
+                return;
+            }
+            (self.pin, self.lost) = (None, true);
+        }
+        self.slide = self.slide.map(|v| v * (-dt * 11.0).exp());
     }
 }
 
@@ -206,6 +243,29 @@ impl Reach {
     }
 }
 
+/// Ce que le joueur a réglé.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    /// L'ampleur de l'élan, puis celle des coups reçus. Un : celle d'origine de ce module.
+    pub lean: f32,
+    pub blows: f32,
+    /// Les pieds cherchent le sol et y restent.
+    pub feet: bool,
+}
+
+impl Tuning {
+    /// L'ampleur de chaque choix du menu.
+    pub const LEVELS: [f32; 4] = [0.0, 0.5, 1.0, 1.6];
+    /// Une donnée du jeu telle quelle : seul le regard et la main tendue s'y ajoutent.
+    pub const PLAIN: Tuning = Tuning { lean: 0.0, blows: 0.0, feet: false };
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning { lean: 1.0, blows: 1.0, feet: true }
+    }
+}
+
 /// Ce que fait le corps en ce moment, vu d'ici.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bearing {
@@ -213,6 +273,9 @@ pub struct Bearing {
     pub afoot: bool,
     /// Ses mains tiennent une arme.
     pub armed: bool,
+    /// Vers où marche la séquence en cours, en radians depuis l'avant, positif à gauche.
+    pub stride: Option<f32>,
+    pub tuning: Tuning,
 }
 
 /// L'état d'un corps d'une image à l'autre.
@@ -223,6 +286,8 @@ pub struct Poise {
     /// L'allure à laquelle le corps s'est fait.
     used_to: [f32; 2],
     lean: Spring<2>,
+    /// De combien les hanches quittent l'axe du corps pour suivre la marche.
+    warp: f32,
     soles: [Sole; 2],
     hips: f32,
     /// La part des pieds au sol, qui s'efface quand il s'assoit ou saute.
@@ -337,34 +402,35 @@ impl Poise {
         });
         let goal = local(matrix, [sway[0], sway[1], 0.0]);
         let size = goal[0].hypot(goal[1]);
-        let most = if bearing.afoot { (size * LEAN).min(MOST_LEAN) / size.max(1e-3) } else { 0.0 };
+        let most = if bearing.afoot { (size * LEAN).min(MOST_LEAN) * bearing.tuning.lean / size.max(1e-3) } else { 0.0 };
         self.lean.pull([goal[0] * most, goal[1] * most], 9.0, 1.0, dt);
 
-        if let Some((point, direction, strength)) = self.blow.take() {
+        let felt = bearing.tuning.blows;
+        if let Some((point, direction, strength)) = self.blow.take().filter(|_| felt > 0.0) {
             let hit = local(matrix, sub(point, feet));
             let way = normalize(local(matrix, direction));
-            let force = 2.0 + 5.0 * strength;
+            let force = (2.0 + 5.0 * strength) * felt;
             // Le buste part avec le coup ; de côté, il pivote.
             let push = cross(UP, way);
             let spin = ((hit[0] * way[1] - hit[1] * way[0]) / 14.0).clamp(-1.0, 1.0);
             match hit[2] {
                 z if z > 104.0 => add_to(&mut self.dazed.speed, scale(push, force * 1.6)),
-                z if z < 58.0 => self.sunk.speed[0] -= 45.0 + 90.0 * strength,
+                z if z < 58.0 => self.sunk.speed[0] -= (45.0 + 90.0 * strength) * felt,
                 _ => {}
             }
             let body = if hit[2] < 58.0 { 0.35 } else { 1.0 };
             add_to(&mut self.shaken.speed, [push[0] * force * body, push[1] * force * body, spin * force * 0.8]);
             // Une rafale ne plie personne en deux.
             let cap = |v: &mut [f32; 3], most: f32| *v = v.map(|v| v.clamp(-most, most));
-            cap(&mut self.shaken.speed, 9.0);
-            cap(&mut self.dazed.speed, 11.0);
+            cap(&mut self.shaken.speed, 9.0 * felt.max(1.0));
+            cap(&mut self.dazed.speed, 11.0 * felt.max(1.0));
         }
         self.shaken.pull([0.0; 3], 13.0, 0.55, dt);
         self.dazed.pull([0.0; 3], 16.0, 0.5, dt);
         self.sunk.pull([0.0], 11.0, 0.75, dt);
         self.sunk.at[0] = self.sunk.at[0].clamp(-20.0, 3.0);
 
-        let grounded = bearing.afoot && self.falling < 0.12 && self.soles.iter().any(|sole| sole.found.is_some());
+        let grounded = bearing.afoot && bearing.tuning.feet && self.falling < 0.12 && self.soles.iter().any(|sole| sole.found.is_some());
         self.afoot = (self.afoot + if grounded { dt } else { -dt } / 0.2).clamp(0.0, 1.0);
         let moving = flat / dt > 12.0;
         for sole in &mut self.soles {
@@ -388,6 +454,18 @@ impl Poise {
         // sur un sol caillouteux, plus que la marche du jeu elle-même.
         self.hips += (wanted - self.hips) * (1.0 - (-dt * if moving { 2.5 } else { 9.0 }).exp());
 
+        let [vx, vy, _] = local(matrix, [self.velocity[0], self.velocity[1], 0.0]);
+        let astray = match bearing.stride.filter(|_| moving && bearing.afoot && bearing.tuning.feet) {
+            Some(stride) => {
+                use std::f32::consts::{PI, TAU};
+                let off = ((-vx).atan2(vy) - stride + PI).rem_euclid(TAU) - PI;
+                // Plus loin, le corps recule ou change de pas : la séquence suivante est déjà en route.
+                if off.abs() < 1.2 { off.clamp(-MOST_WARP, MOST_WARP) } else { 0.0 }
+            }
+            None => 0.0,
+        };
+        self.warp += (astray - self.warp) * (1.0 - (-dt * 9.0).exp());
+
         if let Some(reach) = &mut self.reach {
             reach.time += dt;
         }
@@ -405,6 +483,11 @@ impl Poise {
             self.advance(matrix, bearing, dt);
         }
         let size = length([matrix[0][0], matrix[0][1], matrix[0][2]]).max(1e-3);
+        if self.warp.abs() > 1e-3 {
+            swing(world, &body.hips, &turned(UP, self.warp));
+            let back = turned(UP, -self.warp / body.spine.len() as f32);
+            body.spine.iter().for_each(|branch| swing(world, branch, &back));
+        }
         let ankles = [0, 1].map(|side| world[body.legs[side].end[0]]);
 
         // Le corps d'un bloc, autour du sol, puis le buste.
@@ -437,8 +520,21 @@ impl Poise {
             let sole = &mut self.soles[side];
             let [x, y, z] = ankle.translation;
             sole.at = point(matrix, [x, y, 0.0]);
+            if dt > 0.0 {
+                let was = sole.was.replace(sole.at).unwrap_or(sole.at);
+                let [vx, vy, _] = scale(sub(sole.at, was), 1.0 / dt);
+                // Le pied qui porte reste derrière le corps qui avance ; l'autre va deux fois plus vite que lui.
+                let [bx, by, _] = self.velocity;
+                let pace = bx.hypot(by);
+                let bears = match pace > 12.0 {
+                    true => (vx * bx + vy * by) / pace < 0.6 * pace,
+                    false => vx.hypot(vy) < 40.0,
+                };
+                sole.hold(share > 0.5 && bears && z - body.ankle < BEARING, dt);
+            }
             if share > 0.0 {
-                bend(world, &body.legs[side], [x, y, z + sole.height / size * share], [0.0, 1.0, 0.0]);
+                let [dx, dy, _] = local(matrix, [sole.slide[0], sole.slide[1], 0.0]).map(|v| v / size * share);
+                bend(world, &body.legs[side], [x + dx, y + dy, z + sole.height / size * share], [0.0, 1.0, 0.0]);
             }
             let planted = 1.0 - ((z - body.ankle) / LIFTED).clamp(0.0, 1.0);
             let slope = cross(UP, local(matrix, sole.normal));
@@ -522,11 +618,15 @@ fn swing(world: &mut [NifTransform], branch: &Branch, turn: &NifTransform) {
 
 /// Tourne une branche autour d'un point : `T(p) . R . T(-p)`.
 fn about(world: &mut [NifTransform], branch: &Branch, pivot: V3, turn: &NifTransform) {
-    let shifted = turn.apply_point(pivot);
-    let turn = NifTransform { translation: sub(pivot, shifted), ..*turn };
+    let turn = about_point(pivot, turn);
     for &bone in branch {
         world[bone] = NifTransform::combine(&turn, &world[bone]);
     }
+}
+
+/// Une rotation posée sur un pivot.
+pub(super) fn about_point(pivot: V3, turn: &NifTransform) -> NifTransform {
+    NifTransform { translation: sub(pivot, turn.apply_point(pivot)), ..*turn }
 }
 
 fn combine(turn: &NifTransform, rotation: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
@@ -534,7 +634,7 @@ fn combine(turn: &NifTransform, rotation: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
 }
 
 /// Une rotation autour d'un axe unitaire.
-fn turned(axis: V3, angle: f32) -> NifTransform {
+pub(super) fn turned(axis: V3, angle: f32) -> NifTransform {
     let (sin, cos) = (angle * 0.5).sin_cos();
     NifTransform::from_quaternion([cos, axis[0] * sin, axis[1] * sin, axis[2] * sin], [0.0; 3], 1.0)
 }
@@ -611,7 +711,7 @@ mod tests {
 
     const FRAME: f32 = 1.0 / 60.0;
     const PLACED: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [500.0, -300.0, 40.0, 1.0]];
-    const STANDING: Bearing = Bearing { afoot: true, armed: false };
+    const STANDING: Bearing = Bearing { afoot: true, armed: false, stride: None, tuning: Tuning { lean: 1.0, blows: 1.0, feet: true } };
 
     fn standing() -> (Rig, Vec<NifTransform>) {
         let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
@@ -732,6 +832,56 @@ mod tests {
             assert!(((-front[0]).atan2(front[1]) - 0.8).abs() < 0.02, "{front:?}");
         }
     }
+    /// En biais, le jeu joue la marche avant ou le pas de côté, et le pied d'appui ripe sur le sol.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_bearing_foot_does_not_skate() {
+        use crate::game::animator::{Build, Group};
+        let (rig, _) = standing();
+        let body = rig.anatomy.as_ref().unwrap();
+        let clip = rig.moves.get(Build::Male, Group::Forward).unwrap();
+        let skate = |angle: f32, feet: bool| {
+            let bearing = Bearing { stride: Some(0.0), tuning: Tuning { feet, ..Default::default() }, ..STANDING };
+            let (mut poise, mut placed, mut last) = (Poise::default(), PLACED, [None::<V3>; 2]);
+            let (mut slid, mut borne, mut jump) = (0.0f32, 0.0f32, 0.0f32);
+            let mut was = [None::<V3>; 2];
+            for frame in 0..360 {
+                let time = frame as f32 * FRAME;
+                placed[3][0] -= clip.pace * angle.sin() * FRAME;
+                placed[3][1] += clip.pace * angle.cos() * FRAME;
+                let at = clip.animation.start + time % clip.animation.duration();
+                let mut world = rig.skeleton.to_world(&animation::local_pose(&rig.skeleton, &clip.animation, at));
+                let natural = [0, 1].map(|side| world[body.legs[side].end[0]].translation);
+                let low = [0, 1].map(|side| {
+                    // Au sol, et retenu par lui dans la séquence elle-même : il y recule à l'allure du corps.
+                    let back = was[side].map_or(0.0, |was: V3| (was[1] - natural[side][1]) / FRAME);
+                    natural[side][2] - body.ankle < BEARING && back > clip.pace * 0.6
+                });
+                was = natural.map(Some);
+                poise.ground(Some([Some((PLACED[3][2], UP)); 2]));
+                poise.apply(body, &mut world, &placed, bearing, FRAME);
+                for side in 0..2 {
+                    let foot = point(&placed, world[body.legs[side].end[0]].translation);
+                    if let Some(last) = last[side].filter(|_| time > 1.0) {
+                        let moved = (foot[0] - last[0]).hypot(foot[1] - last[1]);
+                        jump = jump.max(moved);
+                        if low[side] {
+                            (slid, borne) = (slid + moved, borne + FRAME);
+                        }
+                    }
+                    last[side] = Some(foot);
+                }
+            }
+            (slid / borne, jump)
+        };
+        for angle in [0.0, 0.4, 0.75] {
+            let ((before, stride), (after, jump)) = (skate(angle, false), skate(angle, true));
+            println!("biais {angle} : le pied d'appui glisse de {before:.1} puis {after:.1} u/s ; plus grand pas {stride:.1} puis {jump:.1}");
+            assert!(after < 6.0 && after < before * 0.6, "biais {angle} : {before} puis {after}");
+            assert!(jump < stride * 1.6, "biais {angle} : le pied saute, {stride} puis {jump}");
+        }
+    }
+
     /// Sur une pente ou des cailloux, la tête de quelqu'un qui marche à allure constante ne bouge pas
     /// plus que la séquence ne le veut, même à une cadence d'images irrégulière.
     #[test]
