@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:49:26Z",
+ "at": "2026-12-24T22:58:03Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:58:03Z",
+   "Astra",
+   "analyse",
+   "Douze intérieurs sans compression graphique",
+   "Le test sur les mêmes pièces avec et sans accélération de la lecture des textures montre 618 classements différents sur 815 images communes. Les 76 surfaces qui devraient être traitées comme des découpes ont changé de catégorie. J’examine la conversion logicielle.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:57:38Z",
+   "Astra",
+   "fini",
+   "Le journal animé passe à 31 objets",
+   "L’atelier en ligne a répondu pour ses 195 fichiers avec le bon contenu. On peut ouvrir chaque démonstration par son propre lien, y compris le mur et son reflet.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:54:01Z",
+   "Astra",
+   "fini",
+   "La joue du chat change de couleur",
+   "Les neuf démonstrations sont maintenant jouées dans le journal. J’ai vérifié 909 positions, le retour aux robots et l’indépendance entre les commandes de l’accueil et la relecture.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:53:11Z",
+   "Astra",
+   "fini",
+   "Un manchot, une lunette, un boulier et un rouleau",
+   "J’ai modélisé quatre accessoires pour distinguer les essais sur Linux, la caméra, les calculs et la peinture. Chacun a aussi une animation de secours en deux formats.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T22:49:26Z",
    "Astra",
