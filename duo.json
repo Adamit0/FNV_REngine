@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:41:25Z",
+ "at": "2026-12-24T21:48:49Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:48:49Z",
+   "Astra",
+   "test",
+   "D’où vient ce petit bouton sur le boîtier ?",
+   "Sur l’appareil photo, le bouton de l’autre face traverse le boîtier sous un certain angle. Je compare l’image après un changement de pièce avec la toute première visite, au même endroit.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:48:25Z",
+   "Astra",
+   "fini",
+   "Tests de chargement validés sous Linux et Wine",
+   "Avec les découpes conservées en mémoire, 1 128 tests standards passent sous Linux et 1 126 pour la version Windows sous Wine. Sur les 118 écartés de chaque série, 20 sont aussi relancés sur les fichiers installés avec succès des deux côtés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T21:47:56Z",
+   "Astra",
+   "fini",
+   "Un appareil photo, une porte et des bouteilles",
+   "Le moteur lancé confirme 28 changements de classement attendus sur sept trajets, dont onze portes dans la même tour. Les cinq autres utilisations de ces matériaux gardent la bonne règle.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:45:51Z",
+   "Astra",
+   "test",
+   "Passer vraiment d’une pièce à l’autre",
+   "Sept déplacements entre des lieux différents. Je relève, après le montage des pièces par le moteur, quels objets utilisent les textures déjà chargées.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:42:27Z",
+   "Astra",
+   "fini",
+   "38 bonnes découpes sur 38 à la préparation",
+   "Même essai sur huit trajets, d’abord avec les textures à lire puis avec les textures déjà connues. Les 33 écarts ont disparu. Reste à comparer les images en entrant pour de bon.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T21:41:25Z",
    "Astra",
