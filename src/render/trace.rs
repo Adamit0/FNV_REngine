@@ -242,7 +242,7 @@ fn center(group: &DrawGroup) -> [f32; 4] {
 /// Ce que les rayons voient de ce lot, ou rien.
 fn mask(group: &DrawGroup) -> Option<u8> {
     let flags = group.instances.first()?.flags;
-    if group.particles.is_some() || group.cloud.is_some() || group.grass || group.veil || group.fabric.is_some() || group.num_indices < 3 {
+    if group.particles.is_some() || group.cloud.is_some() || group.grass || group.fine.is_some() || group.veil || group.fabric.is_some() || group.num_indices < 3 {
         return None;
     }
     if !matches!(group.layer, Layer::Solid | Layer::Cutout) || group.blend == BlendMode::Additive {

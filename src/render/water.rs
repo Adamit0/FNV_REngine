@@ -198,6 +198,13 @@ impl Levels {
         }
         best
     }
+    /// La hauteur de l'eau en ce point, et la prise qu'elle offre au vent : celle de `vs_water`.
+    pub fn surface(&self, here: u16, x: f32, y: f32) -> Option<(f32, f32)> {
+        let cell = ((x / CELL_SIZE).floor() as i32, (y / CELL_SIZE).floor() as i32);
+        let wide = self.grid.get(&(here, cell)).map(|l| l.height);
+        self.at(here, x, y).map(|l| (l.height, if wide == Some(l.height) { 1. } else { 0.12 }))
+    }
+
     /// Le milieu où baigne l'œil : sa teinte, puis sa surface et son absorption.
     pub fn uniform(&self, here: u16, [x, y, z]: [f32; 3]) -> [[f32; 4]; 2] {
         let Some(l) = self.at(here, x, y).filter(|l| z < l.height) else {

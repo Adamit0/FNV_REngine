@@ -243,13 +243,18 @@ fn fs_water(v: WaterVertex) -> SceneOutput {
     let churn = clamp(length(ring.yz) * 1.5 - 0.75, 0.0, 0.6);
     // Autour d'un nageur, pas de liseré : il lui ferait un col blanc.
     let calm = 1.0 - smoothstep(0.2, 1.2, abs(ring.x) + 6.0 * length(ring.yz));
-    let foamy = max(max(rim * 0.72, rollers * 0.6) * bank * calm * mix(0.35, 1.0, v.open), churn);
-    let foam = smoothstep(1.0 - foamy, 1.75 - foamy, speck) * (1.0 - smoothstep(2.0, 14.0, along));
-    color = mix(color, vec3<f32>(0.80, 0.83, 0.82) * (frame.ambient.rgb + direct * 0.32), foam * 0.85);
+    // Près de soi, la lame qui lèche le sable remplace ce liseré : voir `shore`.
+    let near_soil = select(0.0, 1.0 - smoothstep(2300.0, 3400.0, dist), abs(soil_at(v.pos.xy).z - v.pos.z) < 1.0);
+    let tide = shore(v.pos.xy, shoal, v.open, time);
+    let foamy = max(max(rim * 0.72 * (1.0 - near_soil), rollers * mix(0.6, 0.42, near_soil)) * bank * calm * mix(0.35, 1.0, v.open), churn);
+    let foam = max(smoothstep(1.0 - foamy, 1.75 - foamy, speck) * (1.0 - smoothstep(2.0, 14.0, along)), tide.foam * near_soil * bank * calm);
     // Hors de l'eau : le fond, assombri tant qu'il est mouillé.
     let bare = textureLoad(water_scene, coord, 0).rgb;
-    let wet = mix(1.0, 0.62, smoothstep(0.0, 1.2, shoal) * v.open);
-    color = mix(bare * wet, color, smoothstep(0.0, 1.6, deep_enough) * smoothstep(0.0, 1.0, path));
+    let wet = mix(1.0, 0.62, smoothstep(0.0, 1.2, shoal) * v.open * (1.0 - near_soil));
+    // L'eau s'épaissit peu à peu au lieu de commencer d'un trait. Contre un mur, elle le touche.
+    let cover = mix(smoothstep(0.0, 1.6, deep_enough), smoothstep(-0.4, 7.0, shoal), near_soil * bank);
+    color = mix(bare * wet, color, cover * smoothstep(0.0, 1.0, path));
+    color = mix(color, vec3<f32>(0.80, 0.83, 0.82) * (frame.ambient.rgb + direct * 0.32), foam * 0.85);
     let fog = clamp((dist - frame.fog_params.x) / max(frame.fog_params.y - frame.fog_params.x, 1.0), 0.0, 1.0);
     out.color = vec4<f32>(mix(color, frame.fog_color.rgb, clamp(pow(fog, frame.fog_color.w) * frame.fog_params.z, 0.0, 1.0)), 1.0);
     return out;

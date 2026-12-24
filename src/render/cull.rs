@@ -464,7 +464,7 @@ impl Renderer {
             let solid = group.layer == Layer::Solid && group.blend == BlendMode::Opaque && group.particles.is_none();
             let laid = solid && group.leaves.is_some() && self.cull.indirect && self.worth_laying(group, range.clone());
             let pages = group.pages(laid);
-            if solid && !group.alpha_tested {
+            if solid && !group.alpha_tested && !self.soil.replaces(group) {
                 let whole = |at: u32| {
                     let instance = &self.visible_scratch[at as usize];
                     instance.lod_fade == 1.0 && instance.alpha_threshold <= 0.0 && instance.flags & shaders::MATERIAL_BORDER == 0

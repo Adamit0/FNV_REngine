@@ -38,6 +38,7 @@ pub mod shaders;
 pub mod sightline;
 pub(crate) mod skin;
 pub mod shadow;
+mod soil;
 pub mod sky;
 mod clouds;
 mod relief;
@@ -444,6 +445,8 @@ struct DrawGroup {
     pieced: bool,
     /// De l'herbe : chaque touffe a sa portée. Voir [`world::grass::Lawn`].
     grass: bool,
+    /// Un sol redessiné en plus fin autour de l'œil : ce qu'il couvre. Voir [`soil`].
+    fine: Option<Box<soil::Cover>>,
     /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
     ///
     /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
@@ -617,6 +620,58 @@ fn piece_fade(from: f32, center: f32, radius: f32) -> Option<f32> {
 }
 
 impl DrawGroup {
+    /// Un lot dont les instances viendront en cours de partie. D'ici là il n'en porte aucune de vivante :
+    /// le culling le saute entièrement, sans même regarder sa sphère.
+    #[allow(clippy::too_many_arguments)]
+    fn blank(
+        vertex_buffer: meshes::Piece, index_buffer: meshes::Piece, num_indices: u32, num_vertices: u32,
+        texture: Arc<wgpu::BindGroup>, blend: BlendMode, layer: Layer, location: u16,
+    ) -> Self {
+        Self {
+            vertex_buffer,
+            fabric: None,
+            index_buffer,
+            num_indices,
+            num_vertices,
+            tree: None,
+            texture,
+            blend,
+            layer,
+            alpha_tested: false,
+            unlit: false,
+            veil: false,
+            cloud: None,
+            eye_point: None,
+            bounds: [[0.0; 3]; 2],
+            leaves: None,
+            origin: None,
+            two_sided: false,
+            instances: vec![shaders::identity_instance(0.0, 0)],
+            instance_spheres: vec![([0.0; 3], 0.0)],
+            base_models: Vec::new(),
+            clusters: vec![Cluster { center: [0.0; 3], radius: 0.0, max_radius: 0.0, range: 0..1 }],
+            cluster_of: Vec::new(),
+            mobile: Vec::new(),
+            muted: false,
+            cast: None,
+            ranges: std::array::from_fn(|_| 0..0),
+            glass: None,
+            panes: 0..0,
+            particles: None,
+            owed: 0.0,
+            animation: SubMeshAnimation::default(),
+            time: 0.0,
+            visible_from: 0.0,
+            visible_to: f32::INFINITY,
+            fade_band: LOD_FADE_BAND,
+            pieced: false,
+            grass: false,
+            fine: None,
+            active: 0,
+            location,
+        }
+    }
+
     /// Le lot n'est de rien dans l'image qui se prépare.
     fn unsee(&mut self) {
         self.ranges = std::array::from_fn(|_| 0..0);
@@ -672,7 +727,7 @@ impl DrawGroup {
     /// Le jeu en pose 918 sur le worldspace, à plat sur le désert, et leur laisser boucher la
     /// lumière y couchait de longues traînées noires venues de nulle part.
     fn casts_shadow(&self) -> bool {
-        matches!(self.layer, Layer::Solid | Layer::Cutout) && !self.unlit
+        matches!(self.layer, Layer::Solid | Layer::Cutout) && !self.unlit && self.fine.is_none()
     }
 
     /// Ce lot est-il celui qui projette à cette distance ?
@@ -1547,6 +1602,7 @@ pub struct Renderer {
     /// Temps écoulé depuis le lancement, en secondes : c'est lui qui fait dériver la poussière.
     elapsed: f32,
     rocks: rocks::Field,
+    soil: soil::Soil,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
 
@@ -1921,9 +1977,18 @@ impl Renderer {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 },
                 count: None,
-            }],
+            }, soil::layout(10, wgpu::BindingType::Texture {
+                multisampled: false,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            }), soil::layout(11, wgpu::BindingType::Texture {
+                multisampled: false,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            }), soil::layout(12, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
         });
         let rocks = rocks::Field::new(&device);
+        let soil = soil::Soil::new(&device, &queue);
         let bounce = bounce::Bounce::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
         let noise = dust::Dust::blank_noise(&device);
@@ -1956,6 +2021,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&clouds.shadow_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&clouds.sampler) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&clouds.map_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&soil.window_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&soil.grains_view) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&soil.sampler) },
             ],
         });
 
@@ -2142,6 +2210,7 @@ impl Renderer {
             lights: Vec::new(),
             elapsed: 0.0,
             rocks,
+            soil,
             camera_buffer,
             camera_bind_group,
             groups: Vec::new(),
@@ -2556,6 +2625,7 @@ impl Renderer {
         uniform.light_count[3] = f32::from(self.skin_quality);
         uniform.materials[0] = f32::from(self.materials);
         uniform.relief[0] = f32::from(self.embossed);
+        uniform.relief[1..].copy_from_slice(&self.soil.uniform(place));
         uniform.ambient[3] = self.eyes.setting();
         uniform.camera_forward[3] = self.preview_blood.map_or(-1., |p| f32::from(p) / 100.);
         uniform.view_params[2] = self.ao_strength.max(0.0);
@@ -2665,6 +2735,7 @@ impl Renderer {
         self.meshes.clear();
         self.animated.clear();
         self.rocks.clear();
+        self.soil.clear();
         self.dust.clear();
         self.effects.bursts.clear();
         self.water = water::Levels::default();
@@ -2731,6 +2802,7 @@ impl Renderer {
         }
         debug_assert_eq!(upload.instances.len(), upload.instance_spheres.len());
 
+        let cover = (upload.instances[0].flags & shaders::MATERIAL_GROUND != 0).then(|| soil::Cover::of(&upload));
         let instances_origin = upload.instances[0].model_matrix[3];
         let instance_count = upload.instances.len();
         let has_particles = upload.particles.is_some();
@@ -2861,8 +2933,12 @@ impl Renderer {
             fade_band: upload.fade_band,
             pieced: false,
             grass: false,
+            fine: None,
             location: upload.location,
         });
+        if let Some(cover) = cover {
+            self.add_fine_ground(cover);
+        }
     }
 
     /// Ajoute un bloc de décor lointain. Voir [`piece_fade`].
@@ -2897,68 +2973,20 @@ impl Renderer {
                     mapped_at_creation: false,
                 })
             };
+            let [vertices, indices] = [("Cast Vertex Buffer", CAST_VERTICES), ("Cast Index Buffer", CAST_INDICES)]
+                .map(|(label, usage)| meshes::Piece::own(empty(label, usage | wgpu::BufferUsages::COPY_DST)));
             self.groups.push(DrawGroup {
-                fabric: None,
-                vertex_buffer: meshes::Piece::own(empty(
-                    "Cast Vertex Buffer",
-                    CAST_VERTICES | wgpu::BufferUsages::COPY_DST,
-                )),
-                index_buffer: meshes::Piece::own(empty(
-                    "Cast Index Buffer",
-                    CAST_INDICES | wgpu::BufferUsages::COPY_DST,
-                )),
-                num_indices: 0,
-                num_vertices: 0,
-                tree: None,
-                texture: texture.clone(),
-                blend: BlendMode::Opaque,
                 // Tout le casting passe par la découpe alpha. C'est l'étage qui convient aux deux
                 // matériaux qu'on trouve sur un habitant : une peau pleine, dont le test passe
                 // partout, et une chevelure ajourée, qui en a besoin. Un seul étage évite d'avoir
                 // à retrier les lots chaque fois qu'un emplacement change d'occupant.
-                layer: Layer::Cutout,
                 alpha_tested: true,
-                unlit: false,
-                veil: false,
-                cloud: None,
-                eye_point: None,
-                bounds: [[0.0; 3]; 2],
-                leaves: None,
-                origin: None,
-                two_sided: false,
-                instances: vec![shaders::identity_instance(0.0, 0)],
-                instance_spheres: vec![([0.0; 3], 0.0)],
-                base_models: Vec::new(),
-                clusters: vec![Cluster {
-                    center: [0.0; 3],
-                    radius: 0.0,
-                    max_radius: 0.0,
-                    range: 0..1,
-                }],
-                cluster_of: Vec::new(),
-                mobile: Vec::new(),
-                muted: false,
                 cast: Some(slot as u32),
-                ranges: std::array::from_fn(|_| 0..0),
-                glass: None,
-                panes: 0..0,
-                particles: None,
-                owed: 0.0,
-                animation: SubMeshAnimation::default(),
-                time: 0.0,
-                // Un emplacement libre ne porte aucune instance vivante : le culling le saute
-                // entièrement, sans même regarder sa sphère.
-                active: 0,
-                visible_from: 0.0,
-                visible_to: f32::INFINITY,
-                fade_band: LOD_FADE_BAND,
-                pieced: false,
-            grass: false,
                 // Chaque lieu a son casting. Entrer dans une cellule close éteint donc d'office
                 // celui du dehors, ce qui est exactement ce qu'il faut : les repères se recouvrant,
                 // un emplacement rempli d'après la position du joueur y montrerait un passant de
                 // la Mojave debout au milieu du saloon.
-                location,
+                ..DrawGroup::blank(vertices, indices, 0, 0, texture.clone(), BlendMode::Opaque, Layer::Cutout, location)
             });
         }
         first
@@ -3428,7 +3456,7 @@ impl Renderer {
             self.reaches.extend(group.clusters.iter().map(|cluster| Reach {
                 center: cluster.center,
                 // Un emplacement de casting change d'occupant, de place et de taille à toute image.
-                limit: if group.cast.is_some() { f32::INFINITY } else { group.visible_to + cluster.radius },
+                limit: if group.cast.is_some() || group.fine.is_some() { f32::INFINITY } else { group.visible_to + cluster.radius },
                 group: number as u32,
             }));
         }
@@ -3643,6 +3671,7 @@ impl Renderer {
         };
         self.prepare_lamps();
         self.prepare_clouds();
+        self.lay_soil(self.camera.position);
         let inside = (vec![self.camera.frustum()], self.camera.position, self.write_camera_uniform());
         let through = self
             .write_beyond_uniforms()

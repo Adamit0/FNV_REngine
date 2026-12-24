@@ -659,6 +659,7 @@ pub fn install(
                 location,
             });
         }
+        renderer.set_ground(location, relief.heights.clone());
         relief.heights
     });
 

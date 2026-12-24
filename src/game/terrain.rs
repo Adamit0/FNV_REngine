@@ -93,13 +93,15 @@ impl HeightField {
     }
 
     fn material_in(&self, grid: (i32, i32), x: f32, y: f32) -> Option<u8> {
+        self.weights(grid, x, y).map(|(_, best)| best)
+    }
+
+    /// La part visible de chaque matière en un point, et la plus présente.
+    fn weights(&self, grid: (i32, i32), x: f32, y: f32) -> Option<([f32; 256], u8)> {
         let soil = self.materials.get(&grid)?;
         let x = x - grid.0 as f32 * CELL_SIZE;
         let y = y - grid.1 as f32 * CELL_SIZE;
         let base = soil.base[usize::from(x >= CELL_SIZE / 2.) + usize::from(y >= CELL_SIZE / 2.) * 2];
-        if soil.layers.is_empty() {
-            return Some(base);
-        }
         // Du dessus vers le fond, chaque couche prend sa part de ce qui reste visible.
         // Plusieurs textures de sable comptent ensemble face à la terre du dessous.
         let mut weights = [0.0f32; 256];
@@ -117,11 +119,33 @@ impl HeightField {
                 break;
             }
         }
-        Some(if weights[base as usize] + left > weights[best as usize] { base } else { best })
+        weights[base as usize] += left;
+        Some((weights, if weights[base as usize] > weights[best as usize] { base } else { best }))
+    }
+
+    /// Ce que le sol a de sable, de terre puis de roche, en un point de la grille : le reste est du bitume. Sur la limite de deux quadrants, dont les fonds diffèrent, c'est leur moyenne.
+    pub(crate) fn softness(&self, x: i32, y: i32) -> [f32; 3] {
+        const HALF: i32 = (LAND_GRID as i32 - 1) / 2;
+        const SAND: usize = 18;
+        const EARTH: [usize; 2] = [2, 4];
+        const ROCK: usize = 10;
+        let around = |v: i32| if v.rem_euclid(HALF) == 0 { [-0.01, 0.01] } else { [0.01; 2] };
+        let (columns, rows) = (around(x), around(y));
+        let mut soft = [0.0; 3];
+        for (dx, dy) in rows.into_iter().flat_map(|dy| columns.map(|dx| (dx, dy))) {
+            let at = [(x as f32 + dx) * STEP, (y as f32 + dy) * STEP];
+            let grid = at.map(|v| (v / CELL_SIZE).floor() as i32);
+            if let Some((weights, _)) = self.weights((grid[0], grid[1]), at[0], at[1]) {
+                soft[0] += 0.25 * weights[SAND];
+                soft[2] += 0.25 * weights[ROCK];
+                soft[1] += 0.25 * EARTH.iter().map(|&m| weights[m]).sum::<f32>();
+            }
+        }
+        soft
     }
 
     /// Hauteur d'un point de la grille, compté en carreaux depuis l'origine du monde.
-    pub(super) fn corner(&self, x: i32, y: i32) -> Option<f32> {
+    pub(crate) fn corner(&self, x: i32, y: i32) -> Option<f32> {
         const SIDE: i32 = LAND_GRID as i32 - 1;
         // Le bord est commun à deux cellules : à défaut de l'une, l'autre le connaît.
         [(0, 0), (-1, 0), (0, -1), (-1, -1)].into_iter().find_map(|(dx, dy)| {
@@ -280,6 +304,26 @@ mod tests {
             let hit = field.ray([x - 24., y, 32.], [0.6, 0., -0.8], 50.).unwrap();
             assert_eq!(hit.2, Some(expected));
         }
+    }
+
+    #[test]
+    fn the_softness_of_a_point_follows_what_shows_there() {
+        let mut field = HeightField::default();
+        // Sable à l'ouest, bitume à l'est, puis un chemin de terre peint à demi sur le sable.
+        field.set_materials((0, 0), [18, 19, 18, 19]);
+        field.paint((0, 0), 0, 2, [4, 4, 2, 2], Box::new([128; 4]));
+        let close = |at: (i32, i32), [sand, earth]: [f32; 2]| {
+            let found = field.softness(at.0, at.1);
+            assert!((found[0] - sand).abs() < 0.01 && (found[1] - earth).abs() < 0.01, "{at:?} : {found:?}");
+        };
+        close((2, 2), [1.0, 0.0]);
+        assert_eq!(field.softness(2, 2)[2], 0.0);
+        close((4, 4), [0.5, 0.5]);
+        close((20, 7), [0.0, 0.0]);
+        // Entre deux quadrants, la moyenne : les quatre carreaux qui se touchent là montent d'autant.
+        close((16, 7), [0.5, 0.0]);
+        // Hors de ce qui est chargé, rien ne se soulève.
+        close((40, 40), [0.0, 0.0]);
     }
 
     #[test]

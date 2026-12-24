@@ -267,6 +267,9 @@ pub const MATERIAL_ADDITIVE: u32 = 0x2;
 pub const MATERIAL_GROUND: u32 = 0x4;
 /// Bande de transition entre les bases BTXT, avant les couches peintes.
 pub const MATERIAL_BORDER: u32 = 0x10;
+/// Carreau de sol redécoupé près de l'œil, dont les coins tiennent la place de la matrice. Voir [`super::soil`].
+/// C'est le bit de [`MATERIAL_PAINTED`], qu'aucun sol ne porte : ceux d'au-dessus disent la matière.
+pub const MATERIAL_FINE: u32 = 0x2000;
 /// La surface émet de la lumière, rangée dans `InstanceRaw::emissive`. Voir `materials::emittance`.
 pub const MATERIAL_GLOW: u32 = 0x8;
 /// Surface qui ploie sous le vent : herbe et feuillage.
@@ -540,7 +543,7 @@ struct Frame {
     opening: vec4<f32>,
     // Les nuages en volume, voir `clouds_read.wgsl`
     clouds: array<vec4<f32>, 4>,
-    // x = force des creux, voir `relief.wgsl`
+    // x = force des creux, voir `relief.wgsl` ; yz = carreau au centre du sol fin, w = sa portée
     relief: vec4<f32>,
     // Les effets d'image : flou, vision double, flou radial, actif ; teinte ; voile ;
     // saturation, contraste, luminosité
@@ -1255,6 +1258,7 @@ fn fs_limb(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 fn place_model(model: VertexInput, instance: InstanceInput) -> VertexOutput {
+    if ((instance.flags & (FLAG_FINE | FLAG_GROUND | FLAG_SKIN)) == (FLAG_FINE | FLAG_GROUND)) { return fine_ground(model.position.xy, instance); }
     let model_matrix = mat4x4<f32>(
         instance.model_matrix_0,
         instance.model_matrix_1,
@@ -1383,12 +1387,17 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
 
     var tex_color: vec4<f32>;
     var hollow = Relief(in.uv, 1.0, 1.0);
+    var soil = vec4<f32>(0.0, 0.0, -1.0e6, 0.0);
     var ground_slope = vec3<f32>(0.0, 0.0, 1.0);
+    var cover = 0.0;
+    var patches = vec4<f32>(0.0);
     var vertex_color = in.color;
     let has_normal = frame.light_count.y > 0.0 && any(textureDimensions(t_normal, 0) > vec2<u32>(1u));
     let is_ground = (in.flags & FLAG_GROUND) != 0u;
     let relief = 1.0 - smoothstep(1100.0, 3700.0, length(frame.camera_pos.xyz - in.world_position));
     if (is_ground) {
+        if ((in.flags & FLAG_FINE) == 0u && refined(in.world_position.xy)) { discard; }
+        soil = soil_at(in.world_position.xy);
         let border = (in.flags & FLAG_BORDER) != 0u;
         if (border) {
             let weight = ground_weight(in.world_position.xy, in.color.rg);
@@ -1400,6 +1409,15 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         tex_color = ground.color;
         if (border) { tex_color.a = 1.0; }
         ground_slope = ground.slope;
+        if (soil.x + soil.y > 0.004) { patches = soil_patches(in.world_position.xy); }
+        cover = fine_sand(in.world_position.xy, soil.x, soil.z - in.world_position.z, patches);
+        if (cover > 0.0) {
+            // Un quart d'image par pixel : le niveau où il n'en reste que la teinte.
+            let mean = textureSampleGrad(t_diffuse, s_diffuse, in.uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25)).rgb;
+            tex_color = vec4<f32>(sanded(tex_color.rgb, mean, cover), tex_color.a);
+            ground_slope = mix(ground_slope, vec3<f32>(0.0, 0.0, 1.0), 0.8 * cover);
+            hollow.open = mix(hollow.open, 1.0, 0.8 * cover);
+        }
     } else {
         // Après le rejet de certains fragments, réutiliser les dérivées
         // du bloc complet. Sinon le bloom étale des taches noires sous llvmpipe.
@@ -1506,7 +1524,26 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             if (has_normal) {
                 n = mapped_surface(geometric, px, py, ddx, ddy, vec4<f32>(grit.slope + n_texel.xyz, n_texel.w)).xyz;
             }
-        } else if (is_ground && dist < 700.0) {
+        }
+        var tide = Shore(0.0, 0.0, 0.0);
+        let depth = soil.z - in.world_position.z;
+        if (is_ground) {
+            let look = soil_look(in.world_position.xy, soil.xy, cover, patches, px.xy, py.xy, dist);
+            base = vec4<f32>(base.rgb * look.shade, base.a);
+            let push = vec3<f32>(look.slope, 0.0);
+            n = normalize(n - (push - n * dot(n, push)));
+            rock_ao *= look.open;
+            hollow.sun *= look.sun;
+            if (depth > -14.0 && dist < 3400.0) {
+                tide = shore(in.world_position.xy, depth, soil.w, frame.camera_pos.w);
+                let seen = 1.0 - smoothstep(2300.0, 3400.0, dist);
+                tide = Shore(tide.film * seen, tide.wet * seen, tide.foam * seen * (1.0 - smoothstep(-0.05, 0.3, depth)));
+                // Entre les grains, l'eau garde la lumière : le sable mouillé fonce et se colore.
+                let damp = tide.wet * (1.0 - 0.6 * smoothstep(4.0, 60.0, depth));
+                base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.60, 0.57, 0.53), damp), base.a);
+            }
+        }
+        if (is_ground && dist < 700.0) {
             let contact = textureSampleLevel(t_rock_contact, s_diffuse, rock_patch(in.world_position.xy) / 2048.0, 0.0).r;
             rock_ao *= 1.0 - 0.86 * contact * (1.0 - smoothstep(430.0, 700.0, dist));
         }
@@ -1544,7 +1581,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // Une feuille éclairée par derrière se cherche du côté de l'astre.
         let leaf = (in.flags & FLAG_SWAY) != 0u && frame.materials.x > 0.0;
         let lee = select(1.0, sign(dot(geometric, frame.shadow_light.xyz)), leaf);
-        let shade = sun_shadow(in.world_position, geometric * lee) * hollow.sun;
+        let seen_from = soil_open(in.world_position, soil.xy, in.flags);
+        let shade = sun_shadow(seen_from, geometric * lee) * hollow.sun;
         let eye = normalize(frame.camera_pos.xyz - in.world_position);
         let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
         let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
@@ -1563,7 +1601,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
-        var lamps = local_lights(in.world_position, geometric, n, eye, gloss, skin, matter);
+        var lamps = local_lights(seen_from, geometric, n, eye, gloss, skin, matter);
         if (frame.phase.z > 0.0) {
             // Le soleil qui entre par la fenêtre, avec la tache qu'il pose.
             let facing = dot(n, frame.panes[1].xyz);
@@ -1667,6 +1705,11 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let direction = reflect(-eye, n).xzy;
             let environment = textureSampleLevel(t_environment, s_diffuse, direction, 1.0).rgb;
             lit += environment * (0.18 * mask * (1.0 - 0.80 * frame.horizon.w) * frame.dusk.w);
+        }
+        if (tide.wet > 0.0) {
+            lit = wet_light(lit, tide, depth, n, eye, shade);
+            let froth = vec3<f32>(0.80, 0.83, 0.82) * (frame.ambient.rgb + frame.sunlight.rgb * (max(frame.sun_direction.z, 0.0) * frame.sun_direction.w * SUN_GAIN * shade * 0.32));
+            lit = mix(lit, froth, 0.85 * tide.foam);
         }
         if ((in.flags & FLAG_GLOW) != 0u) {
             lit += base.rgb * textureSampleGrad(t_glow, s_diffuse, hollow.uv, ddx, ddy).rgb * emitted(in.emissive);
@@ -1837,6 +1880,7 @@ fn model_shader_with(rays: &str) -> String {
     let puffs = include_str!("puffs.wgsl");
     let ahead = include_str!("ahead.wgsl");
     let relief = super::relief::shader();
+    let soil = super::soil::shader();
     let lamps = super::lamps::reader_shader();
     let bounce = super::bounce::reader_shader();
     format!(
@@ -1844,7 +1888,7 @@ fn model_shader_with(rays: &str) -> String {
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,

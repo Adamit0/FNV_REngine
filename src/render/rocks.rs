@@ -140,6 +140,7 @@ impl Footprints {
             self.gravel.iter().map(|(_, list)| list.len()).sum::<usize>()
         );
         renderer.rocks.bins = self.bins;
+        renderer.set_ground(0, heights.clone());
         renderer.rocks.ground = Some(heights);
         renderer.rocks.last = None;
         for (texture, list) in self.gravel {

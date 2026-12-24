@@ -196,7 +196,7 @@ fn integrated(slopes: &[[f32; 2]], width: usize, height: usize) -> Vec<f32> {
     out.iter().map(|c| c[0] * scale).collect()
 }
 
-fn transform_2d(grid: &mut [[f32; 2]], width: usize, height: usize, back: bool) {
+pub(super) fn transform_2d(grid: &mut [[f32; 2]], width: usize, height: usize, back: bool) {
     let twiddles = |n: usize| -> Vec<[f32; 2]> {
         let sign = if back { 1.0 } else { -1.0 };
         (0..n / 2).map(|i| { let a = sign * std::f32::consts::TAU * i as f32 / n as f32; [a.cos(), a.sin()] }).collect()

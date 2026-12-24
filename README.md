@@ -195,6 +195,11 @@ droit.
 En 2560 × 1440 sur une RTX 5070 Ti portable, les nuages coûtent de 0,4 à 0,6 ms par image,
 et le relief de 0,4 à 0,6 ms en regardant le sol de près.
 
+La même option donne de l’épaisseur au **sable** et à la **terre** autour du joueur : de vraies bosses,
+des rides de vent sur le sable fin, des mottes et des cailloux sur la terre. L’eau dépose du sable sur
+les berges douces, monte et redescend dessus, et le laisse mouillé. Compter environ 0,9 ms par image
+en 1920 × 1080 sur une RTX 5070 Ti Laptop. La marche et les ombres suivent toujours le sol du jeu.
+
 ### Qualité des modèles
 
 Une ligne de la page « Affichage », en quatre paliers. Dans la console : `modeles 0` à
