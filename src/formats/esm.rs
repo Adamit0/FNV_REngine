@@ -19,7 +19,7 @@
 //! - **Aucun filtre géographique codé en dur** : le découpage de la zone à charger appartient à
 //!   l'appelant (`render::world`), pas au parseur.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 #[cfg(test)]
 use std::{io, path::Path};
@@ -1883,9 +1883,9 @@ pub struct EsmContents {
     /// État initial des acteurs pour les scripts, même hors des cellules montées.
     pub disabled_actors: Vec<u32>,
     /// Qui les scripts déplacent, et vers où (`MoveTo`), par identifiants d'éditeur en minuscules.
-    pub(crate) moves: HashSet<(String, String)>,
+    pub(crate) moves: BTreeSet<(String, String)>,
     /// À qui les scripts imposent un paquet (`AddScriptPackage`), et lequel.
-    pub(crate) orders: HashSet<(String, String)>,
+    pub(crate) orders: BTreeSet<(String, String)>,
     /// La référence à laquelle chacune est liée (`XLKR`) : les étapes d'une patrouille.
     pub links: Arc<HashMap<u32, u32>>,
     /// Ce que les scripts font paraître et disparaître.
@@ -1949,6 +1949,11 @@ impl EsmContents {
     /// rencontres en attente, n'est pas un endroit où aller. Ceux des DLC le sont tous dès qu'ils
     /// contiennent quelque chose : c'est un script, et non une porte, qui envoie à Dry Wells.
     pub fn open_worlds(&mut self, main: u32) {
+        self.open_worlds_in(main, &|_| true);
+    }
+
+    /// Si la carte n'est montée qu'en partie, y préparer les visiteurs que les scripts peuvent y envoyer.
+    pub fn open_worlds_in(&mut self, main: u32, in_region: &dyn Fn(&[f32; 3]) -> bool) {
         // Un GRUP peut survivre au WRLD supprimé par un autre plugin. Sans
         // déclaration du monde, il n'y aura ni lieu ni porte d'arrivée à y ranger.
         let declared: HashSet<_> = self.worldspaces.iter().map(|w| w.form_id).collect();
@@ -1983,7 +1988,7 @@ impl EsmContents {
             }
         }
         self.plan_commutes(main);
-        self.plan_moves(main);
+        self.plan_moves(main, in_region);
         for land in Arc::make_mut(&mut self.territories).values_mut() {
             land.settle(main);
         }
@@ -1998,7 +2003,7 @@ impl EsmContents {
     ///
     /// Les destinations tenues dans une variable échappent à ce relevé : ce sont surtout des
     /// rencontres au hasard, qui restent dans leur propre lieu.
-    fn plan_moves(&mut self, main: u32) {
+    fn plan_moves(&mut self, main: u32, in_region: &dyn Fn(&[f32; 3]) -> bool) {
         // Les scripts nomment des références, et les paquets qu'ils imposent en visent d'autres.
         let goals = self.packages.values().filter_map(|pack| match pack.place {
             Place::Reference(form) => Some(form),
@@ -2021,12 +2026,22 @@ impl EsmContents {
             }
         }
         let mut venues: HashMap<u32, HashMap<u32, Standing>> = HashMap::new();
+        // Une seule doublure par lieu. Pour le dehors, préférer un repère que la zone
+        // chargée inclut, sinon le placement écarterait aussi les visites qui y aboutissent.
+        // À égalité on garde le premier : les ordres de script sont triés par nom, les
+        // paquets de la vie courante restent dans l'ordre de priorité de leur propriétaire.
+        let mut visit = |who: u32, target: Standing| {
+            let kept = venues.entry(who).or_default().entry(target.place).or_insert(target);
+            if target.place == 0 && !in_region(&kept.position) && in_region(&target.position) {
+                *kept = target;
+            }
+        };
         for (who, to) in &self.moves {
             let (Some(who), Some(to)) = (self.forms_by_name.get(who), self.forms_by_name.get(to)) else { continue };
             if let (Some(home), Some(&target)) = (places.get(who), places.get(to))
                 && home.place != target.place
             {
-                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+                visit(*who, target);
             }
         }
         // Ceux qu'un script y envoie à pied.
@@ -2036,13 +2051,13 @@ impl EsmContents {
             if let (Some(home), Some(&target)) = (places.get(who), places.get(&goal))
                 && home.place != target.place
             {
-                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+                visit(*who, target);
             }
         }
         // Et ceux que leurs propres paquets y mènent.
         for commuter in &self.commuters {
             for target in commuter.jobs.iter().flat_map(|(_, at)| at).filter(|at| at.place != commuter.home.place) {
-                venues.entry(commuter.form).or_default().entry(target.place).or_insert(*target);
+                visit(commuter.form, *target);
             }
         }
         let mut travellers: HashMap<u32, Vec<Reference>> = HashMap::new();
@@ -4374,7 +4389,7 @@ fn subrecords(body: &[u8]) -> Subrecords<'_> {
 }
 
 /// Relève les `Untel.AddScriptPackage Paquet` d'un source de script.
-fn note_orders(source: &str, orders: &mut HashSet<(String, String)>) {
+fn note_orders(source: &str, orders: &mut BTreeSet<(String, String)>) {
     for line in source.lines() {
         let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
         let Some((who, package)) = line.split_once(".addscriptpackage") else { continue };
@@ -4388,7 +4403,7 @@ fn note_orders(source: &str, orders: &mut HashSet<(String, String)>) {
 }
 
 /// Relève les `Untel.MoveTo Repère` d'un source de script.
-fn note_moves(source: &str, moves: &mut HashSet<(String, String)>) {
+fn note_moves(source: &str, moves: &mut BTreeSet<(String, String)>) {
     for line in source.lines() {
         let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
         if !line.contains("moveto") {
@@ -5499,10 +5514,53 @@ mod tests {
 
     #[test]
     fn a_script_names_who_moves_and_where() {
-        let mut moves = HashSet::new();
+        let mut moves = BTreeSet::new();
         note_moves("Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64", &mut moves);
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(moves, [pair("benny", "topsmarker"), pair("player", "fort")].into());
+    }
+
+    #[test]
+    fn a_traveller_is_ready_at_the_marker_inside_the_loaded_region() {
+        let mut esm = EsmContents::default();
+        let visitor = Reference { form_id: 10, ..Default::default() };
+        let room = Interior { actors: vec![visitor], ..Default::default() };
+        esm.interiors.insert(2, room);
+        for (name, form) in [("visiteur", 10), ("avant", 11), ("loin", 12)] {
+            esm.forms_by_name.insert(name.into(), form);
+        }
+        for (form_id, x) in [(11, -10.0), (12, 60.0)] {
+            esm.references.push(Reference { form_id, worldspace: 1, position: [x, 0.0, 0.0], ..Default::default() });
+        }
+        note_moves("Visiteur.MoveTo Loin\nVisiteur.MoveTo Avant", &mut esm.moves);
+        esm.open_worlds_in(1, &|p| p[0] > 0.0);
+        let visits = &esm.travellers[&0];
+        assert_eq!(visits.len(), 1);
+        assert!(visits[0].initially_disabled);
+        assert_eq!(visits[0].position[0], 60.0);
+        // Carte entière, les deux repères conviennent. Le choix ne dépend pas du hachage.
+        esm.plan_moves(1, &|_| true);
+        assert_eq!(esm.travellers[&0][0].position[0], -10.0);
+    }
+
+    #[test]
+    fn a_nearby_job_can_prepare_a_visit_even_when_a_script_names_a_far_marker() {
+        let mut esm = EsmContents::default();
+        let visitor = Reference { form_id: 10, ..Default::default() };
+        esm.interiors.insert(2, Interior { actors: vec![visitor], ..Default::default() });
+        esm.references.push(Reference { form_id: 11, worldspace: 1, ..Default::default() });
+        esm.forms_by_name.extend([("visiteur".into(), 10), ("loin".into(), 11)]);
+        note_moves("Visiteur.MoveTo Loin", &mut esm.moves);
+        let home = Standing { place: 2, position: [0.0; 3], yaw: 0.0 };
+        let job = Standing { place: 0, position: [80.0, 0.0, 0.0], yaw: 1.5 };
+        esm.commuters.push(commute::Commuter { form: 10, home, jobs: vec![(42, Some(job))] });
+        esm.plan_moves(1, &|p| p[0] > 0.0);
+        let visits = &esm.travellers[&0];
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].position, job.position);
+        assert_eq!(visits[0].rotation[2], job.yaw);
+        esm.plan_moves(1, &|_| true);
+        assert_eq!(esm.travellers[&0][0].position, [0.0; 3]);
     }
 
     #[test]

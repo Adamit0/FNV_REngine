@@ -3232,8 +3232,6 @@ pub fn load_world(
         }
     };
 
-    contents.open_worlds(worldspace_id);
-
     let (cx, cy) = config.center_cell;
     let r = config.radius_cells.map(|r| r.max(0));
     let (min_x, max_x) = match r {
@@ -3244,6 +3242,15 @@ pub fn load_world(
         Some(r) => ((cy - r) as f32 * CELL_SIZE, (cy + r + 1) as f32 * CELL_SIZE),
         None => (f32::NEG_INFINITY, f32::INFINITY),
     };
+
+    let in_region = |position: &[f32; 3]| {
+        position[0] >= min_x && position[0] <= max_x && position[1] >= min_y && position[1] <= max_y
+    };
+    if r.is_some() {
+        contents.open_worlds_in(worldspace_id, &in_region);
+    } else {
+        contents.open_worlds(worldspace_id);
+    }
 
     match r {
         Some(r) => println!(
@@ -3278,10 +3285,6 @@ pub fn load_world(
     // Répartition par type de record, pour voir d'un coup d'œil ce que la zone contient
     // réellement (et repérer un type entier qui manquerait).
     let mut by_kind: HashMap<&str, usize> = HashMap::new();
-
-    let in_region = |position: &[f32; 3]| {
-        position[0] >= min_x && position[0] <= max_x && position[1] >= min_y && position[1] <= max_y
-    };
 
     let mut lights = Vec::new();
     let mut mounts = LampMounts::new(vfs, &contents);
