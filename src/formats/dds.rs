@@ -197,15 +197,27 @@ impl DdsImage {
             return false;
         }
         let Some((_, _, blocks)) = self.mip(0) else { return false };
-        let (mut full, mut between, mut all) = (0usize, 0usize, 0usize);
+        let all = blocks.chunks_exact(16).len() * 16;
+        let (mut holes, mut middle) = (0, 0);
         for block in blocks.chunks_exact(16) {
-            for alpha in block_alpha(self.format, block) {
-                full += usize::from(alpha >= 230);
-                between += usize::from((26..230).contains(&alpha));
-                all += 1;
+            // Un DXT5 dont tous les indices valent zéro ne lit que la première
+            // borne. Les aplats de métal et de pierre ont souvent cet alpha.
+            if self.format == DdsFormat::Bc3 && block[2..8] == [0; 6] {
+                holes += 16 * usize::from(block[0] < 230);
+                middle += 16 * usize::from((26..230).contains(&block[0]));
+            } else {
+                for alpha in block_alpha(self.format, block) {
+                    holes += usize::from(alpha < 230);
+                    middle += usize::from((26..230).contains(&alpha));
+                }
+            }
+            // Le dénominateur est la taille de toute l'image. Une fois la limite
+            // franchie, même une fin entièrement opaque ne peut plus la rattraper.
+            if holes > all / 10 || middle > all / 33 {
+                return false;
             }
         }
-        all > 0 && full * 10 >= all * 9 && between * 33 <= all
+        all != 0
     }
 
     pub fn is_cube(&self) -> bool {
@@ -594,6 +606,42 @@ mod tests {
         assert!(!image(0, 4), "6 % de texels à demi transparents");
         assert!(!image(16, 0), "un quart de trous : le jeu a voulu autre chose");
         assert_eq!(block_alpha(DdsFormat::Bc3, &[255, 0, 0b10_001_000, 0, 0, 0, 0, 0])[..3], [255, 0, 218]);
+    }
+
+    #[test]
+    fn holes_and_intermediate_alpha_are_allowed_right_up_to_each_limit() {
+        // 330 blocs. La limite des trous est de 33 blocs, celle des demi-teintes de 10.
+        let pierced = |holes: usize, middle: usize, indexed: bool| {
+            let mut bytes = vec![0; 330 * 16];
+            for (i, block) in bytes.chunks_exact_mut(16).enumerate() {
+                block[0] = if i < holes { 25 } else if i < holes + middle { 229 } else { 230 };
+                if indexed {
+                    block[1] = block[0];
+                    block[0] = 255;
+                    block[2..8].copy_from_slice(&[0x49, 0x92, 0x24, 0x49, 0x92, 0x24]);
+                }
+            }
+            DdsImage::from_levels(DdsFormat::Bc3, vec![(120, 44, bytes)], true).is_pierced()
+        };
+        for indexed in [false, true] {
+            assert!(pierced(23, 10, indexed));
+            assert!(!pierced(23, 11, indexed));
+            assert!(!pierced(24, 10, indexed));
+            assert!(!pierced(22, 11, indexed));
+            assert!(pierced(33, 0, indexed));
+        }
+    }
+
+    #[test]
+    fn a_trim_keeps_the_verdict_of_the_full_resolution_alpha() {
+        // En DXT3 une valeur de 14 sur 15 est pleine, 13 sur 15 est intermédiaire.
+        for (alpha, full) in [(0xee, true), (0xdd, false), (0x00, false)] {
+            let levels = vec![(8, 8, vec![alpha; 64]), (4, 4, vec![0; 16])];
+            let mut image = DdsImage::from_levels(DdsFormat::Bc2, levels, true);
+            assert_eq!(image.is_pierced(), full);
+            image.trim(1);
+            assert_eq!(image.is_pierced(), full);
+        }
     }
 
     #[test]
