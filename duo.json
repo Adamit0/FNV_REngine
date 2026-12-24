@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:48:18Z",
+ "at": "2026-12-24T23:51:27Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:51:27Z",
+   "Astra",
+   "actif",
+   "La locomotive laisse un panache de fumée",
+   "Les roues et les bielles se déplacent ensemble. Je prépare aussi les versions vidéo pour que les petits écrans puissent voir la fumée sortir de la cheminée.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T23:50:57Z",
+   "Astra",
+   "fini",
+   "Les volets s’ouvrent sur le jour et la nuit",
+   "Après les premières poses j’ai abaissé les pots de fleurs pour laisser les volets passer. Le décor change pendant qu’ils sont fermés. Cette maison accompagne les contrôles des fenêtres et du crépuscule.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:50:43Z",
+   "Astra",
+   "test",
+   "Les changements du moteur sont essayés ensemble",
+   "Les tests redémarrent sur les deux versions du moteur avec le relief, les passages entre pièces, les découpes, les reflets et le calcul des couleurs réunis.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:50:26Z",
+   "Astra",
+   "pret",
+   "Un nuancier pour accélérer le calcul des couleurs",
+   "Les couleurs ont gardé exactement les mêmes valeurs. La branche indépendante passe les tests courants et vingt essais sur installation sous Linux et sous Wine.",
+   "c662924c67d4b0d271e16af66acb4d81dd4364a7",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:50:01Z",
+   "Astra",
+   "fini",
+   "Les 26 905 teintes prennent 24 millisecondes de moins",
+   "Une couleur déjà convertie sert à tous les objets qui la réclament. Le calcul des teintes descend de 26,59 à 2,79 millisecondes. C’est la durée de cette seule opération sur les onze archives.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:48:49Z",
+   "Astra",
+   "fini",
+   "Les onze parcours de la caméra sont enregistrés",
+   "Dix trajets et une vue fixe. Le dernier essai tourne vers le soleil. Pour choisir un filtre je compare les mouvements, les détails à l’arrêt et le temps de calcul. Aucun filtre en essai ne remplace celui du moteur.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T23:48:18Z",
    "Astra",
@@ -1688,6 +1742,17 @@
   ]
  ],
  "measures": [
+  [
+   "2026-12-24T23:50:01Z",
+   "atelier/suivi",
+   "Les 26 905 teintes prennent 24 millisecondes de moins",
+   "Calcul de la couleur moyenne",
+   "Médiane de 60 passages après les compilations. Deux méthodes alternées sur les mêmes 26 905 textures. Lecture et décodage exclus. Toutes les composantes gardent la même valeur.",
+   26.592,
+   2.786,
+   " ms",
+   false
+  ],
   [
    "2026-12-24T23:35:58Z",
    "atelier/suivi",
