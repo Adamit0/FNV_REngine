@@ -36,7 +36,7 @@ struct Variant {
     normal: Option<String>,
 }
 
-/// Ce que le fil doit préparer, du plus proche au plus lointain. Il s'arrête dès que le fil de rendu
+/// Ce que le fil doit préparer, dans l'ordre des envois. Il s'arrête dès que le fil de rendu
 /// lâche sa référence.
 struct Order {
     source: Weak<VirtualFileSystem>,
@@ -150,44 +150,50 @@ impl Seen {
 /// qu'elle ne gêne personne : revenir sur ses pas ne relit rien.
 fn share(seen: &[Seen], live: impl Fn(&Variant) -> Option<(u32, usize)>, side: u32, base: u32, memory: usize) -> (HashSet<Variant>, Vec<(Variant, u32)>) {
     let (mut kept, mut asked, mut extra) = (HashSet::new(), Vec::new(), Vec::new());
-    let mut planned = 0;
+    let mut left = memory;
     for one in seen {
-        let (have, ideal) = (live(&one.variant), one.ideal(side, base));
-        if let Some((at, cost)) = have
-            && ideal.is_none_or(|ideal| at > ideal)
-        {
-            let needed = ideal.map_or(0, |ideal| one.cost(ideal));
-            planned += needed;
-            extra.push((one, ideal, cost.saturating_sub(needed)));
-            continue;
-        }
-        let mut wish = ideal.unwrap_or(base);
-        while wish > base {
+        let have = live(&one.variant);
+        let mut wish = one.ideal(side, base).unwrap_or(base);
+        // Même en rapetissant, une texture doit encore tenir après celles qui la précèdent.
+        // La version de base est déjà payée, et sert de dernier recours.
+        let needed = loop {
+            if wish <= base {
+                break 0;
+            }
             let held = have.filter(|&(at, _)| at == wish);
             let cost = held.map_or_else(|| one.cost(wish), |(_, cost)| cost);
-            if planned + cost <= memory {
-                planned += cost;
-                if have.is_some() {
-                    // L'ancienne reste visible en attendant la nouvelle.
-                    kept.insert(one.variant.clone());
-                }
-                if held.is_none() {
-                    asked.push((one.variant.clone(), wish));
-                }
-                break;
+            if cost <= left {
+                left -= cost;
+                break cost;
             }
             wish /= 2;
+        };
+        if let Some((at, cost)) = have && at > wish {
+            // N'accorder le surplus qu'après avoir servi toute la liste.
+            extra.push((one, wish, cost.saturating_sub(needed)));
+        } else if wish > base {
+            if have.is_some() {
+                kept.insert(one.variant.clone());
+            }
+            if have.is_none_or(|(at, _)| at != wish) {
+                asked.push((one.variant.clone(), wish));
+            }
         }
     }
-    for (one, ideal, cost) in extra {
-        if planned + cost <= memory {
-            planned += cost;
+    let upgrades = asked.len();
+    for (one, wish, cost) in extra {
+        if cost <= left {
+            left -= cost;
             kept.insert(one.variant.clone());
-        } else if let Some(ideal) = ideal {
+        } else if wish > base {
+            // L'ancienne reste visible en attendant la nouvelle.
             kept.insert(one.variant.clone());
-            asked.push((one.variant.clone(), ideal));
+            asked.push((one.variant.clone(), wish));
         }
     }
+    // Libérer la place avant de l'employer : au croisement de deux murs, on ne veut
+    // pas leurs deux grandes versions en même temps. Chaque lot reste trié par distance.
+    asked.rotate_left(upgrades);
     (kept, asked)
 }
 
@@ -603,7 +609,7 @@ mod tests {
         // À l'étroit, le lointain s'en va et le mur prend la taille qui lui suffit.
         let (kept, asked) = share(&behind, two, 2048, 512, 6 * MIB);
         assert_eq!(kept, HashSet::from([variant("mur")]), "visible en attendant");
-        assert_eq!(asked, [(variant("sol"), 2048), (variant("mur"), 1024)]);
+        assert_eq!(asked, [(variant("mur"), 1024), (variant("sol"), 2048)]);
         // S'approcher demande mieux sans rien effacer.
         let small = |_: &Variant| Some((1024, MIB));
         let (kept, asked) = share(&[seen("mur", 0., 2048)], small, 2048, 512, 12 * MIB);
@@ -611,6 +617,42 @@ mod tests {
         // Sans place pour mieux, ce qui est là convient, et rien n'est relu.
         let (kept, asked) = share(&[seen("mur", 0., 2048)], small, 2048, 512, 2 * MIB);
         assert_eq!((kept.len(), asked.len()), (1, 0));
+    }
+
+    #[test]
+    fn shrinking_a_distant_texture_spends_only_what_is_left() {
+        // Le mur était près hier. Maintenant le sol prend toute la place.
+        let scene = [seen("sol", 0., 2048), seen("mur", 1.5 * REACH, 2048)];
+        let old = |v: &Variant| (v.color == "mur").then_some((2048, 4 * MIB));
+        let (kept, asked) = share(&scene, old, 2048, 512, 4 * MIB);
+        assert_eq!(asked, [(variant("sol"), 2048)]);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_smaller_copy_can_also_take_the_second_best_size() {
+        let scene = [seen("sol", 0., 4096), seen("mur", 0.9 * REACH, 4096)];
+        let old = |v: &Variant| (v.color == "mur").then_some((4096, 16 * MIB));
+        // Le coût idéal serait de 16 + 4 Mio. Il en reste un pour le mur.
+        let (kept, asked) = share(&scene, old, 4096, 512, 17 * MIB);
+        assert_eq!(asked, [(variant("mur"), 1024), (variant("sol"), 4096)]);
+        assert_eq!(kept, HashSet::from([variant("mur")]));
+    }
+
+    #[test]
+    fn trading_two_sizes_releases_the_old_large_copy_first() {
+        let scene = [seen("sol", 0., 2048), seen("mur", 1.5 * REACH, 2048)];
+        let old = |v: &Variant| Some(if v.color == "sol" { (1024, MIB) } else { (2048, 4 * MIB) });
+        let (kept, asked) = share(&scene, old, 2048, 512, 5 * MIB);
+        assert_eq!(kept.len(), 2, "les deux restent visibles en attendant");
+        assert_eq!(asked.len(), 2);
+        let mut used = 5 * MIB;
+        for (variant, side) in asked {
+            let one = scene.iter().find(|one| one.variant == variant).unwrap();
+            used = used - old(&variant).unwrap().1 + one.cost(side);
+            assert!(used <= 5 * MIB, "deux grandes textures en même temps");
+        }
+        assert_eq!(used, 5 * MIB);
     }
 
     #[test]
