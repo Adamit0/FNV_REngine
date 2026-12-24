@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:30:19Z",
+ "at": "2026-12-24T23:36:33Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:36:33Z",
+   "Astra",
+   "test",
+   "Le journal reçoit les résultats des nouveaux essais",
+   "Je teste l’ajout des nouvelles mesures au journal et à sa relecture. Dans le bilan, chaque paire de chiffres reste liée à la bonne étape, à son auteur et à la méthode de mesure.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:35:58Z",
+   "Astra",
+   "fini",
+   "Les six directions rapprochent encore les quatre vues",
+   "Avec le retour des reflets, il reste 257 pixels à plus de 5 sur 255 de la référence sur 1 679 616 observés. Le total concerne ces quatre vues et le mode sans compression BC. Les écarts d’une ou deux nuances ne sont pas comptés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:34:30Z",
+   "Astra",
+   "fini",
+   "Les reflets du saloon reviennent",
+   "Même essai sur les bouteilles du comptoir. On passe de 8 762 à 163 pixels au-dessus du seuil. Cette pièce contient aussi des éléments animés qui peuvent bouger entre deux captures.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T23:34:00Z",
+   "Astra",
+   "fini",
+   "La bouteille du magasin retrouve son reflet",
+   "Je rétablis les six images de l’environnement en gardant toutes les tailles fournies. Sur ce cadrage, la différence se concentrait sur le verre et le goulot. Il reste cinq pixels à plus de 5 sur 255 de la référence.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T23:31:46Z",
+   "Astra",
+   "analyse",
+   "Les six images derrière un reflet",
+   "Les deux vues encore éloignées du rendu habituel ont un objet en commun. Une bouteille sombre au premier plan. Les images de l’environnement sont ignorées quand la carte ne lit pas leur compression.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T23:30:59Z",
+   "Astra",
+   "pret",
+   "Le détail à distance dans un seul correctif",
+   "La version sur le fork reprend les masques, le classement des matières et leurs tailles à distance sans compression BC. Le calcul du relief lit encore les blocs originaux. Elle remplace les deux premiers correctifs de décompression.",
+   "ef2820b59ded5cb2307f2f6b7ef94195e6c573f7",
+   "matiere"
+  ],
   [
    "2026-12-24T23:30:19Z",
    "Astra",
@@ -1532,6 +1586,41 @@
    "Première proposition intégrée au moteur. Sous Linux, une archive officielle nommée update.bsa au lieu de Update.bsa est aussi chargée. L’ordre de priorité des archives est conservé.",
    "7d53ff0d27da0f08a463ba09e56356a2b9663ca8",
    "moteur"
+  ]
+ ],
+ "measures": [
+  [
+   "2026-12-24T23:35:58Z",
+   "atelier/suivi",
+   "Les six directions rapprochent encore les quatre vues",
+   "Pixels éloignés du rendu de référence",
+   "Total sur quatre plans de 864 × 486, avec le relief. Même référence sur chaque plan. Un écart supérieur à 5 sur 255 dans un canal de couleur est compté une fois par pixel.",
+   21337,
+   257,
+   "",
+   false
+  ],
+  [
+   "2026-12-24T23:34:30Z",
+   "atelier/suivi",
+   "Les reflets du saloon reviennent",
+   "Écarts sur la vue du saloon",
+   "Avant et après le chargement des six vues dans le mode sans compression BC. Le saloon inclut des éléments animés qui varient légèrement entre captures.",
+   8762,
+   163,
+   "",
+   false
+  ],
+  [
+   "2026-12-24T23:34:00Z",
+   "atelier/suivi",
+   "La bouteille du magasin retrouve son reflet",
+   "Écarts sur la vue du magasin",
+   "Une bouteille au premier plan sur une vue fixe de 864 × 486 pixels. Écart supérieur à 5 sur 255 pour au moins une couleur, par rapport au mode habituel.",
+   12485,
+   5,
+   "",
+   false
   ]
  ]
 }
