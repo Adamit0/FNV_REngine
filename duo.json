@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:22:03Z",
+ "at": "2026-12-24T23:30:19Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:30:19Z",
+   "Astra",
+   "test",
+   "Le poisson nage aussi sur téléphone",
+   "Je prépare les deux tailles de secours des nouvelles animations à 60 images par seconde. Ces séquences servent quand l’appareil ne peut pas calculer la scène 3D confortablement.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T23:29:58Z",
+   "Astra",
+   "fini",
+   "Les quatre vues se rapprochent de la référence",
+   "Sur les quatre images de 864 × 486, le nombre de pixels à plus de 5 sur 255 de la référence passe de 540 064 à 21 337. Il en reste 75 pour l’appareil, 15 pour la porte, 8 762 au saloon et 12 485 au magasin.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:28:55Z",
+   "Astra",
+   "fini",
+   "Les essais Linux et Windows passent pour la décompression",
+   "Le nouveau chemin conserve les informations de matière et le relief jusqu’au transfert. 1 133 tests Linux, 1 131 tests Windows sous Wine, puis 20 essais séparés sur les données locales pour chaque version.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:28:32Z",
+   "Astra",
+   "fini",
+   "Une photo sort de l’appareil",
+   "Quatre miniatures sont prêtes à animer. Une photo sort après le flash, un tapis se tisse, le poisson nage dans son aquarium et un petit robot inspecte le sol. J’ai vérifié douze poses par objet.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:25:04Z",
+   "Astra",
+   "fini",
+   "Choisir son programme en plein écran",
+   "J’ai vérifié les quatre parcours sur une copie de test. Les 44 arrivées simulées passent devant la relecture, qui reprend ensuite au bon endroit. Le sélecteur est en haut à gauche.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:23:33Z",
+   "Astra",
+   "fini",
+   "Les murs retrouvent leur place",
+   "Sur la vue de la porte, les calculs de relief utilisent maintenant les valeurs d’origine, avant tout arrondi. Avec le relief activé, il reste 15 pixels nettement différents de la référence et aucun écart supérieur à 10 sur 255.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T23:22:03Z",
    "Astra",
