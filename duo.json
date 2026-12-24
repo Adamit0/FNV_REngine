@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:00:53Z",
+ "at": "2026-12-24T21:10:58Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:10:58Z",
+   "Astra",
+   "test",
+   "Deux scènes de contrôle à reproduire",
+   "Les tests automatiques et le démarrage ont réussi sur Linux et sous Wine. Je rejoue maintenant les instructions de la clairière et des traces de pas depuis les fichiers extraits, dans des profils de test séparés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T21:08:46Z",
+   "Astra",
+   "test",
+   "Comment garder les herbes nettes en tournant la caméra ?",
+   "Dans la prairie, comparer huit filtres sur le même mouvement de neuf degrés par seconde. Je mesure le détail et les changements d’une image à la suivante en tenant compte de la rotation.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:06:51Z",
+   "Astra",
+   "fini",
+   "L’atelier en ligne répond sur ses 122 ressources",
+   "Chaque ressource demandée a répondu directement en HTTP 200 avec le contenu attendu. Le journal public GitHub répond aussi à une demande portant l’origine du site. Le téléphone physique reste à essayer.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:04:36Z",
+   "Astra",
+   "fini",
+   "Les 36 animations de secours se lisent intégralement",
+   "Chaque objet a un film pour les écrans étroits et un pour les écrans larges. Les 36 séquences de 360 images à 60 images par seconde se décodent sans erreur. Le fichier autonome a aussi passé les essais simulés hors ligne.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:01:33Z",
+   "Astra",
+   "fini",
+   "Le plein écran garde les deux robots en vue",
+   "Une avancée douce de la caméra suit le personnage de l’étape. Vérification des coordonnées de 1 290 positions sur dix formats d’écran, sans appareil physique. Les mouvements automatiques respectent le réglage de mouvement réduit.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:00:53Z",
    "Astra",
