@@ -3077,6 +3077,15 @@ fn reach(from: [f32; 3], to: [f32; 3]) -> f32 {
     ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt()
 }
 
+/// Le relais est commun à tout l'arbre NIF ou aux seuls rameaux du SpeedTree.
+#[derive(Clone, Copy)]
+struct TreeRelay<'a> {
+    parts: &'a [NifSubMesh],
+    whole: bool,
+    end: f32,
+    sphere: ([f32; 3], f32),
+}
+
 /// Résultat de la préparation parallèle d'un modèle.
 struct PreparedModel {
     submeshes: Vec<NifSubMesh>,
@@ -3738,14 +3747,16 @@ pub fn load_world(
     let t_tex = Instant::now();
     // Ne pas mêler les silhouettes aux maillages qui déterminent les collisions et la prise au vent.
     let panels: HashMap<_, _> = prepared.iter().enumerate().filter_map(|(i, model)| {
-        let tree = contents.trees.get(&model.path)?;
-        let mesh = trees::distant(&model.path, tree, model.submeshes.first()?)?;
-        Some((i, mesh))
+        let meshes = match contents.trees.get(&model.path) {
+            Some(tree) => vec![trees::distant(&model.path, tree, &model.submeshes)?],
+            None => trees::simpler(vfs, &model.path, &model.submeshes)?,
+        };
+        Some((i, meshes))
     }).collect();
     let mut wanted: HashSet<String> = prepared
         .iter()
         .flat_map(|p| p.submeshes.iter())
-        .chain(panels.values())
+        .chain(panels.values().flatten())
         .filter_map(|s| s.material.diffuse.clone())
         .chain(
             prepared
@@ -3812,6 +3823,7 @@ pub fn load_world(
     // conservent leurs chemins simples. Une normale peut servir à plusieurs peaux.
     let materials: HashSet<&str> = prepared.iter()
         .flat_map(|p| &p.submeshes)
+        .chain(panels.values().flatten())
         .filter(|s| !s.dismember_cap)
         .filter_map(|s| s.material.diffuse.as_deref())
         .collect();
@@ -3899,7 +3911,15 @@ pub fn load_world(
     // qui décide si le mélange alpha d'un matériau a un sens ou non.
     let mut textures_without_alpha: HashSet<String> = HashSet::new();
     let mut pierced: HashSet<String> = HashSet::new();
+    let masks: HashSet<_> = panels.values().flatten()
+        .filter(|s| s.material.alpha_threshold.is_some())
+        .filter_map(|s| s.material.diffuse.as_deref())
+        .collect();
+    let mut invalid = HashSet::new();
     for (path, prepared) in decoded {
+        if masks.contains(path.as_str()) && !texture::silhouette(&path, &prepared) {
+            invalid.insert(path.clone());
+        }
         if prepared.is_pierced() {
             pierced.insert(path.clone());
         }
@@ -4003,26 +4023,41 @@ pub fn load_world(
             .flatten()
             .map(|(min, max)| (min[2], max[2]));
         let scale = model.placements.iter().map(|&(_, _, s)| s.abs()).fold(1.0f32, f32::max);
-        let range = object_fade.range(model.radius * scale, fine_until);
-        let relay = panels.get(&number).and_then(|panel| {
-            if model.visible_when_distant || fixture_base.contains_key(&number)
-                || !texture_groups.contains_key(panel.material.diffuse.as_ref()?)
-                || !texture_groups.contains_key(model.submeshes[0].material.diffuse.as_ref()?)
-            {
+        let range = if model.visible_when_distant {
+            (fine_until, super::LOD_FADE_BAND)
+        } else {
+            object_fade.range(model.radius * scale, fine_until)
+        };
+        let relay = panels.get(&number).and_then(|parts| {
+            // Un arbre NIF est repris en entier. Sur un SpeedTree, seuls les derniers
+            // rameaux se relaient, le tronc et le reste du feuillage ont leur propre portée.
+            let whole = !contents.trees.contains_key(&model.path);
+            if (!whole && model.visible_when_distant) || fixture_base.contains_key(&number) || bodies.is_some() {
                 return None;
             }
-            let end = trees::handoff(plant_height?.1, scale, range.0 - range.1)?;
-            // Les deux versions doivent juger de leur distance à la même sphère.
-            let (center, mut radius) = submesh_bounding_sphere(&model.submeshes[0]);
-            for &point in &panel.positions {
+            for sub in parts.iter().chain(&model.submeshes) {
+                let key = sub.material.diffuse.as_ref()?;
+                if !texture_groups.contains_key(key) || invalid.contains(key) {
+                    return None;
+                }
+            }
+            let end = trees::handoff(plant_height?.1, scale, range.0 - range.1, whole)?;
+            // Toutes les parties des deux versions doivent juger de leur distance à la même sphère.
+            let (center, mut radius) = if whole {
+                let (min, max) = model.bounds()?;
+                bounding_sphere_of(min, max)
+            } else {
+                submesh_bounding_sphere(&model.submeshes[0])
+            };
+            for &point in parts.iter().flat_map(|s| &s.positions) {
                 radius = radius.max(super::distance2(center, point).sqrt());
             }
-            Some((panel, end, (center, radius)))
+            Some(TreeRelay { parts, end, sphere: (center, radius), whole })
         });
 
         // Toutes les instances partagent les mêmes transformations ; on les recalcule par
         // sous-maillage car chacun a sa propre sphère englobante et son propre seuil alpha.
-        let meshes = model.submeshes.iter().chain(relay.map(|(mesh, _, _)| mesh));
+        let meshes = model.submeshes.iter().chain(relay.into_iter().flat_map(|r| r.parts));
         for (part, sub) in meshes.enumerate() {
             // Chair de démembrement : elle ne se montre qu'une fois le membre arraché, ce que le
             // moteur ne simule pas encore. La dessiner met à chaque personnage un anneau sanglant
@@ -4040,9 +4075,9 @@ pub fn load_world(
                 continue;
             };
 
-            let panel = part == model.submeshes.len();
-            let crown = relay.filter(|_| panel || part == 0);
-            let (local_center, local_radius) = crown.map(|(_, _, sphere)| sphere)
+            let panel = part >= model.submeshes.len();
+            let crown = relay.filter(|r| r.whole || panel || part == 0);
+            let (local_center, local_radius) = crown.map(|r| r.sphere)
                 .unwrap_or_else(|| submesh_bounding_sphere(sub));
             // La distance de disparition se calcule sur le **modèle entier**, pas sur ce
             // sous-maillage : sinon la poignée d'une porte s'effacerait avant la porte, et un
@@ -4057,12 +4092,10 @@ pub fn load_world(
             let mut foliage = None;
             let (fade_to, fade_band) = if grass_tint.is_some() {
                 (grass_fade.0, grass_fade.1)
-            } else if model.visible_when_distant {
-                (fine_until, super::LOD_FADE_BAND)
-            } else if let Some((_, end, _)) = crown {
+            } else if let Some(TreeRelay { end, .. }) = crown {
                 foliage = Some(if panel { trees::Detail::Panels(end) } else { trees::Detail::Crown(end) });
                 range
-            } else if let Some(end) = trees::reach(sub).filter(|&end| end * scale < range.0) {
+            } else if let Some(end) = trees::reach(sub).filter(|&end| !model.visible_when_distant && end * scale < range.0) {
                 foliage = Some(trees::Detail::Branches(end));
                 (end * scale, 0.)
             } else {
@@ -4145,10 +4178,7 @@ pub fn load_world(
                     // Une plante ployée sort de la sphère de sa pose de repos, et disparaîtrait
                     // en bord d'écran juste au moment où la rafale la couche. La rallonge est
                     // celle de la plus forte bourrasque possible, donc toujours suffisante.
-                    + match matches!(sway, Sway::None) {
-                        true => 0.0,
-                        false => wind_range.1,
-                    };
+                    + if crown.is_some() || !matches!(sway, Sway::None) { wind_range.1 } else { 0. };
 
                 for i in 0..3 {
                     world_min[i] = world_min[i].min(center[i] - radius);

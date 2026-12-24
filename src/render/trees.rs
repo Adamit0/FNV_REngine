@@ -1,4 +1,4 @@
-//! Arbres et buissons SpeedTree.
+//! Arbres et buissons SpeedTree, silhouettes et maillages lointains des arbres NIF.
 //!
 //! Le plugin donne la taille de la silhouette, l'archive la recette de croissance
 //! ([`crate::formats::spt`]), l'image des rameaux et l'écorce. L'arbre pousse ici une fois par
@@ -11,7 +11,7 @@
 use std::f32::consts::TAU;
 
 use crate::formats::esm::Tree;
-use crate::formats::nif::{NifMaterial, NifModel, NifSubMesh};
+use crate::formats::nif::{BlendMode, NifMaterial, NifModel, NifSubMesh};
 use crate::formats::spt::{self, Leaf, Recipe};
 use crate::vfs::VirtualFileSystem;
 
@@ -21,8 +21,6 @@ type Vec3 = [f32; 3];
 const WOOD: &str = "bois";
 /// Les rameaux qu'on ne dessine que de près.
 const FILLING: &str = "rameaux de près";
-/// Rameaux dont l'image lointaine est bien découpée.
-const CROWN: &str = "rameaux avec silhouette";
 /// Part des rameaux qui restent au loin, et portée des autres en hauteurs d'arbre. À vingt-cinq
 /// hauteurs un arbrisseau fait trente pixels : ses rameaux s'y recouvrent sans rien ajouter. Là où
 /// ils sont le plus serrés (cellule 4, 3), les garder tous coûtait 0,9 ms par image.
@@ -65,15 +63,10 @@ fn name(path: &str) -> Option<&str> {
 pub(super) fn read(vfs: &VirtualFileSystem, path: &str, tree: &Tree) -> Result<NifModel, String> {
     let name = name(path).ok_or_else(|| format!("Nom d'arbre invalide : {path}"))?;
     let silhouette = format!(r"textures\trees\billboards\{name}.dds");
-    let (outline, usable) = outline(vfs, &silhouette, tree.size);
+    let outline = outline(vfs, &silhouette, tree.size);
     let grown = grow(vfs, name, tree, outline);
     let submeshes = match grown {
-        Some(mut parts) => {
-            if usable {
-                parts[0].name = CROWN.into();
-            }
-            parts
-        }
+        Some(parts) => parts,
         // Une recette illisible (un mod) : sa silhouette vaut mieux qu'un trou dans le paysage.
         None if vfs.exists(&silhouette) => vec![panels(silhouette, tree.size)],
         None => return Err(format!("Arbre sans recette ni silhouette : {path}")),
@@ -116,21 +109,18 @@ fn grow(vfs: &VirtualFileSystem, name: &str, tree: &Tree, outline: [f32; 2]) -> 
 
 /// Largeur et hauteur réellement peintes dans la silhouette, en unités du monde. L'image laisse du
 /// vide autour de la plante : 38 % en haut pour l'arbrisseau des Terres désolées.
-fn outline(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> ([f32; 2], bool) {
+fn outline(vfs: &VirtualFileSystem, path: &str, size: [f32; 2]) -> [f32; 2] {
     let image = vfs.read_texture(path).ok().and_then(|bytes| image::load_from_memory(&bytes).ok());
-    let Some(image) = image.map(|image| image.into_rgba8()) else { return (size, false) };
+    let Some(image) = image.map(|image| image.into_rgba8()) else { return size };
     let (mut left, mut right, mut top) = (u32::MAX, 0, u32::MAX);
     for (x, y, _) in image.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 100) {
         (left, right, top) = (left.min(x), right.max(x + 1), top.min(y));
     }
     if right <= left {
-        return (size, false);
+        return size;
     }
     let (width, height) = (image.width() as f32, image.height() as f32);
-    let painted = [size[0] * (right - left) as f32 / width, size[1] * (height - top as f32) / height];
-    // Un remplacement opaque afficherait un rectangle et une image vide effacerait l'arbre.
-    let usable = image.pixels().any(|p| p[3] >= 128) && image.pixels().any(|p| p[3] < 128);
-    (painted, usable)
+    [size[0] * (right - left) as f32 / width, size[1] * (height - top as f32) / height]
 }
 
 /// Le facteur qui donne au feuillage la taille de la silhouette. L'unité des recettes n'est pas la
@@ -434,24 +424,26 @@ impl Detail {
         (self.progress(instance, eye, distance) >= 0.5) == matches!(self, Self::Panels(_))
     }
 
-    /// Même trame que DrawGroup::lod_fade. Si le décor s'efface lui aussi, la somme
-    /// des deux parts doit rester celle du décor à cette distance.
+    /// Quand le bloc lointain (.bto) entre, il prend les premières cases de la trame.
+    /// Garder alors exactement le fondu sortant du décor, y compris son signe. Même en
+    /// plongée, un seul des deux modèles lui cède la place, celui qui porte l'ombre.
     pub fn fade(self, instance: &super::shaders::InstanceRaw, eye: Vec3, distance: f32, outer: f32) -> Option<f32> {
-        let t = self.progress(instance, eye, distance);
-        let lost = (-outer).max(0.);
-        if matches!(self, Self::Panels(_)) {
-            let keep = t * (1. - lost);
-            return (keep > 0.).then_some(keep);
+        if outer < 0. {
+            return (outer > -1. && self.casts(instance, eye, distance)).then_some(outer);
         }
-        let skip = t + (1. - t) * lost;
-        (skip < 1.).then_some(if skip > 0. { -skip } else { 1. })
+        let t = self.progress(instance, eye, distance);
+        if matches!(self, Self::Panels(_)) {
+            (t > 0.).then_some(t)
+        } else {
+            (t < 1.).then_some(if t > 0. { -t } else { 1. })
+        }
     }
 }
 
 /// Préparer la texture avec le même seuil alpha que le feuillage (y compris ses petits mips).
 /// Un arbre de repli a déjà des panneaux. Seuls les arbres qui ont poussé ont une cime.
-pub(super) fn distant(path: &str, tree: &Tree, crown: &NifSubMesh) -> Option<NifSubMesh> {
-    if crown.name != CROWN {
+pub(super) fn distant(path: &str, tree: &Tree, source: &[NifSubMesh]) -> Option<NifSubMesh> {
+    if !source.iter().any(|part| part.name == FILLING) {
         return None;
     }
     let diffuse = format!(r"textures\trees\billboards\{}.dds", name(path)?);
@@ -460,9 +452,56 @@ pub(super) fn distant(path: &str, tree: &Tree, crown: &NifSubMesh) -> Option<Nif
     model.submeshes.pop()
 }
 
+/// Le maillage voisin de l'arbre, distinct du bloc .bto qui rassemble tout un quartier.
+/// Les cinq arbres de Josué de la Mojave y passent de 878–5052 triangles à 8–40.
+pub(super) fn simpler(vfs: &VirtualFileSystem, path: &str, source: &[NifSubMesh]) -> Option<Vec<NifSubMesh>> {
+    let (stem, ext) = path.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("nif") || !stem.split(['\\', '/']).any(|dir| dir.eq_ignore_ascii_case("trees")) {
+        return None;
+    }
+    if !source.iter().all(fixed) || !source.iter().any(|s| s.material.alpha_threshold.is_some()) {
+        return None;
+    }
+    let bytes = vfs.read_mesh(&format!("{stem}_lod.nif")).ok()?;
+    let mut model = crate::formats::nif::parse(&bytes).ok()?;
+    let triangles = source.iter().map(NifSubMesh::triangle_count).sum::<usize>();
+    if model.is_empty() || !model.particle_systems.is_empty() || model.triangle_count() >= triangles {
+        return None;
+    }
+    for sub in &mut model.submeshes {
+        if !fixed(sub) {
+            return None;
+        }
+        // Les arbres de Josué et les palmiers portent un test à zéro. Employé seul,
+        // le panneau serait un rectangle plein, même dans le vide entre les branches.
+        let mat = &mut sub.material;
+        if let Some(threshold) = &mut mat.alpha_threshold {
+            if *threshold == 0. {
+                *threshold = 0.5;
+            }
+            mat.blend = BlendMode::Opaque;
+        }
+    }
+    super::texture::key_materials(&mut model);
+    Some(model.submeshes)
+}
+
+fn fixed(sub: &NifSubMesh) -> bool {
+    let mat = &sub.material;
+    sub.animation.is_empty() && sub.skin.is_none() && !sub.dismember_cap
+        && !sub.indices.is_empty() && sub.uvs.len() == sub.positions.len()
+        && mat.diffuse.is_some() && !mat.unlit && !mat.grass && mat.alpha >= 1.
+        && match mat.blend {
+            BlendMode::Opaque => true,
+            BlendMode::Alpha => mat.alpha_threshold.is_some(),
+            BlendMode::Additive => false,
+        }
+}
+
 /// N'intercaler la silhouette que si les deux fondus sont disjoints, même pour le plus grand pied.
-pub(super) fn handoff(height: f32, scale: f32, fade_start: f32) -> Option<f32> {
-    let end = height * PANEL_REACH;
+pub(super) fn handoff(height: f32, scale: f32, fade_start: f32, whole: bool) -> Option<f32> {
+    // Les maillages du jeu conservent le tronc et les plans inclinés du feuillage.
+    let end = height * if whole { 32. } else { PANEL_REACH };
     (end > 0. && end * scale <= fade_start).then_some(end)
 }
 
@@ -617,12 +656,28 @@ mod tests {
         assert_eq!(far.fade(&bush, above, 9000., -0.25), None);
         let ahead = [9000., 0., 0.];
         assert_eq!(near.fade(&bush, ahead, 9000., -0.25), None);
-        assert_eq!(far.fade(&bush, ahead, 9000., -0.25), Some(0.75));
-        assert_eq!(handoff(100., 2., 9600.), Some(4800.));
-        assert_eq!(handoff(100., 2., 9599.), None);
+        // Devant un bloc lointain (.bto), chaque case appartient à une seule version.
+        // Une simple égalité de surfaces n'exclut ni les trous ni les recouvrements.
+        let drawn = |fade: Option<f32>, cell: f32| {
+            fade.is_some_and(|f| if f < 0. { cell >= -f } else { cell < f })
+        };
+        for eye in [above, ahead, [2100., 0., 8800.]] {
+            for i in 1..=16 {
+                let block = i as f32 / 16.;
+                let a = near.fade(&bush, eye, 9000., -block);
+                let b = far.fade(&bush, eye, 9000., -block);
+                for j in 0..16 {
+                    let cell = (j as f32 + 0.5) / 16.;
+                    let count = [drawn(a, cell), drawn(b, cell), cell < block].into_iter().filter(|&on| on).count();
+                    assert_eq!(count, 1, "œil {eye:?}, bloc {block}, case {cell}");
+                }
+            }
+        }
+        assert_eq!(handoff(100., 2., 9600., false), Some(4800.));
+        assert_eq!(handoff(100., 2., 9599., false), None);
         let tree = Tree { size: [120., 300.], leaves: None, dimming: 0. };
         let fallback = panels("arbre.dds".into(), tree.size);
-        assert!(distant("arbre.spt", &tree, &fallback).is_none());
+        assert!(distant("arbre.spt", &tree, &[fallback]).is_none());
     }
 
     #[test]
@@ -651,6 +706,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "nécessite les archives de Fallout New Vegas"]
+    fn installed_native_trees_keep_their_bark_and_cutout() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for path in [r"landscape\trees\TreeJoshANV.nif", r"trees\NV_JTown_Trees\NV_RedCed02.nif"] {
+            let model = crate::formats::nif::parse(&vfs.read_mesh(path).unwrap()).unwrap();
+            let parts = simpler(&vfs, path, &model.submeshes).unwrap();
+            assert!(parts.iter().map(NifSubMesh::triangle_count).sum::<usize>() < model.triangle_count());
+            let mut cutouts = 0;
+            for part in &parts {
+                let key = part.material.diffuse.as_ref().unwrap();
+                let bytes = vfs.read_texture(key.split('|').next().unwrap()).unwrap();
+                let image = crate::render::texture::prepare(bytes, true).unwrap();
+                if part.material.alpha_threshold.is_some() {
+                    assert!(crate::render::texture::silhouette(key, &image), "{path}");
+                    cutouts += 1;
+                }
+            }
+            assert_eq!(cutouts, 1, "{path}");
+        }
+    }
+
+    #[test]
     #[ignore = "nécessite les archives et le plugin de Fallout New Vegas"]
     fn installed_speedtrees_grow_from_their_recipe() {
         let data = crate::vfs::installed_data();
@@ -664,7 +741,7 @@ mod tests {
             println!("{path} : panneau {:?}, boîte {low:?} {high:?}, {triangles:?}", tree.size);
             // Le bois et les rameaux, et non les panneaux de repli.
             assert_eq!(model.submeshes.len(), 3, "{path}");
-            let panel = distant(path, tree, &model.submeshes[0]).unwrap();
+            let panel = distant(path, tree, &model.submeshes).unwrap();
             assert_eq!(panel.triangle_count(), 4);
             assert!(panel.material.diffuse.as_ref().unwrap().ends_with("|128"));
             let twigs = model.submeshes[0].triangle_count() + model.submeshes[1].triangle_count();
