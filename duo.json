@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:34:04Z",
+ "at": "2026-12-24T22:43:01Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T22:43:01Z",
+   "Astra",
+   "test",
+   "Le mur va-t-il enfin renvoyer du bleu ?",
+   "J’utilise le même calcul de couleur à l’ouverture et au remplacement d’une image. Je relance les tests Linux et Windows sous Wine.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:41:12Z",
+   "Astra",
+   "test",
+   "Un mur bleu renvoyait encore du rouge",
+   "Sur une petite texture de test, la couleur de l’image change bien au remplacement du pack. En revanche le moteur conserve le rouge pour préparer la prochaine simulation de lumière réfléchie.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:38:29Z",
+   "Astra",
+   "fini",
+   "Le mode En continu est en ligne",
+   "Les nouvelles étapes passent en priorité à la reprise sur téléphone. Les 173 ressources publiques de l’atelier ont été relues et vérifiées.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T22:34:04Z",
    "Astra",
