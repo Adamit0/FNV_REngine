@@ -300,6 +300,14 @@ impl Soil {
 }
 
 impl Renderer {
+    /// La part de sable et de terre du carreau sous ce point, telle qu'on la dessine.
+    pub(super) fn soft(&self, [x, y, _]: [f32; 3]) -> [f32; 2] {
+        self.soil.places.get(&self.here).map_or([0.0; 2], |ground| {
+            let [sand, earth, ..] = matter(ground, &self.water, self.here, (x / TILE).floor() as i32, (y / TILE).floor() as i32);
+            [sand, earth]
+        })
+    }
+
     /// Le relief d'un lieu, d'où viennent ses matières et ses carreaux fins.
     pub(super) fn set_ground(&mut self, place: u16, heights: HeightField) {
         if !heights.is_empty() {
@@ -393,12 +401,7 @@ impl Renderer {
 
         let water = &self.water;
         self.soil.texels = window((here, centre), previous, &self.soil.texels, |x, y| {
-            let [sand, earth, rock] = ground.softness(x, y);
-            // L'eau d'un carreau, ou à défaut celle d'un voisin : le bord d'un bassin tombe entre deux.
-            let level = |dx: i32, dy: i32| water.surface(here, (x + dx) as f32 * TILE + TILE * 0.5, (y + dy) as f32 * TILE + TILE * 0.5);
-            let near = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().find_map(|(dx, dy)| level(dx, dy));
-            let (height, open) = near.unwrap_or((DRY, 0.0));
-            [sand + rock * deposit(&ground, x, y, height), earth, height, open]
+            matter(&ground, water, here, x, y)
         });
         self.queue.write_texture(
             self.soil.window.as_image_copy(),
@@ -407,6 +410,16 @@ impl Renderer {
             self.soil.window.size(),
         );
     }
+}
+
+/// Le sable et la terre d'un carreau, la hauteur de l'eau et si elle est ouverte.
+fn matter(ground: &HeightField, water: &super::water::Levels, here: u16, x: i32, y: i32) -> [f32; 4] {
+    let [sand, earth, rock] = ground.softness(x, y);
+    // L'eau d'un carreau, ou à défaut celle d'un voisin : le bord d'un bassin tombe entre deux.
+    let level = |dx: i32, dy: i32| water.surface(here, (x + dx) as f32 * TILE + TILE * 0.5, (y + dy) as f32 * TILE + TILE * 0.5);
+    let near = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().find_map(|(dx, dy)| level(dx, dy));
+    let (height, open) = near.unwrap_or((DRY, 0.0));
+    [sand + rock * deposit(ground, x, y, height), earth, height, open]
 }
 
 /// La fenêtre avance de deux carreaux. Sur les 65 colonnes, seules les deux qui entrent

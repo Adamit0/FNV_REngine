@@ -9,8 +9,11 @@ pub(super) const LIMIT: usize = 24;
 const LIFE: f32 = 18.0;
 const REACH: f32 = 900.0;
 
+/// `soft` : la part de sable et de terre que le sol fin montre là. Le jeu range le sable des rives avec la
+/// pierre ; c'est ce qu'on voit qui doit se marquer.
+///
 /// Une semelle mesure près de trente centimètres. Le rectangle laisse un peu de place au bord.
-fn sole(field: &HeightField, feet: V, yaw: f32, left: bool) -> Option<Sprite> {
+fn sole(field: &HeightField, soft: [f32; 2], feet: V, yaw: f32, left: bool) -> Option<Sprite> {
     if !feet.iter().all(|f| f.is_finite()) || !yaw.is_finite() {
         return None;
     }
@@ -26,6 +29,7 @@ fn sole(field: &HeightField, feet: V, yaw: f32, left: bool) -> Option<Sprite> {
     let pressure = match material? {
         2 => 0.55,  // terre
         18 => 0.76, // sable
+        _ if soft[0] + soft[1] > 0.4 => (0.76 * soft[0] + 0.55 * soft[1]).min(0.76),
         _ => return None,
     };
     let at = along(start, UP, -depth);
@@ -95,7 +99,7 @@ impl Tracks {
 
 impl Renderer {
     pub(crate) fn leave_print(&mut self, field: &HeightField, feet: V, facing: f32, left: bool, shod: bool) {
-        if let Some(mut mark) = sole(field, feet, facing, left) {
+        if let Some(mut mark) = sole(field, self.soft(feet), feet, facing, left) {
             if !shod {
                 mark.shape = Shape::Barefoot as u8 as f32;
             }
@@ -122,34 +126,37 @@ mod tests {
         let field = slope();
         let at = [400., 380., 50.];
         for left in [true, false] {
-            let footprint = sole(&field, at, 0., left).unwrap();
+            let footprint = sole(&field, [0.0; 2], at, 0., left).unwrap();
             assert_eq!(footprint.centre[1] > at[1], left);
             assert_eq!(footprint.seed < 0., left);
             let toe = along(footprint.centre, footprint.v, 1.);
             let gap = toe[2] - field.surface_at(toe[0], toe[1]).unwrap();
             assert!((0.1..0.25).contains(&gap));
         }
-        assert!(sole(&field, [2400., 600., 300.], 1., true).is_some());
-        assert!(sole(&field, [400., 2400., 50.], 0., true).is_none());
-        assert!(sole(&field, [400., 380., 60.], 0., true).is_none());
+        assert!(sole(&field, [0.0; 2], [2400., 600., 300.], 1., true).is_some());
+        assert!(sole(&field, [0.0; 2], [400., 2400., 50.], 0., true).is_none());
+        assert!(sole(&field, [0.0; 2], [400., 380., 60.], 0., true).is_none());
+        // Le sable qu'une rive dépose sur une roche se marque, la roche nue non.
+        assert!(sole(&field, [0.9, 0.0], [400., 2400., 50.], 0., true).is_some());
+        assert!(sole(&field, [0.2, 0.0], [400., 2400., 50.], 0., true).is_none());
     }
 
     #[test]
     fn painted_paving_stops_the_mark_even_over_dirt() {
         let mut field = slope();
         let at = [420., 420., 52.5];
-        let left = sole(&field, at, 0., true).unwrap();
+        let left = sole(&field, [0.0; 2], at, 0., true).unwrap();
         field.paint((0, 0), 0, 19, [3, 3, 2, 2], Box::new([255; 4]));
-        assert!(sole(&field, at, 0., true).is_none());
+        assert!(sole(&field, [0.0; 2], at, 0., true).is_none());
         field.paint((0, 0), 1, 18, [3, 3, 2, 2], Box::new([255; 4]));
-        let sand = sole(&field, at, 0., true).unwrap();
+        let sand = sole(&field, [0.0; 2], at, 0., true).unwrap();
         assert!(sand.tint[3] > left.tint[3]);
     }
 
     #[test]
     fn prints_fade_in_place_and_do_not_follow_the_camera() {
         let mut tracks = Tracks::default();
-        let mark = sole(&slope(), [400., 380., 50.], 0., true).unwrap();
+        let mark = sole(&slope(), [0.0; 2], [400., 380., 50.], 0., true).unwrap();
         tracks.add(mark);
         let mut camera = Camera::spawn([100., 380., 68.], 16. / 9., 4096.);
         camera.yaw = 0.;
@@ -169,7 +176,7 @@ mod tests {
     #[test]
     fn footprints_expire_without_displacing_impacts() {
         let mut effects = Bursts::default();
-        let print = sole(&slope(), [400., 380., 50.], 0., true).unwrap();
+        let print = sole(&slope(), [0.0; 2], [400., 380., 50.], 0., true).unwrap();
         effects.emit(Effect::Stone, [0.; 3], UP, 0., true);
         for _ in 0..LIMIT + 3 {
             effects.tracks.add(print);
