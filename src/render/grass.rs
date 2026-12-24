@@ -8,6 +8,93 @@ use std::f32::consts::TAU;
 
 use super::*;
 
+/// Quelques traces dans le semis. Seule la copie dessinée d'une touffe s'incline :
+/// les racines et les grappes de visibilité ne bougent jamais.
+#[derive(Default)]
+pub(in crate::render) struct Trail {
+    steps: std::collections::VecDeque<Step>,
+}
+
+struct Step {
+    at: [f32; 3],
+    along: [f32; 2],
+    age: f32,
+    strength: f32,
+}
+
+impl Trail {
+    /// Une trace sur vingt unités parcourues (28 cm), quel que soit le débit d'images.
+    /// Ne pas relier deux positions éloignées : ce peut être une téléportation ou une porte.
+    fn touch(&mut self, at: [f32; 3], [vx, vy, _]: [f32; 3]) {
+        let speed = vx.hypot(vy);
+        if !(8.0..=1200.0).contains(&speed) || !at.iter().all(|p| p.is_finite()) {
+            return;
+        }
+        if self.steps.iter().rev().take_while(|s| s.age < 0.16).any(|s| {
+            (0..3).map(|i| (s.at[i] - at[i]).powi(2)).sum::<f32>() < 20. * 20.
+        }) {
+            return;
+        }
+        if self.steps.len() == 64 {
+            self.steps.pop_front();
+        }
+        self.steps.push_back(Step { at, along: [vx / speed, vy / speed], age: 0., strength: 0. });
+    }
+
+    pub(in crate::render) fn advance(&mut self, dt: f32) {
+        self.steps.retain_mut(|step| {
+            step.age += dt;
+            // Le brin cède en 80 ms, puis remonte en une seconde sans coup sec à la fin.
+            let t = (1.08 - step.age).clamp(0., 1.);
+            step.strength = (step.age / 0.08).min(1.) * t * t * (3. - 2. * t);
+            t > 0.
+        });
+    }
+
+    /// Incliner l'axe vertical dans le sens du pas et de part et d'autre de la jambe.
+    /// L'herbe est semée debout, à un lacet près : à hauteur zéro, rien ne se déplace.
+    pub(in crate::render) fn bend(&self, blade: &mut shaders::InstanceRaw, distance: f32) {
+        if self.steps.is_empty() || distance > 1200. {
+            return;
+        }
+        let matrix = &mut blade.model_matrix;
+        let [x, y, z, _] = matrix[3];
+        let (mut dx, mut dy, mut total, mut peak) = (0., 0., 0., 0.0f32);
+        for step in &self.steps {
+            let [a, b, h] = step.at;
+            // La touffe s'étale autour de son pied. Le seuil vertical évite de coucher
+            // le champ sous un pont quand on marche sur le tablier.
+            let q = ((x - a).powi(2) + (y - b).powi(2)) / (64. * 64.) + ((z - h) / 42.).powi(2);
+            if q >= 1. {
+                continue;
+            }
+            let w = (1. - q).powi(2) * step.strength;
+            let [u, v] = step.along;
+            let side = ((y - b) * u - (x - a) * v) / 18.;
+            let force = w / (1. + side * side).sqrt();
+            dx += (u - side * v) * force;
+            dy += (v + side * u) * force;
+            total += w;
+            peak = peak.max(w);
+        }
+        if total > 0. {
+            // Deux passants ne plient pas le brin deux fois. L'axe garde sa longueur.
+            let amount = peak * 0.88 / total;
+            let (a, b) = (dx * amount, dy * amount);
+            let height = matrix[2][2];
+            matrix[2] = [height * a, height * b, height * (1. - a * a - b * b).max(0.).sqrt(), 0.];
+        }
+    }
+}
+
+impl Renderer {
+    pub(crate) fn brush_grass(&mut self, feet: [f32; 3], velocity: [f32; 3]) {
+        if self.here == 0 {
+            self.trail.touch(feet, velocity);
+        }
+    }
+}
+
 /// Position, orientation et échelle, comme pour une référence du plugin.
 type Tuft = ([f32; 3], [f32; 3], f32);
 
@@ -335,6 +422,59 @@ impl GrassRng {
 mod tests {
     use super::super::tests::flat_land;
     use super::*;
+
+    #[test]
+    fn a_passage_parts_the_grass_without_uprooting_it_then_fades() {
+        let mut trail = Trail::default();
+        trail.touch([0.; 3], [200., 0., 0.]);
+        trail.advance(0.1);
+        for side in [-18., 18.] {
+            let plant = shaders::create_instance_raw([0., side, 0.], [0., 0., 1.4], 1.3, 0.5, 0);
+            let mut bent = plant;
+            trail.bend(&mut bent, 15.);
+            let [x, y, z, _] = bent.model_matrix[2];
+            assert!(x > 0. && y * side > 0. && z < 1.3);
+            assert!((x * x + y * y + z * z - 1.3f32.powi(2)).abs() < 1e-5);
+            for i in [0, 1, 3] {
+                assert_eq!(bent.model_matrix[i], plant.model_matrix[i]);
+            }
+        }
+        let mut blade = shaders::InstanceRaw::default();
+        trail.advance(1.);
+        trail.bend(&mut blade, 0.);
+        assert_eq!(blade.model_matrix, shaders::InstanceRaw::default().model_matrix);
+    }
+
+    #[test]
+    fn the_field_below_a_bridge_stays_upright() {
+        let mut trail = Trail::default();
+        for speed in [0., f32::NAN, 50_000.] {
+            trail.touch([0.; 3], [speed, 0., 0.]);
+        }
+        assert!(trail.steps.is_empty());
+        trail.touch([0., 0., 100.], [200., 0., 0.]);
+        trail.advance(0.1);
+        let mut blade = shaders::InstanceRaw::default();
+        trail.bend(&mut blade, 0.);
+        assert_eq!(blade.model_matrix, shaders::InstanceRaw::default().model_matrix);
+    }
+
+    #[test]
+    fn one_step_does_not_get_stronger_at_high_frame_rates() {
+        let inclined = |frames| {
+            let mut trail = Trail::default();
+            for _ in 0..frames {
+                trail.touch([0.; 3], [0., 82., 0.]);
+                trail.advance(0.1 / frames as f32);
+            }
+            let mut blade = shaders::InstanceRaw::default();
+            trail.bend(&mut blade, 40.);
+            blade.model_matrix[2][1]
+        };
+        assert!(inclined(3) > 0.8);
+        assert!((inclined(3) - inclined(15)).abs() < 1e-5);
+    }
+
 
     /// Un plugin réduit à ce qu'il faut pour semer : une texture de sol, son herbe, sa cellule.
     fn grass_plugin(density: u8, slope: (f32, f32)) -> (esm::EsmContents, esm::Land) {

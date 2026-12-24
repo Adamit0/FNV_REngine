@@ -1526,6 +1526,11 @@ impl Cast {
             let near: f32 = (0..2).map(|a| (who.position[a] - eye[a]).powi(2)).sum();
             if !dead && who.speed > 0.0 && near < 1000.0 * 1000.0 {
                 renderer.wade(who.position, 110.0, 18.0, [who.speed, 0.0, 0.0], dt);
+                if matches!(who.presence, people::Presence::Here) && who.sitting.is_none() {
+                    // En combat, la direction du pas peut différer de celle du regard.
+                    let (x, y) = (who.yaw - who.drift).sin_cos();
+                    renderer.brush_grass(who.position, [who.speed * x, who.speed * y, 0.]);
+                }
             }
         }
         // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
