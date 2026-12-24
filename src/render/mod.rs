@@ -3683,7 +3683,7 @@ impl Renderer {
             .and_then(|lighting| self.beyond.last().map(|v| (v.camera.position, lighting)))
             .map(|(eye, lighting)| (self.beyond.iter().map(|v| v.frustum).collect::<Vec<_>>(), eye, lighting));
         if let Some(eye) = if self.here == 0 { Some(inside.1) } else { through.as_ref().map(|t| t.1) } {
-            self.rocks.update(&self.queue, eye);
+            self.rocks.update(&self.queue, eye, &self.groups, self.lawn);
         }
         self.visit_groups(inside.1, through.as_ref().map(|t| t.1));
         let shadows = &self.shadow_frame;

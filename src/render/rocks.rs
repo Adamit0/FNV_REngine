@@ -1,9 +1,9 @@
-//! Rochers extérieurs. Le relief et l'empreinte d'occlusion restent en coordonnées
+//! Rochers et contact de l'herbe au sol. Le relief et l'empreinte d'occlusion restent en coordonnées
 //! monde. Seule la fenêtre autour de la caméra voyage au GPU, par pas de 512 unités.
 use super::{
-    GroupUpload, Layer, ModelVertex, Renderer, sculpt,
+    DrawGroup, GroupUpload, Layer, ModelVertex, Renderer, sculpt,
     shaders::{self, InstanceRaw},
-    world::{Placement, transform_point},
+    world::{Placement, grass::Lawn, transform_point},
 };
 use crate::{
     formats::nif::{BlendMode, NifMaterial, NifSubMesh, SubMeshAnimation, refine::ULTRA},
@@ -331,7 +331,7 @@ pub(super) struct Field {
     pub contact_view: wgpu::TextureView,
     height: wgpu::Texture,
     contact: wgpu::Texture,
-    last: Option<Tile>,
+    last: Option<(Tile, u8)>,
     ground: Option<HeightField>,
     bins: HashMap<Tile, Vec<[u8; 2]>>,
 }
@@ -377,15 +377,15 @@ impl Field {
         self.bins.clear();
     }
 
-    pub(super) fn update(&mut self, queue: &wgpu::Queue, eye: Vec3) {
+    pub(super) fn update(&mut self, queue: &wgpu::Queue, eye: Vec3, groups: &[DrawGroup], lawn: Lawn) {
         let Some(ground) = self.ground.as_ref() else {
             return;
         };
         let key = tile(eye[0], eye[1]);
-        if self.last == Some(key) {
+        if self.last == Some((key, lawn.level)) {
             return;
         }
-        self.last = Some(key);
+        self.last = Some((key, lawn.level));
         // Une marge de 768 unités, au-delà des 700 unités où le détail s'éteint.
         let origin = [key.0 as f32 * TILE - 768., key.1 as f32 * TILE - 768.];
         let mut h = [MISSING; GRID * GRID];
@@ -408,6 +408,20 @@ impl Field {
                 }
             }
         }
+        // Les grappes délimitent déjà le semis. Seules celles qui touchent la fenêtre
+        // sont à ouvrir, même quand toute la carte se trouve en mémoire.
+        for group in groups.iter().filter(|g| g.grass && g.location == 0) {
+            for c in &group.clusters {
+                if (0..2).any(|k| (c.center[k] - origin[k] - 1024.).abs() > 1024. + c.radius + 56.) {
+                    continue;
+                }
+                for i in c.range.clone() {
+                    if group.instance_spheres[i].1 > 0. {
+                        tuft(&mut ao, origin, group.bounds, &group.instances[i], lawn);
+                    }
+                }
+            }
+        }
         let upload = |texture: &wgpu::Texture, data: &[u8], pitch: u32| {
             queue.write_texture(
                 texture.as_image_copy(),
@@ -422,6 +436,43 @@ impl Field {
         };
         upload(&self.height, bytemuck::cast_slice(&h), GRID as u32 * 4);
         upload(&self.contact, &ao, SIDE as u32);
+    }
+}
+
+/// Une touffe retire un peu de lumière ambiante au sol sous ses brins, même quand
+/// leurs ombres sont plus petites qu'un texel. Le pied suit le semis, jamais le vent.
+fn tuft(map: &mut [u8], origin: [f32; 2], [lo, hi]: [Vec3; 2], raw: &InstanceRaw, lawn: Lawn) {
+    // L'empreinte s'éteint à 700 unités. Ne pas la laisser seule si le joueur
+    // a supprimé cette couche ou demandé une portée d'herbe encore plus courte.
+    if !lawn.casts(raw.lod_fade, 700.) {
+        return;
+    }
+    let m = &raw.model_matrix;
+    let center = transform_point(m, [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]]);
+    let [x, y] = [0, 1].map(|i| (center[i] - origin[i]) * 0.25 - 0.5);
+    if [x, y].iter().any(|p| !(-14.0..SIDE as f32 + 14.0).contains(p)) {
+        return;
+    }
+    // Le semis ne tourne qu'autour de la verticale. Garder son échelle et son
+    // orientation, y compris pour une plante qui tient sur un seul panneau.
+    let scale = m[0][0].hypot(m[0][1]);
+    if scale <= f32::EPSILON {
+        return;
+    }
+    let (cos, sin) = (m[0][0] / scale, m[0][1] / scale);
+    let [rx, ry] = [0, 1].map(|i| ((hi[i] - lo[i]) * scale * 0.15).clamp(2., 14.));
+    let shade = ((hi[2] - lo[2]) * scale * 2.8).min(183.);
+    let radius = rx.max(ry);
+    let span = |c: f32| (c - radius).ceil().max(0.) as i32..=(c + radius).floor().min(SIDE as f32 - 1.) as i32;
+    for j in span(y) {
+        for i in span(x) {
+            let (dx, dy) = (i as f32 - x, j as f32 - y);
+            let u = (cos * dx + sin * dy) / rx;
+            let v = (cos * dy - sin * dx) / ry;
+            let weight = (1. - u * u - v * v).max(0.);
+            let a = &mut map[j as usize * SIDE + i as usize];
+            *a = (*a).max((shade * weight * weight) as u8);
+        }
     }
 }
 
@@ -585,6 +636,47 @@ mod tests {
         let mut ground = HeightField::default();
         ground.insert((0, 0), &[[height; LAND_GRID]; LAND_GRID]);
         ground
+    }
+
+    #[test]
+    fn grass_contact_follows_the_visible_layer_and_the_turn_of_the_stems() {
+        let mut raw = shaders::create_instance_raw([402., 402., 0.], [0.; 3], 1., 0., 0);
+        raw.lod_fade = 1.5;
+        let bounds = [[-32., -6., 0.], [32., 6., 62.]];
+        let mut map = vec![0; SIDE * SIDE];
+        let mut lawn = Lawn::default();
+        tuft(&mut map, [0.; 2], bounds, &raw, lawn);
+        assert!(map.iter().all(|&a| a == 0));
+        lawn.level = 1;
+        let middle = 100 * SIDE + 100;
+        map[middle] = 230; // Une pierre déjà là.
+        tuft(&mut map, [0.; 2], bounds, &raw, lawn);
+        assert_eq!(map[middle], 230);
+        assert!(map[middle + 1] > map[middle + 5] && map[middle + 5] > 0);
+        assert_eq!(map[middle + 5 * SIDE], 0);
+        let turn = [0., 0., std::f32::consts::FRAC_PI_2];
+        let mut rotated = shaders::create_instance_raw([402., 402., 0.], turn, 1., 0., 0);
+        rotated.lod_fade = raw.lod_fade;
+        map.fill(0);
+        tuft(&mut map, [0.; 2], bounds, &rotated, lawn);
+        assert!(map[middle + 5 * SIDE] > 0);
+        assert_eq!(map[middle + 5], 0);
+    }
+
+    #[test]
+    fn a_step_of_the_window_does_not_move_or_wrap_the_roots() {
+        let mut raw = shaders::create_instance_raw([-511., -83., 0.], [0.; 3], 1., 0., 0);
+        raw.lod_fade = 0.5;
+        let bounds = [[-20., -20., 0.], [20., 20., 50.]];
+        let mut left = vec![0; SIDE * SIDE];
+        let mut right = left.clone();
+        tuft(&mut left, [-1024., -512.], bounds, &raw, Lawn::default());
+        tuft(&mut right, [-512., -512.], bounds, &raw, Lawn::default());
+        assert!(right.iter().any(|&a| a > 0));
+        for (a, b) in left.chunks_exact(SIDE).zip(right.chunks_exact(SIDE)) {
+            assert_eq!(&a[128..], &b[..SIDE - 128]);
+            assert_eq!(b[SIDE - 1], 0);
+        }
     }
 
     #[test]
