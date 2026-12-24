@@ -22,14 +22,44 @@ pub(super) const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
 #[derive(Clone, Default)]
 pub struct HeightField {
     cells: Arc<HashMap<(i32, i32), Vec<f32>>>,
-    /// Matière Havok des quatre quadrants de chaque cellule : 0 = sud-ouest, 1 = sud-est,
-    /// 2 = nord-ouest, 3 = nord-est, comme `esm::Land::base_textures`.
-    ///
-    /// C'est ce qui décide du bruit des pas. La résolution est celle du quadrant — 2 048 unités,
-    /// une trentaine de mètres — parce que c'est celle de la texture *de base* du terrain. Les
-    /// couches peintes par-dessus, dont les routes, sont plus fines et ne sont pas prises en
-    /// compte : traverser du bitume s'entend donc encore comme de la terre battue.
-    materials: Arc<HashMap<(i32, i32), [u8; 4]>>,
+    materials: Arc<HashMap<(i32, i32), Soil>>,
+}
+
+#[derive(Clone)]
+struct Soil {
+    /// Matières Havok du sud-ouest au nord-est, comme `esm::Land::base_textures`.
+    base: [u8; 4],
+    layers: Vec<Paint>,
+}
+
+/// Rectangle de la couche réellement dessinée. Un octet par sommet, sans garder le maillage.
+#[derive(Clone)]
+struct Paint {
+    order: usize,
+    material: u8,
+    rect: [u8; 4],
+    alpha: Box<[u8]>,
+}
+
+impl Paint {
+    fn opacity(&self, x: f32, y: f32) -> f32 {
+        let [west, south, width, height] = self.rect.map(usize::from);
+        let (x, y) = (x - west as f32, y - south as f32);
+        if x < 0. || y < 0. || x > (width - 1) as f32 || y > (height - 1) as f32 {
+            return 0.;
+        }
+        let (c, r) = ((x as usize).min(width - 2), (y as usize).min(height - 2));
+        let (u, v) = (x - c as f32, y - r as f32);
+        let i = r * width + c;
+        let at = |j| f32::from(self.alpha[j]) / 255.;
+        // Même diagonale que le relief, y compris aux deux bords du rectangle.
+        let (se, nw) = (at(i + 1), at(i + width));
+        if u + v <= 1. {
+            at(i) * (1. - u - v) + se * u + nw * v
+        } else {
+            at(i + width + 1) * (u + v - 1.) + nw * (1. - u) + se * (1. - v)
+        }
+    }
 }
 
 impl HeightField {
@@ -40,17 +70,54 @@ impl HeightField {
 
     /// Enregistre la matière des quatre quadrants d'une cellule.
     pub fn set_materials(&mut self, grid: (i32, i32), materials: [u8; 4]) {
-        Arc::make_mut(&mut self.materials).insert(grid, materials);
+        Arc::make_mut(&mut self.materials).insert(grid, Soil { base: materials, layers: Vec::new() });
+    }
+
+    /// Une route peut traverser plusieurs quadrants. Elle garde son rang dans le bloc dessiné.
+    pub(crate) fn paint(&mut self, grid: (i32, i32), order: usize, material: u8, rect: [usize; 4], alpha: Box<[u8]>) {
+        let [x, y, w, h] = rect;
+        if !(2..=LAND_GRID).contains(&w) || !(2..=LAND_GRID).contains(&h)
+            || x > LAND_GRID - w || y > LAND_GRID - h || alpha.len() != w * h {
+            return;
+        }
+        let Some(soil) = Arc::make_mut(&mut self.materials).get_mut(&grid) else { return };
+        let i = soil.layers.partition_point(|layer| layer.order <= order);
+        soil.layers.insert(i, Paint { order, material, rect: rect.map(|v| v as u8), alpha });
     }
 
     /// Matière du sol sous `(x, y)`, ou `None` si la cellule n'en déclare pas.
     pub fn material_at(&self, x: f32, y: f32) -> Option<u8> {
         let cell = |v: f32| (v / CELL_SIZE).floor() as i32;
         let grid = (cell(x), cell(y));
-        let quadrants = self.materials.get(&grid)?;
-        // Moitié est ? bit 0. Moitié nord ? bit 1.
-        let half = |v: f32, origin: i32| usize::from(v - origin as f32 * CELL_SIZE >= CELL_SIZE / 2.0);
-        Some(quadrants[half(x, grid.0) + half(y, grid.1) * 2])
+        self.material_in(grid, x, y)
+    }
+
+    fn material_in(&self, grid: (i32, i32), x: f32, y: f32) -> Option<u8> {
+        let soil = self.materials.get(&grid)?;
+        let x = x - grid.0 as f32 * CELL_SIZE;
+        let y = y - grid.1 as f32 * CELL_SIZE;
+        let base = soil.base[usize::from(x >= CELL_SIZE / 2.) + usize::from(y >= CELL_SIZE / 2.) * 2];
+        if soil.layers.is_empty() {
+            return Some(base);
+        }
+        // Du dessus vers le fond, chaque couche prend sa part de ce qui reste visible.
+        // Plusieurs textures de sable comptent ensemble face à la terre du dessous.
+        let mut weights = [0.0f32; 256];
+        let mut best = base;
+        let mut left = 1.;
+        for layer in soil.layers.iter().rev() {
+            let share = left * layer.opacity(x / STEP, y / STEP);
+            left -= share;
+            let id = layer.material;
+            weights[id as usize] += share;
+            if weights[id as usize] > weights[best as usize] {
+                best = id;
+            }
+            if left <= 0. {
+                break;
+            }
+        }
+        Some(if weights[base as usize] + left > weights[best as usize] { base } else { best })
     }
 
     /// Hauteur d'un point de la grille, compté en carreaux depuis l'origine du monde.
@@ -113,7 +180,7 @@ impl HeightField {
                         && best.is_none_or(|hit| t < hit.0)
                     {
                         // Sans LTEX, la terre (Dirt) est aussi le repli du rendu.
-                        let material = self.material_at(sw[0], sw[1]).unwrap_or(2);
+                        let material = self.material_in(grid, origin[0] + t * dir[0], origin[1] + t * dir[1]).unwrap_or(2);
                         best = Some((t, face_normal(a, b, c, dir), Some(material)));
                     }
                 }
@@ -196,6 +263,40 @@ mod tests {
         let mut field = HeightField::default();
         field.insert(grid, &heights);
         field
+    }
+
+    #[test]
+    fn a_shot_and_a_step_meet_the_same_painted_road() {
+        let mut field = HeightField::default();
+        field.insert((-1, 0), &[[0.; LAND_GRID]; LAND_GRID]);
+        field.set_materials((-1, 0), [2; 4]);
+        // Seuls les deux coins de la diagonale sud-est / nord-ouest portent la route.
+        field.paint((-1, 0), 0, 19, [4, 3, 2, 2], Box::new([0, 255, 255, 0]));
+        for (fraction, expected) in [(0.1, 2), (0.3, 19), (0.5, 19), (0.7, 19), (0.9, 2)] {
+            let x = -CELL_SIZE + (4. + fraction) * STEP;
+            let y = (3. + fraction) * STEP;
+            assert_eq!(field.material_at(x, y), Some(expected));
+            // Un impact oblique doit interroger le point touché, pas le coin du triangle.
+            let hit = field.ray([x - 24., y, 32.], [0.6, 0., -0.8], 50.).unwrap();
+            assert_eq!(hit.2, Some(expected));
+        }
+    }
+
+    #[test]
+    fn repeated_materials_share_their_weight_in_drawing_order() {
+        let mut field = HeightField::default();
+        field.set_materials((0, 0), [2; 4]);
+        let rect = [0, 0, 2, 2];
+        // Deux voiles de sable à 40 % pèsent ensemble 64 %. L'un seul laisse la terre première.
+        field.paint((0, 0), 2, 18, rect, Box::new([102; 4]));
+        assert_eq!(field.material_at(12., 34.), Some(2));
+        field.paint((0, 0), 0, 18, rect, Box::new([102; 4]));
+        assert_eq!(field.material_at(12., 34.), Some(18));
+        field.paint((0, 0), 1, 19, rect, Box::new([255; 4]));
+        assert_eq!(field.material_at(12., 34.), Some(19));
+        field.paint((0, 0), 3, 4, rect, Box::new([160; 4]));
+        assert_eq!(field.material_at(12., 34.), Some(4));
+        assert_eq!(field.material_at(256., 50.), Some(2));
     }
 
     #[test]
