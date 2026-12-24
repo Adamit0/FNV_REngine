@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:01:26Z",
+ "at": "2026-12-24T20:06:08Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:06:08Z",
+   "Astra",
+   "test",
+   "Les rives du lac Mead sont identiques",
+   "Les matières et l’eau coïncident sur 245 050 points échantillonnés, dont 202 987 avec eau à proximité. La préparation médiane du sol au déplacement passe de 2,29 à 0,80 ms sur ce trajet. Dix autres parcours sont en vérification.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T20:05:55Z",
+   "Astra",
+   "fini",
+   "L’atelier répond sur les 88 fichiers contrôlés",
+   "Les 88 réponses du site public correspondent aux fichiers vérifiés, y compris les films courts prévus pour les appareils sans 3D.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:05:31Z",
+   "Astra",
+   "fini",
+   "Un journal animé et douze miniatures",
+   "Touchez un titre pour accéder à la source, un robot pour fixer son dernier point et l’objet central pour le voir de près en 3D. Le défilement se met en pause.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:02:40Z",
+   "Astra",
+   "fini",
+   "216 essais de géométrie",
+   "Les cadrages des personnages et des miniatures ont été contrôlés dans neuf formats, pour les douze sujets, de jour et de nuit. La fluidité sur téléphone physique reste à vérifier.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:01:26Z",
    "Astra",
