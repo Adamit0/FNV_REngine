@@ -3486,7 +3486,11 @@ pub fn load_world(
     let rigs = Rig::load(vfs).map(|rig| Rigs::load(Arc::new(rig), vfs, &people.skeletons));
     let posed = std::sync::atomic::AtomicUsize::new(0);
     let tints = face::SkinTints::new(by_model.keys().map(String::as_str));
-    let outcomes: Vec<Result<PreparedModel, (String, String)>> = by_model
+    // Deux feuilles ou deux surfaces à la même profondeur se départagent par l'ordre du dessin.
+    // Comme pour les blocs du sol, ne pas le faire dépendre de l'ordre d'une table de hachage.
+    let mut models: Vec<_> = by_model.into_iter().collect();
+    models.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let outcomes: Vec<Result<PreparedModel, (String, String)>> = models
         .into_par_iter()
         .map(|(model_path, placements)| {
             let read = face::read_model(vfs, &contents, &model_path, &tints)

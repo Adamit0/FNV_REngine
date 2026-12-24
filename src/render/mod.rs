@@ -161,7 +161,7 @@ fn pipeline_index(blend: BlendMode, two_sided: bool, writes_depth: bool) -> usiz
 /// le panneau du Prospector Saloon n'écrivant pas la profondeur, les **couches peintes du
 /// terrain**, dessinées après lui, repassaient par-dessus — on voyait la route et les cailloux à
 /// travers la planche, ce qui donnait exactement l'impression d'un panneau fantôme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
     /// Décor plein. Écrit la profondeur, aucun mélange.
     Solid,
@@ -317,6 +317,55 @@ impl FabricBuffer {
                 self.vertices[i].normal = n;
             },
         );
+    }
+}
+
+/// Deux feuilles à la même profondeur se départagent par l'ordre du dessin. L'adresse du jeu de
+/// textures permet de le reconnaître, mais change à chaque lancement. Numéroter les textures dans
+/// l'ordre de rencontre, indépendamment par lieu et par étage, avant de regrouper les lots.
+fn sort_groups<T>(groups: &mut [T], parts: impl Fn(&T) -> (u16, Layer, BlendMode, usize)) {
+    let key = |g: &T| {
+        let (place, layer, mode, texture) = parts(g);
+        let blend = match mode {
+            BlendMode::Opaque => 0u8,
+            BlendMode::Alpha => 1,
+            BlendMode::Additive => 2,
+        };
+        (place, layer, blend, texture)
+    };
+    let mut order = HashMap::new();
+    for g in groups.iter() {
+        let k = key(g);
+        if k.1.writes_depth() {
+            let next = order.len();
+            order.entry(k).or_insert(next);
+        }
+    }
+    groups.sort_by_cached_key(|g| {
+        let k = key(g);
+        (k.0, k.1, k.2, order.get(&k).copied().unwrap_or(0))
+    });
+}
+
+#[test]
+fn shared_textures_sort_by_first_use_in_each_place_regardless_of_address() {
+    for [a, b] in [[100, 500], [500, 100]] {
+        let mut groups = [
+            (1, a, 0), (0, b, 1), (0, a, 2), (1, b, 3), (0, b, 4), (1, a, 5),
+        ];
+        for _ in 0..2 {
+            sort_groups(&mut groups, |&(place, texture, _)| (place, Layer::Cutout, BlendMode::Opaque, texture));
+            assert_eq!(groups.map(|g| g.2), [1, 4, 2, 0, 5, 3]);
+        }
+    }
+}
+
+#[test]
+fn painted_layers_and_glass_keep_their_order_even_with_repeated_textures() {
+    for layer in [Layer::GroundDecal, Layer::Translucent] {
+        let mut groups = [(2, 0), (1, 1), (2, 2), (1, 3)];
+        sort_groups(&mut groups, |&(texture, _)| (0, layer, BlendMode::Alpha, texture));
+        assert_eq!(groups.map(|g| g.1), [0, 1, 2, 3]);
     }
 }
 
@@ -3400,19 +3449,7 @@ impl Renderer {
         // partagent la leur n'en demandent qu'un seul. Les translucides, eux, gardent l'ordre du
         // chargement — c'est lui qui décide quelle couche se peint par-dessus quelle autre, et le
         // tri est stable pour le préserver.
-        self.groups.sort_by_key(|g| {
-            let blend = match g.blend {
-                BlendMode::Opaque => 0u8,
-                BlendMode::Alpha => 1,
-                BlendMode::Additive => 2,
-            };
-            let texture = match g.layer.writes_depth() {
-                true => Arc::as_ptr(&g.texture) as usize,
-                false => 0,
-            };
-            // Une vue ne dessine qu'un lieu, même quand elle passe par une vitre.
-            (g.location, g.layer, blend, texture)
-        });
+        sort_groups(&mut self.groups, |g| (g.location, g.layer, g.blend, Arc::as_ptr(&g.texture) as usize));
 
         // Le tri vient de renuméroter les lots : l'index des corps rigides ne vaut plus rien et se
         // refait ici. C'est le seul endroit d'où il puisse l'être sans risque, puisque c'est le
