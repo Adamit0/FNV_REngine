@@ -71,8 +71,8 @@ struct Link {
 
 #[derive(Default)]
 pub(in crate::render) struct Loader {
-    /// Toutes les matières chargées qui peuvent s'affiner.
-    names: HashMap<String, Variant>,
+    /// Matières par couple couleur/relief, pour ne pas parcourir tout le décor à chaque envoi.
+    names: HashMap<Variant, Vec<String>>,
     live: HashMap<Variant, Resident>,
     /// La remplaçante de chaque version réduite, par son adresse, et l'inverse.
     shown: HashMap<usize, Arc<wgpu::BindGroup>>,
@@ -201,7 +201,10 @@ impl Loader {
         let color = material.diffuse;
         if !color.contains(':') && !super::is_interface(color) && !super::is_distant(color) {
             let (color, normal) = (color.to_owned(), material.normal.map(str::to_owned));
-            self.names.insert(key.to_owned(), Variant { color, threshold: material.threshold, normal });
+            let names = self.names.entry(Variant { color, threshold: material.threshold, normal }).or_default();
+            if !names.iter().any(|name| name == key) {
+                names.push(key.to_owned());
+            }
             self.dirty = true;
         }
     }
@@ -469,18 +472,18 @@ impl TextureManager {
         let Some(source) = &self.source else { return };
         (near.place, near.dirty, near.ranked) = (Some(place), false, Some(Instant::now()));
         let distances = near.distances(groups, eye, here);
-        let mut best: HashMap<&Variant, Proximity> = HashMap::new();
-        for (name, variant) in &near.names {
-            let Some(group) = self.cache.get(name) else { continue };
-            let found = distances.get(&address(group)).copied().unwrap_or(Proximity::FAR);
-            let best = best.entry(variant).or_insert(Proximity::FAR);
-            if found.compare(*best).is_lt() {
-                *best = found;
-            }
-        }
         // Le lointain n'a rien à demander, sauf à garder ce qu'il a déjà.
         let farthest = REACH * 2048. / self.base as f32;
-        let mut ranked: Vec<_> = best.into_iter().filter(|(v, p)| p.distance <= farthest || near.live.contains_key(v)).collect();
+        let mut ranked = Vec::new();
+        for (variant, names) in &near.names {
+            let closest = names.iter()
+                .filter_map(|name| self.cache.get(name))
+                .map(|group| distances.get(&address(group)).copied().unwrap_or(Proximity::FAR))
+                .min_by(|a, b| a.compare(*b));
+            if let Some(p) = closest && (p.distance <= farthest || near.live.contains_key(variant)) {
+                ranked.push((variant, p));
+            }
+        }
         ranked.sort_by(|a, b| a.1.compare(b.1).then_with(|| a.0.cmp(b.0)));
         let seen: Vec<Seen> = ranked
             .into_iter()
@@ -511,15 +514,15 @@ impl TextureManager {
 
     /// Donne une texture en place à toutes les matières qui la portent.
     fn bind_near(&mut self, device: &wgpu::Device, variant: &Variant) {
+        let Some(names) = self.near.names.get(variant) else { return };
         let Some(mut resident) = self.near.live.remove(variant) else { return };
-        let names: Vec<String> = self.near.names.iter().filter(|(_, v)| *v == variant).map(|(name, _)| name.clone()).collect();
         resident.bindings.retain(|name, (old, _)| self.cache.get(name).is_some_and(|now| Arc::ptr_eq(now, old)));
         for name in names {
-            if !resident.bindings.contains_key(&name)
-                && let Some(old) = self.get(&name)
+            if !resident.bindings.contains_key(name)
+                && let Some(old) = self.get(name)
             {
-                let new = self.dress(device, &name, &resident.sharp.color, resident.sharp.normal.as_ref());
-                resident.bindings.insert(name, (old, new));
+                let new = self.dress(device, name, &resident.sharp.color, resident.sharp.normal.as_ref());
+                resident.bindings.insert(name.clone(), (old, new));
             }
         }
         self.near.live.insert(variant.clone(), resident);
@@ -559,7 +562,7 @@ mod tests {
         let offered = |key: &str| {
             let mut loader = Loader::default();
             loader.offer(key);
-            loader.names.into_values().next()
+            loader.names.into_keys().next()
         };
         for key in [r"textures\menus\a.dds", "Fonts/A.dds", "ui:mod.dds", "visage:1.dds", r"textures\landscape\lod\a.dds", r"textures\effects\feu.dds", "Sky/nuage.dds"] {
             assert_eq!(offered(key), None, "{key}");
@@ -567,6 +570,21 @@ mod tests {
         let skin = offered(r"textures\characters\ghoul\tete.dds|tete_n.dds").unwrap();
         assert_eq!(skin.normal.as_deref(), Some("tete_n.dds"));
         assert_eq!(offered("feuille.dds|f_n.dds|||128").unwrap().threshold, 128);
+    }
+
+    #[test]
+    fn materials_with_different_reflections_share_one_request_but_keep_their_names() {
+        let mut loader = Loader::default();
+        let plain = "vitre.dds|bosses.dds|||63";
+        let shiny = "vitre.dds|bosses.dds|reflet.dds|masque.dds|63|lueur.dds";
+        for key in [plain, shiny, plain, "vitre.dds|bosses.dds|||95", "vitre.dds|lisse.dds|||63"] {
+            loader.offer(key);
+        }
+        let window = Variant { color: "vitre.dds".into(), normal: Some("bosses.dds".into()), threshold: 63 };
+        assert_eq!(loader.names[&window], [plain, shiny]);
+        assert_eq!(loader.names.len(), 3);
+        loader.clear();
+        assert!(loader.names.is_empty());
     }
 
     #[test]
