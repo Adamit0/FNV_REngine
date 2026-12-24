@@ -814,20 +814,18 @@ fn bilinear<const N: usize>(w: u32, h: u32, u: f32, v: f32, at: impl Fn(u32, u32
 
 /// Monte la chaîne de mips d'une image RGBA carrée et la compresse en BC1 si le GPU le permet.
 fn pack(level0: Vec<u8>, size: u32, supports_bc: bool) -> PreparedTexture {
-    if !supports_bc {
-        return PreparedTexture::Rgba8 { width: size, height: size, pixels: level0 };
-    }
+    let format = if supports_bc { DdsFormat::Bc1 } else { DdsFormat::Rgba8 };
     let mut levels = Vec::new();
     let (mut pixels, mut side) = (level0, size);
     loop {
-        levels.push((side, side, encode_bc1(&pixels, side)));
-        if side <= 4 {
-            break;
-        }
-        pixels = halve(&pixels, side);
+        let next = (side > 4).then(|| halve(&pixels, side));
+        let bytes = if supports_bc { encode_bc1(&pixels, side) } else { pixels };
+        levels.push((side, side, bytes));
+        let Some(smaller) = next else { break };
+        pixels = smaller;
         side /= 2;
     }
-    PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Bc1, levels, false))
+    PreparedTexture::Dds(DdsImage::from_levels(format, levels, false))
 }
 
 /// Moyenne chaque carré de quatre texels.
@@ -1356,6 +1354,16 @@ mod tests {
             for c in 0..3 {
                 assert!((decoded[c] - original[c] as f32).abs() <= 12.0, "texel {n} canal {c}");
             }
+        }
+    }
+
+    #[test]
+    fn composed_skin_keeps_its_opaque_levels_without_bc() {
+        for bc in [false, true] {
+            let PreparedTexture::Dds(img) = pack(vec![255; 8 * 8 * 4], 8, bc) else { panic!() };
+            assert!(!img.has_alpha);
+            assert_eq!(img.mip_count(), 2);
+            assert_eq!(img.mip(1).unwrap().2.len(), if bc { 8 } else { 64 });
         }
     }
 }

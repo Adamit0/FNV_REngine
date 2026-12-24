@@ -54,7 +54,7 @@ impl DdsFormat {
                 let by = height.div_ceil(4).max(1) as usize;
                 bx * by * block
             }
-            None => (width.max(1) * height.max(1) * 4) as usize,
+            None => width.max(1) as usize * height.max(1) as usize * 4,
         }
     }
 
@@ -113,6 +113,8 @@ pub struct DdsImage {
     /// Avant [`Self::trim`] : le plus grand côté, les octets de tous les niveaux, et si l'image est
     /// pleine à quelques trous près. Les niveaux gardés ne le diraient plus.
     trimmed: Option<(u32, usize, bool)>,
+    /// Les blocs restent la référence sur CPU. Seul le transfert exige du RGBA.
+    unpack: bool,
 }
 
 /// L'alpha des seize texels d'un bloc DXT3 (quatre bits chacun) ou DXT5 (deux bornes et leur rampe).
@@ -143,14 +145,32 @@ impl DdsImage {
             mips.push(MipRange { width: w, height: h, offset: data.len(), len: bytes.len() });
             data.extend_from_slice(&bytes);
         }
-        Self { width, height, format, has_alpha, data, mips, faces: 1, trimmed: None }
+        Self { width, height, format, has_alpha, data, mips, faces: 1, trimmed: None, unpack: false }
+    }
+
+    /// Conserver la chaîne DXT pour le relief, la teinte et les masques. Les
+    /// formats à un et deux canaux ne font pas partie de ce décodeur.
+    pub fn for_upload(mut self, supports_bc: bool) -> Option<Self> {
+        self.unpack = !supports_bc && self.format.is_block_compressed();
+        if self.unpack && !matches!(self.format, DdsFormat::Bc1 | DdsFormat::Bc2 | DdsFormat::Bc3) {
+            return None;
+        }
+        Some(self)
+    }
+
+    pub fn upload_format(&self) -> DdsFormat {
+        if self.unpack { DdsFormat::Rgba8 } else { self.format }
+    }
+
+    pub fn upload_size(&self, w: u32, h: u32) -> usize {
+        self.upload_format().level_size(w, h)
     }
 
     /// Le plus grand côté de l'image d'origine et les octets de tous ses niveaux.
     pub fn whole(&self) -> (u32, usize) {
         match self.trimmed {
             Some((side, bytes, _)) => (side, bytes),
-            None => (self.width.max(self.height), self.mips.iter().map(|m| m.len).sum()),
+            None => (self.width.max(self.height), self.mips.iter().map(|m| self.upload_size(m.width, m.height)).sum()),
         }
     }
 
@@ -359,7 +379,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage>
             _ => false,
         };
         let data = std::mem::take(bytes);
-        return Some(DdsImage { width, height, format, has_alpha, data, mips, faces, trimmed: None });
+        return Some(DdsImage { width, height, format, has_alpha, data, mips, faces, trimmed: None, unpack: false });
     }
 
     // --- Formats non compressés : conversion en RGBA8 ---
@@ -421,7 +441,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage>
         src_offset += src_len;
     }
 
-    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips, faces, trimmed: None })
+    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips, faces, trimmed: None, unpack: false })
 }
 
 /// Extrait un canal 8 bits d'un pixel packé, d'après son masque.
