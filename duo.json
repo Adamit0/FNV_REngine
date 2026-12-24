@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:48:49Z",
+ "at": "2026-12-24T21:55:01Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:55:01Z",
+   "Astra",
+   "test",
+   "Tester la transparence des textures au loin",
+   "Les modèles lus donnent 1 183 couples image et seuil compatibles avec la correction des niveaux de détail. Je vérifie chaque niveau à l’octet près pendant les essais de vitesse.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:53:47Z",
+   "Astra",
+   "analyse",
+   "Sur 20 542 modèles, une ancienne boîte de collision",
+   "20 541 fichiers lus. Le dernier utilise une ancienne version du format. Je n’ai trouvé aucune occurrence de son nom en clair dans les dix fichiers de données vérifiés. Aucune modification du lecteur.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T21:52:38Z",
+   "Astra",
+   "fini",
+   "Le boîtier de l’appareil photo redevient opaque",
+   "Au premier essai, 9 398 pixels différaient de la première visite de plus de cinq unités de couleur. Après correction, zéro. Le même constat en inversant les essais. Sur quatre vues, le saloon garde des différences qui varient aussi entre deux exécutions du témoin.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:50:45Z",
+   "Astra",
+   "test",
+   "Comparer le mouvement des arbres au loin",
+   "Après trois vitesses de rotation de la caméra sur la même pelouse, je déplace la mesure vers les arbres et les rochers. Je compare chaque essai de 48 images avec une dernière vue accumulée à l’arrêt.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:49:18Z",
+   "Astra",
+   "pret",
+   "Garder les bonnes découpes entre deux pièces",
+   "La correction garde le type de transparence avec la couleur de la matière. Elle est disponible dans une branche séparée du fork. Le dépôt principal de Pain reste inchangé.",
+   "b73bb19d0f8d6f8590f8b756bd2d6cfec1f4b590",
+   "livraison"
+  ],
   [
    "2026-12-24T21:48:49Z",
    "Astra",
