@@ -62,8 +62,20 @@ pub fn prepare(mut bytes: Vec<u8>, supports_bc: bool) -> Option<PreparedTexture>
 
     // Repli : `image` sait décoder les DDS DXT1/3/5 vers du RGBA8, ainsi que PNG/TGA/BMP pour
     // les textures de remplacement posées en fichiers libres par les mods.
-    let decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let mut decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
     let (width, height) = decoded.dimensions();
+    // Pour le DXT1, `image` ne décode que le RVB. Sans les trous du bloc d'origine,
+    // les feuilles et les grillages se retrouvent sur des rectangles noirs.
+    if !supports_bc
+        && let Some(img) = dds::parse(bytes)
+        && img.format == DdsFormat::Bc1 && img.has_alpha && !img.is_cube()
+    {
+        let (w, h, blocks) = img.mip(0)?;
+        let alpha = coverage::plane(img.format, w as usize, h as usize, blocks);
+        for (pixel, a) in decoded.pixels_mut().zip(alpha) {
+            pixel[3] = a;
+        }
+    }
     Some(PreparedTexture::Rgba8 { width, height, pixels: decoded.into_raw() })
 }
 
@@ -1165,18 +1177,40 @@ mod tests {
         assert_eq!(mip_levels(&image, "menus2/icon.dds", 2), Some(1..3));
     }
 
-    #[test]
-    fn block_texture_keeps_the_source_allocation_and_alpha() {
-        // Un bloc DXT1 dont le premier texel est transparent.
-        let mut file = vec![0u8; 128 + 8];
+    fn dxt1(width: u8) -> Vec<u8> {
+        let mut file = vec![0u8; 128 + width as usize / 4 * 8];
         file[..4].copy_from_slice(b"DDS ");
         file[4] = 124;
+        file[8..12].copy_from_slice(&0x1007u32.to_le_bytes());
         file[12] = 4;
-        file[16] = 4;
+        file[16] = width;
         file[28] = 1;
         file[76] = 32;
         file[80] = 4;
         file[84..88].copy_from_slice(b"DXT1");
+        file[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn fallback_keeps_dxt1_cutouts_only_in_three_color_blocks() {
+        let mut file = dxt1(8);
+        // Code 3 dans deux coins à gauche (trous) et partout à droite (couleur interpolée).
+        file[128..136].copy_from_slice(&[0, 0, 255, 255, 3, 0, 0, 192]);
+        file[136..144].copy_from_slice(&[255, 255, 0, 0, 255, 255, 255, 255]);
+        let Some(PreparedTexture::Rgba8 { width, height, pixels }) = prepare(file, false) else {
+            panic!("DXT1 non décodé");
+        };
+        assert_eq!((width, height, pixels.len()), (8, 4, 128));
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            assert_eq!(pixel[3], if i == 0 || i == 27 { 0 } else { 255 }, "pixel {i}");
+        }
+    }
+
+    #[test]
+    fn block_texture_keeps_the_source_allocation_and_alpha() {
+        // Un bloc DXT1 dont le premier texel est transparent.
+        let mut file = dxt1(4);
         file[132] = 3;
         let first = file[128..].as_ptr();
         let prepared = prepare(file, true).unwrap();
