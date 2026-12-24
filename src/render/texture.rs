@@ -14,7 +14,7 @@
 //!    uploadées qu'une fois par modèle.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
 use crate::formats::dds::{self, DdsFormat};
 
@@ -876,6 +876,15 @@ fn is_distant(path: &str) -> bool {
 /// Le bruit d'une eau, sous une clé à part : le même fichier peut servir d'image ordinaire.
 const WATER_PREFIX: &str = "water|";
 
+// Les canaux sRGB arrivent sur 5 ou 6 bits (DXT) ou 8 bits (RGBA).
+// Convertir chaque valeur possible une seule fois, sans arrondir le RGB565 sur 8 bits.
+fn linear_table<const N: usize>() -> [f32; N] {
+    std::array::from_fn(|i| {
+        let v = i as f32 / (N - 1) as f32;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    })
+}
+
 /// La couleur moyenne d'une image, en linéaire.
 ///
 /// Un des derniers niveaux a déjà fait la moyenne : soixante-quatre blocs y suffisent. Des formats
@@ -883,19 +892,21 @@ const WATER_PREFIX: &str = "water|";
 /// moyenne à quelques pour cent près.
 fn average(prepared: &PreparedTexture) -> Option<[f32; 3]> {
     const SAMPLES: usize = 64;
-    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    static RGBA: LazyLock<[f32; 256]> = LazyLock::new(linear_table);
+    static DXT: LazyLock<([f32; 32], [f32; 64])> = LazyLock::new(|| (linear_table(), linear_table()));
     let mut sum = [0.0f32; 3];
     let mut count = 0.0f32;
     let mut take = |rgb: [f32; 3]| {
         for (total, value) in sum.iter_mut().zip(rgb) {
-            *total += linear(value);
+            *total += value;
         }
         count += 1.0;
     };
     let raw = |data: &[u8], take: &mut dyn FnMut([f32; 3])| {
+        let table = &*RGBA;
         let texels = data.len() / 4;
         for i in (0..texels).step_by((texels / SAMPLES).max(1)) {
-            take(std::array::from_fn(|c| f32::from(data[4 * i + c]) / 255.0));
+            take(std::array::from_fn(|c| table[usize::from(data[4 * i + c])]));
         }
     };
     match prepared {
@@ -909,13 +920,14 @@ fn average(prepared: &PreparedTexture) -> Option<[f32; 3]> {
             if !img.format.is_block_compressed() {
                 raw(data, &mut take);
             } else {
+                let (rb, g) = &*DXT;
                 let (size, at) = if img.format == DdsFormat::Bc1 { (8, 0) } else { (16, 8) };
                 let blocks = data.len() / size;
                 for i in (0..blocks).step_by((blocks / SAMPLES).max(1)) {
                     for end in 0..2 {
                         let from = i * size + at + 2 * end;
-                        let c = u16::from_le_bytes([data[from], data[from + 1]]);
-                        take([f32::from(c >> 11) / 31.0, f32::from(c >> 5 & 63) / 63.0, f32::from(c & 31) / 31.0]);
+                        let c = usize::from(u16::from_le_bytes([data[from], data[from + 1]]));
+                        take([rb[c >> 11], g[c >> 5 & 63], rb[c & 31]]);
                     }
                 }
             }
@@ -1062,6 +1074,26 @@ fn material_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn average_linearizes_native_channels_before_mixing() {
+        let convert = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        // Une extrémité noire, l'autre avec un vert sur 6 bits. Ne pas passer par du RGBA8.
+        let endpoint = (1u16 << 11 | 41 << 5 | 17).to_le_bytes();
+        let expected = [1.0 / 31.0, 41.0 / 63.0, 17.0 / 31.0].map(|v| convert(v) * 0.5);
+        for fmt in [DdsFormat::Bc1, DdsFormat::Bc2, DdsFormat::Bc3] {
+            let mut data = vec![0; fmt.bytes_per_row(4) as usize];
+            let start = data.len() - 8;
+            data[start..start + 2].copy_from_slice(&endpoint);
+            let image = dds::DdsImage::from_levels(fmt, vec![(4, 4, data)], false);
+            let actual = average(&PreparedTexture::Dds(image)).unwrap();
+            assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-7));
+        }
+        let pixels = vec![10, 11, 128, 255, 255, 0, 0, 0];
+        let actual = average(&PreparedTexture::Rgba8 { width: 2, height: 1, pixels }).unwrap();
+        let expected = [(convert(10.0 / 255.0) + 1.0) * 0.5, convert(11.0 / 255.0) * 0.5, convert(128.0 / 255.0) * 0.5];
+        assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-7));
+    }
 
     #[test]
     fn only_menu_images_keep_their_sampling_and_quality() {
