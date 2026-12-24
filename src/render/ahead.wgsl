@@ -22,5 +22,6 @@ fn fs_ahead(in: VertexOutput) {
     }
     let base = textureSampleGrad(t_diffuse, s_diffuse, in.uv, ddx, ddy);
     let hold = select(in.color.a, 1.0, (in.flags & FLAG_SWAY) != 0u);
-    if (base.a * hold < in.alpha_threshold) { discard; }
+    let least = hold_at(in.flags, in.alpha_threshold, in.clip_position.xy, distance(in.world_position, frame.camera_pos.xyz));
+    if (base.a * hold < least) { discard; }
 }

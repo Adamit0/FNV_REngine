@@ -109,7 +109,7 @@ fn smoke_light(world: vec3<f32>, way: vec3<f32>, star: vec3<f32>, color: vec3<f3
     let power = frame.sun_direction.w * sun_seen + 0.6 * frame.sunlight.w * moon_seen;
     let d = 1.3025 - 1.1 * dot(way, star);
     let phase = 0.50 + 0.42 * 0.6975 / (d * sqrt(d));
-    let lamps = local_lights(world, vec3<f32>(0.0), -way, -way, 0.0, Skin(color, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(color));
+    let lamps = local_lights(world, vec3<f32>(0.0), -way, -way, 0.0, Skin(color, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0), no_matter(color));
     let sky = frame.ambient.rgb * (share.y * frame.dusk.w * (1.0 - 0.35 * frame.horizon.w));
     let sun = frame.sunlight.rgb * (share.x * phase * power * SUN_GAIN * frame.dusk.w * sun_shadow(world, star));
     let beyond = frame.haze.w * smoothstep(4096.0, 16384.0, far);

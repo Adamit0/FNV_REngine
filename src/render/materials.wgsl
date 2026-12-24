@@ -37,7 +37,9 @@ fn matter_kind(flags: u32) -> u32 {
 fn surface_matter(flags: u32, albedo: vec3<f32>, mask: f32, spread: f32) -> Matter {
     let kind = matter_kind(flags);
     if (kind == KIND_MATTE) { return no_matter(albedo); }
-    let level = clamp(mask * 3.57, 0.0, 1.0);
+    // Le masque d'une chevelure vaut 0,37 en moyenne, le triple des autres : à la même échelle il
+    // plafonnait partout, et le reflet se figeait en plaques.
+    let level = clamp(mask * select(3.57, 1.15, kind == KIND_HAIR), 0.0, 1.0);
     let rough = clamp(f32((flags >> 20u) & 63u) / 63.0 + 0.14 * (0.5 - level), 0.08, 1.0);
     // La rouille et la peinture ont un masque sombre, la tôle nue un masque clair.
     let bare = smoothstep(0.05, 0.34, mask);
@@ -53,7 +55,7 @@ fn surface_matter(flags: u32, albedo: vec3<f32>, mask: f32, spread: f32) -> Matt
     // pas de vernis. Un cuir ou un plastique noirs, eux, ont un masque clair.
     let lum = luminance(albedo);
     let clean = mix(0.35, 1.0, max(smoothstep(0.0, 0.10, lum), smoothstep(0.14, 0.45, mask)));
-    let shine = 0.06 * level * clean;
+    let shine = select(0.06 * clean, 0.052, kind == KIND_HAIR) * level;
     m.f0 = mix(vec3<f32>(shine), tint, metal);
     // Les textures sont peintes avec leur reflet mat dedans : le rendre à part sans l'en
     // retirer éclaircissait la Mojave de 10 à 14 %. Il se déplace, il ne s'ajoute pas.
@@ -136,7 +138,27 @@ fn hair_glint(m: Matter, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> vec3
     let sharp = pow(max(1.0 - first * first, 0.0), 40.0);
     let broad = pow(max(1.0 - second * second, 0.0), 9.0);
     let facing = clamp(dot(n, light) * 0.8 + 0.2, 0.0, 1.0);
-    return (m.f0 * (1.6 * sharp) + m.albedo * (0.35 * broad * min(m.f0.g * 25.0, 1.0))) * facing;
+    let bounced = (m.f0 * (1.6 * sharp) + m.albedo * (0.35 * broad * min(m.f0.g * 25.0, 1.0))) * facing;
+    // À contre-jour, les mèches du bord s'allument : la lumière les traverse, et en ressort teintée.
+    let behind = max(-dot(eye, light), 0.0);
+    let b2 = behind * behind;
+    let edge = 1.0 - abs(dot(n, eye));
+    return bounced + m.albedo * (1.5 * b2 * b2 * b2 * edge * edge);
+}
+
+// La lisière d'une chevelure : la texture y peint des cheveux de plus en plus rares, qu'un seuil unique
+// tranchait net, comme le bord d'une perruque. Un seuil propre à chaque pixel, qui change d'une image à
+// l'autre, les laisse à moitié présents ; l'anticrénelage temporel en fait la moyenne.
+fn hold_at(flags: u32, threshold: f32, place: vec2<f32>, distance: f32) -> f32 {
+    if (frame.temporal.w == 0.0 || threshold <= 0.0 || matter_kind(flags) != KIND_HAIR) { return threshold; }
+    let near = 1.0 - smoothstep(70.0, 220.0, distance);
+    return mix(threshold, mix(0.12, 0.66, dither_threshold(place)), near);
+}
+
+// Les mèches enveloppent : la lumière passe de l'une à l'autre au-delà de l'arête.
+fn hair_diffuse(cosine: f32) -> f32 {
+    let wrapped = max((cosine + 0.3) / 1.3, 0.0);
+    return wrapped * (0.5 + 0.5 * wrapped);
 }
 
 // Un corps rugueux renvoie la lumière vers sa source : le désert paraît plus

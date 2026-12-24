@@ -1083,7 +1083,8 @@ fn local_lights(world_position: vec3<f32>, geometric: vec3<f32>, n: vec3<f32>, e
         var radiance = frame.light_color[i].rgb * pow(falloff, frame.light_color[i].w);
         var shadow = vec2<f32>(1.0, 0.0);
         // Sous un millième, l'ombre ne se verrait pas : c'est le bord de la portée d'une lampe.
-        if (shaded && (lambert > 0.0 || skin.quality > 0.0) && max(radiance.r, max(radiance.g, radiance.b)) > 0.001) {
+        // Une mèche brille encore quand la lampe est derrière elle : son ombre se demande toujours.
+        if (shaded && (lambert > 0.0 || skin.quality > 0.0 || matter.kind == KIND_HAIR) && max(radiance.r, max(radiance.g, radiance.b)) > 0.001) {
             shadow = lamp_shadow(i, world_position, geometric);
             if (shadow.x <= 0.0) { continue; }
         }
@@ -1476,7 +1477,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
 
     // Test alpha : feuillages, grillages, panneaux ajourés. Le rejet doit venir avant tout
     // calcul d'éclairage pour ne pas payer inutilement.
-    if (in.alpha_threshold > 0.0 && base.a < in.alpha_threshold) {
+    let least = hold_at(in.flags, in.alpha_threshold, in.clip_position.xy, distance(in.world_position, frame.camera_pos.xyz));
+    if (in.alpha_threshold > 0.0 && base.a < least) {
         discard;
     }
 
@@ -1507,7 +1509,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let sun_seen = clamp(frame.sun_direction.z * 5.0 + 0.5, 0.0, 1.0);
         let moon_seen = clamp(frame.moon.z * 5.0 + 0.5, 0.0, 1.0);
         let direct = (0.5 + glow) * frame.sun_direction.w * sun_seen + 0.5 * frame.sunlight.w * moon_seen;
-        let lamps = local_lights(in.world_position, vec3<f32>(0.0), -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0), no_matter(base.rgb));
+        let lamps = local_lights(in.world_position, vec3<f32>(0.0), -toward, -toward, 0.0, Skin(base.rgb, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0), no_matter(base.rgb));
         // Une fumée se voit devant le ciel et ne peut pas l'éclipser. À 19 h 40 l'ambiance du
         // jeu vaut encore 0,9 fois celle de 19 h, quand son horizon a perdu les trois quarts de
         // sa clarté : les volutes de Primm y brillaient comme des néons.
@@ -1523,6 +1525,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         var n = geometric;
         var gloss = 0.0;
         var normal_alpha = 0.0;
+        let units = (length(px) + length(py)) / max(length(rawx) + length(rawy), 1e-8);
+        let grain = skin_grain(in.flags, in.uv, ddx, ddy, distance(frame.camera_pos.xyz, in.world_position), units);
         // Longueur de la normale filtrée : elle raccourcit quand le relief se disperse.
         var evenness = 1.0;
         var n_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
@@ -1533,7 +1537,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             n = normalize(mix(geometric, surface.xyz, 0.55 * relief));
         } else if (has_normal && !is_ground) {
             let texel = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy);
-            let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
+            let pores = vec4<f32>(-0.5 * grain.slope, 0.0, 0.0);
+            let surface = mapped_surface(geometric, px, py, ddx, ddy, texel + pores);
             n = surface.xyz;
             n_texel = texel;
             normal_alpha = texel.a;
@@ -1620,7 +1625,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let shade = sun_shadow(seen_from, geometric * lee) * hollow.sun;
         let eye = normalize(frame.camera_pos.xyz - in.world_position);
         let curve = sqrt((dot(nx,nx) + dot(ny,ny)) / max(dot(px,px) + dot(py,py), 1e-8));
-        let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss);
+        let skin = skin_material(in.flags, in.uv, base.rgb, distance(frame.camera_pos.xyz, in.world_position), curve, gloss, grain);
         var spec_mask = normal_alpha;
         if (all(textureDimensions(t_mask, 0) == vec2<u32>(1u)) && textureLoad(t_mask, vec2<i32>(0), 0).a > 0.5) {
             // Carte sans masque : la réflectance ordinaire, partout la même.
@@ -1632,7 +1637,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         if (matter.kind == KIND_HAIR) {
             // Les cartes de cheveux suivent la mèche dans leur axe vertical.
             let along = cross(py, n) * ddx.y + cross(n, px) * ddy.y;
-            matter.strand = along * inverseSqrt(max(dot(along, along), 1e-20));
+            // Chaque mèche peinte penche un peu à sa façon : le reflet se brise au lieu de faire un bandeau.
+            let lean = 0.45 * (clamp(luminance(tex_color.rgb) * 2.2, 0.0, 1.0) - 0.45);
+            matter.strand = along * inverseSqrt(max(dot(along, along), 1e-20)) + n * lean;
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
@@ -1661,7 +1668,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
                 direct += (pow(through, 5.0) * frame.sun_direction.w * smoothstep(-0.02, 0.08, frame.sun_direction.z)
                     + pow(by_moon, 5.0) * frame.sunlight.w) * vec3<f32>(0.78, 0.74, 0.26);
             } else {
-                direct = vec3<f32>(sun * rough_diffuse(rough, n, eye, frame.sun_direction.xyz) + moon);
+                if (matter.kind == KIND_HAIR) {
+                    direct = vec3<f32>(hair_diffuse(dot(n, frame.sun_direction.xyz)) * frame.sun_direction.w
+                        + hair_diffuse(dot(n, frame.moon.xyz)) * frame.sunlight.w);
+                } else {
+                    direct = vec3<f32>(sun * rough_diffuse(rough, n, eye, frame.sun_direction.xyz) + moon);
+                }
             }
         }
         if (skin.quality > 0.0) {
@@ -1715,7 +1727,14 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             }
         } else if (skin.quality > 0.0) {
             let spec = skin_highlight(skin, n, eye, frame.sun_direction.xyz) * frame.sun_direction.w;
-            let highlight_rgb = lamps.specular + frame.sunlight.rgb * (spec * shade * SUN_GAIN);
+            let nv = clamp(dot(n, eye), 0.0, 1.0);
+            // Le duvet accroche la lumière sur le contour d'une joue.
+            let rim = 1.0 - nv;
+            lit *= 1.0 + 0.14 * rim * rim * rim * skin.scatter;
+            ambient_term *= 1.0 + 0.14 * rim * rim * rim * skin.scatter;
+            let veil = select(vec3<f32>(0.0), received(around_here, reflect(-eye, n)) * (skin_veil(skin, nv) * rock_ao), skin.quality >= 2.0);
+            ambient_term += veil;
+            let highlight_rgb = veil + lamps.specular + frame.sunlight.rgb * (spec * shade * SUN_GAIN);
             // Seule la peau opaque remplace l'alpha HDR par un marqueur négatif.
             // La composition l'efface. Protéger les reflets des prises voisines.
             if (skin.quality > 2.0) {

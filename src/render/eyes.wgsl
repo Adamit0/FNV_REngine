@@ -49,8 +49,12 @@ fn human_eye(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
     let pupil_mask = smoothstep(aperture - edge, aperture + edge, radius);
     let ring = mix(vec3<f32>(0.0014), pigment * (2.65 * limbus), pupil_mask);
     let iris_mask = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
-    let layer = mix(texel * 1.12, ring, iris_mask);
-    return Cornea(mix(texel, layer, detail), curved, detail * (0.32 + 0.68 * iris_mask));
+    // La paupière et ses cils ombrent le haut du globe, et les coins s'enfoncent dans l'orbite. Le modèle n'a
+    // ni l'un ni les autres : le blanc de l'œil luisait d'un bord à l'autre, comme une bille.
+    let lid = 1.0 - 0.52 * (1.0 - smoothstep(-1.15, -0.35, iris.y));
+    let corner = 1.0 - 0.45 * smoothstep(1.25, 2.3, abs(iris.x));
+    let layer = mix(texel * vec3<f32>(1.04, 0.99, 0.95) * corner, ring, iris_mask) * lid;
+    return Cornea(mix(texel, layer, detail), curved, detail * (0.32 + 0.68 * iris_mask) * lid);
 }
 
 // Deux lobes, un reflet net et son halo. Ne pas ajouter de point blanc

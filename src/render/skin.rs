@@ -70,6 +70,43 @@ impl Complexion {
     }
 }
 
+/// Ce que couvre l'image du grain, en unités : six centimètres.
+pub(super) const GRAIN: f32 = 4.4;
+/// Mailles du grain par côté : un peu plus d'un millimètre chacune, l'écart des pores d'une joue.
+const CELLS: i32 = 52;
+
+/// Le grain de la peau, que les textures du jeu n'ont pas : de fins sillons qui dessinent des mailles, et un
+/// pore au creux de certaines. Hauteurs en unités, et un ton par plaque.
+///
+/// Il partage le tableau d'images du sol : une couche de plus ne coûte aucune liaison nouvelle.
+pub(super) fn grain(side: usize) -> (Vec<f32>, Vec<f32>) {
+    use super::soil::{noise, random};
+    let size = side as f32 / CELLS as f32;
+    (0..side * side).map(|i| {
+        let (px, py) = (i % side, i / side);
+        let (x, y) = (px as f32 / size, py as f32 / size);
+        let (cx, cy) = (x as i32, y as i32);
+        let (mut first, mut second, mut own) = (f32::MAX, f32::MAX, 0.0);
+        for (dx, dy) in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))) {
+            let cell = [(cx + dx).rem_euclid(CELLS), (cy + dy).rem_euclid(CELLS)];
+            let at = [cx + dx, cy + dy];
+            let centre: [f32; 2] = std::array::from_fn(|a| at[a] as f32 + 0.12 + 0.76 * random(cell[0], cell[1], 90 + a as u32));
+            let far = (centre[0] - x).hypot(centre[1] - y);
+            if far < first {
+                (second, first, own) = (first, far, random(cell[0], cell[1], 95));
+            } else {
+                second = second.min(far);
+            }
+        }
+        let furrow = 1.0 - ((second - first) / 0.26).clamp(0.0, 1.0);
+        // Deux mailles sur trois ont un pore, plus ou moins ouvert.
+        let open = ((own - 0.33) / 0.67).max(0.0);
+        let pore = (-(first / 0.24).powi(2)).exp() * open;
+        let swell = noise(px, py, 11, 96) + 0.5 * noise(px, py, 29, 97);
+        (0.012 * swell - 0.007 * furrow * furrow - 0.024 * pore, 0.6 * noise(px, py, 7, 98) + 0.4 * noise(px, py, 19, 99))
+    }).unzip()
+}
+
 // Intégration de l'éclairage autour d'une surface courbe. Pour chaque angle
 // d'incidence et courbure, convoluer le cosinus éclairé avec trois gaussiennes.
 // Le rouge diffuse plus loin que le vert et le bleu. Profil artistique en RGB,
@@ -132,6 +169,20 @@ pub(super) fn lookup(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Il se répète sans couture, reste peu profond, et garde des pores distincts.
+    #[test]
+    fn the_grain_tiles_and_stays_shallow() {
+        const SIDE: usize = 256;
+        let (heights, tones) = grain(SIDE);
+        let step = |a: usize, b: usize| (heights[a] - heights[b]).abs();
+        let inside = (0..SIDE * SIDE).filter(|i| i % SIDE > 0).map(|i| step(i, i - 1)).fold(0.0, f32::max);
+        let across = (0..SIDE).map(|y| step(y * SIDE, y * SIDE + SIDE - 1)).fold(0.0, f32::max);
+        assert!(across <= inside, "couture : {across} contre {inside}");
+        let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!((0.02..0.06).contains(&(high - low)), "{low} à {high}");
+        assert!(tones.iter().all(|t| (0.0..=1.0).contains(t)));
+    }
     use crate::formats::nif::{BlendMode, NifMaterial};
     use crate::render::world::material_flags;
 

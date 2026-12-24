@@ -45,6 +45,8 @@ const DRY: f32 = -1.0e6;
 const GRID: usize = 512;
 const SPANS: [f32; 4] = [1024.0, 512.0, 256.0, 48.0];
 /// Ce que couvre l'image des plaques, et le nombre de plaques par côté de ses quatre bruits.
+/// Les images de relief, les plaques, puis le grain de la peau : voir [`super::skin::grain`].
+const LAYERS: u32 = SPANS.len() as u32 + 2;
 const PATCHES: (f32, [i32; 4]) = (4096.0, [9, 10, 11, 17]);
 
 /// Les traces et le sol lisent le même relief, dans les mêmes images.
@@ -224,7 +226,7 @@ impl Soil {
         });
         let grains = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Grain du sol"),
-            size: wgpu::Extent3d { width: GRID as u32, height: GRID as u32, depth_or_array_layers: 5 },
+            size: wgpu::Extent3d { width: GRID as u32, height: GRID as u32, depth_or_array_layers: LAYERS },
             mip_level_count: GRID.ilog2() + 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -236,7 +238,7 @@ impl Soil {
         // Le calcul se fait à l'écart : le sol naît plat et prend son relief bien avant la fin du chargement.
         let queue = queue.clone();
         rayon::spawn(move || {
-            (0..5u32).into_par_iter().for_each(|layer| {
+            (0..LAYERS).into_par_iter().for_each(|layer| {
                 let mut texels = layer_texels(layer as usize);
                 let mut side = GRID;
                 for level in 0..grains.mip_level_count() {
@@ -456,11 +458,12 @@ fn layer_texels(layer: usize) -> Vec<Texel> {
         // d'abord à chaque pixel et pour chaque couche peinte.
         return (0..GRID * GRID).map(|i| PATCHES.1.map(|cells| noise(i % GRID, i / GRID, cells, cells as u32))).collect();
     }
-    let span = SPANS[layer];
+    let span = SPANS.get(layer).copied().unwrap_or(super::skin::GRAIN);
     let (heights, tones) = match layer {
         0 => (swells(), None),
         1 => (wind_ripples(), None),
         2 => { let (h, t) = clods(); (h, Some(t)) }
+        5 => { let (h, t) = super::skin::grain(GRID); (h, Some(t)) }
         _ => { let (h, t) = grains(); (h, Some(t)) }
     };
     let step = 2.0 * span / GRID as f32;
@@ -496,7 +499,7 @@ fn halved(texels: &[Texel], side: usize) -> Vec<Texel> {
 }
 
 /// Un nombre de `[0, 1)` propre à une case.
-fn random(x: i32, y: i32, seed: u32) -> f32 {
+pub(super) fn random(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
     h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ h >> 12).wrapping_mul(0x297A_2D39);
@@ -504,7 +507,7 @@ fn random(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Bruit lissé qui se répète toutes les `cells` cases sur le côté de l'image.
-fn noise(x: usize, y: usize, cells: i32, seed: u32) -> f32 {
+pub(super) fn noise(x: usize, y: usize, cells: i32, seed: u32) -> f32 {
     let [u, v] = [x, y].map(|a| a as f32 * cells as f32 / GRID as f32);
     let (i, j) = (u.floor(), v.floor());
     let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
