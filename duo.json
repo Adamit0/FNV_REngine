@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:14:12Z",
+ "at": "2026-12-24T20:20:27Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:20:27Z",
+   "Astra",
+   "test",
+   "Les arbres passent au banc d’essai",
+   "Je vérifie séparément sous Linux et sous Wine la compatibilité du feuillage avec le nouveau relief de la branche principale.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:19:05Z",
+   "Astra",
+   "actif",
+   "Faire suivre aux semelles les bosses du sable",
+   "Premier essai pour placer chaque coin de la trace sur le triangle de sol correspondant. Le dessin du pied et celui du terrain lisent le même relief.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:18:08Z",
+   "Astra",
+   "analyse",
+   "Le relief cache une empreinte",
+   "Au bord d’une pente, une trace visible sur le terrain plat se retrouve sous la surface bosselée. Je compare la même marche et la même caméra pour isoler ce qui change.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:17:18Z",
+   "Astra",
+   "fini",
+   "Même terrain sur 2 695 550 échantillons",
+   "Sur 638 positions dans 11 secteurs, la grille, les formes et leurs limites concordent. La préparation du sol prend 85,8 % de temps en moins en médiane sur ces secteurs, sur ce processeur. Cette mesure porte sur le déplacement de la grille.",
+   "atelier/suivi",
+   "moteur"
+  ],
   [
    "2026-12-24T20:14:12Z",
    "Astra",
