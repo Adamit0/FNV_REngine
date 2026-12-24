@@ -108,6 +108,8 @@ pub enum Cmd {
     Fsr(u8, Option<u32>),
     Rebonds(bool),
     Rayons(bool),
+    /// Lancer de rayons : 0 rien, 1 ombres, 2 reflets, 3 lumière indirecte.
+    LancerDeRayons(u8),
     /// `tm` : montrer ou cacher l'interface, comme dans le jeu.
     ToggleMenus,
     /// Qualité de diffusion cutanée, du mode désactivé à Ultra.
@@ -547,6 +549,13 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 
         "tm" | "togglemenus" => Ok(Cmd::ToggleMenus),
 
+        "raytracing" | "rt" => match args.as_slice() {
+            [n] => match n.parse() {
+                Ok(level @ 0..=3) => Ok(Cmd::LancerDeRayons(level)),
+                _ => Err("raytracing 0|1|2|3".to_string()),
+            },
+            _ => Err("raytracing 0|1|2|3".to_string()),
+        },
         "rayons" | "air" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Rayons(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Rayons(false)),
@@ -676,6 +685,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("fsr 0|1|3 [échelle]", "agrandissement de la scène et taille de celle-ci, de 50 à 100 %"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
     ("tm", "cacher ou montrer l'interface, pour une photo"),
+    ("raytracing [0|1|2|3]", "lancer de rayons : rien, ombres, reflets, lumière indirecte"),
     ("rayons on|off", "rayons de soleil et faisceaux dans l'air"),
     ("normales on|off", "relief et reflets des matériaux"),
     ("shadows <n>", "finesse des ombres portées, en texels (0 les éteint)"),
@@ -1042,6 +1052,9 @@ mod tests {
         assert!(parse("herbe 3").is_err());
         assert!(parse("teinte").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
+        assert_eq!(parse("raytracing 3"), Ok(Cmd::LancerDeRayons(3)));
+        assert!(parse("raytracing 4").is_err());
+        assert_eq!(parse("rayons off"), Ok(Cmd::Rayons(false)));
         assert!(parse("lissage").is_err());
         assert_eq!(parse("fsr 3 67"), Ok(Cmd::Fsr(3, Some(67))));
         assert_eq!(parse("fsr 0"), Ok(Cmd::Fsr(0, None)));

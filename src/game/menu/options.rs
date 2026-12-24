@@ -16,6 +16,7 @@ const UNLIMITED: &str = "Libre";
 const TEXTURE_QUALITY: [&str; 5] = ["Basse", "Normale", "Élevée", "Local x2", "Local x2+"];
 const MODEL_QUALITY: [&str; 3] = ["Origine", "Moyenne", "Élevée"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
+const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
 
 use Page::{Categories, Closed, Edit};
 use Section::{Audio, Controls, Display, Distance, Gameplay};
@@ -55,7 +56,7 @@ impl Section {
             Controls => &[Sensitivity, InvertY],
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
-            Distance => &[Grass],
+            Distance => &[Grass, Rays],
             Gameplay => &[Lively],
         }
     }
@@ -77,6 +78,7 @@ enum Field {
     Smooth,
     Tint,
     Grass,
+    Rays,
     Lively,
 }
 
@@ -104,6 +106,7 @@ impl Field {
             Self::Smooth => ("sTemporalAA", "Anticrénelage"),
             Self::Tint => ("sOriginalTint", "Teinte d'origine"),
             Self::Grass => ("sGrassDetail", "Herbe"),
+            Self::Rays => ("sRayTracing", "Lancer de rayons"),
             Self::Lively => ("sSmartAnimations", "Animations améliorées"),
         };
         let row = Row::new(esm.text(key, fallback));
@@ -211,6 +214,7 @@ impl Options {
             Some(Field::Textures) => self.display.current.adjust_textures(step),
             Some(Field::Models) => self.display.current.adjust_models(step),
             Some(Field::Grass) => self.display.current.adjust_grass(step),
+            Some(Field::Rays) => self.display.current.adjust_rays(step),
             Some(Field::Fsr) => self.display.current.scale.adjust_upscaler(step),
             Some(_) => {
                 if let Some(n) = step {
@@ -441,6 +445,7 @@ impl Panel {
                     Field::Textures => &TEXTURE_QUALITY,
                     Field::Models => &MODEL_QUALITY,
                     Field::Grass => &GRASS,
+                    Field::Rays => &RAYS,
                     _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
                 let mut space = tiles.num(row, "user4");
@@ -536,6 +541,15 @@ impl Panel {
                         let level = state.display.current.grass;
                         tiles.set(row, "user0", GRASS[level as usize]);
                         2 - i32::from(level)
+                    }
+                    Field::Rays => {
+                        let level = state.display.current.rays;
+                        tiles.set(row, "user0", RAYS[level as usize]);
+                        match level {
+                            0 => 2,
+                            3 => 0,
+                            _ => 1,
+                        }
                     }
                     Field::Textures => {
                         let level = state.display.current.texture_level();

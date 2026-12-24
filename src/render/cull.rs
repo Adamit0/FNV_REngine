@@ -71,7 +71,8 @@ struct Plan {
     main: Vec<Batch>,
     /// Parmi eux, les feuillages dont la profondeur se pose avant la lumière.
     laid: Vec<Batch>,
-    shadows: [Vec<Batch>; shadow::CASCADES],
+    /// Les cascades entières, puis les mêmes sans ce que les rayons ombrent.
+    shadows: [Vec<Batch>; 2 * shadow::CASCADES],
     loose: Vec<(Key, usize, Command)>,
 }
 
@@ -157,6 +158,36 @@ fn shader() -> String {
 /// Ce que la carte doit savoir faire pour lire les commandes elle-même.
 pub(super) const FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
 
+/// La lumière d'un feuillage dont la profondeur est déjà posée.
+pub(super) fn laid_pipeline(
+    device: &wgpu::Device, layout: &wgpu::PipelineLayout, model: &wgpu::ShaderModule, two_sided: bool,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Feuillages déjà posés"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: model,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: model,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &scene_targets(wgpu::BlendState::REPLACE, true),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState { depth_compare: Some(wgpu::CompareFunction::Equal), ..depth_state(false) }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Cull {
     pub fn new(
         device: &wgpu::Device,
@@ -206,32 +237,7 @@ impl Cull {
             })
         });
 
-        let laid = [false, true].map(|two_sided| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Feuillages déjà posés"),
-                layout: Some(model_layout),
-                vertex: wgpu::VertexState {
-                    module: model,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(ModelVertex::desc()), Some(InstanceRaw::desc())],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: model,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &scene_targets(wgpu::BlendState::REPLACE, true),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) },
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState { depth_compare: Some(wgpu::CompareFunction::Equal), ..depth_state(false) }),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let laid = [false, true].map(|two_sided| laid_pipeline(device, model_layout, model, two_sided));
 
         let compute = wgpu::ShaderStages::COMPUTE;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: compute, ty, count: None };
@@ -397,8 +403,15 @@ impl Renderer {
         plan.clear();
         for (slot, batches) in plan.shadows.iter_mut().enumerate() {
             plan.loose.clear();
+            let (slot, apart) = (slot % shadow::CASCADES, slot >= shadow::CASCADES);
+            if apart && !self.shadows.apart {
+                break;
+            }
             for &index in &self.drawn_groups[1 + slot] {
                 let group = &self.groups[index];
+                if apart && !group.keeps_its_map() {
+                    continue;
+                }
                 let texture = if group.alpha_tested { Arc::as_ptr(&group.texture) as usize } else { 0 };
                 let key = (usize::from(group.alpha_tested), texture, group.pages(false));
                 plan.loose.push((key, index, group.command(group.ranges[1 + slot].clone(), false)));
@@ -533,7 +546,7 @@ impl Renderer {
         }
         let mut pass = self.begin_depth(encoder, &targets.depth, wgpu::LoadOp::Clear(1.0));
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.ahead, false, |which| (&self.cull.ahead[which], false));
+        stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.ahead, false, |which| (&self.cull.ahead[which], None));
         drop(pass);
 
         if self.sieves() {
@@ -544,7 +557,7 @@ impl Renderer {
         if !self.cull.plan.laid.is_empty() {
             let mut pass = self.begin_depth(encoder, &targets.depth, wgpu::LoadOp::Load);
             pass.set_vertex_buffer(1, self.kept().slice(..));
-            stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.laid, true, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], true));
+            stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.laid, true, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], Some(1)));
             drop(pass);
         }
         true
@@ -604,13 +617,20 @@ impl Renderer {
     /// Le décor plein, les couches du sol et les découpes, dans l'ordre habituel.
     pub(super) fn draw_sieved<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, read: &'a wgpu::BindGroup, stats: &mut FrameStats) {
         pass.set_vertex_buffer(1, self.kept().slice(..));
+        // Seule la vue principale trie, et c'est la seule que les rayons connaissent.
+        let traced = self.tracer.pipelines();
+        let (pipelines, laid) = traced.map_or((&self.pipelines, &self.cull.laid), |(plain, laid, _)| (plain, laid));
+        let matter = if traced.is_some() { trace::MATTER_SLOT } else { 1 };
         let pipeline = |which: usize| {
-            let laid = which.checked_sub(PIPELINE_COUNT).map(|which| &self.cull.laid[which]);
-            (laid.unwrap_or_else(|| &self.pipelines[which]), true)
+            let laid = which.checked_sub(PIPELINE_COUNT).map(|which| &laid[which]);
+            (laid.unwrap_or_else(|| &pipelines[which]), Some(matter))
         };
         if let Some(first) = self.cull.plan.main.first() {
             pass.set_pipeline(pipeline(first.pipeline).0);
             pass.set_bind_group(2, read, &[]);
+            if let Some(rays) = self.tracer.bind() {
+                pass.set_bind_group(trace::SCENE_SLOT, rays, &[]);
+            }
         }
         stats.draw_calls += self.draw_batches(pass, &self.cull.plan.main, true, pipeline);
         for batch in &self.cull.plan.main {
@@ -624,16 +644,16 @@ impl Renderer {
     /// reçoit en autant d'appels qu'ils occupent de pages.
     pub(super) fn draw_shadows<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, slot: usize) -> u32 {
         let pipelines = [&self.shadows.opaque, &self.shadows.cutout];
-        self.draw_batches(pass, &self.cull.plan.shadows[slot], false, |which| (pipelines[which], which == 1))
+        self.draw_batches(pass, &self.cull.plan.shadows[slot], false, |which| (pipelines[which], (which == 1).then_some(1)))
     }
 
-    /// `pipeline` donne celui d'un paquet, et s'il lit la texture.
+    /// `pipeline` donne celui d'un paquet, et la place de la texture s'il la lit.
     fn draw_batches<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [Batch],
         leaves: bool,
-        pipeline: impl Fn(usize) -> (&'a wgpu::RenderPipeline, bool),
+        pipeline: impl Fn(usize) -> (&'a wgpu::RenderPipeline, Option<u32>),
     ) -> u32 {
         let leaves = |which: usize| leaves && which >= PIPELINE_COUNT;
         let mut bound = meshes::Bound::default();
@@ -646,8 +666,10 @@ impl Renderer {
                 pass.set_pipeline(wanted);
                 current = batch.pipeline;
             }
-            if textured && Arc::as_ptr(&group.texture) != texture {
-                pass.set_bind_group(1, group.texture.as_ref(), &[]);
+            if let Some(slot) = textured
+                && Arc::as_ptr(&group.texture) != texture
+            {
+                pass.set_bind_group(slot, group.texture.as_ref(), &[]);
                 texture = Arc::as_ptr(&group.texture);
             }
             group.bind(pass, &mut bound, leaves(batch.pipeline));

@@ -79,6 +79,9 @@ impl App {
             }
             self.chosen_at = Some(Instant::now());
             if let Some(renderer) = self.renderer.as_mut() {
+                if !renderer.rays_available() {
+                    options.display.current.rays = 0;
+                }
                 renderer.set_display(options.display.current);
             }
         }

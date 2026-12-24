@@ -77,13 +77,13 @@ const FRESH: f32 = 0.5;
 
 /// Les textures du jeu sont peintes sombres (médiane 0,08 en linéaire) pour une ambiance forte : à
 /// leur valeur, un mur ne renverrait presque rien.
-const GENEROUS: f32 = 1.7;
+pub(super) const GENEROUS: f32 = 1.7;
 /// Part de l'ambiance qu'une surface garde partout. Le ciel n'est pas la seule lumière que le jeu
 /// range dans ce nombre, et l'ombre d'une ruelle ne doit jamais tomber au noir.
-const EVERYWHERE: f32 = 0.22;
+pub(super) const EVERYWHERE: f32 = 0.22;
 /// Sous un toit, l'ambiance du plugin est la lumière que ses lampes n'expliquent pas. Les rebonds
 /// en expliquent maintenant une part.
-const INDOORS: f32 = 0.74;
+pub(super) const INDOORS: f32 = 0.74;
 
 /// Ce qui arrive en un point : la moyenne de la lumière, puis ses trois penchants. L'éclairement
 /// d'une surface vaut `moyenne + 2 (penchant · normale)`. Le quatrième nombre du premier est la

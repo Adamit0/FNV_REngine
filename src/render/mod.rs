@@ -11,6 +11,7 @@ pub mod debris;
 mod dust;
 mod eyes;
 mod fsr3;
+mod gather;
 pub mod fixtures;
 pub mod face;
 mod indices;
@@ -38,6 +39,7 @@ pub(crate) mod skin;
 pub mod shadow;
 pub mod sky;
 pub mod texture;
+mod trace;
 mod trees;
 pub mod ui;
 pub mod world;
@@ -127,6 +129,10 @@ const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// distingue un pixel d'écran à cette distance, donc le filtrage adoucit le bord sans le flouter.
 /// Les trois tranches coûtent cinquante mégaoctets de mémoire vidéo.
 pub const SHADOW_RESOLUTION: u32 = 2048;
+
+/// Les tampons d'un personnage : dessinés, et recopiés pour les rayons.
+const CAST_VERTICES: wgpu::BufferUsages = wgpu::BufferUsages::VERTEX.union(wgpu::BufferUsages::COPY_SRC);
+const CAST_INDICES: wgpu::BufferUsages = wgpu::BufferUsages::INDEX.union(wgpu::BufferUsages::COPY_SRC);
 
 /// Nombre de variantes de pipeline : trois mélanges x deux modes de culling x deux profondeurs.
 const PIPELINE_COUNT: usize = 12;
@@ -355,6 +361,9 @@ struct DrawGroup {
     fabric: Option<Box<FabricBuffer>>,
     index_buffer: meshes::Piece,
     num_indices: u32,
+    num_vertices: u32,
+    /// Le modèle vu par les rayons, s'il y est. Voir [`trace`].
+    tree: Option<wgpu::Blas>,
     texture: Arc<wgpu::BindGroup>,
     blend: BlendMode,
     layer: Layer,
@@ -712,6 +721,8 @@ struct Shadows {
     /// réduite au minimum plutôt que supprimée, ce qui évite au reste du moteur d'avoir à
     /// distinguer les deux cas.
     resolution: u32,
+    /// Trois tranches de plus pour ce que les rayons n'ombrent pas. Voir [`trace`].
+    apart: bool,
     /// Ce que lit le shader d'éclairage : le tableau de tranches et son échantillonneur.
     read_layout: wgpu::BindGroupLayout,
     read: wgpu::BindGroup,
@@ -865,6 +876,7 @@ impl Shadows {
         let lamps = lamps::Maps::new(device, texture_layout);
         let mut shadows = Self {
             resolution: 0,
+            apart: false,
             read: shadow_bind(device, &read_layout, &sampler, &placeholder, &no_opening, &lamps),
             array: placeholder,
             no_opening,
@@ -885,12 +897,13 @@ impl Shadows {
     /// (Re)crée les cartes à une résolution donnée. `0` les éteint.
     fn allocate(&mut self, device: &wgpu::Device, resolution: u32) {
         let side = resolution.clamp(1, 8192);
+        let layers = if self.apart { 2 * shadow::CASCADES } else { shadow::CASCADES };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Carte d'ombre"),
             size: wgpu::Extent3d {
                 width: side,
                 height: side,
-                depth_or_array_layers: shadow::CASCADES as u32,
+                depth_or_array_layers: layers as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -900,7 +913,7 @@ impl Shadows {
             view_formats: &[],
         });
 
-        self.slices = (0..shadow::CASCADES)
+        self.slices = (0..layers)
             .map(|layer| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("Tranche d'ombre"),
@@ -1091,7 +1104,7 @@ impl Post {
         let occlusion_layout = layout("Occlusion Layout", &[read(0, depth), read(1, color)]);
         let blur_layout = layout("Débruitage Layout", &[read(0, depth), read(1, color), read(2, color)]);
         let composite_layout =
-            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color), read(5, color)]);
+            layout("Composition Layout", &[read(0, color), read(1, color), read(2, color), read(3, depth), read(4, color), read(5, color), read(6, color), read(7, color)]);
         let bloom_layout = layout("Bloom Layout", &[read(0, filtered), sampler_entry(1)]);
         let tonemap_layout =
             layout("Développement Layout", &[read(0, filtered), read(1, filtered), sampler_entry(2)]);
@@ -1223,9 +1236,12 @@ struct Targets {
     bloom: Vec<wgpu::TextureView>,
     /// De quoi accumuler les images, si l'anticrénelage temporel est allumé.
     history: Option<temporal::History>,
+    /// La lumière indirecte par rayons, si elle est demandée.
+    gathered: Option<gather::Gathered>,
     occlusion_bind: wgpu::BindGroup,
     blur_bind: [wgpu::BindGroup; 2],
-    composite_bind: wgpu::BindGroup,
+    /// Un groupe par historique de la lumière indirecte ; le même deux fois sans elle.
+    composite_bind: [wgpu::BindGroup; 2],
     /// L'air éclairé, à demi-taille, et la profondeur qu'il lit.
     air: (wgpu::TextureView, wgpu::BindGroup),
     /// La poussière en volume, à demi-taille elle aussi.
@@ -1307,7 +1323,7 @@ impl Through {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, air: &air::Air, dust: &dust::Dust, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
+    fn new(device: &wgpu::Device, post: &Post, temporal: &temporal::Temporal, air: &air::Air, dust: &dust::Dust, gatherer: Option<&gather::Gatherer>, scale: Scale, screen_w: u32, screen_h: u32) -> Self {
         let (width, height) = scale.size(screen_w, screen_h);
         let reduced = (width, height) != (screen_w, screen_h);
         if reduced {
@@ -1341,6 +1357,8 @@ impl Targets {
         let (air_view, air_bind) = air.target(device, width, height, &depth);
         let (dust_view, dust_bind) = dust.target(device, width, height, &depth);
         let occlusion = [make("Occlusion A", AO_FORMAT), make("Occlusion B", AO_FORMAT)];
+        let gathered = gatherer.map(|gatherer| gatherer.targets(device, width, height, &depth, &surface));
+        let nothing = sized("Sans lumière indirecte", AO_FORMAT, 1, 1);
 
         // FSR 3 accumule et agrandit d'un coup. Le bloom et le développement travaillent ensuite sur
         // son image, à la taille de l'écran, comme sans réduction.
@@ -1442,7 +1460,11 @@ impl Targets {
                 bind("Débruitage X", &post.blur_layout, &[&depth, &surface, &occlusion[0]]),
                 bind("Débruitage Y", &post.blur_layout, &[&depth, &surface, &occlusion[1]]),
             ],
-            composite_bind: bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth, &air_view, &dust_view]),
+            composite_bind: [0, 1].map(|turn| {
+                let [light, place] = gathered.as_ref().map_or([&nothing; 2], |gathered| gathered.views(turn));
+                bind("Composition", &post.composite_layout, &[&scene, &surface, &occlusion[0], &depth, &air_view, &dust_view, light, place])
+            }),
+            gathered,
             air: (air_view, air_bind),
             dust: (dust_view, dust_bind),
             tonemap_bind: group("Développement", &post.tonemap_layout, &[&image, &bloom[0]], true),
@@ -1623,6 +1645,9 @@ pub struct Renderer {
     pub(crate) reflections: bool,
     /// Réponse propre à chaque matière (voir [`materials`]).
     pub(crate) materials: bool,
+    /// La scène que les rayons traversent, et leur lumière indirecte.
+    tracer: trace::Tracer,
+    gatherer: Option<gather::Gatherer>,
     pub(crate) eyes: eyes::Eyes,
     pub(crate) skin_quality: u8,
     pub(crate) preview_blood: Option<u8>,
@@ -1711,12 +1736,25 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
         features |= cull::FEATURES & adapter.features();
     }
     features |= fsr3::features(adapter);
-    adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: features,
-        required_limits: adapter.limits(),
-        label: Some("Périphérique REngine"),
-        ..Default::default()
-    }).await
+    let open = |features, experimental_features| {
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            required_limits: adapter.limits(),
+            label: Some("Périphérique REngine"),
+            experimental_features,
+            ..Default::default()
+        })
+    };
+    let rays = trace::features(adapter);
+    if !rays.is_empty() {
+        // SAFETY : wgpu dit ses rayons « expérimentaux » et demande qu'on l'accepte. Ce que le moteur
+        // en fait passe par sa validation habituelle ; rien n'y touche tant que l'option est éteinte.
+        match open(features | rays, unsafe { wgpu::ExperimentalFeatures::enabled() }).await {
+            Ok(opened) => return Ok(opened),
+            Err(error) => eprintln!("[Rendu] Rayons refusés par le pilote ({error}) : on s'en passe."),
+        }
+    }
+    open(features, wgpu::ExperimentalFeatures::disabled()).await
 }
 
 async fn open_adapter(
@@ -2009,6 +2047,8 @@ impl Renderer {
         let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
+        let tracer = trace::Tracer::new([&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.occlusion_layout]);
+        let more = trace::readable(&device);
         let temporal = temporal::Temporal::new(&device, &camera_bind_group_layout);
 
         Self {
@@ -2051,12 +2091,14 @@ impl Renderer {
             visited: Vec::new(),
             at_reach: Vec::new(),
             beat: 0,
-            meshes: meshes::Meshes::new(),
+            meshes: meshes::Meshes::new(more),
             ground_patterns: Vec::new(),
             here: 0,
             mobile: Vec::new(),
             cast: Vec::new(),
             quality: Default::default(),
+            tracer,
+            gatherer: None,
             scene_epoch: 0,
             followers: Vec::new(),
             bodies_claimed: 0,
@@ -2392,6 +2434,10 @@ impl Renderer {
         uniform.menu[0] = self.interface.pause_blur;
         self.write_air(&mut uniform);
         uniform.materials[1] = f32::from(self.dust_shows());
+        if self.tracer.ready() {
+            uniform.materials[2] = f32::from(self.tracer.level);
+        }
+        uniform.materials[3] = self.temporal.rank();
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
             // celle qu'elle aurait eue là-bas.
@@ -2474,6 +2520,7 @@ impl Renderer {
         self.tinted = display.tint;
         self.lively = display.lively;
         self.set_lawn(display.grass);
+        self.set_rays(display.rays);
         self.textures.next_mip_skip = display.mip_skip();
         self.textures.upscale.next = display.upscale_mib().map(|mib| (mib, display.upscale_large));
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
@@ -2500,7 +2547,7 @@ impl Renderer {
     // Même traitement pour la fenêtre, les captures et la mesure hors écran.
     // L'aspect de la caméra reste celui de la sortie, y compris à taille impaire.
     fn make_targets(&self, width: u32, height: u32) -> Targets {
-        Targets::new(&self.device, &self.post, &self.temporal, &self.air, &self.dust, self.scale, width, height)
+        Targets::new(&self.device, &self.post, &self.temporal, &self.air, &self.dust, self.gatherer.as_ref(), self.scale, width, height)
     }
 
     /// Une surface perdue doit être recréée sur la même fenêtre.
@@ -2556,6 +2603,7 @@ impl Renderer {
         self.mobile.clear();
         self.cast.clear();
         self.temporal.forget();
+        self.tracer.forget();
         self.bounce.forget();
         self.bodies_claimed = 0;
         self.forget_quality();
@@ -2666,6 +2714,7 @@ impl Renderer {
             None => self.meshes.vertices(&self.device, &self.queue, &vertices),
         };
         let num_indices = upload.indices.len() as u32;
+        let num_vertices = fabric.as_ref().map_or(vertices.len(), |fabric| fabric.vertices.len()) as u32;
         let leaves = (upload.layer == Layer::Solid && instances[0].alpha_threshold > 0.0)
             .then(|| self.meshes.indices(&self.device, &self.queue, &cull::backwards(&upload.indices)));
         let mut create = |indices: &[u32]| self.meshes.indices(&self.device, &self.queue, indices);
@@ -2693,6 +2742,8 @@ impl Renderer {
             fabric,
             index_buffer,
             num_indices,
+            num_vertices,
+            tree: None,
             texture: upload.texture,
             blend: upload.blend,
             // Vingt-cinq nappes de poussière ont un test alpha à 1/255, qui ne rejette que le vide. Il
@@ -2778,13 +2829,15 @@ impl Renderer {
                 fabric: None,
                 vertex_buffer: meshes::Piece::own(empty(
                     "Cast Vertex Buffer",
-                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    CAST_VERTICES | wgpu::BufferUsages::COPY_DST,
                 )),
                 index_buffer: meshes::Piece::own(empty(
                     "Cast Index Buffer",
-                    wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    CAST_INDICES | wgpu::BufferUsages::COPY_DST,
                 )),
                 num_indices: 0,
+                num_vertices: 0,
+                tree: None,
                 texture: texture.clone(),
                 blend: BlendMode::Opaque,
                 // Tout le casting passe par la découpe alpha. C'est l'étage qui convient aux deux
@@ -2872,7 +2925,7 @@ impl Renderer {
             &self.queue,
             group.vertex_buffer.own_mut(),
             "Cast Vertex Buffer",
-            wgpu::BufferUsages::VERTEX,
+            CAST_VERTICES,
             bytemuck::cast_slice(part.vertices),
         );
         Self::write_growing(
@@ -2880,11 +2933,12 @@ impl Renderer {
             &self.queue,
             group.index_buffer.own_mut(),
             "Cast Index Buffer",
-            wgpu::BufferUsages::INDEX,
+            CAST_INDICES,
             bytemuck::cast_slice(part.indices),
         );
 
         group.num_indices = part.indices.len() as u32;
+        group.num_vertices = part.vertices.len() as u32;
         // L'arme ou la tenue gardent la texture avec laquelle elles ont été montées.
         group.texture = self.textures.current(&part.texture).unwrap_or(part.texture);
         group.two_sided = part.two_sided;
@@ -3054,6 +3108,7 @@ impl Renderer {
                     continue;
                 }
                 self.lamps.moving(number, i, instance.model_matrix, *sphere);
+                self.tracer.stale = true;
                 instance.model_matrix = collapsed(at);
                 if let Some(base) = group.base_models.get_mut(i) {
                     *base = instance.model_matrix;
@@ -3080,6 +3135,7 @@ impl Renderer {
                     continue;
                 }
                 self.lamps.moving(number, i, model, *sphere);
+                self.tracer.stale = true;
                 tucked.push(Tucked { model, sphere: *sphere, location });
                 instance.model_matrix = collapsed(model[3]);
                 sphere.1 = 0.0;
@@ -3103,6 +3159,7 @@ impl Renderer {
                 group.instances[i].model_matrix = piece.model;
                 group.instance_spheres[i] = piece.sphere;
                 self.lamps.moving(number, i, piece.model, piece.sphere);
+                self.tracer.stale = true;
                 break;
             }
         }
@@ -3259,6 +3316,8 @@ impl Renderer {
         // seul qui touche à l'ordre des lots.
         self.lay_reaches();
         self.lamps.redraw();
+        self.tracer.stale = true;
+        self.textures.sweep();
         self.temporal.forget();
         self.mobile.clear();
         self.cast.clear();
@@ -3499,6 +3558,7 @@ impl Renderer {
     fn cull_and_upload_instances(&mut self) {
         self.meshes.seal();
         self.update_textures(false);
+        self.trace_scene();
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
         self.shadow_frame = match (self.beyond.last(), &self.outlook) {
@@ -3821,7 +3881,7 @@ impl Renderer {
             return calls;
         }
 
-        for slot in 0..shadow::CASCADES {
+        for slot in 0..self.shadows.slices.len() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Carte d'ombre"),
                 // Aucune couleur : seule la profondeur est écrite, et c'est tout ce qu'on lira.
@@ -3841,7 +3901,7 @@ impl Renderer {
                 timestamp_writes: None,
             });
 
-            pass.set_bind_group(0, &self.shadows.cascade_binds[slot], &[]);
+            pass.set_bind_group(0, &self.shadows.cascade_binds[slot % shadow::CASCADES], &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
             calls += self.draw_shadows(&mut pass, slot);
@@ -4024,8 +4084,11 @@ impl Renderer {
             self.draw_sieved(&mut pass, read, stats);
             bound = meshes::Bound::default();
         }
+        // Les rayons ne connaissent que le lieu où l'on est.
+        let traced = self.tracer.pipelines().filter(|_| place == self.here);
         let mut current_pipeline = usize::MAX;
         let mut current_texture = None;
+        let mut matter = 1;
         // La passe n'est reprise qu'une fois, par la première nappe ou la première particule.
         let mut resumed = false;
         // L'eau reprend la passe avec une profondeur en lecture seule : tout ce qui l'écrit doit
@@ -4078,16 +4141,25 @@ impl Renderer {
                             pass.set_scissor_rect(x, y, width, height);
                         }
                         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                        (current_texture, bound) = (None, meshes::Bound::default());
+                        (current_texture, bound, matter) = (None, meshes::Bound::default(), 1);
                         resumed = true;
                     }
                     pass.set_pipeline(match index - PIPELINE_COUNT {
-                        0 => &self.water_pipeline,
+                        0 => traced.map_or(&self.water_pipeline, |(.., water)| water),
                         n => &self.particle_pipelines[n - 1],
                     });
                     pass.set_bind_group(3, &targets.water.bind, &[]);
                 } else {
-                    pass.set_pipeline(&self.pipelines[index]);
+                    pass.set_pipeline(traced.map_or(&self.pipelines[index], |(plain, ..)| &plain[index]));
+                }
+                // La matière change de place avec les rayons : voir `shaders::traced_model_shader`.
+                let rays = self.tracer.bind().filter(|_| traced.is_some() && index <= PIPELINE_COUNT);
+                let slot = if rays.is_some() { trace::MATTER_SLOT } else { 1 };
+                if slot != std::mem::replace(&mut matter, slot) {
+                    current_texture = None;
+                    if let Some(rays) = rays {
+                        pass.set_bind_group(trace::SCENE_SLOT, rays, &[]);
+                    }
                 }
                 // Les cartes d'ombre valent pour tout le décor, mais elles ne peuvent être
                 // posées qu'une fois un pipeline de modèle en place : celui du ciel n'a que deux
@@ -4097,7 +4169,7 @@ impl Renderer {
             }
 
             if current_texture.is_none_or(|old| !Arc::ptr_eq(old, &group.texture)) {
-                pass.set_bind_group(1, group.texture.as_ref(), &[]);
+                pass.set_bind_group(matter, group.texture.as_ref(), &[]);
                 current_texture = Some(&group.texture);
             }
 
@@ -4161,8 +4233,13 @@ impl Renderer {
             self.encode_dust(encoder, &targets.dust.0, &targets.dust.1);
             calls += 1;
         }
+        let mut turn = 0;
+        if let Some(gathered) = targets.gathered.as_ref().filter(|_| self.tracer.ready()) {
+            calls += self.encode_gathering(encoder, gathered);
+            turn = gathered.last();
+        }
         let composed = targets.history.as_ref().map_or(&targets.image, |history| &history.fresh);
-        steps.push(("Composition", &self.post.composite, &targets.composite_bind, composed, clear));
+        steps.push(("Composition", &self.post.composite, &targets.composite_bind[turn], composed, clear));
         if let Some(history) = &targets.history {
             for (label, pipeline, bind, view, load) in steps.drain(..) {
                 self.fullscreen(encoder, label, pipeline, bind, view, load);

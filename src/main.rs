@@ -2683,6 +2683,22 @@ impl App {
                 }
                 self.console.print(if enabled { "L'air prend la lumière." } else { "Air sans rayons." });
             }
+            Cmd::LancerDeRayons(level) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                if level > 0 && !renderer.rays_available() {
+                    self.console.print("Cette carte ne sait pas lancer de rayons.");
+                    return;
+                }
+                let display = &mut self.menu.options.display.current;
+                display.rays = level;
+                renderer.set_display(*display);
+                self.console.print(match level {
+                    0 => "Lancer de rayons éteint.",
+                    1 => "Rayons : ombres.",
+                    2 => "Rayons : ombres et reflets.",
+                    _ => "Rayons : ombres, reflets et lumière indirecte.",
+                });
+            }
             Cmd::Lissage(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.smooth = enabled;

@@ -835,15 +835,8 @@ fn wind_sway(world_position: vec3<f32>, hold: f32, wind: vec4<f32>, time: f32) -
 // 4. Modèles Fallout NV — éclairage, brouillard atmosphérique
 // ==========================================================================================
 
-pub const MODEL_SHADER_BODY: &str = r#"
-@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
-@group(1) @binding(1) var s_diffuse: sampler;
-@group(1) @binding(2) var t_normal: texture_2d<f32>;
-@group(1) @binding(3) var s_normal: sampler;
-@group(1) @binding(4) var t_environment: texture_cube<f32>;
-@group(1) @binding(5) var t_mask: texture_2d<f32>;
-@group(1) @binding(6) var t_glow: texture_2d<f32>;
-
+/// Ce que les surfaces et les lampes émettent, tel que les rayons doivent aussi le lire.
+const GLOW_AND_LAMPS: &str = r#"
 // La lumière émise, dépliée du nombre qu'a rangé `materials::emittance`.
 fn emitted(packed: f32) -> vec3<f32> {
     let bits = u32(packed);
@@ -853,6 +846,29 @@ fn emitted(packed: f32) -> vec3<f32> {
     let dusk = select(1.0, 1.0 - frame.sun_disc.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
     return color * (force * force * BRIGHTEST * dusk);
 }
+
+// Les artistes empilent des lampes sans ombre : une table du saloon en reçoit pour 1,4, soit quatre
+// fois le blanc de l'écran une fois l'exposition de la pièce appliquée. Le jeu les écrêtait. On
+// plie plutôt la somme : rien ne change jusqu'au genou, et le plafond laisse au bois sa couleur.
+fn tempered(light: vec3<f32>) -> vec3<f32> {
+    let knee = 0.6;
+    let ceiling = 1.15;
+    if (frame.haze.w > 0.5) { return light; }
+    let level = max(light.r, max(light.g, light.b)) * frame.tonemap.x;
+    if (level <= knee) { return light; }
+    let room = ceiling - knee;
+    return light * ((knee + room * (1.0 - exp((knee - level) / room))) / level);
+}
+"#;
+
+pub const MODEL_SHADER_BODY: &str = r#"
+@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(1) var s_diffuse: sampler;
+@group(1) @binding(2) var t_normal: texture_2d<f32>;
+@group(1) @binding(3) var s_normal: sampler;
+@group(1) @binding(4) var t_environment: texture_cube<f32>;
+@group(1) @binding(5) var t_mask: texture_2d<f32>;
+@group(1) @binding(6) var t_glow: texture_2d<f32>;
 
 // Doivent rester alignés sur les constantes MATERIAL_* de ce fichier.
 const FLAG_UNLIT: u32 = 1u;
@@ -986,19 +1002,6 @@ fn dither_threshold(place: vec2<f32>) -> f32 {
 // zéro avec une pente nulle, donc sans le cercle net qu'un `1 - d/r` laisserait au sol. Le plugin
 // donne un exposant par lumière ; il vaut 1 pour 288 des 305, et le reste se partage entre un
 // halo plus large (0,5) et plus resserré (2).
-// Les artistes empilent des lampes sans ombre : une table du saloon en reçoit pour 1,4, soit quatre
-// fois le blanc de l'écran une fois l'exposition de la pièce appliquée. Le jeu les écrêtait. On
-// plie plutôt la somme : rien ne change jusqu'au genou, et le plafond laisse au bois sa couleur.
-fn tempered(light: vec3<f32>) -> vec3<f32> {
-    let knee = 0.6;
-    let ceiling = 1.15;
-    if (frame.haze.w > 0.5) { return light; }
-    let level = max(light.r, max(light.g, light.b)) * frame.tonemap.x;
-    if (level <= knee) { return light; }
-    let room = ceiling - knee;
-    return light * ((knee + room * (1.0 - exp((knee - level) / room))) / level);
-}
-
 struct Lighting {
     diffuse: vec3<f32>,
     specular: vec3<f32>,
@@ -1114,7 +1117,7 @@ fn mapped_surface(n: vec3<f32>, px: vec3<f32>, py: vec3<f32>,
 @group(2) @binding(2) var t_opening: texture_depth_2d;
 
 /// Interroge une cascade. Rend la part de lumière qui parvient au point, de 0 à 1.
-fn shadow_in_cascade(slice: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32 {
+fn shadow_in_cascade(slice: i32, layer: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32 {
     // Décalage le long de la **normale**, et non de la profondeur.
     //
     // Le défaut classique d'une carte d'ombre est l'auto-ombrage. Un texel couvre plusieurs
@@ -1147,7 +1150,7 @@ fn shadow_in_cascade(slice: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = uv + vec2<f32>(f32(x), f32(y)) * step;
-            lit = lit + textureSampleCompareLevel(t_shadow, s_shadow, at, slice, projected.z);
+            lit = lit + textureSampleCompareLevel(t_shadow, s_shadow, at, slice + layer, projected.z);
         }
     }
     return lit / 9.0;
@@ -1155,6 +1158,16 @@ fn shadow_in_cascade(slice: i32, world_position: vec3<f32>, n: vec3<f32>) -> f32
 
 /// Part de lumière directionnelle qui atteint réellement ce point.
 fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (!RAYS || frame.materials.z < 1.0) { return mapped_shadow(world_position, n, 0); }
+    let strength = frame.shadow_light.w;
+    if (strength <= 0.0) { return 1.0; }
+    // Les feuillages ploient au vent : leur ombre reste celle des cartes, dans leurs propres tranches.
+    let leaves = mapped_shadow(world_position, n, CASCADES);
+    if (leaves <= 1.0 - strength + 0.001) { return leaves; }
+    return min(leaves, 1.0 - strength * (1.0 - sun_ray(world_position, n)));
+}
+
+fn mapped_shadow(world_position: vec3<f32>, n: vec3<f32>, layer: i32) -> f32 {
     let strength = frame.shadow_light.w;
     if (strength <= 0.0) {
         return 1.0;
@@ -1187,7 +1200,7 @@ fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
         return 1.0;
     }
 
-    var lit = shadow_in_cascade(slice, world_position, n);
+    var lit = shadow_in_cascade(slice, layer, world_position, n);
     // Les deux cascades voisines n'ont ni la même résolution ni le même ancrage : passer de
     // l'une à l'autre d'un pixel au suivant laisserait une couture visible en travers du sol.
     // On les mélange sur le dernier dixième de la tranche.
@@ -1195,7 +1208,7 @@ fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
     let blend_from = mix(split, slice_from, 0.1);
     if (slice + 1 < CASCADES && depth > blend_from) {
         let t = (depth - blend_from) / max(split - blend_from, 1.0);
-        lit = mix(lit, shadow_in_cascade(slice + 1, world_position, n), clamp(t, 0.0, 1.0));
+        lit = mix(lit, shadow_in_cascade(slice + 1, layer, world_position, n), clamp(t, 0.0, 1.0));
     }
 
     return 1.0 - (1.0 - lit) * strength * fade;
@@ -1320,6 +1333,7 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
 }
 
 fn shade_model(in: VertexOutput) -> SceneOutput {
+    seed_rays(in.clip_position.xy);
     // Calculées hors de tout branchement : les dérivées comparent des pixels voisins, et n'ont
     // de sens que si les quatre du bloc les évaluent.
     //
@@ -1563,7 +1577,13 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let share = reflected_share(matter, nv);
             let ray = unit_or(mix(reflect(-eye, n), n, matter.a * matter.a), n);
             // La pièce que ses lampes éclairent se reflète elle aussi.
-            let around = surroundings(matter, ray, around_here, mix(0.4, 1.0, shade), lamps.diffuse);
+            var around = surroundings(matter, ray, around_here, mix(0.4, 1.0, shade), lamps.diffuse);
+            var painted = 1.0;
+            if (RAYS && frame.materials.z >= 2.0 && matter.kind != KIND_HAIR && matter.kind != KIND_CLOTH && any(share > vec3<f32>(0.004))) {
+                around = polished(in.world_position, geometric, reflect(-eye, n), matter.rough, around);
+                // Le cube du jeu imitait ce que le rayon vient de voir.
+                painted = smoothstep(0.34, 0.6, matter.rough);
+            }
             // Ce que la surface reflète, elle ne le diffuse plus.
             let kept = vec3<f32>(1.0) - share;
             ambient_term = ambient_term * kept + share * around * rock_ao;
@@ -1578,7 +1598,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
                 mirror_mask = luminance(textureSampleGrad(t_mask, s_diffuse, in.uv, ddx, ddy).rgb);
             }
             let received = luminance(bounce + 0.5 * lamps.diffuse);
-            reflected += painted_mirror(matter, in.flags, ray, nv, mirror_mask, received);
+            reflected += painted * painted_mirror(matter, in.flags, ray, nv, mirror_mask, received);
             lit += reflected;
             if (matter.kind == KIND_GLASS) {
                 // Le reflet d'une vitre ne s'efface pas avec elle : il la rend opaque.
@@ -1749,6 +1769,35 @@ pub const SUN_GAIN: f32 = 2.6;
 
 /// Source complète du shader des modèles : le bloc d'uniformes partagé, puis le corps.
 pub fn model_shader() -> String {
+    model_shader_with(include_str!("trace_off.wgsl"))
+}
+
+const RAY_EXTENSIONS: &str = "enable wgpu_ray_query;\nenable wgpu_binding_array;\n";
+
+/// Le même, dont les ombres et les reflets sont des rayons. Voir `render::trace`.
+///
+/// La matière et la scène des rayons y échangent leurs places : un groupe changé fait revalider tous
+/// ceux qui le suivent, et la matière change à chaque lot. La scène derrière elle, l'envoi d'une image
+/// de Goodsprings coûtait 2,7 ms au processeur au lieu de 0,1.
+pub fn traced_model_shader() -> String {
+    let source = model_shader_with(&super::trace::shader());
+    let source = source.replace("@group(1)", "@group(rays)").replace("@group(4)", "@group(1)").replace("@group(rays)", "@group(4)");
+    format!("{RAY_EXTENSIONS}{source}")
+}
+
+/// La lumière indirecte par rayons. Voir `render::gather`.
+pub fn gather_shader() -> String {
+    format!(
+        "{RAY_EXTENSIONS}{}const SUN_GAIN: f32 = {SUN_GAIN};\nconst BRIGHTEST: f32 = {:?};\n{GLOW_AND_LAMPS}{POST_PRELUDE}{}\n{}\n{}",
+        frame_uniform(),
+        super::materials::BRIGHTEST,
+        super::bounce::reader_shader(),
+        super::trace::shader(),
+        super::gather::shader(),
+    )
+}
+
+fn model_shader_with(rays: &str) -> String {
     let skin = include_str!("skin.wgsl");
     let eyes = include_str!("eyes.wgsl");
     let water = include_str!("water.wgsl");
@@ -1765,7 +1814,7 @@ pub fn model_shader() -> String {
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{MODEL_SHADER_BODY}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
         frame_uniform(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
@@ -2240,6 +2289,37 @@ pub const COMPOSITE_SHADER: &str = r#"
 @group(1) @binding(3) var t_skin_depth: texture_depth_2d;
 @group(1) @binding(4) var t_air: texture_2d<f32>;
 @group(1) @binding(5) var t_dust: texture_2d<f32>;
+@group(1) @binding(6) var t_gathered: texture_2d<f32>;
+@group(1) @binding(7) var t_gathered_place: texture_2d<f32>;
+
+// Ce que les rayons ont trouvé, rapporté à ce que les sondes annonçaient. À demi-taille : on ne garde
+// que les voisins de la même surface.
+fn gathered(coord: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(t_skin_depth));
+    let ray = view_ray((vec2<f32>(coord) + 0.5) / size);
+    let here = ray * linear_depth(textureLoad(t_skin_depth, coord, 0));
+    let last = vec2<i32>(textureDimensions(t_gathered)) - 1;
+    let p = (vec2<f32>(coord) - 0.5) * 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let far = length(here);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let step = vec2<i32>(k & 1, k >> 1u);
+        let at = clamp(base + step, vec2<i32>(0), last);
+        let there = textureLoad(t_gathered_place, at, 0);
+        if (there.x <= 0.0) { continue; }
+        let point = normalize(view_ray((vec2<f32>(at * 2) + 1.0) / size)) * there.x;
+        let off = abs(dot(point - here, n)) / (0.8 + far * 0.008);
+        let w2 = mix(1.0 - f, f, vec2<f32>(step)) + 0.05;
+        let w = w2.x * w2.y * (exp(-off) + 0.0001) * (0.01 + max(dot(unfold_normal(there.yz), n), 0.0));
+        sum += textureLoad(t_gathered, at, 0).rgb * w;
+        weight += w;
+    }
+    if (weight <= 0.0) { return vec3<f32>(1.0); }
+    return sum / weight;
+}
 
 // L'air est calculé à demi-taille : des neuf voisins, on garde ceux qui sont à la même distance. Neuf
 // plutôt que quatre, parce que le bruit des pas s'équilibre sur trois pixels de côté.
@@ -2322,13 +2402,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // parfaitement blanche — c'est le test qui débusque l'auto-occultation, qui la voilerait
     // uniformément sans que l'image finale le laisse voir.
     if (frame.view_params.w > 0.5) {
+        if (frame.materials.z >= 3.0) { return vec4<f32>(0.4 * gathered(coord, unfold_normal(surface.xy)), 1.0); }
         return vec4<f32>(vec3<f32>(ao), 1.0);
     }
     var rgb = scene.rgb;
     if (frame.light_count.w > 2.0 && scene.a < 0.0) {
         rgb = diffuse_skin(coord, scene, unfold_normal(surface.xy));
     }
-    rgb *= 1.0 - share * (1.0 - ao);
+    if (frame.materials.z >= 3.0 && share > 0.0) {
+        // Les rayons savent le recoin, à demi-taille ; l'occlusion garde le contact au pixel près.
+        rgb *= vec3<f32>(1.0 - share) + share * sqrt(ao) * gathered(coord, unfold_normal(surface.xy));
+    } else {
+        rgb *= 1.0 - share * (1.0 - ao);
+    }
     if (frame.materials.y > 0.0) {
         let dust = volume_dust(coord);
         rgb = rgb * dust.a + dust.rgb;

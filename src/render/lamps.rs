@@ -61,8 +61,8 @@ const NEAR: f32 = 8.0;
 ///
 /// Mesuré sur les 7 780 lampes des intérieurs, en lançant cent rayons depuis chacune : 226 étaient
 /// bouchées aux trois quarts à moins de soixante unités, il en reste 19.
-const FIXTURE: f32 = 104.0;
-const FIXTURE_MARGIN: f32 = 12.0;
+pub(super) const FIXTURE: f32 = 104.0;
+pub(super) const FIXTURE_MARGIN: f32 = 12.0;
 
 /// Faces de décor refaites par image au plus, hors arrivée dans un lieu.
 const FACES_PER_FRAME: usize = 12;

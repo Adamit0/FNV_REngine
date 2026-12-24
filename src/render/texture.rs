@@ -188,6 +188,8 @@ pub struct TextureManager {
     /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
     renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
     tints: HashMap<String, ([f32; 3], bool)>,
+    /// La couleur et la lueur de chaque matière, par l'adresse de son groupe. Voir [`super::trace`].
+    painted: std::sync::Mutex<HashMap<usize, (Weak<wgpu::BindGroup>, [wgpu::TextureView; 2])>>,
 }
 
 impl TextureManager {
@@ -255,6 +257,7 @@ impl TextureManager {
 
         Self {
             source: None,
+            painted: Default::default(),
             diffuse_views: HashMap::new(),
             cube_views: HashMap::new(),
             mask_views: HashMap::new(),
@@ -378,7 +381,7 @@ impl TextureManager {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
+        let bind_group = self.bound(device, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
         (texture, bind_group)
     }
 
@@ -428,7 +431,7 @@ impl TextureManager {
                 .or_else(|| prepare(bytes, false))?
         };
         let view = self.upload_levels(device, queue, path, &image, None, false)?;
-        let group = material_group(device, &self.layout, &self.sampler, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
+        let group = self.bound(device, &view, &self.flat, &self.black_cube, &self.flat, &self.white);
         self.cache.insert(key, group.clone());
         Some(group)
     }
@@ -543,7 +546,35 @@ impl TextureManager {
             Some(path) => self.glow_views.get(path).and_then(Option::as_ref).unwrap_or(&self.black),
             None => &self.white,
         };
-        Some(material_group(device, &self.layout, &self.sampler, view, normal, cube, mask, glow))
+        Some(self.bound(device, view, normal, cube, mask, glow))
+    }
+
+    fn bound(
+        &self, device: &wgpu::Device, diffuse: &wgpu::TextureView, normal: &wgpu::TextureView,
+        cube: &wgpu::TextureView, mask: &wgpu::TextureView, glow: &wgpu::TextureView,
+    ) -> Arc<wgpu::BindGroup> {
+        let group = material_group(device, &self.layout, &self.sampler, diffuse, normal, cube, mask, glow);
+        if super::trace::available(device) {
+            let mut painted = self.painted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            painted.insert(Arc::as_ptr(&group) as usize, (Arc::downgrade(&group), [diffuse.clone(), glow.clone()]));
+        }
+        group
+    }
+
+    /// La couleur et la lueur d'une matière, que les rayons lisent sans passer par son groupe.
+    pub(super) fn views_of(&self, group: &Arc<wgpu::BindGroup>) -> [wgpu::TextureView; 2] {
+        let painted = self.painted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        painted.get(&(Arc::as_ptr(group) as usize)).map_or_else(|| [self.white.clone(), self.white.clone()], |(_, views)| views.clone())
+    }
+
+    pub(super) fn blank(&self) -> &wgpu::TextureView {
+        &self.white
+    }
+
+    /// Une vue retient sa texture : celles que plus rien ne dessine rendent ici leur mémoire.
+    pub(super) fn sweep(&self) {
+        let mut painted = self.painted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        painted.retain(|_, (group, _)| group.strong_count() > 0);
     }
 
     fn environment_view(

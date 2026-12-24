@@ -278,6 +278,17 @@ impl Temporal {
         self.draws.clear();
     }
 
+    /// Les cibles viennent d'être refaites : l'image suivante repart de rien.
+    pub fn restart(&mut self) {
+        self.past = None;
+    }
+
+    /// Rang de l'image, pour qui veut un hasard différent à chacune ; toujours le même si rien
+    /// n'accumule, où un grain qui bouge se verrait.
+    pub fn rank(&self) -> f32 {
+        if self.enabled { (self.frame % 1024) as f32 } else { 0.0 }
+    }
+
     /// Un emplacement change d'occupant : ses anciens sommets ne sont plus ceux du même corps.
     pub fn replaced(&mut self, group: usize) {
         self.shapes.remove(&group);

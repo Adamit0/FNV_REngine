@@ -166,6 +166,25 @@ Pour vérifier les cibles avec vos propres XML et polices, lancez
 Si nécessaire, indiquez le dossier `Data` dans la variable d’environnement
 `FNV_DATA` avant le test.
 
+### Lancer de rayons
+
+La ligne **Lancer de rayons**, dans « Distance de vision », a quatre positions ; la
+console les choisit aussi avec `raytracing 0` à `raytracing 3`, et le profil avec
+`iRayTracing`. Éteint par défaut, il demande une carte qui sait tracer des rayons
+(RTX, Radeon RX 6000, Arc ou plus récente) et n’a été essayé que sur une RTX. Chaque niveau ajoute au précédent :
+
+| Niveau | Ce que les rayons calculent | Goodsprings | Freeside, la nuit |
+|---|---|---|---|
+| Éteint | rien | 3,7 ms | 5,9 ms |
+| Ombres | soleil, lune et lampes | 5,5 ms | 9,4 ms |
+| Reflets | eau et matières polies, même hors de l’écran | non mesuré | 11,6 ms |
+| Complet | lumière indirecte, un rayon par pixel à demi-taille | 7,7 ms | 14,5 ms |
+
+Temps par image en 2560 × 1440, sans agrandissement, sur une RTX 5070 Ti portable.
+L’herbe et les feuillages gardent leurs ombres d’avant : ils ploient au vent, ce que
+la scène des rayons ne suit pas. Le premier passage à l’option compile ses shaders,
+ce qui fige l’image environ trois secondes ; le pilote les garde ensuite.
+
 ## Sauvegarder et charger
 
 **Continuer** reprend la partie la plus récente. **Charger** affiche les parties REngine

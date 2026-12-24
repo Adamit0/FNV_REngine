@@ -92,8 +92,15 @@ fn mirror(pos: vec3<f32>, ray: vec3<f32>, size: vec2<f32>, z: f32, trace: bool) 
     return sky;
 }
 
+// Sous les rayons, l'eau montre aussi ce qui sort de l'écran ; le ciel garde ses nuages quand on le voit.
+fn reflection(pos: vec3<f32>, ray: vec3<f32>, size: vec2<f32>, z: f32, trace: bool) -> vec3<f32> {
+    if (!RAYS || frame.materials.z < 2.0 || !trace) { return mirror(pos, ray, size, z, trace); }
+    return seen_along(pos + vec3<f32>(0.0, 0.0, select(1.0, -1.0, ray.z < 0.0)), ray, 0.004, mirror(pos, ray, size, z, false)).rgb;
+}
+
 @fragment
 fn fs_water(v: WaterVertex) -> SceneOutput {
+    seed_rays(v.clip.xy);
     beyond_opening(v.clip, 0u);
     let size = vec2<f32>(textureDimensions(water_scene));
     let coord = vec2<i32>(v.clip.xy);
@@ -137,7 +144,7 @@ fn fs_water(v: WaterVertex) -> SceneOutput {
     if (eye.z < 0.0) {
         // Fenêtre de Snell approchée. La composition ajoute la brume jusqu'à l'interface.
         let window = smoothstep(0.62, 0.70, abs(dot(view, n)));
-        let floor_light = mirror(v.pos, reflected, size, z, trace);
+        let floor_light = reflection(v.pos, reflected, size, z, trace);
         let under = floor_light * vec3<f32>(0.45, 0.66, 0.69) + v.shallow.rgb * frame.ambient.rgb * 0.4;
         out.color = vec4<f32>(mix(under, ground, window), 1.0);
         return out;
@@ -150,7 +157,7 @@ fn fs_water(v: WaterVertex) -> SceneOutput {
     let transmission = exp(-density * vec3<f32>(1.5, 0.96, 0.86));
     let medium = mix(v.shallow.rgb, v.deep.rgb, smoothstep(0.0, 2.2, density)) * light;
     let body = mix(medium, ground, transmission);
-    let reflected_color = mirror(v.pos, reflected, size, z, trace);
+    let reflected_color = reflection(v.pos, reflected, size, z, trace);
     let tint = vec3<f32>(0.76) + v.reflection.rgb;
     let weight = clamp(fresnel * (0.17 + 1.06 * v.deep.a), 0.0, 0.98);
     let sun = pow(max(dot(reflected, frame.sun_direction.xyz), 0.0), v.optics.z);

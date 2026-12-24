@@ -35,6 +35,11 @@ impl Piece {
         self.page.slice(self.start..)
     }
 
+    /// Les tampons où vivent ces sommets et ces indices.
+    pub fn pages_with<'a>(&'a self, indices: &'a Piece) -> [&'a Arc<wgpu::Buffer>; 2] {
+        [&self.page, &indices.page]
+    }
+
     /// Le tampon d'un lot qui se déforme, et qu'il est donc seul à lire.
     pub fn own_mut(&mut self) -> &mut wgpu::Buffer {
         Arc::get_mut(&mut self.page).expect("un lot déformé ne partage pas sa géométrie")
@@ -98,11 +103,12 @@ pub(super) struct Meshes {
 }
 
 impl Meshes {
-    pub fn new() -> Self {
+    /// `more` : ce que les rayons demandent en plus aux deux sortes de pages.
+    pub fn new(more: wgpu::BufferUsages) -> Self {
         let align = if STRIDE % 8 == 0 { STRIDE } else { 2 * STRIDE };
         Self {
-            vertices: Shelf { label: "Sommets du décor", usage: wgpu::BufferUsages::VERTEX, align, page: None },
-            indices: Shelf { label: "Indices du décor", usage: wgpu::BufferUsages::INDEX, align: 8, page: None },
+            vertices: Shelf { label: "Sommets du décor", usage: wgpu::BufferUsages::VERTEX | more, align, page: None },
+            indices: Shelf { label: "Indices du décor", usage: wgpu::BufferUsages::INDEX | more, align: 8, page: None },
         }
     }
 

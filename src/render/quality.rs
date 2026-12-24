@@ -257,12 +257,12 @@ impl Renderer {
         let mut changed = false;
         let done = models.job.take(budget, |refined| {
             for (part, near, vertices, indices) in refined.groups {
-                let bounds = super::lamps::bounds(&vertices);
+                let (bounds, corners) = (super::lamps::bounds(&vertices), vertices.len() as u32);
                 let vertices = self.meshes.vertices(&self.device, &self.queue, &vertices);
                 let count = indices.len() as u32;
                 let leaves = super::cull::backwards(&indices);
                 let indices = self.meshes.indices(&self.device, &self.queue, &indices);
-                fresh.insert((refined.model as u32, part, near), (vertices, indices, count, bounds, leaves));
+                fresh.insert((refined.model as u32, part, near), (vertices, indices, count, corners, bounds, leaves));
             }
             if let Some(cast) = cast.as_deref_mut() {
                 changed |= cast.reshape(refined.model, refined.shapes);
@@ -272,9 +272,11 @@ impl Renderer {
             changed = true;
             for group in self.groups.iter_mut().filter(|g| g.location == location && g.fabric.is_none()) {
                 if let Some(o) = group.origin
-                    && let Some((vertices, indices, count, bounds, leaves)) = fresh.remove(&(o.model, o.part, o.near))
+                    && let Some((vertices, indices, count, corners, bounds, leaves)) = fresh.remove(&(o.model, o.part, o.near))
                 {
                     (group.vertex_buffer, group.index_buffer, group.num_indices, group.bounds) = (vertices, indices, count, bounds);
+                    (group.num_vertices, group.tree) = (corners, None);
+                    self.tracer.stale = true;
                     if group.leaves.is_some() {
                         group.leaves = Some(self.meshes.indices(&self.device, &self.queue, &leaves));
                     }
@@ -374,6 +376,7 @@ impl Renderer {
             }
         });
         if !fresh.is_empty() {
+            self.tracer.stale = true;
             for group in &mut self.groups {
                 if let Some((_, new)) = fresh.get(&Arc::as_ptr(&group.texture)) {
                     group.texture = new.clone();
@@ -383,6 +386,7 @@ impl Renderer {
         if done {
             println!("[Qualité] {} texture(s) remplacée(s) en {:.1?}.", job.replaced, job.started.elapsed());
             // Les découpes des textures comptent aussi dans l'ombre.
+            self.textures.sweep();
             self.lamps.redraw();
         } else {
             self.quality.textures = Some(job);

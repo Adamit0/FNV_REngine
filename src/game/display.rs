@@ -132,6 +132,9 @@ pub struct Display {
     pub lively: bool,
     /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
     pub grass: u8,
+    /// Le lancer de rayons : rien, les ombres, puis les reflets, puis la lumière indirecte. Éteint par
+    /// défaut : il demande une carte récente. Voir `render::trace`.
+    pub rays: u8,
     cache_mib: u32,
     /// En qualité Local x2, autoriser les grandes diffuses sans recompression.
     pub upscale_large: bool,
@@ -139,7 +142,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2 }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0 }
     }
 }
 
@@ -184,6 +187,10 @@ impl Display {
         self.grass = step(&[0, 1, 2], u32::from(self.grass), direction) as u8;
     }
 
+    pub fn adjust_rays(&mut self, direction: Option<i32>) {
+        self.rays = step(&[0, 1, 2, 3], u32::from(self.rays), direction) as u8;
+    }
+
     pub fn adjust_models(&mut self, direction: Option<i32>) {
         self.models = step(&[0, 1, 2], u32::from(self.models), direction) as u8;
     }
@@ -226,6 +233,9 @@ impl Settings for Display {
         }
         if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iGrassDetail").and_then(|s| s.parse().ok()) {
             value.grass = n;
+        }
+        if let Some(n @ 0..=3) = ini.get(Self::SECTION, "iRayTracing").and_then(|s| s.parse().ok()) {
+            value.rays = n;
         }
         match ini.get(Self::SECTION, "bSeeThroughWindows") {
             Some("1") => value.windows = true,
@@ -281,6 +291,7 @@ impl Settings for Display {
             ("bOriginalTint", u8::from(self.tint).to_string()),
             ("bSmartAnimations", u8::from(self.lively).to_string()),
             ("iGrassDetail", self.grass.to_string()),
+            ("iRayTracing", self.rays.to_string()),
         ]
     }
 }
@@ -304,6 +315,20 @@ mod tests {
         assert_eq!(personal(&updated("", d), base), d);
         assert!(!personal("[Display]\nbTextureUpscaleLarge=0", d).upscale_large);
         assert_eq!(personal("[Display]\nbTextureUpscaleLarge=2", base), base);
+    }
+
+    #[test]
+    fn rays_are_off_until_asked_for_and_survive_a_restart() {
+        let base = Display::default();
+        assert_eq!(base.rays, 0);
+        for rays in 1..=3 {
+            let d = Display { rays, ..base };
+            assert_eq!(personal(&updated("", d), base), d);
+        }
+        assert_eq!(personal("[Display]\niRayTracing=4", base), base);
+        let mut d = base;
+        let seen: Vec<u8> = (0..4).map(|_| { d.adjust_rays(None); d.rays }).collect();
+        assert_eq!(seen, [1, 2, 3, 0], "Entrée fait le tour");
     }
 
     #[test]

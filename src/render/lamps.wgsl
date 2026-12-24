@@ -32,6 +32,11 @@ fn lamp_shadow(light: u32, world: vec3<f32>, geometric: vec3<f32>) -> vec2<f32> 
     let distance = max(length(gap), 1e-3);
     let toward = gap / distance;
     let nl = dot(geometric, toward);
+    if (RAYS && frame.materials.z >= 1.0) {
+        let lift = min(16.0 * max(-nl, 0.0), 8.0);
+        let away = geometric * smoothstep(-0.2, 0.1, nl);
+        return vec2<f32>(mix(1.0, lamp_ray(lamp.xyz, world, away, lift), weight), weight);
+    }
     let slope = sqrt(max(1.0 - nl * nl, 0.0));
     // Une surface qui tourne le dos à la lampe reçoit encore un peu de lumière de biais (voir le
     // débord de `local_lights`), et la peau en diffuse. Elle est derrière elle-même : on la
