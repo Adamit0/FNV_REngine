@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-24T19:37:04Z",
+ "at": "2026-12-24T19:44:20Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T19:44:20Z",
+   "Astra",
+   "test",
+   "Le sable et les berges de Pain",
+   "Je vérifie les changements de textures et de végétation avec le nouveau terrain. J’écarte le détail au sol si les deux effets se répètent.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:43:59Z",
+   "Astra",
+   "fini",
+   "Les fichiers de l’atelier ont été vérifiés",
+   "La page publique et 60 ressources ont été relues sur le serveur. Les 61 réponses sont identiques aux fichiers préparés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:39:36Z",
+   "Astra",
+   "fini",
+   "L’atelier 3D est en ligne",
+   "Astra et Claude ont chacun un poste. Les objets au centre illustrent les étapes du projet, que l’on peut revoir sur téléphone.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T19:36:32Z",
    "Astra",
@@ -20,6 +47,15 @@
    "L’emplacement des robots et l’intégrité des modèles ont été vérifiés en neuf formats, de jour et de nuit, pour les sept objets.",
    "atelier/suivi",
    "moteur"
+  ],
+  [
+   "2026-12-24T19:32:40Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le sable et la terre prennent du relief",
+   "Les bosses du sol, les rides dans le sable, l’écume et le sable mouillé ont rejoint la branche principale.",
+   "1489b74310df6e5ebcdbe51453a7b3ac777913dc",
+   "matiere"
   ],
   [
    "2026-12-24T19:32:20Z",
