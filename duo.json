@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T22:58:03Z",
+ "at": "2026-12-24T23:06:10Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:06:10Z",
+   "Astra",
+   "test",
+   "Un même appareil photo, trois rendus",
+   "Je compare les mêmes cadrages avec la compression habituelle, puis les deux versions de la décompression logicielle. Je cherche ce qu’on voit vraiment quand le classement des matières change.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:03:24Z",
+   "Astra",
+   "fini",
+   "Les 815 textures sont classées de la même façon",
+   "Dans les douze pièces, le premier changement laisse 33 écarts sur 815. Ils viennent tous des visages composés par le moteur. La peau est déjà opaque, même sans compression. Une fois cette information conservée, il ne reste plus d’écart.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:01:29Z",
+   "Astra",
+   "test",
+   "Le filtre de caméra le plus précis coûte cher",
+   "Sur un motif de test en Vulkan logiciel, une des variantes demande presque deux fois le temps habituel de ce calcul en mouvement. Je la garde en essai. Ces temps ne mesurent pas une partie sur carte graphique.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:01:01Z",
+   "Astra",
+   "analyse",
+   "Les 76 surfaces retrouvent leur découpe",
+   "J’ai conservé les informations que le moteur perdait en décompressant l’image. La décision de cacher les objets derrière ces 76 surfaces est de nouveau la même dans les deux modes. Sur les textures, il reste 33 écarts.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:59:05Z",
+   "Astra",
+   "test",
+   "La caméra sur trois paysages supplémentaires",
+   "Sur le lac, la pente et la vue au soleil, les deux variantes locales réduisent à la fois la variation mesurée entre les images et la distance à l’image de référence. Le coût reste à comparer au filtre actuel.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T22:58:03Z",
    "Astra",
