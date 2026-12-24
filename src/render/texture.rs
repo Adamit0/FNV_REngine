@@ -143,6 +143,22 @@ pub(super) fn material_paths(key: &str) -> (&str, Option<&str>) {
     (material.diffuse, material.normal)
 }
 
+/// Un canal alpha ne suffit pas : une silhouette entièrement pleine ou vide ne doit
+/// jamais remplacer un arbre. Vérifier seulement les quelques images candidates.
+pub(super) fn silhouette(key: &str, image: &PreparedTexture) -> bool {
+    let threshold = MaterialKey::parse(key).threshold;
+    let both = |alpha: &[u8]| alpha.iter().any(|&a| a < threshold) && alpha.iter().any(|&a| a >= threshold);
+    match image {
+        PreparedTexture::Dds(img) if img.has_alpha && !matches!(img.format, DdsFormat::Bc4 | DdsFormat::Bc5) => {
+            img.mip(0).is_some_and(|(w, h, bytes)| both(&coverage::plane(img.format, w as usize, h as usize, bytes)))
+        }
+        PreparedTexture::Rgba8 { pixels, .. } => {
+            pixels.chunks_exact(4).any(|p| p[3] < threshold) && pixels.chunks_exact(4).any(|p| p[3] >= threshold)
+        }
+        _ => false,
+    }
+}
+
 /// Le chargement du monde traite les images en parallèle. Les pièces utilisent
 /// le même traitement à la demande avant l'envoi au GPU.
 pub(super) fn adjust_coverage(key: &str, prepared: &mut PreparedTexture) -> usize {
@@ -1070,6 +1086,17 @@ mod tests {
         }
         for key in [r"textures\architecture\mur.dds", r"textures\armor\interfaces.dds"] {
             assert!(!is_interface(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_tree_silhouette_needs_both_sides_of_its_own_cutoff() {
+        let key = "arbre.dds||||128";
+        for (a, b, visible) in [(0, 127, false), (128, 255, false), (127, 128, true)] {
+            let pixels = vec![0, 0, 0, a, 0, 0, 0, b];
+            let dds = dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(2, 1, pixels.clone())], true);
+            assert_eq!(silhouette(key, &PreparedTexture::Dds(dds)), visible);
+            assert_eq!(silhouette(key, &PreparedTexture::Rgba8 { width: 2, height: 1, pixels }), visible);
         }
     }
 

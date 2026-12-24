@@ -533,7 +533,7 @@ impl Renderer {
                     let (center, radius) = group.instance_spheres[at];
                     let surface = (distance2(center, eye).sqrt() - radius).max(0.0);
                     let small = surface > CLOSE && radius < surface * SMALL;
-                    if radius > 0.0 && !small && group.casts_at(surface) && group.instances[at].model_matrix[0] != [0.0; 4] {
+                    if radius > 0.0 && !small && group.casts_at(surface, at, eye) && group.instances[at].model_matrix[0] != [0.0; 4] {
                         chosen.push(at as u32);
                     }
                 }
