@@ -83,6 +83,18 @@ fn cutoff(alpha: &[u8], threshold: u8, goal: usize) -> (usize, usize) {
 fn reduce(src: &[u8], width: usize, w: usize, h: usize) -> Vec<u8> {
     let height = src.len() / width;
     let mut dst = Vec::with_capacity(w * h);
+    // Quand chaque texel reçoit exactement quatre voisins, les prendre par rangées
+    // sans recalculer leurs limites. Les dimensions impaires suivent la règle générale.
+    if width == 2 * w && height == 2 * h {
+        for rows in src.chunks_exact(2 * width) {
+            let (a, b) = rows.split_at(width);
+            dst.extend(a.chunks_exact(2).zip(b.chunks_exact(2)).map(|(p, q)| {
+                let sum = u16::from(p[0]) + u16::from(p[1]) + u16::from(q[0]) + u16::from(q[1]);
+                ((sum + 2) / 4) as u8
+            }));
+        }
+        return dst;
+    }
     for y in 0..h {
         for x in 0..w {
             let mut sum = 0u32;
@@ -128,17 +140,28 @@ fn encode_bc1(block: &mut [u8], visible: [bool; 16]) {
 fn encode_bc3(block: &mut [u8], alpha: [u8; 16], threshold: u8) {
     let lo = *alpha.iter().min().unwrap();
     let hi = *alpha.iter().max().unwrap();
+    // Un bloc uni choisit partout le premier indice, même si les deux bornes coïncident.
+    if hi == lo {
+        block[..8].copy_from_slice(&[hi, lo, 0, 0, 0, 0, 0, 0]);
+        return;
+    }
     let p = palette(hi, lo);
     // Chaque indice doit rester du bon côté du seuil après quantification.
     // Les deux extrémités garantissent qu'il y a toujours un candidat.
     let mut bits = hi as u64 | (lo as u64) << 8;
     for (i, v) in alpha.into_iter().enumerate() {
-        let code = p
-            .iter()
-            .enumerate()
-            .min_by_key(|&(_, &a)| ((a >= threshold) != (v >= threshold), a.abs_diff(v)))
-            .unwrap()
-            .0 as u64;
+        // La palette commence par hi puis lo. Une borne est déjà un accord exact.
+        let code = if v == hi {
+            0
+        } else if v == lo {
+            1
+        } else {
+            p.iter()
+                .enumerate()
+                .min_by_key(|&(_, &a)| ((a >= threshold) != (v >= threshold), a.abs_diff(v)))
+                .unwrap()
+                .0 as u64
+        };
         bits |= code << (16 + 3 * i);
     }
     block[..8].copy_from_slice(&bits.to_le_bytes());
@@ -156,9 +179,31 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
     }
     let (w, h, bytes) = image.mip(0).unwrap();
     let mut width = w as usize;
-    let mut base = plane(f, width, h as usize, bytes);
-    let total = base.len() as u64;
-    let kept = base.iter().filter(|&&a| a >= threshold).count() as u64;
+    let total = u64::from(w) * u64::from(h);
+    let count = |alpha: &[u8]| alpha.iter().filter(|&&a| a >= threshold).count();
+    // Le DXT1 doit garder sa silhouette. Pour les blocs DXT3 et DXT5 complets,
+    // compter directement, sans recopier le grand niveau en mémoire.
+    let mut base = Vec::new();
+    let kept = if matches!(f, DdsFormat::Bc2 | DdsFormat::Bc3)
+        && w.is_multiple_of(4)
+        && h.is_multiple_of(4)
+    {
+        bytes
+            .chunks_exact(16)
+            .map(|b| {
+                if f == DdsFormat::Bc3 && b[2..8] == [0; 6] {
+                    // Les seize indices désignent la première borne.
+                    16 * usize::from(b[0] >= threshold)
+                } else {
+                    count(&block_alpha(f, b))
+                }
+            })
+            .sum()
+    } else {
+        base = plane(f, width, h as usize, bytes);
+        count(&base)
+    };
+    let kept = kept as u64;
     if kept == 0 || kept == total {
         return 0;
     }
@@ -168,7 +213,7 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
         let (w, h) = (w as usize, h as usize);
         let original = plane(f, w, h, bytes);
         let goal = ((kept * (w * h) as u64 + total / 2) / total) as usize;
-        let old = original.iter().filter(|&&a| a >= threshold).count();
+        let old = count(&original);
         let source = if f == DdsFormat::Bc1 {
             base = reduce(&base, width, w, h);
             width = w;
@@ -185,7 +230,10 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
         }
         let dst = image.mip_mut(level).unwrap();
         changed += 1;
-        let scale = |a: u8| (a as usize * threshold as usize / pivot).min(255) as u8;
+        // La même correction vaut pour tout le niveau.
+        let table: [u8; 256] =
+            std::array::from_fn(|a| (a * threshold as usize / pivot).min(255) as u8);
+        let scale = |a: u8| table[a as usize];
         if f == DdsFormat::Rgba8 {
             for px in dst.chunks_exact_mut(4) {
                 px[3] = scale(px[3]);
@@ -238,6 +286,32 @@ mod tests {
             .into_iter()
             .filter(|&v| v >= threshold)
             .count()
+    }
+
+    #[test]
+    fn halving_rounds_the_same_way_as_an_uneven_reduction() {
+        assert_eq!(reduce(&[0, 255, 0, 255, 0, 0, 0, 255], 4, 2, 1), [64, 128]);
+        // Une colonne supplémentaire à droite doit encore compter.
+        assert_eq!(
+            reduce(&[0, 255, 0, 255, 255, 0, 0, 0, 255, 255], 5, 2, 1),
+            [64, 170]
+        );
+    }
+
+    #[test]
+    fn bc3_prefers_the_first_exact_code_even_when_endpoints_coincide() {
+        let mut b = [19; 16];
+        for v in 0..=255 {
+            encode_bc3(&mut b, [v; 16], 128);
+            assert_eq!(&b[..8], &[v, v, 0, 0, 0, 0, 0, 0]);
+        }
+        let values = std::array::from_fn(|i| 128 - (i % 2) as u8);
+        encode_bc3(&mut b, values, 128);
+        let codes = u64::from_le_bytes(b[..8].try_into().unwrap()) >> 16;
+        for i in 0..16 {
+            assert_eq!((codes >> (3 * i)) & 7, i % 2);
+        }
+        assert_eq!(&b[8..], &[19; 8]);
     }
 
     #[test]
