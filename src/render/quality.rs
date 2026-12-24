@@ -92,6 +92,7 @@ struct Models {
 pub(super) struct Repainted {
     key: String,
     image: PreparedTexture,
+    opacity: texture::Opacity,
     normal: Option<(String, Option<PreparedTexture>)>,
 }
 
@@ -399,7 +400,7 @@ impl Renderer {
             if let Some((path, image)) = item.normal {
                 self.textures.keep_normal(&self.device, &self.queue, &path, image.as_ref());
             }
-            if let Some((old, new)) = self.textures.renew(&self.device, &self.queue, &item.key, item.image) {
+            if let Some((old, new)) = self.textures.renew(&self.device, &self.queue, &item.key, item.image, item.opacity) {
                 fresh.insert(Arc::as_ptr(&old), (old, new));
             }
         });
@@ -453,7 +454,7 @@ impl Renderer {
                     let image = vfs.read_texture(path).ok().and_then(|bytes| texture::prepare(bytes, supports_bc));
                     (path.to_owned(), image)
                 });
-                Some(Repainted { key: key.clone(), image, normal })
+                Some(Repainted { key: key.clone(), opacity: image.opacity(), image, normal })
             });
         })
     }

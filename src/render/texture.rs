@@ -33,7 +33,25 @@ pub enum PreparedTexture {
     Rgba8 { width: u32, height: u32, pixels: Vec<u8> },
 }
 
+/// À conserver avec la couleur moyenne pour retrouver le même matériau derrière chaque porte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Opacity {
+    Solid,
+    Pierced,
+    Other,
+}
+
 impl PreparedTexture {
+    pub(super) fn opacity(&self) -> Opacity {
+        if !self.has_alpha() {
+            Opacity::Solid
+        } else if self.is_pierced() {
+            Opacity::Pierced
+        } else {
+            Opacity::Other
+        }
+    }
+
     /// La texture porte-t-elle une transparence exploitable ? Voir `DdsImage::has_alpha`.
     ///
     /// Le repli RGBA8 en a toujours un : soit le fichier en avait un, soit `image` l'a rempli
@@ -203,7 +221,7 @@ pub struct TextureManager {
     /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
     /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
     renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
-    tints: HashMap<String, ([f32; 3], bool)>,
+    tints: HashMap<String, ([f32; 3], Opacity)>,
     /// La couleur et la lueur de chaque matière, par l'adresse de son groupe. Voir [`super::trace`].
     painted: std::sync::Mutex<HashMap<usize, (Weak<wgpu::BindGroup>, [wgpu::TextureView; 2])>>,
 }
@@ -359,13 +377,13 @@ impl TextureManager {
 
     /// Remplace une texture du cache. Rend l'ancienne et la nouvelle.
     pub(super) fn renew(
-        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, image: PreparedTexture,
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, image: PreparedTexture, opacity: Opacity,
     ) -> Option<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
         let old = self.get(key)?;
         let new = self.bind(device, queue, key, &image, true)?;
         self.near.offer(key);
         if let Some((_, alpha)) = self.tints.get_mut(key) {
-            *alpha = image.has_alpha();
+            *alpha = opacity;
         }
         self.cache.insert(key.to_owned(), new.clone());
         self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
@@ -448,7 +466,11 @@ impl TextureManager {
     /// Les chemins déjà en mémoire vidéo.
     /// Couleur moyenne d'une texture, en linéaire, et si elle a une transparence.
     pub(super) fn tint(&self, key: &str) -> Option<([f32; 3], bool)> {
-        self.tints.get(key).copied()
+        self.tints.get(key).map(|&(color, opacity)| (color, opacity != Opacity::Solid))
+    }
+
+    pub(super) fn opacity(&self, key: &str) -> Option<Opacity> {
+        self.tints.get(key).map(|&(_, opacity)| opacity)
     }
 
     pub fn known(&self) -> std::collections::HashSet<String> {
@@ -511,16 +533,18 @@ impl TextureManager {
         let Some(bind_group) = self.bind(device, queue, key, &prepared, false) else {
             return self.default.clone();
         };
-        self.remember(key, &prepared, &bind_group);
+        self.remember(key, &prepared, prepared.opacity(), &bind_group);
         bind_group
     }
 
     /// Comme [`Self::insert`], pour une texture du décor : elle garde la taille commune, et reprend la
     /// sienne quand le joueur s'approche.
-    pub(super) fn insert_scenery(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, mut prepared: PreparedTexture) {
+    pub(super) fn insert_scenery(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, mut prepared: PreparedTexture, opacity: Opacity,
+    ) {
         if !self.cache.contains_key(key) {
             adjust_coverage(key, &mut prepared);
-            self.insert_ready(device, queue, key, prepared);
+            self.insert_ready(device, queue, key, prepared, opacity);
         }
     }
 
@@ -539,7 +563,7 @@ impl TextureManager {
         if !self.cache.contains_key(key) {
             // Une autre matière a déjà apporté l'une de ses images, réduite.
             let Some(group) = self.bind(device, queue, key, &prepared, false) else { return self.default.clone() };
-            self.remember(key, &prepared, &group);
+            self.remember(key, &prepared, prepared.opacity(), &group);
         }
         let color = match &prepared {
             PreparedTexture::Dds(image) => stream::upload(device, queue, key, image, true, self.side),
@@ -564,9 +588,9 @@ impl TextureManager {
         cut(diffuse) || normal.is_some_and(cut)
     }
 
-    fn remember(&mut self, key: &str, prepared: &PreparedTexture, group: &Arc<wgpu::BindGroup>) {
+    fn remember(&mut self, key: &str, prepared: &PreparedTexture, opacity: Opacity, group: &Arc<wgpu::BindGroup>) {
         if let Some(tint) = average(prepared) {
-            self.tints.insert(key.to_string(), (tint, prepared.has_alpha()));
+            self.tints.insert(key.to_string(), (tint, opacity));
         }
         self.cache.insert(key.to_string(), group.clone());
     }
@@ -577,6 +601,7 @@ impl TextureManager {
         queue: &wgpu::Queue,
         key: &str,
         prepared: PreparedTexture,
+        opacity: Opacity,
     ) -> Arc<wgpu::BindGroup> {
         if let Some(existing) = self.cache.get(key) {
             return existing.clone();
@@ -587,7 +612,7 @@ impl TextureManager {
         };
 
         self.near.offer(key);
-        self.remember(key, &prepared, &bind_group);
+        self.remember(key, &prepared, opacity, &bind_group);
         bind_group
     }
 
@@ -1185,6 +1210,21 @@ mod tests {
         let (w, h, pixels) = image.mip(0).unwrap();
         assert_eq!((w, h, pixels.len()), (4, 4, 8));
         assert_eq!(pixels.as_ptr(), first);
+    }
+
+    #[test]
+    fn cached_opacity_distinguishes_a_cutout_from_glass() {
+        // Seize texels DXT5. Le premier choisit la seconde borne (code 1).
+        let sheet = |second| {
+            let mut block = vec![0; 16];
+            block[..3].copy_from_slice(&[255, second, 1]);
+            let image = dds::DdsImage::from_levels(DdsFormat::Bc3, vec![(4, 4, block)], true);
+            PreparedTexture::Dds(image)
+        };
+        assert_eq!(sheet(0).opacity(), Opacity::Pierced);
+        assert_eq!(sheet(128).opacity(), Opacity::Other);
+        let wood = dds::DdsImage::from_levels(DdsFormat::Bc1, vec![(4, 4, vec![0; 8])], false);
+        assert_eq!(PreparedTexture::Dds(wood).opacity(), Opacity::Solid);
     }
 
     #[test]

@@ -3901,13 +3901,13 @@ pub fn load_world(
     let mut textures_without_alpha: HashSet<String> = HashSet::new();
     let mut pierced: HashSet<String> = HashSet::new();
     for (path, prepared) in decoded {
-        if prepared.is_pierced() {
-            pierced.insert(path.clone());
+        let opacity = prepared.opacity();
+        match opacity {
+            texture::Opacity::Pierced => { pierced.insert(path.clone()); }
+            texture::Opacity::Solid => { textures_without_alpha.insert(path.clone()); }
+            texture::Opacity::Other => {}
         }
-        if !prepared.has_alpha() {
-            textures_without_alpha.insert(path.clone());
-        }
-        let bind_group = renderer.textures.insert_ready(&renderer.device, &renderer.queue, &path, prepared);
+        let bind_group = renderer.textures.insert_ready(&renderer.device, &renderer.queue, &path, prepared, opacity);
         texture_groups.insert(path, bind_group);
     }
     let reflected = materials.iter()
