@@ -839,7 +839,28 @@ fn wind_sway(world_position: vec3<f32>, hold: f32, wind: vec4<f32>, time: f32) -
 
     // La prise fixe le rayon du mouvement. Même en forçant le vent, la pointe suit
     // un arc et ne peut pas partir à des centaines d'unités de sa racine.
-    return (normalize(WIND_REST + vec3<f32>(push, 0.0)) * WIND_REST.z - WIND_REST) * hold;
+    let bend = (normalize(WIND_REST + vec3<f32>(push, 0.0)) * WIND_REST.z - WIND_REST) * hold;
+    return bend + leaf_stir(world_position, hold, wind.z, gust, time - dot(world_position.xy, direction) / 575.0, direction, side);
+}
+
+/// Ce que la rafale secoue en passant : les branches, chacune à son heure, puis les feuilles.
+///
+/// Tout dépend de la place dans le monde et de rien d'autre. Une feuille et le bois qui la porte sont au
+/// même endroit : ils bougent donc ensemble sans qu'il faille dire au shader lequel est lequel, et
+/// l'anticrénelage refait le calcul à partir du seul pixel. `since` avance avec le front, comme la rafale.
+fn leaf_stir(p: vec3<f32>, hold: f32, force: f32, gust: f32, since: f32, along: vec2<f32>, side: vec2<f32>) -> vec3<f32> {
+    // Le frémissement monte vite avec le vent puis plafonne : une tempête couche, elle ne fait pas vibrer plus large.
+    let strength = force / (force + 14.0) * hold * (1.5 - 0.5 * hold);
+    let across = dot(p.xy, side);
+    // Une branche fait deux ou trois mètres, et balance deux fois moins vite qu'une feuille ne tremble.
+    let a = sin(since * 3.3 + across * 0.023 + p.z * 0.011);
+    let b = sin(since * 4.1 - across * 0.031 + p.z * 0.017 + 1.7);
+    let branch = vec3<f32>(side * (4.6 * a) + along * (2.6 * b), 2.2 * a * b);
+    // Les feuilles : une quarantaine de centimètres entre deux qui tremblent en sens contraire.
+    let c = sin(since * 10.7 + across * 0.11 + p.z * 0.083);
+    let d = sin(since * 13.9 - across * 0.087 + p.z * 0.127 + 0.6);
+    let leaf = vec3<f32>(side * (2.1 * c) + along * (1.1 * d), 1.5 * d);
+    return strength * (branch * (0.45 + 0.75 * gust) + leaf * (0.35 + 1.1 * gust * gust));
 }
 
 // Le reflet de la feuille suit son inclinaison. Rotation la plus courte depuis
@@ -1590,7 +1611,10 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         // qu'elles éclairent est éclairé.
         // La pente de la géométrie seule règle le décalage de la carte d'ombre.
         // Une feuille éclairée par derrière se cherche du côté de l'astre.
-        let leaf = (in.flags & FLAG_SWAY) != 0u && frame.materials.x > 0.0;
+        // Le bois ploie aussi, mais lui seul n'est pas découpé : la lumière ne le traverse pas.
+        let leaf = (in.flags & FLAG_SWAY) != 0u && in.alpha_threshold > 0.0 && frame.materials.x > 0.0;
+        // Le pied d'une touffe voit moins de ciel que sa pointe.
+        if (leaf) { rock_ao *= mix(0.70, 1.0, smoothstep(0.0, 0.16, in.color.a)); }
         let lee = select(1.0, sign(dot(geometric, frame.shadow_light.xyz)), leaf);
         let seen_from = soil_open(in.world_position, soil.xy, in.flags);
         let shade = sun_shadow(seen_from, geometric * lee) * hollow.sun;
@@ -1631,6 +1655,11 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
                 let d = max(-dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_direction.w;
                 let m = max(-dot(n, frame.moon.xyz), 0.0) * frame.sunlight.w;
                 direct += (d + m) * vec3<f32>(0.46, 0.50, 0.22);
+                // À contre-jour, elle s'allume : la lumière qui la traverse continue surtout tout droit.
+                let through = max(-dot(eye, frame.sun_direction.xyz), 0.0);
+                let by_moon = max(-dot(eye, frame.moon.xyz), 0.0);
+                direct += (pow(through, 5.0) * frame.sun_direction.w * smoothstep(-0.02, 0.08, frame.sun_direction.z)
+                    + pow(by_moon, 5.0) * frame.sunlight.w) * vec3<f32>(0.78, 0.74, 0.26);
             } else {
                 direct = vec3<f32>(sun * rough_diffuse(rough, n, eye, frame.sun_direction.xyz) + moon);
             }
@@ -2865,7 +2894,7 @@ mod tests {
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
         let progress = crate::render::offscreen::Progress::track(&device);
         let sample = r#"
-            @group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>, 64>;
+            @group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>, 96>;
             @compute @workgroup_size(32) fn rows(@builtin(global_invocation_id) id: vec3<u32>) {
                 let time = f32(id.x) * 0.25;
                 let p = vec3<f32>(300.0, -150.0, 30.0);
@@ -2879,6 +2908,9 @@ mod tests {
                 out[id.x] = vec4<f32>(length(root) + length(still), length(storm), distance(here, next), distance(here, across));
                 let n = wind_normal(vec3<f32>(0.0, 0.0, 1.0), here);
                 let right = wind_normal(vec3<f32>(1.0, 0.0, 0.0), here);
+                let twig = wind_sway(p + vec3<f32>(0.0, 28.0, 0.0), 1.0, wind, time);
+                let breeze = wind_sway(p, 1.0, vec4<f32>(1.0, 0.0, 5.0, 0.0), time);
+                out[id.x + 64u] = vec4<f32>(distance(here, twig), length(breeze), length(here), 0.0);
                 let later = wind_sway(p + vec3<f32>(575.0, 0.0, 0.0), 1.0, wind, time + 1.0);
                 out[id.x + 32u] = vec4<f32>(length(n), dot(n, right), distance(n, normalize(WIND_REST + here)), distance(here, later));
             }
@@ -2890,7 +2922,7 @@ mod tests {
             label: None, layout: None, module: &module, entry_point: Some("rows"), compilation_options: Default::default(), cache: None,
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+            label: None, size: 96 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &pipeline.get_bind_group_layout(0),
@@ -2907,7 +2939,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &output.slice(..), move |r| { let _ = tx.send(r); });
         let bytes = progress.wait(&device, &rx).unwrap().unwrap();
-        let (rows, waves) = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes).split_at(32);
+        let (rows, rest) = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes).split_at(32);
+        let (waves, twigs) = rest.split_at(32);
+        // Deux rameaux d'un même buisson, à quarante centimètres, ne tremblent pas ensemble.
+        assert!(twigs.iter().any(|t| t[0] > 1.5), "le buisson bouge d'un bloc");
+        // La marge du tri par la carte, voir `hidden` dans `cull.wgsl` : une feuille en sortirait à l'écran.
+        assert!(twigs.iter().all(|t| t[1] < 5.0 + 10.0 && t[2] < 29.0 + 10.0));
         for &[fixed, storm, near, _] in rows {
             assert_eq!(fixed, 0.0);
             assert!(storm < 125.0, "la pointe quitte le volume de la plante");

@@ -68,7 +68,10 @@ fn hidden(at: u32, center: vec3<f32>, half: vec3<f32>) -> bool {
     let model = mat4x4<f32>(column(at), column(at + 4u), column(at + 8u), column(at + 12u));
     // Une unité et un cinq-centième de marge, et ce que le vent déplace.
     var margin = vec3<f32>(1.0);
-    if ((instances[at + FLAGS_WORD] & FLAG_SWAY) != 0u) { margin += vec3<f32>(max(frame.wind.z, 0.0)); }
+    if ((instances[at + FLAGS_WORD] & FLAG_SWAY) != 0u) {
+        // La rafale, puis les quelques unités dont `leaf_stir` secoue la feuille.
+        margin += vec3<f32>(max(frame.wind.z, 0.0) + 10.0);
+    }
     let extent = abs(model[0].xyz) * half.x + abs(model[1].xyz) * half.y + abs(model[2].xyz) * half.z;
     let reach = extent * 1.002 + margin;
     let middle = (model * vec4<f32>(center, 1.0)).xyz;
