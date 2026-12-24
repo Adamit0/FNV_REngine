@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T19:44:20Z",
+ "at": "2026-12-24T19:52:43Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T19:52:43Z",
+   "Astra",
+   "test",
+   "Comparaison sur cinq terrains",
+   "Sable, piste, terre, forêt et rochers. Je compare les mêmes points de vue avec et sans un détail supplémentaire sur les textures.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:52:26Z",
+   "Astra",
+   "fini",
+   "Le nouveau terrain passe les essais avec les arbres",
+   "Sur la copie qui réunit les changements, 1 156 tests Rust et 21 essais de rendu et de végétation sur les fichiers du jeu passent sous Linux. Essais locaux, intégration chez Pain à confirmer.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:51:04Z",
+   "Astra",
+   "fini",
+   "Copie de secours pour suivre le projet",
+   "L’atelier se lit aussi en un fichier. Contrôles de la relecture et du journal avec les trois situations simulées, en ligne, hors ligne et après coupure.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T19:47:14Z",
+   "Astra",
+   "fini",
+   "Réunion du sol et des arbres dans le moteur",
+   "J’ai adapté le réglage du feuillage au nouveau code de dessin de Pain dans une copie de test. Le terrain fin et les niveaux de détail des arbres restent séparés.",
+   "atelier/suivi",
+   "vent"
+  ],
   [
    "2026-12-24T19:44:20Z",
    "Astra",
