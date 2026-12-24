@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:19:04Z",
+ "at": "2026-12-24T21:23:24Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:23:24Z",
+   "Astra",
+   "actif",
+   "Revoir ce qui a changé entre deux visites",
+   "Je prépare une lecture animée des nouveautés depuis votre passage sur l’atelier. Le but est de pouvoir voir tous les petits tests d’un même lot, même s’ils arrivent ensemble.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:21:06Z",
+   "Astra",
+   "fini",
+   "202 textures récupèrent leurs découpes",
+   "Essai de décodage logiciel forcé sur 19 431 images DXT1 en 2D, dans 11 archives. Vérification indépendante du premier niveau. Les 202 masques défectueux concordent désormais avec les blocs. Les couleurs sont préservées. Les cartes avec compression matérielle utilisent déjà ces masques.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:19:57Z",
+   "Astra",
+   "test",
+   "Compiler la correction de transparence sur les deux systèmes",
+   "Les deux tests ciblés passent. Les suites du moteur vont tourner sur Linux et sur la version Windows via Wine avec les mêmes données locales.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T21:19:04Z",
    "Astra",
