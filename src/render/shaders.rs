@@ -806,33 +806,46 @@ fn fs_main(in: VertexOutput) -> SceneOutput {
 /// la caméra ni d'un état accumulé. C'est ce qui permet aux deux passes de tomber d'accord sans
 /// rien se transmettre, et ce qui rend une capture d'écran reproductible à heure fixe.
 pub const WIND_SWAY: &str = r#"
+const WIND_REST: vec3<f32> = vec3<f32>(0.0, 0.0, 80.0);
+
 /// Déplacement d'un sommet exposé au vent.
 ///
 /// `hold` est sa prise, de 0 au pied de la plante à 1 à sa pointe. `wind` porte la direction
 /// horizontale en `xy` et l'amplitude d'une pointe d'herbe en `z`, en unités du jeu — la même
 /// graduation que `fGrassWindMagnitude` dans le `.ini` du moteur d'origine.
 fn wind_sway(world_position: vec3<f32>, hold: f32, wind: vec4<f32>, time: f32) -> vec3<f32> {
-    let amplitude = wind.z * hold;
-    if (amplitude <= 0.0) {
+    if (wind.z <= 0.0 || hold <= 0.0) {
         return vec3<f32>(0.0);
     }
     let direction = wind.xy;
 
-    // La phase recule avec la distance parcourue dans l'axe du vent : la rafale **traverse** le
-    // paysage. Sans ce terme, tout un versant de collines ploierait au même instant, ce qui se
-    // lit immédiatement comme une pulsation de moteur et non comme du vent. Le coefficient donne
-    // une longueur d'onde de quinze cents unités, soit une vingtaine de mètres.
-    let travel = dot(world_position.xy, direction) * 0.004;
+    // Le front traverse le champ à 575 unités par seconde. Une rafale n'a pas la même
+    // avance sur toute sa largeur : deux brins voisins ploient ensemble, deux talus non.
+    let side = vec2<f32>(-direction.y, direction.x);
+    let phase = time * 2.3 - dot(world_position.xy, direction) * 0.004;
+    let lane = dot(world_position.xy, side) * 0.0048;
+    let eddy = sin(lane - phase * 0.39);
+    let gust = 0.5 + 0.5 * sin(phase * 0.47 + 1.16 * eddy + lane * 0.24);
 
-    // Deux harmoniques : la longue est le balancement, la courte le frémissement des pointes.
-    let sway = sin(time * 2.3 - travel) * 0.75 + sin(time * 5.1 - travel * 2.7) * 0.25;
-    // Et une enveloppe lente par-dessus : le vent respire, il ne bat pas la mesure.
-    let gust = 0.55 + 0.45 * sin(time * 0.29 - travel * 0.13);
+    // La pointe frémit au passage du front puis la tige revient, avec un peu de jeu de côté.
+    let wave = sin(phase + eddy);
+    let tip = sin(phase * 2.7 + lane * 1.4 + world_position.z * 0.017);
+    let along = 0.035 + gust * (0.47 + 0.23 * wave) + 0.09 * wave + 0.07 * tip;
+    let across = (0.08 + 0.11 * gust) * eddy + 0.025 * tip;
+    let push = wind.z * (direction * along + side * across);
 
-    let lean = amplitude * gust * sway;
-    // Ce que la plante prend de côté, elle le perd en hauteur : une tige ploie, elle ne s'étire
-    // pas. Sans ce rappel, l'herbe couchée par une rafale paraît pousser d'un coup.
-    return vec3<f32>(direction * lean, -abs(lean) * 0.12);
+    // La prise fixe le rayon du mouvement. Même en forçant le vent, la pointe suit
+    // un arc et ne peut pas partir à des centaines d'unités de sa racine.
+    return (normalize(WIND_REST + vec3<f32>(push, 0.0)) * WIND_REST.z - WIND_REST) * hold;
+}
+
+// Le reflet de la feuille suit son inclinaison. Rotation la plus courte depuis
+// la verticale, sans choisir d'axe arbitraire quand le vent tombe.
+fn wind_normal(n: vec3<f32>, bend: vec3<f32>) -> vec3<f32> {
+    let up = normalize(WIND_REST + bend);
+    let axis = vec3<f32>(-up.y, up.x, 0.0);
+    let turn = cross(axis, n);
+    return n + turn + cross(axis, turn) / (1.0 + up.z);
 }
 "#;
 
@@ -1264,18 +1277,6 @@ fn place_model(model: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     var out: VertexOutput;
     var world_position = model_matrix * vec4<f32>(model.position, 1.0);
-    // L'herbe et le feuillage ploient. La prise au vent voyage dans l'alpha des couleurs par
-    // sommet, qui perd du même coup son sens d'opacité (rendu à 1 dans l'étage de fragments).
-    if ((instance.flags & FLAG_SWAY) != 0u) {
-        world_position = vec4<f32>(
-            world_position.xyz
-                + wind_sway(world_position.xyz, model.color.a, frame.wind, frame.camera_pos.w),
-            1.0,
-        );
-    }
-    out.world_position = world_position.xyz;
-    out.clip_position = frame.view_proj * world_position;
-
     // L'échelle des instances étant uniforme, la partie 3x3 de la matrice suffit pour les
     // normales : pas besoin de son inverse transposée.
     let normal_matrix = mat3x3<f32>(
@@ -1284,6 +1285,16 @@ fn place_model(model: VertexInput, instance: InstanceInput) -> VertexOutput {
         model_matrix[2].xyz,
     );
     out.world_normal = normal_matrix * model.normal;
+    // L'herbe et le feuillage ploient. La prise au vent voyage dans l'alpha des couleurs par
+    // sommet, qui perd du même coup son sens d'opacité (rendu à 1 dans l'étage de fragments).
+    if ((instance.flags & FLAG_SWAY) != 0u) {
+        let bend = wind_sway(world_position.xyz, model.color.a, frame.wind, frame.camera_pos.w);
+        world_position = vec4<f32>(world_position.xyz + bend, 1.0);
+        out.world_normal = wind_normal(out.world_normal, bend);
+    }
+    out.world_position = world_position.xyz;
+    out.clip_position = frame.view_proj * world_position;
+
     // Transformation des coordonnées de texture : partie linéaire (rotation, échelle) puis
     // translation. L'identité laisse les UV du fichier intactes, ce qui est le cas général.
     let uv_matrix = mat2x2<f32>(instance.uv_matrix.xy, instance.uv_matrix.zw);
@@ -2801,6 +2812,69 @@ pub fn fsr_shader() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tester le même déplacement que l'image et les ombres, sans le réécrire en Rust.
+    #[test]
+    fn a_gust_crosses_neighboring_rows_without_uprooting_them() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let progress = crate::render::offscreen::Progress::track(&device);
+        let sample = r#"
+            @group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>, 64>;
+            @compute @workgroup_size(32) fn rows(@builtin(global_invocation_id) id: vec3<u32>) {
+                let time = f32(id.x) * 0.25;
+                let p = vec3<f32>(300.0, -150.0, 30.0);
+                let wind = vec4<f32>(1.0, 0.0, 29.0, 0.0);
+                let here = wind_sway(p, 1.0, wind, time);
+                let next = wind_sway(p + vec3<f32>(0.0, 4.0, 0.0), 1.0, wind, time);
+                let across = wind_sway(p + vec3<f32>(0.0, 500.0, 0.0), 1.0, wind, time);
+                let storm = wind_sway(p, 1.0, vec4<f32>(1.0, 0.0, 1000.0, 0.0), time);
+                let root = wind_sway(p, 0.0, wind, time);
+                let still = wind_sway(p, 1.0, vec4<f32>(0.0), time);
+                out[id.x] = vec4<f32>(length(root) + length(still), length(storm), distance(here, next), distance(here, across));
+                let n = wind_normal(vec3<f32>(0.0, 0.0, 1.0), here);
+                let right = wind_normal(vec3<f32>(1.0, 0.0, 0.0), here);
+                let later = wind_sway(p + vec3<f32>(575.0, 0.0, 0.0), 1.0, wind, time + 1.0);
+                out[id.x + 32u] = vec4<f32>(length(n), dot(n, right), distance(n, normalize(WIND_REST + here)), distance(here, later));
+            }
+        "#;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None, source: wgpu::ShaderSource::Wgsl(format!("{WIND_SWAY}{sample}").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("rows"), compilation_options: Default::default(), cache: None,
+        });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: output.as_entire_binding() }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &output.slice(..), move |r| { let _ = tx.send(r); });
+        let bytes = progress.wait(&device, &rx).unwrap().unwrap();
+        let (rows, waves) = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes).split_at(32);
+        for &[fixed, storm, near, _] in rows {
+            assert_eq!(fixed, 0.0);
+            assert!(storm < 125.0, "la pointe quitte le volume de la plante");
+            assert!(near < 2.0, "deux brins voisins se désolidarisent");
+        }
+        assert!(rows.iter().any(|r| r[3] > 5.0), "deux rangs éloignés oscillent de concert");
+        for &[length, dot, tilt, drift] in waves {
+            assert!((length - 1.0).abs() < 0.001 && dot.abs() < 0.001 && tilt < 0.001);
+            assert!(drift < 0.01, "une seconde après, la rafale doit être 575 unités plus loin");
+        }
+    }
 
     /// Applique une matrice colonne-major à un point.
     fn apply(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
