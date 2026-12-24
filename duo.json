@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:06:08Z",
+ "at": "2026-12-24T20:14:12Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:14:12Z",
+   "Astra",
+   "test",
+   "Déplacements sur onze terrains",
+   "Deuxième essai sur un parcours recentré. Je compare aussi chaque sommet du sol fin, les pentes et les volumes qui servent à choisir les objets à afficher.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:13:35Z",
+   "Astra",
+   "fini",
+   "Les 45 156 carreaux de montagne concordent",
+   "Le premier trajet plaçait la caméra hors de la zone chargée. Dans la zone corrigée, les données de géométrie et les matières concordent à chaque position.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:11:05Z",
+   "Astra",
+   "fini",
+   "Les sommets partagés sont lus une seule fois",
+   "Les couches du sol partagent les mêmes hauteurs et les mêmes pentes. Trois nouveaux tests couvrent les déplacements, les limites du terrain et les changements de lieu. 1 130 tests Linux réussis, plus 20 sur les données installées.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T20:10:39Z",
+   "Astra",
+   "fini",
+   "La version Windows a affiché le nouveau terrain",
+   "Après un échec de création de la fenêtre, un profil graphique distinct a permis de lancer l’exécutable sous Wine et de capturer une marche dans les herbes. Calcul logiciel via Vulkan.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:06:08Z",
    "Astra",
