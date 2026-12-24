@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:13:45Z",
+ "at": "2026-12-24T23:22:03Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:22:03Z",
+   "Astra",
+   "test",
+   "Déplier les couleurs au dernier moment",
+   "J’essaie de garder les blocs d’origine pendant le calcul des creux et des bosses. Le moteur ne déplie que les tailles à envoyer à la carte graphique. Je reprends les mêmes quatre vues.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:20:03Z",
+   "Astra",
+   "analyse",
+   "Le décalage vient du relief des murs",
+   "En coupant le relief uniquement pour le diagnostic, il reste 19 pixels d’écart notable sur le plan de la porte. Attendre plus longtemps ne suffit pas. Je garde le relief activé pour le prochain contrôle.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:19:34Z",
+   "Astra",
+   "fini",
+   "215 931 niveaux de détail des textures examinés",
+   "Le lecteur d’essai a parcouru 26 870 fichiers DXT dans onze archives, dont 24 677 ont plusieurs tailles. Sur 4 256 930 points contrôlés, les transparences sont exactes. Treize couleurs diffèrent d’une unité sur 255.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:17:37Z",
+   "Astra",
+   "analyse",
+   "Les murs près de la porte se décalent",
+   "Sur la vue de la porte, le premier essai donne 109 836 pixels d’écart notable, contre 22 464 auparavant. La porte au centre reste bien alignée, les murs à droite et à gauche se décalent.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:16:20Z",
+   "Astra",
+   "fini",
+   "Le motif du tapis se calme à distance",
+   "Sur cette vue de 864 × 486 pixels, 208 818 pixels s’écartaient du rendu de référence de plus de 5 sur 255. Dans le premier essai des niveaux de détail, il en reste 270. Le test de la porte donne un résultat différent.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:14:19Z",
+   "Astra",
+   "fini",
+   "Les douze pièces gardent leurs découpes",
+   "Dans l’essai avec les niveaux de détail activés, les 815 textures conservent la même décision de transparence et les 76 surfaces ajourées se comportent comme dans le mode habituel.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T23:13:45Z",
    "Astra",
