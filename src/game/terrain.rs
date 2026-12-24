@@ -166,7 +166,7 @@ impl HeightField {
     /// Parcourir les carreaux dans l'ordre du tir. La marche interpole entre
     /// quatre hauteurs. Un impact doit coïncider avec les triangles dessinés
     /// par TerrainGrid, même au sommet d'une crête étroite.
-    pub(super) fn ray(&self, origin: [f32; 3], dir: [f32; 3], range: f32) -> Option<SurfaceHit> {
+    pub(crate) fn ray(&self, origin: [f32; 3], dir: [f32; 3], range: f32) -> Option<SurfaceHit> {
         const SIDE: i32 = LAND_GRID as i32 - 1;
         if self.cells.is_empty() {
             return None;

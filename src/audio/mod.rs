@@ -495,16 +495,19 @@ impl Audio {
         Some(id)
     }
 
-    /// À appeler une fois par image.
-    pub fn update(&mut self, position: [f32; 3], yaw: f32, units_per_metre: f32, dt: f32, walk: Walk) {
-        if !self.started {
-            return;
+    /// Une seule cadence pour le bruit du pas et la trace de la semelle, même sans carte son.
+    /// Rend le pied posé (vrai pour le gauche). Une réception n'est pas une foulée.
+    pub fn update(&mut self, position: [f32; 3], yaw: f32, units_per_metre: f32, dt: f32, walk: Walk) -> Option<bool> {
+        let step = self.footsteps(walk, dt);
+        if self.started {
+            let listener = Listener { position, yaw, units_per_metre };
+            let _ = self.commands.send(Command::Listener(listener));
+            if let Some((gait, left)) = step {
+                self.footstep(position, walk.material, gait, left);
+            }
+            self.review_emitters(position, dt);
         }
-        let listener = Listener { position, yaw, units_per_metre };
-        let _ = self.commands.send(Command::Listener(listener));
-
-        self.footsteps(position, walk, dt);
-        self.review_emitters(position, dt);
+        step.filter(|(gait, _)| *gait != "Land").map(|(_, left)| left)
     }
 
     /// Choisit les émetteurs audibles et fait vivre ceux qui sont intermittents.
@@ -591,7 +594,7 @@ impl Audio {
     }
 
     /// Joue les pas selon la distance parcourue et la matière du sol.
-    fn footsteps(&mut self, position: [f32; 3], walk: Walk, dt: f32) {
+    fn footsteps(&mut self, walk: Walk, dt: f32) -> Option<(&'static str, bool)> {
         /// Longueur d'une foulée, en unités du jeu.
         ///
         /// 1,50 m au pas de course : le personnage court à 7,6 m/s, ce qui met deux pas et demi
@@ -604,17 +607,16 @@ impl Audio {
         if !walk.on_ground {
             self.stride = STRIDE; // le prochain contact avec le sol sonnera tout de suite
             self.airborne += dt;
-            return;
+            return None;
         }
         if std::mem::take(&mut self.airborne) >= FALL {
             self.stride = 0.0;
-            self.footstep(position, walk.material, "Land", self.left_foot);
-            return;
+            return Some(("Land", self.left_foot));
         }
         self.stride += walk.travelled;
         let length = if walk.sneaking { STRIDE * 0.55 } else { STRIDE };
         if self.stride < length {
-            return;
+            return None;
         }
         self.stride = 0.0;
         self.left_foot = !self.left_foot;
@@ -626,7 +628,7 @@ impl Audio {
         } else {
             "Walk"
         };
-        self.footstep(position, walk.material, gait, self.left_foot);
+        Some((gait, self.left_foot))
     }
 
     /// Fait entendre un pas à l'endroit donné : celui du joueur, ou d'un habitant dont la
@@ -757,6 +759,18 @@ fn build_stream(
         other => {
             eprintln!("[Audio] Format d'échantillon non géré : {other:?}.");
             None
+        }
+    }
+}
+
+#[test]
+fn the_same_foot_lands_even_with_sound_disabled() {
+    let mut silent = Audio::silent();
+    let (mut live, _rx) = Audio::test_output();
+    for (distance, expected) in [(0., None), (60., None), (50., Some(false)), (0., None), (110., Some(true))] {
+        let walk = Walk { on_ground: true, travelled: distance, ..Default::default() };
+        for audio in [&mut silent, &mut live] {
+            assert_eq!(audio.update([0.; 3], 0., 70., 0.02, walk), expected);
         }
     }
 }

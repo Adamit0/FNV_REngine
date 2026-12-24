@@ -4367,7 +4367,24 @@ impl App {
             }
             let camera = renderer.camera();
             self.audio.set_hour(self.scene.sky.hour());
-            self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, real, gait);
+            let facing = if self.third_person { camera.yaw - self.orbit } else { camera.yaw };
+            let step = self.audio.update(camera.position, camera.yaw, player::UNITS_PER_METRE, real, gait);
+            if let Some(left) = step
+                && walking
+                && travelled > 0.
+                && !self.player.swimming
+                && self.seated.is_none()
+                && self.wake.is_none()
+                && matches!(gait.material, Some(2 | 18))
+                && let Some(field) = self.scene.relief()
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                // Le jeu habille les pieds avec la tenue du corps, sans emplacement pour les bottes.
+                let shod = self.scene.machine.player().worn.iter().any(|item| {
+                    self.scene.contents.armors.get(item).is_some_and(|a| a.slots & esm::biped::UPPER_BODY != 0)
+                });
+                renderer.leave_print(field, feet, facing, left, shod);
+            }
         }
         self.tick_score(moves, real);
         let note = self.selected_note();

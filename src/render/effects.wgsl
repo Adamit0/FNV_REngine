@@ -10,6 +10,21 @@ struct Varyings {
     @location(5) world: vec3<f32>,
 };
 
+// La trace tombe entre les sommets du sol fin. Reprendre le triangle de soil::patch,
+// avec sa diagonale du sud-est au nord-ouest, même pour des coordonnées négatives.
+fn print_lift(xy: vec2<f32>) -> f32 {
+    let grid = xy / SOIL_STEP;
+    let f = fract(grid);
+    let upper = f.x + f.y > 1.0;
+    let w = select(f, 1.0 - f, upper);
+    let a = (floor(grid) + select(vec2(0.0), vec2(1.0), upper)) * SOIL_STEP;
+    let step = select(SOIL_STEP, -SOIL_STEP, upper);
+    let b = a + vec2(step, 0.0);
+    let c = a + vec2(0.0, step);
+    return soil_lift(a, soil_at(a).xy) * (1.0 - w.x - w.y)
+         + soil_lift(b, soil_at(b).xy) * w.x + soil_lift(c, soil_at(c).xy) * w.y;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) centre: vec3<f32>,
         @location(1) u: vec3<f32>, @location(2) v: vec3<f32>,
@@ -17,7 +32,10 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(0) centre: vec3<f32>,
     var corners = array<vec2<f32>,6>(vec2(-1.,-1.), vec2(1.,-1.), vec2(-1.,1.),
                                       vec2(-1.,1.), vec2(1.,-1.), vec2(1.,1.));
     let q = corners[vertex];
-    let p = centre + u*q.x + v*q.y;
+    var p = centre + u*q.x + v*q.y;
+    if ((shape == 9. || shape == 10.) && frame.relief.w > 0.) {
+        p.z += print_lift(p.xy);
+    }
     let fog = frame.fog_params;
     let fade = clamp((distance(p, frame.camera_pos.xyz) - fog.x) / max(1.,fog.y - fog.x), 0., 1.);
     return Varyings(frame.view_proj * vec4(p,1.), q, vec4(tint.rgb, tint.a*clamp(1.-fade*fog.z,0.,1.)), u32(shape), seed,
@@ -126,6 +144,33 @@ fn fs_main(i: Varyings) -> @location(0) vec4<f32> {
             let n = i.normal + 0.22*(normalize(ddx)*relief.x + normalize(ddy)*relief.y);
             let cover = clamp(0.45*depth + 0.55*thick, 0., 0.94) * a;
             return vec4(wet(rgb*mix(1.5, 0.55, thick), n, i.world, floor(i.seed)/8.)*cover, cover);
+        }
+        case 9u: { // semelle : avant arrondi, voûte creuse et talon séparé
+            let x = p.x * sign(i.seed);
+            let toe = vec2((x + 0.08*p.y) / 0.83, (p.y-0.34) / 0.60);
+            let heel = abs(vec2((x-0.04)/0.67, (p.y+0.63)/0.31));
+            let grain = noise(q*5.7) - 0.5;
+            let edge = min(length(toe), length(max(heel-0.60, vec2(0.)))+0.60) + grain*0.13;
+            // Les chevrons se fondent au loin avant que le pas ne disparaisse.
+            let width = clamp(0.035 * (length(ddx)+length(ddy)), 0.025, 0.35);
+            let ridges = abs(fract(p.y*4.1 - abs(x)*0.52 + grain*0.12) - 0.5);
+            let tread = smoothstep(0.12-width, 0.22+width, ridges);
+            coverage = (1.-smoothstep(0.90-width, 0.96+width, edge)) * (0.45 + 0.46*tread + 0.18*grain);
+        }
+        case 10u: { // pied nu : talon, voûte et cinq orteils, le gros côté intérieur
+            let x = p.x * sign(i.seed);
+            let ball = length(vec2((x+0.06)/0.69, (p.y-0.26+0.10*x)/0.28));
+            let arch = length(vec2((x-0.30)/0.24, (p.y+0.06)/0.49));
+            let heel = length(vec2((x-0.05)/0.46, (p.y+0.49)/0.28));
+            var edge = min(ball, min(arch, heel));
+            for (var n=0; n<5; n++) {
+                let t = f32(n);
+                let delta = vec2(x+0.54-0.34*t+0.014*t*t, p.y-0.68+0.018*t*t);
+                edge = min(edge, length(delta * vec2(1.,1.76)) / (0.172-0.020*t));
+            }
+            let grain = noise(q*5.7) - 0.5;
+            let width = clamp(0.06 * (length(ddx)+length(ddy)), 0.065, 0.46);
+            coverage = (1.-smoothstep(0.91-width, 0.98+width, edge+grain*0.16)) * (0.76+0.27*grain);
         }
         default: { // goutte
             coverage = 1.-smoothstep(0.46,0.93,r);

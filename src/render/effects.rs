@@ -3,6 +3,9 @@
 //! à 30 ou à 144 images/s et de prendre une capture sans avancer la simulation.
 //! Ces effets ne remplacent pas les systèmes de particules des modèles NIF.
 
+#[path = "tracks.rs"]
+mod tracks;
+
 use super::Renderer;
 use super::blood::{self, Blood};
 use super::camera::{
@@ -15,7 +18,7 @@ const UP: V = [0., 0., 1.];
 // Un coup de fusil à pompe ne doit pas effacer immédiatement toutes les traces.
 // Le tampon GPU peut contenir 64 explosions simultanées, le cas le plus chargé.
 const MAX_EVENTS: usize = 64;
-const CAPACITY: usize = MAX_EVENTS * 48 + blood::SPRITES;
+const CAPACITY: usize = MAX_EVENTS * 48 + blood::SPRITES + tracks::LIMIT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -118,6 +121,8 @@ pub(super) enum Shape {
     /// Une goutte de sang, puis la tache qu'elle laisse : voir [`blood`].
     Blood,
     Stain,
+    Sole,
+    Barefoot,
 }
 
 #[repr(C)]
@@ -136,6 +141,7 @@ pub(super) struct Bursts {
     events: std::collections::VecDeque<Event>,
     sprites: Vec<Sprite>,
     pub(super) blood: Blood,
+    tracks: tracks::Tracks,
 }
 
 impl Bursts {
@@ -143,6 +149,7 @@ impl Bursts {
         self.events.clear();
         self.sprites.clear();
         self.blood.clear();
+        self.tracks.clear();
     }
 
     fn emit(&mut self, kind: Effect, at: V, normal: V, age: f32, mark: bool) {
@@ -169,6 +176,7 @@ impl Bursts {
     pub(super) fn advance(&mut self, dt: f32) {
         if dt.is_finite() && dt > 0. {
             self.blood.advance(dt);
+            self.tracks.advance(dt);
             self.events.retain_mut(|e| {
                 e.age += dt;
                 e.age < e.life()
@@ -202,6 +210,7 @@ impl Bursts {
     fn prepare(&mut self, camera: &Camera) {
         self.sprites.clear();
         self.blood.sprites(camera, &mut self.sprites);
+        self.tracks.sprites(camera, &mut self.sprites);
         if self.events.is_empty() && self.sprites.is_empty() {
             return;
         }
@@ -471,7 +480,7 @@ impl Effects {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label,
             source: wgpu::ShaderSource::Wgsl(
-                (super::shaders::frame_uniform() + include_str!("effects.wgsl")).into(),
+                (super::shaders::frame_uniform() + &super::soil::height_shader() + include_str!("effects.wgsl")).into(),
             ),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
