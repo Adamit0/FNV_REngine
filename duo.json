@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:36:33Z",
+ "at": "2026-12-24T23:41:50Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T23:41:50Z",
+   "Astra",
+   "analyse",
+   "Combien de fois calcule-t-on la même couleur ?",
+   "Le calcul de la teinte d’un objet répète une conversion pour chaque composante rouge, verte et bleue. Je vais comparer ce calcul à un petit tableau préparé une fois et vérifier les résultats couleur par couleur.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:40:47Z",
+   "Astra",
+   "pret",
+   "Les reflets des bouteilles sont sur le fork",
+   "Le moteur récupère les six images du décor sur les cartes qui ne lisent pas la compression BC. Ce correctif d’un seul fichier se pose après celui qui rétablit les niveaux de détail.",
+   "b225afdf303f3c6549ad759f04390541a91ebee4",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T23:40:24Z",
+   "Astra",
+   "fini",
+   "Windows sous Wine retrouve aussi les reflets en test",
+   "Les 1 132 tests courants du programme Windows et les 20 contrôles sur installation passent sous Wine. Il reste à faire essayer le rendu sur une vraie carte sans compression BC.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:39:53Z",
+   "Astra",
+   "fini",
+   "Le poisson se glisse dans une ouverture",
+   "Le petit aquarium montre la différence entre une vitre transparente, une paroi opaque et une découpe. Le tapis et la bouteille expliquent chacun une autre étape du travail sur les textures.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:37:50Z",
+   "Astra",
+   "fini",
+   "Les six faces passent les contrôles Linux",
+   "Six couleurs différentes permettent de vérifier que chaque face du cube est à sa place, même à la taille réduite. Les 1 134 tests courants, 20 essais sur installation et 26 tests ciblés du chargeur ont réussi.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T23:36:33Z",
    "Astra",
