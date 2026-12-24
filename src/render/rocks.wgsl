@@ -75,3 +75,39 @@ fn stone_surface(p: vec3<f32>, g: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>,
     }
     return result;
 }
+
+// Une bande de gravats : une image découpée, étirée par le jeu. Voir `rocks::is_rubble`.
+const FLAG_RUBBLE: u32 = 1040u;
+// Le plus grand carré de pierraille de cette image, sans aucun trou.
+const GRIT_FROM: vec2<f32> = vec2<f32>(0.332, 0.044);
+const GRIT_SIDE: vec2<f32> = vec2<f32>(0.110, 0.090);
+// De l'étirement des bandes à la finesse du bitume, et un peu au-delà.
+const GRIT_FINER: f32 = 3.7;
+
+struct Grit {
+    shade: vec3<f32>,
+    slope: vec3<f32>,
+};
+
+// Le grain se répète en miroir, donc sans couture. Il ne vient que quand un point de l'image couvre
+// plusieurs pixels : au-delà, l'image d'origine suffit.
+fn rubble_grit(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, normals: bool) -> Grit {
+    let side = vec2<f32>(textureDimensions(t_diffuse));
+    let spread = max(length(dx * side), length(dy * side));
+    let near = 1.0 - smoothstep(0.45, 1.1, spread);
+    if (near <= 0.0) { return Grit(vec3<f32>(1.0), vec3<f32>(0.0)); }
+    let turn = mat2x2<f32>(0.819, 0.574, -0.574, 0.819);
+    let wave = fract(turn * uv * GRIT_FINER / GRIT_SIDE * 0.5) * 2.0 - 1.0;
+    let at = GRIT_FROM + abs(wave) * GRIT_SIDE;
+    let gx = turn * dx * GRIT_FINER;
+    let gy = turn * dy * GRIT_FINER;
+    let detail = textureSampleGrad(t_diffuse, s_diffuse, at, gx, gy).rgb;
+    let mean = textureSampleLevel(t_diffuse, s_diffuse, GRIT_FROM + GRIT_SIDE * 0.5, log2(side.x * GRIT_SIDE.x) - 1.0).rgb;
+    let shade = clamp(luminance(detail) / max(luminance(mean), 0.002), 0.25, 2.4);
+    var slope = vec3<f32>(0.0);
+    if (normals) {
+        let bump = textureSampleGrad(t_normal, s_normal, at, gx, gy).xy - 0.5;
+        slope = vec3<f32>(transpose(turn) * (bump * sign(wave)), 0.0) * near;
+    }
+    return Grit(vec3<f32>(mix(1.0, shade, 0.8 * near)), slope);
+}

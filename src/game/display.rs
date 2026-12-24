@@ -139,14 +139,16 @@ pub struct Display {
     pub clouds: bool,
     /// Les creux des surfaces. Voir `render::relief`.
     pub relief: bool,
-    cache_mib: u32,
-    /// En qualité Local x2, autoriser les grandes diffuses sans recompression.
-    pub upscale_large: bool,
+    /// Ce que les textures peuvent occuper sur la carte, en mébioctets. Zéro : la moitié de sa mémoire.
+    pub texture_memory: u32,
 }
+
+/// Les choix de textures : le plus grand côté gardé près du joueur. Voir `render::texture::stream`.
+pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 2, cache_mib: 512, upscale_large: false, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0, clouds: true, relief: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, grass: 2, rays: 0, clouds: true, relief: true }
     }
 }
 
@@ -164,27 +166,22 @@ impl Display {
         self.limit == RATES[RATES.len() - 1]
     }
 
-    pub fn mip_skip(self) -> u32 {
-        2u32.saturating_sub(self.texture_level)
+    /// Le plus grand côté qu'une texture garde en mémoire vidéo.
+    pub fn texture_side(self) -> u32 {
+        512 << self.texture_level
     }
 
-    /// Les deux modes ×2 partagent les mêmes mips natifs. Dans l’interface,
-    /// le niveau 4 distingue le supplément pour les grandes textures.
+    /// Le rang du choix dans [`TEXTURE_SIZES`].
     pub fn texture_level(self) -> u32 {
-        if self.texture_level == 3 && self.upscale_large { 4 } else { self.texture_level }
-    }
-
-    pub fn upscale_mib(self) -> Option<u32> {
-        (self.texture_level == 3).then_some(self.cache_mib)
+        self.texture_level
     }
 
     pub fn adjust_textures(&mut self, direction: Option<i32>) {
-        self.set_textures(step(&[0, 1, 2, 3, 4], self.texture_level(), direction));
+        self.set_textures(step(&[0, 1, 2, 3], self.texture_level(), direction));
     }
 
     pub fn set_textures(&mut self, level: u32) {
         self.texture_level = level.min(3);
-        self.upscale_large = level >= 4;
     }
 
     pub fn adjust_grass(&mut self, direction: Option<i32>) {
@@ -221,21 +218,14 @@ impl Settings for Display {
             value.scale.percent = n;
         }
         if let Some(n @ 0..=2) = ini.get(Self::SECTION, "iTexMipMapSkip").and_then(|s| s.parse::<u32>().ok()) {
-            value.texture_level = 2 - n;
+            // Le réglage du jeu saute des niveaux. Ses textures font 1024 au plus, à 35 près.
+            value.texture_level = [1, 0, 0][n as usize];
         }
-        // En cas de contradiction, Basse et Normale restent prioritaires.
-        match ini.get(Self::SECTION, "bTextureUpscale") {
-            Some("1") if value.mip_skip() == 0 => value.texture_level = 3,
-            Some("0") if value.texture_level == 3 => value.texture_level = 2,
-            _ => {}
+        if let Some(n) = ini.get(Self::SECTION, "iTextureSize").and_then(|s| s.parse::<u32>().ok()) {
+            value.texture_level = [512, 1024, 2048, 4096].iter().position(|&size| size == n).map_or(value.texture_level, |i| i as u32);
         }
-        match ini.get(Self::SECTION, "bTextureUpscaleLarge") {
-            Some("1") => value.upscale_large = true,
-            Some("0") => value.upscale_large = false,
-            _ => {}
-        }
-        if let Some(n @ 16..=8192) = ini.get(Self::SECTION, "iTextureCacheMiB").and_then(|s| s.parse().ok()) {
-            value.cache_mib = n;
+        if let Some(n @ (0 | 256..=65_536)) = ini.get(Self::SECTION, "iTextureMemoryMiB").and_then(|s| s.parse().ok()) {
+            value.texture_memory = n;
         }
         if let Some(n @ 0..=3) = ini.get(Self::SECTION, "iModelDetail").and_then(|s| s.parse().ok()) {
             value.models = n;
@@ -297,10 +287,8 @@ impl Settings for Display {
             ("iRenderScale", self.scale.percent.to_string()),
             ("bFSR1", u8::from(self.scale.upscaler == Upscaler::Fsr1).to_string()),
             ("bFSR3", u8::from(self.scale.upscaler == Upscaler::Fsr3).to_string()),
-            ("iTexMipMapSkip", self.mip_skip().to_string()),
-            ("bTextureUpscale", u8::from(self.upscale_mib().is_some()).to_string()),
-            ("bTextureUpscaleLarge", u8::from(self.upscale_large).to_string()),
-            ("iTextureCacheMiB", self.cache_mib.to_string()),
+            ("iTextureSize", self.texture_side().to_string()),
+            ("iTextureMemoryMiB", self.texture_memory.to_string()),
             ("iModelDetail", self.models.to_string()),
             ("bSeeThroughWindows", u8::from(self.windows).to_string()),
             ("bTemporalAA", u8::from(self.smooth).to_string()),
@@ -318,22 +306,6 @@ impl Settings for Display {
 mod tests {
     use super::*;
     use crate::preferences::{personal, updated};
-
-    #[test]
-    fn large_diffuses_do_not_enable_upscaling_or_resize_the_cache() {
-        let base = Display::default();
-        assert!(!base.upscale_large);
-        let mut d = personal("[Display]\nbTextureUpscaleLarge=1\niTextureCacheMiB=16", base);
-        assert!(d.upscale_large);
-        assert_eq!(d.upscale_mib(), None);
-        assert_eq!(d.texture_level(), 2);
-        d.set_textures(4);
-        assert_eq!(d.texture_level(), 4);
-        assert_eq!(d.upscale_mib(), Some(16));
-        assert_eq!(personal(&updated("", d), base), d);
-        assert!(!personal("[Display]\nbTextureUpscaleLarge=0", d).upscale_large);
-        assert_eq!(personal("[Display]\nbTextureUpscaleLarge=2", base), base);
-    }
 
     #[test]
     fn clouds_and_relief_are_on_and_survive_a_restart_separately() {
@@ -361,40 +333,30 @@ mod tests {
     }
 
     #[test]
-    fn leaving_large_mode_keeps_the_original_cache_limit_and_grass_setting() {
-        let base = Display::default();
-        let mut d = personal("[Display]\nbTextureUpscale=1\nbTextureUpscaleLarge=1\niTextureCacheMiB=96", base);
-        d.grass = 0;
-        for level in [4, 3, 2, 4, 0, 1, 3] {
-            d.set_textures(level);
-            assert_eq!(d.texture_level(), level);
-            assert_eq!(d.upscale_large, level == 4);
-            assert_eq!(d.upscale_mib(), (level > 2).then_some(96));
-            assert_eq!(personal(&updated("", d), base), d);
-            assert_eq!(d.grass, 0);
+    fn texture_sizes_go_round_and_survive_a_restart() {
+        let mut d = Display::default();
+        assert_eq!((d.texture_side(), d.texture_memory), (1024, 0));
+        for (level, side) in [(2, 2048), (3, 4096), (0, 512), (1, 1024)] {
+            d.adjust_textures(None);
+            assert_eq!((d.texture_level(), d.texture_side()), (level, side));
+            assert_eq!(personal(&updated("", d), Display::default()), d);
+        }
+        for (text, memory) in [("4096", 4096), ("0", 0), ("99999", 0), ("12", 0), ("x", 0)] {
+            assert_eq!(personal(&format!("[Display]\niTextureMemoryMiB={text}"), d).texture_memory, memory, "{text}");
         }
     }
 
     #[test]
-    fn texture_quality_preserves_the_three_original_settings_until_explicit_opt_in() {
-        let mut d = Display::default();
-        assert_eq!(d.mip_skip(), 0);
-        assert_eq!(d.upscale_mib(), None);
-        for (skip, cache) in [(0, Some(512)), (0, Some(512)), (2, None), (1, None), (0, None)] {
-            d.adjust_textures(None);
-            assert_eq!(d.mip_skip(), skip);
-            assert_eq!(d.upscale_mib(), cache);
-            assert_eq!(personal(&updated("", d), Display::default()), d);
-        }
-        let ini = "[display]\nitexmipmapskip=1\niRenderScale=67\nbFSR1=1";
-        let normal = personal(ini, d);
-        assert_eq!(normal.mip_skip(), 1);
-        let extra = "[Display]\nbTextureUpscale=1\niTextureCacheMiB=64";
-        assert_eq!(personal(extra, normal).upscale_mib(), None);
-        assert_eq!(personal(extra, d).upscale_mib(), Some(64));
-        assert_eq!(personal(&extra.replace("64", "0"), d).upscale_mib(), Some(512));
+    fn the_games_own_setting_is_read_and_the_former_doubling_ignored() {
+        let d = Display::default();
+        let old = "[Display]\nbTextureUpscale=1\nbTextureUpscaleLarge=1\niTextureCacheMiB=512";
+        assert_eq!(personal(old, d), d);
+        let normal = personal("[display]\nitexmipmapskip=1\niRenderScale=67\nbFSR1=1", d);
+        assert_eq!(normal.texture_side(), 512);
+        assert_eq!(personal("[Display]\niTexMipMapSkip=2\niTextureSize=2048", d).texture_side(), 2048);
+        assert_eq!(personal(old, normal), normal);
         for bad in ["3", "-1", "1.5", ""] {
-            assert_eq!(personal(&format!("[Display]\niTexMipMapSkip={bad}"), normal), normal);
+            assert_eq!(personal(&format!("[Display]\niTexMipMapSkip={bad}\niTextureSize={bad}"), normal), normal);
         }
     }
 

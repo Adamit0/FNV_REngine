@@ -1,0 +1,653 @@
+//! La pleine taille près du joueur, et de moins en moins à mesure qu'on s'éloigne.
+//!
+//! Le moteur garde toute la carte chargée, soit plus de cinq mille textures et leurs reliefs. En 2K
+//! elles ne tiennent sur aucune carte graphique courante. Toutes en gardent donc une version réduite,
+//! et celles qui entourent le joueur reçoivent en plus la leur : entière tout près, puis deux fois
+//! plus petite chaque fois que la distance double. À l'écran, elle montre alors autant de points.
+//!
+//! Un fil lit les fichiers et les envoie à la carte. Le fil de rendu choisit ce qui est proche, borne
+//! la mémoire et échange les textures.
+
+use super::{PreparedTexture, Source, TextureManager, coverage, mip_levels, view_of, wgpu_format, write_level};
+use crate::formats::dds::DdsImage;
+use crate::formats::esm::CELL_SIZE;
+use crate::render::DrawGroup;
+use crate::vfs::VirtualFileSystem;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+/// Jusqu'où une texture de 2048 points se voit entière. Une de 4096 va deux fois moins loin, une de
+/// 1024 deux fois plus.
+const REACH: f32 = CELL_SIZE * std::f32::consts::SQRT_2;
+/// Textures mises en place par image, au plus. L'envoi est déjà fait, il ne reste qu'à les brancher.
+const PER_FRAME: usize = 8;
+/// Un décor qui arrive par morceaux ne se reclasse pas à chaque morceau.
+const PATIENCE: Duration = Duration::from_millis(400);
+/// L'envoi se fait par tranches : la carte se partage avec le fil de rendu, qui attend la fin de chacune.
+const SLICE: usize = 512 * 1024;
+
+/// Les images d'une matière : deux seuils de découpe ne corrigent pas les niveaux lointains pareil.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Variant {
+    color: String,
+    threshold: u8,
+    normal: Option<String>,
+}
+
+/// Ce que le fil doit préparer, du plus proche au plus lointain. Il s'arrête dès que le fil de rendu
+/// lâche sa référence.
+struct Order {
+    source: Weak<VirtualFileSystem>,
+    wanted: Vec<(Variant, u32)>,
+}
+
+struct Sharp {
+    variant: Variant,
+    side: u32,
+    color: wgpu::TextureView,
+    normal: Option<wgpu::TextureView>,
+    cost: usize,
+}
+
+enum Ready {
+    Install(Sharp),
+    /// Tout ce que l'ordre demandait est en place, ou ne peut pas l'être.
+    Done(Weak<Order>),
+}
+
+/// Une texture en place, et les matières qui la portent.
+struct Resident {
+    sharp: Sharp,
+    /// Par nom de matière : la version réduite, qu'on remettra, et sa remplaçante.
+    bindings: HashMap<String, (Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
+}
+
+struct Link {
+    orders: Sender<Arc<Order>>,
+    ready: Receiver<Ready>,
+}
+
+#[derive(Default)]
+pub(in crate::render) struct Loader {
+    /// Toutes les matières chargées qui peuvent s'affiner.
+    names: HashMap<String, Variant>,
+    live: HashMap<Variant, Resident>,
+    /// La remplaçante de chaque version réduite, par son adresse, et l'inverse.
+    shown: HashMap<usize, Arc<wgpu::BindGroup>>,
+    originals: HashMap<usize, Arc<wgpu::BindGroup>>,
+    wanted: HashMap<Variant, u32>,
+    place: Option<(u16, i32, i32)>,
+    dirty: bool,
+    ranked: Option<Instant>,
+    order: Option<Arc<Order>>,
+    link: Option<Link>,
+}
+
+/// Une grappe peut englober la caméra alors que toutes ses instances
+/// sont loin. À distance nulle, privilégier les sphères qui la contiennent
+/// réellement, sans dépendre de la direction du regard.
+#[derive(Clone, Copy)]
+struct Proximity {
+    distance: f32,
+    inside: bool,
+}
+
+impl Proximity {
+    const FAR: Self = Self { distance: f32::INFINITY, inside: false };
+
+    fn include(&mut self, gap: f32, eye: [f32; 3], spheres: &[([f32; 3], f32)]) {
+        self.distance = self.distance.min(gap.max(0.));
+        if gap <= 0. && !self.inside {
+            self.inside = spheres.iter().any(|&(p, r)| r > 0. && crate::render::distance2(p, eye) <= r * r);
+        }
+    }
+
+    fn compare(self, other: Self) -> std::cmp::Ordering {
+        self.distance.total_cmp(&other.distance).then_with(|| other.inside.cmp(&self.inside))
+    }
+}
+
+/// Une matière et sa distance, avec la taille de ses fichiers.
+struct Seen {
+    distance: f32,
+    variant: Variant,
+    files: [Option<Source>; 2],
+}
+
+impl Seen {
+    /// Ce que pèse la matière quand aucun côté ne dépasse `side`. Moitié moins large, quatre fois moins.
+    fn cost(&self, side: u32) -> usize {
+        let one = |file: &Source| {
+            let mut bytes = file.bytes;
+            let mut at = file.side;
+            while at > side {
+                (at, bytes) = (at / 2, bytes / 4);
+            }
+            bytes
+        };
+        self.files.iter().flatten().map(one).sum()
+    }
+
+    /// Le côté utile à cette distance, s'il dépasse celui que la matière garde partout.
+    fn ideal(&self, side: u32, base: u32) -> Option<u32> {
+        let whole = self.files.iter().flatten().map(|file| file.side).max()?;
+        let mut useful = side;
+        while useful > base && self.distance > REACH * 2048. / useful as f32 {
+            useful /= 2;
+        }
+        // Une petite image est déjà entière avant : la redemander plus grande ne donnerait rien.
+        while useful > base && useful / 2 >= whole {
+            useful /= 2;
+        }
+        (useful > base).then_some(useful)
+    }
+}
+
+/// Ce qui reste en place, et ce qu'on demande avec son côté. La place va d'abord au plus proche, et ce
+/// qui n'en trouve pas prend une taille au-dessous. Une texture plus fine que nécessaire reste tant
+/// qu'elle ne gêne personne : revenir sur ses pas ne relit rien.
+fn share(seen: &[Seen], live: impl Fn(&Variant) -> Option<(u32, usize)>, side: u32, base: u32, memory: usize) -> (HashSet<Variant>, Vec<(Variant, u32)>) {
+    let (mut kept, mut asked, mut extra) = (HashSet::new(), Vec::new(), Vec::new());
+    let mut planned = 0;
+    for one in seen {
+        let (have, ideal) = (live(&one.variant), one.ideal(side, base));
+        if let Some((at, cost)) = have
+            && ideal.is_none_or(|ideal| at > ideal)
+        {
+            let needed = ideal.map_or(0, |ideal| one.cost(ideal));
+            planned += needed;
+            extra.push((one, ideal, cost.saturating_sub(needed)));
+            continue;
+        }
+        let mut wish = ideal.unwrap_or(base);
+        while wish > base {
+            let held = have.filter(|&(at, _)| at == wish);
+            let cost = held.map_or_else(|| one.cost(wish), |(_, cost)| cost);
+            if planned + cost <= memory {
+                planned += cost;
+                if have.is_some() {
+                    // L'ancienne reste visible en attendant la nouvelle.
+                    kept.insert(one.variant.clone());
+                }
+                if held.is_none() {
+                    asked.push((one.variant.clone(), wish));
+                }
+                break;
+            }
+            wish /= 2;
+        }
+    }
+    for (one, ideal, cost) in extra {
+        if planned + cost <= memory {
+            planned += cost;
+            kept.insert(one.variant.clone());
+        } else if let Some(ideal) = ideal {
+            kept.insert(one.variant.clone());
+            asked.push((one.variant.clone(), ideal));
+        }
+    }
+    (kept, asked)
+}
+
+fn address(group: &Arc<wgpu::BindGroup>) -> usize {
+    Arc::as_ptr(group) as usize
+}
+
+impl Loader {
+    pub(super) fn offer(&mut self, key: &str) {
+        let material = super::MaterialKey::parse(key);
+        let color = material.diffuse;
+        if !color.contains(':') && !super::is_interface(color) && !super::is_distant(color) {
+            let (color, normal) = (color.to_owned(), material.normal.map(str::to_owned));
+            self.names.insert(key.to_owned(), Variant { color, threshold: material.threshold, normal });
+            self.dirty = true;
+        }
+    }
+
+    /// Un nouveau lot peut reprendre une texture déjà chargée, sans nouvel envoi.
+    pub(in crate::render) fn groups_changed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Ce que cette matière montre en ce moment.
+    pub(in crate::render) fn shown(&self, group: Arc<wgpu::BindGroup>) -> Arc<wgpu::BindGroup> {
+        self.shown.get(&address(&group)).cloned().unwrap_or(group)
+    }
+
+    /// Oublie tout ce qui vient des textures en place, qui vont être relues.
+    pub(super) fn clear(&mut self) {
+        self.names.clear();
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        self.live.clear();
+        self.shown.clear();
+        self.originals.clear();
+        self.wanted.clear();
+        (self.place, self.order) = (None, None);
+        self.dirty = true;
+    }
+
+    pub(in crate::render) fn restore(&self, groups: &mut [DrawGroup]) {
+        for g in groups {
+            if let Some(old) = self.originals.get(&address(&g.texture)) {
+                g.texture = old.clone();
+            }
+        }
+    }
+
+    /// Combien de textures sont en place, et combien le seront.
+    pub(super) fn progress(&self) -> (usize, usize) {
+        let left = self.wanted.keys().filter(|v| !self.live.contains_key(*v)).count();
+        (self.live.len(), self.live.len() + left)
+    }
+
+    /// Redirige chaque lot vers ce que sa matière montre désormais.
+    fn dress(&mut self, groups: &mut [DrawGroup]) {
+        let bindings = || self.live.values().flat_map(|r| r.bindings.values());
+        let shown: HashMap<_, _> = bindings().map(|(old, new)| (address(old), new.clone())).collect();
+        let originals = bindings().map(|(old, new)| (address(new), old.clone())).collect();
+        for g in groups {
+            let worn = address(&g.texture);
+            let old = self.originals.get(&worn);
+            let new = shown.get(&old.map_or(worn, address)).or(old);
+            if let Some(new) = new.filter(|new| address(new) != worn) {
+                g.texture = new.clone();
+            }
+        }
+        (self.shown, self.originals) = (shown, originals);
+    }
+
+    /// Au plus près de l'œil, pour chaque version réduite encore dessinée ici.
+    fn distances(&self, groups: &[DrawGroup], eye: [f32; 3], here: u16) -> HashMap<usize, Proximity> {
+        let mut near = HashMap::new();
+        for g in groups.iter().filter(|g| g.location == here) {
+            let worn = address(&g.texture);
+            let near = near.entry(self.originals.get(&worn).map_or(worn, address)).or_insert(Proximity::FAR);
+            for c in &g.clusters {
+                if near.inside {
+                    break;
+                }
+                let gap = crate::render::distance2(c.center, eye).sqrt() - c.radius;
+                near.include(gap, eye, &g.instance_spheres[c.range.clone()]);
+            }
+            if g.clusters.is_empty() {
+                for &(center, radius) in g.instance_spheres.iter().filter(|s| s.1 > 0.0) {
+                    near.include(crate::render::distance2(center, eye).sqrt() - radius, eye, &[]);
+                }
+            }
+        }
+        near
+    }
+
+    fn connect(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, supports_bc: bool) -> bool {
+        if self.link.is_some() {
+            return true;
+        }
+        let (orders, inbox) = mpsc::channel();
+        // Quelques réponses d'avance suffisent, et bornent ce qui attend sur la carte.
+        let (reply, ready) = mpsc::sync_channel(PER_FRAME);
+        let worker = Worker { device: device.clone(), queue: queue.clone(), supports_bc, inbox, reply };
+        if std::thread::Builder::new().name("textures-proches".into()).spawn(move || worker.run()).is_err() {
+            eprintln!("[Textures] Fil de lecture indisponible, les textures proches restent réduites.");
+            return false;
+        }
+        self.link = Some(Link { orders, ready });
+        true
+    }
+}
+
+struct Worker {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    supports_bc: bool,
+    inbox: Receiver<Arc<Order>>,
+    reply: SyncSender<Ready>,
+}
+
+impl Worker {
+    fn run(self) {
+        while let Ok(mut order) = self.inbox.recv() {
+            // Seul le dernier ordre compte.
+            while let Ok(newer) = self.inbox.try_recv() {
+                order = newer;
+            }
+            for (variant, side) in &order.wanted {
+                // Le fil de rendu a changé d'avis quand il ne reste que notre référence.
+                if Arc::strong_count(&order) == 1 {
+                    break;
+                }
+                let Some(vfs) = order.source.upgrade() else { break };
+                if let Some(sharp) = self.sharpen(&vfs, variant, *side)
+                    && self.reply.send(Ready::Install(sharp)).is_err()
+                {
+                    return;
+                }
+            }
+            if Arc::strong_count(&order) > 1 && self.reply.send(Ready::Done(Arc::downgrade(&order))).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn sharpen(&self, vfs: &VirtualFileSystem, variant: &Variant, side: u32) -> Option<Sharp> {
+        let read = |path: &str| match super::prepare(vfs.read_texture(path).ok()?, self.supports_bc)? {
+            PreparedTexture::Dds(image) if !image.is_cube() => Some(image),
+            _ => None,
+        };
+        let mut image = read(&variant.color)?;
+        if variant.threshold > 0 && image.has_alpha {
+            coverage::correct(&mut image, variant.threshold);
+        }
+        let mut cost = 0;
+        let mut send = |path: &str, image: &DdsImage, srgb| {
+            let levels = mip_levels(image, path, side)?;
+            cost += levels.filter_map(|i| image.mip(i as usize)).map(|(_, _, bytes)| bytes.len()).sum::<usize>();
+            upload(&self.device, &self.queue, path, image, srgb, side)
+        };
+        let color = send(&variant.color, &image, true)?;
+        let normal = variant.normal.as_deref().and_then(|path| send(path, &read(path)?, false));
+        Some(Sharp { variant: variant.clone(), side, color, normal, cost })
+    }
+}
+
+/// Envoie une image à la carte, réduite à `side`. Peut se faire de n'importe quel fil.
+pub(super) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, key: &str, image: &DdsImage, srgb: bool, side: u32) -> Option<wgpu::TextureView> {
+    let levels = mip_levels(image, key, side)?;
+    let (width, height, _) = image.mip(levels.start as usize)?;
+    if image.is_cube() || width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(key),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu_format(image.format, srgb),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (target, source) in levels.enumerate() {
+        let (w, h, data) = image.mip(source as usize)?;
+        let (row, rows) = (image.format.bytes_per_row(w) as usize, image.format.rows(h));
+        // Quatre lignes de points par rangée de blocs.
+        let tall = if image.format.is_block_compressed() { 4 } else { 1 };
+        let step = (SLICE / row.max(1)).max(1) as u32;
+        for from in (0..rows).step_by(step as usize) {
+            let (top, bottom) = (from * tall, ((from + step) * tall).min(h));
+            let bytes = data.get(from as usize * row..((from + step).min(rows)) as usize * row)?;
+            write_level(queue, &texture, [0, target as u32, top], w, bottom - top, bytes, image.format);
+        }
+    }
+    Some(view_of(&texture, false))
+}
+
+impl TextureManager {
+    /// Avance les textures proches d'une image. `wait` : les captures et les mesures attendent que tout
+    /// soit en place, une minute au plus.
+    pub(in crate::render) fn poll_near(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, groups: &mut [DrawGroup], eye: [f32; 3], here: u16, wait: bool,
+    ) {
+        if self.stale() {
+            return;
+        }
+        if self.side != self.next_side {
+            // Un choix plus petit s'applique à tout de suite ; un plus grand complète ce qui est là.
+            if self.next_side < self.side {
+                self.near.restore(groups);
+                self.near.forget();
+            }
+            (self.side, self.near.dirty) = (self.next_side, true);
+            self.whole.clear();
+        }
+        // Rien à affiner quand toute la scène tient déjà à la taille choisie.
+        if self.base >= self.side || !self.near.connect(device, queue, self.supports_bc) {
+            return;
+        }
+        self.rank(device, groups, eye, here, wait);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut fresh = false;
+            for _ in 0..PER_FRAME {
+                let Some(link) = &self.near.link else { return };
+                let answer = match wait {
+                    true => link.ready.recv_timeout(Duration::from_millis(1)).map_err(|e| e == RecvTimeoutError::Disconnected),
+                    false => link.ready.try_recv().map_err(|e| e == TryRecvError::Disconnected),
+                };
+                match answer {
+                    Ok(Ready::Install(sharp)) => fresh |= self.install(device, sharp),
+                    Ok(Ready::Done(order)) => {
+                        let current = self.near.order.as_ref().is_some_and(|o| std::ptr::eq(order.as_ptr(), Arc::as_ptr(o)));
+                        if wait && current {
+                            self.near.dress(groups);
+                            return;
+                        }
+                    }
+                    Err(false) => break,
+                    Err(true) => {
+                        // Le fil s'est arrêté : un autre reprendra au prochain changement de lieu.
+                        (self.near.link, self.near.order) = (None, None);
+                        return;
+                    }
+                }
+            }
+            if fresh {
+                self.near.dress(groups);
+            }
+            if !wait {
+                return;
+            }
+            if self.near.order.is_none() || Instant::now() > deadline {
+                eprintln!("[Textures] Attente des textures proches interrompue, résultat partiel.");
+                return;
+            }
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
+    }
+
+    /// Ce que les textures proches peuvent occuper : la place que les réduites laissent.
+    fn room(&self) -> usize {
+        let held = |s: &Source| (0..(s.side / s.held.max(1)).max(1).ilog2()).fold(s.bytes, |bytes, _| bytes / 4) as u64;
+        let everywhere = self.sources.values().map(held).sum();
+        self.memory.saturating_sub(everywhere).max(self.memory / 8) as usize
+    }
+
+    /// Refait la liste des textures voulues quand le joueur se déplace ou que le décor change.
+    fn rank(&mut self, device: &wgpu::Device, groups: &mut [DrawGroup], eye: [f32; 3], here: u16, wait: bool) {
+        let grid = |v: f32| (v / (CELL_SIZE / 4.)).floor() as i32;
+        let place = (here, grid(eye[0]), grid(eye[1]));
+        let near = &mut self.near;
+        let moved = near.place != Some(place);
+        let soon = !wait && near.ranked.is_some_and(|at| at.elapsed() < PATIENCE);
+        if !(moved || near.dirty) || soon {
+            return;
+        }
+        let Some(source) = &self.source else { return };
+        (near.place, near.dirty, near.ranked) = (Some(place), false, Some(Instant::now()));
+        let distances = near.distances(groups, eye, here);
+        let mut best: HashMap<&Variant, Proximity> = HashMap::new();
+        for (name, variant) in &near.names {
+            let Some(group) = self.cache.get(name) else { continue };
+            let found = distances.get(&address(group)).copied().unwrap_or(Proximity::FAR);
+            let best = best.entry(variant).or_insert(Proximity::FAR);
+            if found.compare(*best).is_lt() {
+                *best = found;
+            }
+        }
+        // Le lointain n'a rien à demander, sauf à garder ce qu'il a déjà.
+        let farthest = REACH * 2048. / self.base as f32;
+        let mut ranked: Vec<_> = best.into_iter().filter(|(v, p)| p.distance <= farthest || near.live.contains_key(v)).collect();
+        ranked.sort_by(|a, b| a.1.compare(b.1).then_with(|| a.0.cmp(b.0)));
+        let seen: Vec<Seen> = ranked
+            .into_iter()
+            .map(|(variant, near)| {
+                let file = |path: &str| self.sources.get(path).copied();
+                let files = [file(&variant.color), variant.normal.as_deref().and_then(file)];
+                Seen { distance: near.distance, variant: variant.clone(), files }
+            })
+            .collect();
+        let room = self.room();
+        let live = |v: &Variant| self.near.live.get(v).map(|r| (r.sharp.side, r.sharp.cost));
+        let (kept, asked) = share(&seen, live, self.side, self.base, room);
+        let near = &mut self.near;
+        near.live.retain(|variant, _| kept.contains(variant));
+        near.wanted = asked.iter().cloned().collect();
+        let order = Arc::new(Order { source: Arc::downgrade(source), wanted: asked });
+        // Remplacer l'ancien ordre l'annule.
+        near.order = Some(order.clone());
+        if let Some(link) = &near.link {
+            let _ = link.orders.send(order);
+        }
+        // Une matière arrivée après coup reprend la texture déjà en place.
+        for variant in kept {
+            self.bind_near(device, &variant);
+        }
+        self.near.dress(groups);
+    }
+
+    /// Donne une texture en place à toutes les matières qui la portent.
+    fn bind_near(&mut self, device: &wgpu::Device, variant: &Variant) {
+        let Some(mut resident) = self.near.live.remove(variant) else { return };
+        let names: Vec<String> = self.near.names.iter().filter(|(_, v)| *v == variant).map(|(name, _)| name.clone()).collect();
+        resident.bindings.retain(|name, (old, _)| self.cache.get(name).is_some_and(|now| Arc::ptr_eq(now, old)));
+        for name in names {
+            if !resident.bindings.contains_key(&name)
+                && let Some(old) = self.get(&name)
+            {
+                let new = self.dress(device, &name, &resident.sharp.color, resident.sharp.normal.as_ref());
+                resident.bindings.insert(name, (old, new));
+            }
+        }
+        self.near.live.insert(variant.clone(), resident);
+    }
+
+    /// Branche une texture prête, si on la veut encore.
+    fn install(&mut self, device: &wgpu::Device, sharp: Sharp) -> bool {
+        let variant = sharp.variant.clone();
+        if self.near.wanted.get(&variant) != Some(&sharp.side) {
+            return false;
+        }
+        self.near.wanted.remove(&variant);
+        self.near.live.insert(variant.clone(), Resident { sharp, bindings: HashMap::new() });
+        self.bind_near(device, &variant);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: usize = 1 << 20;
+
+    fn variant(name: &str) -> Variant {
+        Variant { color: name.into(), threshold: 0, normal: None }
+    }
+
+    /// Une image carrée d'un octet par point, sans compter ses petits niveaux.
+    fn seen(name: &str, distance: f32, side: u32) -> Seen {
+        let file = Source { side, bytes: (side * side) as usize, held: 512 };
+        Seen { distance, variant: variant(name), files: [Some(file), None] }
+    }
+
+    #[test]
+    fn the_scenery_and_its_people_sharpen_but_not_the_interface_nor_the_distance() {
+        let offered = |key: &str| {
+            let mut loader = Loader::default();
+            loader.offer(key);
+            loader.names.into_values().next()
+        };
+        for key in [r"textures\menus\a.dds", "Fonts/A.dds", "ui:mod.dds", "visage:1.dds", r"textures\landscape\lod\a.dds", r"textures\effects\feu.dds", "Sky/nuage.dds"] {
+            assert_eq!(offered(key), None, "{key}");
+        }
+        let skin = offered(r"textures\characters\ghoul\tete.dds|tete_n.dds").unwrap();
+        assert_eq!(skin.normal.as_deref(), Some("tete_n.dds"));
+        assert_eq!(offered("feuille.dds|f_n.dds|||128").unwrap().threshold, 128);
+    }
+
+    #[test]
+    fn the_useful_size_halves_when_the_distance_doubles() {
+        let at = |distance, whole| seen("mur", distance, whole).ideal(4096, 512);
+        let steps = [0.4, 0.9, 1.9, 3.9, 4.1].map(|far| at(far * REACH, 4096));
+        assert_eq!(steps, [Some(4096), Some(2048), Some(1024), None, None]);
+        assert_eq!(at(0., 1024), Some(1024), "le fichier n'a pas plus");
+        assert_eq!((at(0., 512), at(f32::INFINITY, 4096)), (None, None));
+        assert_eq!(seen("mur", 0., 4096).ideal(2048, 512), Some(2048), "le choix du joueur borne tout");
+        assert_eq!(seen("mur", 0., 2048).cost(512), 512 * 512);
+    }
+
+    #[test]
+    fn memory_goes_to_the_nearest_and_the_rest_takes_a_smaller_size() {
+        let near = [seen("sol", 0., 2048), seen("mur", 10., 2048), seen("toit", 20., 2048)];
+        let none = |_: &Variant| None;
+        let (kept, asked) = share(&near, none, 2048, 512, 100 * MIB);
+        assert!(kept.is_empty());
+        assert_eq!(asked, ["sol", "mur", "toit"].map(|n| (variant(n), 2048)));
+        let (_, asked) = share(&near, none, 2048, 512, 6 * MIB);
+        assert_eq!(asked, [(variant("sol"), 2048), (variant("mur"), 1024), (variant("toit"), 1024)]);
+        let (_, asked) = share(&near, none, 2048, 512, 4 * MIB);
+        assert_eq!(asked, [(variant("sol"), 2048)]);
+    }
+
+    #[test]
+    fn what_is_in_place_stays_until_something_closer_needs_the_room() {
+        let two = |v: &Variant| (v.color != "sol").then_some((2048, 4 * MIB));
+        let behind = [seen("sol", 0., 2048), seen("mur", 1.5 * REACH, 2048), seen("loin", 9. * REACH, 2048)];
+        let (kept, asked) = share(&behind, two, 2048, 512, 12 * MIB);
+        assert_eq!(kept, HashSet::from([variant("mur"), variant("loin")]));
+        assert_eq!(asked, [(variant("sol"), 2048)]);
+        // À l'étroit, le lointain s'en va et le mur prend la taille qui lui suffit.
+        let (kept, asked) = share(&behind, two, 2048, 512, 6 * MIB);
+        assert_eq!(kept, HashSet::from([variant("mur")]), "visible en attendant");
+        assert_eq!(asked, [(variant("sol"), 2048), (variant("mur"), 1024)]);
+        // S'approcher demande mieux sans rien effacer.
+        let small = |_: &Variant| Some((1024, MIB));
+        let (kept, asked) = share(&[seen("mur", 0., 2048)], small, 2048, 512, 12 * MIB);
+        assert_eq!((kept.len(), asked), (1, vec![(variant("mur"), 2048)]));
+        // Sans place pour mieux, ce qui est là convient, et rien n'est relu.
+        let (kept, asked) = share(&[seen("mur", 0., 2048)], small, 2048, 512, 2 * MIB);
+        assert_eq!((kept.len(), asked.len()), (1, 0));
+    }
+
+    #[test]
+    fn only_actual_instances_break_a_tie_at_zero_distance() {
+        let eye = [0.; 3];
+        let gap = [([-10., 0., 0.], 1.), ([10., 0., 0.], 1.), (eye, 0.)];
+        let mut empty = Proximity::FAR;
+        empty.include(-11., eye, &gap);
+        let mut close = empty;
+        close.include(-3., eye, &[([2., 0., 0.], 2.)]);
+        close.include(-11., eye, &gap);
+        assert!(close.compare(empty).is_lt());
+        assert!(empty.compare(close).is_gt());
+        let mut other = Proximity::FAR;
+        other.include(-5., eye, &[(eye, 5.)]);
+        assert!(other.compare(close).is_eq());
+        let mut further = Proximity::FAR;
+        further.include(0.25, eye, &[([1.25, 0., 0.], 1.)]);
+        assert!(empty.compare(further).is_lt());
+    }
+
+    #[test]
+    fn a_worker_answers_an_empty_order_and_stops_with_its_owner() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut loader = Loader::default();
+        assert!(loader.connect(&device, &queue, true));
+        let order = Arc::new(Order { source: Weak::new(), wanted: vec![(variant("rien.dds"), 2048)] });
+        let link = loader.link.take().unwrap();
+        link.orders.send(order.clone()).unwrap();
+        let answer = link.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(answer, Ready::Done(o) if o.as_ptr() == Arc::as_ptr(&order)));
+        drop(link.orders);
+        assert_eq!(link.ready.recv_timeout(Duration::from_secs(20)).err(), Some(RecvTimeoutError::Disconnected));
+    }
+
+    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).ok()?;
+        pollster::block_on(adapter.request_device(&Default::default())).ok()
+    }
+}

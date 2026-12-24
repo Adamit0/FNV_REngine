@@ -1,7 +1,8 @@
 //! Entrées de StartMenu. Les options ont la priorité sur les raccourcis de pause, et chacune
 //! s'applique dès qu'on la change, partie en cours comprise.
 
-use crate::game::menu::options::Input;
+use crate::game::menu::options::{HighRes, Input, Order};
+use crate::hires::{self, Install};
 use crate::render::quality;
 use crate::{App, KeyCode, Screen};
 use std::time::{Duration, Instant};
@@ -96,6 +97,59 @@ impl App {
             Input::Select if !editing => self.audio.play_interface("uimenuok"),
             Input::Move(_) => self.audio.play_interface("uimenufocus"),
             _ => {}
+        }
+    }
+
+    /// L'installation des textures haute résolution : l'ordre donné dans les options, l'avancement
+    /// affiché, puis la mise en place sans quitter la partie.
+    pub(crate) fn tick_high_res(&mut self) {
+        let Some(dir) = crate::preferences::directory().filter(|_| self.opts.with_packs && !self.opts.headless()) else {
+            // Sans packs, rien à proposer.
+            self.menu.options.high_res = HighRes { installed: u32::MAX, progress: None };
+            return;
+        };
+        match self.menu.options.take_order() {
+            Some(Order::Install(level)) => self.install = Install::start(&dir, level),
+            Some(Order::Stop) => {
+                if let Some(install) = self.install.take() {
+                    install.abandon();
+                }
+            }
+            None => {}
+        }
+        if let Some(done) = self.install.as_mut().and_then(Install::finished) {
+            self.install = None;
+            match done {
+                Ok(level) => {
+                    hires::tidy(&dir, level);
+                    if let (Some(vfs), Some(packs)) = (&self.vfs, self.opts.packs()) {
+                        vfs.mount_packs(&packs);
+                    }
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        renderer.textures.reread();
+                    }
+                    self.console.print("Textures haute résolution installées.".to_owned());
+                }
+                Err(error) => {
+                    eprintln!("[Textures] Installation interrompue : {error}.");
+                    self.console.print(format!("Textures haute résolution : {error}."));
+                    self.menu.options.report(&error);
+                }
+            }
+        }
+        if self.menu.options.active() || self.install.is_some() {
+            self.menu.options.high_res =
+                HighRes { installed: hires::installed(&dir), progress: self.install.as_ref().map(Install::percent) };
+        }
+    }
+
+    /// Reprend une installation que la fermeture du jeu avait coupée.
+    pub(crate) fn resume_high_res(&mut self) {
+        if self.opts.with_packs && !self.opts.headless()
+            && let Some(dir) = crate::preferences::directory()
+            && let Some(level) = hires::pending(&dir)
+        {
+            self.install = Install::start(&dir, level);
         }
     }
 

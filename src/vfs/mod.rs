@@ -5,19 +5,21 @@
 //! Règles de priorité, calquées sur celles du vrai moteur :
 //!   1. un fichier libre dans `Data\` gagne toujours sur le même chemin dans une archive ;
 //!   2. entre archives, la dernière chargée gagne — donc les DLC écrasent `Update.bsa`,
-//!      qui écrase les archives de base.
+//!      qui écrase les archives de base ;
+//!   3. un pack du joueur gagne sur tout le reste. Voir [`packs`].
 //!
 //! C'est ce qui manquait le plus dans la version précédente : elle ne montait que
 //! `Fallout - Meshes.bsa` et les deux archives de textures, en ignorant `Update.bsa` (qui
 //! contient les correctifs d'assets officiels) et tous les DLC.
 
 pub mod bsa;
+mod packs;
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
 use bsa::{normalize_path, BsaArchive};
@@ -115,6 +117,8 @@ pub struct VirtualFileSystem {
     /// une seule fois au montage : tester l'existence sur disque à chaque `read()` coûterait un
     /// appel système par tentative, sur des dizaines de milliers de tentatives au chargement.
     loose_files: HashMap<String, PathBuf>,
+    /// Les fichiers des packs, à part : un pack peut s'installer en pleine partie.
+    packs: RwLock<HashMap<String, PathBuf>>,
     /// Les séquences d'attaque possibles, au premier coup de mêlée qui les demande.
     attacks: OnceLock<Vec<String>>,
     /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
@@ -214,11 +218,11 @@ impl VirtualFileSystem {
     /// mais partiel (installation en cours de téléchargement, par ex.) donne un VFS utilisable.
     #[cfg(test)]
     pub fn mount(data_path: impl AsRef<Path>) -> Result<Self, VfsError> {
-        Self::mount_with(data_path, true)
+        Self::mount_with(data_path, true, None)
     }
 
-    /// [`Self::mount`], sans les archives des DLC si `dlc` est faux.
-    pub fn mount_with(data_path: impl AsRef<Path>, dlc: bool) -> Result<Self, VfsError> {
+    /// [`Self::mount`], sans les archives des DLC si `dlc` est faux, et avec les packs rangés dans `packs`.
+    pub fn mount_with(data_path: impl AsRef<Path>, dlc: bool, packs: Option<&Path>) -> Result<Self, VfsError> {
         let t0 = Instant::now();
         let data_path = data_path.as_ref().to_path_buf();
 
@@ -303,7 +307,18 @@ impl VirtualFileSystem {
             t0.elapsed()
         );
 
-        Ok(Self { archives, loose_files, data_path, attacks: OnceLock::new() })
+        let packs = RwLock::new(packs.map(packs::index).unwrap_or_default());
+        Ok(Self { archives, loose_files, packs, data_path, attacks: OnceLock::new() })
+    }
+
+    /// Relit les packs de `dir`. Ce qui est déjà chargé ne change pas : c'est à qui l'affiche de le relire.
+    pub fn mount_packs(&self, dir: &Path) {
+        let found = packs::index(dir);
+        *self.packs.write().unwrap_or_else(PoisonError::into_inner) = found;
+    }
+
+    fn packs(&self) -> RwLockReadGuard<'_, HashMap<String, PathBuf>> {
+        self.packs.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Lit un fichier du VFS. `path` est un chemin relatif à `Data\`, avec ou sans préfixe de
@@ -311,7 +326,8 @@ impl VirtualFileSystem {
     pub fn read(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         let key = normalize_path(path);
 
-        if let Some(disk_path) = self.loose_files.get(&key) {
+        let pack = self.packs().get(&key).cloned();
+        if let Some(disk_path) = pack.as_ref().or_else(|| self.loose_files.get(&key)) {
             return std::fs::read(disk_path).map_err(|e| VfsError::Io(path.to_string(), e));
         }
 
@@ -333,7 +349,7 @@ impl VirtualFileSystem {
 
     pub fn exists(&self, path: &str) -> bool {
         let key = normalize_path(path);
-        self.loose_files.contains_key(&key) || self.archives.iter().any(|a| a.contains(&key))
+        self.packs().contains_key(&key) || self.loose_files.contains_key(&key) || self.archives.iter().any(|a| a.contains(&key))
     }
 
     /// Lit un maillage. Les chemins `MODL` des ESM sont relatifs au dossier `Meshes\`
@@ -390,7 +406,7 @@ impl VirtualFileSystem {
             out.entry(path[..=cut].to_string()).or_default().push(path.to_string());
         };
 
-        for path in self.loose_files.keys() {
+        for path in self.packs().keys().chain(self.loose_files.keys()) {
             add(path);
         }
         for archive in &self.archives {
@@ -412,7 +428,8 @@ impl VirtualFileSystem {
     /// qu'une fois, en gardant l'ordre de `find` et un seul nom par variante.
     pub(crate) fn attack_files(&self) -> &[String] {
         self.attacks.get_or_init(|| {
-            let mut files: Vec<_> = self.loose_files.keys().map(String::as_str)
+            let packs = self.packs();
+            let mut files: Vec<_> = packs.keys().chain(self.loose_files.keys()).map(String::as_str)
                 .chain(self.archives.iter().flat_map(BsaArchive::paths))
                 .filter(|path| path.ends_with(".kf") && path.contains("attack"))
                 .map(str::to_owned)
@@ -429,8 +446,9 @@ impl VirtualFileSystem {
     pub fn find(&self, needle: &str) -> Vec<String> {
         let needle = needle.to_lowercase().replace('/', "\\");
         let mut hits: Vec<String> = self
-            .loose_files
+            .packs()
             .keys()
+            .chain(self.loose_files.keys())
             .filter(|k| k.contains(&needle))
             .cloned()
             .collect();

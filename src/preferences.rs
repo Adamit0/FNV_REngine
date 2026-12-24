@@ -75,6 +75,11 @@ pub(crate) fn directory() -> Option<PathBuf> {
     std::env::home_dir().filter(|p| p.is_absolute()).map(|p| p.join("Documents/My Games/FalloutNV/REngine"))
 }
 
+/// Le dossier où le joueur range ses packs. Voir `vfs::packs`.
+pub(crate) fn packs() -> Option<PathBuf> {
+    directory().map(|dir| dir.join("Packs"))
+}
+
 impl<T: Settings> Profile<T> {
     pub fn load(game: &Ini) -> Self {
         let path = directory().map(|p| p.join(format!("{}.ini", T::SECTION)));

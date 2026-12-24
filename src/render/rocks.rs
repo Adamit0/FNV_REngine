@@ -16,6 +16,8 @@ use std::{collections::HashMap, sync::Arc};
 // Le shader distingue les deux avant de décoder ROCK.
 pub(super) const ROCK: u32 = 1 << 10;
 const GRAVEL: u32 = 1 << 11;
+/// Une bande de gravats, voir [`is_rubble`]. Seul, le second bit est celui des sols.
+pub(super) const RUBBLE: u32 = ROCK | super::shaders::MATERIAL_BORDER;
 const TILE: f32 = 512.;
 const SIDE: usize = 512;
 const GRID: usize = 17;
@@ -34,6 +36,17 @@ pub(super) fn is_rock(path: &str) -> bool {
         && !["entrance", "door", "marker", "trigger"]
             .iter()
             .any(|key| path.contains(key))
+}
+
+/// Les gravats au bord des routes, sous les ponts et sur les autoroutes.
+///
+/// Le jeu y étire une seule image sur 1 116 à 1 238 unités, quand le bitume voisin en couvre 412 :
+/// même en 2K, elle reste presque trois fois plus floue que lui. Le shader lui rajoute de près un
+/// grain, pris dans la même image.
+pub(super) fn is_rubble(material: &NifMaterial) -> bool {
+    // Le nom d'une matière porte aussi celui de sa carte de normales.
+    let image = super::texture::material_paths(material.diffuse.as_deref().unwrap_or_default()).0;
+    image.to_ascii_lowercase().ends_with("concretemetalbase02.dds")
 }
 
 /// Vrai pour la roche elle-même, faux pour ce que le même modèle étale autour d'elle.
@@ -633,6 +646,19 @@ mod tests {
                 assert!(super::super::camera::vec3_dot(middle, t[0].normal) > 0.);
             }
         }
+    }
+
+    #[test]
+    fn road_rubble_is_known_by_its_picture_alone() {
+        let named = |name: &str| is_rubble(&NifMaterial { diffuse: Some(name.into()), ..NifMaterial::default() });
+        assert!(named(r"Architecture\Wasteland\ConcreteMetalBase02.dds"));
+        assert!(named(r"Architecture\Wasteland\ConcreteMetalBase02.dds|Architecture\Wasteland\ConcreteMetalBase02_N.dds"));
+        assert!(!named(r"Architecture\Wasteland\ConcreteMetalBase01.dds|Architecture\Wasteland\ConcreteMetalBase02_N.dds"));
+        assert!(!is_rubble(&NifMaterial::default()));
+        assert!(include_str!("rocks.wgsl").contains(&format!("const FLAG_RUBBLE: u32 = {RUBBLE}u;")));
+        // Rien d'autre ne porte ces deux bits ensemble : une roche n'est pas un bord de sol.
+        assert_ne!(ROCK & RUBBLE, RUBBLE);
+        assert_ne!(super::super::shaders::MATERIAL_BORDER & RUBBLE, RUBBLE);
     }
 
     #[test]

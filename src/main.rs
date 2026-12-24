@@ -26,6 +26,8 @@
 //!   --data <chemin>          dossier Data\ de l'installation
 //!   --esm <fichier>          plugin à charger (défaut : FalloutNV.esm)
 //!   --sans-dlc               ne charger que le jeu de base, sans les DLC installés
+//!   --sans-packs             ignorer les packs rangés dans REngine\Packs
+//!   --memoire-video <Mio>    régler les textures comme pour une carte de cette mémoire
 //!   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
 //!   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
 //!   --radius <n|all>         rayon en cellules autour du centre (défaut : tout)
@@ -93,6 +95,8 @@ mod render;
 mod orders;
 mod play;
 mod options;
+mod hires;
+mod crash;
 mod preferences;
 mod saves;
 mod score;
@@ -176,6 +180,10 @@ struct Options {
     esm: String,
     /// Lire aussi les DLC installés.
     dlc: bool,
+    /// Lire les packs du joueur.
+    with_packs: bool,
+    /// Faire comme si la carte graphique avait cette mémoire, en mébioctets.
+    video_memory: Option<u32>,
     command: Command,
     world: WorldConfig,
     screenshot: Option<PathBuf>,
@@ -250,6 +258,10 @@ impl Options {
         self.screenshot.is_some() || self.bench.is_some() || self.saves.save.is_some() || self.saves.export.is_some()
     }
 
+    fn packs(&self) -> Option<PathBuf> {
+        preferences::packs().filter(|_| self.with_packs)
+    }
+
     /// Les plugins de cette partie : celui qu'on a demandé, ses maîtres, et les DLC installés.
     fn load_order(&self) -> esm::LoadOrder {
         esm::LoadOrder::find(&self.data_path, &self.esm, self.dlc)
@@ -266,6 +278,8 @@ impl Default for Options {
             section: None,
             esm: DEFAULT_ESM.to_string(),
             dlc: true,
+            with_packs: true,
+            video_memory: None,
             command: Command::Map,
             world: WorldConfig::default(),
             screenshot: None,
@@ -329,6 +343,8 @@ fn parse_args() -> Result<Options, String> {
             "--fos-template" => opts.saves.template = Some(next("--fos-template")?.into()),
             "--esm" => opts.esm = next("--esm")?,
             "--sans-dlc" => opts.dlc = false,
+            "--sans-packs" => opts.with_packs = false,
+            "--memoire-video" => opts.video_memory = Some(next("--memoire-video")?.parse().map_err(|_| "--memoire-video : un nombre de mébioctets")?),
             "--worldspace" => opts.world.worldspace = next("--worldspace")?,
             "--cell" => {
                 let x = parse_i32(next("--cell")?, "--cell")?;
@@ -538,6 +554,8 @@ OPTIONS
   --data <chemin>          dossier Data\ de l'installation
   --esm <fichier>          plugin à charger, avec ses maîtres (défaut : FalloutNV.esm)
   --sans-dlc               ne charger que le jeu de base, sans les DLC installés
+  --sans-packs             ignorer les packs rangés dans REngine\Packs
+  --memoire-video <Mio>    régler les textures comme pour une carte de cette mémoire
   --worldspace <nom>       identifiant d'éditeur du worldspace (défaut : WastelandNV)
   --cell <x> <y>           cellule au centre de la zone (défaut : -13 -1, Goodsprings)
   --radius <n|all>         rayon en cellules autour du centre (défaut : all, soit la
@@ -1051,7 +1069,7 @@ fn command_result<T>(result: Result<T, impl std::fmt::Display>) -> T {
 }
 
 fn mount_or_exit(opts: &Options) -> Option<VirtualFileSystem> {
-    match VirtualFileSystem::mount_with(&opts.data_path, opts.dlc) {
+    match VirtualFileSystem::mount_with(&opts.data_path, opts.dlc, opts.packs().as_deref()) {
         Ok(vfs) => Some(vfs),
         Err(e) => {
             eprintln!("[Main] {e}");
@@ -1667,6 +1685,8 @@ struct App {
     viewmodel: render::viewmodel::Viewmodel,
     /// Le dernier changement d'un réglage d'affichage : voir `tick_quality`.
     chosen_at: Option<Instant>,
+    /// Les textures haute résolution en cours d'installation.
+    install: Option<hires::Install>,
     viewmodel_built: Option<third_person::Look>,
     /// La machine du testeur, gardée après fermeture : elle garde ses emplacements dans la scène.
     vigor_machine: Option<render::machine::Machine>,
@@ -1763,6 +1783,7 @@ impl App {
             avatar_built: None,
             viewmodel: render::viewmodel::Viewmodel::new(),
             chosen_at: None,
+            install: None,
             viewmodel_built: None,
             vigor_machine: None,
             seated: None,
@@ -1831,7 +1852,12 @@ impl App {
     /// suite, et le monde n'a aucune raison d'être lu tant que le joueur n'a pas demandé à y
     /// entrer.
     fn boot(&mut self, renderer: &mut Renderer) {
-        let vfs = match VirtualFileSystem::mount_with(&self.opts.data_path, self.opts.dlc) {
+        let packs = self.opts.packs();
+        // Le dossier vide montre au joueur où ranger ses packs. Son absence ne gêne rien.
+        if let Some(dir) = packs.as_deref().filter(|_| !self.opts.headless()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let vfs = match VirtualFileSystem::mount_with(&self.opts.data_path, self.opts.dlc, packs.as_deref()) {
             Ok(v) => Arc::new(v),
             Err(e) => {
                 eprintln!("[Main] {e}");
@@ -1852,7 +1878,12 @@ impl App {
         self.menu.options.volumes = audio::settings::Volumes::load(&self.settings);
         self.menu.options.controls = preferences::Profile::load(&self.settings);
         self.menu.options.display = preferences::Profile::load(&self.settings);
+        if let Some(mib) = self.opts.video_memory {
+            renderer.video_memory = u64::from(mib) << 20;
+        }
+        println!("[Textures] Carte de {} Mio.", renderer.video_memory >> 20);
         renderer.set_display(self.menu.options.display.current);
+        self.resume_high_res();
         // Une capture ou une mesure ne se regarde pas en jouant : elle ne fait pas de bruit.
         self.audio = if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
             println!("[Audio] Capture ou mesure : son coupe.");
@@ -2637,7 +2668,11 @@ impl App {
                     self.keep_display();
                 }
                 let level = self.menu.options.display.current.texture_level();
-                self.console.print(format!("Textures : niveau {level}."));
+                let name = game::display::TEXTURE_SIZES[level as usize];
+                self.console.print(match self.renderer.as_ref().map(|r| r.textures.progress()) {
+                    Some((ready, all)) if all > 0 => format!("Textures : {name}, {ready} affinée(s) sur {all} autour de vous."),
+                    _ => format!("Textures : {name}."),
+                });
             }
             Cmd::Teinte(enabled) => {
                 let display = &mut self.menu.options.display.current;
@@ -4085,6 +4120,7 @@ impl App {
             }
         }
         self.console.tick(dt);
+        self.tick_high_res();
         self.tick_quality(false);
         // Remplis pendant que le renderer est emprunté, consommés après : la machine à scripts a
         // besoin de `&mut self`, que l'emprunt interdit.
@@ -4367,6 +4403,8 @@ impl App {
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.save_options();
+        // Arrête le téléchargement, qui reprendra au prochain lancement.
+        self.install = None;
         // Quitter pendant l'attente : ne pas démonter la carte graphique sous le fil qui s'en
         // sert encore. Rien d'autre ne reste à écrire.
         if self.loading.is_some() {
@@ -4926,6 +4964,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    crash::watch(opts.headless());
 
     // `find` et `blocks` n'ont besoin ni de fenêtre ni de GPU : on les traite avant tout le reste.
     match &opts.command {

@@ -18,10 +18,8 @@ use std::sync::{Arc, Weak};
 
 use crate::formats::dds::{self, DdsFormat};
 
-mod cache;
 mod coverage;
-mod filter;
-mod upscale;
+pub(super) mod stream;
 
 // Une image de menu peut aussi servir au décor, avec une autre résolution.
 pub(super) const UI_PREFIX: &str = "ui:";
@@ -182,11 +180,26 @@ pub struct TextureManager {
     default: Arc<wgpu::BindGroup>,
     supports_bc: bool,
     uploaded_bytes: u64,
+    /// Où en était ce compte au dernier envoi, et de quoi l'attendre. Voir [`Self::ship`].
+    shipped: (u64, Option<wgpu::SubmissionIndex>),
     // Le choix ne s'applique qu'en relisant tout le cache, ou en le vidant. Sinon
     // deux objets chargés dans la même pièce pourraient garder des qualités différentes.
-    mip_skip: u32,
-    pub(super) next_mip_skip: u32,
-    pub(super) upscale: upscale::Loader,
+    side: u32,
+    pub(super) next_side: u32,
+    /// Ce que gardent toutes les textures du décor, où qu'elles soient. Au-delà, seules celles qui
+    /// entourent le joueur : voir [`stream`].
+    base: u32,
+    /// La même chose pour la scène qu'on est en train de lire.
+    planned: Option<u32>,
+    /// Ce que les textures du décor peuvent occuper sur la carte, en octets.
+    pub(super) memory: u64,
+    /// La taille des fichiers déjà envoyés, et ce qu'on en a gardé.
+    sources: HashMap<String, Source>,
+    /// Des matières entières, pour ce qui se dessine hors du décor : le Pip-Boy, un portrait.
+    whole: HashMap<String, Arc<wgpu::BindGroup>>,
+    /// Les fichiers ont changé : un pack vient d'arriver.
+    outdated: bool,
+    pub(super) near: stream::Loader,
     /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
     /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
     renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
@@ -282,22 +295,63 @@ impl TextureManager {
             default,
             supports_bc,
             uploaded_bytes: 0,
-            mip_skip: 0,
-            next_mip_skip: 0,
-            upscale: upscale::Loader::default(),
+            shipped: (0, None),
+            side: FULL,
+            next_side: FULL,
+            base: FULL,
+            planned: None,
+            memory: 4 << 30,
+            sources: HashMap::new(),
+            whole: HashMap::new(),
+            outdated: false,
+            near: stream::Loader::default(),
             renewed: HashMap::new(),
             tints: HashMap::new(),
         }
     }
 
-    /// La qualité choisie n'est pas celle des textures en mémoire.
+    /// Les textures du voisinage en place à leur pleine taille, et celles attendues.
+    pub fn progress(&self) -> (usize, usize) {
+        self.near.progress()
+    }
+
+    /// Le choix du joueur oblige à relire toutes les textures. Quand seul le voisinage change, non.
     pub(super) fn stale(&self) -> bool {
-        self.mip_skip != self.next_mip_skip || self.upscale.stale()
+        self.outdated
+            || self.side != self.next_side
+                && (self.base_for(self.sources.len(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+    }
+
+    /// Le plus grand côté que `count` textures peuvent toutes garder.
+    ///
+    /// La carte entière en a plus de dix mille, relief compris. En 2K elles demandent quinze
+    /// gigaoctets : le chargement s'arrêtait, faute de place, sur une carte de douze.
+    fn base_for(&self, count: usize, side: u32) -> u32 {
+        // Entre une opaque, à deux tiers d'octet par point avec ses niveaux, et une transparente, au double.
+        let fits = |side: u32| count as u64 * u64::from(side).pow(2) <= self.memory / 3 * 2;
+        let mut base = side;
+        while base > SMALLEST && !fits(base) {
+            base /= 2;
+        }
+        base
+    }
+
+    /// Annonce une scène de `count` textures, et rend ce que chacune en gardera. Vaut dès [`Self::clear`].
+    pub(super) fn plan(&mut self, count: usize) -> u32 {
+        let base = self.base_for(count, self.next_side);
+        self.planned = Some(base);
+        base
+    }
+
+    /// Demande de relire toutes les textures.
+    pub fn reread(&mut self) {
+        self.outdated = true;
     }
 
     /// Adopte la qualité choisie, et rend les textures à relire. Le cache les garde en attendant ;
     /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
+        self.planned = Some(self.base_for(self.sources.len(), self.next_side));
         self.adopt_quality();
         self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
         self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
@@ -308,10 +362,8 @@ impl TextureManager {
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, image: PreparedTexture,
     ) -> Option<(Arc<wgpu::BindGroup>, Arc<wgpu::BindGroup>)> {
         let old = self.get(key)?;
-        let new = self.bind(device, queue, key, &image, None)?;
-        if let PreparedTexture::Dds(image) = &image {
-            self.upscale.offer(key, image);
-        }
+        let new = self.bind(device, queue, key, &image, true)?;
+        self.near.offer(key);
         if let Some((_, alpha)) = self.tints.get_mut(key) {
             *alpha = image.has_alpha();
         }
@@ -353,7 +405,7 @@ impl TextureManager {
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str, image: Option<&PreparedTexture>,
     ) {
         if !self.normal_views.contains_key(path) {
-            self.insert_normal(device, queue, path, image);
+            self.insert_normal(device, queue, path, image, true);
         }
     }
 
@@ -437,7 +489,7 @@ impl TextureManager {
                 .map(PreparedTexture::Dds)
                 .or_else(|| prepare(bytes, false))?
         };
-        let view = self.upload_levels(device, queue, path, &image, None, false)?;
+        let view = self.upload_levels(device, queue, path, &image, false, distant(self.side))?;
         let group = self.bound(device, [&view, &self.flat, &self.black_cube, &self.flat, &self.white, &self.level]);
         self.cache.insert(key, group.clone());
         Some(group)
@@ -456,7 +508,67 @@ impl TextureManager {
             return existing.clone();
         }
         adjust_coverage(key, &mut prepared);
-        self.insert_ready(device, queue, key, prepared)
+        let Some(bind_group) = self.bind(device, queue, key, &prepared, false) else {
+            return self.default.clone();
+        };
+        self.remember(key, &prepared, &bind_group);
+        bind_group
+    }
+
+    /// Comme [`Self::insert`], pour une texture du décor : elle garde la taille commune, et reprend la
+    /// sienne quand le joueur s'approche.
+    pub(super) fn insert_scenery(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, mut prepared: PreparedTexture) {
+        if !self.cache.contains_key(key) {
+            adjust_coverage(key, &mut prepared);
+            self.insert_ready(device, queue, key, prepared);
+        }
+    }
+
+    /// La matière à sa pleine taille, si elle est déjà en mémoire. Ce qui se dessine hors du décor n'a
+    /// pas de distance : personne ne viendrait lui rendre ses détails.
+    pub(super) fn get_whole(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
+        self.whole.get(key).or_else(|| self.cache.get(key).filter(|_| !self.reduced(key))).cloned()
+    }
+
+    /// Range une matière à sa pleine taille, à côté de la version réduite que le décor garde.
+    pub(super) fn insert_whole(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, mut prepared: PreparedTexture) -> Arc<wgpu::BindGroup> {
+        if !self.cache.contains_key(key) && !self.reduced(key) {
+            return self.insert(device, queue, key, prepared);
+        }
+        adjust_coverage(key, &mut prepared);
+        if !self.cache.contains_key(key) {
+            // Une autre matière a déjà apporté l'une de ses images, réduite.
+            let Some(group) = self.bind(device, queue, key, &prepared, false) else { return self.default.clone() };
+            self.remember(key, &prepared, &group);
+        }
+        let color = match &prepared {
+            PreparedTexture::Dds(image) => stream::upload(device, queue, key, image, true, self.side),
+            PreparedTexture::Rgba8 { .. } => None,
+        };
+        let normal = material_paths(key).1
+            .and_then(|path| self.source.as_ref()?.read_texture(path).ok())
+            .and_then(|bytes| prepare(bytes, self.supports_bc))
+            .and_then(|image| match image {
+                PreparedTexture::Dds(image) => stream::upload(device, queue, key, &image, false, self.side),
+                PreparedTexture::Rgba8 { .. } => None,
+            });
+        let Some(color) = color else { return self.cache[key].clone() };
+        let group = self.dress(device, key, &color, normal.as_ref());
+        self.whole.insert(key.to_owned(), group.clone());
+        group
+    }
+
+    fn reduced(&self, key: &str) -> bool {
+        let (diffuse, normal) = material_paths(key);
+        let cut = |path: &str| self.sources.get(path).is_some_and(|s| s.held < s.side.min(self.side));
+        cut(diffuse) || normal.is_some_and(cut)
+    }
+
+    fn remember(&mut self, key: &str, prepared: &PreparedTexture, group: &Arc<wgpu::BindGroup>) {
+        if let Some(tint) = average(prepared) {
+            self.tints.insert(key.to_string(), (tint, prepared.has_alpha()));
+        }
+        self.cache.insert(key.to_string(), group.clone());
     }
 
     pub(super) fn insert_ready(
@@ -470,25 +582,21 @@ impl TextureManager {
             return existing.clone();
         }
 
-        let Some(bind_group) = self.bind(device, queue, key, &prepared, None) else {
+        let Some(bind_group) = self.bind(device, queue, key, &prepared, true) else {
             return self.default.clone();
         };
 
-        if let PreparedTexture::Dds(image) = &prepared {
-            self.upscale.offer(key, image);
-        }
-        if let Some(tint) = average(&prepared) {
-            self.tints.insert(key.to_string(), (tint, prepared.has_alpha()));
-        }
-        self.cache.insert(key.to_string(), bind_group.clone());
+        self.near.offer(key);
+        self.remember(key, &prepared, &bind_group);
         bind_group
     }
 
     pub(super) fn insert_normal(
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue,
-        path: &str, image: Option<&PreparedTexture>,
+        path: &str, image: Option<&PreparedTexture>, scenery: bool,
     ) {
-        let view = image.and_then(|image| self.upload_levels(device, queue, path, image, None, false));
+        let side = self.limit(path, scenery);
+        let view = image.and_then(|image| self.upload_levels(device, queue, path, image, false, side));
         // Un DXT1 se lit à 1 partout : 4 050 des 7 609 cartes du jeu, trottoirs et béton en tête.
         if matches!(image, Some(PreparedTexture::Dds(img)) if img.format == DdsFormat::Bc1) {
             self.unmasked.insert(path.to_owned());
@@ -498,6 +606,16 @@ impl TextureManager {
         }
         // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
         self.normal_views.insert(path.to_owned(), view);
+    }
+
+    /// Le côté que garde un fichier. Une peau de visage se compose en 512, trop petite pour y gagner.
+    fn limit(&self, path: &str, scenery: bool) -> u32 {
+        match scenery {
+            _ if is_distant(path) => distant(self.side),
+            true if path.contains(':') => self.side,
+            true => self.base,
+            false => self.side,
+        }
     }
 
     pub(super) fn has_normal(&self, key: &str) -> bool {
@@ -510,7 +628,7 @@ impl TextureManager {
         queue: &wgpu::Queue,
         key: &str,
         prepared: &PreparedTexture,
-        shared: Option<&wgpu::TextureView>,
+        scenery: bool,
     ) -> Option<Arc<wgpu::BindGroup>> {
         let MaterialKey { diffuse, normal, cube, mask, threshold, glow } = MaterialKey::parse(key);
         if let Some(path) = cube && !self.cube_views.contains_key(path) {
@@ -525,7 +643,7 @@ impl TextureManager {
             let image = self.source.as_ref()
                 .and_then(|vfs| vfs.read_texture(path).ok())
                 .and_then(|bytes| prepare(bytes, self.supports_bc));
-            let view = image.and_then(|image| self.upload_levels(device, queue, path, &image, None, true));
+            let view = image.and_then(|image| self.upload_levels(device, queue, path, &image, true, self.side.min(ACCESSORY)));
             self.glow_views.insert(path.to_owned(), view);
         }
         if let Some(path) = normal && !self.normal_views.contains_key(path) {
@@ -534,22 +652,24 @@ impl TextureManager {
             let image = self.source.as_ref()
                 .and_then(|vfs| vfs.read_texture(path).ok())
                 .and_then(|bytes| prepare(bytes, self.supports_bc));
-            self.insert_normal(device, queue, path, image.as_ref());
+            self.insert_normal(device, queue, path, image.as_ref(), scenery);
         }
         let variant = (diffuse.to_owned(), threshold);
-        let view = if let Some(view) = shared {
-            // Les matériaux montés plus tard doivent recevoir la vue d’origine.
-            view
-        } else {
-            if !self.diffuse_views.contains_key(&variant) {
-                let view = self.upload_levels(device, queue, diffuse, prepared, None, true)?;
-                self.diffuse_views.insert(variant.clone(), view);
-            }
-            &self.diffuse_views[&variant]
-        };
+        if !self.diffuse_views.contains_key(&variant) {
+            let side = self.limit(diffuse, scenery);
+            let view = self.upload_levels(device, queue, diffuse, prepared, true, side)?;
+            self.diffuse_views.insert(variant.clone(), view);
+        }
+        Some(self.dress(device, key, &self.diffuse_views[&variant], None))
+    }
+
+    /// Assemble une matière dont les cartes sont déjà en mémoire, avec la couleur donnée, et la carte
+    /// de normales si l'appelant en a une meilleure.
+    fn dress(&self, device: &wgpu::Device, key: &str, view: &wgpu::TextureView, sharper: Option<&wgpu::TextureView>) -> Arc<wgpu::BindGroup> {
+        let MaterialKey { normal, cube, mask, glow, .. } = MaterialKey::parse(key);
         let blank = if normal.is_some_and(|p| self.unmasked.contains(p)) { &self.maskless } else { &self.flat };
         let level = normal.and_then(|p| self.hollow_views.get(p)).unwrap_or(&self.level);
-        let normal = normal.and_then(|p| self.normal_views.get(p)?.as_ref()).unwrap_or(&self.flat);
+        let normal = sharper.or_else(|| self.normal_views.get(normal?)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
         let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(blank);
         // Sans carte, toute la surface émet ; carte introuvable, rien n'émet.
@@ -557,7 +677,7 @@ impl TextureManager {
             Some(path) => self.glow_views.get(path).and_then(Option::as_ref).unwrap_or(&self.black),
             None => &self.white,
         };
-        Some(self.bound(device, [view, normal, cube, mask, glow, level]))
+        self.bound(device, [view, normal, cube, mask, glow, level])
     }
 
     fn bound(
@@ -601,7 +721,7 @@ impl TextureManager {
             prepare(bytes, self.supports_bc)?
         };
         // La couleur du cube vient du fichier sRGB. Un masque représente une intensité linéaire.
-        self.upload_levels(device, queue, path, &image, None, cube)
+        self.upload_levels(device, queue, path, &image, cube, self.side.min(ACCESSORY))
     }
 
     pub(super) fn has_environment(&self, key: &str) -> bool {
@@ -620,7 +740,22 @@ impl TextureManager {
         key: &str,
         prepared: PreparedTexture,
     ) -> Option<wgpu::TextureView> {
-        self.upload_levels(device, queue, key, &prepared, None, true)
+        self.upload_levels(device, queue, key, &prepared, true, distant(self.side))
+    }
+
+    /// Fait partir ce qui attend, par tranches de [`CONVOY`].
+    ///
+    /// Une texture passe par une copie que la carte garde jusqu'à l'envoi suivant. Un chargement
+    /// n'envoyait rien avant sa première image, et tout y était donc en double.
+    fn ship(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.uploaded_bytes - self.shipped.0 < CONVOY {
+            return;
+        }
+        let sent = queue.submit([]);
+        if let Some(before) = self.shipped.1.replace(sent) {
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: Some(std::time::Duration::from_millis(250)) });
+        }
+        self.shipped.0 = self.uploaded_bytes;
     }
 
     fn upload_levels(
@@ -629,14 +764,14 @@ impl TextureManager {
         queue: &wgpu::Queue,
         key: &str,
         prepared: &PreparedTexture,
-        extra: Option<&[u8]>,
         srgb: bool,
+        side: u32,
     ) -> Option<wgpu::TextureView> {
         // Le tri des transparences a déjà vu l'alpha du niveau d'origine.
         // La réduction ne change que la texture créée, sans recopier ses pixels.
         let (format, width, height, levels) = match prepared {
             PreparedTexture::Dds(img) => {
-                let levels = mip_levels(img, key, self.mip_skip)?;
+                let levels = mip_levels(img, key, side)?;
                 let (w, h, _) = img.mip(levels.start as usize)?;
                 (wgpu_format(img.format, srgb), w, h, levels)
             }
@@ -645,8 +780,6 @@ impl TextureManager {
             }
         };
         let cube = matches!(prepared, PreparedTexture::Dds(img) if img.is_cube());
-        let offset = u32::from(extra.is_some());
-        let (width, height) = (width.checked_mul(1 + offset)?, height.checked_mul(1 + offset)?);
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d {
             return None;
         }
@@ -654,7 +787,7 @@ impl TextureManager {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(key),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: if cube { 6 } else { 1 } },
-            mip_level_count: levels.len() as u32 + offset,
+            mip_level_count: levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -662,27 +795,25 @@ impl TextureManager {
             view_formats: &[],
         });
 
-        if let Some(level) = extra {
-            let PreparedTexture::Dds(img) = prepared else { return None };
-            write_level(queue, &texture, 0, 0, width, height, level, img.format);
-            self.uploaded_bytes += level.len() as u64;
-        }
         match prepared {
             PreparedTexture::Dds(img) => {
+                let (whole, bytes) = img.whole();
+                self.sources.insert(key.to_owned(), Source { side: whole, bytes, held: width.max(height) });
                 for face in 0..if cube { 6 } else { 1 } {
                     for (target, source) in levels.clone().enumerate() {
                         let (w, h, data) = img.face_mip(face, source as usize)?;
-                        write_level(queue, &texture, face as u32, target as u32 + offset, w, h, data, img.format);
+                        write_level(queue, &texture, [face as u32, target as u32, 0], w, h, data, img.format);
                         self.uploaded_bytes += data.len() as u64;
                     }
                 }
             }
             PreparedTexture::Rgba8 { width, height, pixels } => {
-                write_level(queue, &texture, 0, 0, *width, *height, pixels, DdsFormat::Rgba8);
+                write_level(queue, &texture, [0; 3], *width, *height, pixels, DdsFormat::Rgba8);
                 self.uploaded_bytes += pixels.len() as u64;
             }
         }
 
+        self.ship(device, queue);
         Some(view_of(&texture, cube))
     }
 
@@ -703,10 +834,43 @@ impl TextureManager {
         self.normal_views.clear();
         self.hollow_views.clear();
         self.unmasked.clear();
+        self.sources.clear();
+        self.whole.clear();
         self.uploaded_bytes = 0;
-        self.mip_skip = self.next_mip_skip;
-        self.upscale.clear(self.supports_bc && self.mip_skip == 0);
+        self.shipped.0 = 0;
+        self.side = self.next_side;
+        self.base = self.planned.take().unwrap_or(self.side).min(self.side);
+        self.outdated = false;
+        self.near.clear();
     }
+}
+
+/// Aucune limite de taille : le plus grand choix du joueur.
+const FULL: u32 = 4096;
+/// Ce qu'un chargement laisse attendre avant un envoi : le double en est la surcharge au plus.
+const CONVOY: u64 = 128 << 20;
+/// Ce qu'une texture garde au moins, même au bout de la carte. Les creux se calculent sur cette taille.
+const SMALLEST: u32 = 256;
+/// Les masques, les lueurs et les reflets, que rien n'affine de près. Ceux du jeu tiennent dedans.
+const ACCESSORY: u32 = 1024;
+
+/// Un fichier : son plus grand côté, les octets de tous ses niveaux, et le côté gardé.
+#[derive(Clone, Copy)]
+struct Source {
+    side: u32,
+    bytes: usize,
+    held: u32,
+}
+
+/// Le ciel, les effets et le paysage lointain sont vus de loin par nature : ils restent entiers, sauf
+/// si le joueur a choisi les plus petites textures.
+fn distant(side: u32) -> u32 {
+    if side < ACCESSORY { side } else { FULL }
+}
+
+/// Une image dont la distance du modèle ne dit pas la taille utile.
+fn is_distant(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| ["lod", "landscapelod", "effects", "sky"].iter().any(|name| part.eq_ignore_ascii_case(name)))
 }
 
 /// Le bruit d'une eau, sous une clé à part : le même fichier peut servir d'image ordinaire.
@@ -769,7 +933,8 @@ fn is_interface(key: &str) -> bool {
 
 /// Seul le premier niveau doit avoir des dimensions multiples du bloc pour
 /// créer la texture. Les suivants restent utiles au loin, jusqu'au texel 1×1.
-fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Range<u32>> {
+/// On commence au premier niveau dont le plus grand côté tient dans `side`.
+fn mip_levels(img: &dds::DdsImage, key: &str, side: u32) -> Option<std::ops::Range<u32>> {
     let end = img.mip_count();
     let mut aligned = end;
     if img.format.is_block_compressed() {
@@ -779,14 +944,28 @@ fn mip_levels(img: &dds::DdsImage, key: &str, skip: u32) -> Option<std::ops::Ran
     }
     let last = aligned.checked_sub(1)?;
     // Les menus et les polices gardent exactement leur échantillonnage.
-    Some(if is_interface(key) { 0..aligned } else { skip.min(last)..end })
+    if is_interface(key) {
+        return Some(0..aligned);
+    }
+    let fits = |&i: &u32| img.mip(i as usize).is_some_and(|(w, h, _)| w.max(h) <= side);
+    Some((0..last).find(fits).unwrap_or(last)..end)
+}
+
+/// Oublie les niveaux que la carte n'aura pas : la carte entière en 2K en tenait quinze gigaoctets.
+pub(super) fn shrink(key: &str, prepared: &mut PreparedTexture, base: u32) {
+    let path = material_paths(key).0;
+    if let PreparedTexture::Dds(image) = prepared
+        && !path.contains(':') && !is_distant(path)
+        && let Some(levels) = mip_levels(image, path, base)
+    {
+        image.trim(levels.start);
+    }
 }
 
 fn write_level(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-    face: u32,
-    level: u32,
+    [face, level, top]: [u32; 3],
     width: u32,
     height: u32,
     data: &[u8],
@@ -796,7 +975,7 @@ fn write_level(
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: level,
-            origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+            origin: wgpu::Origin3d { x: 0, y: top, z: face },
             aspect: wgpu::TextureAspect::All,
         },
         data,
@@ -955,14 +1134,14 @@ mod tests {
     fn texture_quality_starts_on_a_block_and_keeps_the_smallest_mips() {
         let levels = [32u32, 16, 8, 4, 2, 1].map(|n| (n, n, vec![0; (n.div_ceil(4).pow(2) * 8) as usize]));
         let image = dds::DdsImage::from_levels(DdsFormat::Bc1, levels.to_vec(), true);
-        for skip in 0..=2 {
-            assert_eq!(mip_levels(&image, "sol.dds", skip), Some(skip..6));
-            assert_eq!(mip_levels(&image, "ui:sol.dds", skip), Some(0..4));
+        for (side, first) in [(FULL, 0), (32, 0), (31, 1), (16, 1), (8, 2)] {
+            assert_eq!(mip_levels(&image, "sol.dds", side), Some(first..6));
+            assert_eq!(mip_levels(&image, "ui:sol.dds", side), Some(0..4));
         }
         let short = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[2..].to_vec(), false);
-        assert_eq!(mip_levels(&short, "sol.dds", 2), Some(1..4));
+        assert_eq!(mip_levels(&short, "sol.dds", 1), Some(1..4));
         let tiny = dds::DdsImage::from_levels(DdsFormat::Bc1, levels[4..].to_vec(), false);
-        assert_eq!(mip_levels(&tiny, "sol.dds", 2), None);
+        assert_eq!(mip_levels(&tiny, "sol.dds", 1), None);
     }
 
     #[test]
@@ -971,8 +1150,8 @@ mod tests {
         let format = DdsFormat::Bc3;
         let mips = levels.map(|(w, h)| (w, h, vec![0; (format.bytes_per_row(w) * format.rows(h)) as usize]));
         let image = dds::DdsImage::from_levels(format, mips.to_vec(), false);
-        assert_eq!(mip_levels(&image, "sol.dds", 2), Some(1..5));
-        assert_eq!(mip_levels(&image, "fonts/sol.dds", 0), Some(0..2));
+        assert_eq!(mip_levels(&image, "sol.dds", 1), Some(1..5));
+        assert_eq!(mip_levels(&image, "fonts/sol.dds", FULL), Some(0..2));
     }
 
     #[test]
@@ -980,10 +1159,10 @@ mod tests {
         let levels = [4u32, 2, 1].map(|n| (n, n, vec![0; (n * n * 4) as usize]));
         let image = dds::DdsImage::from_levels(DdsFormat::Rgba8, levels.to_vec(), true);
         for key in [r"Data\Textures\MeNuS\a", "textures/Fonts/b", "INTERFACE/c", "ui:mod/icon.dds"] {
-            assert_eq!(mip_levels(&image, key, 2), Some(0..3));
+            assert_eq!(mip_levels(&image, key, 1), Some(0..3));
         }
-        assert_eq!(mip_levels(&image, "mod/icon.dds", 2), Some(2..3));
-        assert_eq!(mip_levels(&image, "menus2/icon.dds", 1), Some(1..3));
+        assert_eq!(mip_levels(&image, "mod/icon.dds", 1), Some(2..3));
+        assert_eq!(mip_levels(&image, "menus2/icon.dds", 2), Some(1..3));
     }
 
     #[test]

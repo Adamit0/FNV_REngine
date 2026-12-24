@@ -110,6 +110,9 @@ pub struct DdsImage {
     data: Vec<u8>,
     mips: Vec<MipRange>,
     faces: usize,
+    /// Avant [`Self::trim`] : le plus grand côté, les octets de tous les niveaux, et si l'image est
+    /// pleine à quelques trous près. Les niveaux gardés ne le diraient plus.
+    trimmed: Option<(u32, usize, bool)>,
 }
 
 /// L'alpha des seize texels d'un bloc DXT3 (quatre bits chacun) ou DXT5 (deux bornes et leur rampe).
@@ -140,7 +143,32 @@ impl DdsImage {
             mips.push(MipRange { width: w, height: h, offset: data.len(), len: bytes.len() });
             data.extend_from_slice(&bytes);
         }
-        Self { width, height, format, has_alpha, data, mips, faces: 1 }
+        Self { width, height, format, has_alpha, data, mips, faces: 1, trimmed: None }
+    }
+
+    /// Le plus grand côté de l'image d'origine et les octets de tous ses niveaux.
+    pub fn whole(&self) -> (u32, usize) {
+        match self.trimmed {
+            Some((side, bytes, _)) => (side, bytes),
+            None => (self.width.max(self.height), self.mips.iter().map(|m| m.len).sum()),
+        }
+    }
+
+    /// Ne garde que les niveaux à partir de `first`, et rend la mémoire des autres.
+    pub fn trim(&mut self, first: u32) {
+        let first = first as usize;
+        if first == 0 || first >= self.mips.len() || self.is_cube() {
+            return;
+        }
+        let (side, bytes) = self.whole();
+        self.trimmed = Some((side, bytes, self.is_pierced()));
+        let from = self.mips[first].offset;
+        self.data = self.data[from..].to_vec();
+        self.mips.drain(..first);
+        for mip in &mut self.mips {
+            mip.offset -= from;
+        }
+        (self.width, self.height) = (self.mips[0].width, self.mips[0].height);
     }
 
     pub fn mip_count(&self) -> u32 {
@@ -162,6 +190,9 @@ impl DdsImage {
     /// Une image pleine, à quelques trous francs près : neuf texels sur dix sont opaques, et presque
     /// aucun ne tombe entre les deux. Le DXT1 n'est pas concerné, `has_alpha` répond déjà pour lui.
     pub fn is_pierced(&self) -> bool {
+        if let Some((_, _, pierced)) = self.trimmed {
+            return pierced;
+        }
         if !matches!(self.format, DdsFormat::Bc2 | DdsFormat::Bc3) || self.is_cube() {
             return false;
         }
@@ -328,7 +359,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage>
             _ => false,
         };
         let data = std::mem::take(bytes);
-        return Some(DdsImage { width, height, format, has_alpha, data, mips, faces });
+        return Some(DdsImage { width, height, format, has_alpha, data, mips, faces, trimmed: None });
     }
 
     // --- Formats non compressés : conversion en RGBA8 ---
@@ -390,7 +421,7 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage>
         src_offset += src_len;
     }
 
-    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips, faces })
+    Some(DdsImage { width, height, format: DdsFormat::Rgba8, has_alpha, data: rgba, mips, faces, trimmed: None })
 }
 
 /// Extrait un canal 8 bits d'un pixel packé, d'après son masque.

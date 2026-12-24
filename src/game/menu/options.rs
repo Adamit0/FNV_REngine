@@ -4,8 +4,9 @@
 use super::{EsmContents, HotSpot, Rect, TileId, Tiles};
 use crate::audio::settings::{Volume, Volumes};
 use crate::game::controls::Mouse;
-use crate::game::display::Upscaler;
+use crate::game::display::{TEXTURE_SIZES, Upscaler};
 use crate::game::pipboy::{List, Row};
+use crate::game::talk::MessageView;
 use crate::preferences::Profile;
 
 #[cfg(test)]
@@ -13,7 +14,6 @@ mod tests;
 
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
-const TEXTURE_QUALITY: [&str; 5] = ["Basse", "Normale", "Élevée", "Local x2", "Local x2+"];
 const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
@@ -147,6 +147,22 @@ enum Hit {
     Defaults,
 }
 
+/// Où en sont les textures haute résolution. Voir `crate::hires`.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct HighRes {
+    /// Le plus haut choix de textures déjà servi.
+    pub installed: u32,
+    /// L'avancement d'une installation, en centièmes.
+    pub progress: Option<u32>,
+}
+
+/// Ce que le joueur a répondu à une question sur ces textures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Install(u32),
+    Stop,
+}
+
 #[derive(Default)]
 pub struct Options {
     pub volumes: Volumes,
@@ -158,9 +174,75 @@ pub struct Options {
     hot: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
     drag: Option<(usize, Rect)>,
+    pub high_res: HighRes,
+    question: Option<(Order, MessageView)>,
+    /// Les réponses de la boîte de message, et leur place à l'écran.
+    pub(super) answers: [String; 2],
+    pub(super) answer_boxes: Vec<(Rect, usize)>,
+    order: Option<Order>,
+    /// Le joueur a dit non : on ne redemande pas tant qu'il reste dans cette page.
+    declined: bool,
 }
 
 impl Options {
+    pub(super) fn question(&self) -> Option<&MessageView> {
+        self.question.as_ref().map(|(_, view)| view)
+    }
+
+    /// La réponse du joueur, une seule fois.
+    pub fn take_order(&mut self) -> Option<Order> {
+        self.order.take()
+    }
+
+    /// Le choix de textures vient de passer de `before` à sa valeur : faut-il proposer de les installer,
+    /// ou d'arrêter de le faire ?
+    fn ask_textures(&mut self, before: u32) {
+        let level = self.display.current.texture_level();
+        let (order, text) = match self.high_res.progress {
+            Some(_) if level < 2 && before >= 2 => {
+                (Order::Stop, "Arrêter l'installation des textures haute résolution ?\nCe qui est déjà téléchargé sera effacé.".to_owned())
+            }
+            None if level > before && level > self.high_res.installed && !self.declined => {
+                let Some(pack) = crate::hires::Pack::of(level) else { return };
+                let [download, disk] = pack.weight().map(|n| format!("{n:.1}").replace('.', ","));
+                let name = TEXTURE_SIZES[level as usize];
+                (Order::Install(level), format!(
+                    "Installer des textures haute résolution ?\n\n{name} : {download} Go à télécharger, {disk} Go une fois installées.\nVous pouvez continuer à jouer pendant ce temps."
+                ))
+            }
+            _ => return,
+        };
+        self.question = Some((order, MessageView { text, buttons: self.answers.to_vec(), ..Default::default() }));
+        self.hot.clear();
+        self.release();
+    }
+
+    /// Dit pourquoi l'installation s'est arrêtée, si le joueur est dans les options.
+    pub fn report(&mut self, error: &str) {
+        if self.active() {
+            let text = format!("Les textures haute résolution n'ont pas pu être installées : {error}.");
+            self.question = Some((Order::Stop, MessageView { text, buttons: vec!["OK".into()], ..Default::default() }));
+            self.hot.clear();
+            self.release();
+        }
+    }
+
+    /// « Oui » est le premier bouton.
+    fn answer(&mut self, input: Input) {
+        let Some((order, view)) = &mut self.question else { return };
+        match input {
+            Input::Move(_) | Input::Adjust(_) => {
+                view.selected = (view.selected + 1) % view.buttons.len().max(1);
+                return;
+            }
+            Input::Select if view.selected == 0 => self.order = Some(*order),
+            Input::Select | Input::Back => self.declined |= matches!(order, Order::Install(_)),
+            _ => return,
+        }
+        self.question = None;
+        self.answer_boxes.clear();
+    }
+
     pub fn active(&self) -> bool {
         self.page != Closed
     }
@@ -184,6 +266,8 @@ impl Options {
     fn go(&mut self, page: Page) {
         self.page = page;
         self.selected = 0;
+        self.question = None;
+        self.declined = false;
         self.hot.clear();
         self.release();
     }
@@ -217,7 +301,11 @@ impl Options {
             Some(Field::Relief) => self.display.current.relief = toggle(self.display.current.relief),
             Some(Field::Limit) => self.display.current.adjust_limit(step),
             Some(Field::Scale) => self.display.current.scale.adjust(step),
-            Some(Field::Textures) => self.display.current.adjust_textures(step),
+            Some(Field::Textures) => {
+                let before = self.display.current.texture_level();
+                self.display.current.adjust_textures(step);
+                self.ask_textures(before);
+            }
             Some(Field::Models) => self.display.current.adjust_models(step),
             Some(Field::Grass) => self.display.current.adjust_grass(step),
             Some(Field::Rays) => self.display.current.adjust_rays(step),
@@ -233,6 +321,9 @@ impl Options {
     }
 
     pub fn input(&mut self, input: Input) {
+        if self.question.is_some() {
+            return self.answer(input);
+        }
         match (self.page, input) {
             (Closed, Input::Open) => self.go(Categories),
             (Categories, Input::Select) => {
@@ -288,6 +379,12 @@ impl Options {
     }
 
     pub fn hover(&mut self, pos: [f32; 2]) -> Option<Input> {
+        if let Some((_, view)) = &mut self.question {
+            if let Some(&(_, i)) = self.answer_boxes.iter().find(|(rect, _)| rect.contains(pos)) {
+                view.selected = i;
+            }
+            return None;
+        }
         if let Some((i, rect)) = self.drag {
             return Some(Self::at(i, rect, pos[0]));
         }
@@ -299,6 +396,10 @@ impl Options {
     }
 
     pub fn click(&mut self, pos: [f32; 2]) -> Option<Input> {
+        if self.question.is_some() {
+            self.hover(pos);
+            return self.answer_boxes.iter().any(|(rect, _)| rect.contains(pos)).then_some(Input::Select);
+        }
         let (rect, hit) = self.hit(pos)?;
         match hit {
             Hit::Category(i) => {
@@ -336,6 +437,8 @@ pub(super) struct Panel {
     pages: [Vec<Row>; Section::ALL.len()],
     shown: Option<Section>,
     values: [String; 2],
+    /// Le libellé de la ligne des textures, que suit l'avancement d'une installation.
+    textures: String,
     back: TileId,
     defaults: TileId,
     targets: std::collections::HashMap<TileId, Hit>,
@@ -419,12 +522,19 @@ impl Panel {
             labels,
             list,
             pages,
+            textures: esm.text("sTextureSize", "Textures").to_owned(),
             values,
             back,
             defaults,
             shown: None,
             targets: Default::default(),
         })
+    }
+
+    /// « Oui » puis « Non ».
+    pub(super) fn answers(&self) -> [String; 2] {
+        let [no, yes] = self.values.clone();
+        [yes, no]
     }
 
     pub(super) fn has_choices(&self) -> bool {
@@ -450,7 +560,7 @@ impl Panel {
                 let samples: &[&str] = match field {
                     Field::Limit => &[UNLIMITED, "360"],
                     Field::Scale => &["100 %", "85 %"],
-                    Field::Textures => &TEXTURE_QUALITY,
+                    Field::Textures => &TEXTURE_SIZES,
                     Field::Models => &MODEL_QUALITY,
                     Field::Grass => &GRASS,
                     Field::Rays => &RAYS,
@@ -506,7 +616,9 @@ impl Panel {
 
     pub(super) fn update(&mut self, tiles: &mut Tiles, root: TileId, state: &Options) {
         let categories = state.page == Categories;
-        for (id, active) in [(self.categories, categories), (self.container, state.editing())] {
+        // La boîte de message n'a pas de fond : la liste se lirait au travers.
+        let listed = state.editing() && state.question.is_none();
+        for (id, active) in [(self.categories, categories), (self.container, listed)] {
             tiles.set(id, "_alpha", if active { 255.0 } else { 0.0 });
             tiles.set(id, "_enabled", active);
         }
@@ -565,10 +677,17 @@ impl Panel {
                     }
                     Field::Textures => {
                         let level = state.display.current.texture_level();
-                        tiles.set(row, "user0", TEXTURE_QUALITY[level as usize]);
+                        tiles.set(row, "user0", TEXTURE_SIZES[level as usize]);
+                        if let Some(text) = tiles.find(row, "listitemtext") {
+                            let label = match state.high_res.progress {
+                                Some(percent) => format!("Textures ({percent} %)"),
+                                None => self.textures.clone(),
+                            };
+                            tiles.set(text, "string", label);
+                        }
                         match level {
                             0 => 2,
-                            4 => 0,
+                            3 => 0,
                             _ => 1,
                         }
                     }
@@ -641,6 +760,9 @@ impl Panel {
 
     pub(super) fn targets(&self, hot: &[HotSpot], state: &mut Options) {
         state.hot.clear();
+        if state.question.is_some() {
+            return;
+        }
         let editing = state.editing();
         state.hot.extend(hot.iter().filter_map(|s| {
             let hit = if s.tile == self.back {

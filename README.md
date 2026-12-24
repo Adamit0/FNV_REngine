@@ -109,52 +109,53 @@ sous licence MIT. La notice figure en tête du fichier.
 
 La qualité des **textures** se règle en pleine partie. Les surfaces les plus
 proches changent en premier, pendant que le jeu continue.
-**Élevée** conserve la définition d’origine. **Normale** et **Basse** sautent
-respectivement un et deux niveaux du DDS, dans la limite des niveaux utilisables.
-Pour une texture de 1024 × 1024 avec une chaîne complète, cela donne 512 × 512
-et 256 × 256. Les images à un seul niveau, les menus et les polices gardent
-leur taille. Dans `[Display]`, `iTexMipMapSkip` vaut 0 pour **Élevée**, 1 pour
-**Normale** et 2 pour **Basse**.
+Le choix est le plus grand côté qu’une texture peut avoir près de vous :
+**512**, **1K**, **2K** ou **4K**. Une texture plus petite reste telle quelle.
+Presque toutes celles du jeu font 1024 points au plus, d’où **1K** au départ :
+au-delà, la différence vient des packs. Les menus et les polices gardent leur taille. Dans
+`[Display]`, `iTextureSize` vaut 512, 1024, 2048 ou 4096. L’ancien
+`iTexMipMapSkip` est encore lu quand cette clé manque.
 
-**Local x2** (expérimental) ajoute un niveau de détail aux textures de couleur
-BC1 opaques des objets proches et du sol. Quand le sol et ses bandes de
-raccord partagent une texture, ils changent ensemble. Le moteur affiche
-d’abord les originaux. Un fil de calcul compare ensuite le filtre au bilinéaire
-sur trois niveaux connus de chaque DDS. En cas de doute, le moteur garde
-l’original. Les normales, la transparence et les menus restent inchangés.
-Le filtre traite les dimensions
-multiples de 32 entre 32 et 1024, avec au moins quatre niveaux.
+Le moteur garde toute la carte chargée, soit plus de cinq mille images. En 2K elles
+demanderaient quinze gigaoctets de mémoire vidéo. Comme pour les modèles, la
+taille diminue donc avec la distance : entière près de vous, puis deux fois plus
+petite chaque fois que la distance double. Les textures prennent au plus la moitié
+de la mémoire de la carte graphique. `iTextureMemoryMiB` fixe une autre limite, de
+256 à 65536, et 0 rend le choix au moteur. Quand la place manque, ce sont les plus
+lointaines qui rétrécissent d’abord. Sur une petite carte, les mêmes réglages
+marchent, avec un peu moins de détail. `--memoire-video 4096` montre ce que verrait
+une carte de 4 Gio.
 
-Le nouveau niveau reste en BC1 si possible. Si cette compression efface trop
-de détails sur une image de 262 144 texels ou moins (par exemple 512 × 512),
-le moteur refait les mêmes contrôles en RGBA8. Les niveaux pour les vues de loin
-sont alors décodés depuis le DDS. Le ×2 peut occuper 128 Mio supplémentaires,
-dont 64 Mio au plus en RGBA8, tous les niveaux compris. Les matériaux qui
-partagent une diffuse compatible ne la comptent qu’une fois. En changeant
-de lieu, le moteur rend cette place au nouveau décor. Dehors, il garde les
-textures encore proches quand on traverse une limite de cellule.
+Les gravats au bord des routes, que le jeu étire presque trois fois plus que le bitume,
+reçoivent de près un grain plus fin tiré de leur propre image, quelle que soit la taille.
 
-Dans la console, `textures 3` active **Local x2** et `textures 2` rétablit
-**Élevée**. Pour activer le ×2 dans `Display.ini`, réglez `iTexMipMapSkip=0` et
-`bTextureUpscale=1` dans `[Display]`. Le cache `Textures/x2` du profil
-REngine garde les résultats récents sur disque (512 Mio par défaut,
-`iTextureCacheMiB` de 16 à 8192). Vous pouvez effacer ce cache moteur fermé.
-Le calcul se fait sur votre machine et laisse les fichiers du jeu intacts.
-Le cache contient des images dérivées de votre installation. Gardez-le hors
-du dépôt et des versions distribuées.
+La première fois que vous montez à **2K** ou **4K**, le jeu propose d’installer des
+**textures haute résolution** : 9,4 Go à télécharger et 14,3 Go sur le disque en
+2K, 17,2 Go et 26,9 Go en 4K. Rien ne part sans votre accord. Le téléchargement se
+fait pendant que vous jouez, son avancement s’affiche sur la ligne de l’option,
+et les nouvelles textures arrivent sans relancer la partie. S’il est coupé, il
+reprend au lancement suivant. Revenir à **1K** ou **512** pendant ce temps propose de
+l’arrêter. Il passe par `curl`, livré avec Windows 10 et 11.
+Ces textures sont celles du jeu, agrandies par **spooknik** dans
+[FNV PBR](https://huggingface.co/datasets/spooknik/fnv-pbr), dont l’usage et le
+partage sont permis en citant l’auteur, mais pas la vente. Elles ne sont pas
+incluses dans le moteur. Pour les retirer, effacez leur dossier
+`0 - FNV PBR` parmi vos packs.
 
-Sélectionnez **Local x2+** dans les options ou tapez `textures 4` pour
-inclure les grandes images. Revenez au ×2 ordinaire avec `textures 3`.
-Dans `Display.ini`, ajoutez `bTextureUpscaleLarge=1` aux réglages du ×2
-pour autoriser le second essai en RGBA8 au-delà de 262 144 texels. Cette option
-désactivée par défaut réserve jusqu’à 64 Mio de plus pour les grandes
-images, soit 192 Mio supplémentaires au total. Les autres textures gardent
-leur budget. La limite du cache sur disque reste indépendante.
+Pour jouer avec un autre **pack de textures**, décompressez-le dans un dossier à lui
+sous `Documents/My Games/FalloutNV/REngine/Packs`. Le moteur y prend les dossiers
+`Textures` et `Meshes`, à la racine du pack ou un cran plus bas, et les fait
+passer avant ceux du jeu, qui reste intact. Si deux packs refont le même
+fichier, le dernier par ordre alphabétique gagne. Leur interface est ignorée, et
+leurs archives `.bsa` ne sont pas lues. `--sans-packs` les met de côté le temps
+d’une partie. Un pack appartient à ses auteurs : ne le joignez pas au moteur.
 
-Pour désactiver le ×2 dans le fichier, remettez `bTextureUpscale=0` avant
-le prochain démarrage. Les options `--screenshot` et `--bench`
-attendent le traitement jusqu’à 60 secondes avant la capture ou la mesure.
-En jeu, même avec F2, le rendu continue pendant le calcul.
+Dans la console, `textures 0` à `textures 3` choisissent une taille, et `textures`
+seul dit combien d’images sont affinées autour de vous. Les options `--screenshot`
+et `--bench` attendent qu’elles soient en place, jusqu’à 60 secondes.
+
+Si le jeu s’arrête sur une erreur, une fenêtre dit laquelle, et le message reste dans
+`Plantage.txt`, à côté des réglages.
 
 **R** réinitialise uniquement la rubrique ouverte. En quittant la page, REngine
 enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, sous

@@ -376,12 +376,12 @@ impl Machine {
         });
         let supports_bc = renderer.textures.supports_bc();
         for candidate in localized.iter().map(String::as_str).chain([path]) {
-            if let Some(cached) = renderer.textures.get(candidate) {
+            if let Some(cached) = renderer.textures.get_whole(candidate) {
                 return cached;
             }
             let Ok(bytes) = vfs.read_texture(candidate) else { continue };
             let Some(prepared) = texture::prepare(bytes, supports_bc) else { continue };
-            return renderer.textures.insert(&renderer.device, &renderer.queue, candidate, prepared);
+            return renderer.textures.insert_whole(&renderer.device, &renderer.queue, candidate, prepared);
         }
         renderer.textures.default_bind_group()
     }

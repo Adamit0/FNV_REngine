@@ -3813,13 +3813,20 @@ pub fn load_world(
         .collect();
     stats.textures_unique = wanted.len() + normal_paths.len();
     let supports_bc = renderer.textures.supports_bc();
+    // La carte entière ne tient pas en 2K, ni sur la carte graphique, ni en mémoire pendant la lecture.
+    let base = renderer.textures.plan(stats.textures_unique);
+    println!("[Textures] {} images, de {base} points au plus au loin.", stats.textures_unique);
     let normals: Vec<_> = normal_paths.par_iter().map(|path| {
-        let image = vfs.read_texture(path).ok().and_then(|bytes| texture::prepare(bytes, supports_bc));
+        let mut image = vfs.read_texture(path).ok().and_then(|bytes| texture::prepare(bytes, supports_bc));
+        if let Some(image) = &mut image {
+            texture::shrink(path, image, base);
+        }
         (path, image)
     }).collect();
 
     // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
+    let adjusted = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<Result<(String, PreparedTexture), (String, &'static str)>> = wanted
         .into_par_iter()
         .map(|path| {
@@ -3833,7 +3840,12 @@ pub fn load_world(
             match vfs.read_texture(texture::material_paths(&path).0) {
                 Err(_) => Err((path, "absente des archives")),
                 Ok(bytes) => match texture::prepare(bytes, supports_bc) {
-                    Some(prepared) => Ok((path, prepared)),
+                    Some(mut prepared) => {
+                        // Sur l'image entière : ses petits niveaux doivent garder autant de matière qu'elle.
+                        adjusted.fetch_add(texture::adjust_coverage(&path, &mut prepared), std::sync::atomic::Ordering::Relaxed);
+                        texture::shrink(&path, &mut prepared, base);
+                        Ok((path, prepared))
+                    }
                     None => Err((path, "format non reconnu")),
                 },
             }
@@ -3849,11 +3861,7 @@ pub fn load_world(
         }
     }
 
-    let t_cutout = Instant::now();
-    let adjusted: usize = decoded.par_iter_mut()
-        .map(|(key, image)| texture::adjust_coverage(key, image))
-        .sum();
-    println!("[Découpe] {adjusted} mips corrigés en {:.2?}.", t_cutout.elapsed());
+    println!("[Découpe] {} mips corrigés.", adjusted.into_inner());
 
     stats.textures_missing = failures.len() + normals.iter().filter(|(_, image)| image.is_none()).count();
     println!(
@@ -3885,7 +3893,7 @@ pub fn load_world(
     renderer.set_lights(lights);
 
     for (path, image) in normals {
-        renderer.textures.insert_normal(&renderer.device, &renderer.queue, path, image.as_ref());
+        renderer.textures.insert_normal(&renderer.device, &renderer.queue, path, image.as_ref(), true);
     }
     let mut texture_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>> = HashMap::new();
     // Quelles textures portent vraiment une transparence. Voir `DdsImage::has_alpha` : c'est ce
@@ -4080,6 +4088,9 @@ pub fn load_world(
                 if !prop_handles.contains_key(&number) {
                     rocky.push((sub, &model.placements[..], texture.clone()));
                 }
+            }
+            if alpha_threshold > 0. && blend == nif::BlendMode::Opaque && rocks::is_rubble(&sub.material) {
+                flags |= rocks::RUBBLE;
             }
             if !matches!(sway, Sway::None) {
                 flags |= shaders::MATERIAL_SWAY;

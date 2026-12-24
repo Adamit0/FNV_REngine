@@ -1650,6 +1650,9 @@ pub struct Renderer {
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     /// Voit-on à travers les vitres ? Sinon elles gardent ce que le jeu y a peint.
     see_through: bool,
+    /// La période de l'écran, que la synchronisation verticale impose.
+    /// La mémoire de la carte graphique, en octets.
+    pub video_memory: u64,
     /// L'étalonnage du lieu s'applique-t-il ? Voir [`Atmosphere::look`].
     tinted: bool,
     /// Les animations améliorées : voir [`crate::game::poise`].
@@ -1762,11 +1765,12 @@ async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Que
     };
     let rays = trace::features(adapter);
     if !rays.is_empty() {
-        // SAFETY : wgpu dit ses rayons « expérimentaux » et demande qu'on l'accepte. Ce que le moteur
-        // en fait passe par sa validation habituelle ; rien n'y touche tant que l'option est éteinte.
+        // SAFETY : wgpu dit ses rayons « expérimentaux » et demande qu'on l'accepte. Ce
+        // que le moteur en fait passe par sa validation habituelle ; rien n'y touche tant que les
+        // options sont éteintes.
         match open(features | rays, unsafe { wgpu::ExperimentalFeatures::enabled() }).await {
             Ok(opened) => return Ok(opened),
-            Err(error) => eprintln!("[Rendu] Rayons refusés par le pilote ({error}) : on s'en passe."),
+            Err(error) => eprintln!("[Rendu] {rays:?} refusé par le pilote ({error}) : on s'en passe."),
         }
     }
     open(features, wgpu::ExperimentalFeatures::disabled()).await
@@ -1809,6 +1813,24 @@ async fn open_adapter(
         }
     }
     panic!("initialisation du périphérique GPU impossible sur {} ({:?}) : {error}", info.name, info.backend)
+}
+
+/// La mémoire propre de la carte. wgpu ne la donne pas : on la lit dans Vulkan, l'API retenue presque
+/// partout. Ailleurs, on compte sur quatre gigaoctets, ce qu'ont les cartes modestes.
+fn video_memory(adapter: &wgpu::Adapter) -> u64 {
+    const UNKNOWN: u64 = 4 << 30;
+    const ON_THE_CARD: u32 = 1;
+    // SAFETY : la carte est ouverte, et cette lecture n'y change rien.
+    let heaps = unsafe {
+        adapter.as_hal::<wgpu::hal::api::Vulkan>().map(|card| {
+            let instance = card.shared_instance().raw_instance();
+            instance.get_physical_device_memory_properties(card.raw_physical_device())
+        })
+    };
+    heaps.map_or(UNKNOWN, |all| {
+        let heaps = &all.memory_heaps[..all.memory_heap_count as usize];
+        heaps.iter().filter(|heap| heap.flags.as_raw() & ON_THE_CARD != 0).map(|heap| heap.size).max().unwrap_or(UNKNOWN)
+    })
 }
 
 impl Renderer {
@@ -2167,6 +2189,7 @@ impl Renderer {
             bloom: 1.0,
             wind_scale: 1.0,
             see_through: false,
+            video_memory: video_memory(&adapter),
             tinted: false,
             lively: true,
             lawn: Default::default(),
@@ -2566,8 +2589,12 @@ impl Renderer {
         self.set_rays(display.rays);
         self.clouds.enabled = display.clouds;
         self.embossed = display.relief;
-        self.textures.next_mip_skip = display.mip_skip();
-        self.textures.upscale.next = display.upscale_mib().map(|mib| (mib, display.upscale_large));
+        self.textures.next_side = display.texture_side();
+        // Le reste va aux modèles, aux ombres, aux images intermédiaires et aux autres programmes.
+        self.textures.memory = match display.texture_memory {
+            0 => self.video_memory / 2,
+            mib => u64::from(mib) << 20,
+        };
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
@@ -2781,7 +2808,7 @@ impl Renderer {
             instance.emissive = veils::softness(instance.flags, sphere.1).filter(|_| veil).unwrap_or(instance.emissive);
         }
 
-        self.textures.upscale.groups_changed(upload.location);
+        self.textures.near.groups_changed();
         self.groups.push(DrawGroup {
             vertex_buffer,
             fabric,
@@ -2789,7 +2816,7 @@ impl Renderer {
             num_indices,
             num_vertices,
             tree: None,
-            texture: upload.texture,
+            texture: self.textures.near.shown(upload.texture),
             blend: upload.blend,
             // Vingt-cinq nappes de poussière ont un test alpha à 1/255, qui ne rejette que le vide. Il
             // les rangeait avec les grillages : elles écrivaient la profondeur et se découpaient.
@@ -2985,7 +3012,7 @@ impl Renderer {
         group.num_indices = part.indices.len() as u32;
         group.num_vertices = part.vertices.len() as u32;
         // L'arme ou la tenue gardent la texture avec laquelle elles ont été montées.
-        group.texture = self.textures.current(&part.texture).unwrap_or(part.texture);
+        group.texture = self.textures.near.shown(self.textures.current(&part.texture).unwrap_or(part.texture));
         group.two_sided = part.two_sided;
         group.alpha_tested = part.instance.alpha_threshold > 0.0;
         group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
@@ -3579,11 +3606,11 @@ impl Renderer {
     }
 
     fn update_textures(&mut self, wait: bool) {
-        // Le ×2 classe les textures par distance à chaque nouvelle venue : attendre qu'elles y soient.
+        // Des textures arrivent encore, d'une autre qualité : attendre qu'elles y soient toutes.
         if self.quality.textures.is_some() {
             return;
         }
-        self.textures.poll_upscale(&self.device, &self.queue, &mut self.groups, self.camera.position, self.here, wait);
+        self.textures.poll_near(&self.device, &self.queue, &mut self.groups, self.camera.position, self.here, wait);
     }
 
     /// Nombre de grappes du premier étage de culling, tous lots confondus.

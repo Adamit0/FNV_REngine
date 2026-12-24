@@ -304,12 +304,12 @@ fn backdrop_has_non_degenerate_texture_coordinates() {
 /// La texture d'une pièce : un fichier, ou la peau composée du visage.
 pub(super) fn texture(renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents, path: Option<&str>) -> Arc<wgpu::BindGroup> {
     let Some(path) = path else { return renderer.textures.default_bind_group() };
-    if let Some(cached) = renderer.textures.get(path) {
+    if let Some(cached) = renderer.textures.get_whole(path) {
         return cached;
     }
     let supports_bc = renderer.textures.supports_bc();
     match face::read_texture(vfs, contents, path, supports_bc) {
-        Some(prepared) => renderer.textures.insert(&renderer.device, &renderer.queue, path, prepared),
+        Some(prepared) => renderer.textures.insert_whole(&renderer.device, &renderer.queue, path, prepared),
         None => renderer.textures.default_bind_group(),
     }
 }

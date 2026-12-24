@@ -308,6 +308,9 @@ impl Menu {
         self.options.has_choices = interface.start.as_ref()
             .and_then(|s| s.panel.as_ref())
             .is_some_and(options::Panel::has_choices);
+        if let Some(panel) = interface.start.as_ref().and_then(|start| start.panel.as_ref()) {
+            self.options.answers = panel.answers();
+        }
         self.interface = Some(interface);
     }
 
@@ -730,6 +733,11 @@ impl Menu {
                     if self.options.active() {
                         if let Some(panel) = &start.panel {
                             panel.targets(&hot, &mut self.options);
+                        }
+                        if let (Some(view), Some(message)) = (self.options.question(), interface.message.as_mut()) {
+                            message.update(tiles, view);
+                            let hot = tiles.draw(message.root, list, &colors, Placement::default());
+                            self.options.answer_boxes = message.hot(&hot);
                         }
                     } else {
                         self.hot = start.entry_boxes(&hot);

@@ -154,7 +154,7 @@ impl Room {
         let started = Instant::now();
         while started.elapsed() < budget {
             let Some((path, image)) = self.textures.pop() else { return true };
-            renderer.textures.insert(&renderer.device, &renderer.queue, &path, image);
+            renderer.textures.insert_scenery(&renderer.device, &renderer.queue, &path, image);
         }
         self.textures.is_empty()
     }

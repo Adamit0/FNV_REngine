@@ -1475,6 +1475,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         var normal_alpha = 0.0;
         // Longueur de la normale filtrée : elle raccourcit quand le relief se disperse.
         var evenness = 1.0;
+        var n_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
         // La normale de repli 1×1 reprend exactement le rendu sans carte.
         if (has_normal && is_ground && relief > 0.0) {
             let sample = vec4<f32>(ground_slope * 0.5 + 0.5, 0.0);
@@ -1484,6 +1485,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let texel = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy);
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel);
             n = surface.xyz;
+            n_texel = texel;
             normal_alpha = texel.a;
             evenness = clamp(length(texel.xyz * 2.0 - 1.0), 0.5, 1.0);
             // Les lampes de la maison de Doc se cumulent. À 0,25 les plis
@@ -1498,6 +1500,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             base = vec4<f32>(stone.color, base.a);
             n = stone.normal;
             rock_ao = stone.ambient;
+        } else if ((in.flags & (FLAG_RUBBLE | FLAG_SKIN)) == FLAG_RUBBLE) {
+            let grit = rubble_grit(in.uv, ddx, ddy, has_normal);
+            base = vec4<f32>(base.rgb * grit.shade, base.a);
+            if (has_normal) {
+                n = mapped_surface(geometric, px, py, ddx, ddy, vec4<f32>(grit.slope + n_texel.xyz, n_texel.w)).xyz;
+            }
         } else if (is_ground && dist < 700.0) {
             let contact = textureSampleLevel(t_rock_contact, s_diffuse, rock_patch(in.world_position.xy) / 2048.0, 0.0).r;
             rock_ao *= 1.0 - 0.86 * contact * (1.0 - smoothstep(430.0, 700.0, dist));

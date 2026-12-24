@@ -40,7 +40,7 @@ fn block_alpha(format: DdsFormat, b: &[u8]) -> [u8; 16] {
     }
 }
 
-fn plane(format: DdsFormat, w: usize, h: usize, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn plane(format: DdsFormat, w: usize, h: usize, bytes: &[u8]) -> Vec<u8> {
     if format == DdsFormat::Rgba8 {
         return bytes.chunks_exact(4).map(|p| p[3]).collect();
     }

@@ -62,6 +62,7 @@ fn controls_keep_their_selection_and_reset_only_the_current_page() {
 #[test]
 fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     let mut state = Options { has_choices: true, ..Default::default() };
+    state.high_res.installed = 3;
     state.display.defaults.limit = 72;
     state.display.current.limit = 58;
     state.controls.current.invert_y = true;
@@ -94,7 +95,7 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
     assert_eq!(state.display.current.scale.percent(), 50);
     state.input(Input::Move(1));
-    for (direction, expected) in [(1, 3), (1, 4), (1, 4), (-1, 3), (-1, 2), (-1, 1), (-1, 0), (-1, 0), (1, 1)] {
+    for (direction, expected) in [(1, 2), (1, 3), (1, 3), (-1, 2), (-1, 1), (-1, 0), (-1, 0), (1, 1)] {
         state.input(Input::Adjust(direction));
         assert_eq!(state.display.current.texture_level(), expected);
         assert_eq!(state.display.current.scale.percent(), 50);
@@ -323,6 +324,21 @@ fn installed_display_menu() {
             draw(&mut menu);
             click(&mut menu, Hit::Category(Display as usize));
             menu.options.display.current = Default::default();
+            // La question s'affiche dans la boîte du jeu, et se répond à la souris.
+            menu.options.high_res.installed = 0;
+            menu.options.input(Input::Move(4));
+            draw(&mut menu);
+            click(&mut menu, Hit::Arrow(4, 1));
+            draw(&mut menu);
+            assert!(menu.options.question().is_some() && menu.options.hot.is_empty());
+            assert_eq!(menu.options.answer_boxes.len(), 2, "Oui, Non");
+            let no = menu.options.answer_boxes[1].0;
+            let input = menu.options.click([no.x + no.width / 2.0, no.y + no.height / 2.0]).unwrap();
+            menu.options.input(input);
+            assert!(menu.options.question().is_none() && menu.options.take_order().is_none());
+            menu.options.high_res.installed = 3;
+            menu.options.display.current = Default::default();
+            menu.options.input(Input::Move(-4));
             draw(&mut menu);
             assert!(menu.options_fit(), "la dernière ligne sort du cadre en {size:?}");
             click(&mut menu, Hit::Arrow(0, -1));
@@ -345,7 +361,7 @@ fn installed_display_menu() {
             assert_eq!(menu.options.display.current.scale.upscaler(), Upscaler::Fsr1);
             assert_eq!(menu.options.display.current.scale.percent(), 85);
             menu.options.input(Input::Move(1));
-            for (step, expected) in [(-1, 1), (-1, 2), (1, 1)] {
+            for (step, expected) in [(1, 2048), (1, 4096), (-1, 2048)] {
                 draw(&mut menu);
                 let targets = &menu.options.hot;
                 let row = targets.iter().filter(|(_, h)| *h == Hit::Row(4)).map(|(r, _)| r.right());
@@ -354,23 +370,14 @@ fn installed_display_menu() {
                     assert!(rect.right() <= right + 0.5, "{} > {right}", rect.right());
                 }
                 click(&mut menu, Hit::Arrow(4, step));
-                assert_eq!(menu.options.display.current.mip_skip(), expected);
+                assert_eq!(menu.options.display.current.texture_side(), expected);
             }
             draw(&mut menu);
             click(&mut menu, Hit::Row(4));
-            assert_eq!(menu.options.display.current.mip_skip(), 0);
-            assert_eq!(menu.options.display.current.upscale_mib(), None);
-            draw(&mut menu);
-            click(&mut menu, Hit::Arrow(4, 1));
-            assert_eq!(menu.options.display.current.upscale_mib(), Some(512));
-            assert!(!menu.options.display.current.upscale_large);
-            draw(&mut menu);
-            click(&mut menu, Hit::Arrow(4, 1));
-            assert_eq!(menu.options.display.current.texture_level(), 4);
-            assert!(menu.options.display.current.upscale_large);
+            assert_eq!(menu.options.display.current.texture_side(), 4096);
             draw(&mut menu);
             click(&mut menu, Hit::Row(4));
-            assert_eq!(menu.options.display.current.mip_skip(), 2);
+            assert_eq!(menu.options.display.current.texture_side(), 512);
             menu.options.input(Input::Move(1));
             for (target, expected) in [(Hit::Arrow(5, 1), 1), (Hit::Arrow(5, 1), 2), (Hit::Arrow(5, 1), 3), (Hit::Row(5), 0)] {
                 draw(&mut menu);
@@ -398,8 +405,7 @@ fn installed_display_menu() {
             assert!(!menu.options.display.current.windows);
             assert!(menu.options.display.current.smooth);
             assert_eq!(menu.options.display.current.models, crate::game::display::Display::default().models);
-            assert_eq!(menu.options.display.current.mip_skip(), 0);
-            assert_eq!(menu.options.display.current.upscale_mib(), None);
+            assert_eq!(menu.options.display.current.texture_side(), 1024);
             assert!(menu.options.display.current.vsync);
             assert_eq!(menu.options.display.current.scale.upscaler(), Upscaler::Plain);
             assert_eq!(menu.options.display.current.scale.percent(), 100);
@@ -464,4 +470,73 @@ fn installed_audio_menu() {
             }
         }
     }
+}
+
+/// À la page « Affichage », sur la ligne des textures, sans rien d'installé.
+fn choosing_textures() -> Options {
+    let mut state = Options { has_choices: true, answers: ["Oui".into(), "Non".into()], ..Default::default() };
+    assert!(state.open(Display));
+    let row = Display.rows().iter().position(|field| matches!(field, Field::Textures)).unwrap();
+    state.input(Input::Move(row as i32));
+    state
+}
+
+#[test]
+fn going_past_the_games_own_textures_offers_to_install_them() {
+    let mut state = choosing_textures();
+    state.input(Input::Adjust(-1));
+    state.input(Input::Adjust(1));
+    assert!(state.question().is_none(), "512 et 1K viennent du jeu");
+    state.input(Input::Adjust(1));
+    let view = state.question().unwrap();
+    assert!(view.text.contains("haute résolution ?") && view.text.contains("9,4 Go"), "{}", view.text);
+    // La question retient toutes les commandes, et la souris n'atteint plus la liste.
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.texture_level(), 2);
+    assert_eq!(state.question().unwrap().selected, 1);
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    assert!(state.question().is_none());
+    assert_eq!((state.take_order(), state.take_order()), (Some(Order::Install(2)), None));
+}
+
+#[test]
+fn a_refusal_holds_until_the_page_closes() {
+    let mut state = choosing_textures();
+    state.input(Input::Adjust(1));
+    state.input(Input::Back);
+    assert!(state.editing(), "Échap répond non sans quitter la page");
+    state.input(Input::Adjust(1));
+    assert!(state.question().is_none());
+    assert_eq!((state.display.current.texture_level(), state.take_order()), (3, None));
+    state.input(Input::Back);
+    assert!(state.open(Display));
+    state.display.current.set_textures(1);
+    state.input(Input::Move(4));
+    state.input(Input::Adjust(1));
+    assert!(state.question().is_some());
+}
+
+#[test]
+fn an_installed_pack_asks_nothing_and_a_running_one_can_be_stopped() {
+    let mut state = choosing_textures();
+    state.high_res.installed = 2;
+    state.input(Input::Adjust(1));
+    assert!(state.question().is_none());
+    state.input(Input::Adjust(1));
+    assert!(state.question().unwrap().text.contains("17,2 Go"), "le 4K est un autre pack");
+    state.input(Input::Back);
+    state.high_res = HighRes { installed: 0, progress: Some(34) };
+    state.input(Input::Adjust(-1));
+    assert!(state.question().is_none());
+    state.input(Input::Adjust(-1));
+    assert!(state.question().unwrap().text.starts_with("Arrêter"));
+    state.input(Input::Select);
+    assert_eq!(state.take_order(), Some(Order::Stop));
+    // Un échec se lit, puis se ferme.
+    state.report("pas de connexion");
+    state.input(Input::Move(1));
+    assert_eq!(state.question().unwrap().selected, 0);
+    state.input(Input::Select);
+    assert!(state.question().is_none() && state.editing());
 }

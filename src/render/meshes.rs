@@ -66,7 +66,12 @@ impl Shelf {
     fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> Piece {
         let need = bytes.len() as u64;
         if self.page.as_ref().is_none_or(|page| page.used + need > page.buffer.size()) {
-            self.seal();
+            if self.page.is_some() {
+                self.seal();
+                // Une page s'écrit d'abord dans une copie, que la carte garde jusqu'à l'envoi suivant.
+                queue.submit([]);
+                let _ = device.poll(wgpu::PollType::Poll);
+            }
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(self.label),
                 size: PAGE.max(need).next_multiple_of(8),

@@ -141,7 +141,7 @@ fn ramp(block: &[u8]) -> [f32; 16] {
     })
 }
 
-fn colors(block: &[u8], pierced: bool) -> [[f32; 3]; 16] {
+pub(super) fn colors(block: &[u8], pierced: bool) -> [[f32; 3]; 16] {
     let raw = [u16::from_le_bytes([block[0], block[1]]), u16::from_le_bytes([block[2], block[3]])];
     let [a, b] = raw.map(|c| [f32::from(c >> 11) / 31.0, f32::from(c >> 5 & 63) / 63.0, f32::from(c & 31) / 31.0]);
     let mix = |t: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
