@@ -855,7 +855,11 @@ impl TextureManager {
         match prepared {
             PreparedTexture::Dds(img) => {
                 let (whole, bytes) = img.whole();
-                self.sources.insert(key.to_owned(), Source { side: whole, bytes, held: width.max(height) });
+                // Un relief réduit peut aussi servir de masque en pleine taille. Le
+                // même chemin n'assure la pleine taille que si toutes ses vues l'ont.
+                let held = width.max(height);
+                let source = self.sources.entry(key.to_owned()).or_insert(Source { side: whole, bytes, held });
+                source.held = source.held.min(held);
                 for face in 0..if cube { 6 } else { 1 } {
                     for (target, source) in levels.clone().enumerate() {
                         let (w, h, data) = img.face_mip(face, source as usize)?;
