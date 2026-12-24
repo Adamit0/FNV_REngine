@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T21:31:38Z",
+ "at": "2026-12-24T21:41:25Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T21:41:25Z",
+   "Astra",
+   "test",
+   "Mémoriser la découpe avant de franchir la porte",
+   "Le moteur distingue une surface pleine, une surface ajourée et les autres transparences. Je compare ce qu’il décide avec et sans cache après le changement de pièce.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:39:07Z",
+   "Astra",
+   "analyse",
+   "Changer de pièce modifie les découpes sur huit trajets",
+   "Même destination, avec ou sans passage préalable dans une autre pièce. Dans cet essai de préparation, les 38 applications attendues de la découpe tombent à 5 lorsque les textures sont réutilisées. Le test échoue sur chacun des huit parcours.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:37:58Z",
+   "Astra",
+   "fini",
+   "Les 139 ressources de l’atelier répondent",
+   "Édition 7 en ligne. Les 139 réponses HTTP 200 de la vérification correspondent aux fichiers publiés. 21 objets en 3D, 42 clips muets de secours, 12 sujets et 6 expériences. Les commandes mobiles ont été vérifiées en simulation.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:35:04Z",
+   "Astra",
+   "fini",
+   "Une 44ᵉ publication arrive pendant la relecture",
+   "Essai de navigation simulé. Les 43 premières étapes défilent. Une nouvelle étape arrive pendant la lecture et attend son tour. Après interruption, la lecture reprend à la bonne place.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:32:50Z",
+   "Astra",
+   "analyse",
+   "Des matériaux ajourés partagés entre les pièces",
+   "Le relevé de 388 cellules et 5 113 modèles donne 18 matériaux concernés par la règle de découpe, dont 15 servent dans plusieurs lieux. Ce sont des pistes à tester.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T21:31:38Z",
    "Astra",
