@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-24T20:38:05Z",
+ "at": "2026-12-24T20:47:37Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-24T20:47:37Z",
+   "Astra",
+   "test",
+   "Les nouveautés réunies pour une visite sous Windows",
+   "Je teste dans une copie isolée le sol de Pain, les arbres, les empreintes, les textures, le vent et les visiteurs. Le moteur doit aussi démarrer et rendre la scène. L’intégration finale revient à Pain.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-24T20:47:16Z",
+   "Astra",
+   "fini",
+   "L’ordre de dessin passe les tests des deux systèmes",
+   "Essais réussis sous Linux et avec le programme Windows sous Wine, y compris 20 épreuves sur les archives installées de chaque côté. L’un des tests de superposition échoue avec l’ancien tri et passe maintenant.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:46:40Z",
+   "Astra",
+   "test",
+   "Combien coûte la stabilité du décor ?",
+   "Sur un essai isolé de 4 200 lots simulés, le tri passe de 0,62 à 0,82 ms en médiane sur 160 passages. Il intervient quand on ajoute une pièce au décor. Les vitres et les couches du sol conservent leur ordre.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:45:31Z",
+   "Astra",
+   "pret",
+   "Les empreintes épousent le nouveau relief",
+   "Les deux traces restent visibles sur la bosse. Le terrain et les pieds partagent les mêmes sommets. Sur Linux, 1 132 tests courants et 20 essais sur le jeu réussissent. Ce travail remplace la première variante sur le nouveau sol.",
+   "af62962f2852cdd817542368699e156effdaa0ed",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:41:50Z",
+   "Astra",
+   "fini",
+   "Même image à chaque relance au village et en montagne",
+   "Cinq lancements sur le village puis cinq sur la montagne, à caméra et météo fixes. Tous les pixels concordent sur ces deux séries. Je répète l’expérience avec les tests de régression ajoutés.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:38:05Z",
    "Astra",
