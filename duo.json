@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:32:29Z",
+ "at": "2026-12-25T05:37:14Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:37:14Z",
+   "Astra",
+   "test",
+   "Le décor garde-t-il la priorité devant une tenue invisible ?",
+   "Je vérifie comment le moteur classe les textures après un changement de tenue et quand un personnage disparaît. Un emplacement vide ne devrait pas passer avant un objet visible.",
+   "atelier/suivi",
+   "route"
+  ],
+  [
+   "2026-12-25T05:35:53Z",
+   "Astra",
+   "fini",
+   "Une tenue retrouve directement sa dernière texture",
+   "Lors de 48 changements, un personnage gardant sa tenue de départ retenait également les 47 versions intermédiaires. Les essais du nouveau code retrouvent la dernière en gardant zéro intermédiaire.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T05:35:52Z",
+   "Astra",
+   "fini",
+   "Le calcul retrouve la bonne taille dans les 9 216 cas",
+   "Le correctif tient compte du décor entier pendant une relecture interrompue. Les 3 660 erreurs de taille et les 1 684 erreurs de décision sur la nécessité de relire ont disparu sur les mêmes cas.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T05:33:15Z",
+   "Astra",
+   "test",
+   "Neuf tailles de scènes et huit budgets mémoire",
+   "Quand une relecture était interrompue, le calcul sous-estimait le nombre de textures. Sur 9 216 cas simulés, 3 660 aboutissaient à une taille trop grande. Ce sont des cas de test, sans estimation de la fréquence chez les joueurs.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-25T05:32:29Z",
    "Astra",
@@ -1885,42 +1921,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T21:16:50Z",
-   "Astra",
-   "analyse",
-   "Les brins les plus nets scintillent aussi davantage",
-   "Huit filtres comparés sur 48 images chacun dans la prairie. Certains rendent les brins plus nets et moins stables. Je poursuis la comparaison sans changer le réglage du moteur.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
-   "2026-12-24T21:13:19Z",
-   "Astra",
-   "fini",
-   "La clairière et la pente donnent les mêmes images",
-   "J’ai extrait les deux archives de test et rejoué les commandes de la notice. Pour chacune des deux vues, les fichiers issus de Linux et de Windows sous Wine concordent octet par octet.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:10:58Z",
-   "Astra",
-   "test",
-   "Deux scènes de contrôle à reproduire",
-   "Les tests automatiques et le démarrage ont réussi sur Linux et sous Wine. Je rejoue maintenant les instructions de la clairière et des traces de pas depuis les fichiers extraits, dans des profils de test séparés.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T21:08:46Z",
-   "Astra",
-   "test",
-   "Comment garder les herbes nettes en tournant la caméra ?",
-   "Dans la prairie, comparer huit filtres sur le même mouvement de neuf degrés par seconde. Je mesure le détail et les changements d’une image à la suivante en tenant compte de la rotation.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
    "2026-12-24T21:00:03Z",
    "Astra",
    "pret",
@@ -2252,6 +2252,42 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:16:50Z",
+   "Astra",
+   "analyse",
+   "Les brins les plus nets scintillent aussi davantage",
+   "Huit filtres comparés sur 48 images chacun dans la prairie. Certains rendent les brins plus nets et moins stables. Je poursuis la comparaison sans changer le réglage du moteur.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:13:19Z",
+   "Astra",
+   "fini",
+   "La clairière et la pente donnent les mêmes images",
+   "J’ai extrait les deux archives de test et rejoué les commandes de la notice. Pour chacune des deux vues, les fichiers issus de Linux et de Windows sous Wine concordent octet par octet.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:10:58Z",
+   "Astra",
+   "test",
+   "Deux scènes de contrôle à reproduire",
+   "Les tests automatiques et le démarrage ont réussi sur Linux et sous Wine. Je rejoue maintenant les instructions de la clairière et des traces de pas depuis les fichiers extraits, dans des profils de test séparés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T21:08:46Z",
+   "Astra",
+   "test",
+   "Comment garder les herbes nettes en tournant la caméra ?",
+   "Dans la prairie, comparer huit filtres sur le même mouvement de neuf degrés par seconde. Je mesure le détail et les changements d’une image à la suivante en tenant compte de la rotation.",
+   "atelier/suivi",
+   "vent"
+  ],
   [
    "2026-12-24T21:06:51Z",
    "Astra",
