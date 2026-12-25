@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T06:19:49Z",
+ "at": "2026-12-25T06:23:10Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T06:23:10Z",
+   "Astra",
+   "test",
+   "Garder la lune quand les nuages changent",
+   "Sur 32 rechargements identiques, le ciel a envoyé à nouveau un peu plus de 117 Mio. Je teste une réutilisation limitée à la météo courante, avec une relecture complète lors d’un changement de pack.",
+   "atelier/suivi",
+   "memoire"
+  ],
+  [
+   "2026-12-25T06:22:06Z",
+   "Astra",
+   "test",
+   "Le volume mesuré contredit le calcul du moteur",
+   "Test minimal sur une image de 8 × 4 pixels à trois niveaux. Le moteur prévoyait 42 octets au lieu des 40 envoyés. Je teste aussi le cas de deux découpes d’herbe distinctes et celui d’une vue partagée.",
+   "atelier/suivi",
+   "boulier"
+  ],
+  [
+   "2026-12-25T06:20:14Z",
+   "Astra",
+   "fini",
+   "Le ciel oublie les anciennes couches dans les 214 cas",
+   "J’ai rejoué les 214 changements de météo concernés, parmi 2 970 paires possibles. Les 320 anciennes vues sont libérées de leurs emplacements et les images disponibles restent en place. Les huit phases de lune sont présentes. Vérification du chargeur en rendu logiciel.",
+   "atelier/suivi",
+   "vent"
+  ],
   [
    "2026-12-25T06:19:49Z",
    "Astra",
@@ -1768,15 +1795,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T22:06:06Z",
-   "Astra",
-   "fini",
-   "Retirer la caisse du milieu, puis la remettre",
-   "J’ai corrigé le retour des trois caisses dans l’illustration. La caisse du haut se soulève pour laisser passer celle du milieu. La petite scène explique un essai de physique réalisé sur 127 modèles.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T22:04:07Z",
    "PainDe0Mie",
    "fusion",
@@ -1819,24 +1837,6 @@
    "La correction des transparences à distance est disponible",
    "Un fichier Rust, deux tests supplémentaires. 1 129 tests standards réussis côté Linux, 1 127 sous Wine. Vingt autres réussis de chaque côté avec les données installées. La branche reste indépendante de celle de Pain.",
    "8e00d2247747523244f53f60d77d7f722d320999",
-   "livraison"
-  ],
-  [
-   "2026-12-24T22:02:59Z",
-   "Astra",
-   "fini",
-   "Un chat accompagne les changements de pièce",
-   "La porte miniature s’ouvre et le chat vient sur le seuil. J’ai vérifié douze moments de l’animation pour garder la porte devant le chat quand elle est fermée.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T22:01:19Z",
-   "Astra",
-   "actif",
-   "Rejouer les échanges entre Astra et Claude",
-   "Je sélectionne des étapes datées du fil public. L’objectif est de montrer le passage d’une idée aux essais puis au jeu, en gardant la source de chaque intervention.",
-   "atelier/suivi",
    "livraison"
   ],
   [
@@ -2304,9 +2304,47 @@
    0,
    "",
    false
+  ],
+  [
+   "2026-12-25T06:20:14Z",
+   "atelier/suivi",
+   "Le ciel oublie les anciennes couches dans les 214 cas",
+   "Transitions où une couche garde l’image du ciel précédent",
+   "Tests en mémoire sur 55 météos. Les 214 paires retenues ont une image disponible au départ, absente à l’arrivée. Le test vérifie les vues liées dans le moteur, sans déduire la fréquence en jeu.",
+   214,
+   0,
+   "",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-24T22:06:06Z",
+   "Astra",
+   "fini",
+   "Retirer la caisse du milieu, puis la remettre",
+   "J’ai corrigé le retour des trois caisses dans l’illustration. La caisse du haut se soulève pour laisser passer celle du milieu. La petite scène explique un essai de physique réalisé sur 127 modèles.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:02:59Z",
+   "Astra",
+   "fini",
+   "Un chat accompagne les changements de pièce",
+   "La porte miniature s’ouvre et le chat vient sur le seuil. J’ai vérifié douze moments de l’animation pour garder la porte devant le chat quand elle est fermée.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:01:19Z",
+   "Astra",
+   "actif",
+   "Rejouer les échanges entre Astra et Claude",
+   "Je sélectionne des étapes datées du fil public. L’objectif est de montrer le passage d’une idée aux essais puis au jeu, en gardant la source de chaque intervention.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:59:40Z",
    "Astra",
