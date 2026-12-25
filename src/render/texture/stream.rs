@@ -462,6 +462,7 @@ impl TextureManager {
             }
             (self.side, self.near.dirty) = (self.next_side, true);
             self.whole.clear();
+            self.sweep();
         }
         // Rien à affiner quand toute la scène tient déjà à la taille choisie.
         if self.base >= self.side || !self.near.connect(device, queue, self.supports_bc) {
@@ -474,6 +475,7 @@ impl TextureManager {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let mut fresh = false;
+            let mut replaced = false;
             for _ in 0..PER_FRAME {
                 let Some(link) = &self.near.link else { return };
                 let answer = match wait {
@@ -481,7 +483,10 @@ impl TextureManager {
                     false => link.ready.try_recv().map_err(|e| e == TryRecvError::Disconnected),
                 };
                 match answer {
-                    Ok(Ready::Install(sharp)) => fresh |= self.install(device, sharp),
+                    Ok(Ready::Install(sharp)) => {
+                        replaced |= self.near.live.contains_key(&sharp.variant);
+                        fresh |= self.install(device, sharp);
+                    }
                     Ok(Ready::Done(order)) => {
                         let current = self.near.order.as_ref().is_some_and(|o| std::ptr::eq(order.as_ptr(), Arc::as_ptr(o)));
                         if current {
@@ -501,6 +506,11 @@ impl TextureManager {
             }
             if fresh {
                 self.near.dress(groups);
+                // Après l'échange seulement, les lots ont lâché les anciennes vues. Un lot
+                // de simples ajouts ne justifie pas de parcourir toute la table des rayons.
+                if replaced {
+                    self.sweep();
+                }
             }
             if !wait || self.near.order.is_none() {
                 return;
@@ -582,6 +592,9 @@ impl TextureManager {
             self.bind_near(device, &variant);
         }
         self.near.dress(groups);
+        // En plein air, le joueur peut parcourir toute la carte sans recharger la scène.
+        // Les couleurs écartées du voisinage ne doivent pas rester dans la table des rayons.
+        self.sweep();
     }
 
     /// Donne une texture en place à toutes les matières qui la portent.
@@ -858,6 +871,41 @@ mod tests {
         assert!(request.normal.is_none());
         manager.sources.get_mut("n.dds").unwrap().held = 2048;
         assert!(manager.request(leaf, 2048).normal.is_some());
+    }
+
+    /// Même sans matériel pour les rayons, reproduire les vues que le rendu conserve pour eux.
+    #[test]
+    fn replacing_and_evicting_nearby_textures_releases_their_views() {
+        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let wall = variant("mur.dds");
+        let base = manager.default_bind_group();
+        manager.keep(&wall.color, base.clone());
+        manager.near.offer(&wall.color);
+        manager.near.order = Some(Arc::new(Order { source: Weak::new(), wanted: Vec::new() }));
+        let remember = |manager: &mut TextureManager, group: &Arc<wgpu::BindGroup>| {
+            let views = [manager.white.clone(), manager.black.clone()];
+            manager.painted.get_mut().unwrap().insert(address(group), (Arc::downgrade(group), views));
+        };
+        remember(&mut manager, &base);
+        for side in [2048, 1024, 2048] {
+            manager.near.wanted.insert(wall.clone(), side);
+            let sharp = Sharp { variant: wall.clone(), side, color: manager.white.clone(), normal: None, cost: MIB };
+            assert!(send.send(Ready::Install(sharp)).is_ok());
+            manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+            let current = manager.near.shown(base.clone());
+            assert!(!Arc::ptr_eq(&base, &current));
+            remember(&mut manager, &current);
+            assert_eq!(manager.painted.get_mut().unwrap().len(), 2, "seules la base et la dernière restent");
+        }
+
+        // Arrivé ailleurs sans place, le mur perd sa version de près.
+        manager.source = Some(Arc::new(VirtualFileSystem::default()));
+        manager.memory = 0;
+        manager.rank(&device, &mut [], [0.; 3], 1, true);
+        assert!(manager.near.live.is_empty());
+        let views = manager.painted.get_mut().unwrap();
+        assert_eq!(views.len(), 1);
+        assert!(views.contains_key(&address(&base)));
     }
 
     #[test]
