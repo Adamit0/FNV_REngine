@@ -282,8 +282,10 @@ impl Loader {
 
     /// Combien de textures sont en place, et combien le seront.
     pub(super) fn progress(&self) -> (usize, usize) {
-        let left = self.wanted.keys().filter(|v| !self.live.contains_key(*v)).count();
-        (self.live.len(), self.live.len() + left)
+        // La taille précédente reste visible pendant l'échange, mais la nouvelle n'est pas prête.
+        let changing = self.wanted.keys().filter(|v| self.live.contains_key(*v)).count();
+        let ready = self.live.len() - changing;
+        (ready, ready + self.wanted.len())
     }
 
     /// Redirige chaque lot vers ce que sa matière montre désormais.
@@ -459,6 +461,10 @@ impl TextureManager {
             if self.next_side < self.side {
                 self.near.restore(groups);
                 self.near.forget();
+                if self.next_side == self.base {
+                    // Plus personne ne videra la file. Libérer les vues et réveiller le lecteur.
+                    self.near.link = None;
+                }
             }
             (self.side, self.near.dirty) = (self.next_side, true);
             self.whole.clear();
@@ -874,6 +880,40 @@ mod tests {
         manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
         assert!(!manager.near.live.contains_key(&key));
         assert_eq!(manager.near.wanted[&key], 2048);
+    }
+
+    #[test]
+    fn returning_to_base_quality_releases_the_pending_uploads() {
+        let Some((device, queue, mut manager, send)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 2048;
+        manager.next_side = 1024;
+        manager.near.offer("mur.dds");
+        let old = Sharp { variant: variant("mur.dds"), side: 2048, color: manager.white.clone(), normal: None, cost: 4 };
+        assert!(send.send(Ready::Install(old)).is_ok());
+
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert_eq!(manager.side, manager.base);
+        // Les matières restent connues si le joueur remonte ensuite la qualité.
+        assert!(manager.near.names.contains_key(&variant("mur.dds")));
+        // Un lecteur arrêté sur la file pleine doit être libéré.
+        assert!(matches!(send.try_send(Ready::Done(Weak::new())), Err(mpsc::TrySendError::Disconnected(_))));
+    }
+
+    #[test]
+    fn an_old_size_remains_visible_but_does_not_count_as_ready() {
+        let Some((device, _queue, mut manager, _send)) = loading() else { return };
+        let key = variant("mur.dds");
+        manager.near.wanted.insert(key.clone(), 1024);
+        let color = manager.white.clone();
+        let wall = |side| Sharp { variant: key.clone(), side, color: color.clone(), normal: None, cost: 4 };
+        assert!(manager.install(&device, wall(1024)));
+        assert_eq!(manager.progress(), (1, 1));
+        manager.near.wanted.insert(key.clone(), 2048);
+        manager.near.wanted.insert(variant("sol.dds"), 2048);
+        assert_eq!(manager.progress(), (0, 2));
+        assert!(manager.install(&device, wall(2048)));
+        assert_eq!(manager.progress(), (1, 2));
     }
 
     #[test]
