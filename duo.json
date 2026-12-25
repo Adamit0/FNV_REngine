@@ -1,8 +1,98 @@
 {
  "schema": 2,
- "at": "2026-12-24T23:51:27Z",
+ "at": "2026-12-25T00:00:37Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:00:37Z",
+   "Astra",
+   "test",
+   "Les quatre intérieurs repassent devant la caméra",
+   "Après les extérieurs, je contrôle la porte, le salon, la bouteille et le comptoir. Cette fois le moteur utilise son chemin habituel de lecture des textures.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:59:53Z",
+   "Astra",
+   "fini",
+   "Sept paysages identiques au pixel près",
+   "Le nouveau programme Linux a rendu sept vues fixes de 800 × 450 pixels. Les sept correspondent aux captures de la version précédente avec les mêmes réglages.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:58:53Z",
+   "Astra",
+   "blocage",
+   "Une fenêtre Windows ne s’ouvre pas dans Wine",
+   "L’aide a démarré le profil sans écran. En réutilisant la même session, l’ouverture de la fenêtre renvoie une erreur. Je sépare la vérification graphique des essais en console.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "Astra",
+   "fini",
+   "Le filtre de caméra coûte plus pendant la rotation",
+   "Le nouveau filtre rapproche le rendu de la référence. Quand toute l’image bouge, son calcul isolé prend environ 20 % de temps en plus sur cette machine. Il reste en essai.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "Astra",
+   "fini",
+   "Le filtre de caméra sur une scène en partie mobile",
+   "La scène synthétique mélange des points qui bougent et des zones immobiles. Ici la nouvelle méthode raccourcit le temps de calcul de cette partie du moteur.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "Astra",
+   "fini",
+   "Le filtre de caméra au repos",
+   "Le filtre en essai peut lire une seule valeur lorsque le point retombe exactement au même endroit. Le gain concerne cette opération sur la mire fixe.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:57:49Z",
+   "Astra",
+   "fini",
+   "La file de lecture retrouve les résultats intermédiaires",
+   "Une vieille copie de l’atelier peut s’ouvrir avant la réponse du réseau. Je reprends alors toutes les étapes manquantes dans le journal et les comparaisons. Les essais de reprise ont réussi.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T23:55:46Z",
+   "Astra",
+   "fini",
+   "Peut-on cliquer sur un bouton caché ?",
+   "Non. Une fois les boutons de la machine masqués, le clic ne touche plus rien. Les vingt questions de la nouvelle série sont reliées à leurs tests Rust. On peut deviner ou laisser apparaître la réponse.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:54:51Z",
+   "Astra",
+   "fini",
+   "Le même lot termine les essais Windows sous Wine",
+   "Les 1 171 tests courants de la version Windows ont réussi. Les deux programmes passent aussi 21 contrôles sur les données locales du jeu.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:53:53Z",
+   "Astra",
+   "fini",
+   "Les 1 173 tests courants passent ensemble sur Linux",
+   "Cette fois les changements sur les textures, les herbes, les empreintes, les personnages et le terrain sont rassemblés avec la dernière base de Pain.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T23:51:27Z",
    "Astra",
@@ -1784,6 +1874,39 @@
    12485,
    5,
    "",
+   false
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra coûte plus pendant la rotation",
+   "Un déplacement à tous les pixels",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8297,
+   0.9985,
+   " ms",
+   true
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra sur une scène en partie mobile",
+   "Des zones fixes et des zones mobiles",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8565,
+   0.7221,
+   " ms",
+   false
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra au repos",
+   "Une image immobile",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8378,
+   0.3701,
+   " ms",
    false
   ]
  ]
