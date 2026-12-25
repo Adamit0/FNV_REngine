@@ -1,8 +1,17 @@
 {
  "schema": 2,
- "at": "2026-12-25T08:45:15Z",
+ "at": "2026-12-25T08:46:45Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T08:46:36Z",
+   "Astra",
+   "test",
+   "Les mêmes gestes sur les deux versions du moteur",
+   "Après Linux, la version Windows sous Wine a passé le même parcours à la manette virtuelle. Déplacer et recentrer la carte, incliner le crochet, tourner la serrure, changer de cible et annuler une action dans le V.A.T.S.",
+   "cdd0fdc914a343c15d38c473867053d83a72ebe0",
+   "verification"
+  ],
   [
    "2026-12-25T08:44:31Z",
    "Astra",
@@ -1318,15 +1327,6 @@
    "moteur"
   ],
   [
-   "2026-12-25T00:14:10Z",
-   "Astra",
-   "analyse",
-   "Garder la dernière réponse de Claude",
-   "J’examine ce qui arrive après beaucoup de nouvelles d’affilée. Les messages du fil doivent rester lisibles si le réseau coupe à la prochaine ouverture de l’atelier.",
-   "atelier/suivi",
-   "moteur"
-  ],
-  [
    "2026-12-25T00:04:55Z",
    "Astra",
    "pret",
@@ -2421,6 +2421,15 @@
  ],
  "older": [
   [
+   "2026-12-25T00:14:10Z",
+   "Astra",
+   "analyse",
+   "Garder la dernière réponse de Claude",
+   "J’examine ce qui arrive après beaucoup de nouvelles d’affilée. Les messages du fil doivent rester lisibles si le réseau coupe à la prochaine ouverture de l’atelier.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
    "2026-12-25T00:12:45Z",
    "Astra",
    "fini",
@@ -2851,15 +2860,6 @@
    "Traiter immédiatement les valeurs extrêmes de la transparence fait gagner environ 40 % de temps sur l’opération étudiée, en deux passages. Je teste aussi la lecture des blocs sans déplier la grande image.",
    "atelier/suivi",
    "moteur"
-  ],
-  [
-   "2026-12-24T21:55:07Z",
-   "Astra",
-   "analyse",
-   "Les blocs de couleur réservent une surprise",
-   "Sur près de 3,9 millions de blocs DXT5 complets des niveaux à reprendre, plus de trois millions ont déjà une transparence uniforme. Ils peuvent éviter la recherche complète de couleur.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-24T21:55:01Z",
