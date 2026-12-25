@@ -31,8 +31,9 @@ pub struct SkyTextures {
     clamp: wgpu::Sampler,
     /// Une vue par couche de nuages, dans l'ordre de dessin de `cloud_layer`.
     clouds: [wgpu::TextureView; cloud_layer::COUNT],
-    /// Les huit phases de Masser. Vide tant que le jeu n'a pas été monté.
-    moons: Vec<wgpu::TextureView>,
+    /// Les phases de Masser restent dans l'ordre du calendrier, même si un fichier manque.
+    moons: [wgpu::TextureView; MOON_PHASES.len()],
+    empty: wgpu::TextureView,
     /// Phase actuellement liée, pour ne reconstruire le bind group que quand elle change.
     phase: usize,
 }
@@ -77,11 +78,12 @@ impl SkyTextures {
         let wrap = sampler("Sampler nuages", wgpu::AddressMode::Repeat);
         let clamp = sampler("Sampler lune", wgpu::AddressMode::ClampToEdge);
 
-        let clouds = std::array::from_fn(|_| blank(device, queue, textures));
-        let moons = vec![blank(device, queue, textures)];
+        let empty = blank(device, queue, textures);
+        let clouds = std::array::from_fn(|_| empty.clone());
+        let moons = std::array::from_fn(|_| empty.clone());
 
         let bind_group = build_bind_group(device, &layout, &wrap, &clamp, &clouds, &moons[0]);
-        Self { layout, bind_group, wrap, clamp, clouds, moons, phase: 0 }
+        Self { layout, bind_group, wrap, clamp, clouds, moons, empty, phase: 0 }
     }
 
     /// Charge les textures de la météo et du climat en cours.
@@ -98,37 +100,41 @@ impl SkyTextures {
         cloud_paths: &[String; cloud_layer::COUNT],
         phase: usize,
     ) {
+        // Une météo n'envoie que ce qui change. La lune traverse les changements
+        // de temps. Les nuages qui n'ont plus de couche rendent leur place.
+        let mounted = textures.source.as_deref().is_some_and(|source| std::ptr::eq(source, vfs));
+        textures.sky_views.retain(|path, _| mounted
+            && (MOON_PHASES.contains(&path.as_str()) || cloud_paths.contains(path)));
         let mut load_one = |path: &str| -> Option<wgpu::TextureView> {
             if path.is_empty() {
                 return None;
             }
+            if let Some(view) = textures.sky_views.get(path) {
+                return Some(view.clone());
+            }
             let bytes = vfs.read_texture(path).ok()?;
             let prepared = texture::prepare(bytes, textures.supports_bc())?;
-            textures.upload(device, queue, path, prepared)
+            let view = textures.upload(device, queue, path, prepared)?;
+            if mounted {
+                textures.sky_views.insert(path.to_owned(), view.clone());
+            }
+            Some(view)
         };
 
-        let mut done = [false; cloud_layer::COUNT];
-        for (layer, path) in cloud_paths.iter().enumerate() {
-            if let Some(view) = load_one(path) {
-                self.clouds[layer] = view;
-                done[layer] = true;
-            }
-        }
-
-        self.moons = MOON_PHASES.iter().filter_map(|path| load_one(path)).collect();
-        if self.moons.is_empty() {
-            self.moons.push(blank(device, queue, textures));
-        }
+        // Une couche manquante doit aussi effacer celle de la météo précédente.
+        let mut layer = |path: &str| load_one(path).unwrap_or_else(|| self.empty.clone());
+        self.clouds = std::array::from_fn(|i| layer(&cloud_paths[i]));
+        self.moons = MOON_PHASES.map(layer);
 
         self.phase = phase % self.moons.len();
         self.rebuild(device);
+        // Deux couches du même ciel peuvent partager une seule image.
+        let views: std::collections::HashSet<_> = self.clouds.iter().chain(&self.moons).collect();
+        textures.sky_bytes = views.into_iter().map(texture::view_bytes).sum();
 
         // Nommer chaque couche par son rôle plutôt que par son numéro : c'est la seule façon de
         // voir d'un coup d'œil qu'une météo a bien son plafond bas et pas seulement des anneaux.
-        let name = |layer: usize| match done[layer] {
-            true => cloud_paths[layer].as_str(),
-            false => "(rien)",
-        };
+        let name = |i: usize| if self.clouds[i] == self.empty { "(rien)" } else { &cloud_paths[i] };
         println!(
             "[Ciel] Nuages : plafond haut {}, horizon {} et {}, plafond bas {} ; \
              {} phase(s) de lune, phase {} montrée.",
@@ -136,14 +142,14 @@ impl SkyTextures {
             name(cloud_layer::HORIZON_NEAR),
             name(cloud_layer::HORIZON_FAR),
             name(cloud_layer::LOWER),
-            self.moons.len(),
+            self.moons.iter().filter(|view| **view != self.empty).count(),
             self.phase,
         );
     }
 
     /// Fait suivre la phase de la lune. Ne coûte rien tant qu'elle ne change pas.
     pub fn set_phase(&mut self, device: &wgpu::Device, phase: usize) {
-        let phase = phase % self.moons.len().max(1);
+        let phase = phase % self.moons.len();
         if phase != self.phase {
             self.phase = phase;
             self.rebuild(device);
@@ -151,7 +157,7 @@ impl SkyTextures {
     }
 
     fn rebuild(&mut self, device: &wgpu::Device) {
-        let moon = &self.moons[self.phase.min(self.moons.len() - 1)];
+        let moon = &self.moons[self.phase];
         self.bind_group =
             build_bind_group(device, &self.layout, &self.wrap, &self.clamp, &self.clouds, moon);
     }
@@ -192,4 +198,45 @@ fn blank(
     textures
         .upload(device, queue, "ciel:vide", prepared)
         .expect("une texture 1x1 est toujours uploadable")
+}
+
+#[test]
+fn an_absent_layer_clears_the_previous_sky_and_keeps_the_lunar_calendar() {
+    let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let mut textures = TextureManager::new(&device, &queue, false, 1);
+    let mut sky = SkyTextures::empty(&device, &queue, &mut textures);
+    let cloud = textures.blank().clone();
+    sky.clouds.fill(cloud.clone());
+    let mut paths = std::array::from_fn(|_| String::new());
+    paths[0] = "couche_absente.dds".into();
+
+    sky.load(&device, &queue, &mut textures, &VirtualFileSystem::default(), &paths, 4);
+    assert!(sky.clouds.iter().all(|view| *view != cloud));
+    assert_eq!(sky.phase, 4);
+    sky.set_phase(&device, MOON_PHASES.len() + 2);
+    assert_eq!(sky.phase, 2);
+}
+
+#[test]
+fn a_new_weather_keeps_the_moon_until_the_pack_changes() {
+    let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let mut textures = TextureManager::new(&device, &queue, false, 1);
+    let mut sky = SkyTextures::empty(&device, &queue, &mut textures);
+    let vfs = std::sync::Arc::new(VirtualFileSystem::default());
+    textures.source = Some(vfs.clone());
+    let moon = textures.blank().clone();
+    textures.sky_views.insert(MOON_PHASES[4].to_owned(), moon.clone());
+    textures.sky_views.insert("pluie.dds".into(), moon.clone());
+
+    let paths = std::array::from_fn(|_| String::new());
+    sky.load(&device, &queue, &mut textures, &vfs, &paths, 4);
+    assert_eq!(sky.moons[4], moon);
+    assert!(!textures.sky_views.contains_key("pluie.dds"));
+
+    textures.reread();
+    textures.restart();
+    sky.load(&device, &queue, &mut textures, &vfs, &paths, 4);
+    assert_ne!(sky.moons[4], moon);
 }
