@@ -78,7 +78,7 @@ pub(in crate::render) struct Loader {
     shown: HashMap<usize, Arc<wgpu::BindGroup>>,
     originals: HashMap<usize, Arc<wgpu::BindGroup>>,
     wanted: HashMap<Variant, u32>,
-    place: Option<(u16, i32, i32)>,
+    place: Option<(u16, [i32; 3])>,
     dirty: bool,
     ranked: Option<Instant>,
     order: Option<Arc<Order>>,
@@ -397,6 +397,12 @@ pub(super) fn upload(device: &wgpu::Device, queue: &wgpu::Queue, key: &str, imag
     Some(view_of(&texture, false))
 }
 
+/// Une chute ou un vol vertical peut rapprocher la caméra du sol
+/// sans changer sa position sur la carte.
+fn sector(eye: [f32; 3]) -> [i32; 3] {
+    eye.map(|v| (v / (CELL_SIZE / 4.)).floor() as i32)
+}
+
 impl TextureManager {
     /// Avance les textures proches d'une image. `wait` : les captures et les mesures attendent que tout
     /// soit en place, une minute au plus.
@@ -469,8 +475,7 @@ impl TextureManager {
 
     /// Refait la liste des textures voulues quand le joueur se déplace ou que le décor change.
     fn rank(&mut self, device: &wgpu::Device, groups: &mut [DrawGroup], eye: [f32; 3], here: u16, wait: bool) {
-        let grid = |v: f32| (v / (CELL_SIZE / 4.)).floor() as i32;
-        let place = (here, grid(eye[0]), grid(eye[1]));
+        let place = (here, sector(eye));
         let near = &mut self.near;
         let moved = near.place != Some(place);
         let soon = !wait && near.ranked.is_some_and(|at| at.elapsed() < PATIENCE);
@@ -563,6 +568,15 @@ mod tests {
     fn seen(name: &str, distance: f32, side: u32) -> Seen {
         let file = Source { side, bytes: (side * side) as usize, held: 512 };
         Seen { distance, variant: variant(name), files: [Some(file), None] }
+    }
+
+    #[test]
+    fn a_vertical_descent_changes_sector_even_at_the_same_map_position() {
+        let step = CELL_SIZE / 4.;
+        let above = sector([12., -8., step]);
+        assert_eq!(above, sector([12., -8., step + 1.]));
+        assert_ne!(above, sector([12., -8., step - 1.]));
+        assert_ne!(sector([12., -8., 0.]), sector([12., -8., -1.]));
     }
 
     #[test]
