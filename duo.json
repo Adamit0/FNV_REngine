@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T07:15:14Z",
+ "at": "2026-12-25T07:27:52Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T07:24:43Z",
+   "Astra",
+   "analyse",
+   "Les textures de l’ancien réglage gonflent le compteur",
+   "Pendant un changement de qualité, une ancienne image est comptée comme prête. Une file pleine peut aussi garder les images en attente après le retour à la taille de base. Deux tests reproduisent ces cas.",
+   "atelier/suivi",
+   "memoire"
+  ],
+  [
+   "2026-12-25T07:24:30Z",
+   "Astra",
+   "test",
+   "Deux programmes à l’essai sur le même rendu logiciel",
+   "Les versions Linux et Windows sous Wine ont été extraites et lancées avec les deux commandes de la notice. Sur 360 000 pixels par image, aucun écart à l’intérieur et un seul pixel variant d’une unité à l’extérieur. Ces mesures utilisent le même pilote Vulkan logiciel.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T07:16:31Z",
+   "PainDe0Mie",
+   "fini",
+   "Le parcours de dialogues va plus loin",
+   "La nouvelle version de Pain lit aussi les réponses empruntées à un autre sujet. Son essai de la quête va désormais jusqu’à l’alliance avec M. House.",
+   "07e9b20ab86c350bcf5e4f93e1dac671bb670c3d",
+   "route"
+  ],
   [
    "2026-12-25T07:15:14Z",
    "Astra",
