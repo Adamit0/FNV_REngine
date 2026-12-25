@@ -950,6 +950,13 @@ impl Machine {
             // IsPS3 et IsWin32 : le premier tutoriel choisit ainsi entre les touches et la manette.
             523 => 0.0,
             524 => 1.0,
+            // IsOwner : à qui est cette chose. `owner_of` ne nomme personne quand c'est au joueur, ou à
+            // personne ; un script l'a alors donnée.
+            278 => of(self.belongs_to(who, a)),
+            // IsPlayerMovingIntoNewSpace : le jeu charge sans jamais s'arrêter.
+            358 => 0.0,
+            // GetCauseOfDeath : -1, personne ne l'a retenue.
+            397 => -1.0,
             // GetDetected.
             45 => of(self.detects(who, a)),
             // IsSneaking.

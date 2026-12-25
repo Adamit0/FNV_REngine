@@ -44,6 +44,12 @@ pub(super) struct Ledger {
     vital: HashMap<u32, bool>,
     /// Le paquet qu'un script impose à quelqu'un, jusqu'à ce qu'il l'ait achevé.
     orders: HashMap<u32, u32>,
+    /// Les objets de quête que l'histoire a rendus ordinaires, ou l'inverse (`SetQuestObject`).
+    #[serde(default)]
+    precious: HashMap<u32, bool>,
+    /// Le joueur sait porter une armure assistée.
+    #[serde(default)]
+    trained: bool,
     /// La quête que le joueur a choisi de suivre, ou 0.
     #[serde(default)]
     tracked: u32,
@@ -99,6 +105,16 @@ impl Machine {
 
     pub(super) fn repair_thing(&mut self, form: u32) {
         self.ledger.destroyed.remove(&form);
+    }
+
+    /// Une quête a-t-elle besoin de cet objet ? `by_plugin` est ce qu'en dit le plugin.
+    pub fn is_quest_item(&self, item: u32, by_plugin: bool) -> bool {
+        self.ledger.precious.get(&item).copied().unwrap_or(by_plugin)
+    }
+
+    /// Faut-il d'abord apprendre à la porter ?
+    pub fn needs_training(&self, item: u32) -> bool {
+        self.powered.contains(&item) && !self.ledger.trained
     }
 
     pub fn is_destroyed(&self, form: u32) -> bool {
@@ -192,6 +208,34 @@ impl Machine {
         };
         match func {
             Func::GetIsReference => Value::of(on != 0 && on == form(0)),
+            Func::AddTopic => {
+                self.effects.push(Effect::Topic(form(0)));
+                Value::ZERO
+            }
+            Func::SetQuestObject => {
+                self.ledger.precious.insert(form(0), num(1) != 0.0);
+                Value::ZERO
+            }
+            Func::SetPCCanUsePowerArmor => {
+                self.ledger.trained = num(0) != 0.0;
+                Value::ZERO
+            }
+            Func::ClearDestruction => {
+                self.mend_one(on);
+                Value::ZERO
+            }
+            // Edwards jette ses plaques contaminées aux pieds du joueur.
+            Func::Drop => {
+                let count = if on == self.player_form { self.player.inventory.get(&form(0)).copied().unwrap_or(0) } else { self.carried(on, &[], form(0), 0) };
+                for _ in 0..(num(1) as i32).clamp(0, count.clamp(0, 20)) {
+                    match on == self.player_form {
+                        true => _ = self.give(form(0), -1),
+                        false => _ = self.stow(on, form(0), -1),
+                    }
+                    self.let_fall(form(0), on, Vec::new());
+                }
+                Value::ZERO
+            }
             Func::ForceActiveQuest => {
                 self.effects.push(Effect::Follow(form(0)));
                 Value::ZERO
@@ -325,6 +369,34 @@ mod tests {
     use super::*;
     use crate::formats::esm::{self, EsmContents};
     use crate::game::script::Frame;
+
+    /// L'armure de la Confrérie se gagne, et Edwards se sépare de sa plaque.
+    #[test]
+    #[ignore]
+    fn installed_power_armor_needs_training_and_edwards_drops_his_tag() {
+        let mut esm = installed();
+        let main = esm.worldspace_by_editor_id("WastelandNV").unwrap().form_id;
+        esm.open_worlds(main);
+        let named = |name: &str| *esm.forms_by_name.get(name).unwrap_or_else(|| panic!("{name}"));
+        let powered = esm.armors.values().filter(|a| a.powered).count();
+        println!("{powered} armures assistées");
+        assert!(powered > 5 && powered < 60);
+        let mut m = Machine::load(&esm);
+        let armor = named("armorpowert45d");
+        m.give(armor, 1);
+        assert!(m.needs_training(armor) && !m.wear(armor));
+        m.call_ask(Func::SetPCCanUsePowerArmor, 0, &[Value::Number(1.0)], 0);
+        assert!(!m.needs_training(armor) && m.wear(armor));
+
+        let (edwards, tag) = (named("edwardsref"), named("irradiatedncrdogtag"));
+        m.stow(edwards, tag, 1);
+        m.call_ask(Func::Drop, edwards, &[Value::Ref(tag), Value::Number(1.0)], 0);
+        assert_eq!(m.strays().filter(|(_, stray)| stray.item == tag).count(), 1);
+
+        assert!(m.is_quest_item(tag, true));
+        m.call_ask(Func::SetQuestObject, 0, &[Value::Ref(tag), Value::ZERO], 0);
+        assert!(!m.is_quest_item(tag, true));
+    }
 
     fn installed() -> EsmContents {
         esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap()

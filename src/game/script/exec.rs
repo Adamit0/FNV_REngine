@@ -146,6 +146,8 @@ pub enum Effect {
     Crime(Crime),
     /// Une référence à faire apparaître ou disparaître.
     Shown { form: u32, visible: bool },
+    /// `AddTopic` : un sujet que le joueur pourra désormais aborder.
+    Topic(u32),
     /// `ForceActiveQuest` : la quête que le joueur suit désormais.
     Follow(u32),
     /// Une référence à retirer définitivement de la scène.
@@ -539,6 +541,8 @@ pub struct Machine {
     weapon_specs: HashMap<u32, (u8, u32, u32)>,
     /// Les emplacements que couvre chaque armure, et son seuil de dégâts.
     armor_specs: HashMap<u32, (u32, f32)>,
+    /// Les armures assistées.
+    powered: HashSet<u32>,
 
     effects: Vec<Effect>,
     /// Ce que le dialogue et l'IA demandent de savoir des personnages.
@@ -680,6 +684,7 @@ impl Machine {
             settings: esm.settings.clone(),
             names: esm.names.clone(),
             player_form: esm.forms_by_name.get("playerref").copied().unwrap_or(super::link::PLAYER),
+            powered: esm.armors.iter().filter(|(_, a)| a.powered).map(|(&form, _)| form).collect(),
             armor_specs: esm.armors.iter().map(|(&form, a)| (form, (a.slots, a.threshold))).collect(),
             weapon_specs: esm.weapons.iter().map(|(&form, w)| (form, (w.anim_type, w.ammo, w.clip))).collect(),
             effects: Vec::new(),

@@ -36,7 +36,7 @@ impl App {
             followed: None,
         };
         let Some(line) = carried.lines(kind).get(view.row).cloned() else { return true };
-        if self.scene.contents.trade.quest_items.contains(&line.form) {
+        if self.scene.machine.is_quest_item(line.form, self.scene.contents.trade.quest_items.contains(&line.form)) {
             self.tell(self.text("sDropQuestItemWarning", "Vous ne pouvez pas jeter un objet de quête."));
             self.audio.play_interface("uimenucancel");
         } else if Dropping::asks(line.count) && self.menu.has_quantity() {

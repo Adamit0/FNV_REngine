@@ -325,6 +325,11 @@ impl Dialogue {
         self.aside.as_ref().and(self.current.as_ref()).map(|c| (c.speaker, c.target))
     }
 
+    /// `AddTopic` : un sujet que le joueur pourra désormais aborder.
+    pub fn learn(&mut self, topic: u32) {
+        self.known.insert(topic);
+    }
+
     /// Coupe court à l'aparté, au milieu d'un mot s'il le faut.
     pub fn break_off(&mut self, machine: &mut Machine) {
         if self.aside.is_some() {

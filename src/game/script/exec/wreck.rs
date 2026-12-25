@@ -115,15 +115,23 @@ impl Machine {
 impl Machine {
     /// Ce qui a été détruit dans ce lieu redevient entier.
     pub(super) fn mend_wrecks(&mut self, holds: impl Fn(&esm::wreck::Site) -> bool) {
-        let (sites, kinds) = (self.wreck_sites.clone(), self.wreck_kinds.clone());
+        let sites = self.wreck_sites.clone();
         let worn: Vec<u32> = self.wrecks.wear.keys().copied().filter(|form| sites.get(form).is_some_and(&holds)).collect();
         for form in worn {
+            self.mend_one(form);
+        }
+    }
+
+    /// Une seule chose redevient entière : `ClearDestruction`.
+    pub(super) fn mend_one(&mut self, form: u32) {
+        let (sites, kinds) = (self.wreck_sites.clone(), self.wreck_kinds.clone());
+        self.repair_thing(form);
+        if sites.contains_key(&form) {
             let (site, passed) = (&sites[&form], self.wrecks.wear.remove(&form).map_or(0, |wear| wear.passed));
             let tiers = &kinds[&site.base].tiers[..passed];
             for &(_, hulk) in &site.hulks {
                 self.show(hulk, false);
             }
-            self.repair_thing(form);
             if tiers.iter().any(|tier| tier.flags & VANISHES != 0) {
                 self.show(form, true);
             }

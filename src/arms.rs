@@ -107,6 +107,11 @@ impl App {
                     self.tell(self.text("sCantEquipBrokenItem", "Cet objet est cassé."));
                     return false;
                 }
+                // La formation vient d'une aptitude que donne une quête : celle de la Confrérie ou des Vestiges.
+                false if self.scene.machine.needs_training(line.form) => {
+                    self.tell(self.text("sCantEquipPowerArmor", "Un entraînement à l'armure assistée est requis pour s'équiper de cet objet."));
+                    return false;
+                }
                 false => _ = self.scene.machine.wear(line.form),
             }
             self.audio.play_interface("uiitemsclothingup");

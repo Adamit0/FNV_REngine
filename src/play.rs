@@ -249,6 +249,11 @@ impl App {
                 self.converse(speaker, target, topic);
             }
             Effect::Reconsider(actor) => self.reconsider(actor),
+            Effect::Topic(topic) => {
+                if let Some(dialogue) = self.dialogue.as_mut() {
+                    dialogue.learn(topic);
+                }
+            }
             Effect::Ask { message, owner } => {
                 let contents = &self.scene.contents;
                 let Some(view) = MessageView::from_message(contents, message) else {

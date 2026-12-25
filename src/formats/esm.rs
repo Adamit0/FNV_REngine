@@ -1064,6 +1064,8 @@ pub struct Armor {
     /// 0 pour la combinaison de l'abri 21 et les tenues de la Mojave. L'entier de l'octet 0,
     /// la résistance de Fallout 3, vaut 0 sur toutes celles qu'on a relevées.
     pub threshold: f32,
+    /// Une armure assistée (`BMDT`, bit 5 du second mot) : il faut avoir appris à la porter.
+    pub powered: bool,
 }
 
 impl Armor {
@@ -4377,6 +4379,7 @@ fn parse_armor(body: &[u8]) -> Armor {
         threshold: subrecord(body, b"DNAM")
             .filter(|d| d.len() >= 8)
             .map_or(0.0, |d| f32::from_le_bytes([d[4], d[5], d[6], d[7]])),
+        powered: subrecord(body, b"BMDT").is_some_and(|d| d.len() >= 5 && d[4] & 0x20 != 0),
     }
 }
 

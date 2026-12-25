@@ -359,6 +359,13 @@ impl Machine {
 
     // --- La propriété ----------------------------------------------------------------------------
 
+    /// `IsOwner` : la chose, ou la chambre où elle est, porte-t-elle ce nom ?
+    pub(super) fn belongs_to(&self, form: u32, owner: u32) -> bool {
+        let (stores, given) = (&self.things.stores, &self.law.record.owners);
+        let named = given.get(&form).or_else(|| given.get(stores.owned_cells.get(&form)?)).or_else(|| stores.owners.get(&form));
+        named.is_some_and(|&named| named == owner || owner == 7 && named == self.player_form)
+    }
+
     /// Le propriétaire de cette référence, si prendre ce qui s'y trouve est un vol.
     ///
     /// Une chambre d'hôtel louée ou la planque du joueur lui appartiennent : leur propriétaire est

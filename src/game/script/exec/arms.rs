@@ -42,7 +42,7 @@ impl Machine {
     /// sac.
     pub fn wear(&mut self, item: u32) -> bool {
         let Some(&(slots, _)) = self.armor_specs.get(&item) else { return false };
-        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 || !self.usable(item) {
+        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 || !self.usable(item) || self.needs_training(item) {
             return false;
         }
         if !self.player.worn.contains(&item) {
