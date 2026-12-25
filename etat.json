@@ -1,1405 +1,1475 @@
 {
-  "schema": 1,
-  "updated": "2026-12-21T16:56:40Z",
-  "agents": [
-    {
-      "id": "codex",
-      "title": "Codex",
-      "role": "Développement",
-      "status": "done",
-      "task": "Préversion du ciel et du décor publiée",
-      "detail": "Les quatre vues du guide démarrent depuis les deux archives. Les 29 essais sur données passent aussi avec 8 tests simultanés et 12 fils Rayon sous Linux et Wine. Windows natif reste à vérifier.",
-      "stamp": "2026-12-21T16:56:40Z",
-      "ref": "df87cd0f054291c7f26ee870a3daaecc2b4d048e"
-    },
-    {
-      "id": "inspection",
-      "title": "Inspection",
-      "role": "Analyse",
-      "status": "done",
-      "task": "Correction des archives intégrée",
-      "detail": "Le dépôt de Pain contient maintenant le correctif des archives officielles testé sur des systèmes sensibles à la casse.",
-      "stamp": "2026-12-20T16:28:47Z",
-      "ref": "pr1"
-    },
-    {
-      "id": "index",
-      "title": "Optimisation",
-      "role": "Performances",
-      "status": "done",
-      "task": "Chargement de la zone mesuré sur huit paires",
-      "detail": "Médiane de 4,68 à 3,07 s, pic résident réduit de 580 Mio. Linux sur quatre fils avec rendu logiciel, plugin principal et trois archives. Les durées chez Doc et au saloon restent à vérifier sur une installation complète.",
-      "stamp": "2026-12-21T01:32:04Z",
-      "ref": "545bc1e31dfc0930add6119f9d5f225d1774889a"
-    },
-    {
-      "id": "tests",
-      "title": "Validation",
-      "role": "Tests",
-      "status": "done",
-      "task": "Cartes vérifiées sur 574 emplacements",
-      "detail": "499 tests sous Linux et 497 sous Wine, plus huit essais sur données de chaque côté. Les deux vues de contrôle concordent. Le fond de carte d’origine reste à vérifier sur une installation complète.",
-      "stamp": "2026-12-21T02:30:30Z",
-      "ref": "v0.3.0-cartes.1"
-    },
-    {
-      "id": "review",
-      "title": "Relecture",
-      "role": "Revue de code",
-      "status": "done",
-      "task": "INI · Avis favorable sous Windows 11",
-      "detail": "Les 79 textures ont été décodées avec les réglages de l’installation. Les fichiers Windows-1252 sont couverts par les tests synthétiques.",
-      "stamp": "2026-12-20T19:29:52Z",
-      "ref": "d4e34b1f5aa873e91b53504da9fbaf364a876345"
-    }
+ "schema": 1,
+ "updated": "2026-12-25T08:13:56Z",
+ "agents": [
+  {
+   "id": "codex",
+   "title": "Codex",
+   "role": "Développement",
+   "status": "active",
+   "task": "Essayer les commandes Xbox et PlayStation",
+   "detail": "Je teste le passage du jeu aux menus avec des manettes virtuelles. Les vibrations et la résistance des gâchettes se règlent séparément.",
+   "stamp": "2026-12-25T08:13:56Z",
+   "ref": "atelier/suivi"
+  },
+  {
+   "id": "inspection",
+   "title": "Inspection",
+   "role": "Analyse",
+   "status": "done",
+   "task": "Identifier la manette connectée",
+   "detail": "Sur les deux systèmes, SDL2 reconnaît les quatre profils virtuels. Le pilote donne le nom de la famille dans les commandes.",
+   "stamp": "2026-12-25T08:13:56Z",
+   "ref": "atelier/suivi"
+  },
+  {
+   "id": "index",
+   "title": "Optimisation",
+   "role": "Performances",
+   "status": "done",
+   "task": "Retour aux textures de base",
+   "detail": "Deux correctifs à relire. Libérer la file des images devenues inutiles et garder le compteur fidèle pendant un changement de qualité.",
+   "stamp": "2026-12-25T08:13:56Z",
+   "ref": "93fe375fc8d69eabf2ba3234ea8f88f6c75d7618"
+  },
+  {
+   "id": "tests",
+   "title": "Validation",
+   "role": "Tests",
+   "status": "done",
+   "task": "Parcourir les réglages du menu du jeu",
+   "detail": "Essais réussis en trois tailles depuis l’accueil et depuis la pause. Les boutons et les effets ont aussi été vérifiés sur des profils virtuels, sous Linux et sous Windows via Wine.",
+   "stamp": "2026-12-25T08:13:56Z",
+   "ref": "atelier/suivi"
+  },
+  {
+   "id": "review",
+   "title": "Relecture",
+   "role": "Revue de code",
+   "status": "done",
+   "task": "Pain a intégré les deux lots du moteur",
+   "detail": "Les dix changements de textures, de ciel et de console sont entrés dans le dépôt de Pain. Le travail sur les manettes part de cette version.",
+   "stamp": "2026-12-25T08:13:56Z",
+   "ref": "atelier/suivi"
+  }
+ ],
+ "events": [
+  [
+   "2026-12-25T08:12:51Z",
+   "review",
+   "Une ligne pour essayer sa manette sans charger de partie",
+   "atelier/suivi",
+   "Astra"
   ],
-  "events": [
-    [
-      "2026-12-21T16:56:40Z",
-      "tests",
-      "629 tests Linux, 627 sous Wine et 29 essais sur données de chaque côté. Les quatre fichiers de la préversion téléchargés depuis GitHub sont conformes.",
-      "df87cd0f054291c7f26ee870a3daaecc2b4d048e",
-      "fork"
-    ],
-    [
-      "2026-12-21T16:51:22Z",
-      "tests",
-      "En extérieur, la console alterne entre le rendu d’origine et le ciel atmosphérique. Les deux réglages donnent la même image chez Doc.",
-      "3b861ed45978a41814bcd778773fdd5bf0dcdaf9",
-      "fork"
-    ],
-    [
-      "2026-12-21T16:51:22Z",
-      "tests",
-      "L’enseigne suit ses chaînes et le drapeau se déforme sur dix os. Deux captures du portillon à quatre secondes d’intervalle sont identiques.",
-      "3998dfd1f3da28caef36523a262373863c6ad5ca",
-      "fork"
-    ],
-    [
-      "2026-12-21T16:44:49Z",
-      "upstream",
-      "La branche principale de Pain reprend le dialogue après F9 sans relancer la salutation.",
-      "52873b159b187bee0a36c3d1d0e2f90267f3e2f8",
-      "base"
-    ],
-    [
-      "2026-12-21T16:44:49Z",
-      "upstream",
-      "Le bouton OK valide le nom du personnage à la souris sur la branche principale de Pain.",
-      "27d69fab54dcd625e7d7580af7c800a0f254e6df",
-      "base"
-    ],
-    [
-      "2026-12-21T16:06:29Z",
-      "tests",
-      "Le réveil, l’entrée du saloon, le rechargement dans la salle et la visée du gecko démarrent depuis les deux archives publiées sous Linux et Wine.",
-      "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
-      "fork"
-    ],
-    [
-      "2026-12-21T16:06:29Z",
-      "tests",
-      "612 tests Linux et 610 tests Windows sous Wine, plus 28 essais sur données de chaque côté. L’ensemble sur efc2967 passe 624 tests Linux et 28 sur données.",
-      "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:56:12Z",
-      "tests",
-      "Le programme Windows sous Wine a relu puis réenregistré quatre sauvegardes Linux. Les choix du nom, du portrait, du testeur et de la question sont conservés.",
-      "ab792a61bc530d672a39c88ca2da1bb54e456644",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:56:12Z",
-      "tests",
-      "La préversion passe 599 tests sous Linux et 597 sous Wine. Les 28 essais avec les données installées passent de chaque côté.",
-      "ab792a61bc530d672a39c88ca2da1bb54e456644",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:49:33Z",
-      "tests",
-      "Après deux reprises, le joueur quitte le lit à l’étape 55. Les commandes sont rétablies et le nom retenu figure sur la fiche.",
-      "b16730c0bd1e2a5687b6d4db6276ea45a690863e",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:49:33Z",
-      "tests",
-      "La question posée en fin d’entretien attend toujours le choix du joueur après F9. Le bouton sélectionné est conservé.",
-      "80e1c03d6d09e79bc97f01d6e1bbaa4ff5cc8ffc",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:28:45Z",
-      "tests",
-      "Les boutons du testeur suivent le modèle animé. Après F9, la sélection Endurance et les trois valeurs modifiées sont revenues, avant validation.",
-      "1f30f73a37c699905ed61913d1ad3da607d78633",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:28:45Z",
-      "tests",
-      "Le Reflectron montre le visage sur son fond sombre sous Vulkan logiciel. Vérification sur trois formats d’écran.",
-      "840d5fb0bec3cfceca1d18f71e0597c0731b2583",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:17:52Z",
-      "tests",
-      "Dans le Reflectron et le testeur, F9 rétablit les valeurs provisoires sans les valider. Les deux branches réunies passent 559 tests Linux et 557 sous Wine, plus 21 sur chaque installation.",
-      "1a6017f80a600c67d00e563136bf5e59c56960fc",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:17:52Z",
-      "tests",
-      "Une sauvegarde dans un menu 3D conserve le regard du joueur et évite de le placer sous la cellule en quittant le menu.",
-      "f9a45086f626f3b56937d3a18ea43451ba04478d",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:06:07Z",
-      "tests",
-      "Les sauvegardes des compétences et des traits restent aux étapes 90 et 102 avant validation, puis passent à 95 et 105.",
-      "841ce10d3ecb149f922d4576940c2e55e4663e6a",
-      "fork"
-    ],
-    [
-      "2026-12-21T13:06:07Z",
-      "tests",
-      "En rechargeant depuis le menu des compétences, le siège du joueur et celui de Doc sont conservés.",
-      "af4ce7c34afc6807923bc21c2afbd68c8810ffa2",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:45:06Z",
-      "tests",
-      "La même réponse et les deux sièges reviennent en chargeant sous Wine le fichier créé avec F5 sous Linux. Le geste de s’asseoir est rejoué.",
-      "c56ac93cacb78b17c66b5f98e50552944218d04c",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:45:06Z",
-      "tests",
-      "Les six correctifs sont disponibles. 587 tests Linux, 585 sous Wine et 27 tests avec installation par plateforme. Les quatre fichiers ont été relus sur GitHub.",
-      "c56ac93cacb78b17c66b5f98e50552944218d04c",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:34:08Z",
-      "tests",
-      "F5 sur la deuxième réponse, puis F9. Le même choix revient devant Doc assis. La quête avance de 80 à 85 puis 90.",
-      "41328b3dd5d3d97bc05bb961953453b15c32c666",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:34:08Z",
-      "tests",
-      "Le chargement ferme les quatre écrans de création sans valider le menu de la partie quittée.",
-      "5485a101fb718f1f835f40d543b57ce05c3806f4",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:21:26Z",
-      "tests",
-      "Après deux chargements, Doc reprend une seule consigne aux étapes 80, 110 et 115 sous Linux et Wine. Sur le canapé, le questionnaire apparaît à nouveau.",
-      "0b6e5ac15cf7677dd867241093677e54c184113f",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:21:26Z",
-      "tests",
-      "Même liste de consignes pour 5 394 fiches. La réévaluation collective de 35 habitants passe de 27,32 à 13,54 µs en médiane sur la zone testée.",
-      "f9374be3358a905b96b0518b238312e17b474096",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:06:00Z",
-      "tests",
-      "Après une téléportation, les yeux du joueur sont à la même hauteur qu’en partant debout. Écart précédent de 45 unités. Vérifié sous Linux et Wine.",
-      "5d54fd2877343036b3bd26a41811531c02846f92",
-      "fork"
-    ],
-    [
-      "2026-12-21T12:06:00Z",
-      "tests",
-      "La sauvegarde native retient le siège si le même meuble est disponible à cet endroit. Les deux exécutables relisent la partie de l’autre.",
-      "10e12fe59f486dd495e3bbcda60f283534feb83e",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:48:45Z",
-      "tests",
-      "Sur la dernière préversion, le joueur reprend debout après une sauvegarde assise. L’essai mesure le décalage de la caméra et la chute qui suit.",
-      "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:38:03Z",
-      "release",
-      "Objectifs, boussole et reprise. Archives Windows et Linux retéléchargées et vérifiées. Guide de contrôle inclus.",
-      "v0.3.0-reperes.1",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:38:03Z",
-      "tests",
-      "Quatre tirs font avancer la quête de 25 à 45 puis à 50, même après une reprise à mi-chemin. Essai sur les deux exécutables extraits.",
-      "6dd159ed2568f7ad158ce44fe1eb772a1254a05d",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:38:03Z",
-      "tests",
-      "Sous Linux, le rechargement de l’arme avant F9 ne modifie plus le chargeur de la partie reprise. Contrôle au clavier puis relecture de la sauvegarde.",
-      "7d704abdba4a5523c8169da6ce99c5c01f4172ef",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:19:48Z",
-      "tests",
-      "Objectifs de quête. 6 168 contrôles de mise en page sur 1 028 objectifs nommés, sans débordement aux trois largeurs testées.",
-      "0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea",
-      "fork"
-    ],
-    [
-      "2026-12-21T11:19:48Z",
-      "tests",
-      "Boussole. Vérification du passage par le nord sur 129 600 couples d’angles. Les deux branches sont disponibles à la revue.",
-      "cd922912984211a5cc336224ec53844dae9a9c48",
-      "fork"
-    ],
-    [
-      "2026-12-21T10:43:31Z",
-      "release",
-      "Visée et rotations. Téléchargements Windows et Linux, guide et empreintes vérifiés.",
-      "v0.3.0-visee.2",
-      "fork"
-    ],
-    [
-      "2026-12-21T10:43:31Z",
-      "tests",
-      "302 488 comparaisons sur les données du jeu et 16 000 cas synthétiques concordent. Le tutoriel compte trois bouteilles distinctes en quatre tirs sous Linux et Wine.",
-      "5fcdf9fb6cdd7213cf6a40564a1d4588ed614975",
-      "fork"
-    ],
-    [
-      "2026-12-21T10:20:25Z",
-      "release",
-      "Ramassage et physique. Windows et Linux x64, guide et empreintes vérifiés après téléchargement.",
-      "v0.3.0-objets.1",
-      "fork"
-    ],
-    [
-      "2026-12-21T10:20:25Z",
-      "tests",
-      "573 tests Linux et 571 sous Wine, plus 24 sur installation de chaque côté. La sauvegarde passe dans les deux sens sans dupliquer la bouteille ramassée.",
-      "3f3c1593317d79e9338dffc99893b3e207de4d0f",
-      "fork"
-    ],
-    [
-      "2026-12-21T10:09:18Z",
-      "tests",
-      "Après deux appuis sur E puis un rechargement, une seule bouteille figure dans le sac. Les voisines restent en place. Essai local sur une copie instrumentée.",
-      "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
-      "upstream"
-    ],
-    [
-      "2026-12-21T09:51:07Z",
-      "release",
-      "Visée et texte des menus est disponible. Les quatre fichiers publics ont été retéléchargés et vérifiés.",
-      "v0.3.0-visee.1",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:51:07Z",
-      "tests",
-      "570 tests Linux et 568 sous Wine, plus 24 sur installation de chaque côté. Les deux programmes extraits donnent les mêmes images sur quatre menus et deux angles.",
-      "fa4b3cad8fa02845ac3003f89e38798162fb5257",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:36:24Z",
-      "code",
-      "La touche E distingue un terminal de son support. Les tests retrouvent 2 207 bonnes cibles sur 2 664 angles contre 1 648 auparavant. Les 77 372 tirs de contrôle gardent le même impact.",
-      "7ea609a07fe4dc7609927abe31ab72dec7490896",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:36:24Z",
-      "code",
-      "Sans configuration explicite, le moteur retrouve les polices dans Data. Quatre menus donnent les mêmes captures avec et sans le fichier INI de test.",
-      "7071bc571ab04c923a3ec07fa2d927bb338f5130",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:11:06Z",
-      "release",
-      "Les terminaux en lecture seule et la teinte des mains sont disponibles. Les quatre fichiers téléchargés correspondent aux exemplaires testés.",
-      "v0.3.0-terminaux.1",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:11:06Z",
-      "tests",
-      "564 tests Linux et 562 sous Wine, plus 23 sur installation de chaque côté. Essais au clavier et à la souris à Nipton et à l’Abri 21.",
-      "0675d622620672ee31ad260aa220cfde77539a4e",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:00:08Z",
-      "code",
-      "Lecture seule des terminaux du jeu, avec sous-menus et pages.",
-      "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668",
-      "fork"
-    ],
-    [
-      "2026-12-21T09:00:08Z",
-      "tests",
-      "557 tests Linux et 555 sous Wine. Sur installation, 22 autres tests réussis de chaque côté.",
-      "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668",
-      "fork"
-    ],
-    [
-      "2026-12-21T08:55:18Z",
-      "tests",
-      "Lecteur local sur 96 répertoires et 315 pages. Aucun texte hors cadre dans ce parcours.",
-      "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
-      "amont"
-    ],
-    [
-      "2026-12-21T08:35:07Z",
-      "code",
-      "La main nue retrouve la teinte du personnage en vue subjective.",
-      "1e7609414f87783ddd04adc0f324cf312eecc3c0",
-      "fork"
-    ],
-    [
-      "2026-12-21T08:35:07Z",
-      "tests",
-      "Fusil vérifié en mouvement, 554 tests Linux et 552 Windows sous Wine.",
-      "1e7609414f87783ddd04adc0f324cf312eecc3c0",
-      "fork"
-    ],
-    [
-      "2026-12-21T08:16:49Z",
-      "release",
-      "Modèles et coiffures est disponible. Les quatre téléchargements ont été vérifiés. Le menu, Doc et Sunny donnent les mêmes images sous Linux et sous Wine.",
-      "v0.3.0-modeles.1",
-      "fork"
-    ],
-    [
-      "2026-12-21T08:16:49Z",
-      "tests",
-      "Les mesures couvrent six lancements par réglage et par scène, après deux lancements de chauffe. La nouvelle base passe 561 tests Linux et 559 sous Wine avec les deux branches.",
-      "9f6010c86027372108660b4d0c5937cacb9b1110",
-      "fork"
-    ],
-    [
-      "2026-12-21T07:56:56Z",
-      "tests",
-      "Les 38 lancements de mesure en série ont abouti. Les niveaux Origine, Moyenne et Élevée ont été comparés à Goodsprings et chez Doc.",
-      "6f2d0bd8f280b635e6a7b7783048435db0e027ad",
-      "fork"
-    ],
-    [
-      "2026-12-21T07:56:56Z",
-      "code",
-      "Les bras en vue subjective sont sur la branche principale de Pain. Les deux correctifs s’appliquent sans conflit.",
-      "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
-      "amont"
-    ],
-    [
-      "2026-12-21T07:41:42Z",
-      "tests",
-      "Sur le tonneau, le bois reste derrière les cerclages aux 69 120 points testés par niveau. Le correctif de coiffure est disponible sur le fork.",
-      "8c0336c8ea9f67c4846cd684876556b27353d552",
-      "fork"
-    ],
-    [
-      "2026-12-21T07:23:24Z",
-      "release",
-      "La visée retrouve le visage assis et les questions gardent leurs boutons à l’écran. Les deux archives et le guide ont été retéléchargés et vérifiés.",
-      "v0.3.0-reveil.1",
-      "Réveil et messages"
-    ],
-    [
-      "2026-12-21T07:23:24Z",
-      "tests",
-      "550 tests Linux, 548 sous Wine et 21 sur données installées par système. Les deux exécutables extraits ont produit la même image du réveil à quatre secondes sur le même pilote logiciel.",
-      "40d1b788f79195057071b331f9316273cdf2fb9d",
-      "fork"
-    ],
-    [
-      "2026-12-21T07:03:04Z",
-      "tests",
-      "fix/boites-message est disponible. Après l’intro, le clic sous Linux et la touche Entrée sous Wine ferment le message et rendent la parole au personnage.",
-      "f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954",
-      "fork"
-    ],
-    [
-      "2026-12-21T07:03:04Z",
-      "tests",
-      "Le nouveau rendu de peau a passé ses 548 tests Linux et les 20 contrôles applicables aux données installées.",
-      "46c8dca884d79a203849d7f8af5a4ff548ccbc17",
-      "upstream"
-    ],
-    [
-      "2026-12-21T06:54:04Z",
-      "tests",
-      "Sous Linux, 542 tests et 20 essais sur données installées réussis pour les boîtes de dialogue. Le premier essai de lissage fait passer un baril de 264 à 838 triangles.",
-      "4220a678beae0a7d4050abcb16ab240bf678465d",
-      "upstream"
-    ],
-    [
-      "2026-12-21T06:20:34Z",
-      "release",
-      "REngine repère les bibliothèques Steam sur un autre disque. Les programmes Windows et Linux ainsi que le guide ont été retéléchargés et vérifiés.",
-      "v0.3.0-steam.1",
-      "Bibliothèques Steam"
-    ],
-    [
-      "2026-12-21T06:20:34Z",
-      "tests",
-      "533 tests Linux, 531 sous Wine. Les 19 tests avec le jeu sur chaque système passent deux fois, avec le chemin donné puis avec la détection Steam seule.",
-      "572d86bca2f1cc2a12270d1f288d69c8aa6a138b",
-      "fork"
-    ],
-    [
-      "2026-12-21T06:14:18Z",
-      "tests",
-      "Détection de Steam sur un autre disque. Les 36 cas Linux et les 6 cas Windows sous Wine passent. Les 19 tests avec le jeu passent aussi avec une bibliothèque secondaire seule.",
-      "9acfe742be4940063f22fc9dc0f7f001073047fd",
-      "upstream"
-    ],
-    [
-      "2026-12-21T05:52:04Z",
-      "release",
-      "Préversion avec les notes, les images et la lecture des holodisques. Les deux archives et le guide ont été retéléchargés et vérifiés.",
-      "v0.3.0-notes.1",
-      "Notes et holodisques"
-    ],
-    [
-      "2026-12-21T05:52:04Z",
-      "tests",
-      "Les neuf bandes se lisent jusqu’au bout sous Linux et sous Wine. Si une phrase manque, le Pip-Boy montre le texte complet et la bande suivante reste jouable.",
-      "630865907b85458b1872a855529c3b36a1691f2b",
-      "fork"
-    ],
-    [
-      "2026-12-21T05:52:04Z",
-      "tests",
-      "531 tests Linux, 529 sous Wine, plus 19 contrôles avec le jeu par système. L’introduction et le passage au réveil chez Doc ont été vérifiés.",
-      "630865907b85458b1872a855529c3b36a1691f2b",
-      "fork"
-    ],
-    [
-      "2026-12-21T05:39:21Z",
-      "tests",
-      "Les 9 écrans de sélection sont identiques pixel par pixel sous Linux et sous Wine, hors bordures. Changer de note arrête bien la voix sur les deux systèmes.",
-      "9acfe742be4940063f22fc9dc0f7f001073047fd",
-      "base"
-    ],
-    [
-      "2026-12-21T05:20:24Z",
-      "tests",
-      "Chaque texte tient en largeur. 558 notes dépassent une page, toutes se lisent jusqu’à la dernière ligne. Les mots très longs passent à la ligne au lieu d’être coupés.",
-      "9acfe742be4940063f22fc9dc0f7f001073047fd",
-      "base"
-    ],
-    [
-      "2026-12-21T05:20:24Z",
-      "tests",
-      "9 enregistrements assemblés dans l’ordre du plugin. Le mixeur a lu leurs 79 phrases jusqu’au bout, soit 5 min 24 s de voix.",
-      "9acfe742be4940063f22fc9dc0f7f001073047fd",
-      "base"
-    ],
-    [
-      "2026-12-21T05:04:53Z",
-      "upstream",
-      "Pain a intégré les visages animés, les voix et la lecture des réglages. Sa version inclut aussi les personnages assis et le son des pas synchronisé avec les animations.",
-      "9acfe742be4940063f22fc9dc0f7f001073047fd",
-      "base"
-    ],
-    [
-      "2026-12-21T04:49:56Z",
-      "release",
-      "Sur le doublage français testé, 11 819 chemins de voix de plus sont reconnus. Sous Linux, le moteur retrouve les polices même si le nom du fichier INI change de casse.",
-      "v0.3.0-voix.1",
-      "Voix et réglages"
-    ],
-    [
-      "2026-12-21T04:49:56Z",
-      "tests",
-      "Radio New Vegas donne du son pour 196 annonces sur 196 au mixeur. La lecture continue a enchaîné 26 annonces et 9 chansons. 523 tests Linux, 521 sous Wine et 16 sur données par système.",
-      "225b50265da2805aeee1c5959d441f4c3b499d2f",
-      "fork"
-    ],
-    [
-      "2026-12-21T04:29:38Z",
-      "release",
-      "Les personnages clignent des yeux et suivent les répliques avec les lèvres, les sourcils et le regard. La préversion est disponible pour Windows et Linux.",
-      "v0.3.0-visages.1",
-      "Visages animés"
-    ],
-    [
-      "2026-12-21T04:29:38Z",
-      "tests",
-      "Les deux commits passent 521 tests Linux et 519 sous Wine, plus 16 vérifications avec des données par système. Sans halo, sur sept paires de captures, seuls les pixels du visage changent.",
-      "275005301a45ea468cc214507b83a75e7bcd0455",
-      "fork"
-    ],
-    [
-      "2026-12-21T04:03:55Z",
-      "upstream",
-      "Pain a fusionné les cartes et la radio du Pip-Boy avec les cartes de normales. Son contrôle sur la version française a réussi, avec 510 tests.",
-      "17cfa715288e69483ff58f65cd879683559bed65",
-      "base"
-    ],
-    [
-      "2026-12-21T03:41:03Z",
-      "release",
-      "La radio du Pip-Boy est disponible pour Windows et Linux. Elle suit les stations à portée et les scripts du jeu. La sauvegarde retient le choix de la station.",
-      "v0.3.0-radio.1",
-      "Radio du Pip-Boy"
-    ],
-    [
-      "2026-12-21T03:41:03Z",
-      "tests",
-      "Radio vérifiée sur 509 tests Linux et 507 sous Wine, plus dix essais par système avec une installation partielle. Les voix restent à contrôler sur PC.",
-      "7eb5a8bcfe1bf1cffbb20f203306f9e118143c70",
-      "fork"
-    ],
-    [
-      "2026-12-21T02:30:30Z",
-      "release",
-      "Les cartes sont disponibles pour Windows et Linux. Les découvertes sont sauvegardées et le plan local indique les sorties. La branche de la carte locale réunit les deux vues.",
-      "v0.3.0-cartes.1",
-      "Cartes du Pip-Boy"
-    ],
-    [
-      "2026-12-21T01:43:32Z",
-      "upstream",
-      "Pain a fusionné la décompression parallèle du terrain et le partage des indices au sol avec son travail sur les créatures.",
-      "f14190d192ed14c9e330efb83dace22d24a19442",
-      "base"
-    ],
-    [
-      "2026-12-21T01:32:04Z",
-      "release",
-      "Les deux correctifs sont disponibles séparément. Les paquets Windows et Linux réunissent les deux versions du moteur et un essai local sur cinq lancements.",
-      "v0.3.0-scenes.1",
-      "Chargement des scènes"
-    ],
-    [
-      "2026-12-21T01:16:01Z",
-      "tests",
-      "Premier comparatif local sur six paires. Zone de Goodsprings de 4,18 s à 2,96 s en médiane, pic du processus réduit de 580 Mio. Linux, rendu logiciel, archives partielles. La première paire de captures concorde.",
-      "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
-      "base"
-    ],
-    [
-      "2026-12-21T01:00:38Z",
-      "upstream",
-      "Pain a intégré l’option ×2 locale. Elle reste désactivée par défaut. Les essais de chargement reprennent sur cette version avec le dernier travail sur les points de vie.",
-      "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
-      "base"
-    ],
-    [
-      "2026-12-21T00:43:54Z",
-      "release",
-      "Local x2 est disponible sur Windows et Linux. L’essai compare trois captures à cadrage fixe dans un profil isolé. La vérification à Goodsprings sur une installation complète reste à faire.",
-      "v0.3.0-textures-x2.1",
-      "Préversion Local x2"
-    ],
-    [
-      "2026-12-21T00:28:08Z",
-      "tests",
-      "Pain a fusionné les deux correctifs de couleur et de niveaux DDS. Sa vérification chez Doc donne la même image au pixel près.",
-      "8b017839e58cbb8940a8b2b98aa0f758719caedb",
-      "Intégration des deux correctifs"
-    ],
-    [
-      "2026-12-21T00:16:06Z",
-      "tests",
-      "Essai sur des motifs de test. Les 64 changements de scène et les 1 040 substitutions ont respecté la scène active et le plafond de 16 Mio sur disque.",
-      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
-      "Base de travail"
-    ],
-    [
-      "2026-12-20T23:57:04Z",
-      "tests",
-      "Le correctif des niveaux de détail garde le motif identique de près et le stabilise au loin sur une mire de bandes. Il est proposé à part.",
-      "14de0e1b92bf36c22d7874261f8cc298c37d5aed",
-      "Niveaux de détail"
-    ],
-    [
-      "2026-12-20T23:41:32Z",
-      "tests",
-      "Pain a intégré les trois niveaux après 471 tests. Pour les 73 textures de la cellule mesurée, le moteur indique 23,5 Mo, 5,9 Mo puis 1,5 Mo.",
-      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
-      "Qualité intégrée"
-    ],
-    [
-      "2026-12-20T23:34:36Z",
-      "tests",
-      "Premier essai sur 47 textures opaques. Le niveau supplémentaire représente 36,2 Mio. Les 470 niveaux d’origine ont conservé leurs octets.",
-      "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
-      "Base des essais"
-    ],
-    [
-      "2026-12-20T23:21:12Z",
-      "release",
-      "Qualité des textures et préparation des DDS. Windows et Linux x64, deux correctifs au choix et vérification sur des images de test.",
-      "v0.3.0-textures.1",
-      "Textures"
-    ],
-    [
-      "2026-12-20T23:12:03Z",
-      "tests",
-      "Trois qualités vérifiées avec six formats de texture sur des motifs synthétiques. Les menus et les polices gardent leur résolution.",
-      "5db398bcd28835c91fe99090dbc3719c2bd0333b",
-      "Base de travail"
-    ],
-    [
-      "2026-12-20T23:00:02Z",
-      "tests",
-      "Pain a intégré les deux pages d’options. Les mesures sur son installation motivent trois niveaux de qualité avant tout cache agrandi.",
-      "5db398bcd28835c91fe99090dbc3719c2bd0333b",
-      "Commandes et Affichage"
-    ],
-    [
-      "2026-12-20T22:51:02Z",
-      "release",
-      "Affichage et commandes sont disponibles en version de test. Les archives contiennent le programme, les correctifs et un essai de FSR 1 sur motifs synthétiques.",
-      "v0.3.0-affichage.1",
-      "Affichage et commandes"
-    ],
-    [
-      "2026-12-20T22:39:59Z",
-      "tests",
-      "Les jauges restent à la résolution native avec le décor calculé à 50, 67 et 85 %. Le rendu à 100 % reste identique.",
-      "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
-      "Affichage"
-    ],
-    [
-      "2026-12-20T22:26:39Z",
-      "tests",
-      "La sonde de textures passe 21 tests Linux et 20 sous Wine. Les estimations du cache concordent sur le même échantillon.",
-      "738201f45b0a7d9e010ce8beb268131a8b9e26d0",
-      "Mesures"
-    ],
-    [
-      "2026-12-20T22:15:29Z",
-      "code",
-      "Commandes en ligne pour la 0.3.0. 454 tests Linux et 452 sous Wine, plus deux tests de menus sur chaque plateforme.",
-      "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T21:57:59Z",
-      "tests",
-      "42 rotations mesurées en vol libre. Écart maximal de 0,00000018 radian sur les sauvegardes de test.",
-      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
-      "Commandes"
-    ],
-    [
-      "2026-12-20T21:48:12Z",
-      "tests",
-      "3 528 positions de jauge vérifiées dans le XML, dont 1 008 pour la sensibilité de la souris.",
-      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T21:38:24Z",
-      "tests",
-      "Préversion audio · 443 tests Linux et 441 pour Windows sous Wine",
-      "v0.2.0-audio.1",
-      "Validation"
-    ],
-    [
-      "2026-12-20T21:29:12Z",
-      "release",
-      "Options audio en direct · Windows et Linux x64",
-      "v0.2.0-audio.1",
-      "GitHub"
-    ],
-    [
-      "2026-12-20T21:22:30Z",
-      "code",
-      "Options audio et mixeur publiés sur le fork pour relecture",
-      "ba7e2efdced727de07ba3040cd6237e1b13dad44",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T21:11:33Z",
-      "tests",
-      "Options audio · 431 tests Linux réussis et 2 520 réglages vérifiés",
-      "031027feb40650b1758cb4dec21830c3027e27a5",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T21:00:57Z",
-      "tests",
-      "Options audio · première vérification au clavier sous Linux",
-      "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T20:47:08Z",
-      "review",
-      "Pain prend les intérieurs. Je travaille sur les options depuis le menu principal et la pause, en réutilisant le système de tuiles XML.",
-      "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
-      "Options du jeu"
-    ],
-    [
-      "2026-12-20T20:41:05Z",
-      "tests",
-      "Une partie fictive réexportée donne la même capture sous Linux et avec la version Windows sous Wine. Les 128 quantités correspondent.",
-      "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
-      "Essai des sauvegardes"
-    ],
-    [
-      "2026-12-20T20:28:26Z",
-      "tests",
-      "Préversion v0.2.0-compat.1 publiée sur le fork. Les téléchargements des deux plateformes ont été vérifiés.",
-      "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
-      "Préversion du moteur"
-    ],
-    [
-      "2026-12-20T20:14:23Z",
-      "tests",
-      "Les 22 profils du test du menu donnent des captures identiques avant et après l’optimisation locale, dont le profil de 2 000 parties.",
-      "atelier/suivi",
-      "Menu Charger"
-    ],
-    [
-      "2026-12-20T20:00:46Z",
-      "tests",
-      "Six parcours réussis sur le binaire extrait de l’archive. Les parties du profil Proton simulé sont restées intactes.",
-      "atelier/suivi",
-      "Steam et Proton"
-    ],
-    [
-      "2026-12-20T19:47:11Z",
-      "tests",
-      "Le test Linux de détection des sauvegardes Proton passe dans les deux sens des liens symboliques.",
-      "atelier/suivi",
-      "Suivi Linux"
-    ],
-    [
-      "2026-12-20T19:29:52Z",
-      "tests",
-      "La dernière image prévue pour 500 ms reste visible 489 ms sous Linux et 502 ms sous Wine. Avant la correction, le moteur la retirait avant le dessin.",
-      "24591c548f3a7fea7bb87f3cb9ee9f1676e49e15",
-      "Durée de la dernière image"
-    ],
-    [
-      "2026-12-20T19:17:05Z",
-      "tests",
-      "Les 65 536 variantes ASCII de Video/FNVIntro.bik ont fonctionné sous Linux. La capture de la mire 720p est identique à la référence.",
-      "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039",
-      "Ouvrir la correction vidéo"
-    ],
-    [
-      "2026-12-20T19:05:00Z",
-      "tests",
-      "Les correctifs ESM et INI se combinent sans conflit sur 6b136f9. 420 tests passent sous Linux, cinq sont ignorés.",
-      "atelier/suivi",
-      "Contrôle sur 6b136f9"
-    ],
-    [
-      "2026-12-20T18:11:26Z",
-      "tests",
-      "Les essais sous Linux et sous Wine retrouvent la texture de sol avec les fichiers INI Windows-1252, UTF-8 et UTF-16. Un seul fichier Rust est modifié.",
-      "d4e34b1f5aa873e91b53504da9fbaf364a876345",
-      "Lecture des réglages du moteur"
-    ],
-    [
-      "2026-12-20T17:54:42Z",
-      "review",
-      "Pain a vérifié le correctif ESM sur son installation. Le nombre de sons lus, jouables et muets reste identique avec le nom normal et le nom mixte.",
-      "64a71c9e235891beb17e44cbc193749976949f5c",
-      "Validation Windows du plugin"
-    ],
-    [
-      "2026-12-20T17:21:14Z",
-      "tests",
-      "Essais Linux sur données de synthèse terminés. La casse des chemins de vidéos et du fichier INI demande encore des corrections séparées.",
-      "atelier/suivi",
-      "Bilan des chemins Linux"
-    ],
-    [
-      "2026-12-20T16:53:34Z",
-      "tests",
-      "Plugin fictif lu avec les 4 096 variantes de casse du nom sous Linux. 412 tests Rust réussis sous Linux et sous Wine.",
-      "64a71c9e235891beb17e44cbc193749976949f5c",
-      "Vérifier la correction ESM"
-    ],
-    [
-      "2026-12-20T16:47:20Z",
-      "review",
-      "Casse des noms ESM sous Linux, correction ciblée du chargement. Le fil de relecture est ouvert sur le fork.",
-      "atelier/suivi",
-      "Lecture des plugins"
-    ],
-    [
-      "2026-12-20T16:34:13Z",
-      "review",
-      "La comparaison des champs est mise de côté. Le travail reprend dans le chargeur BSA du moteur.",
-      "atelier/suivi",
-      "Montage des archives"
-    ],
-    [
-      "2026-12-20T16:28:47Z",
-      "review",
-      "La PR n° 1 est fusionnée. Les archives officielles sont retrouvées quelle que soit la casse du nom.",
-      "pr1",
-      "PR n° 1"
-    ],
-    [
-      "2026-12-20T16:26:08Z",
-      "review",
-      "Début du contrôle détaillé des changements dans les enregistrements des plugins.",
-      "atelier/suivi",
-      "Comparaison de champs"
-    ],
-    [
-      "2026-12-20T16:24:19Z",
-      "review",
-      "Proposition de l’inspecteur de plugins et des sauvegardes dans la PR n° 2.",
-      "c7f7290d9973d158a2b2890f71341675a06b2e30",
-      "PR n° 2"
-    ],
-    [
-      "2026-12-20T10:50:54Z",
-      "tests",
-      "452 tests Linux réussis après reconstruction depuis une copie Git indépendante. Les quatre lanceurs préservent les anciens rapports.",
-      "c5f91f77148e328d49160556936d7d94733d3b03",
-      "Relecture de la préversion"
-    ],
-    [
-      "2026-12-20T10:41:29Z",
-      "release",
-      "La préversion n° 4 permet de prévoir les effets du retrait d’un mod et de retrouver les plugins manquants d’une partie.",
-      "v0.2.0-inspecteur.4",
-      "Windows x64"
-    ],
-    [
-      "2026-12-20T10:41:20Z",
-      "tests",
-      "3 008 effets de retrait ou d’activation vérifiés dans le rapport. Les essais utilisent des données fictives.",
-      "c5f91f77148e328d49160556936d7d94733d3b03",
-      "Diagnostic de plugins"
-    ],
-    [
-      "2026-12-20T10:40:14Z",
-      "tests",
-      "452 tests réussis sous Linux et 450 sous Wine. Les quatre téléchargements correspondent aux empreintes publiées.",
-      "c5f91f77148e328d49160556936d7d94733d3b03",
-      "Validation Windows"
-    ],
-    [
-      "2026-12-20T10:39:28Z",
-      "code",
-      "Ajout du kit Windows et de la démo autonome de 21 Ko sur le fork.",
-      "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b",
-      "downloads/windows-x64"
-    ],
-    [
-      "2026-12-20T10:34:44Z",
-      "code",
-      "Les quatre lanceurs Windows préservent les rapports existants en choisissant le premier numéro libre.",
-      "c5f91f77148e328d49160556936d7d94733d3b03",
-      "preview/windows-x64"
-    ],
-    [
-      "2026-12-20T10:30:27Z",
-      "tests",
-      "425 tests réussis sur la branche Linux, 2 nécessitent des données locales. 3 008 effets de retrait ou d’activation vérifiés sur données fictives.",
-      "21858456e60b09b6737995e2500dffb6015b563a",
-      "Plugins · essais"
-    ],
-    [
-      "2026-12-20T10:30:27Z",
-      "code",
-      "Ajout de la commande plugins, du rapport hors ligne et du diagnostic FOS v48.",
-      "21858456e60b09b6737995e2500dffb6015b563a",
-      "feat/plugin-inspector"
-    ],
-    [
-      "2026-12-20T10:23:38Z",
-      "tests",
-      "256 sélections de plugins et 120 ordres de chargement comparés sur des données fictives.",
-      "atelier/suivi",
-      "Plugins · simulation"
-    ],
-    [
-      "2026-12-20T10:06:41Z",
-      "tests",
-      "2 208 remplacements vérifiés sur les 24 ordres possibles de quatre maîtres",
-      "atelier/suivi",
-      "Plugins · données fictives"
-    ],
-    [
-      "2026-12-20T09:02:41Z",
-      "release",
-      "Troisième préversion Windows x64 avec FaceGen et contrôle complet de Data",
-      "v0.2.0-inspecteur.3",
-      "Windows x64"
-    ],
-    [
-      "2026-12-20T09:02:28Z",
-      "tests",
-      "5 733 versions vérifiées sur 28 configurations avec le programme téléchargé",
-      "2c602940e958755d0205774e6240f8861dd832e2",
-      "Windows sous Wine"
-    ],
-    [
-      "2026-12-20T09:00:27Z",
-      "code",
-      "Distribution du kit Windows, du comparateur et des tests",
-      "427e752426e104b1cff95378d0e36fc8824b49d5",
-      "downloads/windows-x64"
-    ],
-    [
-      "2026-12-20T08:54:08Z",
-      "tests",
-      "433 tests réussis sur Linux et sur la cible Windows sous Wine",
-      "2c602940e958755d0205774e6240f8861dd832e2",
-      "2 ignorés par cible"
-    ],
-    [
-      "2026-12-20T08:50:55Z",
-      "code",
-      "Ajout du contrôle complet à la préversion",
-      "2c602940e958755d0205774e6240f8861dd832e2",
-      "preview/windows-x64"
-    ],
-    [
-      "2026-12-20T08:50:48Z",
-      "code",
-      "Contrôle des sous-dossiers et recherche par chemin relatif",
-      "d2bbaf300e47bcb75fe4b2457a3dd389bb3de1cb",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T08:46:30Z",
-      "tests",
-      "Atelier 3D vérifié sur 36 vues et cinq postes",
-      "atelier/suivi",
-      "Atelier 3D"
-    ],
-    [
-      "2026-12-20T08:24:08Z",
-      "code",
-      "Détection des fichiers modifiés pendant une copie",
-      "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T08:24:07Z",
-      "tests",
-      "Quatre copies en cours détectées, aucun rapport périmé",
-      "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
-      "Transfert"
-    ],
-    [
-      "2026-12-20T08:19:43Z",
-      "tests",
-      "431 tests réussis sur Linux et autant sous Wine",
-      "585c1bad995581dbaeb56dc24e5c122a84343cf4",
-      "2 ignorés par cible"
-    ],
-    [
-      "2026-12-20T08:16:40Z",
-      "code",
-      "Intégration de FaceGen à la préversion Windows",
-      "585c1bad995581dbaeb56dc24e5c122a84343cf4",
-      "preview/windows-x64"
-    ],
-    [
-      "2026-12-20T08:16:35Z",
-      "code",
-      "Partage de la teinte du torse et des mains",
-      "4e9f0752a4db64f62674d431fe8b38d32c04d7ab",
-      "perf/facegen"
-    ],
-    [
-      "2026-12-20T08:00:54Z",
-      "code",
-      "Création des rapports par glisser-déposer",
-      "0bb9e813b1e61433a79637467ffdf27a66c595e8",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T07:59:56Z",
-      "code",
-      "Vérification des copies de plugins et d’archives",
-      "9eb4051670ef6ad35ccf2479bf79b74dc3b4a7a1",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T07:52:49Z",
-      "code",
-      "Comparaison de deux inventaires hors ligne",
-      "66b6522da5ddeb558336a623df8cb8b4a46e356e",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T07:46:11Z",
-      "upstream",
-      "PainDe0Mie ajoute les visages, les cheveux et les yeux",
-      "631b084764be2e6740a2e7bfdd1a189e4fa44d66",
-      "main"
-    ],
-    [
-      "2026-12-20T07:30:21Z",
-      "code",
-      "Détection des flux compressés incomplets",
-      "7e98d4503863d96adebd005033aaf7c3c160e05e",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T07:01:17Z",
-      "release",
-      "Deuxième préversion Windows x64",
-      "v0.2.0-inspecteur.2",
-      "Windows x64"
-    ],
-    [
-      "2026-12-20T06:53:23Z",
-      "code",
-      "Prise en charge des espaces dans les commandes",
-      "52e861b210c87a61056f7488341081a19b40eddb",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T06:17:03Z",
-      "release",
-      "Première préversion de l’inspecteur",
-      "v0.2.0-inspecteur.1",
-      "Windows x64"
-    ],
-    [
-      "2026-12-20T06:03:18Z",
-      "code",
-      "Accélération de l’indexation des archives",
-      "aae00b595bda80f1985713a7370b1dbb201d8492",
-      "feat/resource-inspector"
-    ],
-    [
-      "2026-12-20T04:45:16Z",
-      "review",
-      "Correction de la casse des noms officiels",
-      "pr1",
-      "PR #1"
-    ]
+  [
+   "2026-12-25T08:10:10Z",
+   "tests",
+   "La DualSense virtuelle reçoit les bons ordres",
+   "atelier/suivi",
+   "Astra"
   ],
-  "releases": [
-    [
-      "v0.3.0-goodsprings.2",
-      "2026-12-21T16:56:20Z",
-      "Le ciel et le décor de Goodsprings",
-      "980983236fba55ccce7fb4c75ff3ab0a219094dc",
-      [
-        "REngine-Mojave-Windows-x64.zip",
-        "REngine-Mojave-Linux-x64.tar.gz",
-        "Mojave-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-goodsprings.1",
-      "2026-12-21T16:06:07Z",
-      "Du réveil au saloon de Goodsprings",
-      "1361e019554071e1f0d4a7a059f68c071c830096",
-      [
-        "REngine-Goodsprings-Windows-x64.zip",
-        "REngine-Goodsprings-Linux-x64.tar.gz",
-        "Goodsprings-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-creation.1",
-      "2026-12-21T13:55:42Z",
-      "Créer son personnage chez Doc",
-      "d148e0cb512f5d711d24efe4fd8661f70460a7e7",
-      [
-        "REngine-Creation-Windows-x64.zip",
-        "REngine-Creation-Linux-x64.tar.gz",
-        "Creation-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-chez-doc.1",
-      "2026-12-21T12:44:35Z",
-      "Reprendre le questionnaire de Doc",
-      "d0ca781b52113c643a22f31fc7ae5827d2df4c24",
-      [
-        "REngine-ChezDoc-Windows-x64.zip",
-        "REngine-ChezDoc-Linux-x64.tar.gz",
-        "ChezDoc-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-reperes.1",
-      "2026-12-21T11:37:38Z",
-      "Objectifs, boussole et reprise",
-      "156c59d1c0063a6bc630d8b6a58001d0f3f835f7",
-      [
-        "REngine-Reperes-Windows-x64.zip",
-        "REngine-Reperes-Linux-x64.tar.gz",
-        "Reperes-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-visee.2",
-      "2026-12-21T10:43:15Z",
-      "Visée et rotations",
-      "5abb4661dd35923a1519d80032d7ab9bd1a0228d",
-      [
-        "REngine-Visee-Windows-x64.zip",
-        "REngine-Visee-Linux-x64.tar.gz",
-        "Visee-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-objets.1",
-      "2026-12-21T10:19:53Z",
-      "Ramassage et physique",
-      "41ec90762db0c3b6b5b41f530348e3a0608437bd",
-      [
-        "REngine-Objets-Windows-x64.zip",
-        "REngine-Objets-Linux-x64.tar.gz",
-        "Objets-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-visee.1",
-      "2026-12-21T09:50:48Z",
-      "Visée et texte des menus",
-      "3260a796b224e1a60b3e50485975bcad5bffaaa4",
-      [
-        "REngine-Visee-Windows-x64.zip",
-        "REngine-Visee-Linux-x64.tar.gz",
-        "Visee-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-terminaux.1",
-      "2026-12-21T09:10:25Z",
-      "Terminaux et mains",
-      "189bd7ac240f24455c8404e45c1b8a790a38d055",
-      [
-        "REngine-Terminaux-Windows-x64.zip",
-        "REngine-Terminaux-Linux-x64.tar.gz",
-        "Terminaux-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-modeles.1",
-      "2026-12-21T08:15:45Z",
-      "Modèles et coiffures",
-      "a6f8aaf3293bc530bcc73a1ae612a81938779033",
-      [
-        "REngine-Modeles-Windows-x64.zip",
-        "REngine-Modeles-Linux-x64.tar.gz",
-        "Modeles-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-reveil.1",
-      "2026-12-21T07:22:58Z",
-      "Réveil et messages",
-      "555d279dea5329e27ea6e54e6e5615aec46ec3da",
-      [
-        "REngine-Reveil-Windows-x64.zip",
-        "REngine-Reveil-Linux-x64.tar.gz",
-        "Reveil-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-steam.1",
-      "2026-12-21T06:19:13Z",
-      "Bibliothèques Steam",
-      "fab69d3512c48fc46b68c107bdcfd92c93f0831e",
-      [
-        "REngine-Steam-Windows-x64.zip",
-        "REngine-Steam-Linux-x64.tar.gz",
-        "Steam-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-notes.1",
-      "2026-12-21T05:51:35Z",
-      "Notes et holodisques",
-      "15694c2592510ef975cde01ee307c75e4c65327a",
-      [
-        "REngine-Notes-Windows-x64.zip",
-        "REngine-Notes-Linux-x64.tar.gz",
-        "Notes-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-voix.1",
-      "2026-12-21T04:49:27Z",
-      "Voix et réglages",
-      "a9689402ba99899f4135835e6b8dab60d973ae37",
-      [
-        "REngine-Voix-Windows-x64.zip",
-        "REngine-Voix-Linux-x64.tar.gz",
-        "Voix-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-visages.1",
-      "2026-12-21T04:29:02Z",
-      "Visages animés",
-      "8e9f22c679fde5e45bae239f76eb3bd7dfa6e5dd",
-      [
-        "REngine-Visages-Windows-x64.zip",
-        "REngine-Visages-Linux-x64.tar.gz",
-        "Visages-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-radio.1",
-      "2026-12-21T03:40:26Z",
-      "Radio du Pip-Boy · Stations, programmes et sauvegarde",
-      "027311415d3a477991ca891b1e956c86320bec37",
-      [
-        "REngine-Radio-Windows-x64.zip",
-        "REngine-Radio-Linux-x64.tar.gz",
-        "Radio-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-cartes.1",
-      "2026-12-21T02:30:05Z",
-      "Cartes du Pip-Boy · Lieux découverts, plans locaux et orientation",
-      "2ad8ca7fa1bf23281891f401f218e89121a793f3",
-      [
-        "REngine-Cartes-Windows-x64.zip",
-        "REngine-Cartes-Linux-x64.tar.gz",
-        "Cartes-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-scenes.1",
-      "2026-12-21T01:31:29Z",
-      "Chargement des scènes · Trajet comparatif à Goodsprings, chez Doc et au saloon",
-      "f46828cbe6253c22a4df51d8d798b273b95023d5",
-      [
-        "REngine-Scenes-Windows-x64.zip",
-        "REngine-Scenes-Linux-x64.tar.gz",
-        "Chargement-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-textures-x2.1",
-      "2026-12-21T00:42:44Z",
-      "Local x2 · Comparaison à Goodsprings, trois captures sur un profil isolé",
-      "b1790f22b1c265b07ad62aff41a5d5394f41dd0a",
-      [
-        "REngine-Textures-x2-Windows-x64.zip",
-        "REngine-Textures-x2-Linux-x64.tar.gz",
-        "Textures-x2-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-textures.1",
-      "2026-12-20T23:21:12Z",
-      "Qualité des textures · Windows et Linux x64",
-      "0aacf3c9f63d14668b385d629593aaa97aab4854",
-      [
-        "REngine-Textures-Windows-x64.zip",
-        "REngine-Textures-Linux-x64.tar.gz",
-        "Textures-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.3.0-affichage.1",
-      "2026-12-20T22:51:02Z",
-      "Affichage et commandes · FSR 1, Windows et Linux x64",
-      "be63c5a27d29151fe6d547d7685d6adb4f1f6389",
-      [
-        "REngine-Affichage-Windows-x64.zip",
-        "REngine-Affichage-Linux-x64.tar.gz",
-        "Affichage-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.2.0-audio.1",
-      "2026-12-20T21:29:12Z",
-      "Options audio en direct · Windows et Linux x64",
-      "af624e0de06bdcc92d5562078044e84f20e29070",
-      [
-        "REngine-Audio-Windows-x64.zip",
-        "REngine-Audio-Linux-x64.tar.gz",
-        "Audio-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.2.0-compat.1",
-      "2026-12-20T20:22:54Z",
-      "Vidéo, Steam et sauvegardes Proton · Windows et Linux x64",
-      "c71d34c596abe6a846645812ee5cc2c2a7e5df74",
-      [
-        "REngine-Compat-Windows-x64.zip",
-        "REngine-Compat-Linux-x64.tar.gz",
-        "Steam-Proton-REngine.pdf",
-        "Video-REngine.pdf",
-        "SHA256SUMS.txt"
-      ]
-    ],
-    [
-      "v0.2.0-inspecteur.4",
-      "2026-12-20T10:41:29Z",
-      "Conflits de plugins et diagnostic des sauvegardes",
-      "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b"
-    ],
-    [
-      "v0.2.0-inspecteur.3",
-      "2026-12-20T09:02:41Z",
-      "Contrôle complet de Data et FaceGen",
-      "427e752426e104b1cff95378d0e36fc8824b49d5"
-    ],
-    [
-      "v0.2.0-inspecteur.2",
-      "2026-12-20T07:01:17Z",
-      "Comparateur de mods et console",
-      "0ef83d4acdbddebddfdc7390fab57f162562bf26"
-    ],
-    [
-      "v0.2.0-inspecteur.1",
-      "2026-12-20T06:17:03Z",
-      "Inspecteur de ressources",
-      "0ef83d4acdbddebddfdc7390fab57f162562bf26"
-    ]
+  [
+   "2026-12-25T08:05:54Z",
+   "tests",
+   "Six parcours dans le menu d’origine",
+   "atelier/suivi",
+   "Astra"
   ],
-  "pr": "merged"
+  [
+   "2026-12-25T08:03:24Z",
+   "tests",
+   "Quatre manettes virtuelles branchées puis retirées",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:02:11Z",
+   "code",
+   "Retour à la qualité de base, deux correctifs à relire",
+   "93fe375fc8d69eabf2ba3234ea8f88f6c75d7618",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:01:29Z",
+   "tests",
+   "La sensibilité de la souris garde ses réglages",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T07:54:41Z",
+   "tests",
+   "La vue classique retrouve sa propre adresse",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T07:42:11Z",
+   "review",
+   "Je prends en charge les manettes Xbox et PlayStation",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T07:33:34Z",
+   "upstream",
+   "Les textures proches et les changements de tenue rejoignent le moteur",
+   "341fd39871f15ae32f0545817b7fc8ffbb4bfe43",
+   "PainDe0Mie"
+  ],
+  [
+   "2026-12-25T07:33:34Z",
+   "upstream",
+   "Le ciel, la mémoire et la console rejoignent le moteur",
+   "e5c62312a42fc079c6c3bdd0570e6b38d573bddf",
+   "PainDe0Mie"
+  ],
+  [
+   "2026-12-21T16:56:40Z",
+   "tests",
+   "629 tests Linux, 627 sous Wine et 29 essais sur données de chaque côté. Les quatre fichiers de la préversion téléchargés depuis GitHub sont conformes.",
+   "df87cd0f054291c7f26ee870a3daaecc2b4d048e",
+   "fork"
+  ],
+  [
+   "2026-12-21T16:51:22Z",
+   "tests",
+   "En extérieur, la console alterne entre le rendu d’origine et le ciel atmosphérique. Les deux réglages donnent la même image chez Doc.",
+   "3b861ed45978a41814bcd778773fdd5bf0dcdaf9",
+   "fork"
+  ],
+  [
+   "2026-12-21T16:51:22Z",
+   "tests",
+   "L’enseigne suit ses chaînes et le drapeau se déforme sur dix os. Deux captures du portillon à quatre secondes d’intervalle sont identiques.",
+   "3998dfd1f3da28caef36523a262373863c6ad5ca",
+   "fork"
+  ],
+  [
+   "2026-12-21T16:44:49Z",
+   "upstream",
+   "La branche principale de Pain reprend le dialogue après F9 sans relancer la salutation.",
+   "52873b159b187bee0a36c3d1d0e2f90267f3e2f8",
+   "base"
+  ],
+  [
+   "2026-12-21T16:44:49Z",
+   "upstream",
+   "Le bouton OK valide le nom du personnage à la souris sur la branche principale de Pain.",
+   "27d69fab54dcd625e7d7580af7c800a0f254e6df",
+   "base"
+  ],
+  [
+   "2026-12-21T16:06:29Z",
+   "tests",
+   "Le réveil, l’entrée du saloon, le rechargement dans la salle et la visée du gecko démarrent depuis les deux archives publiées sous Linux et Wine.",
+   "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
+   "fork"
+  ],
+  [
+   "2026-12-21T16:06:29Z",
+   "tests",
+   "612 tests Linux et 610 tests Windows sous Wine, plus 28 essais sur données de chaque côté. L’ensemble sur efc2967 passe 624 tests Linux et 28 sur données.",
+   "d2a93079b6cc76f0b54c7d33338b85c3b1ee66ca",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:56:12Z",
+   "tests",
+   "Le programme Windows sous Wine a relu puis réenregistré quatre sauvegardes Linux. Les choix du nom, du portrait, du testeur et de la question sont conservés.",
+   "ab792a61bc530d672a39c88ca2da1bb54e456644",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:56:12Z",
+   "tests",
+   "La préversion passe 599 tests sous Linux et 597 sous Wine. Les 28 essais avec les données installées passent de chaque côté.",
+   "ab792a61bc530d672a39c88ca2da1bb54e456644",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:49:33Z",
+   "tests",
+   "Après deux reprises, le joueur quitte le lit à l’étape 55. Les commandes sont rétablies et le nom retenu figure sur la fiche.",
+   "b16730c0bd1e2a5687b6d4db6276ea45a690863e",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:49:33Z",
+   "tests",
+   "La question posée en fin d’entretien attend toujours le choix du joueur après F9. Le bouton sélectionné est conservé.",
+   "80e1c03d6d09e79bc97f01d6e1bbaa4ff5cc8ffc",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:28:45Z",
+   "tests",
+   "Les boutons du testeur suivent le modèle animé. Après F9, la sélection Endurance et les trois valeurs modifiées sont revenues, avant validation.",
+   "1f30f73a37c699905ed61913d1ad3da607d78633",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:28:45Z",
+   "tests",
+   "Le Reflectron montre le visage sur son fond sombre sous Vulkan logiciel. Vérification sur trois formats d’écran.",
+   "840d5fb0bec3cfceca1d18f71e0597c0731b2583",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:17:52Z",
+   "tests",
+   "Dans le Reflectron et le testeur, F9 rétablit les valeurs provisoires sans les valider. Les deux branches réunies passent 559 tests Linux et 557 sous Wine, plus 21 sur chaque installation.",
+   "1a6017f80a600c67d00e563136bf5e59c56960fc",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:17:52Z",
+   "tests",
+   "Une sauvegarde dans un menu 3D conserve le regard du joueur et évite de le placer sous la cellule en quittant le menu.",
+   "f9a45086f626f3b56937d3a18ea43451ba04478d",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:06:07Z",
+   "tests",
+   "Les sauvegardes des compétences et des traits restent aux étapes 90 et 102 avant validation, puis passent à 95 et 105.",
+   "841ce10d3ecb149f922d4576940c2e55e4663e6a",
+   "fork"
+  ],
+  [
+   "2026-12-21T13:06:07Z",
+   "tests",
+   "En rechargeant depuis le menu des compétences, le siège du joueur et celui de Doc sont conservés.",
+   "af4ce7c34afc6807923bc21c2afbd68c8810ffa2",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:45:06Z",
+   "tests",
+   "La même réponse et les deux sièges reviennent en chargeant sous Wine le fichier créé avec F5 sous Linux. Le geste de s’asseoir est rejoué.",
+   "c56ac93cacb78b17c66b5f98e50552944218d04c",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:45:06Z",
+   "tests",
+   "Les six correctifs sont disponibles. 587 tests Linux, 585 sous Wine et 27 tests avec installation par plateforme. Les quatre fichiers ont été relus sur GitHub.",
+   "c56ac93cacb78b17c66b5f98e50552944218d04c",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:34:08Z",
+   "tests",
+   "F5 sur la deuxième réponse, puis F9. Le même choix revient devant Doc assis. La quête avance de 80 à 85 puis 90.",
+   "41328b3dd5d3d97bc05bb961953453b15c32c666",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:34:08Z",
+   "tests",
+   "Le chargement ferme les quatre écrans de création sans valider le menu de la partie quittée.",
+   "5485a101fb718f1f835f40d543b57ce05c3806f4",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:21:26Z",
+   "tests",
+   "Après deux chargements, Doc reprend une seule consigne aux étapes 80, 110 et 115 sous Linux et Wine. Sur le canapé, le questionnaire apparaît à nouveau.",
+   "0b6e5ac15cf7677dd867241093677e54c184113f",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:21:26Z",
+   "tests",
+   "Même liste de consignes pour 5 394 fiches. La réévaluation collective de 35 habitants passe de 27,32 à 13,54 µs en médiane sur la zone testée.",
+   "f9374be3358a905b96b0518b238312e17b474096",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:06:00Z",
+   "tests",
+   "Après une téléportation, les yeux du joueur sont à la même hauteur qu’en partant debout. Écart précédent de 45 unités. Vérifié sous Linux et Wine.",
+   "5d54fd2877343036b3bd26a41811531c02846f92",
+   "fork"
+  ],
+  [
+   "2026-12-21T12:06:00Z",
+   "tests",
+   "La sauvegarde native retient le siège si le même meuble est disponible à cet endroit. Les deux exécutables relisent la partie de l’autre.",
+   "10e12fe59f486dd495e3bbcda60f283534feb83e",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:48:45Z",
+   "tests",
+   "Sur la dernière préversion, le joueur reprend debout après une sauvegarde assise. L’essai mesure le décalage de la caméra et la chute qui suit.",
+   "1974f21d6389e53bc5cba1c8b3b59ec0b674c19b",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:38:03Z",
+   "release",
+   "Objectifs, boussole et reprise. Archives Windows et Linux retéléchargées et vérifiées. Guide de contrôle inclus.",
+   "v0.3.0-reperes.1",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:38:03Z",
+   "tests",
+   "Quatre tirs font avancer la quête de 25 à 45 puis à 50, même après une reprise à mi-chemin. Essai sur les deux exécutables extraits.",
+   "6dd159ed2568f7ad158ce44fe1eb772a1254a05d",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:38:03Z",
+   "tests",
+   "Sous Linux, le rechargement de l’arme avant F9 ne modifie plus le chargeur de la partie reprise. Contrôle au clavier puis relecture de la sauvegarde.",
+   "7d704abdba4a5523c8169da6ce99c5c01f4172ef",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:19:48Z",
+   "tests",
+   "Objectifs de quête. 6 168 contrôles de mise en page sur 1 028 objectifs nommés, sans débordement aux trois largeurs testées.",
+   "0814ee9d6d3f0cfaf083d9a165cd4d3bf5aae8ea",
+   "fork"
+  ],
+  [
+   "2026-12-21T11:19:48Z",
+   "tests",
+   "Boussole. Vérification du passage par le nord sur 129 600 couples d’angles. Les deux branches sont disponibles à la revue.",
+   "cd922912984211a5cc336224ec53844dae9a9c48",
+   "fork"
+  ],
+  [
+   "2026-12-21T10:43:31Z",
+   "release",
+   "Visée et rotations. Téléchargements Windows et Linux, guide et empreintes vérifiés.",
+   "v0.3.0-visee.2",
+   "fork"
+  ],
+  [
+   "2026-12-21T10:43:31Z",
+   "tests",
+   "302 488 comparaisons sur les données du jeu et 16 000 cas synthétiques concordent. Le tutoriel compte trois bouteilles distinctes en quatre tirs sous Linux et Wine.",
+   "5fcdf9fb6cdd7213cf6a40564a1d4588ed614975",
+   "fork"
+  ],
+  [
+   "2026-12-21T10:20:25Z",
+   "release",
+   "Ramassage et physique. Windows et Linux x64, guide et empreintes vérifiés après téléchargement.",
+   "v0.3.0-objets.1",
+   "fork"
+  ],
+  [
+   "2026-12-21T10:20:25Z",
+   "tests",
+   "573 tests Linux et 571 sous Wine, plus 24 sur installation de chaque côté. La sauvegarde passe dans les deux sens sans dupliquer la bouteille ramassée.",
+   "3f3c1593317d79e9338dffc99893b3e207de4d0f",
+   "fork"
+  ],
+  [
+   "2026-12-21T10:09:18Z",
+   "tests",
+   "Après deux appuis sur E puis un rechargement, une seule bouteille figure dans le sac. Les voisines restent en place. Essai local sur une copie instrumentée.",
+   "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
+   "upstream"
+  ],
+  [
+   "2026-12-21T09:51:07Z",
+   "release",
+   "Visée et texte des menus est disponible. Les quatre fichiers publics ont été retéléchargés et vérifiés.",
+   "v0.3.0-visee.1",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:51:07Z",
+   "tests",
+   "570 tests Linux et 568 sous Wine, plus 24 sur installation de chaque côté. Les deux programmes extraits donnent les mêmes images sur quatre menus et deux angles.",
+   "fa4b3cad8fa02845ac3003f89e38798162fb5257",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:36:24Z",
+   "code",
+   "La touche E distingue un terminal de son support. Les tests retrouvent 2 207 bonnes cibles sur 2 664 angles contre 1 648 auparavant. Les 77 372 tirs de contrôle gardent le même impact.",
+   "7ea609a07fe4dc7609927abe31ab72dec7490896",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:36:24Z",
+   "code",
+   "Sans configuration explicite, le moteur retrouve les polices dans Data. Quatre menus donnent les mêmes captures avec et sans le fichier INI de test.",
+   "7071bc571ab04c923a3ec07fa2d927bb338f5130",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:11:06Z",
+   "release",
+   "Les terminaux en lecture seule et la teinte des mains sont disponibles. Les quatre fichiers téléchargés correspondent aux exemplaires testés.",
+   "v0.3.0-terminaux.1",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:11:06Z",
+   "tests",
+   "564 tests Linux et 562 sous Wine, plus 23 sur installation de chaque côté. Essais au clavier et à la souris à Nipton et à l’Abri 21.",
+   "0675d622620672ee31ad260aa220cfde77539a4e",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:00:08Z",
+   "code",
+   "Lecture seule des terminaux du jeu, avec sous-menus et pages.",
+   "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668",
+   "fork"
+  ],
+  [
+   "2026-12-21T09:00:08Z",
+   "tests",
+   "557 tests Linux et 555 sous Wine. Sur installation, 22 autres tests réussis de chaque côté.",
+   "fd8f6bc26e09737054e50111dc6b0fc6a5ac0668",
+   "fork"
+  ],
+  [
+   "2026-12-21T08:55:18Z",
+   "tests",
+   "Lecteur local sur 96 répertoires et 315 pages. Aucun texte hors cadre dans ce parcours.",
+   "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
+   "amont"
+  ],
+  [
+   "2026-12-21T08:35:07Z",
+   "code",
+   "La main nue retrouve la teinte du personnage en vue subjective.",
+   "1e7609414f87783ddd04adc0f324cf312eecc3c0",
+   "fork"
+  ],
+  [
+   "2026-12-21T08:35:07Z",
+   "tests",
+   "Fusil vérifié en mouvement, 554 tests Linux et 552 Windows sous Wine.",
+   "1e7609414f87783ddd04adc0f324cf312eecc3c0",
+   "fork"
+  ],
+  [
+   "2026-12-21T08:16:49Z",
+   "release",
+   "Modèles et coiffures est disponible. Les quatre téléchargements ont été vérifiés. Le menu, Doc et Sunny donnent les mêmes images sous Linux et sous Wine.",
+   "v0.3.0-modeles.1",
+   "fork"
+  ],
+  [
+   "2026-12-21T08:16:49Z",
+   "tests",
+   "Les mesures couvrent six lancements par réglage et par scène, après deux lancements de chauffe. La nouvelle base passe 561 tests Linux et 559 sous Wine avec les deux branches.",
+   "9f6010c86027372108660b4d0c5937cacb9b1110",
+   "fork"
+  ],
+  [
+   "2026-12-21T07:56:56Z",
+   "tests",
+   "Les 38 lancements de mesure en série ont abouti. Les niveaux Origine, Moyenne et Élevée ont été comparés à Goodsprings et chez Doc.",
+   "6f2d0bd8f280b635e6a7b7783048435db0e027ad",
+   "fork"
+  ],
+  [
+   "2026-12-21T07:56:56Z",
+   "code",
+   "Les bras en vue subjective sont sur la branche principale de Pain. Les deux correctifs s’appliquent sans conflit.",
+   "04b51ee8ccac0b59a48082a2bfabf166519ecaa8",
+   "amont"
+  ],
+  [
+   "2026-12-21T07:41:42Z",
+   "tests",
+   "Sur le tonneau, le bois reste derrière les cerclages aux 69 120 points testés par niveau. Le correctif de coiffure est disponible sur le fork.",
+   "8c0336c8ea9f67c4846cd684876556b27353d552",
+   "fork"
+  ],
+  [
+   "2026-12-21T07:23:24Z",
+   "release",
+   "La visée retrouve le visage assis et les questions gardent leurs boutons à l’écran. Les deux archives et le guide ont été retéléchargés et vérifiés.",
+   "v0.3.0-reveil.1",
+   "Réveil et messages"
+  ],
+  [
+   "2026-12-21T07:23:24Z",
+   "tests",
+   "550 tests Linux, 548 sous Wine et 21 sur données installées par système. Les deux exécutables extraits ont produit la même image du réveil à quatre secondes sur le même pilote logiciel.",
+   "40d1b788f79195057071b331f9316273cdf2fb9d",
+   "fork"
+  ],
+  [
+   "2026-12-21T07:03:04Z",
+   "tests",
+   "fix/boites-message est disponible. Après l’intro, le clic sous Linux et la touche Entrée sous Wine ferment le message et rendent la parole au personnage.",
+   "f34a4d014c6ad09b1ae6c0ebb5647a8f34a1a954",
+   "fork"
+  ],
+  [
+   "2026-12-21T07:03:04Z",
+   "tests",
+   "Le nouveau rendu de peau a passé ses 548 tests Linux et les 20 contrôles applicables aux données installées.",
+   "46c8dca884d79a203849d7f8af5a4ff548ccbc17",
+   "upstream"
+  ],
+  [
+   "2026-12-21T06:54:04Z",
+   "tests",
+   "Sous Linux, 542 tests et 20 essais sur données installées réussis pour les boîtes de dialogue. Le premier essai de lissage fait passer un baril de 264 à 838 triangles.",
+   "4220a678beae0a7d4050abcb16ab240bf678465d",
+   "upstream"
+  ],
+  [
+   "2026-12-21T06:20:34Z",
+   "release",
+   "REngine repère les bibliothèques Steam sur un autre disque. Les programmes Windows et Linux ainsi que le guide ont été retéléchargés et vérifiés.",
+   "v0.3.0-steam.1",
+   "Bibliothèques Steam"
+  ],
+  [
+   "2026-12-21T06:20:34Z",
+   "tests",
+   "533 tests Linux, 531 sous Wine. Les 19 tests avec le jeu sur chaque système passent deux fois, avec le chemin donné puis avec la détection Steam seule.",
+   "572d86bca2f1cc2a12270d1f288d69c8aa6a138b",
+   "fork"
+  ],
+  [
+   "2026-12-21T06:14:18Z",
+   "tests",
+   "Détection de Steam sur un autre disque. Les 36 cas Linux et les 6 cas Windows sous Wine passent. Les 19 tests avec le jeu passent aussi avec une bibliothèque secondaire seule.",
+   "9acfe742be4940063f22fc9dc0f7f001073047fd",
+   "upstream"
+  ],
+  [
+   "2026-12-21T05:52:04Z",
+   "release",
+   "Préversion avec les notes, les images et la lecture des holodisques. Les deux archives et le guide ont été retéléchargés et vérifiés.",
+   "v0.3.0-notes.1",
+   "Notes et holodisques"
+  ],
+  [
+   "2026-12-21T05:52:04Z",
+   "tests",
+   "Les neuf bandes se lisent jusqu’au bout sous Linux et sous Wine. Si une phrase manque, le Pip-Boy montre le texte complet et la bande suivante reste jouable.",
+   "630865907b85458b1872a855529c3b36a1691f2b",
+   "fork"
+  ],
+  [
+   "2026-12-21T05:52:04Z",
+   "tests",
+   "531 tests Linux, 529 sous Wine, plus 19 contrôles avec le jeu par système. L’introduction et le passage au réveil chez Doc ont été vérifiés.",
+   "630865907b85458b1872a855529c3b36a1691f2b",
+   "fork"
+  ],
+  [
+   "2026-12-21T05:39:21Z",
+   "tests",
+   "Les 9 écrans de sélection sont identiques pixel par pixel sous Linux et sous Wine, hors bordures. Changer de note arrête bien la voix sur les deux systèmes.",
+   "9acfe742be4940063f22fc9dc0f7f001073047fd",
+   "base"
+  ],
+  [
+   "2026-12-21T05:20:24Z",
+   "tests",
+   "Chaque texte tient en largeur. 558 notes dépassent une page, toutes se lisent jusqu’à la dernière ligne. Les mots très longs passent à la ligne au lieu d’être coupés.",
+   "9acfe742be4940063f22fc9dc0f7f001073047fd",
+   "base"
+  ],
+  [
+   "2026-12-21T05:20:24Z",
+   "tests",
+   "9 enregistrements assemblés dans l’ordre du plugin. Le mixeur a lu leurs 79 phrases jusqu’au bout, soit 5 min 24 s de voix.",
+   "9acfe742be4940063f22fc9dc0f7f001073047fd",
+   "base"
+  ],
+  [
+   "2026-12-21T05:04:53Z",
+   "upstream",
+   "Pain a intégré les visages animés, les voix et la lecture des réglages. Sa version inclut aussi les personnages assis et le son des pas synchronisé avec les animations.",
+   "9acfe742be4940063f22fc9dc0f7f001073047fd",
+   "base"
+  ],
+  [
+   "2026-12-21T04:49:56Z",
+   "release",
+   "Sur le doublage français testé, 11 819 chemins de voix de plus sont reconnus. Sous Linux, le moteur retrouve les polices même si le nom du fichier INI change de casse.",
+   "v0.3.0-voix.1",
+   "Voix et réglages"
+  ],
+  [
+   "2026-12-21T04:49:56Z",
+   "tests",
+   "Radio New Vegas donne du son pour 196 annonces sur 196 au mixeur. La lecture continue a enchaîné 26 annonces et 9 chansons. 523 tests Linux, 521 sous Wine et 16 sur données par système.",
+   "225b50265da2805aeee1c5959d441f4c3b499d2f",
+   "fork"
+  ],
+  [
+   "2026-12-21T04:29:38Z",
+   "release",
+   "Les personnages clignent des yeux et suivent les répliques avec les lèvres, les sourcils et le regard. La préversion est disponible pour Windows et Linux.",
+   "v0.3.0-visages.1",
+   "Visages animés"
+  ],
+  [
+   "2026-12-21T04:29:38Z",
+   "tests",
+   "Les deux commits passent 521 tests Linux et 519 sous Wine, plus 16 vérifications avec des données par système. Sans halo, sur sept paires de captures, seuls les pixels du visage changent.",
+   "275005301a45ea468cc214507b83a75e7bcd0455",
+   "fork"
+  ],
+  [
+   "2026-12-21T04:03:55Z",
+   "upstream",
+   "Pain a fusionné les cartes et la radio du Pip-Boy avec les cartes de normales. Son contrôle sur la version française a réussi, avec 510 tests.",
+   "17cfa715288e69483ff58f65cd879683559bed65",
+   "base"
+  ],
+  [
+   "2026-12-21T03:41:03Z",
+   "release",
+   "La radio du Pip-Boy est disponible pour Windows et Linux. Elle suit les stations à portée et les scripts du jeu. La sauvegarde retient le choix de la station.",
+   "v0.3.0-radio.1",
+   "Radio du Pip-Boy"
+  ],
+  [
+   "2026-12-21T03:41:03Z",
+   "tests",
+   "Radio vérifiée sur 509 tests Linux et 507 sous Wine, plus dix essais par système avec une installation partielle. Les voix restent à contrôler sur PC.",
+   "7eb5a8bcfe1bf1cffbb20f203306f9e118143c70",
+   "fork"
+  ],
+  [
+   "2026-12-21T02:30:30Z",
+   "release",
+   "Les cartes sont disponibles pour Windows et Linux. Les découvertes sont sauvegardées et le plan local indique les sorties. La branche de la carte locale réunit les deux vues.",
+   "v0.3.0-cartes.1",
+   "Cartes du Pip-Boy"
+  ],
+  [
+   "2026-12-21T01:43:32Z",
+   "upstream",
+   "Pain a fusionné la décompression parallèle du terrain et le partage des indices au sol avec son travail sur les créatures.",
+   "f14190d192ed14c9e330efb83dace22d24a19442",
+   "base"
+  ],
+  [
+   "2026-12-21T01:32:04Z",
+   "release",
+   "Les deux correctifs sont disponibles séparément. Les paquets Windows et Linux réunissent les deux versions du moteur et un essai local sur cinq lancements.",
+   "v0.3.0-scenes.1",
+   "Chargement des scènes"
+  ],
+  [
+   "2026-12-21T01:16:01Z",
+   "tests",
+   "Premier comparatif local sur six paires. Zone de Goodsprings de 4,18 s à 2,96 s en médiane, pic du processus réduit de 580 Mio. Linux, rendu logiciel, archives partielles. La première paire de captures concorde.",
+   "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
+   "base"
+  ],
+  [
+   "2026-12-21T01:00:38Z",
+   "upstream",
+   "Pain a intégré l’option ×2 locale. Elle reste désactivée par défaut. Les essais de chargement reprennent sur cette version avec le dernier travail sur les points de vie.",
+   "1954146c2827465199bb461d4a1d50dbb8fe4b8e",
+   "base"
+  ],
+  [
+   "2026-12-21T00:43:54Z",
+   "release",
+   "Local x2 est disponible sur Windows et Linux. L’essai compare trois captures à cadrage fixe dans un profil isolé. La vérification à Goodsprings sur une installation complète reste à faire.",
+   "v0.3.0-textures-x2.1",
+   "Préversion Local x2"
+  ],
+  [
+   "2026-12-21T00:28:08Z",
+   "tests",
+   "Pain a fusionné les deux correctifs de couleur et de niveaux DDS. Sa vérification chez Doc donne la même image au pixel près.",
+   "8b017839e58cbb8940a8b2b98aa0f758719caedb",
+   "Intégration des deux correctifs"
+  ],
+  [
+   "2026-12-21T00:16:06Z",
+   "tests",
+   "Essai sur des motifs de test. Les 64 changements de scène et les 1 040 substitutions ont respecté la scène active et le plafond de 16 Mio sur disque.",
+   "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+   "Base de travail"
+  ],
+  [
+   "2026-12-20T23:57:04Z",
+   "tests",
+   "Le correctif des niveaux de détail garde le motif identique de près et le stabilise au loin sur une mire de bandes. Il est proposé à part.",
+   "14de0e1b92bf36c22d7874261f8cc298c37d5aed",
+   "Niveaux de détail"
+  ],
+  [
+   "2026-12-20T23:41:32Z",
+   "tests",
+   "Pain a intégré les trois niveaux après 471 tests. Pour les 73 textures de la cellule mesurée, le moteur indique 23,5 Mo, 5,9 Mo puis 1,5 Mo.",
+   "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+   "Qualité intégrée"
+  ],
+  [
+   "2026-12-20T23:34:36Z",
+   "tests",
+   "Premier essai sur 47 textures opaques. Le niveau supplémentaire représente 36,2 Mio. Les 470 niveaux d’origine ont conservé leurs octets.",
+   "9b6c04dc6d7587fa3698d4c4de7466d5fee6e635",
+   "Base des essais"
+  ],
+  [
+   "2026-12-20T23:21:12Z",
+   "release",
+   "Qualité des textures et préparation des DDS. Windows et Linux x64, deux correctifs au choix et vérification sur des images de test.",
+   "v0.3.0-textures.1",
+   "Textures"
+  ],
+  [
+   "2026-12-20T23:12:03Z",
+   "tests",
+   "Trois qualités vérifiées avec six formats de texture sur des motifs synthétiques. Les menus et les polices gardent leur résolution.",
+   "5db398bcd28835c91fe99090dbc3719c2bd0333b",
+   "Base de travail"
+  ],
+  [
+   "2026-12-20T23:00:02Z",
+   "tests",
+   "Pain a intégré les deux pages d’options. Les mesures sur son installation motivent trois niveaux de qualité avant tout cache agrandi.",
+   "5db398bcd28835c91fe99090dbc3719c2bd0333b",
+   "Commandes et Affichage"
+  ],
+  [
+   "2026-12-20T22:51:02Z",
+   "release",
+   "Affichage et commandes sont disponibles en version de test. Les archives contiennent le programme, les correctifs et un essai de FSR 1 sur motifs synthétiques.",
+   "v0.3.0-affichage.1",
+   "Affichage et commandes"
+  ],
+  [
+   "2026-12-20T22:39:59Z",
+   "tests",
+   "Les jauges restent à la résolution native avec le décor calculé à 50, 67 et 85 %. Le rendu à 100 % reste identique.",
+   "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
+   "Affichage"
+  ],
+  [
+   "2026-12-20T22:26:39Z",
+   "tests",
+   "La sonde de textures passe 21 tests Linux et 20 sous Wine. Les estimations du cache concordent sur le même échantillon.",
+   "738201f45b0a7d9e010ce8beb268131a8b9e26d0",
+   "Mesures"
+  ],
+  [
+   "2026-12-20T22:15:29Z",
+   "code",
+   "Commandes en ligne pour la 0.3.0. 454 tests Linux et 452 sous Wine, plus deux tests de menus sur chaque plateforme.",
+   "16cf62e90bf2fa3c4abd04852987e459b1936fb8",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T21:57:59Z",
+   "tests",
+   "42 rotations mesurées en vol libre. Écart maximal de 0,00000018 radian sur les sauvegardes de test.",
+   "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+   "Commandes"
+  ],
+  [
+   "2026-12-20T21:48:12Z",
+   "tests",
+   "3 528 positions de jauge vérifiées dans le XML, dont 1 008 pour la sensibilité de la souris.",
+   "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T21:38:24Z",
+   "tests",
+   "Préversion audio · 443 tests Linux et 441 pour Windows sous Wine",
+   "v0.2.0-audio.1",
+   "Validation"
+  ],
+  [
+   "2026-12-20T21:29:12Z",
+   "release",
+   "Options audio en direct · Windows et Linux x64",
+   "v0.2.0-audio.1",
+   "GitHub"
+  ],
+  [
+   "2026-12-20T21:22:30Z",
+   "code",
+   "Options audio et mixeur publiés sur le fork pour relecture",
+   "ba7e2efdced727de07ba3040cd6237e1b13dad44",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T21:11:33Z",
+   "tests",
+   "Options audio · 431 tests Linux réussis et 2 520 réglages vérifiés",
+   "031027feb40650b1758cb4dec21830c3027e27a5",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T21:00:57Z",
+   "tests",
+   "Options audio · première vérification au clavier sous Linux",
+   "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T20:47:08Z",
+   "review",
+   "Pain prend les intérieurs. Je travaille sur les options depuis le menu principal et la pause, en réutilisant le système de tuiles XML.",
+   "b1bf6e1651bdca9cc296d50688a1622f7bd69b31",
+   "Options du jeu"
+  ],
+  [
+   "2026-12-20T20:41:05Z",
+   "tests",
+   "Une partie fictive réexportée donne la même capture sous Linux et avec la version Windows sous Wine. Les 128 quantités correspondent.",
+   "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
+   "Essai des sauvegardes"
+  ],
+  [
+   "2026-12-20T20:28:26Z",
+   "tests",
+   "Préversion v0.2.0-compat.1 publiée sur le fork. Les téléchargements des deux plateformes ont été vérifiés.",
+   "ced7781b7a49f3441c6bd299a4509cd4bf79eb86",
+   "Préversion du moteur"
+  ],
+  [
+   "2026-12-20T20:14:23Z",
+   "tests",
+   "Les 22 profils du test du menu donnent des captures identiques avant et après l’optimisation locale, dont le profil de 2 000 parties.",
+   "atelier/suivi",
+   "Menu Charger"
+  ],
+  [
+   "2026-12-20T20:00:46Z",
+   "tests",
+   "Six parcours réussis sur le binaire extrait de l’archive. Les parties du profil Proton simulé sont restées intactes.",
+   "atelier/suivi",
+   "Steam et Proton"
+  ],
+  [
+   "2026-12-20T19:47:11Z",
+   "tests",
+   "Le test Linux de détection des sauvegardes Proton passe dans les deux sens des liens symboliques.",
+   "atelier/suivi",
+   "Suivi Linux"
+  ],
+  [
+   "2026-12-20T19:29:52Z",
+   "tests",
+   "La dernière image prévue pour 500 ms reste visible 489 ms sous Linux et 502 ms sous Wine. Avant la correction, le moteur la retirait avant le dessin.",
+   "24591c548f3a7fea7bb87f3cb9ee9f1676e49e15",
+   "Durée de la dernière image"
+  ],
+  [
+   "2026-12-20T19:17:05Z",
+   "tests",
+   "Les 65 536 variantes ASCII de Video/FNVIntro.bik ont fonctionné sous Linux. La capture de la mire 720p est identique à la référence.",
+   "0cc3b904efd6129f3178ac3dd0fa98e16ed8b039",
+   "Ouvrir la correction vidéo"
+  ],
+  [
+   "2026-12-20T19:05:00Z",
+   "tests",
+   "Les correctifs ESM et INI se combinent sans conflit sur 6b136f9. 420 tests passent sous Linux, cinq sont ignorés.",
+   "atelier/suivi",
+   "Contrôle sur 6b136f9"
+  ],
+  [
+   "2026-12-20T18:11:26Z",
+   "tests",
+   "Les essais sous Linux et sous Wine retrouvent la texture de sol avec les fichiers INI Windows-1252, UTF-8 et UTF-16. Un seul fichier Rust est modifié.",
+   "d4e34b1f5aa873e91b53504da9fbaf364a876345",
+   "Lecture des réglages du moteur"
+  ],
+  [
+   "2026-12-20T17:54:42Z",
+   "review",
+   "Pain a vérifié le correctif ESM sur son installation. Le nombre de sons lus, jouables et muets reste identique avec le nom normal et le nom mixte.",
+   "64a71c9e235891beb17e44cbc193749976949f5c",
+   "Validation Windows du plugin"
+  ],
+  [
+   "2026-12-20T17:21:14Z",
+   "tests",
+   "Essais Linux sur données de synthèse terminés. La casse des chemins de vidéos et du fichier INI demande encore des corrections séparées.",
+   "atelier/suivi",
+   "Bilan des chemins Linux"
+  ],
+  [
+   "2026-12-20T16:53:34Z",
+   "tests",
+   "Plugin fictif lu avec les 4 096 variantes de casse du nom sous Linux. 412 tests Rust réussis sous Linux et sous Wine.",
+   "64a71c9e235891beb17e44cbc193749976949f5c",
+   "Vérifier la correction ESM"
+  ],
+  [
+   "2026-12-20T16:47:20Z",
+   "review",
+   "Casse des noms ESM sous Linux, correction ciblée du chargement. Le fil de relecture est ouvert sur le fork.",
+   "atelier/suivi",
+   "Lecture des plugins"
+  ],
+  [
+   "2026-12-20T16:34:13Z",
+   "review",
+   "La comparaison des champs est mise de côté. Le travail reprend dans le chargeur BSA du moteur.",
+   "atelier/suivi",
+   "Montage des archives"
+  ],
+  [
+   "2026-12-20T16:28:47Z",
+   "review",
+   "La PR n° 1 est fusionnée. Les archives officielles sont retrouvées quelle que soit la casse du nom.",
+   "pr1",
+   "PR n° 1"
+  ],
+  [
+   "2026-12-20T16:26:08Z",
+   "review",
+   "Début du contrôle détaillé des changements dans les enregistrements des plugins.",
+   "atelier/suivi",
+   "Comparaison de champs"
+  ],
+  [
+   "2026-12-20T16:24:19Z",
+   "review",
+   "Proposition de l’inspecteur de plugins et des sauvegardes dans la PR n° 2.",
+   "c7f7290d9973d158a2b2890f71341675a06b2e30",
+   "PR n° 2"
+  ],
+  [
+   "2026-12-20T10:50:54Z",
+   "tests",
+   "452 tests Linux réussis après reconstruction depuis une copie Git indépendante. Les quatre lanceurs préservent les anciens rapports.",
+   "c5f91f77148e328d49160556936d7d94733d3b03",
+   "Relecture de la préversion"
+  ],
+  [
+   "2026-12-20T10:41:29Z",
+   "release",
+   "La préversion n° 4 permet de prévoir les effets du retrait d’un mod et de retrouver les plugins manquants d’une partie.",
+   "v0.2.0-inspecteur.4",
+   "Windows x64"
+  ],
+  [
+   "2026-12-20T10:41:20Z",
+   "tests",
+   "3 008 effets de retrait ou d’activation vérifiés dans le rapport. Les essais utilisent des données fictives.",
+   "c5f91f77148e328d49160556936d7d94733d3b03",
+   "Diagnostic de plugins"
+  ],
+  [
+   "2026-12-20T10:40:14Z",
+   "tests",
+   "452 tests réussis sous Linux et 450 sous Wine. Les quatre téléchargements correspondent aux empreintes publiées.",
+   "c5f91f77148e328d49160556936d7d94733d3b03",
+   "Validation Windows"
+  ],
+  [
+   "2026-12-20T10:39:28Z",
+   "code",
+   "Ajout du kit Windows et de la démo autonome de 21 Ko sur le fork.",
+   "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b",
+   "downloads/windows-x64"
+  ],
+  [
+   "2026-12-20T10:34:44Z",
+   "code",
+   "Les quatre lanceurs Windows préservent les rapports existants en choisissant le premier numéro libre.",
+   "c5f91f77148e328d49160556936d7d94733d3b03",
+   "preview/windows-x64"
+  ],
+  [
+   "2026-12-20T10:30:27Z",
+   "tests",
+   "425 tests réussis sur la branche Linux, 2 nécessitent des données locales. 3 008 effets de retrait ou d’activation vérifiés sur données fictives.",
+   "21858456e60b09b6737995e2500dffb6015b563a",
+   "Plugins · essais"
+  ],
+  [
+   "2026-12-20T10:30:27Z",
+   "code",
+   "Ajout de la commande plugins, du rapport hors ligne et du diagnostic FOS v48.",
+   "21858456e60b09b6737995e2500dffb6015b563a",
+   "feat/plugin-inspector"
+  ],
+  [
+   "2026-12-20T10:23:38Z",
+   "tests",
+   "256 sélections de plugins et 120 ordres de chargement comparés sur des données fictives.",
+   "atelier/suivi",
+   "Plugins · simulation"
+  ],
+  [
+   "2026-12-20T10:06:41Z",
+   "tests",
+   "2 208 remplacements vérifiés sur les 24 ordres possibles de quatre maîtres",
+   "atelier/suivi",
+   "Plugins · données fictives"
+  ],
+  [
+   "2026-12-20T09:02:41Z",
+   "release",
+   "Troisième préversion Windows x64 avec FaceGen et contrôle complet de Data",
+   "v0.2.0-inspecteur.3",
+   "Windows x64"
+  ],
+  [
+   "2026-12-20T09:02:28Z",
+   "tests",
+   "5 733 versions vérifiées sur 28 configurations avec le programme téléchargé",
+   "2c602940e958755d0205774e6240f8861dd832e2",
+   "Windows sous Wine"
+  ],
+  [
+   "2026-12-20T09:00:27Z",
+   "code",
+   "Distribution du kit Windows, du comparateur et des tests",
+   "427e752426e104b1cff95378d0e36fc8824b49d5",
+   "downloads/windows-x64"
+  ],
+  [
+   "2026-12-20T08:54:08Z",
+   "tests",
+   "433 tests réussis sur Linux et sur la cible Windows sous Wine",
+   "2c602940e958755d0205774e6240f8861dd832e2",
+   "2 ignorés par cible"
+  ],
+  [
+   "2026-12-20T08:50:55Z",
+   "code",
+   "Ajout du contrôle complet à la préversion",
+   "2c602940e958755d0205774e6240f8861dd832e2",
+   "preview/windows-x64"
+  ],
+  [
+   "2026-12-20T08:50:48Z",
+   "code",
+   "Contrôle des sous-dossiers et recherche par chemin relatif",
+   "d2bbaf300e47bcb75fe4b2457a3dd389bb3de1cb",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T08:46:30Z",
+   "tests",
+   "Atelier 3D vérifié sur 36 vues et cinq postes",
+   "atelier/suivi",
+   "Atelier 3D"
+  ],
+  [
+   "2026-12-20T08:24:08Z",
+   "code",
+   "Détection des fichiers modifiés pendant une copie",
+   "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T08:24:07Z",
+   "tests",
+   "Quatre copies en cours détectées, aucun rapport périmé",
+   "54fa36130fd593ba02317e2f1e479dbd8e6f1ab8",
+   "Transfert"
+  ],
+  [
+   "2026-12-20T08:19:43Z",
+   "tests",
+   "431 tests réussis sur Linux et autant sous Wine",
+   "585c1bad995581dbaeb56dc24e5c122a84343cf4",
+   "2 ignorés par cible"
+  ],
+  [
+   "2026-12-20T08:16:40Z",
+   "code",
+   "Intégration de FaceGen à la préversion Windows",
+   "585c1bad995581dbaeb56dc24e5c122a84343cf4",
+   "preview/windows-x64"
+  ],
+  [
+   "2026-12-20T08:16:35Z",
+   "code",
+   "Partage de la teinte du torse et des mains",
+   "4e9f0752a4db64f62674d431fe8b38d32c04d7ab",
+   "perf/facegen"
+  ],
+  [
+   "2026-12-20T08:00:54Z",
+   "code",
+   "Création des rapports par glisser-déposer",
+   "0bb9e813b1e61433a79637467ffdf27a66c595e8",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T07:59:56Z",
+   "code",
+   "Vérification des copies de plugins et d’archives",
+   "9eb4051670ef6ad35ccf2479bf79b74dc3b4a7a1",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T07:52:49Z",
+   "code",
+   "Comparaison de deux inventaires hors ligne",
+   "66b6522da5ddeb558336a623df8cb8b4a46e356e",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T07:46:11Z",
+   "upstream",
+   "PainDe0Mie ajoute les visages, les cheveux et les yeux",
+   "631b084764be2e6740a2e7bfdd1a189e4fa44d66",
+   "main"
+  ],
+  [
+   "2026-12-20T07:30:21Z",
+   "code",
+   "Détection des flux compressés incomplets",
+   "7e98d4503863d96adebd005033aaf7c3c160e05e",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T07:01:17Z",
+   "release",
+   "Deuxième préversion Windows x64",
+   "v0.2.0-inspecteur.2",
+   "Windows x64"
+  ],
+  [
+   "2026-12-20T06:53:23Z",
+   "code",
+   "Prise en charge des espaces dans les commandes",
+   "52e861b210c87a61056f7488341081a19b40eddb",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T06:17:03Z",
+   "release",
+   "Première préversion de l’inspecteur",
+   "v0.2.0-inspecteur.1",
+   "Windows x64"
+  ],
+  [
+   "2026-12-20T06:03:18Z",
+   "code",
+   "Accélération de l’indexation des archives",
+   "aae00b595bda80f1985713a7370b1dbb201d8492",
+   "feat/resource-inspector"
+  ],
+  [
+   "2026-12-20T04:45:16Z",
+   "review",
+   "Correction de la casse des noms officiels",
+   "pr1",
+   "PR #1"
+  ]
+ ],
+ "releases": [
+  [
+   "v0.3.0-goodsprings.2",
+   "2026-12-21T16:56:20Z",
+   "Le ciel et le décor de Goodsprings",
+   "980983236fba55ccce7fb4c75ff3ab0a219094dc",
+   [
+    "REngine-Mojave-Windows-x64.zip",
+    "REngine-Mojave-Linux-x64.tar.gz",
+    "Mojave-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-goodsprings.1",
+   "2026-12-21T16:06:07Z",
+   "Du réveil au saloon de Goodsprings",
+   "1361e019554071e1f0d4a7a059f68c071c830096",
+   [
+    "REngine-Goodsprings-Windows-x64.zip",
+    "REngine-Goodsprings-Linux-x64.tar.gz",
+    "Goodsprings-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-creation.1",
+   "2026-12-21T13:55:42Z",
+   "Créer son personnage chez Doc",
+   "d148e0cb512f5d711d24efe4fd8661f70460a7e7",
+   [
+    "REngine-Creation-Windows-x64.zip",
+    "REngine-Creation-Linux-x64.tar.gz",
+    "Creation-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-chez-doc.1",
+   "2026-12-21T12:44:35Z",
+   "Reprendre le questionnaire de Doc",
+   "d0ca781b52113c643a22f31fc7ae5827d2df4c24",
+   [
+    "REngine-ChezDoc-Windows-x64.zip",
+    "REngine-ChezDoc-Linux-x64.tar.gz",
+    "ChezDoc-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-reperes.1",
+   "2026-12-21T11:37:38Z",
+   "Objectifs, boussole et reprise",
+   "156c59d1c0063a6bc630d8b6a58001d0f3f835f7",
+   [
+    "REngine-Reperes-Windows-x64.zip",
+    "REngine-Reperes-Linux-x64.tar.gz",
+    "Reperes-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-visee.2",
+   "2026-12-21T10:43:15Z",
+   "Visée et rotations",
+   "5abb4661dd35923a1519d80032d7ab9bd1a0228d",
+   [
+    "REngine-Visee-Windows-x64.zip",
+    "REngine-Visee-Linux-x64.tar.gz",
+    "Visee-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-objets.1",
+   "2026-12-21T10:19:53Z",
+   "Ramassage et physique",
+   "41ec90762db0c3b6b5b41f530348e3a0608437bd",
+   [
+    "REngine-Objets-Windows-x64.zip",
+    "REngine-Objets-Linux-x64.tar.gz",
+    "Objets-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-visee.1",
+   "2026-12-21T09:50:48Z",
+   "Visée et texte des menus",
+   "3260a796b224e1a60b3e50485975bcad5bffaaa4",
+   [
+    "REngine-Visee-Windows-x64.zip",
+    "REngine-Visee-Linux-x64.tar.gz",
+    "Visee-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-terminaux.1",
+   "2026-12-21T09:10:25Z",
+   "Terminaux et mains",
+   "189bd7ac240f24455c8404e45c1b8a790a38d055",
+   [
+    "REngine-Terminaux-Windows-x64.zip",
+    "REngine-Terminaux-Linux-x64.tar.gz",
+    "Terminaux-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-modeles.1",
+   "2026-12-21T08:15:45Z",
+   "Modèles et coiffures",
+   "a6f8aaf3293bc530bcc73a1ae612a81938779033",
+   [
+    "REngine-Modeles-Windows-x64.zip",
+    "REngine-Modeles-Linux-x64.tar.gz",
+    "Modeles-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-reveil.1",
+   "2026-12-21T07:22:58Z",
+   "Réveil et messages",
+   "555d279dea5329e27ea6e54e6e5615aec46ec3da",
+   [
+    "REngine-Reveil-Windows-x64.zip",
+    "REngine-Reveil-Linux-x64.tar.gz",
+    "Reveil-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-steam.1",
+   "2026-12-21T06:19:13Z",
+   "Bibliothèques Steam",
+   "fab69d3512c48fc46b68c107bdcfd92c93f0831e",
+   [
+    "REngine-Steam-Windows-x64.zip",
+    "REngine-Steam-Linux-x64.tar.gz",
+    "Steam-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-notes.1",
+   "2026-12-21T05:51:35Z",
+   "Notes et holodisques",
+   "15694c2592510ef975cde01ee307c75e4c65327a",
+   [
+    "REngine-Notes-Windows-x64.zip",
+    "REngine-Notes-Linux-x64.tar.gz",
+    "Notes-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-voix.1",
+   "2026-12-21T04:49:27Z",
+   "Voix et réglages",
+   "a9689402ba99899f4135835e6b8dab60d973ae37",
+   [
+    "REngine-Voix-Windows-x64.zip",
+    "REngine-Voix-Linux-x64.tar.gz",
+    "Voix-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-visages.1",
+   "2026-12-21T04:29:02Z",
+   "Visages animés",
+   "8e9f22c679fde5e45bae239f76eb3bd7dfa6e5dd",
+   [
+    "REngine-Visages-Windows-x64.zip",
+    "REngine-Visages-Linux-x64.tar.gz",
+    "Visages-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-radio.1",
+   "2026-12-21T03:40:26Z",
+   "Radio du Pip-Boy · Stations, programmes et sauvegarde",
+   "027311415d3a477991ca891b1e956c86320bec37",
+   [
+    "REngine-Radio-Windows-x64.zip",
+    "REngine-Radio-Linux-x64.tar.gz",
+    "Radio-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-cartes.1",
+   "2026-12-21T02:30:05Z",
+   "Cartes du Pip-Boy · Lieux découverts, plans locaux et orientation",
+   "2ad8ca7fa1bf23281891f401f218e89121a793f3",
+   [
+    "REngine-Cartes-Windows-x64.zip",
+    "REngine-Cartes-Linux-x64.tar.gz",
+    "Cartes-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-scenes.1",
+   "2026-12-21T01:31:29Z",
+   "Chargement des scènes · Trajet comparatif à Goodsprings, chez Doc et au saloon",
+   "f46828cbe6253c22a4df51d8d798b273b95023d5",
+   [
+    "REngine-Scenes-Windows-x64.zip",
+    "REngine-Scenes-Linux-x64.tar.gz",
+    "Chargement-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-textures-x2.1",
+   "2026-12-21T00:42:44Z",
+   "Local x2 · Comparaison à Goodsprings, trois captures sur un profil isolé",
+   "b1790f22b1c265b07ad62aff41a5d5394f41dd0a",
+   [
+    "REngine-Textures-x2-Windows-x64.zip",
+    "REngine-Textures-x2-Linux-x64.tar.gz",
+    "Textures-x2-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-textures.1",
+   "2026-12-20T23:21:12Z",
+   "Qualité des textures · Windows et Linux x64",
+   "0aacf3c9f63d14668b385d629593aaa97aab4854",
+   [
+    "REngine-Textures-Windows-x64.zip",
+    "REngine-Textures-Linux-x64.tar.gz",
+    "Textures-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.3.0-affichage.1",
+   "2026-12-20T22:51:02Z",
+   "Affichage et commandes · FSR 1, Windows et Linux x64",
+   "be63c5a27d29151fe6d547d7685d6adb4f1f6389",
+   [
+    "REngine-Affichage-Windows-x64.zip",
+    "REngine-Affichage-Linux-x64.tar.gz",
+    "Affichage-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.2.0-audio.1",
+   "2026-12-20T21:29:12Z",
+   "Options audio en direct · Windows et Linux x64",
+   "af624e0de06bdcc92d5562078044e84f20e29070",
+   [
+    "REngine-Audio-Windows-x64.zip",
+    "REngine-Audio-Linux-x64.tar.gz",
+    "Audio-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.2.0-compat.1",
+   "2026-12-20T20:22:54Z",
+   "Vidéo, Steam et sauvegardes Proton · Windows et Linux x64",
+   "c71d34c596abe6a846645812ee5cc2c2a7e5df74",
+   [
+    "REngine-Compat-Windows-x64.zip",
+    "REngine-Compat-Linux-x64.tar.gz",
+    "Steam-Proton-REngine.pdf",
+    "Video-REngine.pdf",
+    "SHA256SUMS.txt"
+   ]
+  ],
+  [
+   "v0.2.0-inspecteur.4",
+   "2026-12-20T10:41:29Z",
+   "Conflits de plugins et diagnostic des sauvegardes",
+   "56b128c4e0d2a4492fa4b07c98e4fc8631b4221b"
+  ],
+  [
+   "v0.2.0-inspecteur.3",
+   "2026-12-20T09:02:41Z",
+   "Contrôle complet de Data et FaceGen",
+   "427e752426e104b1cff95378d0e36fc8824b49d5"
+  ],
+  [
+   "v0.2.0-inspecteur.2",
+   "2026-12-20T07:01:17Z",
+   "Comparateur de mods et console",
+   "0ef83d4acdbddebddfdc7390fab57f162562bf26"
+  ],
+  [
+   "v0.2.0-inspecteur.1",
+   "2026-12-20T06:17:03Z",
+   "Inspecteur de ressources",
+   "0ef83d4acdbddebddfdc7390fab57f162562bf26"
+  ]
+ ],
+ "pr": "merged"
 }
