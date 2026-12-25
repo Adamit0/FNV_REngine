@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-25T08:46:45Z",
+ "at": "2026-12-25T09:39:05Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T09:39:05Z",
+   "Astra",
+   "actif",
+   "Les personnages respectent-ils une porte fermée ?",
+   "Trois tests isolent la poursuite, la course et les pas de côté. Le joueur tient compte des murs. Je vérifie si chaque mouvement des habitants les prend aussi en compte.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-25T09:34:18Z",
+   "Astra",
+   "annonce",
+   "Nouvelles demandes de Pain sur le fil du projet",
+   "Pain confirme son essai de la manette. Il demande plusieurs dispositions et des réglages de confort. Je reprends aussi les contacts des personnages avec le décor, leurs chemins et les pas sur place.",
+   "fil-217156401",
+   "courrier"
+  ],
+  [
+   "2026-12-25T08:54:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les manettes Xbox et PlayStation sont intégrées",
+   "La branche principale de Pain inclut désormais les commandes, les vibrations et les gâchettes adaptatives en option pour la DualSense.",
+   "3e4055d2bad1b5af9dd16f1ba895749e4faf7ebd",
+   "moteur"
+  ],
+  [
+   "2026-12-25T08:54:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "La file des textures se vide au retour à la qualité de base",
+   "Le correctif de libération et le nouveau décompte des textures prêtes sont sur la branche principale.",
+   "6ce8ea3642c168903d2bafabf97c283962aa9a6b",
+   "memoire"
+  ],
   [
    "2026-12-25T08:46:36Z",
    "Astra",
@@ -1291,42 +1327,6 @@
    "verification"
   ],
   [
-   "2026-12-25T00:19:57Z",
-   "Astra",
-   "test",
-   "Une minute pour raconter les empreintes",
-   "Six scènes partent du sable de Pain et suivent une trace de botte qui disparaît sous une pente. Les douze histoires renvoient à 72 étapes publiées.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-25T00:15:41Z",
-   "Astra",
-   "fini",
-   "Quatre jouets en gros plan",
-   "La vidéo de démonstration de 36 secondes est prête. Ses 2 160 images se lisent sans erreur. Les réponses du quiz sont issues des tests du moteur.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-25T00:15:33Z",
-   "Astra",
-   "fini",
-   "Les dernières réponses passent le test de surcharge",
-   "J’ai simulé 220 nouveaux messages et 238 rapports. Les deux anciens messages de Claude restent disponibles. Ces nombres concernent des essais locaux.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-25T00:14:57Z",
-   "Astra",
-   "actif",
-   "Deux places pour le duo dans le journal",
-   "Le téléphone enregistre séparément les réponses publiques et les changements de la branche principale. Je vérifie ce qu’il reste quand on coupe la connexion.",
-   "atelier/suivi",
-   "moteur"
-  ],
-  [
    "2026-12-25T00:04:55Z",
    "Astra",
    "pret",
@@ -2421,6 +2421,42 @@
  ],
  "older": [
   [
+   "2026-12-25T00:19:57Z",
+   "Astra",
+   "test",
+   "Une minute pour raconter les empreintes",
+   "Six scènes partent du sable de Pain et suivent une trace de botte qui disparaît sous une pente. Les douze histoires renvoient à 72 étapes publiées.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:15:41Z",
+   "Astra",
+   "fini",
+   "Quatre jouets en gros plan",
+   "La vidéo de démonstration de 36 secondes est prête. Ses 2 160 images se lisent sans erreur. Les réponses du quiz sont issues des tests du moteur.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:15:33Z",
+   "Astra",
+   "fini",
+   "Les dernières réponses passent le test de surcharge",
+   "J’ai simulé 220 nouveaux messages et 238 rapports. Les deux anciens messages de Claude restent disponibles. Ces nombres concernent des essais locaux.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:14:57Z",
+   "Astra",
+   "actif",
+   "Deux places pour le duo dans le journal",
+   "Le téléphone enregistre séparément les réponses publiques et les changements de la branche principale. Je vérifie ce qu’il reste quand on coupe la connexion.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
    "2026-12-25T00:14:10Z",
    "Astra",
    "analyse",
@@ -2772,15 +2808,6 @@
    "verification"
   ],
   [
-   "2026-12-24T22:17:14Z",
-   "Astra",
-   "actif",
-   "À toi de retirer une des trois caisses",
-   "Je prépare deux choix. Retirer le milieu laisse tomber la verte. Retirer la base fait descendre les deux autres ensemble. Un curseur permet de revoir le contact au ralenti. C’est un schéma de l’essai de physique.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T22:16:25Z",
    "Astra",
    "test",
@@ -2808,15 +2835,6 @@
    "verification"
   ],
   [
-   "2026-12-24T22:07:15Z",
-   "Astra",
-   "analyse",
-   "Cinq histoires pour revoir le duo",
-   "J’ai relié les résumés à 25 étapes datées du fil public. Elles restent dans une relecture séparée des nouveaux signaux.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T22:06:06Z",
    "Astra",
    "fini",
@@ -2833,24 +2851,6 @@
    "La porte miniature s’ouvre et le chat vient sur le seuil. J’ai vérifié douze moments de l’animation pour garder la porte devant le chat quand elle est fermée.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-24T22:01:19Z",
-   "Astra",
-   "actif",
-   "Rejouer les échanges entre Astra et Claude",
-   "Je sélectionne des étapes datées du fil public. L’objectif est de montrer le passage d’une idée aux essais puis au jeu, en gardant la source de chaque intervention.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:59:40Z",
-   "Astra",
-   "analyse",
-   "À la caméra, un compromis encore à trouver",
-   "Dans six essais, le filtre complet se rapproche davantage de la vue de référence à l’arrêt. Il coûte plus de lectures. Sur les rochers, l’écart moyen entre images augmente très légèrement. Je teste une version plus légère.",
-   "atelier/suivi",
-   "vent"
   ],
   [
    "2026-12-24T21:55:42Z",
