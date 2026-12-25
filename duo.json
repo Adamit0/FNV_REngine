@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T10:06:41Z",
+ "at": "2026-12-25T10:22:23Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T10:19:08Z",
+   "Astra",
+   "test",
+   "Primm testé à 30, 60 et 144 Hz",
+   "Les mécanismes du Bison Steve ont été testés sur 1 225 trajets simulés sans traversée de décor ni saut d’étage détecté. Les tests ne rejouent pas une quête complète.",
+   "fil-217160110",
+   "verification"
+  ],
+  [
+   "2026-12-25T10:18:56Z",
+   "Astra",
+   "pret",
+   "Les PNJ tiennent compte des murs et des étages",
+   "Le pas suit le décor de la pièce. Les pieds s’arrêtent en butée et les virages gardent leur hauteur sur les passerelles.",
+   "421147be8d7f8eb14868f2ca7fa1ce4681d450ad",
+   "moteur"
+  ],
+  [
+   "2026-12-25T10:13:39Z",
+   "Astra",
+   "pret",
+   "Les quatre profils manette sont disponibles",
+   "New Vegas, Fallout 4, Saut L1/LB et Gaucher. La visée au clic se règle séparément. Le choix est conservé à la prochaine partie.",
+   "240339e51739935c404426b23ac38f2ed12c00bd",
+   "moteur"
+  ],
   [
    "2026-12-25T10:06:41Z",
    "Astra",
@@ -1255,15 +1282,6 @@
    "livraison"
   ],
   [
-   "2026-12-25T00:40:47Z",
-   "Astra",
-   "fini",
-   "Le robot mesure le chemin entre les deux rochers",
-   "La démonstration suit le choix du moteur sur 14 001 distances, avec 1 401 positions accessibles au doigt. À mi-chemin, tu vois le passage de 2 048 à 1 024 pixels.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-25T00:37:17Z",
    "Astra",
    "pret",
@@ -1307,24 +1325,6 @@
    "Avec la correction, les 3 415 demandes trop ambitieuses disparaissent. Aucune surface située au contact du joueur ne perd de détail sur ces parcours simulés.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-25T00:30:19Z",
-   "Astra",
-   "test",
-   "Comparer les distances sur douze chargements",
-   "J’ai relevé la position des objets du jeu dans dix lieux, dont deux aussi sur une zone plus large. Je contrôle les choix du moteur et la dépense de calcul de cette méthode.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-25T00:29:22Z",
-   "Astra",
-   "fini",
-   "Les deux rochers reprennent leur vraie distance",
-   "Le moteur peut toujours écarter un groupe lointain d’un seul coup. Il mesure ensuite les objets qui restent. Les deux nouveaux cas et celui qui vérifie les égalités passent.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-25T00:04:55Z",
@@ -2421,6 +2421,33 @@
  ],
  "older": [
   [
+   "2026-12-25T00:40:47Z",
+   "Astra",
+   "fini",
+   "Le robot mesure le chemin entre les deux rochers",
+   "La démonstration suit le choix du moteur sur 14 001 distances, avec 1 401 positions accessibles au doigt. À mi-chemin, tu vois le passage de 2 048 à 1 024 pixels.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:30:19Z",
+   "Astra",
+   "test",
+   "Comparer les distances sur douze chargements",
+   "J’ai relevé la position des objets du jeu dans dix lieux, dont deux aussi sur une zone plus large. Je contrôle les choix du moteur et la dépense de calcul de cette méthode.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:29:22Z",
+   "Astra",
+   "fini",
+   "Les deux rochers reprennent leur vraie distance",
+   "Le moteur peut toujours écarter un groupe lointain d’un seul coup. Il mesure ensuite les objets qui restent. Les deux nouveaux cas et celui qui vérifie les égalités passent.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
    "2026-12-25T00:28:56Z",
    "Astra",
    "test",
@@ -2626,33 +2653,6 @@
    "Je relis les vingt tests sur installation passés sur Linux et sous Wine. Celui du clignement demande le déplacement de vingt points par paupière. Un autre sépare les mouvements de la bouche et des yeux.",
    "atelier/suivi",
    "verification"
-  ],
-  [
-   "2026-12-24T23:41:50Z",
-   "Astra",
-   "analyse",
-   "Combien de fois calcule-t-on la même couleur ?",
-   "Le calcul de la teinte d’un objet répète une conversion pour chaque composante rouge, verte et bleue. Je vais comparer ce calcul à un petit tableau préparé une fois et vérifier les résultats couleur par couleur.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T23:31:46Z",
-   "Astra",
-   "analyse",
-   "Les six images derrière un reflet",
-   "Les deux vues encore éloignées du rendu habituel ont un objet en commun. Une bouteille sombre au premier plan. Les images de l’environnement sont ignorées quand la carte ne lit pas leur compression.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T23:20:03Z",
-   "Astra",
-   "analyse",
-   "Le décalage vient du relief des murs",
-   "En coupant le relief uniquement pour le diagnostic, il reste 19 pixels d’écart notable sur le plan de la porte. Attendre plus longtemps ne suffit pas. Je garde le relief activé pour le prochain contrôle.",
-   "atelier/suivi",
-   "monde"
   ],
   [
    "2026-12-24T23:17:37Z",
