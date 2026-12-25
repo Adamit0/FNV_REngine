@@ -14,15 +14,41 @@ pub struct Controls {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gamepad {
+    pub layout: Layout,
+    pub toggle_aim: bool,
     pub speed: f32,
     pub dead_zone: f32,
     pub rumble: f32,
     pub adaptive: bool,
 }
 
+/// Disposition des boutons en jeu. Les choix du menu restent accessibles avec les mêmes touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Vegas,
+    Fallout4,
+    Jumper,
+    Southpaw,
+}
+
+impl Layout {
+    pub const ALL: [Self; 4] = [Self::Vegas, Self::Fallout4, Self::Jumper, Self::Southpaw];
+
+    pub fn adjust(&mut self, step: Option<i32>) {
+        let index = *self as usize;
+        let n = Self::ALL.len();
+        *self = Self::ALL[match step {
+            Some(s) if s < 0 => index.saturating_sub(1),
+            Some(_) => (index + 1).min(n - 1),
+            None => (index + 1) % n,
+        }];
+    }
+}
+
 impl Default for Gamepad {
     fn default() -> Self {
-        Self { speed: 0.5, dead_zone: 0.15, rumble: 0.6, adaptive: false }
+        Self { layout: Layout::Vegas, toggle_aim: false, speed: 0.5, dead_zone: 0.15, rumble: 0.6, adaptive: false }
     }
 }
 
@@ -70,6 +96,14 @@ impl Settings for Controls {
         mouse.pad.speed = gauge("fPadSpeed", mouse.pad.speed, 1.0);
         mouse.pad.dead_zone = gauge("fPadDeadZone", mouse.pad.dead_zone, 0.5);
         mouse.pad.rumble = gauge("fPadRumble", mouse.pad.rumble, 1.0);
+        if let Some(layout) = ini.get(Self::SECTION, "iPadLayout").and_then(|s| s.parse::<usize>().ok()).and_then(|i| Layout::ALL.get(i)) {
+            mouse.pad.layout = *layout;
+        }
+        match ini.get(Self::SECTION, "bPadToggleAim") {
+            Some("0") => mouse.pad.toggle_aim = false,
+            Some("1") => mouse.pad.toggle_aim = true,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bPadAdaptiveTriggers") {
             Some("0") => mouse.pad.adaptive = false,
             Some("1") => mouse.pad.adaptive = true,
@@ -82,6 +116,8 @@ impl Settings for Controls {
         vec![
             ("fMouseSensitivity", self.sensitivity.to_string()),
             ("bInvertYValues", u8::from(self.invert_y).to_string()),
+            ("iPadLayout", (self.pad.layout as usize).to_string()),
+            ("bPadToggleAim", u8::from(self.pad.toggle_aim).to_string()),
             ("fPadSpeed", self.pad.speed.to_string()),
             ("fPadDeadZone", self.pad.dead_zone.to_string()),
             ("fPadRumble", self.pad.rumble.to_string()),
@@ -136,11 +172,28 @@ mod tests {
         let ini = "[Controls]\nfPadSpeed=NaN\nfPadRumble=-1\nfPadDeadZone=1\nbPadAdaptiveTriggers=2";
         let values = personal(ini, base);
         assert_eq!(values.pad, Gamepad { dead_zone: 0.5, rumble: 0.0, ..base.pad });
-        let pad = Gamepad { speed: 0.3, dead_zone: 0.25, rumble: 0.85, adaptive: true };
+        let pad = Gamepad { speed: 0.3, dead_zone: 0.25, rumble: 0.85, adaptive: true, ..base.pad };
         let saved = updated("[Controls]\nfVendor=17\n", Controls { pad, ..base });
         assert!(saved.contains("fVendor=17"));
         assert_eq!(personal(&saved, base).pad, pad);
         assert_eq!(values.motion(1.0, -1.0), (1.0, -1.0));
+    }
+
+    #[test]
+    fn old_profiles_keep_their_bindings_and_each_layout_survives_a_restart() {
+        let mut settings = Controls::default();
+        assert_eq!(settings.pad.layout, Layout::Vegas);
+        assert!(!settings.pad.toggle_aim);
+        for layout in Layout::ALL {
+            settings.pad.layout = layout;
+            settings.pad.toggle_aim = true;
+            let saved = updated("[Controls]\nfVendor=17\n", settings);
+            assert_eq!(personal(&saved, Controls::default()), settings);
+            for value in ["4", "99", "-1", "x"] {
+                let ini = format!("[Controls]\niPadLayout={value}\nbPadToggleAim={value}");
+                assert_eq!(personal(&ini, settings), settings);
+            }
+        }
     }
 
     #[test]
