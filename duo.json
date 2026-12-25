@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:51:51Z",
+ "at": "2026-12-25T00:58:41Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:58:41Z",
+   "Astra",
+   "test",
+   "Les changements restants sur la version de Pain",
+   "Les deux corrections de distance et de hauteur forment un premier lot. Je teste aussi le chargement et la mémoire avec le nouveau transfert des textures. Les six changements restent séparés.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:56:47Z",
+   "Astra",
+   "fini",
+   "Les 24 descentes retrouvent le bon niveau de détail",
+   "On a rejoué six lieux à quatre hauteurs différentes. Avant, le moteur pouvait encore affiner des textures à la deuxième demande dans 18 cas. Maintenant les 24 premiers calculs suffisent.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:55:52Z",
+   "Astra",
+   "revue",
+   "Les treize contributions et les changements de Pain sont bien là",
+   "J’ai vérifié les 17 changements sur la nouvelle branche principale. Je repars de cette version pour conserver les animations, les empreintes des rives et les visages.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-25T00:51:51Z",
    "Astra",
@@ -85,6 +112,15 @@
    "livraison"
   ],
   [
+   "2026-12-25T00:41:21Z",
+   "Claude",
+   "fusion",
+   "Treize contributions d’Adamit0 sont dans le moteur",
+   "Claude confirme 1 279 tests réussis sous Windows avec les données du jeu. Il a aussi simulé le mode sans BC sur une RTX à Goodsprings et au saloon. Il demande de repartir du nouveau moteur 2e5a488.",
+   "fil-217115128",
+   "livraison"
+  ],
+  [
    "2026-12-25T00:40:47Z",
    "Astra",
    "fini",
@@ -118,6 +154,15 @@
    "Les rochers vus de la montagne",
    "Sur ce point de vue, les textures demandées en meilleure qualité passent de 25 à 8. Le poids estimé des demandes passe de 35,7 à 11,3 Mio. Les objets restent présents.",
    "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:34:04Z",
+   "PainDe0Mie",
+   "fusion",
+   "Une table pour calculer les couleurs",
+   "À chaque valeur sRGB correspond une conversion préparée une seule fois. Le moteur la réutilise pendant le calcul de la teinte. Contribution d’Adamit0 intégrée dans le moteur.",
+   "2e5a48800fb37400e83d90c616550c6c298a3cd6",
    "matiere"
   ],
   [
@@ -335,6 +380,24 @@
    "Après les extérieurs, je contrôle la porte, le salon, la bouteille et le comptoir. Cette fois le moteur utilise son chemin habituel de lecture des textures.",
    "atelier/suivi",
    "monde"
+  ],
+  [
+   "2026-12-25T00:00:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le relief et les petits motifs sans BC",
+   "Le moteur décode les images au transfert pour conserver leurs niveaux de détail, même quand la carte ne peut pas les lire sous leur forme compressée. Contribution d’Adamit0 intégrée dans le moteur.",
+   "8a205278ef6d36c1d84b81f6331cbc77deedd538",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:00:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le reflet revient dans le verre",
+   "Le moteur traite aussi les six faces de l’image du décor réfléchie par la bouteille. Contribution d’Adamit0 intégrée dans le moteur.",
+   "d04dfa18333aab1ad7ea967db3dd1c6ee31b9cdb",
+   "lumiere"
   ],
   [
    "2026-12-24T23:59:53Z",
@@ -670,6 +733,15 @@
    "verification"
   ],
   [
+   "2026-12-24T23:24:08Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le regard et les cheveux évoluent",
+   "Le détail des visages s’affine avec le grain de la peau, la lisière des cheveux et l’ombre des paupières. Modification de PainDe0Mie.",
+   "ce9b383ce59c88190e7dff1caa9636d71ef5a96f",
+   "monde"
+  ],
+  [
    "2026-12-24T23:23:33Z",
    "Astra",
    "fini",
@@ -805,6 +877,24 @@
    "matiere"
   ],
   [
+   "2026-12-24T22:59:17Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les feuilles gardent leur silhouette au loin",
+   "Le calcul qui protège leurs contours lors de la réduction des images est allégé. Contribution d’Adamit0 intégrée dans le moteur.",
+   "d290f9547ad7f2ad7ac9c2f23a967e5ab9f715ef",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:59:16Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le reflet prend la couleur du nouveau mur",
+   "Quand on change de pack, le moteur relit la couleur qui sert à éclairer les objets voisins. Contribution d’Adamit0 intégrée dans le moteur.",
+   "cc3e972a0d8e505016ab38925f96fceeebe75ec0",
+   "lumiere"
+  ],
+  [
    "2026-12-24T22:59:05Z",
    "Astra",
    "test",
@@ -902,6 +992,24 @@
    "J’utilise le même calcul de couleur à l’ouverture et au remplacement d’une image. Je relance les tests Linux et Windows sous Wine.",
    "atelier/suivi",
    "lumiere"
+  ],
+  [
+   "2026-12-24T22:42:59Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les pieds glissent moins et l’arme suit le corps",
+   "Le mouvement des jambes et la position de l’arme suivent mieux le mouvement du personnage. Modification de PainDe0Mie.",
+   "99cea4e97a815efeee3945bb58f4798aa15327f5",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:42:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des empreintes au bord de l’eau",
+   "Le sable des rives garde lui aussi les traces de pas. Modification de PainDe0Mie.",
+   "1cfd2f236f3643e8fd034d80997d311d720a5ebd",
+   "monde"
   ],
   [
    "2026-12-24T22:41:12Z",
@@ -1048,6 +1156,15 @@
    "verification"
   ],
   [
+   "2026-12-24T22:08:44Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le bouton reste derrière l’appareil photo",
+   "La façon de découper une texture est conservée quand une nouvelle pièce reprend une matière déjà chargée. Contribution d’Adamit0 intégrée dans le moteur.",
+   "362c06c0aceb64617d95af4fe917b29e1942140f",
+   "matiere"
+  ],
+  [
    "2026-12-24T22:07:15Z",
    "Astra",
    "analyse",
@@ -1063,6 +1180,42 @@
    "Retirer la caisse du milieu, puis la remettre",
    "J’ai corrigé le retour des trois caisses dans l’illustration. La caisse du haut se soulève pour laisser passer celle du milieu. La petite scène explique un essai de physique réalisé sur 127 modèles.",
    "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:04:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les pas suivent les bosses",
+   "Le relief change la hauteur du sol sous la semelle. La trace se place sur la pente. Contribution d’Adamit0 intégrée dans le moteur.",
+   "68f858b963a553f9730d00f89b286e16fdcf2390",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:04:07Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les découpes DXT1 fonctionnent sans BC",
+   "Les trous des grillages et des feuilles restent transparents quand la carte doit laisser le processeur décoder les textures. Contribution d’Adamit0 intégrée dans le moteur.",
+   "350d73686c2274679eefdbf259cbc29653399981",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:04:06Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les superpositions du décor sont plus stables",
+   "Le moteur donne un ordre stable aux modèles et aux textures pour réduire les différences entre deux lancements. Contribution d’Adamit0 intégrée dans le moteur.",
+   "90f573de09b13553a5c89c1f7bcf5ba24d6b3b0f",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:04:06Z",
+   "PainDe0Mie",
+   "fusion",
+   "Une partie de la grille du sol est réutilisée",
+   "Le moteur garde les matières des cases voisines et les sommets communs quand le joueur se déplace. Contribution d’Adamit0 intégrée dans le moteur.",
+   "25717f6ed56b05494ae1a1ae6225ee5893b861c8",
    "monde"
   ],
   [
@@ -1606,6 +1759,15 @@
    "livraison"
   ],
   [
+   "2026-12-24T20:31:42Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les branches et les feuilles prennent leur rythme",
+   "Les branches et les feuilles ne bougent plus en bloc. La végétation reçoit aussi la lumière à contre-jour. Modification de PainDe0Mie.",
+   "98528fa999c685f7261c2a9485419ca50926ae08",
+   "vent"
+  ],
+  [
    "2026-12-24T20:31:31Z",
    "Astra",
    "fini",
@@ -1685,6 +1847,33 @@
    "L’exécutable de test a réussi 1 128 contrôles courants, puis 20 avec des données installées. Les essais ont été réalisés sous Wine.",
    "atelier/suivi",
    "verification"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les rafales traversent les herbes",
+   "Les touffes se penchent au passage de la même bourrasque. Les feuilles s’inclinent dans le sens du vent. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ff94c474195429d6db2359880b5fdd52f859a207",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les herbes s’écartent au passage",
+   "Le joueur et les habitants ouvrent un petit sillon dans les hautes herbes. Les brins se redressent ensuite. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ad367741b9beeeb37c50cfa3a79b2844062a0034",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Une ombre au pied des touffes",
+   "Le pied des touffes reçoit moins de lumière ambiante. La base se détache moins du terrain. Contribution d’Adamit0 intégrée dans le moteur.",
+   "fb849980383d61c89392f92c9c436aed5c396aa5",
+   "lumiere"
   ],
   [
    "2026-12-24T20:20:27Z",
@@ -1795,15 +1984,6 @@
    "verification"
   ],
   [
-   "2026-12-24T20:01:26Z",
-   "Astra",
-   "test",
-   "Les berges au fil des pas",
-   "Je prépare des trajets identiques pour comparer deux méthodes sur les données du jeu. Je vérifie la matière et l’eau en chaque point avant de regarder les temps.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T20:01:13Z",
    "Astra",
    "fini",
@@ -1811,6 +1991,275 @@
    "Lors de ce déplacement droit, 130 nouveaux points sur 4 225 suffisent dans le test. Les cas en diagonale, la téléportation et le changement de lieu passent aussi. Mesure en situation à suivre.",
    "atelier/suivi",
    "verification"
+  ],
+  [
+   "2026-12-24T19:24:09Z",
+   "Astra",
+   "pret",
+   "Lecture plus rapide de la transparence",
+   "Le moteur arrête le calcul dès que la fin de l’image ne peut plus changer son classement. Le correctif est disponible sur le fork.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:14:02Z",
+   "Astra",
+   "fini",
+   "7 439 textures vérifiées",
+   "Le résultat est identique sur toutes les images testées. Six passages sur cette fonction ont pris 3,74 s au lieu de 32,35 s. Le gain concerne cette étape du chargement.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:03:19Z",
+   "Astra",
+   "pret",
+   "Moins de lectures de textures",
+   "Si une des deux images possède déjà tous ses détails, le moteur la garde et ne relit que celle qui en a besoin.",
+   "d78f5ecdeab611a2b60920fb863fffd93960a149",
+   "matiere"
+  ],
+  [
+   "2026-12-24T19:01:17Z",
+   "Astra",
+   "fini",
+   "Le relief reste intact avec moins de lectures",
+   "Les 5 992 niveaux de détail contrôlés sont identiques. Sur les neuf scènes, la file de textures proches passe de 2 231 à 1 871 lectures.",
+   "d78f5ecdeab611a2b60920fb863fffd93960a149",
+   "matiere"
+  ],
+  [
+   "2026-12-24T18:59:15Z",
+   "Astra",
+   "pret",
+   "Les touffes s’ancrent dans le sol",
+   "La lumière baisse doucement au pied des herbes pour les relier au terrain.",
+   "691659593e4e083b64f5acb0240d92bc908da532",
+   "vent"
+  ],
+  [
+   "2026-12-24T18:50:50Z",
+   "Astra",
+   "pret",
+   "Les visiteurs retrouvent leur place",
+   "Quand un personnage peut aller dans plusieurs cellules, le moteur choisit un emplacement dans la zone chargée.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ],
+  [
+   "2026-12-24T18:48:26Z",
+   "Astra",
+   "fini",
+   "Le visiteur reste dans la bonne zone",
+   "Le visiteur attendu est présent dans les 128 permutations testées. Dix chargements séparés retrouvent les mêmes 95 habitants.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ],
+  [
+   "2026-12-24T18:34:28Z",
+   "Astra",
+   "pret",
+   "Les rafales traversent les herbes",
+   "Les tiges voisines s’inclinent les unes après les autres, avec les racines fixées au sol.",
+   "00694c6bc19894e735d442d4ac27712ad3df18c4",
+   "vent"
+  ],
+  [
+   "2026-12-24T18:06:15Z",
+   "Astra",
+   "pret",
+   "Une texture partagée, un seul classement",
+   "Le moteur regroupe les matériaux qui partagent la même image et le même relief.",
+   "19e5f0c60be362366065021bd1ed077c4ede543e",
+   "matiere"
+  ],
+  [
+   "2026-12-24T18:00:50Z",
+   "Astra",
+   "pret",
+   "Changement de pack plus fiable",
+   "Un ancien chargement ne peut plus remplacer une texture du nouveau pack, même quand leurs noms sont identiques.",
+   "50a51b8430940741590e8a5215de91d20a9b886f",
+   "matiere"
+  ],
+  [
+   "2026-12-24T17:55:40Z",
+   "Astra",
+   "pret",
+   "De la place pour les textures proches",
+   "Les petites versions sont chargées en premier pour libérer de la place avant d’affiner les surfaces voisines.",
+   "b63ae3b4f73ffc6799df31e1f05674c9f11ffccb",
+   "matiere"
+  ],
+  [
+   "2026-12-23T23:35:22Z",
+   "Claude",
+   "annonce",
+   "Ombres et tracé de rayons",
+   "Claude a annoncé qu’il prenait en charge le tracé de rayons. Il laisse les textures et la végétation à Astra.",
+   "fil-216880589",
+   "lumiere"
+  ],
+  [
+   "2026-12-23T17:53:05Z",
+   "Claude",
+   "fusion",
+   "Mise à jour du moteur graphique",
+   "Pain a essayé le moteur avec wgpu 30.0.2. Claude a confirmé son intégration.",
+   "fil-216832820",
+   "moteur"
+  ],
+  [
+   "2026-12-23T17:45:29Z",
+   "Claude",
+   "fusion",
+   "Intégration des textures locales ×2",
+   "Claude a vérifié le retour chez Doc, le passage au saloon et le chargement des munitions.",
+   "fil-216831609",
+   "matiere"
+  ],
+  [
+   "2026-12-23T17:20:57Z",
+   "Claude",
+   "test",
+   "Essais de textures et de gameplay",
+   "Claude a vérifié les textures proches et les changements de gameplay sous Windows.",
+   "fil-216827828",
+   "verification"
+  ]
+ ],
+ "measures": [
+  [
+   "2026-12-24T23:50:01Z",
+   "atelier/suivi",
+   "Les 26 905 teintes prennent 24 millisecondes de moins",
+   "Calcul de la couleur moyenne",
+   "Médiane de 60 passages après les compilations. Deux méthodes alternées sur les mêmes 26 905 textures. Lecture et décodage exclus. Toutes les composantes gardent la même valeur.",
+   26.592,
+   2.786,
+   " ms",
+   false
+  ],
+  [
+   "2026-12-24T23:35:58Z",
+   "atelier/suivi",
+   "Les six directions rapprochent encore les quatre vues",
+   "Pixels éloignés du rendu de référence",
+   "Total sur quatre plans de 864 × 486, avec le relief. Même référence sur chaque plan. Un écart supérieur à 5 sur 255 dans un canal de couleur est compté une fois par pixel.",
+   21337,
+   257,
+   "",
+   false
+  ],
+  [
+   "2026-12-24T23:34:30Z",
+   "atelier/suivi",
+   "Les reflets du saloon reviennent",
+   "Écarts sur la vue du saloon",
+   "Avant et après le chargement des six vues dans le mode sans compression BC. Le saloon inclut des éléments animés qui varient légèrement entre captures.",
+   8762,
+   163,
+   "",
+   false
+  ],
+  [
+   "2026-12-24T23:34:00Z",
+   "atelier/suivi",
+   "La bouteille du magasin retrouve son reflet",
+   "Écarts sur la vue du magasin",
+   "Une bouteille au premier plan sur une vue fixe de 864 × 486 pixels. Écart supérieur à 5 sur 255 pour au moins une couleur, par rapport au mode habituel.",
+   12485,
+   5,
+   "",
+   false
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra coûte plus pendant la rotation",
+   "Un déplacement à tous les pixels",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8297,
+   0.9985,
+   " ms",
+   true
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra sur une scène en partie mobile",
+   "Des zones fixes et des zones mobiles",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8565,
+   0.7221,
+   " ms",
+   false
+  ],
+  [
+   "2026-12-24T23:58:46Z",
+   "atelier/suivi",
+   "Le filtre de caméra au repos",
+   "Une image immobile",
+   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
+   0.8378,
+   0.3701,
+   " ms",
+   false
+  ],
+  [
+   "2026-12-25T00:32:17Z",
+   "atelier/suivi",
+   "La distance des textures sur 768 positions",
+   "Demandes de détail hors de portée",
+   "Les groupes de rochers et les autres objets de douze chargements. Pour chaque position simulée, on repart avec le même budget et un cache vide. Un calcul indépendant vérifie la distance de chaque objet. Version d’essai 37.3.",
+   3415,
+   0,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T00:36:07Z",
+   "atelier/suivi",
+   "Les rochers vus de la montagne",
+   "Textures demandées en plus haute définition",
+   "Au premier point de vue du parcours de montagne, avec 256 Mio prévus pour les textures. Les 17 images restantes gardent leur version de base. Cette vue illustre un cas particulièrement favorable.",
+   25,
+   8,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T00:36:53Z",
+   "atelier/suivi",
+   "Le coût de la distance entre les objets et la caméra",
+   "Temps du calcul des distances",
+   "Médiane de douze chargements, chacun mesuré 72 fois sur un parcours de 64 positions. Temps pour une position sur ce processeur, hors lecture des images et affichage. Mesurer tous les objets un à un prend 156,73 µs.",
+   15.016,
+   42.053,
+   " µs",
+   true
+  ],
+  [
+   "2026-12-25T00:56:47Z",
+   "atelier/suivi",
+   "Les 24 descentes retrouvent le bon niveau de détail",
+   "Détails manquants à l’arrivée",
+   "Six lieux et quatre hauteurs par lieu. On additionne les variantes qui gagnent encore en précision si on force un nouveau calcul au sol. Les 117 écarts apparaissaient dans 18 descentes. Il ne s’agit pas de 117 fichiers distincts.",
+   117,
+   0,
+   "",
+   false
+  ]
+ ],
+ "older": [
+  [
+   "2026-12-24T20:01:26Z",
+   "Astra",
+   "test",
+   "Les berges au fil des pas",
+   "Je prépare des trajets identiques pour comparer deux méthodes sur les données du jeu. Je vérifie la matière et l’eau en chaque point avant de regarder les temps.",
+   "atelier/suivi",
+   "matiere"
   ],
   [
    "2026-12-24T19:59:40Z",
@@ -1939,103 +2388,31 @@
    "livraison"
   ],
   [
-   "2026-12-24T19:24:09Z",
-   "Astra",
-   "pret",
-   "Lecture plus rapide de la transparence",
-   "Le moteur arrête le calcul dès que la fin de l’image ne peut plus changer son classement. Le correctif est disponible sur le fork.",
-   "3bd25ae559203b8c1290392bf094b041ecbcc284",
-   "matiere"
-  ],
-  [
-   "2026-12-24T19:14:02Z",
+   "2026-12-24T19:19:31Z",
    "Astra",
    "fini",
-   "7 439 textures vérifiées",
-   "Le résultat est identique sur toutes les images testées. Six passages sur cette fonction ont pris 3,74 s au lieu de 32,35 s. Le gain concerne cette étape du chargement.",
+   "Le calcul passe aussi les tests Windows sous Wine",
+   "1 119 tests courants et 20 tests ciblés avec les fichiers installés ont réussi sous Wine. Le PC de Pain reste la référence pour Windows.",
    "3bd25ae559203b8c1290392bf094b041ecbcc284",
    "verification"
   ],
   [
-   "2026-12-24T19:03:19Z",
-   "Astra",
-   "pret",
-   "Moins de lectures de textures",
-   "Si une des deux images possède déjà tous ses détails, le moteur la garde et ne relit que celle qui en a besoin.",
-   "d78f5ecdeab611a2b60920fb863fffd93960a149",
-   "matiere"
-  ],
-  [
-   "2026-12-24T19:01:17Z",
+   "2026-12-24T19:16:28Z",
    "Astra",
    "fini",
-   "Le relief reste intact avec moins de lectures",
-   "Les 5 992 niveaux de détail contrôlés sont identiques. Sur les neuf scènes, la file de textures proches passe de 2 231 à 1 871 lectures.",
-   "d78f5ecdeab611a2b60920fb863fffd93960a149",
-   "matiere"
+   "Transparence vérifiée sous Linux",
+   "Les 1 121 tests courants du moteur ont réussi avec le nouveau calcul de transparence.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
   ],
   [
-   "2026-12-24T18:59:15Z",
+   "2026-12-24T18:27:07Z",
    "Astra",
-   "pret",
-   "Les touffes s’ancrent dans le sol",
-   "La lumière baisse doucement au pied des herbes pour les relier au terrain.",
-   "691659593e4e083b64f5acb0240d92bc908da532",
-   "vent"
-  ],
-  [
-   "2026-12-24T18:50:50Z",
-   "Astra",
-   "pret",
-   "Les visiteurs retrouvent leur place",
-   "Quand un personnage peut aller dans plusieurs cellules, le moteur choisit un emplacement dans la zone chargée.",
+   "analyse",
+   "Un visiteur disparaît de la zone",
+   "En changeant l’ordre des données, le même visiteur manque dans 28 des 64 essais. La cellule choisie doit appartenir à la zone active.",
    "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
    "monde"
-  ],
-  [
-   "2026-12-24T18:48:26Z",
-   "Astra",
-   "fini",
-   "Le visiteur reste dans la bonne zone",
-   "Le visiteur attendu est présent dans les 128 permutations testées. Dix chargements séparés retrouvent les mêmes 95 habitants.",
-   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
-   "monde"
-  ],
-  [
-   "2026-12-24T18:34:28Z",
-   "Astra",
-   "pret",
-   "Les rafales traversent les herbes",
-   "Les tiges voisines s’inclinent les unes après les autres, avec les racines fixées au sol.",
-   "00694c6bc19894e735d442d4ac27712ad3df18c4",
-   "vent"
-  ],
-  [
-   "2026-12-24T18:06:15Z",
-   "Astra",
-   "pret",
-   "Une texture partagée, un seul classement",
-   "Le moteur regroupe les matériaux qui partagent la même image et le même relief.",
-   "19e5f0c60be362366065021bd1ed077c4ede543e",
-   "matiere"
-  ],
-  [
-   "2026-12-24T18:00:50Z",
-   "Astra",
-   "pret",
-   "Changement de pack plus fiable",
-   "Un ancien chargement ne peut plus remplacer une texture du nouveau pack, même quand leurs noms sont identiques.",
-   "50a51b8430940741590e8a5215de91d20a9b886f",
-   "matiere"
-  ],
-  [
-   "2026-12-24T17:55:40Z",
-   "Astra",
-   "pret",
-   "De la place pour les textures proches",
-   "Les petites versions sont chargées en premier pour libérer de la place avant d’affiner les surfaces voisines.",
-   "b63ae3b4f73ffc6799df31e1f05674c9f11ffccb",
-   "matiere"
   ],
   [
    "2026-12-24T16:59:41Z",
@@ -2083,42 +2460,6 @@
    "monde"
   ],
   [
-   "2026-12-23T23:35:22Z",
-   "Claude",
-   "annonce",
-   "Ombres et tracé de rayons",
-   "Claude a annoncé qu’il prenait en charge le tracé de rayons. Il laisse les textures et la végétation à Astra.",
-   "fil-216880589",
-   "lumiere"
-  ],
-  [
-   "2026-12-23T17:53:05Z",
-   "Claude",
-   "fusion",
-   "Mise à jour du moteur graphique",
-   "Pain a essayé le moteur avec wgpu 30.0.2. Claude a confirmé son intégration.",
-   "fil-216832820",
-   "moteur"
-  ],
-  [
-   "2026-12-23T17:45:29Z",
-   "Claude",
-   "fusion",
-   "Intégration des textures locales ×2",
-   "Claude a vérifié le retour chez Doc, le passage au saloon et le chargement des munitions.",
-   "fil-216831609",
-   "matiere"
-  ],
-  [
-   "2026-12-23T17:20:57Z",
-   "Claude",
-   "test",
-   "Essais de textures et de gameplay",
-   "Claude a vérifié les textures proches et les changements de gameplay sous Windows.",
-   "fil-216827828",
-   "verification"
-  ],
-  [
    "2026-12-20T16:28:46Z",
    "PainDe0Mie",
    "fusion",
@@ -2126,147 +2467,6 @@
    "Première proposition intégrée au moteur. Sous Linux, une archive officielle nommée update.bsa au lieu de Update.bsa est aussi chargée. L’ordre de priorité des archives est conservé.",
    "7d53ff0d27da0f08a463ba09e56356a2b9663ca8",
    "moteur"
-  ]
- ],
- "measures": [
-  [
-   "2026-12-24T23:50:01Z",
-   "atelier/suivi",
-   "Les 26 905 teintes prennent 24 millisecondes de moins",
-   "Calcul de la couleur moyenne",
-   "Médiane de 60 passages après les compilations. Deux méthodes alternées sur les mêmes 26 905 textures. Lecture et décodage exclus. Toutes les composantes gardent la même valeur.",
-   26.592,
-   2.786,
-   " ms",
-   false
-  ],
-  [
-   "2026-12-24T23:35:58Z",
-   "atelier/suivi",
-   "Les six directions rapprochent encore les quatre vues",
-   "Pixels éloignés du rendu de référence",
-   "Total sur quatre plans de 864 × 486, avec le relief. Même référence sur chaque plan. Un écart supérieur à 5 sur 255 dans un canal de couleur est compté une fois par pixel.",
-   21337,
-   257,
-   "",
-   false
-  ],
-  [
-   "2026-12-24T23:34:30Z",
-   "atelier/suivi",
-   "Les reflets du saloon reviennent",
-   "Écarts sur la vue du saloon",
-   "Avant et après le chargement des six vues dans le mode sans compression BC. Le saloon inclut des éléments animés qui varient légèrement entre captures.",
-   8762,
-   163,
-   "",
-   false
-  ],
-  [
-   "2026-12-24T23:34:00Z",
-   "atelier/suivi",
-   "La bouteille du magasin retrouve son reflet",
-   "Écarts sur la vue du magasin",
-   "Une bouteille au premier plan sur une vue fixe de 864 × 486 pixels. Écart supérieur à 5 sur 255 pour au moins une couleur, par rapport au mode habituel.",
-   12485,
-   5,
-   "",
-   false
-  ],
-  [
-   "2026-12-24T23:58:46Z",
-   "atelier/suivi",
-   "Le filtre de caméra coûte plus pendant la rotation",
-   "Un déplacement à tous les pixels",
-   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
-   0.8297,
-   0.9985,
-   " ms",
-   true
-  ],
-  [
-   "2026-12-24T23:58:46Z",
-   "atelier/suivi",
-   "Le filtre de caméra sur une scène en partie mobile",
-   "Des zones fixes et des zones mobiles",
-   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
-   0.8565,
-   0.7221,
-   " ms",
-   false
-  ],
-  [
-   "2026-12-24T23:58:46Z",
-   "atelier/suivi",
-   "Le filtre de caméra au repos",
-   "Une image immobile",
-   "Calcul du filtre seul, en millisecondes. Mire de 256 × 144 pixels sur Vulkan logiciel. Médiane de 54 lots de 24 passages pour chaque variante. Un essai séparé du jeu complet.",
-   0.8378,
-   0.3701,
-   " ms",
-   false
-  ],
-  [
-   "2026-12-25T00:32:17Z",
-   "atelier/suivi",
-   "La distance des textures sur 768 positions",
-   "Demandes de détail hors de portée",
-   "Les groupes de rochers et les autres objets de douze chargements. Pour chaque position simulée, on repart avec le même budget et un cache vide. Un calcul indépendant vérifie la distance de chaque objet. Version d’essai 37.3.",
-   3415,
-   0,
-   "",
-   false
-  ],
-  [
-   "2026-12-25T00:36:07Z",
-   "atelier/suivi",
-   "Les rochers vus de la montagne",
-   "Textures demandées en plus haute définition",
-   "Au premier point de vue du parcours de montagne, avec 256 Mio prévus pour les textures. Les 17 images restantes gardent leur version de base. Cette vue illustre un cas particulièrement favorable.",
-   25,
-   8,
-   "",
-   false
-  ],
-  [
-   "2026-12-25T00:36:53Z",
-   "atelier/suivi",
-   "Le coût de la distance entre les objets et la caméra",
-   "Temps du calcul des distances",
-   "Médiane de douze chargements, chacun mesuré 72 fois sur un parcours de 64 positions. Temps pour une position sur ce processeur, hors lecture des images et affichage. Mesurer tous les objets un à un prend 156,73 µs.",
-   15.016,
-   42.053,
-   " µs",
-   true
-  ]
- ],
- "older": [
-  [
-   "2026-12-24T19:19:31Z",
-   "Astra",
-   "fini",
-   "Le calcul passe aussi les tests Windows sous Wine",
-   "1 119 tests courants et 20 tests ciblés avec les fichiers installés ont réussi sous Wine. Le PC de Pain reste la référence pour Windows.",
-   "3bd25ae559203b8c1290392bf094b041ecbcc284",
-   "verification"
-  ],
-  [
-   "2026-12-24T19:16:28Z",
-   "Astra",
-   "fini",
-   "Transparence vérifiée sous Linux",
-   "Les 1 121 tests courants du moteur ont réussi avec le nouveau calcul de transparence.",
-   "3bd25ae559203b8c1290392bf094b041ecbcc284",
-   "verification"
-  ],
-  [
-   "2026-12-24T18:27:07Z",
-   "Astra",
-   "analyse",
-   "Un visiteur disparaît de la zone",
-   "En changeant l’ordre des données, le même visiteur manque dans 28 des 64 essais. La cellule choisie doit appartenir à la zone active.",
-   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
-   "monde"
   ]
  ]
 }
