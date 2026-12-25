@@ -197,7 +197,7 @@ impl Robot {
 
     /// Les répliques dont le code contient `order`, et les conditions qui les retiennent.
     fn why(&mut self, who: &str, order: &str) {
-        let squeeze = |code: &str| code.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        let squeeze = |code: &str| code.to_lowercase().replace(';', " ; ").split_whitespace().collect::<Vec<_>>().join(" ");
         let (who, player, order) = (self.id(who), self.m.player_form(), squeeze(order));
         let name = |r: &Robot, form: u32| r.esm.forms_by_name.iter().find(|&(_, &f)| f == form).map_or(format!("{form:x}"), |(n, _)| n.clone());
         let mut found: Vec<u32> = self.esm.infos.iter()
@@ -282,6 +282,10 @@ impl Robot {
         self.answer = 0;
     }
 
+    fn finished(&self, quest: &str, objective: u32) -> bool {
+        self.m.quests().get(&self.id(quest)).is_some_and(|q| q.objectives_completed.contains(&(objective as _)))
+    }
+
     fn global(&self, name: &str) -> f32 {
         self.m.snapshot().globals.get(&name.to_lowercase()).copied().unwrap_or(-1.0)
     }
@@ -300,24 +304,28 @@ fn capable() -> Robot {
     r
 }
 
-#[test]
-#[ignore = "nécessite les données Steam de Fallout New Vegas"]
-fn installed_main_quest_reaches_caesar_by_talking() {
+/// De Novac à la mort de Benny, le Jeton en poche et l'invitation de César reçue.
+fn with_the_chip() -> Robot {
     let mut r = capable();
     r.run("setstage vmq01 10");
     r.until("mannyvargasref", "vms01", 10);
     let note = r.id("vmq01jessupnote");
     r.m.learn_note(note);
     r.wait(2.0);
-    println!("VMQ01 {} VMQTops {}", r.stage("vmq01"), r.stage("vmqtops"));
     r.hear("lucky38mrhouseref", "le contrat", |r| r.heard.iter().any(|line| line.contains("Jeton de platine")));
     r.until("vmqtopsswankref", "vmqtops", 15);
     let benny = r.id("bennyref");
     r.m.slay(benny);
     r.wait(2.0);
-    println!("VMQTops {} après Benny", r.stage("vmqtops"));
     r.run("player.additem vplatinumchip 1");
     r.hear("vvulpesincultastripref", "vmq02 1", |r| r.stage("vmq02") >= 1);
+    r
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_mr_house_takes_the_chip_and_an_ally() {
+    let mut r = with_the_chip();
     r.hear("lucky38mrhouseref", "le Jeton remis", |r| r.global("vstoryeventchipturnedin") == 1.0 && r.stage("vmqhouse1") >= 25);
     // La démonstration du sous-sol, une minute de discours et de tirs.
     r.go("upgradesecuritronsobjectref");
@@ -331,5 +339,55 @@ fn installed_main_quest_reaches_caesar_by_talking() {
     r.uses("svmainconsoleref", 1);
     println!("les Securitrons du Fort : {}, VMQ02 {}", r.global("vstoryeventsecuritronsfort"), r.stage("vmq02"));
     r.until("lucky38mrhouseref", "vmqhouse2", 100);
+    assert_eq!(r.missed, 0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_yes_man_unfolds_bennys_plan() {
+    let mut r = with_the_chip();
+    r.hear("vmqtopsyesmanref", "le plan de Benny", |r| r.m.quests()[&r.id("vmqyesman01")].objectives_displayed.len() > 0);
+    let house = r.id("nvcrmrhouse01ref");
+    r.m.slay(house);
+    r.wait(3.0);
+    println!("M. House hors jeu : {}", r.global("vstoryeventmrhouseneutralized"));
+    r.hear("vmqtopsyesmanref", "SetObjectiveCompleted VMQYesMan01 50 1", |r| r.finished("vmqyesman01", 50));
+    assert_eq!(r.missed, 0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_ambassador_crocker_sends_you_to_the_boomers_then_the_king() {
+    let mut r = with_the_chip();
+    r.enters("vms23starttrigtopsref");
+    r.until("vambassadorcrockerref", "vms23", 10);
+    // Les Boomers se rallient à Nellis, une histoire à part entière.
+    r.run("setstage vms15 110");
+    r.run("set vstoryeventboomers to 1");
+    r.until("vambassadorcrockerref", "vms23", 100);
+    r.until("vambassadorcrockerref", "vms29", 10);
+    assert_eq!(r.missed, 0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_caesar_sees_his_bunker_fall_and_house_after_it() {
+    let mut r = with_the_chip();
+    r.enters("fortarrivaltrigger");
+    r.until("fortcaesarref", "vmq02", 5);
+    // Les trois régulateurs, à l'explosif : le bunker s'effondre avec son armée.
+    for regulator in ["svpowerregulator01ref", "svpowerregulator02ref", "svpowerregulator03ref"] {
+        r.go(regulator);
+        let form = r.id(regulator);
+        r.m.damage_object(form, 5000.0);
+        r.wait(3.0);
+    }
+    r.wait(10.0);
+    println!("bunker : {}, VMQ02 {}", r.global("vstoryeventsecuritronsfort"), r.stage("vmq02"));
+    r.until("fortcaesarref", "vmq02", 10);
+    let house = r.id("nvcrmrhouse01ref");
+    r.m.slay(house);
+    r.wait(3.0);
+    r.until("fortcaesarref", "vmq02", 20);
     assert_eq!(r.missed, 0);
 }
