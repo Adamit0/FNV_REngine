@@ -305,18 +305,23 @@ impl Loader {
     /// Au plus près de l'œil, pour chaque version réduite encore dessinée ici.
     fn distances(&self, groups: &[DrawGroup], eye: [f32; 3], here: u16) -> HashMap<usize, Proximity> {
         let mut near = HashMap::new();
-        for g in groups.iter().filter(|g| g.location == here) {
+        for g in groups.iter().filter(|g| g.location == here && g.active > 0) {
             let worn = address(&g.texture);
             let near = near.entry(self.originals.get(&worn).map_or(worn, address)).or_insert(Proximity::FAR);
             for c in &g.clusters {
                 if near.inside {
                     break;
                 }
+                // Les emplacements libres gardent parfois leur dernière sphère.
+                let end = c.range.end.min(g.active);
+                if c.range.start >= end {
+                    continue;
+                }
                 let gap = if c.range.len() == 1 { 0. } else { crate::render::distance2(c.center, eye).sqrt() - c.radius };
-                near.include(gap, eye, &g.instance_spheres[c.range.clone()]);
+                near.include(gap, eye, &g.instance_spheres[c.range.start..end]);
             }
             if g.clusters.is_empty() {
-                for sphere in g.instance_spheres.iter().filter(|s| s.1 > 0.0) {
+                for sphere in g.instance_spheres.iter().take(g.active).filter(|s| s.1 > 0.0) {
                     near.include(0., eye, std::slice::from_ref(sphere));
                 }
             }
@@ -690,6 +695,31 @@ mod tests {
         assert_eq!((at(0., 512), at(f32::INFINITY, 4096)), (None, None));
         assert_eq!(seen("mur", 0., 4096).ideal(2048, 512), Some(2048), "le choix du joueur borne tout");
         assert_eq!(seen("mur", 0., 2048).cost(512), 512 * 512);
+    }
+
+    #[test]
+    fn empty_slots_and_spare_instances_do_not_claim_the_nearest_texture() {
+        use crate::render::{BlendMode, Layer, meshes};
+        let Some((device, _, manager, _)) = loading() else { return };
+        let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+        }));
+        let texture = manager.default_bind_group();
+        let mut group = DrawGroup::blank(part(), part(), 3, 3, texture.clone(), BlendMode::Opaque, Layer::Cutout, 1);
+        let eye = [0.; 3];
+        let distances = |g: &DrawGroup| manager.near.distances(std::slice::from_ref(g), eye, 1);
+
+        // Le personnage est parti, sa dernière sphère est restée sur place.
+        group.instance_spheres[0] = (eye, 1.);
+        assert!(distances(&group).is_empty());
+
+        // La grappe a deux places, celle au pied du joueur est libre.
+        group.instance_spheres.insert(0, ([30., 0., 0.], 3.));
+        group.clusters[0].range = 0..2;
+        group.active = 1;
+        assert_eq!(distances(&group)[&address(&texture)].distance, 27.);
+        group.active = 2;
+        assert!(distances(&group)[&address(&texture)].inside);
     }
 
     #[test]

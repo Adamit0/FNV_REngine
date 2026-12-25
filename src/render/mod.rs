@@ -3076,6 +3076,10 @@ impl Renderer {
         let group = &mut self.groups[group as usize];
 
         let Some(part) = part else {
+            if group.active != 0 {
+                group.texture = self.textures.default_bind_group();
+                self.textures.near.groups_changed();
+            }
             group.active = 0;
             group.num_indices = 0;
             return;
@@ -3101,7 +3105,12 @@ impl Renderer {
         group.num_indices = part.indices.len() as u32;
         group.num_vertices = part.vertices.len() as u32;
         // L'arme ou la tenue gardent la texture avec laquelle elles ont été montées.
-        group.texture = self.textures.near.shown(self.textures.current(&part.texture).unwrap_or(part.texture));
+        let texture = self.textures.near.shown(self.textures.current(&part.texture).unwrap_or(part.texture));
+        // Une nouvelle tenue peut déjà être en cache et le joueur rester immobile.
+        if group.active == 0 || !Arc::ptr_eq(&group.texture, &texture) {
+            self.textures.near.groups_changed();
+        }
+        group.texture = texture;
         group.two_sided = part.two_sided;
         group.alpha_tested = part.instance.alpha_threshold > 0.0;
         group.unlit = part.instance.flags & shaders::MATERIAL_UNLIT != 0;
