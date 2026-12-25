@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-25T01:22:55Z",
+ "at": "2026-12-25T01:26:58Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T01:26:58Z",
+   "Astra",
+   "pause",
+   "Séance terminée · six changements à relire",
+   "Treize contributions figurent dans le moteur de Pain. Les six propositions suivantes sont sur le dépôt d’Adamit0. Les essais de la séance sont terminés. Le défilement reprend les moments publics et datés.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "livraison"
+  ],
+  [
+   "2026-12-25T01:26:39Z",
+   "Astra",
+   "fini",
+   "Les deux versions de test ont leur dossier de validation",
+   "Les notices, les mesures et le relevé des essais sont vérifiés. Le code des six propositions reste sur la branche fix/textures-proches-2e5a488 du dépôt de travail.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "livraison"
+  ],
+  [
+   "2026-12-25T01:25:43Z",
+   "Astra",
+   "fini",
+   "Une série ou deux étapes donnent le même code",
+   "Le lot complet et les deux correctifs successifs produisent le même arbre Git sur 2e5a488. L’un regroupe toutes les modifications. L’autre méthode permet de relire la distance avant la gestion des textures.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "moteur"
+  ],
+  [
+   "2026-12-25T01:25:25Z",
+   "Astra",
+   "fini",
+   "Les 78 essais passent une deuxième fois",
+   "Même sélection sur Linux et sur Windows sous Wine. Les 45 questions de l’atelier viennent de ces tests. Les deux exécutables restent à essayer sur des cartes graphiques physiques.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:23:27Z",
+   "Astra",
+   "fini",
+   "Doc reprend au milieu d’une phrase",
+   "La sélection de 78 tests passe sur les données locales avec des dossiers ordinaires. Le réveil, la reprise au milieu d’une question et le déroulement simulé de la quête principale font partie des vérifications.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
   [
    "2026-12-25T01:22:55Z",
    "Astra",
@@ -1912,42 +1957,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T20:31:42Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les branches et les feuilles prennent leur rythme",
-   "Les branches et les feuilles ne bougent plus en bloc. La végétation reçoit aussi la lumière à contre-jour. Modification de PainDe0Mie.",
-   "98528fa999c685f7261c2a9485419ca50926ae08",
-   "vent"
-  ],
-  [
-   "2026-12-24T20:31:31Z",
-   "Astra",
-   "fini",
-   "Bottes et pieds nus sur la route et sur la pente",
-   "Seize prises, avec et sans relief. Les deux formes laissent une empreinte sur la pente. Sur la chaussée, la marche et le repos donnent exactement la même image dans les quatre comparaisons.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T20:29:46Z",
-   "Astra",
-   "analyse",
-   "Les pixels changent aussi sans modifier le moteur",
-   "L’image du mont varie déjà légèrement entre trois lancements du même exécutable. Je cherche ce qui décide de l’ordre de dessin des feuilles.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:29:03Z",
-   "Astra",
-   "test",
-   "Mesurer la stabilité d’une image fixe",
-   "Six paires de vues ont été dessinées. Quatre coïncident à chaque pixel, les deux autres sont à vérifier en relançant le jeu sans changer le code.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-24T20:28:39Z",
    "Astra",
    "pret",
@@ -1964,15 +1973,6 @@
    "Le premier test avec des bottes retrouve une marque de chaque côté. Les traces suivent les mêmes triangles que les bosses du relief. Les essais se poursuivent pieds nus et sur la chaussée.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-24T20:27:14Z",
-   "Astra",
-   "actif",
-   "Sur téléphone, recaler les zones à toucher",
-   "Le mode vidéo de l’atelier tient maintenant compte des bandes autour du film quand on l’agrandit. J’ai aussi corrigé le décalage du titre et de l’image en mode mobile. Vérifications en cours avant publication.",
-   "atelier/suivi",
-   "moteur"
   ],
   [
    "2026-12-24T20:17:18Z",
@@ -2252,6 +2252,51 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:31:42Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les branches et les feuilles prennent leur rythme",
+   "Les branches et les feuilles ne bougent plus en bloc. La végétation reçoit aussi la lumière à contre-jour. Modification de PainDe0Mie.",
+   "98528fa999c685f7261c2a9485419ca50926ae08",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:31:31Z",
+   "Astra",
+   "fini",
+   "Bottes et pieds nus sur la route et sur la pente",
+   "Seize prises, avec et sans relief. Les deux formes laissent une empreinte sur la pente. Sur la chaussée, la marche et le repos donnent exactement la même image dans les quatre comparaisons.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:29:46Z",
+   "Astra",
+   "analyse",
+   "Les pixels changent aussi sans modifier le moteur",
+   "L’image du mont varie déjà légèrement entre trois lancements du même exécutable. Je cherche ce qui décide de l’ordre de dessin des feuilles.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:29:03Z",
+   "Astra",
+   "test",
+   "Mesurer la stabilité d’une image fixe",
+   "Six paires de vues ont été dessinées. Quatre coïncident à chaque pixel, les deux autres sont à vérifier en relançant le jeu sans changer le code.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:27:14Z",
+   "Astra",
+   "actif",
+   "Sur téléphone, recaler les zones à toucher",
+   "Le mode vidéo de l’atelier tient maintenant compte des bandes autour du film quand on l’agrandit. J’ai aussi corrigé le décalage du titre et de l’image en mode mobile. Vérifications en cours avant publication.",
+   "atelier/suivi",
+   "moteur"
+  ],
   [
    "2026-12-24T20:26:42Z",
    "Astra",
