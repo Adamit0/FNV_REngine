@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T08:13:56Z",
+ "updated": "2026-12-25T08:28:24Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "Essayer les commandes Xbox et PlayStation",
-   "detail": "Je teste le passage du jeu aux menus avec des manettes virtuelles. Les vibrations et la résistance des gâchettes se règlent séparément.",
-   "stamp": "2026-12-25T08:13:56Z",
+   "task": "Préparer les versions Windows et Linux",
+   "detail": "Je vérifie le jeu, le guide des commandes et les fichiers à extraire pour essayer la manette.",
+   "stamp": "2026-12-25T08:28:24Z",
    "ref": "atelier/suivi"
   },
   {
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "done",
-   "task": "Parcourir les réglages du menu du jeu",
-   "detail": "Essais réussis en trois tailles depuis l’accueil et depuis la pause. Les boutons et les effets ont aussi été vérifiés sur des profils virtuels, sous Linux et sous Windows via Wine.",
-   "stamp": "2026-12-25T08:13:56Z",
+   "task": "Tir, caméra et arrêt des effets",
+   "detail": "Le moteur répond aux manettes simulées. Une coupure annule le geste et un refus du pilote libère les gâchettes.",
+   "stamp": "2026-12-25T08:28:24Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,20 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T08:27:56Z",
+   "tests",
+   "Que se passe-t-il si le pilote refuse les gâchettes ?",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:23:55Z",
+   "tests",
+   "Du nom du personnage au premier tir à la manette",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T08:12:51Z",
    "review",
