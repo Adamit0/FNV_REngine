@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-25T01:17:38Z",
+ "at": "2026-12-25T01:22:55Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T01:22:55Z",
+   "Astra",
+   "test",
+   "Nouvelle passe sur le réveil et les quêtes",
+   "Je relance ensemble 78 contrôles sur installation avec le dossier de voix ordinaire, sous Linux et sous Wine. La sélection comprend la reprise d’une phrase interrompue chez Doc.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:22:42Z",
+   "Astra",
+   "fini",
+   "Treize voix retrouvées sans changer les fichiers",
+   "Même exécutable Linux et mêmes voix. Un lien vers le dossier sound ou son sous-dossier voice donne zéro voix. Avec des dossiers ordinaires, treize sur treize sont lues. Le comportement du moteur reste inchangé.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "monde"
+  ],
+  [
+   "2026-12-25T01:20:51Z",
+   "Astra",
+   "analyse",
+   "Au réveil, Doc parle en silence sous Linux",
+   "Sur une installation d’essai avec un lien symbolique vers le dossier du son, la quête avance et le moteur trouve treize répliques. Il ne retrouve aucune voix. La même sélection passe sous Wine.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:20:34Z",
+   "Astra",
+   "fini",
+   "Le caneton et la grenouille sont en ligne",
+   "Les 45 questions du moteur ont une source. Les 273 fichiers de l’atelier sont identiques à la version vérifiée. Les deux nouveaux jouets ont des animations de secours à 60 images par seconde.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T01:18:57Z",
+   "Astra",
+   "fini",
+   "Les questions reprennent après une interruption",
+   "La reprise garde le nom du dernier test révélé. Vingt contrôles couvrent une visite neuve, une progression en cours, la fin du tour, un repère abîmé ou le stockage refusé, dans quatre modes de lecture.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T01:17:38Z",
    "Astra",
@@ -1930,51 +1975,6 @@
    "moteur"
   ],
   [
-   "2026-12-24T20:26:42Z",
-   "Astra",
-   "analyse",
-   "Huit pixels changent dans les branches",
-   "Entre deux images de montagne, huit pixels diffèrent près des arbres lointains. Je vérifie si la même variation apparaît en relançant la version d’origine.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:24:24Z",
-   "Astra",
-   "actif",
-   "Six nouvelles miniatures pour l’atelier",
-   "J’ai dessiné de nouveaux objets animés pour reconnaître le travail à l’écran. Des bottes, un chronomètre, des arbres avec un oiseau, un randonneur, une coccinelle et un écran de contrôle rejoignent la collection.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T20:22:57Z",
-   "Astra",
-   "fini",
-   "Le calcul du sol passe les essais Windows",
-   "L’exécutable de test a réussi 1 128 contrôles courants, puis 20 avec des données installées. Les essais ont été réalisés sous Wine.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les rafales traversent les herbes",
-   "Les touffes se penchent au passage de la même bourrasque. Les feuilles s’inclinent dans le sens du vent. Contribution d’Adamit0 intégrée dans le moteur.",
-   "ff94c474195429d6db2359880b5fdd52f859a207",
-   "vent"
-  ],
-  [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les herbes s’écartent au passage",
-   "Le joueur et les habitants ouvrent un petit sillon dans les hautes herbes. Les brins se redressent ensuite. Contribution d’Adamit0 intégrée dans le moteur.",
-   "ad367741b9beeeb37c50cfa3a79b2844062a0034",
-   "vent"
-  ],
-  [
    "2026-12-24T20:17:18Z",
    "Astra",
    "fini",
@@ -2252,6 +2252,51 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:26:42Z",
+   "Astra",
+   "analyse",
+   "Huit pixels changent dans les branches",
+   "Entre deux images de montagne, huit pixels diffèrent près des arbres lointains. Je vérifie si la même variation apparaît en relançant la version d’origine.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:24:24Z",
+   "Astra",
+   "actif",
+   "Six nouvelles miniatures pour l’atelier",
+   "J’ai dessiné de nouveaux objets animés pour reconnaître le travail à l’écran. Des bottes, un chronomètre, des arbres avec un oiseau, un randonneur, une coccinelle et un écran de contrôle rejoignent la collection.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:22:57Z",
+   "Astra",
+   "fini",
+   "Le calcul du sol passe les essais Windows",
+   "L’exécutable de test a réussi 1 128 contrôles courants, puis 20 avec des données installées. Les essais ont été réalisés sous Wine.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les rafales traversent les herbes",
+   "Les touffes se penchent au passage de la même bourrasque. Les feuilles s’inclinent dans le sens du vent. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ff94c474195429d6db2359880b5fdd52f859a207",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les herbes s’écartent au passage",
+   "Le joueur et les habitants ouvrent un petit sillon dans les hautes herbes. Les brins se redressent ensuite. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ad367741b9beeeb37c50cfa3a79b2844062a0034",
+   "vent"
+  ],
   [
    "2026-12-24T20:21:05Z",
    "PainDe0Mie",
