@@ -763,6 +763,8 @@ pub struct Console {
     input: String,
     /// Le journal, du plus ancien au plus récent.
     lines: Vec<String>,
+    /// Repère de la prochaine ligne, indépendant des effacements du journal.
+    written: usize,
     /// Les commandes déjà lancées, rappelables aux flèches.
     history: Vec<String>,
     /// Position dans l'historique. `history.len()` désigne la ligne en cours de saisie.
@@ -790,6 +792,7 @@ impl Console {
     pub fn print(&mut self, text: impl AsRef<str>) {
         for line in text.as_ref().split('\n') {
             self.lines.push(line.to_string());
+            self.written += 1;
         }
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
@@ -797,16 +800,17 @@ impl Console {
         self.scroll = 0;
     }
 
-    /// Nombre de lignes du journal, pour repérer plus tard celles qui ont suivi.
+    /// Nombre de lignes écrites depuis le début de la session.
     pub fn line_count(&self) -> usize {
-        self.lines.len()
+        self.written
     }
 
-    /// Les lignes écrites depuis que le journal en comptait `count`.
+    /// Les lignes écrites depuis le relevé `count`.
     ///
     /// Si les plus anciennes se sont effacées entre-temps, rend tout ce qui reste plutôt que rien.
     pub fn lines_since(&self, count: usize) -> &[String] {
-        &self.lines[count.min(self.lines.len())..]
+        let added = self.written.saturating_sub(count);
+        &self.lines[self.lines.len().saturating_sub(added)..]
     }
 
     pub fn clear_log(&mut self) {
@@ -1230,6 +1234,25 @@ mod tests {
         }
         assert_eq!(console.lines.len(), MAX_LINES);
         assert_eq!(console.lines[0], format!("ligne {}", 50));
+    }
+
+    #[test]
+    fn the_command_line_sees_replies_even_when_the_log_is_full() {
+        let mut console = Console::default();
+        for _ in 0..MAX_LINES - 1 {
+            console.print("avant");
+        }
+        let before = console.line_count();
+        console.print("fond\nprès");
+        assert_eq!(console.lines_since(before), ["fond", "près"]);
+        let next = console.line_count();
+        console.print("total");
+        assert_eq!(console.lines_since(next), ["total"]);
+        assert_eq!(console.lines_since(0).len(), MAX_LINES);
+        console.clear_log();
+        assert!(console.lines_since(next).is_empty());
+        console.print("suite");
+        assert_eq!(console.lines_since(next), ["suite"]);
     }
 
     /// Une réponse sur plusieurs lignes en fait plusieurs, sinon elle déborderait de l'écran.
