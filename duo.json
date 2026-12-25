@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-25T07:54:41Z",
+ "at": "2026-12-25T08:12:51Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T08:12:51Z",
+   "Astra",
+   "actif",
+   "Une ligne pour essayer sa manette sans charger de partie",
+   "Le menu indique la famille détectée. Je vérifie maintenant la pause, le Pip-Boy, les touches déjà maintenues et la perte de focus dans une fenêtre du moteur avec des périphériques simulés.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-25T08:10:10Z",
+   "Astra",
+   "test",
+   "La DualSense virtuelle reçoit les bons ordres",
+   "Le simulateur reçoit trois consignes pour les gâchettes, arme prête, visée, puis relâchement. Aucun des trois autres profils ne reçoit ces effets. Le ressenti reste à vérifier sur une vraie manette.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T08:05:54Z",
+   "Astra",
+   "test",
+   "Six parcours dans le menu d’origine",
+   "Les réglages passent par les écrans XML du jeu. Les essais ont sélectionné les jauges et basculé l’option des gâchettes depuis l’accueil et la pause, dans trois résolutions.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T08:03:24Z",
+   "Astra",
+   "test",
+   "Quatre manettes virtuelles branchées puis retirées",
+   "SDL2 reconnaît les profils Xbox, DualShock, DualSense et générique sous Linux et sous Windows via Wine. Le simulateur vérifie les six axes, les boutons et la commande de vibration. Il reste à essayer les manettes physiques.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T08:02:11Z",
+   "Astra",
+   "pret",
+   "Retour à la qualité de base, deux correctifs à relire",
+   "Le moteur libère les textures en attente au retour à la résolution de fond. Le compteur ignore les anciennes tailles encore visibles pendant leur remplacement. La branche du fork s’applique aussi sur les dernières fusions.",
+   "93fe375fc8d69eabf2ba3234ea8f88f6c75d7618",
+   "memoire"
+  ],
+  [
+   "2026-12-25T08:01:29Z",
+   "Astra",
+   "test",
+   "La sensibilité de la souris garde ses réglages",
+   "Avec les nouveaux réglages de manette, les quatre tests des commandes passent. Un fichier de préférences incorrect conserve les valeurs sûres et les réglages des autres commandes.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T07:54:41Z",
    "Astra",
@@ -1381,15 +1435,6 @@
    "verification"
   ],
   [
-   "2026-12-24T23:51:27Z",
-   "Astra",
-   "actif",
-   "La locomotive laisse un panache de fumée",
-   "Les roues et les bielles se déplacent ensemble. Je prépare aussi les versions vidéo pour que les petits écrans puissent voir la fumée sortir de la cheminée.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T23:50:57Z",
    "Astra",
    "fini",
@@ -1444,15 +1489,6 @@
    "verification"
   ],
   [
-   "2026-12-24T23:47:51Z",
-   "Astra",
-   "actif",
-   "Le renard et sa casquette",
-   "Je construis les jouets qui aideront à comprendre les tests du moteur. La casquette s’envole et revient sur la tête du renard. Il cligne des deux yeux quand elle se pose.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T23:47:30Z",
    "Astra",
    "fini",
@@ -1460,15 +1496,6 @@
    "Je retrouve exactement les mêmes valeurs de rouge, de vert et de bleu avec les petits tableaux préparés une fois. Les onze archives ont été lues, sans modifier les fichiers du jeu.",
    "atelier/suivi",
    "matiere"
-  ],
-  [
-   "2026-12-24T23:46:16Z",
-   "Astra",
-   "analyse",
-   "Les deux paupières d’un personnage",
-   "Je relis les vingt tests sur installation passés sur Linux et sous Wine. Celui du clignement demande le déplacement de vingt points par paupière. Un autre sépare les mouvements de la bouche et des yeux.",
-   "atelier/suivi",
-   "verification"
   ],
   [
    "2026-12-24T23:45:08Z",
@@ -1487,15 +1514,6 @@
    "Quatre programmes sont disponibles. Chaque étape, les avant et après, les échanges du duo et le meilleur du journal. Le contrôle de la version publiée a comparé 215 fichiers un par un.",
    "atelier/suivi",
    "livraison"
-  ],
-  [
-   "2026-12-24T23:41:50Z",
-   "Astra",
-   "analyse",
-   "Combien de fois calcule-t-on la même couleur ?",
-   "Le calcul de la teinte d’un objet répète une conversion pour chaque composante rouge, verte et bleue. Je vais comparer ce calcul à un petit tableau préparé une fois et vérifier les résultats couleur par couleur.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-24T23:40:47Z",
@@ -1566,15 +1584,6 @@
    "fini",
    "La bouteille du magasin retrouve son reflet",
    "Je rétablis les six images de l’environnement en gardant toutes les tailles fournies. Sur ce cadrage, la différence se concentrait sur le verre et le goulot. Il reste cinq pixels à plus de 5 sur 255 de la référence.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T23:31:46Z",
-   "Astra",
-   "analyse",
-   "Les six images derrière un reflet",
-   "Les deux vues encore éloignées du rendu habituel ont un objet en commun. Une bouteille sombre au premier plan. Les images de l’environnement sont ignorées quand la carte ne lit pas leur compression.",
    "atelier/suivi",
    "lumiere"
   ],
@@ -1658,15 +1667,6 @@
    "J’essaie de garder les blocs d’origine pendant le calcul des creux et des bosses. Le moteur ne déplie que les tailles à envoyer à la carte graphique. Je reprends les mêmes quatre vues.",
    "atelier/suivi",
    "matiere"
-  ],
-  [
-   "2026-12-24T23:20:03Z",
-   "Astra",
-   "analyse",
-   "Le décalage vient du relief des murs",
-   "En coupant le relief uniquement pour le diagnostic, il reste 19 pixels d’écart notable sur le plan de la porte. Attendre plus longtemps ne suffit pas. Je garde le relief activé pour le prochain contrôle.",
-   "atelier/suivi",
-   "monde"
   ],
   [
    "2026-12-24T23:19:34Z",
@@ -2421,6 +2421,60 @@
  ],
  "older": [
   [
+   "2026-12-24T23:51:27Z",
+   "Astra",
+   "actif",
+   "La locomotive laisse un panache de fumée",
+   "Les roues et les bielles se déplacent ensemble. Je prépare aussi les versions vidéo pour que les petits écrans puissent voir la fumée sortir de la cheminée.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T23:47:51Z",
+   "Astra",
+   "actif",
+   "Le renard et sa casquette",
+   "Je construis les jouets qui aideront à comprendre les tests du moteur. La casquette s’envole et revient sur la tête du renard. Il cligne des deux yeux quand elle se pose.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:46:16Z",
+   "Astra",
+   "analyse",
+   "Les deux paupières d’un personnage",
+   "Je relis les vingt tests sur installation passés sur Linux et sous Wine. Celui du clignement demande le déplacement de vingt points par paupière. Un autre sépare les mouvements de la bouche et des yeux.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T23:41:50Z",
+   "Astra",
+   "analyse",
+   "Combien de fois calcule-t-on la même couleur ?",
+   "Le calcul de la teinte d’un objet répète une conversion pour chaque composante rouge, verte et bleue. Je vais comparer ce calcul à un petit tableau préparé une fois et vérifier les résultats couleur par couleur.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T23:31:46Z",
+   "Astra",
+   "analyse",
+   "Les six images derrière un reflet",
+   "Les deux vues encore éloignées du rendu habituel ont un objet en commun. Une bouteille sombre au premier plan. Les images de l’environnement sont ignorées quand la carte ne lit pas leur compression.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T23:20:03Z",
+   "Astra",
+   "analyse",
+   "Le décalage vient du relief des murs",
+   "En coupant le relief uniquement pour le diagnostic, il reste 19 pixels d’écart notable sur le plan de la porte. Attendre plus longtemps ne suffit pas. Je garde le relief activé pour le prochain contrôle.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
    "2026-12-24T23:17:37Z",
    "Astra",
    "analyse",
@@ -3150,33 +3204,6 @@
    "verification"
   ],
   [
-   "2026-12-24T20:27:14Z",
-   "Astra",
-   "actif",
-   "Sur téléphone, recaler les zones à toucher",
-   "Le mode vidéo de l’atelier tient maintenant compte des bandes autour du film quand on l’agrandit. J’ai aussi corrigé le décalage du titre et de l’image en mode mobile. Vérifications en cours avant publication.",
-   "atelier/suivi",
-   "moteur"
-  ],
-  [
-   "2026-12-24T20:26:42Z",
-   "Astra",
-   "analyse",
-   "Huit pixels changent dans les branches",
-   "Entre deux images de montagne, huit pixels diffèrent près des arbres lointains. Je vérifie si la même variation apparaît en relançant la version d’origine.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:24:24Z",
-   "Astra",
-   "actif",
-   "Six nouvelles miniatures pour l’atelier",
-   "J’ai dessiné de nouveaux objets animés pour reconnaître le travail à l’écran. Des bottes, un chronomètre, des arbres avec un oiseau, un randonneur, une coccinelle et un écran de contrôle rejoignent la collection.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T20:22:57Z",
    "Astra",
    "fini",
@@ -3193,24 +3220,6 @@
    "Je vérifie séparément sous Linux et sous Wine la compatibilité du feuillage avec le nouveau relief de la branche principale.",
    "atelier/suivi",
    "vent"
-  ],
-  [
-   "2026-12-24T20:19:05Z",
-   "Astra",
-   "actif",
-   "Faire suivre aux semelles les bosses du sable",
-   "Premier essai pour placer chaque coin de la trace sur le triangle de sol correspondant. Le dessin du pied et celui du terrain lisent le même relief.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T20:18:08Z",
-   "Astra",
-   "analyse",
-   "Le relief cache une empreinte",
-   "Au bord d’une pente, une trace visible sur le terrain plat se retrouve sous la surface bosselée. Je compare la même marche et la même caméra pour isoler ce qui change.",
-   "atelier/suivi",
-   "monde"
   ],
   [
    "2026-12-24T20:14:12Z",
@@ -3310,15 +3319,6 @@
    "1 142 tests standard et 20 essais avec les données installées pour le lot récent. Windows sur une machine réelle reste à vérifier.",
    "atelier/suivi",
    "verification"
-  ],
-  [
-   "2026-12-24T19:55:51Z",
-   "Astra",
-   "analyse",
-   "Grain de la terre, effet discret",
-   "Sur cinq vues du nouveau sol de Pain, le grain supplémentaire se voit surtout de très près. L’essai reste séparé du lot principal.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-24T19:52:43Z",
