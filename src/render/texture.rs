@@ -259,9 +259,9 @@ pub struct TextureManager {
     pub(super) near: stream::Loader,
     /// Ce qui se calcule à l'écart et attend d'être envoyé.
     pub(super) fills: super::fills::Fills,
-    /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
-    /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
-    renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
+    /// La clé de chaque ancienne texture encore employée ailleurs. La référence faible réserve
+    /// son adresse. Seul le cache garde la version courante, même après plusieurs relectures.
+    renewed: HashMap<usize, (Weak<wgpu::BindGroup>, String)>,
     tints: HashMap<String, ([f32; 3], Opacity)>,
     /// La couleur et la lueur de chaque matière, par l'adresse de son groupe. Voir [`super::trace`].
     painted: std::sync::Mutex<HashMap<usize, (Weak<wgpu::BindGroup>, [wgpu::TextureView; 2])>>,
@@ -425,7 +425,7 @@ impl TextureManager {
         let new = self.bind(device, queue, key, &image, true)?;
         self.near.offer(key);
         self.remember(key, &image, opacity, &new);
-        self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
+        self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), key.to_owned()));
         Some((old, new))
     }
 
@@ -448,13 +448,8 @@ impl TextureManager {
 
     /// Ce qui a remplacé cette texture, si elle l'a été, même plusieurs fois.
     pub(super) fn current(&self, group: &Arc<wgpu::BindGroup>) -> Option<Arc<wgpu::BindGroup>> {
-        let mut found = None;
-        let mut at = Arc::as_ptr(group) as usize;
-        while let Some((_, new)) = self.renewed.get(&at) {
-            at = Arc::as_ptr(new) as usize;
-            found = Some(new.clone());
-        }
-        found
+        let (_, key) = self.renewed.get(&(Arc::as_ptr(group) as usize))?;
+        self.get(key)
     }
 
     /// Range une carte de relief, sauf si une texture plus pressée l'a déjà fait lire.
@@ -1185,6 +1180,29 @@ mod tests {
         let actual = average(&PreparedTexture::Rgba8 { width: 2, height: 1, pixels }).unwrap();
         let expected = [(convert(10.0 / 255.0) + 1.0) * 0.5, convert(11.0 / 255.0) * 0.5, convert(128.0 / 255.0) * 0.5];
         assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-7));
+    }
+
+    #[test]
+    fn a_late_actor_finds_the_latest_texture_without_pinning_intermediate_ones() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        let key = "veste.dds";
+        let cloth = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
+        let first = textures.insert_ready(&device, &queue, key, cloth(0), Opacity::Solid);
+        let mut previous = Weak::new();
+
+        // Le personnage garde la première tenue pendant plusieurs relectures.
+        for red in [30, 60, 90] {
+            textures.restart();
+            let (_, fresh) = textures.renew(&device, &queue, key, cloth(red), Opacity::Solid).unwrap();
+            assert!(Arc::ptr_eq(&textures.current(&first).unwrap(), &fresh));
+            assert!(previous.upgrade().is_none());
+            previous = Arc::downgrade(&fresh);
+        }
+        textures.clear();
+        assert!(textures.current(&first).is_none());
+        assert!(previous.upgrade().is_none());
     }
 
     #[test]
