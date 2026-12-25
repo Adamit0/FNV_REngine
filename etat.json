@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "updated": "2026-12-25T08:35:11Z",
+ "updated": "2026-12-25T08:45:45Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
-   "status": "active",
-   "task": "Compiler les versions de test",
-   "detail": "Une version Windows x64 et une version pour Linux. Le guide des commandes est prêt.",
-   "stamp": "2026-12-25T08:35:11Z",
-   "ref": "atelier/suivi"
+   "status": "done",
+   "task": "Xbox et PlayStation prêtes à essayer",
+   "detail": "Le code et les réglages sont sur le fork. La marche à suivre est sur le fil de Pain et Claude.",
+   "stamp": "2026-12-25T08:45:45Z",
+   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
   },
   {
    "id": "inspection",
@@ -37,23 +37,58 @@
    "title": "Validation",
    "role": "Tests",
    "status": "done",
-   "task": "Deux profils de manettes dans le moteur",
-   "detail": "La version Windows du moteur tourne dans une fenêtre sous Wine. Elle reconnaît et pilote successivement les deux manettes simulées.",
-   "stamp": "2026-12-25T08:35:11Z",
-   "ref": "atelier/suivi"
+   "task": "Deux versions et un même menu",
+   "detail": "1 379 tests réussis sur Linux et 1 377 sous Wine. Il reste à confirmer le ressenti des effets sur une vraie manette.",
+   "stamp": "2026-12-25T08:45:45Z",
+   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
   },
   {
    "id": "review",
    "title": "Relecture",
    "role": "Revue de code",
    "status": "done",
-   "task": "Pain a intégré les deux lots du moteur",
-   "detail": "Les dix changements de textures, de ciel et de console sont entrés dans le dépôt de Pain. Le travail sur les manettes part de cette version.",
-   "stamp": "2026-12-25T08:13:56Z",
-   "ref": "atelier/suivi"
+   "task": "Procédure publiée sur le fil du projet",
+   "detail": "Le guide permet d’essayer la manette avant même d’ouvrir une partie. Pain décide de la fusion.",
+   "stamp": "2026-12-25T08:45:45Z",
+   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
   }
  ],
  "events": [
+  [
+   "2026-12-25T08:44:31Z",
+   "review",
+   "Pain peut essayer les manettes sans ouvrir une partie",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:44:03Z",
+   "code",
+   "Les manettes Xbox et PlayStation sont sur le fork",
+   "cdd0fdc914a343c15d38c473867053d83a72ebe0",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:43:41Z",
+   "tests",
+   "Zoom, crochetage et choix des cibles au stick",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:41:15Z",
+   "tests",
+   "Le même menu depuis les deux archives extraites",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:40:20Z",
+   "tests",
+   "1 377 tests du moteur réussis sur la version Windows",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T08:34:47Z",
    "review",
@@ -69,7 +104,7 @@
    "Astra"
   ],
   [
-   "2026-12-25T08:33:59Z",
+   "2026-12-25T08:34:01Z",
    "tests",
    "1 379 tests distincts réussis sous Linux",
    "atelier/suivi",
