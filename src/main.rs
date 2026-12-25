@@ -110,6 +110,7 @@ mod saves;
 mod score;
 mod sights;
 mod stealth;
+mod strays;
 mod street;
 mod swim;
 mod vfs;
@@ -674,6 +675,8 @@ struct Scene {
     physics: PhysicsWorld,
     /// Ce qui s'y est brisé.
     debris: render::debris::Debris,
+    /// Ce que le joueur a jeté dehors.
+    strays: render::debris::Debris,
     /// Les portes, les couvercles et les leviers du dehors.
     fixtures: render::fixtures::Fixtures,
     /// Ce que les scripts y font paraître et disparaître.
@@ -898,6 +901,7 @@ fn load_scene(
                         collision: loaded.collision,
                         physics: loaded.physics,
                         debris: loaded.debris,
+                        strays: loaded.strays,
                         fixtures: loaded.fixtures,
                         props: loaded.props,
                         movement: loaded.movement,
@@ -2307,6 +2311,7 @@ impl App {
         self.menu.barter = None;
         self.menu.bench = None;
         self.menu.mending = None;
+        self.menu.dropping = None;
         self.menu.hack = None;
         self.close_picking();
         self.doormen = Default::default();
@@ -3223,13 +3228,16 @@ impl App {
     /// réticule ne doit plus la viser, le renderer ne doit plus la dessiner, et la physique ne doit
     /// plus la faire rouler si c'est un objet libre du dehors.
     fn pick_up(&mut self, form: u32, item: u32, count: i32, position: [f32; 3]) {
+        let stray = self.scene.machine.stray(form).is_some();
         let kind = self.scene.contents.items.get(&item).map(|i| i.kind);
         let note = kind == Some(esm::ItemKind::Note);
         self.scene.machine.pick_up(form, item, count, note);
-        self.hidden.insert(form);
+        if !stray {
+            self.hidden.insert(form);
+        }
 
         let location = self.scene.interiors.get(&self.scene.here).map_or(0, |m| m.location);
-        if let Some(renderer) = self.renderer.as_mut() {
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| !stray) {
             let mut erased = renderer.hide_at(position, location);
             let physics = self.scene.loose_mut();
             if let Some(body) = physics.retire_at(position) {
@@ -4007,7 +4015,7 @@ impl App {
         if self.menu.screen == Screen::Playing && self.level_key(code) {
             return;
         }
-        if self.menu.screen == Screen::Pipboy && (self.mending_key(code) || self.voyage_key(code)) {
+        if self.menu.screen == Screen::Pipboy && (self.mending_key(code) || self.dropping_key(code) || self.voyage_key(code)) {
             return;
         }
         if self.pipboy_body_key(code) {
@@ -4086,6 +4094,7 @@ impl App {
                 }
                 // Depuis un écran de jeu, on revient au monde ; depuis le menu principal, il n'y
                 // a nulle part où revenir.
+                KeyCode::Delete if self.menu.screen == Screen::Pipboy => _ = self.consider_drop(),
                 KeyCode::KeyR if self.menu.screen == Screen::Pipboy => {
                     if !self.open_mending() && (self.menu.toggle_reputation() || self.menu.toggle_trials()) {
                         self.audio.play_interface("uipipboytab");
@@ -4543,6 +4552,7 @@ impl App {
             self.tick_reflectron(dt);
         }
         if moves {
+            self.tick_strays();
             self.tick_weapon(dt);
             self.tick_charges(dt);
             self.tick_gore(dt);
@@ -4924,6 +4934,16 @@ impl ApplicationHandler for App {
                 }
             }
 
+            // Le clic droit jette, comme dans le jeu.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. }
+                if self.menu.screen == Screen::Pipboy && !self.console.open && self.menu.ask.is_none() && self.menu.dropping.is_none() =>
+            {
+                if let Some(game::pipboy::Hit::Row(row)) = self.menu.pipboy_at(self.cursor) {
+                    self.menu.point_row(row);
+                    self.consider_drop();
+                }
+            }
+
             // Viser : le bouton se tient.
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
                 self.sights.held = state == ElementState::Pressed && self.mouse_captured && !self.console.open;
@@ -4931,7 +4951,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if self.menu.screen == Screen::Pipboy && state == ElementState::Pressed && !self.console.open
-                    && (self.menu.mending.is_some() || self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
+                    && (self.menu.mending.is_some() || self.menu.dropping.is_some() || self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
                 {
                     if let Some(code) = self.pipboy_click() {
                         self.key_pressed(code, event_loop);

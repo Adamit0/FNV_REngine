@@ -67,6 +67,8 @@ const SMALL_PICK_RADIUS: f32 = 14.0;
 /// suffisent à prendre la porte pour le mur ; un petit objet en a besoin, une porte non.
 const NEAR_MISS: f32 = 3.0;
 const SMALL_NEAR_MISS: f32 = 7.0;
+/// Le bit qui distingue le corps d'un objet jeté de ceux que le plugin a posés : ils vivent dans deux mondes.
+pub const STRAY_BODY: u32 = 1 << 31;
 /// Ce dont un objet peut dépasser de sa sphère et rester trouvé par la grille.
 const OVERHANG: f32 = 128.0;
 /// De combien la coque solide d'un objet peut déborder de ce qu'on en voit.
@@ -267,8 +269,15 @@ impl Reachables {
         self.by_form.get(&form).map(|&i| &self.items[i as usize].item)
     }
 
-    /// Ajoute un objet activable.
+    /// Ajoute un objet activable, ou le change.
     pub fn add(&mut self, item: Activatable) {
+        if let Some(&index) = self.by_form.get(&item.form) {
+            self.leave_grid(index);
+            let (centre, radius) = item.sphere();
+            let old = std::mem::replace(&mut self.items[index as usize], Entry { item, centre, radius, body: None, shape: None });
+            old.body.map(|body| self.by_body.remove(&body));
+            return self.insert_in_grid(index, centre, radius);
+        }
         let index = self.items.len() as u32;
         self.by_form.insert(item.form, index);
         let (centre, radius) = item.sphere();
@@ -302,7 +311,7 @@ impl Reachables {
 
     /// Le tir connaît la référence, la physique attend le numéro du corps.
     pub fn body_of(&self, form: u32) -> Option<u32> {
-        self.items[*self.by_form.get(&form)? as usize].body
+        self.items[*self.by_form.get(&form)? as usize].body.filter(|body| body & STRAY_BODY == 0)
     }
 
     /// Et la physique, qui trouve un corps sur le chemin d'une balle, veut savoir ce que c'est.
@@ -313,13 +322,18 @@ impl Reachables {
     /// Seuls les objets qui franchissent un bord de case demandent de retoucher la grille.
     pub fn move_body(&mut self, body: u32, centre: [f32; 3]) {
         let Some(&index) = self.by_body.get(&body) else { return };
-        let entry = &mut self.items[index as usize];
+        let entry = &self.items[index as usize];
         let radius = entry.radius;
-        let (lo, hi) = span(entry.centre, radius);
-        entry.centre = centre;
-        if (lo, hi) == span(centre, radius) {
-            return;
+        if span(entry.centre, radius) != span(centre, radius) {
+            self.leave_grid(index);
+            self.insert_in_grid(index, centre, radius);
         }
+        self.items[index as usize].centre = centre;
+    }
+
+    fn leave_grid(&mut self, index: u32) {
+        let entry = &self.items[index as usize];
+        let (lo, hi) = span(entry.centre, entry.radius);
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get_mut(&(gx, gy)) else { continue };
@@ -329,7 +343,6 @@ impl Reachables {
                 }
             }
         }
-        self.insert_in_grid(index, centre, radius);
     }
 
     /// Donne à un objet la forme de son modèle.

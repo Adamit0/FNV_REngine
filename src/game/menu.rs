@@ -235,6 +235,8 @@ pub struct Menu {
     pub barter: Option<super::barter::Barter>,
     pub bench: Option<super::craft::Bench>,
     pub mending: Option<super::mend::Mending>,
+    /// Combien le joueur en jette, quand la question est posée.
+    pub dropping: Option<super::container::Dropping>,
     /// La roue des ordres, ouverte sur un compagnon.
     pub wheel: Option<super::wheel::Wheel>,
     /// Attendre ou dormir.
@@ -304,6 +306,7 @@ impl Menu {
             barter: None,
             bench: None,
             mending: None,
+            dropping: None,
             wheel: None,
             rest: None,
             ask: None,
@@ -575,6 +578,10 @@ impl Menu {
             self.pipboy_sub[self.pipboy_tab] = sub;
             self.pipboy_row = 0;
         }
+    }
+
+    pub fn has_quantity(&self) -> bool {
+        self.interface.as_ref().and_then(|ui| ui.container.as_ref()).is_some_and(|panel| panel.has_quantity())
     }
 
     pub fn has_mending(&self) -> bool {
@@ -873,6 +880,10 @@ impl Menu {
                 if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
                     let placement = pipboy::placement(width, height);
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, placement);
+                    return;
+                }
+                if let (Some(dropping), Some(panel)) = (&self.dropping, &interface.container) {
+                    self.talk_hot = panel.ask(tiles, list, &colors, dropping);
                     return;
                 }
                 if let Some(pipboy) = interface.pipboy.as_mut() {

@@ -867,13 +867,14 @@ impl App {
 
     /// Celui qui parle au joueur s'arrête et se tourne vers lui, et la vue vers celui-là, comme dans le
     /// jeu : quand c'est lui qui vient, il arrive souvent de côté ou de dos. Sans le premier, Sunny
-    /// accueillait le joueur de profil, les yeux sur le mur.
+    /// accueillait le joueur de profil, les yeux sur le mur. Un « Salut. » lancé en passant ne fait ni l'un ni
+    /// l'autre : il volait la vue du joueur à chaque habitant croisé.
     fn face_speaker(&mut self, dt: f32) {
         /// Par seconde : le regard est posé en une demi-seconde.
         const TURN: f32 = 7.0;
         let player = self.scene.machine.player_form();
         let current = self.dialogue.as_ref().filter(|d| d.aside().is_none()).and_then(|d| d.current.as_ref());
-        let Some(speaker) = current.filter(|c| c.target == player).map(|c| c.speaker) else { return };
+        let Some(speaker) = current.filter(|c| c.menu && c.target == player).map(|c| c.speaker) else { return };
         if self.wake.is_some() {
             return;
         }

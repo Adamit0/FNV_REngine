@@ -41,6 +41,7 @@ mod slumber;
 mod calendar;
 pub mod feats;
 mod stagecraft;
+pub mod strays;
 mod summon;
 mod talk;
 mod things;
@@ -437,6 +438,8 @@ pub struct MachineSave {
     wrecks: wreck::Wrecks,
     #[serde(default)]
     bag: bag::Bag,
+    #[serde(default)]
+    strays: strays::Strays,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -455,6 +458,8 @@ pub struct MachineSave {
 
 /// La machine.
 pub struct Machine {
+    /// Ce qu'on a laissé tomber.
+    strays: strays::Strays,
     /// Les petits mondes à ciel ouvert, et le lieu de chaque habitant qui ne vit pas dans la Mojave.
     open_worlds: HashSet<u32>,
     dwellings: HashMap<u32, u32>,
@@ -641,6 +646,7 @@ impl Machine {
             wreck_sites: esm.wreck_sites.clone(),
             item_kinds: Self::kinds_of(esm),
             bag: bag::Bag::new(living),
+            strays: Default::default(),
             territories: esm.territories.clone(),
             package_kinds: esm.packages.iter().map(|(&form, p)| (form, p.kind)).collect(),
             law: crime::Law::new(esm),
@@ -802,6 +808,7 @@ impl Machine {
             stowed: self.gear.stowed.clone(),
             wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
+            strays: self.strays.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -823,6 +830,7 @@ impl Machine {
         self.gear.stowed = saved.stowed;
         self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
+        self.strays = saved.strays;
         self.things.restore(saved.things);
         self.wardrobe = saved.wardrobe;
         self.player = saved.player;
@@ -848,6 +856,7 @@ impl Machine {
         self.visuals = saved.visuals;
         self.effects.clear();
         self.refresh_body();
+        self.wake_strays();
     }
 
     pub fn instance_count(&self) -> usize {
@@ -919,6 +928,9 @@ impl Machine {
     /// Elle est marquée supprimée et non désactivée : un `Enable` de script ne doit pas pouvoir
     /// faire réapparaître sur l'étagère la bouteille qu'on a dans la poche.
     pub fn pick_up(&mut self, form: u32, item: u32, count: i32, note: bool) {
+        if self.take_back(form) {
+            return;
+        }
         match note {
             true => self.learn_note(item),
             false => {
@@ -962,6 +974,7 @@ impl Machine {
             .or_else(|| self.instance(form).map(|i| i.here))
             .or_else(|| self.dwellings.get(&form).copied())
             .or_else(|| self.places.get(&form).map(|at| at.place))
+            .or_else(|| self.stray(form).map(|stray| stray.place))
     }
 
     /// Cet habitant est-il en ce moment dans ce lieu ? Un script a pu l'envoyer ailleurs, ou l'y
@@ -1807,6 +1820,7 @@ impl Machine {
             .or_else(|| self.residents.get(&form).copied())
             .or_else(|| self.posts.get(&form).map(|at| at.position))
             .or_else(|| self.places.get(&form).map(|at| at.position))
+            .or_else(|| self.stray(form).map(|stray| [stray.pose[3][0], stray.pose[3][1], stray.pose[3][2]]))
     }
 
     /// Les fonctions reconnues mais non tenues rencontrées jusqu'ici.

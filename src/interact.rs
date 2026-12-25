@@ -15,7 +15,7 @@ use winit::keyboard::KeyCode;
 
 use crate::App;
 use crate::formats::esm::{ItemKind, Lock};
-use crate::game::activate::{Activatable, Target};
+use crate::game::activate::{Activatable, STRAY_BODY, Target};
 use crate::game::container::{Exchange, Wish};
 use crate::game::script::{Effect, stat};
 use crate::render::fixtures::Fixtures;
@@ -63,9 +63,7 @@ impl crate::Scene {
         let reach = reachables.reach();
         // Le décor arrête le regard : on n'ouvre pas le coffre de la pièce d'à côté.
         let wall = self.solid().ray_surface(eye, forward, reach, self.relief()).map_or(f32::INFINITY, |hit| hit.0);
-        let physics = self.loose();
-        let pose = |body: u32| (!physics.is_retired(body)).then(|| physics.model_matrix(body));
-        let mut found = reachables.aim_past(eye, forward, &|form| hidden(form) || ajar(form), wall, &pose);
+        let mut found = reachables.aim_past(eye, forward, &|form| hidden(form) || ajar(form), wall, &|body| self.pose_of(body));
         fixtures.near(eye, reach + LEAF, &mut |form| {
             let Some(item) = reachables.get(form).filter(|item| item.is_door() && !hidden(form)) else { return };
             if let Some(distance) = fixtures.struck(form, eye, forward, reach, self.solid())
@@ -79,8 +77,16 @@ impl crate::Scene {
 
     /// Le milieu de ce qu'on voit d'un objet du lieu, et sa demi-largeur.
     pub(crate) fn middle_of(&self, form: u32) -> Option<([f32; 3], f32)> {
+        self.reachables().middle(form, &|body| self.pose_of(body))
+    }
+
+    /// La pose d'un corps que l'on vise, qu'il soit posé par le plugin ou jeté par le joueur.
+    fn pose_of(&self, body: u32) -> Option<[[f32; 4]; 4]> {
         let physics = self.loose();
-        self.reachables().middle(form, &|body| (!physics.is_retired(body)).then(|| physics.model_matrix(body)))
+        match body & STRAY_BODY {
+            0 => (!physics.is_retired(body)).then(|| physics.model_matrix(body)),
+            _ => Some(self.strays().pose(body & !STRAY_BODY)),
+        }
     }
 
     /// Regarde chaque objet du lieu depuis seize côtés, et dit ceux que le réticule ne trouve jamais. C'est

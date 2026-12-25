@@ -2485,7 +2485,7 @@ impl PeopleStats {
 /// porte du Prospector Saloon annonçait « Activer Déclencheur de Sortie du Prospector Saloon » et
 /// la touche E ne faisait rien : le volume, plus proche le long du rayon, prenait la porte de
 /// vitesse. On ne vise pas ce qui n'a pas de corps.
-pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Option<Activatable> {
+pub(crate) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Option<Activatable> {
     let base = contents.base_objects.get(&r.base_id)?;
     if skip_reason(&base.model).is_some() {
         return None;
@@ -3245,6 +3245,8 @@ pub struct LoadedWorld {
     pub physics: PhysicsWorld,
     /// Ce qui s'y brise.
     pub debris: super::debris::Debris,
+    /// Ce que le joueur y a jeté.
+    pub strays: super::debris::Debris,
     /// Les portes, coffres et interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
     /// Ce que les scripts font paraître et disparaître.
@@ -4602,6 +4604,7 @@ pub fn load_world(
     });
 
     let debris = super::debris::Debris::reserve(renderer, 0, Movement::from_settings(&contents).gravity);
+    let strays = super::debris::Debris::reserve_kept(renderer, 0, Movement::from_settings(&contents).gravity);
     renderer.finalize_scene();
     if stats.particle_systems > 0 {
         println!(
@@ -4745,6 +4748,7 @@ pub fn load_world(
         collision,
         physics,
         debris,
+        strays,
         fixtures,
         props,
         movement,

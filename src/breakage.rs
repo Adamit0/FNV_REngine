@@ -60,6 +60,30 @@ impl Scene {
         }
         let (debris, solid, ground) = self.wreckage();
         debris.step(renderer, dt, walker, solid, ground);
+        let (strays, solid, ground) = match self.interiors.get_mut(&self.here) {
+            Some(m) => (&mut m.strays, &m.collision, m.relief.as_ref()),
+            None => (&mut self.strays, &self.collision, Some(&self.heights)),
+        };
+        strays.step(renderer, dt, walker, solid, ground);
+    }
+
+    /// Ce que le joueur a jeté là où il est.
+    pub(crate) fn strays(&self) -> &Debris {
+        self.interiors.get(&self.here).map_or(&self.strays, |m| &m.strays)
+    }
+
+    pub(crate) fn strays_mut(&mut self) -> &mut Debris {
+        match self.interiors.get_mut(&self.here) {
+            Some(m) => &mut m.strays,
+            None => &mut self.strays,
+        }
+    }
+
+    pub(crate) fn reachables_mut(&mut self) -> &mut crate::game::activate::Reachables {
+        match self.interiors.get_mut(&self.here) {
+            Some(m) => &mut m.reachables,
+            None => &mut self.reachables,
+        }
     }
 
     /// Le corps libre qu'un coup a touché, s'il en est un.

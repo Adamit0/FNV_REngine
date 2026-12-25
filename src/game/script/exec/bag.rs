@@ -20,6 +20,8 @@ pub(super) enum Fate {
     Added,
     Equipped,
     Unequipped,
+    /// C'est ici la référence qui vient de naître, et non l'objet.
+    Dropped,
 }
 
 /// Les objets à script, et ce qui leur est arrivé depuis le dernier tour.
@@ -47,6 +49,10 @@ impl Bag {
         Self { living, ..Default::default() }
     }
 
+    pub(super) fn dropped(&mut self, form: u32, holder: u32) {
+        self.events.push_back((Fate::Dropped, form, holder));
+    }
+
     pub(super) fn restore(&mut self, saved: Bag) {
         *self = Bag { living: std::mem::take(&mut self.living), running: None, ..saved };
     }
@@ -67,14 +73,19 @@ impl Machine {
         self.bag.running.filter(|&(running, _)| running == item).map_or(0, |(_, holder)| holder)
     }
 
-    /// `RemoveMe` : l'objet disparaît du sac où il est. Un objet refusé à un compagnon (`DropMe`) tombe
-    /// à ses pieds dans le jeu ; il revient ici à celui qui le lui tendait.
+    /// `RemoveMe` : l'objet disparaît du sac où il est. `DropMe`, celui qu'un compagnon refuse : il tombe à
+    /// ses pieds, ou revient à qui le lui tendait si l'on ne sait pas où ils sont.
     pub(super) fn discard(&mut self, item: u32, dropped: bool) {
         match self.holder_of(item) {
             0 => {}
-            holder if holder == self.player_form => self.give(item, -1),
+            holder if holder == self.player_form => {
+                let wear = self.move_in_bag(item, -1);
+                if dropped {
+                    self.let_fall(item, holder, wear);
+                }
+            }
             holder => {
-                if self.stow(holder, item, -1) != 0 && dropped {
+                if self.stow(holder, item, -1) != 0 && dropped && !self.let_fall(item, holder, Vec::new()) {
                     self.give(item, 1);
                 }
             }
@@ -89,6 +100,10 @@ impl Machine {
                 Fate::Added => Event::OnAdd,
                 Fate::Equipped => Event::OnEquip,
                 Fate::Unequipped => Event::OnUnequip,
+                Fate::Dropped => {
+                    self.answer_drop(item, holder);
+                    continue;
+                }
             };
             self.run_item(item, &event, holder);
         }

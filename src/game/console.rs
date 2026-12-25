@@ -329,7 +329,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
-                ("f5", F5), ("f9", F9), ("r", KeyR), ("t", KeyT), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
+                ("suppr", Delete), ("f5", F5), ("f9", F9), ("r", KeyR), ("t", KeyT), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
             ]
             .into_iter()
             .find(|(known, _)| *known == name)

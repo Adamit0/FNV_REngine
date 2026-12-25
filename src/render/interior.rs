@@ -64,6 +64,8 @@ pub struct Mounted {
     /// Ses objets libres de bouger, et ce qui s'y brise.
     pub physics: PhysicsWorld,
     pub debris: Debris,
+    /// Ce que le joueur y a jeté.
+    pub strays: Debris,
     /// Ses portes, ses coffres et ses interrupteurs, prêts à jouer leurs séquences.
     pub fixtures: Fixtures,
     /// Ce que les scripts y font paraître et disparaître.
@@ -525,6 +527,7 @@ pub fn install(
         prop_handles.insert(path, bodies.into_iter().map(handle).collect());
     }
     let debris = Debris::reserve(renderer, location, gravity);
+    let strays = Debris::reserve_kept(renderer, location, gravity);
 
     // --- Lots ---
     //
@@ -730,6 +733,7 @@ pub fn install(
         collision,
         physics,
         debris,
+        strays,
         fixtures,
         props,
         reachables,

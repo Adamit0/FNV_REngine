@@ -1823,6 +1823,8 @@ pub struct EsmContents {
     pub items: HashMap<u32, Item>,
     /// Ceux que le jeu ne montre jamais au joueur : voir [`is_concealed`].
     pub concealed: HashSet<u32>,
+    /// Ceux dont une quête a besoin (bit 0x400 du record) : on ne les jette pas.
+    pub quest_items: HashSet<u32>,
     /// Les meubles où l'on dort.
     pub beds: HashSet<u32>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
@@ -3054,6 +3056,9 @@ fn parse_sources(
                 if sig == b"ARMO" {
                     if let Some(item) = parse_item(sig, body) {
                         out.items.insert(form_id, item);
+                        if flags & 0x400 != 0 {
+                            out.quest_items.insert(form_id);
+                        }
                     }
                     if is_concealed(sig, body) {
                         out.concealed.insert(form_id);
@@ -3263,6 +3268,9 @@ fn parse_sources(
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
+                    if flags & 0x400 != 0 {
+                        out.quest_items.insert(form_id);
+                    }
                     if let Some(icon) = string_subrecord(body, b"ICON").filter(|path| !path.is_empty()) {
                         out.icons.insert(form_id, icon);
                     }

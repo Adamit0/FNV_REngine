@@ -207,7 +207,7 @@ impl Machine {
     }
 
     pub fn is_present(&self, form: u32) -> bool {
-        self.is_enabled(form) && !self.is_masked(form) && !self.objects.get(&form).is_some_and(|o| o.deleted)
+        self.is_enabled(form) && !self.is_masked(form) && !self.is_lost(form) && !self.objects.get(&form).is_some_and(|o| o.deleted)
     }
 
     pub fn can_target(&self, form: u32) -> bool {

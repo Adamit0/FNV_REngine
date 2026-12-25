@@ -122,7 +122,8 @@ impl Carried<'_> {
             .inventory
             .iter()
             .filter_map(|(form, &count)| Some(self.contents.items.get(form)?.weight * count as f32))
-            .sum()
+            // Un sac vide pesait « -0 ».
+            .fold(0.0, |total, weight| total + weight)
     }
 
     /// Ce qu'on porte sous un onglet, par ordre alphabétique.

@@ -246,6 +246,15 @@ impl Panel {
         })
     }
 
+    pub fn has_quantity(&self) -> bool {
+        self.quantity.is_some()
+    }
+
+    /// La question seule, par-dessus un autre écran.
+    pub fn ask(&self, tiles: &mut Tiles, list: &mut DrawList, colors: &SystemColors, dropping: &Dropping) -> Vec<(Rect, usize)> {
+        self.quantity.as_ref().map_or_else(Vec::new, |q| q.draw(tiles, list, colors, dropping.amount, dropping.held))
+    }
+
     pub fn draw(
         &mut self,
         tiles: &mut Tiles,
@@ -297,6 +306,38 @@ pub(super) enum QuantityHit {
     Adjust(i32),
     Accept,
     Cancel,
+}
+
+/// Combien en jeter : la même question, posée par le Pip-Boy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dropping {
+    pub item: u32,
+    held: i32,
+    pub amount: i32,
+}
+
+impl Dropping {
+    pub fn asks(held: i32) -> bool {
+        held > ASK_ABOVE
+    }
+
+    pub fn new(item: u32, held: i32) -> Self {
+        Self { item, held, amount: held }
+    }
+
+    pub fn adjust(&mut self, delta: i32) {
+        self.amount = (self.amount + delta).clamp(1, self.held.max(1));
+    }
+
+    /// Un clic : `Some` quand la question est réglée, et si l'on jette.
+    pub fn click(&mut self, hit: usize) -> Option<bool> {
+        match QuantityHit::of(hit)? {
+            QuantityHit::Adjust(delta) => self.adjust(delta),
+            QuantityHit::Accept => return Some(true),
+            QuantityHit::Cancel => return Some(false),
+        }
+        None
+    }
 }
 
 impl QuantityHit {

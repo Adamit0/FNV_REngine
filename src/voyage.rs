@@ -149,7 +149,7 @@ impl App {
 
     /// La souris au-dessus du Pip-Boy.
     pub(crate) fn pipboy_hover(&mut self) {
-        if self.mending_hover() {
+        if self.mending_hover() || self.menu.dropping.is_some() {
             return;
         }
         if let Some((_, view)) = self.menu.ask.as_mut() {
@@ -179,7 +179,7 @@ impl App {
 
     /// Un clic dans le Pip-Boy. Rend la touche à jouer à sa place, ou `None` si tout est fait.
     pub(crate) fn pipboy_click(&mut self) -> Option<KeyCode> {
-        if self.mending_click() {
+        if self.mending_click() || self.dropping_click() {
             return None;
         }
         if self.menu.ask.is_some() {

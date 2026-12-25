@@ -29,6 +29,9 @@ type Matrix = [[f32; 4]; 4];
 /// Emplacements de rendu par lieu : autant de casses que de textures à la fois. Au-delà, la plus
 /// ancienne s'efface.
 const SLOTS: usize = 28;
+/// Emplacements de ce que le joueur jette : une arme en demande un par texture, et l'on vide volontiers son
+/// sac chez soi.
+const KEPT: usize = 160;
 /// Tessons d'une bouteille.
 const SHARDS: usize = 16;
 /// Au-delà, des débris ne se voient plus.
@@ -71,6 +74,9 @@ struct Burst {
 #[derive(Default)]
 pub struct Debris {
     first: usize,
+    slots: usize,
+    /// Ce qui doit rester, et son corps : voir [`Debris::keep`].
+    kept: Vec<(u32, u32)>,
     free: Vec<usize>,
     bursts: VecDeque<Burst>,
     world: PhysicsWorld,
@@ -209,11 +215,20 @@ pub fn model(vfs: &VirtualFileSystem, path: &str) -> Option<NifModel> {
 impl Debris {
     /// À appeler avant le tri des lots, comme pour tout emplacement du casting.
     pub(super) fn reserve(renderer: &mut Renderer, location: u16, gravity: f32) -> Self {
-        let first = renderer.reserve_cast(SLOTS, location);
+        Self::with_slots(renderer, location, gravity, SLOTS)
+    }
+
+    /// Le même, pour les objets jetés.
+    pub(super) fn reserve_kept(renderer: &mut Renderer, location: u16, gravity: f32) -> Self {
+        Self::with_slots(renderer, location, gravity, KEPT)
+    }
+
+    fn with_slots(renderer: &mut Renderer, location: u16, gravity: f32, slots: usize) -> Self {
+        let first = renderer.reserve_cast(slots, location);
         let mut world = PhysicsWorld::new(gravity);
         // Seize tessons nés l'un dans l'autre se repousseraient au lieu de tomber.
         world.ignore_each_other();
-        Self { first, free: (0..SLOTS).collect(), bursts: VecDeque::new(), world, count: 0 }
+        Self { first, slots, kept: Vec::new(), free: (0..slots).collect(), bursts: VecDeque::new(), world, count: 0 }
     }
 
     /// Combien de morceaux bougent encore.
@@ -379,6 +394,78 @@ impl Debris {
         self.bursts.back()?.bodies.first().copied()
     }
 
+    /// Reste-t-il de quoi garder ce modèle sans rien balayer ?
+    pub fn has_room(&self, model: &NifModel) -> bool {
+        self.free.len() >= by_texture(model).len().max(1)
+    }
+
+    /// Pose un modèle qui doit rester : un objet jeté. Rend son corps, ou `None` s'il n'y a plus de place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn keep(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        model: &NifModel,
+        form: u32,
+        at: Matrix,
+        velocity: V,
+    ) -> Option<u32> {
+        let groups = by_texture(model);
+        if groups.is_empty() || self.free.len() < groups.len() {
+            return None;
+        }
+        let mut bounds = None;
+        let mut skins = Vec::new();
+        for group in groups {
+            let material = &group[0].material;
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            for sub in &group {
+                sub.positions.iter().for_each(|&p| grown(&mut bounds, p));
+                let base = vertices.len() as u32;
+                vertices.extend(world::build_vertices_swaying(sub, Sway::None));
+                indices.extend(sub.indices.iter().map(|&i| base + i));
+            }
+            skins.push(Skin {
+                of: vec![0; vertices.len()],
+                vertices,
+                indices,
+                texture: bust::texture(renderer, vfs, contents, material.diffuse.as_deref()),
+                alpha_threshold: arsenal::threshold(material),
+                flags: world::material_flags(material),
+                opacity: world::material_opacity(material),
+                emissive: world::material_emissive(material),
+            });
+        }
+        let piece = Piece { bounds: bounds?, at, velocity, spin: [0.0; 3] };
+        self.launch(renderer, skins, vec![piece], RigidBodyMotion { mass: 3.0, friction: 0.9, restitution: 0.1, ..loose() });
+        let body = self.bursts.back()?.bodies.first().copied()?;
+        self.kept.push((form, body));
+        Some(body)
+    }
+
+    /// Ce qui est gardé, et son corps.
+    pub fn held(&self) -> &[(u32, u32)] {
+        &self.kept
+    }
+
+    pub fn release(&mut self, renderer: &mut Renderer, form: u32) {
+        if let Some(rank) = self.kept.iter().position(|&(other, _)| other == form) {
+            let (_, body) = self.kept.remove(rank);
+            self.vanish(renderer, body);
+        }
+    }
+
+    pub fn pose(&self, body: u32) -> Matrix {
+        self.world.model_matrix(body)
+    }
+
+    /// Ce qui bouge encore : la chose, son corps, sa pose et son centre.
+    pub fn rolling(&self) -> Vec<(u32, u32, Matrix, V)> {
+        let awake = self.kept.iter().filter(|&&(_, body)| self.world.is_awake(body));
+        awake.map(|&(form, body)| (form, body, self.world.model_matrix(body), self.world.bounding_sphere(body).0)).collect()
+    }
+
     /// Où est un morceau lancé, tant qu'il n'a pas été balayé.
     pub fn whereabouts(&self, body: u32) -> Option<V> {
         self.bursts.iter().any(|burst| burst.bodies.contains(&body)).then(|| self.world.bounding_sphere(body).0)
@@ -396,7 +483,7 @@ impl Debris {
     }
 
     fn launch(&mut self, renderer: &mut Renderer, skins: Vec<Skin>, pieces: Vec<Piece>, motion: RigidBodyMotion) {
-        if pieces.is_empty() || skins.is_empty() || skins.len() > SLOTS {
+        if pieces.is_empty() || skins.is_empty() || skins.len() > self.slots {
             return;
         }
         while self.free.len() < skins.len() {
@@ -465,7 +552,24 @@ impl Debris {
             self.free.push(shown.slot);
         }
         self.world.clear();
+        self.kept.clear();
     }
+}
+
+/// Les formes d'un modèle, par matière : un appel de dessin chacune.
+fn by_texture(model: &NifModel) -> Vec<Vec<&nif::NifSubMesh>> {
+    let mut groups: Vec<Vec<&nif::NifSubMesh>> = Vec::new();
+    for sub in model.submeshes.iter().filter(|s| !s.dismember_cap && !s.indices.is_empty()) {
+        let key = |s: &nif::NifSubMesh| {
+            let m = &s.material;
+            (m.diffuse.clone(), arsenal::threshold(m).to_bits(), world::material_flags(m), world::material_opacity(m), world::material_emissive(m).to_bits())
+        };
+        match groups.iter_mut().find(|group| key(group[0]) == key(sub)) {
+            Some(group) => group.push(sub),
+            None => groups.push(vec![sub]),
+        }
+    }
+    groups
 }
 
 /// Un corps libre ordinaire.
