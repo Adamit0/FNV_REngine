@@ -775,9 +775,16 @@ impl Scene {
     }
 
     fn cast_of(&mut self, place: u32) -> Option<&mut render::world::Cast> {
-        match place {
-            0 => self.cast.as_mut(),
-            cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
+        self.cast_with_scenery(place).map(|(cast, _)| cast)
+    }
+
+    /// Une fenêtre peut montrer une autre pièce : son décor est celui de ses habitants.
+    fn cast_with_scenery(&mut self, place: u32) -> Option<(&mut render::world::Cast, &CollisionWorld)> {
+        if place == 0 {
+            Some((self.cast.as_mut()?, &self.collision))
+        } else {
+            let room = self.interiors.get_mut(&place)?;
+            Some((room.cast.as_mut()?, &room.collision))
         }
     }
 
@@ -1010,7 +1017,7 @@ fn install_scene(
 /// qu'une lecture continue.
 fn advance_animation(
     renderer: &mut Renderer,
-    mut cast: Option<&mut render::world::Cast>,
+    mut cast: Option<(&mut render::world::Cast, &CollisionWorld)>,
     hour: f32,
     seconds: f32,
 ) {
@@ -1019,8 +1026,8 @@ fn advance_animation(
     let eye = renderer.camera().position;
     // Les habitants se distribuent même sans temps à jouer : sans ce premier pas, leur scène
     // resterait vide et une capture ne montrerait que les statues du chargement.
-    if let Some(cast) = cast.as_deref_mut() {
-        cast.animate(renderer, eye, hour, 0.0);
+    if let Some((cast, solid)) = cast.as_mut() {
+        cast.animate(renderer, solid, eye, hour, 0.0);
     }
     if seconds <= 0.0 {
         return;
@@ -1030,20 +1037,20 @@ fn advance_animation(
     let mut alive = 0;
     // Une capture ne montre qu'un instant : sans cette mesure, rien ne distingue une foule qui
     // vaque d'une foule figée dont on aurait simplement photographié deux fois la même pose.
-    let before = cast.as_deref().map(|cast| cast.whereabouts()).unwrap_or_default();
+    let before = cast.as_ref().map(|(cast, _)| cast.whereabouts()).unwrap_or_default();
     for _ in 0..steps {
         renderer.advance(STEP);
-        if let Some(cast) = cast.as_deref_mut() {
+        if let Some((cast, solid)) = cast.as_mut() {
             let t = Instant::now();
-            alive = cast.animate(renderer, eye, hour, STEP);
+            alive = cast.animate(renderer, solid, eye, hour, STEP);
             spent += t.elapsed();
         }
     }
     // Un pas de moins d'une unité est du sur-place : le personnage se recale sur le sol du plan
     // de marche, ou pivote vers son but sans avancer encore.
     let walked: Vec<f32> = cast
-        .as_deref()
-        .map(|cast| cast.whereabouts())
+        .as_ref()
+        .map(|(cast, _)| cast.whereabouts())
         .unwrap_or_default()
         .iter()
         .zip(&before)
@@ -4195,7 +4202,7 @@ impl App {
                 } else if self.menu.vats.is_none() && let Some(renderer) = self.renderer.as_mut() {
                     let hour = self.scene.sky.hour();
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
-                    advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
+                    advance_animation(renderer, self.scene.cast_with_scenery(self.scene.here), hour, self.opts.advance);
                 }
                 // La capture sort avant la première image de jeu : sans ces deux appels, elle
                 // montrerait le monde sans rien de ce qui se dessine par-dessus, et ne pourrait
@@ -4356,8 +4363,8 @@ impl App {
             if let Some(renderer) = self.renderer.as_mut() {
                 let hour = self.scene.sky.hour();
                 self.scene.sync_cast(renderer, self.dialogue.as_ref());
-                if let Some(cast) = self.scene.cast_here() {
-                    cast.animate(renderer, renderer.camera().position, hour, dt);
+                if let Some((cast, solid)) = self.scene.cast_with_scenery(self.scene.here) {
+                    cast.animate(renderer, solid, renderer.camera().position, hour, dt);
                 }
                 renderer.advance(dt);
             }
@@ -4408,8 +4415,8 @@ impl App {
                         &movement,
                         dt,
                     );
-                    if let Some(cast) = self.scene.cast_here() {
-                        let held = cast.hold_off(feet, self.player.feet, dt);
+                    if let Some((cast, solid)) = self.scene.cast_with_scenery(self.scene.here) {
+                        let held = cast.hold_off(solid, feet, self.player.feet, dt);
                         if held != self.player.feet {
                             // Quelqu'un l'arrête : ce ne doit pas être contre un mur.
                             self.player.feet = held;
@@ -4452,24 +4459,12 @@ impl App {
                 renderer.brush_grass(walker.feet, walker.velocity);
             }
             self.scene.tick_loose(renderer, walker, dt);
-            if self.scene.here == 0 {
-                // Les habitants proches respirent et vaquent, comme la physique ne réveille que
-                // les corps proches : c'est la même borne, et pour la même raison. L'heure de jeu
-                // décide de qui est de service — les paquets d'IA du plugin ont des horaires.
-                let hour = self.scene.sky.hour();
-                self.scene.sync_cast(renderer, self.dialogue.as_ref());
-                self.scene.tumble(renderer.camera().position, dt);
-                if let Some(cast) = self.scene.cast.as_mut() {
-                    cast.animate(renderer, renderer.camera().position, hour, dt);
-                }
-            } else {
-                // Sous un toit, ce sont les habitants de la pièce qui respirent, et eux seuls.
-                let hour = self.scene.sky.hour();
-                self.scene.sync_cast(renderer, self.dialogue.as_ref());
-                self.scene.tumble(renderer.camera().position, dt);
-                if let Some(cast) = self.scene.cast_here() {
-                    cast.animate(renderer, renderer.camera().position, hour, dt);
-                }
+            // Dans la Mojave comme sous un toit, chacun se heurte au décor de son lieu.
+            let hour = self.scene.sky.hour();
+            self.scene.sync_cast(renderer, self.dialogue.as_ref());
+            self.scene.tumble(renderer.camera().position, dt);
+            if let Some((cast, solid)) = self.scene.cast_with_scenery(self.scene.here) {
+                cast.animate(renderer, solid, renderer.camera().position, hour, dt);
             }
             // Et ceux de l'autre côté d'une fenêtre, le temps qu'elle les montre.
             if let Some(eye) = renderer.eye_beyond() {
@@ -4818,7 +4813,7 @@ impl ApplicationHandler for App {
                 if self.wake.is_none() && !talking && self.menu.vats.is_none() {
                     let hour = self.scene.sky.hour();
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
-                    advance_animation(renderer, self.scene.cast_here(), hour, self.opts.advance);
+                    advance_animation(renderer, self.scene.cast_with_scenery(self.scene.here), hour, self.opts.advance);
                 }
                 match self.opts.film {
                     Some((count, turn, walk)) => self.film(&path, count, turn, walk),

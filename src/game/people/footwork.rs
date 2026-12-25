@@ -52,7 +52,10 @@ impl Person {
             self.drive.trail.clear();
             // Le but peut être debout sur un meuble, que le plan de marche contourne.
             let ground = nav.locate(goal).map(|_| goal).or_else(|| foothold(nav, goal, self.yaw));
-            if ground.is_none_or(|ground| distance(along(nav, self.position, ground), ground) > PROBE) {
+            if ground.is_none_or(|ground| {
+                let end = along(nav, self.position, ground);
+                distance(end, ground) > PROBE || (end[2] - ground[2]).abs() > PROBE
+            }) {
                 match ground.and_then(|ground| nav.route(self.position, ground)) {
                     Some(mut trail) => {
                         // Le dernier point, c'est le but : on le suit à la trace, pas là où il était.
@@ -64,7 +67,9 @@ impl Person {
                 }
             }
         }
-        while self.drive.trail.last().is_some_and(|&turn| distance(turn, self.position) <= ARRIVED) {
+        while self.drive.trail.last().is_some_and(|&turn| {
+            distance(turn, self.position) <= ARRIVED && (turn[2] - self.position[2]).abs() <= ARRIVED
+        }) {
             self.drive.trail.pop();
         }
         self.drive.trail.last().copied().unwrap_or(goal)
@@ -158,6 +163,19 @@ mod tests {
         who.reference = 7;
         Crowd::new(vec![who])
     }
+
+    #[test]
+    fn a_new_pursuit_after_a_stop_forgets_the_old_corner() {
+        let (mut crowd, nav) = (fighter(), corner());
+        crowd.hunt(7, Some([400., 380., 0.]), 200.);
+        crowd.stir(&nav, [0.; 3], 12., 80., 1. / 60.);
+        assert!(!crowd.people[0].drive.trail.is_empty());
+        crowd.hunt(7, None, 0.);
+        crowd.hunt(7, Some([120., 0., 0.]), 200.);
+        crowd.stir(&nav, [0.; 3], 12., 80., 1. / 60.);
+        assert!(crowd.people[0].drive.trail.is_empty());
+    }
+
 
     #[test]
     fn a_chase_goes_round_the_corner() {

@@ -175,16 +175,16 @@ impl App {
         let contents = self.scene.contents.clone();
         while let Some(location) = renderer.stale_models(level) {
             let mut cast = match location {
-                0 => self.scene.cast.as_mut(),
+                0 => self.scene.cast.as_mut().map(|cast| (cast, &self.scene.collision)),
                 _ => {
                     let room = self.scene.interiors.values_mut().find(|room| room.location == location);
-                    room.and_then(|room| room.cast.as_mut())
+                    room.and_then(|room| Some((room.cast.as_mut()?, &room.collision)))
                 }
             };
-            let changed = renderer.refine_models(&contents, location, level, cast.as_deref_mut(), budget);
+            let changed = renderer.refine_models(&contents, location, level, cast.as_mut().map(|(cast, _)| &mut **cast), budget);
             // En pause personne n'anime la scène : la rejouer sur place montre les nouveaux corps.
-            if changed && let Some(cast) = cast {
-                cast.animate(renderer, renderer.camera().position, self.scene.sky.hour(), 0.0);
+            if changed && let Some((cast, solid)) = cast {
+                cast.animate(renderer, solid, renderer.camera().position, self.scene.sky.hour(), 0.0);
             }
             if !wait {
                 break;

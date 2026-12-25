@@ -1558,13 +1558,14 @@ impl Cast {
     }
 
     /// Le pas du joueur, arrêté par les corps d'ici : voir [`people::Crowd::hold_off`].
-    pub fn hold_off(&mut self, from: [f32; 3], to: [f32; 3], dt: f32) -> [f32; 3] {
-        self.crowd.hold_off(&self.navigation, from, to, dt)
+    pub fn hold_off(&mut self, solid: &CollisionWorld, from: [f32; 3], to: [f32; 3], dt: f32) -> [f32; 3] {
+        self.crowd.hold_off(&self.navigation, solid, from, to, dt)
     }
 
     pub fn animate(
         &mut self,
         renderer: &mut Renderer,
+        solid: &CollisionWorld,
         eye: [f32; 3],
         hour: f32,
         dt: f32,
@@ -1578,6 +1579,8 @@ impl Cast {
             return 0;
         }
         self.crowd.advance(dt);
+        // La peau, le sillage et les pas suivent tous le déplacement après les contacts.
+        self.crowd.stir_in(&self.navigation, solid, eye, hour, self.rig.pace(), dt);
         for (person, (who, skin)) in self.crowd.people().iter().zip(&mut self.complexions).enumerate() {
             let dead = matches!(who.presence, people::Presence::Fallen(_));
             if skin.update(dt, who.speed, dead, 0., 0.) {
@@ -1594,9 +1597,6 @@ impl Cast {
                 }
             }
         }
-        // Les gens vaquent d'abord, la scène se distribue ensuite : sur les positions du moment,
-        // et non sur celles de l'image précédente.
-        self.crowd.stir(&self.navigation, eye, hour, self.rig.pace(), dt);
         if self.crowd.restage(eye) || std::mem::take(&mut self.dirty) {
             self.recast(renderer, eye);
         }
