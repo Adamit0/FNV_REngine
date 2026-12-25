@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T10:27:35Z",
+ "updated": "2026-12-25T10:34:55Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "Assembler la version d’essai",
-   "detail": "Les deux changements ont été vérifiés ensemble. Compilation des applications Windows et Linux.",
-   "stamp": "2026-12-25T10:27:35Z",
+   "task": "Suivre les messages de Pain",
+   "detail": "Afficher l’heure du dernier message et la réponse suivante dans le fil public, en gardant les conversations sur GitHub.",
+   "stamp": "2026-12-25T10:34:55Z",
    "ref": "atelier/suivi"
   },
   {
@@ -36,10 +36,10 @@
    "id": "tests",
    "title": "Validation",
    "role": "Tests",
-   "status": "active",
-   "task": "Modèles 3D du jeu",
-   "detail": "Les tests standard et les 88 premiers essais locaux ont réussi sur les deux systèmes.",
-   "stamp": "2026-12-25T10:27:35Z",
+   "status": "done",
+   "task": "Deux archives vérifiées",
+   "detail": "Les versions Windows et Linux lancent le menu Commandes après extraction. Les manettes sont simulées.",
+   "stamp": "2026-12-25T10:34:55Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,34 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T10:34:12Z",
+   "code",
+   "La version commune est prête pour Pain",
+   "287ae61c55bdf425faf3ea268fac8eca93dc6d57",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:33:26Z",
+   "tests",
+   "Contacts de Primm chronométrés",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:32:58Z",
+   "tests",
+   "Les deux archives ouvrent le menu Commandes",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:32:18Z",
+   "tests",
+   "Les deux changements passent ensemble",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T10:26:46Z",
    "tests",
