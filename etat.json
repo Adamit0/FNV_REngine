@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "updated": "2026-12-25T08:47:05Z",
+ "updated": "2026-12-25T09:39:17Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
-   "status": "done",
-   "task": "Xbox et PlayStation prêtes à essayer",
-   "detail": "Le code et les réglages sont sur le fork. La marche à suivre est sur le fil de Pain et Claude.",
-   "stamp": "2026-12-25T08:45:45Z",
-   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
+   "status": "active",
+   "task": "PNJ et portes fermées",
+   "detail": "Reproduire le franchissement d’un mur quand un personnage poursuit sa cible.",
+   "stamp": "2026-12-25T09:39:17Z",
+   "ref": "atelier/suivi"
   },
   {
    "id": "inspection",
@@ -36,24 +36,52 @@
    "id": "tests",
    "title": "Validation",
    "role": "Tests",
-   "status": "done",
-   "task": "Carte, serrure et V.A.T.S. testés",
-   "detail": "Le parcours passe sur Linux et sous Wine. Les essais utilisent des manettes virtuelles.",
-   "stamp": "2026-12-25T08:47:05Z",
-   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
+   "status": "active",
+   "task": "Trois scénarios de collision",
+   "detail": "Une porte mobile, un pas rapide et une glissade latérale.",
+   "stamp": "2026-12-25T09:39:17Z",
+   "ref": "atelier/suivi"
   },
   {
    "id": "review",
    "title": "Relecture",
    "role": "Revue de code",
    "status": "done",
-   "task": "Essai des manettes proposé à Pain",
-   "detail": "Retrouve le message du 25 décembre dans le fil GitHub. La branche peut être relue avant une éventuelle fusion.",
-   "stamp": "2026-12-25T08:47:05Z",
-   "ref": "287ae61c55bdf425faf3ea268fac8eca93dc6d57"
+   "task": "Manettes et textures intégrées",
+   "detail": "La branche principale de Pain contient les deux changements.",
+   "stamp": "2026-12-25T09:39:17Z",
+   "ref": "3e4055d2bad1b5af9dd16f1ba895749e4faf7ebd"
   }
  ],
  "events": [
+  [
+   "2026-12-25T09:39:05Z",
+   "review",
+   "Les personnages respectent-ils une porte fermée ?",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T09:34:18Z",
+   "review",
+   "Nouvelles demandes de Pain sur le fil du projet",
+   "287ae61c55bdf425faf3ea268fac8eca93dc6d57",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:54:07Z",
+   "upstream",
+   "Les manettes Xbox et PlayStation sont intégrées",
+   "3e4055d2bad1b5af9dd16f1ba895749e4faf7ebd",
+   "PainDe0Mie"
+  ],
+  [
+   "2026-12-25T08:54:07Z",
+   "upstream",
+   "La file des textures se vide au retour à la qualité de base",
+   "6ce8ea3642c168903d2bafabf97c283962aa9a6b",
+   "PainDe0Mie"
+  ],
   [
    "2026-12-25T08:46:36Z",
    "tests",
