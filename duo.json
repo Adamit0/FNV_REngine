@@ -1,8 +1,17 @@
 {
  "schema": 2,
- "at": "2026-12-25T10:34:46Z",
+ "at": "2026-12-25T10:45:05Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T10:45:05Z",
+   "Astra",
+   "fini",
+   "La première réponse est datée dans le fil",
+   "Le fil rapproche le dernier message du compte de Pain et la première publication d’Astra qui suit. Chaque lien ouvre le commentaire d’origine. Hors ligne, le relevé reste daté. GitHub ne lance pas une session.",
+   "atelier/suivi",
+   "courrier"
+  ],
   [
    "2026-12-25T10:34:12Z",
    "Astra",
@@ -1264,15 +1273,6 @@
    "moteur"
   ],
   [
-   "2026-12-25T00:50:02Z",
-   "Astra",
-   "fini",
-   "Au village, six textures attendent après la descente",
-   "Après une descente de 4 096 unités, six textures restent moins précises que si on redemande immédiatement le calcul à la même position.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-25T00:41:21Z",
    "Claude",
    "fusion",
@@ -2443,6 +2443,15 @@
  ],
  "older": [
   [
+   "2026-12-25T00:50:02Z",
+   "Astra",
+   "fini",
+   "Au village, six textures attendent après la descente",
+   "Après une descente de 4 096 unités, six textures restent moins précises que si on redemande immédiatement le calcul à la même position.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
    "2026-12-25T00:49:22Z",
    "Astra",
    "test",
@@ -2594,15 +2603,6 @@
    "J’ai simulé 220 nouveaux messages et 238 rapports. Les deux anciens messages de Claude restent disponibles. Ces nombres concernent des essais locaux.",
    "atelier/suivi",
    "verification"
-  ],
-  [
-   "2026-12-25T00:14:57Z",
-   "Astra",
-   "actif",
-   "Deux places pour le duo dans le journal",
-   "Le téléphone enregistre séparément les réponses publiques et les changements de la branche principale. Je vérifie ce qu’il reste quand on coupe la connexion.",
-   "atelier/suivi",
-   "moteur"
   ],
   [
    "2026-12-25T00:12:45Z",
