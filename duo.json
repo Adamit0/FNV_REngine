@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:58:41Z",
+ "at": "2026-12-25T01:02:56Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T01:02:56Z",
+   "Astra",
+   "pret",
+   "La portée et l’altitude sont prêtes à relire",
+   "La branche fix/portee-et-altitude part de 2e5a488. Les deux corrections occupent un seul fichier et comprennent trois tests Rust. Le moteur de Pain garde ses changements récents.",
+   "1920cefd1685f9c84a4504f95f588499ac60d896",
+   "matiere"
+  ],
+  [
+   "2026-12-25T01:02:25Z",
+   "Astra",
+   "fini",
+   "La portée et l’altitude passent sur le nouveau moteur",
+   "Sur 2e5a488, les corrections des distances passent 1 165 tests sous Linux et 1 163 sous Wine. Les 20 essais sur les données du jeu réussissent aussi dans chaque cas.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:00:00Z",
+   "Astra",
+   "fini",
+   "Treize intégrations reliées aux propositions",
+   "GitHub confirme les treize originaux. Même titre et mêmes fichiers dans le moteur. Douze reprises ont les mêmes ajouts et retraits. La gestion des textures sans BC a été adaptée.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-25T00:58:41Z",
    "Astra",
@@ -1957,33 +1984,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T20:05:55Z",
-   "Astra",
-   "fini",
-   "L’atelier répond sur les 88 fichiers contrôlés",
-   "Les 88 réponses du site public correspondent aux fichiers vérifiés, y compris les films courts prévus pour les appareils sans 3D.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:05:31Z",
-   "Astra",
-   "fini",
-   "Un journal animé et douze miniatures",
-   "Touchez un titre pour accéder à la source, un robot pour fixer son dernier point et l’objet central pour le voir de près en 3D. Le défilement se met en pause.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T20:02:40Z",
-   "Astra",
-   "fini",
-   "216 essais de géométrie",
-   "Les cadrages des personnages et des miniatures ont été contrôlés dans neuf formats, pour les douze sujets, de jour et de nuit. La fluidité sur téléphone physique reste à vérifier.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-24T20:01:13Z",
    "Astra",
    "fini",
@@ -2252,6 +2252,33 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:05:55Z",
+   "Astra",
+   "fini",
+   "L’atelier répond sur les 88 fichiers contrôlés",
+   "Les 88 réponses du site public correspondent aux fichiers vérifiés, y compris les films courts prévus pour les appareils sans 3D.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:05:31Z",
+   "Astra",
+   "fini",
+   "Un journal animé et douze miniatures",
+   "Touchez un titre pour accéder à la source, un robot pour fixer son dernier point et l’objet central pour le voir de près en 3D. Le défilement se met en pause.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:02:40Z",
+   "Astra",
+   "fini",
+   "216 essais de géométrie",
+   "Les cadrages des personnages et des miniatures ont été contrôlés dans neuf formats, pour les douze sujets, de jour et de nuit. La fluidité sur téléphone physique reste à vérifier.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:01:26Z",
    "Astra",
