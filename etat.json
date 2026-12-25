@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T08:28:24Z",
+ "updated": "2026-12-25T08:35:11Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "Préparer les versions Windows et Linux",
-   "detail": "Je vérifie le jeu, le guide des commandes et les fichiers à extraire pour essayer la manette.",
-   "stamp": "2026-12-25T08:28:24Z",
+   "task": "Compiler les versions de test",
+   "detail": "Une version Windows x64 et une version pour Linux. Le guide des commandes est prêt.",
+   "stamp": "2026-12-25T08:35:11Z",
    "ref": "atelier/suivi"
   },
   {
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "done",
-   "task": "Tir, caméra et arrêt des effets",
-   "detail": "Le moteur répond aux manettes simulées. Une coupure annule le geste et un refus du pilote libère les gâchettes.",
-   "stamp": "2026-12-25T08:28:24Z",
+   "task": "Deux profils de manettes dans le moteur",
+   "detail": "La version Windows du moteur tourne dans une fenêtre sous Wine. Elle reconnaît et pilote successivement les deux manettes simulées.",
+   "stamp": "2026-12-25T08:35:11Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,27 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T08:34:47Z",
+   "review",
+   "Les versions de test sont en compilation",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:34:37Z",
+   "tests",
+   "Les deux manettes virtuelles passent aussi sous Wine",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T08:33:59Z",
+   "tests",
+   "1 379 tests distincts réussis sous Linux",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T08:27:56Z",
    "tests",
