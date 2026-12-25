@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "updated": "2026-12-25T10:06:53Z",
+ "updated": "2026-12-25T10:22:35Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
-   "status": "active",
-   "task": "Poursuites à Primm",
-   "detail": "Vérifier les trajectoires du Bison Steve après le changement de hauteur.",
-   "stamp": "2026-12-25T10:06:53Z",
-   "ref": "atelier/suivi"
+   "status": "done",
+   "task": "Murs et étages à Primm",
+   "detail": "Deux correctifs indépendants sur le fork. Les PNJ suivent le décor de leur pièce.",
+   "stamp": "2026-12-25T10:22:35Z",
+   "ref": "421147be8d7f8eb14868f2ca7fa1ce4681d450ad"
   },
   {
    "id": "inspection",
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "active",
-   "task": "Contrôler les profils sur Windows",
-   "detail": "La version Windows passe ses tests sous Wine. Les manettes sont simulées.",
-   "stamp": "2026-12-25T10:06:53Z",
+   "task": "Essai commun avec la manette",
+   "detail": "Les deux changements sont réunis localement pour tester les versions Linux et Windows.",
+   "stamp": "2026-12-25T10:22:35Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,27 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T10:19:08Z",
+   "tests",
+   "Primm testé à 30, 60 et 144 Hz",
+   "287ae61c55bdf425faf3ea268fac8eca93dc6d57",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:18:56Z",
+   "code",
+   "Les PNJ tiennent compte des murs et des étages",
+   "421147be8d7f8eb14868f2ca7fa1ce4681d450ad",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:13:39Z",
+   "code",
+   "Les quatre profils manette sont disponibles",
+   "240339e51739935c404426b23ac38f2ed12c00bd",
+   "Astra"
+  ],
   [
    "2026-12-25T10:06:41Z",
    "tests",
