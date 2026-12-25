@@ -85,9 +85,8 @@ pub(in crate::render) struct Loader {
     link: Option<Link>,
 }
 
-/// Une grappe peut englober la caméra alors que toutes ses instances
-/// sont loin. À distance nulle, privilégier les sphères qui la contiennent
-/// réellement, sans dépendre de la direction du regard.
+/// Distance à l’instance la plus proche. À distance nulle, une sphère
+/// qui englobe la caméra passe avant un simple point.
 #[derive(Clone, Copy)]
 struct Proximity {
     distance: f32,
@@ -98,9 +97,19 @@ impl Proximity {
     const FAR: Self = Self { distance: f32::INFINITY, inside: false };
 
     fn include(&mut self, gap: f32, eye: [f32; 3], spheres: &[([f32; 3], f32)]) {
-        self.distance = self.distance.min(gap.max(0.));
-        if gap <= 0. && !self.inside {
-            self.inside = spheres.iter().any(|&(p, r)| r > 0. && crate::render::distance2(p, eye) <= r * r);
+        // La sphère de la grappe peut englober la caméra entre deux rochers
+        // lointains. Sa distance ne sert qu’à écarter une grappe déjà trop loin.
+        if self.inside || gap > self.distance {
+            return;
+        }
+        for &(center, radius) in spheres {
+            let d2 = crate::render::distance2(center, eye);
+            if radius > 0. && d2 <= radius * radius {
+                self.distance = 0.;
+                self.inside = true;
+                break;
+            }
+            self.distance = self.distance.min((d2.sqrt() - radius).max(0.));
         }
     }
 
@@ -271,12 +280,12 @@ impl Loader {
                 if near.inside {
                     break;
                 }
-                let gap = crate::render::distance2(c.center, eye).sqrt() - c.radius;
+                let gap = if c.range.len() == 1 { 0. } else { crate::render::distance2(c.center, eye).sqrt() - c.radius };
                 near.include(gap, eye, &g.instance_spheres[c.range.clone()]);
             }
             if g.clusters.is_empty() {
-                for &(center, radius) in g.instance_spheres.iter().filter(|s| s.1 > 0.0) {
-                    near.include(crate::render::distance2(center, eye).sqrt() - radius, eye, &[]);
+                for sphere in g.instance_spheres.iter().filter(|s| s.1 > 0.0) {
+                    near.include(0., eye, std::slice::from_ref(sphere));
                 }
             }
         }
@@ -580,6 +589,33 @@ mod tests {
         assert_eq!((at(0., 512), at(f32::INFINITY, 4096)), (None, None));
         assert_eq!(seen("mur", 0., 4096).ideal(2048, 512), Some(2048), "le choix du joueur borne tout");
         assert_eq!(seen("mur", 0., 2048).cost(512), 512 * 512);
+    }
+
+    #[test]
+    fn a_camera_between_two_distant_rocks_does_not_need_their_largest_texture() {
+        let eye = [0.; 3];
+        let rocks = [([-7200., 0., 0.], 200.), ([7200., 0., 0.], 200.)];
+        let mut near = Proximity::FAR;
+        near.include(-7500., eye, &rocks);
+        assert_eq!(near.distance, 7000.);
+        assert_eq!(seen("pierre", near.distance, 2048).ideal(2048, 512), Some(1024));
+    }
+
+    #[test]
+    fn a_nearer_surface_wins_whatever_the_order_of_the_clusters() {
+        let eye = [100., 0., 0.];
+        let far = [([200., 0., 0.], 20.), ([0., 0., 0.], 10.)];
+        let wall = [([150., 0., 0.], 40.)];
+        for reverse in [false, true] {
+            let mut near = Proximity::FAR;
+            if reverse {
+                near.include(-120., eye, &far);
+            }
+            near.include(-20., eye, &wall);
+            near.include(-120., eye, &far);
+            assert_eq!(near.distance, 10.);
+            assert!(!near.inside);
+        }
     }
 
     #[test]
