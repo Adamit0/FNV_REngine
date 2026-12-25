@@ -117,7 +117,7 @@ pub fn may_move(contents: &EsmContents, base: u32) -> bool {
     contents
         .base_objects
         .get(&base)
-        .is_some_and(|base| matches!(&base.kind, b"DOOR" | b"CONT" | b"ACTI" | b"TERM" | b"FURN"))
+        .is_some_and(|base| matches!(&base.kind, b"DOOR" | b"CONT" | b"ACTI" | b"TERM" | b"TACT" | b"FURN"))
 }
 
 /// Une pièce posée dans le monde.

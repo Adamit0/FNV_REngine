@@ -799,8 +799,9 @@ fn speaker_name(machine: &Machine, speaker: u32) -> String {
 /// ne s'applique qu'en cas de dépassement. La poser d'office masquait 11 819 fichiers de voix
 /// sur les 52 609 rattachés à une réponse dans l'archive française, dont 121 annonces radio.
 pub fn voice(contents: &EsmContents, machine: &Machine, speaker: u32, info: u32, number: u8) -> Option<String> {
-    let facts = machine.facts_of(speaker)?;
-    voice_path(contents, facts.voice, info, number)
+    let own = machine.facts_of(machine.voice_behind(speaker)).map(|facts| facts.voice);
+    let voice = own.or_else(|| contents.talkers.get(&machine.base_of(speaker)).copied()).filter(|&voice| voice != 0)?;
+    voice_path(contents, voice, info, number)
 }
 
 pub(super) fn voice_path(contents: &EsmContents, voice: u32, info: u32, number: u8) -> Option<String> {
@@ -1146,6 +1147,34 @@ mod tests {
 
     /// Joue le réveil chez Doc Mitchell sur les vraies données, sans rendu ni joueur : la quête
     /// seule, sa minuterie, les répliques qu'elle fait dire, et le nom qu'elle demande.
+    /// L'interphone de Hidden Valley et le panneau du barrage Hoover parlent avec la voix de quelqu'un qui
+    /// n'est pas là.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_intercoms_lend_their_voice() {
+        let data = crate::vfs::installed_data();
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let vfs = VirtualFileSystem::mount(data).unwrap();
+        let mut machine = Machine::load(&contents);
+        let (player, named) = (machine.player_form(), |name: &str| contents.forms_by_name[name]);
+        let device = named("hvintercomref");
+        assert!(contents.talkers.contains_key(&contents.bases[&device]));
+        assert_eq!(&contents.base_objects[&contents.bases[&device]].kind, b"TACT", "il se voit et se vise");
+        let placed = contents.references.iter().chain(contents.interiors.values().flat_map(|c| &c.references)).find(|r| r.form_id == device).unwrap();
+        machine.place(placed, contents.object_scripts[&placed.base_id]);
+        assert_eq!(machine.voice_behind(device), device);
+        machine.activate(device, player);
+        assert_eq!(machine.voice_behind(device), named("ramosref"));
+        let mut dialogue = Dialogue::new(&contents);
+        assert!(dialogue.converse(named("ramosref"), player, 0, &contents, &mut machine, &vfs));
+        let line = dialogue.current.as_ref().and_then(|c| c.line.as_ref()).unwrap();
+        println!("[Interphone] {}", line.text);
+        // Au barrage, la quête branche elle-même le panneau.
+        machine.set_stage(named("vhdindependentbattle"), 10);
+        let panel = named("vhdmaincontrolpanel1ref");
+        println!("[Barrage] {:08X}", machine.voice_behind(panel));
+    }
+
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_wake_up_scene_follows_the_quest() {

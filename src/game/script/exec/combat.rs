@@ -32,6 +32,8 @@ impl Damage {
 pub(super) struct Combat {
     pub(super) health: HashMap<u32, f32>,
     pub(super) limbs: HashMap<u32, [f32; 7]>,
+    /// L'arme du dernier coup porté par le joueur.
+    wielded: u32,
     /// Les points de vie que le joueur a pris à chacun.
     pub(super) dealt: HashMap<u32, f32>,
     pub(super) level: u32,
@@ -69,6 +71,7 @@ impl Combat {
         Self {
             health: HashMap::new(),
             limbs: HashMap::new(),
+            wielded: 0,
             dealt: HashMap::new(),
             level: 1,
             player_max: 0.,
@@ -234,6 +237,7 @@ impl Machine {
         }
         let surprise = self.surprise(target, weapon);
         let mut damage = base * surprise;
+        let mut critical = false;
         if profile.multiplier > 0. && profile.bonus > 0.
             && (surprise > 1. || self.critical_roll(profile.multiplier, weapon, target, vats))
         {
@@ -245,10 +249,19 @@ impl Machine {
                     self.effects.push(Effect::Message(NOTICE.to_owned()));
                 }
                 damage += bonus;
+                critical = true;
             }
         }
         // Un seul passage par le seuil, les PV et les événements de mort.
-        self.apply_damage(target, attacker, damage)
+        self.combat.wielded = weapon;
+        let dealt = self.apply_damage(target, attacker, damage);
+        if dealt > 0.0 {
+            self.landed(target, weapon, 0, super::feats::Blow::Hit, dealt);
+            if critical {
+                self.landed(target, weapon, 0, super::feats::Blow::Critical, 0.0);
+            }
+        }
+        dealt
     }
 
     fn critical_roll(&mut self, multiplier: f32, weapon: u32, target: u32, vats: bool) -> bool {
@@ -432,6 +445,7 @@ impl Machine {
         self.combat_log(format!("{target:08X} meurt (0 PV)."));
         if killer == self.player_form {
             self.judge_kill(target);
+            self.slew(target, self.combat.wielded);
         }
         self.reward_kill(target);
     }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::super::func::Func;
 use super::super::link::Code;
-use super::{Effect, Event, Machine, Value};
+use super::{Effect, Event, Machine, Value, feats};
 use crate::formats::esm::{Lock, Stores};
 
 /// Ce que le joueur et les scripts ont fait d'une serrure.
@@ -42,18 +42,41 @@ pub(super) struct Things {
     /// L'image qu'un script a posée sur chaque forme d'une chose.
     #[serde(default)]
     pictures: BTreeMap<u32, BTreeMap<String, String>>,
+    /// Ce que les scripts des extensions ajoutent aux listes des marchands : liste, puis niveau requis,
+    /// objet et quantité.
+    #[serde(default)]
+    additions: Vec<(u32, (u16, u32, i32))>,
     #[serde(skip)]
     pub(super) stores: Arc<Stores>,
+    /// Les mêmes, tels que le plugin les donne : c'est d'eux que repart une sauvegarde qu'on charge.
+    #[serde(skip)]
+    origin: Arc<Stores>,
 }
 
 impl Things {
     pub(super) fn new(stores: &Arc<Stores>) -> Self {
-        Self { stores: stores.clone(), ..Default::default() }
+        Self { stores: stores.clone(), origin: stores.clone(), ..Default::default() }
     }
 
     /// Reprend une sauvegarde sans perdre le lien vers le plugin.
     pub(super) fn restore(&mut self, saved: Things) {
-        *self = Things { stores: self.stores.clone(), ..saved };
+        let added = saved.additions.clone();
+        *self = Things { stores: self.origin.clone(), origin: self.origin.clone(), additions: Vec::new(), ..saved };
+        for (list, entry) in added {
+            self.extend_list(list, entry);
+        }
+    }
+
+    /// Ajoute une entrée à une liste. Ce qu'un marchand a déjà en rayon n'en change pas : il l'aura à sa
+    /// prochaine livraison, comme dans le jeu.
+    pub(super) fn extend_list(&mut self, list: u32, entry: (u16, u32, i32)) {
+        if entry.1 == 0 || !self.stores.lists.contains_key(&list) {
+            return;
+        }
+        if let Some(found) = Arc::make_mut(&mut self.stores).lists.get_mut(&list) {
+            found.entries.push(entry);
+            self.additions.push((list, entry));
+        }
     }
 }
 
@@ -110,7 +133,13 @@ impl Machine {
         if self.is_open(form) != open {
             self.things.open.insert(form, open);
             self.effects.push(Effect::Swing { form, open });
+            self.lidded(form, open);
         }
+    }
+
+    /// Le joueur ouvre ou referme un coffre ou une porte : son script y répond (`OnOpen`, `OnClose`).
+    pub fn lidded(&mut self, form: u32, open: bool) {
+        self.fire(form, if open { &Event::OnOpen } else { &Event::OnClose }, self.player_form);
     }
 
     /// Les références qui ne sont plus dans la pose du plugin, avec la séquence qui les y met.
@@ -206,6 +235,7 @@ impl Machine {
         for &(item, count) in yields {
             self.give(item, count * times);
         }
+        self.tally(feats::stat::CRAFTED, times as f32);
     }
 
     /// Un coffre déjà ouvert, et qui n'a plus rien.
@@ -560,5 +590,21 @@ mod tests {
         assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 7), (30, 1)]));
         assert!(m.player().inventory.is_empty());
         assert_eq!((m.player().weapon, m.player().clip), (0, 0));
+    }
+
+    #[test]
+    fn a_vendor_list_grows_and_a_save_keeps_it() {
+        let mut stores = Stores::default();
+        stores.lists.insert(0x70, Default::default());
+        let mut m = Machine::load(&EsmContents { stores: Arc::new(stores), ..Default::default() });
+        m.things.extend_list(0x70, (1, 0x71, 2));
+        m.things.extend_list(0x99, (1, 0x71, 2));
+        let saved = m.things.clone();
+        assert_eq!(m.things.stores.lists[&0x70].entries, [(1, 0x71, 2)]);
+        // Rechargée deux fois, la liste n'a toujours qu'une entrée de plus.
+        m.things.restore(saved.clone());
+        m.things.restore(saved);
+        assert_eq!(m.things.stores.lists[&0x70].entries, [(1, 0x71, 2)]);
+        assert_eq!(m.things.additions.len(), 1);
     }
 }

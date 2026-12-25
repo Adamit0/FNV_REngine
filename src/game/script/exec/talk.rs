@@ -113,6 +113,8 @@ pub(in super::super) struct Talk {
     pub(in super::super) buttons: HashMap<u32, usize>,
     /// Le meuble qu'occupe chaque personnage.
     furniture: HashMap<u32, u32>,
+    /// Le sujet des émissions de radio.
+    pub(super) radio_hello: u32,
     /// Celui qui parle en ce moment, ou 0.
     talking: u32,
     /// Le code des répliques, par (réplique, fin ?).
@@ -228,6 +230,7 @@ impl Talk {
             boxes: esm.message_boxes.keys().copied().collect(),
             filters,
             packages: HashMap::new(),
+            radio_hello: esm.forms_by_name.get("radiohello").copied().unwrap_or(0),
             ..Default::default()
         }
     }
@@ -838,7 +841,7 @@ impl Machine {
     /// La valeur de la fonction d'une condition, ou `None` si le moteur ne la tient pas.
     fn measure(&mut self, condition: &Condition, subject: u32, target: u32) -> Option<f32> {
         let who = match condition.run_on {
-            RunOn::Subject => subject,
+            RunOn::Subject => self.voice_behind(subject),
             RunOn::Target => target,
             RunOn::Reference(form) => form,
             RunOn::CombatTarget | RunOn::LinkedReference => 0,
@@ -1017,7 +1020,7 @@ impl Machine {
             Func::Say => self.effects.push(Effect::Say { speaker: on, topic: form(0), target: 0 }),
             Func::SayTo => self.effects.push(Effect::Say { speaker: on, target: form(0), topic: form(1) }),
             Func::StartConversation => {
-                self.effects.push(Effect::Converse { speaker: on, target: form(0), topic: form(1) })
+                self.effects.push(Effect::Converse { speaker: self.voice_behind(on), target: form(0), topic: form(1) })
             }
             // Les paquets imposés aux habitants passent par `ask` : ne restent ici que ceux du joueur.
             Func::EVP | Func::ResetAI | Func::AddScriptPackage | Func::RemoveScriptPackage => {

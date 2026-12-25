@@ -2974,6 +2974,14 @@ impl App {
                 let said = self.introduce_command(first, second);
                 self.console.print(said);
             }
+            Cmd::Reticule => {
+                let (hidden, machine) = (&self.hidden, &self.scene.machine);
+                let (found, buried, missed) = self.scene.check_aim(&|form| hidden.contains(&form) || !machine.is_present(form));
+                self.console.print(format!("Réticule : {found} objets trouvés, {buried} hors d'atteinte, {} manqués.", missed.len()));
+                for line in missed.iter().take(40) {
+                    println!("[Réticule] {line}");
+                }
+            }
             Cmd::Postes => {
                 let mut posted: Vec<_> = self.scene.cast().map(|cast| cast.posted().collect()).unwrap_or_default();
                 let feet = self.player.feet;
@@ -3364,7 +3372,9 @@ impl App {
             return;
         }
         let someone = || self.residents().into_iter().find(|&(r, _)| r == form).map(|(_, at)| at);
-        let Some(position) = self.scene.reachables().get(form).map(|item| item.centre.unwrap_or(item.position)).or_else(someone) else {
+        let middle = self.scene.middle_of(form).map(|(at, _)| at);
+        let resting = || self.scene.reachables().get(form).map(|item| item.centre.unwrap_or(item.position));
+        let Some(position) = middle.or_else(resting).or_else(someone) else {
             self.console.print(format!("0x{form:08X} n'est pas un objet qu'on active ici."));
             return;
         };
@@ -3377,10 +3387,12 @@ impl App {
             let above = [position[0] + c * away, position[1] + s * away, position[2] + 40.0];
             let (fall, ..) = solid.ray_surface(above, [0.0, 0.0, -1.0], 220.0, ground)?;
             let eye = [above[0], above[1], above[2] - fall + eyes];
-            let aim = [position[0], position[1], position[2] + 24.0];
+            let aim = [position[0], position[1], position[2] + if middle.is_some() { 0.0 } else { 24.0 }];
             let to: [f32; 3] = std::array::from_fn(|k| aim[k] - eye[k]);
             let far = to.iter().map(|x| x * x).sum::<f32>().sqrt();
-            let clear = solid.ray(eye, to.map(|x| x / far), far - 30.0).is_none();
+            // Rien entre les pieds et les yeux : on se retrouvait debout au milieu d'une table.
+            let floor = [eye[0], eye[1], eye[2] - eyes + 4.0];
+            let clear = solid.ray(floor, [0.0, 0.0, 1.0], eyes).is_none() && solid.ray(eye, to.map(|x| x / far), far - 30.0).is_none();
             clear.then(|| ([eye[0], eye[1], eye[2] - eyes], to[1].atan2(to[0]).to_degrees(), (to[2] / far).asin().to_degrees()))
         });
         let Some((feet, yaw, pitch)) = around else {
@@ -3872,6 +3884,8 @@ impl App {
                 game::script::Effect::Thrust { who, from, force } => self.thrust(who, from, force),
                 game::script::Effect::Moved { form, at } => self.move_to(form, at),
                 game::script::Effect::Blast { base, at } => self.blast_from_script(base, at),
+                game::script::Effect::SetOff(who) => self.set_off(who),
+                game::script::Effect::Shot { by, weapon, target, times } => self.shoot_from_script(by, weapon, target, times),
                 // Reconnu, pas appliqué. On ne le dit qu'une fois, sans quoi un script bavard
                 // remplirait la console.
                 _ => {
@@ -4073,7 +4087,7 @@ impl App {
                 // Depuis un écran de jeu, on revient au monde ; depuis le menu principal, il n'y
                 // a nulle part où revenir.
                 KeyCode::KeyR if self.menu.screen == Screen::Pipboy => {
-                    if !self.open_mending() && self.menu.toggle_reputation() {
+                    if !self.open_mending() && (self.menu.toggle_reputation() || self.menu.toggle_trials()) {
                         self.audio.play_interface("uipipboytab");
                     }
                 }
@@ -4217,7 +4231,7 @@ impl App {
 
     fn selected_note(&self) -> Option<u32> {
         let view = self.menu.pipboy_view();
-        if !self.world_loaded || self.menu.screen != Screen::Pipboy || !view.notes() {
+        if !self.world_loaded || self.menu.screen != Screen::Pipboy || !view.notes() || self.menu.shows_trials() {
             return None;
         }
         let id = *self.scene.machine.player().notes.get(view.row)?;
@@ -4490,6 +4504,7 @@ impl App {
                 self.hud_events.discover(name.clone());
                 self.audio.play_interface("UIPopUpMapMarkerAdded");
                 self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
+                self.scene.machine.found(form);
             }
             let residents = self.residents();
             self.scene.machine.follow(residents);

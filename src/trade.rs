@@ -95,6 +95,7 @@ impl App {
                 let due = barter.balance();
                 self.scene.machine.trade(barter.chest, &barter.deal, money, due);
                 println!("[Troc] {:08X} : {} sorte(s) d'objets, {due} capsule(s).", barter.merchant, barter.deal.len());
+                self.scene.machine.tally(crate::game::script::stat::BARTERED, (due as f32).abs());
                 barter.deal.clear();
                 self.audio.play_interface("uimenuok");
             }

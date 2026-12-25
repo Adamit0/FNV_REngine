@@ -10,15 +10,18 @@
 //! 3. **Ouvrir.** Une porte porte un `XTEL` : la porte d'en face, et le seuil devant elle. 1 108
 //!    références du jeu en ont un.
 //!
-//! **La visée est une sphère, pas un rayon sur la géométrie.** On teste le rayon du regard contre
-//! la sphère englobante de chaque objet proche, ce qui laisse théoriquement viser une poignée à
-//! travers une cloison. À la portée où la question se pose — `fMaxActivateDist`, moins de deux
-//! mètres — il faudrait une cloison plus fine que le bras du personnage pour que ça se remarque.
+//! **On ne vise que ce que le réticule recouvre.** Le regard doit toucher les triangles affichés de l'objet
+//! (voir [`super::outline`]), et le décor l'arrête : ni poignée à travers une cloison, ni porte parce qu'on
+//! se tient à côté. Une grosse sphère par objet suffisait à s'en servir, mais elle offrait de crocheter la
+//! porte voisine à qui regardait le mur. Seul ce qui n'a pas de corps visible garde la sienne.
+
+use std::sync::Arc;
 
 use std::collections::HashMap;
 
 use crate::formats::esm::{self, CELL_SIZE};
 use crate::formats::nif::NifTransform;
+use super::outline::{Outline, Stance};
 
 /// Rotation du seuil XTEL en radians, puis lacet et tangage de la caméra en degrés.
 /// Comme dans une sauvegarde du jeu, le cap part du nord vers l'est. La caméra
@@ -59,10 +62,15 @@ const PICK_LIFT: f32 = PICK_RADIUS;
 /// on le voit.
 const SMALL_PICK_RADIUS: f32 = 14.0;
 
-/// Le modèle courant de terminal de bureau mesure 42 × 40 × 37 unités (`OBND`).
-/// Viser au centre de l'écran laisse le meuble juste dessous accessible.
-const SCREEN_LIFT: f32 = 20.0;
-const SCREEN_RADIUS: f32 = 10.0;
+/// Une main n'est pas un pointeau : ce qui passe à moins de ça du réticule est encore visé, si le
+/// réticule lui-même ne touche rien. Le jeu tolère seize unités (`fActivatePickSphereRadius`), qui
+/// suffisent à prendre la porte pour le mur ; un petit objet en a besoin, une porte non.
+const NEAR_MISS: f32 = 3.0;
+const SMALL_NEAR_MISS: f32 = 7.0;
+/// Ce dont un objet peut dépasser de sa sphère et rester trouvé par la grille.
+const OVERHANG: f32 = 128.0;
+/// De combien la coque solide d'un objet peut déborder de ce qu'on en voit.
+const HUSK: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResidentAction {
@@ -175,16 +183,6 @@ impl Activatable {
         self.item != 0
     }
 
-    /// Le meuble doit être sous le terminal et assez proche pour porter l'écran. Une boîte à outils
-    /// posée à côté de lui, sur la même table, ne le cache pas davantage.
-    fn above_desk(&self, desk: &Self) -> bool {
-        let [x, y, z] = self.position;
-        let [a, b, c] = desk.position;
-        matches!(&desk.kind, b"FURN" | b"CONT")
-            && (-SCREEN_LIFT..=PICK_LIFT).contains(&(z - c))
-            && (x - a).hypot(y - b) <= PICK_RADIUS
-    }
-
     /// La sphère qu'on vise : son centre et son rayon.
     fn sphere(&self) -> ([f32; 3], f32) {
         if let Some(leaf) = &self.leaf {
@@ -225,6 +223,8 @@ struct Entry {
     centre: [f32; 3],
     radius: f32,
     body: Option<u32>,
+    /// Sa forme, là où le plugin le pose ; un corps bousculé dit lui-même où il est.
+    shape: Option<(Arc<Outline>, Stance)>,
 }
 
 /// Les objets activables de la zone chargée, rangés pour être retrouvés vite.
@@ -233,6 +233,8 @@ pub struct Reachables {
     items: Vec<Entry>,
     /// Case de la grille -> rangs des objets qui s'y trouvent.
     grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Ceux dont la forme déborde de leur sphère de plus de [`OVERHANG`], dans toutes les cases qu'elle touche.
+    wide: HashMap<(i32, i32), Vec<u32>>,
     by_form: HashMap<u32, u32>,
     by_body: HashMap<u32, u32>,
     /// Portée du bras, lue dans les `GMST` du plugin.
@@ -270,7 +272,7 @@ impl Reachables {
         let index = self.items.len() as u32;
         self.by_form.insert(item.form, index);
         let (centre, radius) = item.sphere();
-        self.items.push(Entry { item, centre, radius, body: None });
+        self.items.push(Entry { item, centre, radius, body: None, shape: None });
         self.insert_in_grid(index, centre, radius);
     }
 
@@ -330,13 +332,109 @@ impl Reachables {
         self.insert_in_grid(index, centre, radius);
     }
 
+    /// Donne à un objet la forme de son modèle.
+    pub fn outline(&mut self, form: u32, shape: Arc<Outline>, placed: &NifTransform) {
+        if let Some(&index) = self.by_form.get(&form) {
+            let stance = Stance::from_placement(placed);
+            let (middle, half) = shape.sphere();
+            let (middle, half) = (stance.apply(middle), half * stance.scale());
+            let entry = &mut self.items[index as usize];
+            entry.shape = Some((shape, stance));
+            let off = (entry.centre[0] - middle[0]).hypot(entry.centre[1] - middle[1]);
+            if off + half > entry.radius + OVERHANG {
+                let (lo, hi) = span(middle, half);
+                for gx in lo.0..=hi.0 {
+                    for gy in lo.1..=hi.1 {
+                        self.wide.entry((gx, gy)).or_default().push(index);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Le milieu de ce qu'on voit d'un objet, et sa demi-largeur.
+    pub fn middle(&self, form: u32, pose: &dyn Fn(u32) -> Option<[[f32; 4]; 4]>) -> Option<([f32; 3], f32)> {
+        let entry = &self.items[*self.by_form.get(&form)? as usize];
+        let (shape, home) = entry.shape.as_ref()?;
+        let stance = entry.body.and_then(pose).map_or(*home, Stance::from_matrix);
+        let (middle, half) = shape.sphere();
+        Some((stance.apply(middle), half * stance.scale()))
+    }
+
+    pub fn forms(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.iter().map(|entry| entry.item.form)
+    }
+
+    /// Combien d'objets ont leur forme, et lesquels n'en ont pas.
+    pub fn shapeless(&self) -> (usize, Vec<&Activatable>) {
+        let bare: Vec<&Activatable> = self.items.iter().filter(|e| e.shape.is_none()).map(|e| &e.item).collect();
+        (self.items.len() - bare.len(), bare)
+    }
+
     /// Ce que le regard rencontre en premier, s'il rencontre quelque chose.
     ///
-    /// `forward` doit être unitaire. Rend l'objet **le plus proche le long du rayon**, et non le
-    /// mieux aligné. Seule exception : l'écran visé au-dessus d'un meuble.
-    pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
-        let (distance, item) = self.first_along(eye, forward, self.reach, hidden, true)?;
+    /// `forward` doit être unitaire. Rend l'objet **le plus proche le long du rayon** parmi ceux que le
+    /// réticule touche ; à défaut, celui qu'il frôle ; à défaut encore, ce qui n'a pas de forme visible.
+    /// `wall` est la distance du décor, `pose` la place d'un corps que la physique déplace.
+    pub fn aim_past(
+        &self,
+        eye: [f32; 3],
+        forward: [f32; 3],
+        hidden: &dyn Fn(u32) -> bool,
+        wall: f32,
+        pose: &dyn Fn(u32) -> Option<[[f32; 4]; 4]>,
+    ) -> Option<Target> {
+        let reach = self.reach.min(wall + HUSK);
+        let (right, up) = across(forward);
+        let mut best: Option<(bool, f32, &Activatable)> = None;
+        let (lo, hi) = span(eye, self.reach + OVERHANG);
+        let cells = (lo.0..=hi.0).flat_map(|gx| (lo.1..=hi.1).map(move |gy| (gx, gy)));
+        // Un objet à cheval sur deux cases passe deux fois, sans rien y changer.
+        let around = cells.flat_map(|cell| [&self.grid, &self.wide].into_iter().filter_map(move |grid| grid.get(&cell)).flatten());
+        for entry in around.map(|&index| &self.items[index as usize]) {
+            let Some((shape, home)) = &entry.shape else { continue };
+            // Loin d'ici : le premier test, et presque toujours le seul.
+            let (middle, half) = shape.sphere();
+            let stance = match entry.body {
+                Some(body) => pose(body).map_or(*home, Stance::from_matrix),
+                None => *home,
+            };
+            let (centre, radius) = (stance.apply(middle), half * stance.scale());
+            if ray_hits_sphere(eye, forward, centre, radius + SMALL_NEAR_MISS).is_none_or(|far| far > reach) || hidden(entry.item.form) {
+                continue;
+            }
+            let door = entry.item.is_door();
+            let from = |slide: [f32; 2]| {
+                let eye = std::array::from_fn(|k| eye[k] + right[k] * slide[0] + up[k] * slide[1]);
+                shape.struck(&stance, eye, forward, reach, door)
+            };
+            let margin = if entry.item.is_portable() { SMALL_NEAR_MISS } else { NEAR_MISS };
+            let found = from([0.0; 2]).map(|far| (false, far)).or_else(|| {
+                let ring = [[margin, 0.0], [-margin, 0.0], [0.0, margin], [0.0, -margin]];
+                ring.into_iter().filter_map(from).min_by(f32::total_cmp).map(|far| (true, far))
+            });
+            if let Some((missed, far)) = found
+                && best.is_none_or(|(other, near, _)| (missed, far) < (other, near))
+            {
+                best = Some((missed, far, &entry.item));
+            }
+        }
+        if let Some((_, far, item)) = best {
+            return Some(self.target(item, far));
+        }
+        // Une entrée de grotte sans modèle : sa sphère, à condition de la regarder.
+        let shaped = |form: u32| {
+            let entry = self.by_form.get(&form).map(|&index| &self.items[index as usize]);
+            hidden(form) || entry.is_none_or(|entry| entry.shape.is_some() || !faces(eye, forward, entry.centre))
+        };
+        let (distance, item) = self.first_along(eye, forward, reach, &shaped)?;
         Some(self.target(item, distance))
+    }
+
+    /// Le même, sans décor ni physique.
+    #[cfg(test)]
+    pub fn aim(&self, eye: [f32; 3], forward: [f32; 3], hidden: &dyn Fn(u32) -> bool) -> Option<Target> {
+        self.aim_past(eye, forward, hidden, f32::INFINITY, &|_| None)
     }
 
     /// Jusqu'où le joueur peut tendre la main.
@@ -389,7 +487,7 @@ impl Reachables {
             .map(|(_, form)| (form, range));
         // Un objet qu'on ramasse, mais que la physique ne connaît pas : sa petite sphère suffit.
         let loose = |form: u32| hidden(form) || self.body_of(form).is_some() || !self.get(form).is_some_and(|item| item.is_portable());
-        let small = self.first_along(eye, forward, range, &loose, false).map(|(distance, item)| (item.form, distance));
+        let small = self.first_along(eye, forward, range, &loose).map(|(distance, item)| (item.form, distance));
         small.or(fixed)
     }
 
@@ -400,7 +498,6 @@ impl Reachables {
         forward: [f32; 3],
         reach: f32,
         hidden: &dyn Fn(u32) -> bool,
-        activate: bool,
     ) -> Option<(f32, &Activatable)> {
         // La grille se parcourt sur la boîte du segment, et non sur un disque autour de l'œil :
         // un tir porte à des milliers d'unités, et le disque couvrirait cent fois plus de cases.
@@ -410,8 +507,6 @@ impl Reachables {
         let lo = span([centre[0] - half[0], centre[1] - half[1], 0.0], 0.0).0;
         let hi = span([centre[0] + half[0], centre[1] + half[1], 0.0], 0.0).0;
         let mut best: Option<(f32, &Activatable)> = None;
-        let mut screen = None;
-        let mut obstacle = f32::INFINITY;
 
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
@@ -443,35 +538,8 @@ impl Reachables {
                     if best.is_none_or(|(closest, _)| along < closest) {
                         best = Some((along, item));
                     }
-                    // La sphère d'une chaise peut contenir l'œil : sa distance vaut alors zéro
-                    // dans toutes les directions. Pour E, relever aussi les écrans en vue.
-                    if !activate {
-                        continue;
-                    }
-                    match &item.kind {
-                        b"FURN" | b"CONT" => {}
-                        b"TERM" => {
-                            let [x, y, z] = item.position;
-                            let centre = [x, y, z + SCREEN_LIFT];
-                            if let Some(d) = ray_hits_sphere(eye, forward, centre, SCREEN_RADIUS)
-                                && d > 0.0 && d <= reach
-                                && screen.is_none_or(|(nearest, _)| d < nearest)
-                            {
-                                screen = Some((d, item));
-                            }
-                        }
-                        _ => obstacle = obstacle.min(along),
-                    }
                 }
             }
-        }
-        // Une porte ou une bouteille devant l'écran empêche de le sélectionner.
-        if let Some((d, terminal)) = screen
-            && d < obstacle
-            && let Some((_, desk)) = best
-            && terminal.above_desk(desk)
-        {
-            return screen;
         }
         best
     }
@@ -504,6 +572,25 @@ impl Reachables {
 /// hauteur d'homme. Voir [`PICK_LIFT`].
 fn aim_point(position: [f32; 3]) -> [f32; 3] {
     [position[0], position[1], position[2] + PICK_LIFT]
+}
+
+/// Deux directions en travers du regard.
+fn across(forward: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let flat = forward[0].hypot(forward[1]);
+    let right = if flat > 1e-4 { [forward[1] / flat, -forward[0] / flat, 0.0] } else { [1.0, 0.0, 0.0] };
+    let up = [
+        right[1] * forward[2] - right[2] * forward[1],
+        right[2] * forward[0] - right[0] * forward[2],
+        right[0] * forward[1] - right[1] * forward[0],
+    ];
+    (right, up)
+}
+
+/// Le regard va-t-il plutôt vers ce point ? Être dans la sphère d'une chose ne suffit pas à la viser.
+fn faces(eye: [f32; 3], forward: [f32; 3], at: [f32; 3]) -> bool {
+    let to: [f32; 3] = std::array::from_fn(|k| at[k] - eye[k]);
+    let far = to.iter().map(|v| v * v).sum::<f32>().sqrt();
+    far < 1.0 || (0..3).map(|k| to[k] * forward[k]).sum::<f32>() >= far * 0.7
 }
 
 /// Les cases de la grille que touche une sphère.
@@ -635,7 +722,7 @@ mod tests {
             false
         };
         let eye = [-2.0 * GRID_STEP, 0.0, PICK_LIFT];
-        let hit = targets.first_along(eye, [1.0, 0.0, 0.0], 4.0 * GRID_STEP, &hidden, false);
+        let hit = targets.first_along(eye, [1.0, 0.0, 0.0], 4.0 * GRID_STEP, &hidden);
         assert_eq!(hit.map(|(far, item)| (item.form, far)), Some((7, 2.0 * GRID_STEP - PICK_RADIUS)));
         assert_eq!(visits.get(), 2);
     }
@@ -683,6 +770,73 @@ mod tests {
         assert_eq!(target.prompt, "Activer Caillou");
     }
 
+    /// Une forme posée sans être tournée.
+    fn stand(targets: &mut Reachables, item: Activatable, half: [f32; 2], height: f32) {
+        let placed = NifTransform { translation: item.position, ..NifTransform::identity() };
+        let form = item.form;
+        targets.add(item);
+        targets.outline(form, super::super::outline::boxed([-half[0], -half[1], 0.0], [half[0], half[1], height]), &placed);
+    }
+
+    /// L'interphone de Hidden Valley est à soixante unités d'une porte blindée. On regardait le mur, et
+    /// le jeu proposait de crocheter la porte.
+    #[test]
+    fn only_what_the_crosshair_covers_is_aimed_at() {
+        let mut targets = Reachables::new(&esm());
+        stand(&mut targets, item(1, [90.0, 60.0, 0.0], b"DOOR", "Porte"), [4.0, 40.0], 140.0);
+        stand(&mut targets, item(2, [88.0, -20.0, EYE[2] - 8.0], b"TACT", "Interphone"), [4.0, 7.0], 16.0);
+        let toward = |x: f32, y: f32, z: f32| {
+            let n = (x * x + y * y + z * z).sqrt();
+            targets.aim(EYE, [x / n, y / n, z / n], &nothing_hidden).map(|t| t.form)
+        };
+        assert_eq!(toward(90.0, 50.0, 0.0), Some(1));
+        assert_eq!(toward(88.0, -20.0, 0.0), Some(2));
+        assert_eq!(toward(90.0, 10.0, 0.0), None, "le mur entre les deux");
+        assert_eq!(toward(88.0, -20.0, 40.0), None, "au-dessus de l'interphone");
+        // Un mur devant la porte la rend intouchable ; sa propre coque, non.
+        let look = |wall: f32| targets.aim_past(EYE, [1.0, 0.0, 0.0], &nothing_hidden, wall, &|_| None);
+        assert!(look(f32::INFINITY).is_none());
+        let n = 90.0f32.hypot(50.0);
+        let door = |wall: f32| targets.aim_past(EYE, [90.0 / n, 50.0 / n, 0.0], &nothing_hidden, wall, &|_| None);
+        assert!(door(95.0).is_some() && door(60.0).is_none());
+    }
+
+    /// Un terminal et son bureau, une chaise devant : chacun répond sur sa propre surface.
+    #[test]
+    fn the_screen_and_its_desk_are_told_apart_by_their_shape() {
+        let mut targets = Reachables::new(&esm());
+        stand(&mut targets, item(1, [100.0, 0.0, 0.0], b"CONT", "Bureau"), [20.0, 50.0], 50.0);
+        stand(&mut targets, item(2, [100.0, 0.0, 50.0], b"TERM", "Terminal"), [15.0, 20.0], 37.0);
+        stand(&mut targets, item(3, [50.0, 0.0, 0.0], b"FURN", "Chaise"), [15.0, 15.0], 30.0);
+        let down = |drop: f32| {
+            let n = 100.0f32.hypot(drop);
+            targets.aim(EYE, [100.0 / n, 0.0, -drop / n], &nothing_hidden).map(|t| t.form)
+        };
+        assert_eq!((down(0.0), down(40.0), down(75.0)), (Some(2), Some(1), Some(3)));
+    }
+
+    /// Le bout d'un grand portail est loin de son milieu, parfois à deux cases de là.
+    #[test]
+    fn the_far_end_of_a_huge_gate_is_still_found() {
+        let mut targets = Reachables::new(&esm());
+        stand(&mut targets, item(1, [90.0, 0.0, 0.0], b"DOOR", "Portail"), [5.0, 3.0 * GRID_STEP], 300.0);
+        for y in [0.0, 1.5 * GRID_STEP, -2.9 * GRID_STEP] {
+            assert_eq!(targets.aim([0.0, y, EYE[2]], [1.0, 0.0, 0.0], &nothing_hidden).map(|t| t.form), Some(1));
+        }
+    }
+
+    /// Un objet bousculé se vise là où il est tombé.
+    #[test]
+    fn a_moved_body_is_aimed_at_where_it_lies() {
+        let mut targets = Reachables::new(&esm());
+        stand(&mut targets, portable(4, [80.0, 0.0, EYE[2]], "Boîte", 1), [4.0, 4.0], 8.0);
+        targets.bind_body(9, 4);
+        let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 80.0, EYE[2] - 4.0, 1.0]];
+        let look = |forward| targets.aim_past(EYE, forward, &nothing_hidden, f32::INFINITY, &|body| (body == 9).then_some(moved));
+        assert!(look([1.0, 0.0, 0.0]).is_none());
+        assert_eq!(look([0.0, 1.0, 0.0]).unwrap().form, 4);
+    }
+
     /// Un objet éteint par un script ne se vise plus : `Disable` doit le rendre intouchable, pas
     /// seulement invisible.
     #[test]
@@ -691,57 +845,6 @@ mod tests {
         reachables.add(item(0x100, [100.0, 0.0, 0.0], b"DOOR", "Porte"));
 
         assert!(reachables.aim(EYE, [1.0, 0.0, 0.0], &|form| form == 0x100).is_none());
-    }
-
-    #[test]
-    fn the_screen_and_its_desk_can_be_aimed_at_separately() {
-        // Déjà dans la sphère du bureau. En visant l'écran, le bureau gagnait à distance nulle.
-        for kind in [b"FURN", b"CONT"] {
-            let mut objects = Reachables::new(&esm());
-            objects.add(item(1, [45.0, 0.0, 0.0], kind, "Bureau"));
-            objects.add(item(2, [96.0, 0.0, 52.0], b"TERM", "Terminal"));
-            let forward = [1.0, 0.0, 0.0];
-            let aimed = objects.aim(EYE, forward, &nothing_hidden).unwrap();
-            assert_eq!(aimed.form, 2);
-            assert!(aimed.distance > 0.0 && aimed.distance < 96.0);
-            assert_eq!(objects.aim(EYE, forward, &|id| id == 2).unwrap().form, 1);
-            assert_eq!(objects.aim(EYE, [0.8, 0.0, -0.6], &nothing_hidden).unwrap().form, 1);
-            assert_eq!(objects.aim(EYE, [0.8, 0.6, 0.0], &nothing_hidden).unwrap().form, 1);
-            // La balle, elle, traverse la sphère du bureau, et nomme l'écran si c'est lui qui l'arrête.
-            assert_eq!(objects.shoot(EYE, forward, 45.0, &nothing_hidden), None);
-            assert_eq!(objects.shoot(EYE, forward, 96.0, &nothing_hidden), Some((2, 96.0)));
-        }
-    }
-
-    #[test]
-    fn a_nearby_screen_does_not_hide_an_object_in_front_of_it() {
-        for obstacle in [
-            portable(3, [45.0, 0.0, 72.0], "Bouteille", 1),
-            item(3, [98.0, 0.0, 0.0], b"DOOR", "Porte"),
-        ] {
-            let mut objects = Reachables::new(&esm());
-            objects.add(item(1, [117.0, 0.0, 0.0], b"CONT", "Bureau"));
-            objects.add(obstacle);
-            objects.add(item(2, [120.0, 0.0, 52.0], b"TERM", "Terminal"));
-            let forward = [1.0, 0.0, 0.0];
-            assert_eq!(objects.aim(EYE, forward, &nothing_hidden).unwrap().form, 3);
-            assert_eq!(objects.aim(EYE, forward, &|id| id == 3).unwrap().form, 2);
-            // Même avec une chaise autour de l'œil, l'écran ne passe pas devant l'obstacle.
-            objects.add(item(4, [60.0, 0.0, 0.0], b"FURN", "Chaise"));
-            assert_eq!(objects.aim(EYE, forward, &nothing_hidden).unwrap().form, 4);
-            assert_eq!(objects.aim(EYE, forward, &|id| id == 3).unwrap().form, 2);
-        }
-    }
-
-    #[test]
-    fn a_distant_screen_does_not_take_over_a_nearer_desk() {
-        // Écran hors de portée, puis à portée mais sur un autre meuble.
-        for (desk, screen) in [(130.0, 177.0), (30.0, 132.0)] {
-            let mut objects = Reachables::new(&esm());
-            objects.add(item(2, [screen, 0.0, 52.0], b"TERM", "Terminal"));
-            objects.add(item(1, [desk, 0.0, 0.0], b"CONT", "Bureau"));
-            assert_eq!(objects.aim(EYE, [1.0, 0.0, 0.0], &nothing_hidden).unwrap().form, 1);
-        }
     }
 
     #[test]

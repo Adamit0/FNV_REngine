@@ -201,6 +201,8 @@ pub enum Cmd {
     Aparte(u32, u32),
     /// `postes` : qui se tient à un repère dans ce lieu, et lequel.
     Postes,
+    /// Regarde chaque objet du lieu et compte ceux que le réticule trouve.
+    Reticule,
     /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
     /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
     Vigueur(usize),
@@ -396,6 +398,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
 
         "postes" => Ok(Cmd::Postes),
+        "reticule" => Ok(Cmd::Reticule),
 
         "cellule" | "cell" => Ok(Cmd::Cellule(args.first().map(|n| n.to_string()))),
 

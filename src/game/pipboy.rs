@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note};
+use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note, challenges::{Aim, Challenge}};
 
 use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState, alignment, standing_in, standing_title, xp_for};
@@ -204,6 +204,15 @@ impl Carried<'_> {
     }
 
     /// Les notes ramassées, dans l'ordre où elles l'ont été.
+    /// Les défis que le joueur peut connaître, ceux qu'il a commencés d'abord.
+    pub fn trials(&self) -> Vec<&Challenge> {
+        let feats = &self.player.feats;
+        let mut known: Vec<&Challenge> = self.contents.challenges.all.iter().filter(|c| feats.is_known(c) && !c.name.is_empty()).collect();
+        let begun = |c: &Challenge| feats.progress.get(&c.form).is_some_and(|at| *at > 0.0);
+        known.sort_by_cached_key(|c| (!feats.is_open(c), !begun(c), c.name.to_lowercase()));
+        known
+    }
+
     pub fn notes(&self) -> Vec<String> {
         self.player.notes.iter().map(|&id| {
             // 160 textes du plugin français n'ont pas de titre.
@@ -359,6 +368,7 @@ pub struct DataView<'a> {
     pub tape: Option<&'a tape::Player>,
     /// La page « Général » de « Stats » montre les réputations.
     pub reputation: bool,
+    pub trials: bool,
     /// Le jour, le mois compté depuis zéro, l'année, et l'heure.
     pub moment: ([i32; 3], f32),
 }
@@ -525,7 +535,9 @@ impl PipboyScreens {
                         1 => return page.maps[1].pin(tile).map(Hit::Place).or_else(|| sub(page.tabs.as_ref(), tile)),
                         QUESTS => page.quests.as_ref(),
                         _ if view.radio() => page.radio.as_ref(),
-                        _ => page.notes.as_ref(),
+                        _ if page.swap == Some(tile) => return Some(Hit::Key('R')),
+                        // Des deux, une seule liste est dessinée.
+                        _ => return sub(page.tabs.as_ref(), tile).or_else(|| row(page.notes.as_ref(), tile)).or_else(|| row(page.trials.as_ref(), tile)),
                     };
                     sub(page.tabs.as_ref(), tile).or_else(|| row(list, tile))
                 }
@@ -933,13 +945,20 @@ impl StatsPage {
                 if reputation {
                     return self.show_reputations(tiles, view.row, esm, carried);
                 }
-                let lines = vec![
+                let mut lines = vec![
                     Row::new(esm.text("sStatsLVLAbbrev", "Niveau")).with("user1", character.level as f32),
                     Row::new(esm.actor_value("AVHealth", "Santé")).with("user1", character.max_health.round()),
                     Row::new(esm.actor_value("AVActionPoints", "Points d'action")).with("user1", character.action_points.round()),
                     Row::new(esm.actor_value("AVCarryWeight", "Charge maximale")).with("user1", character.carry_weight.round()),
                     Row::new(esm.actor_value("AVMeleeDamage", "Dégâts au corps à corps")).with("user1", character.melee_damage.round()),
                 ];
+                // « Quêtes achevées », « Lieux découverts »… : le plugin les nomme par leur numéro.
+                let stats = carried.map(|c| &c.player.feats.stats);
+                lines.extend((0..super::script::stat::COUNT).filter_map(|stat| {
+                    let name = esm.text(&format!("sMiscStat{stat:03}"), "");
+                    let count = stats.and_then(|stats| stats.get(&stat)).copied().unwrap_or(0.0);
+                    (!name.is_empty()).then(|| Row::new(name).with("user1", count.floor()))
+                }));
                 if let Some(list) = self.general.as_mut() {
                     list.fill(tiles, &lines, view.row);
                     rows = lines.len();
@@ -1118,6 +1137,10 @@ struct DataPage {
     notes: Option<List>,
     radio: Option<List>,
     objectives: Option<List>,
+    trials: Option<List>,
+    /// « Notes » et « Défis », qui se partagent un onglet, et le bouton qui passe de l'un à l'autre.
+    shared: [Option<TileId>; 2],
+    swap: Option<TileId>,
     data: Option<TileId>,
     text: Option<TileId>,
     image: Option<TileId>,
@@ -1134,13 +1157,6 @@ impl DataPage {
             .find(root, "mm_questobjectiveslist")
             .map(|container| List::new(tiles, container, "MM_ListMarkerTemplate"));
         let scrollbar = tiles.find(root, "mm_textscrollbar");
-        // Les défis partagent l'onglet Divers avec les notes. Leurs commandes
-        // se superposeraient au texte même quand seule la liste des notes est ouverte.
-        for name in ["mm_headline_challengetype", "mm_challengelist"] {
-            if let Some(id) = tiles.find(root, name) {
-                tiles.set(id, "visible", false);
-            }
-        }
         if let Some(bar) = scrollbar {
             tiles.set(bar, "_number_of_items", 1.);
             tiles.set(bar, "_current_value", 0.);
@@ -1153,6 +1169,9 @@ impl DataPage {
             notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
             radio: List::find(tiles, root, "mm_radiostationlist", "MM_ListMarkerTemplate"),
             objectives,
+            trials: List::find(tiles, root, "mm_challengelist", "MM_ListTemplate"),
+            shared: ["mm_noteslist", "mm_challengelist"].map(|name| tiles.find(root, name)),
+            swap: tiles.find(root, "mm_buttony"),
             data: tiles.find(root, "mm_datarect"),
             text: tiles.find(root, "mm_datatext"),
             image: tiles.find(root, "mm_dataimage"),
@@ -1242,8 +1261,25 @@ impl DataPage {
             }
         }
         let mut item_type = 0.0;
-        if let Some(buttons) = tiles.find(root, "mm_buttonrect") {
-            tiles.set(buttons, "visible", !view.notes());
+        // Sur cet onglet, seul le bouton R sert : il passe des notes aux défis.
+        if let Some(button) = tiles.find(root, "mm_buttonx") {
+            tiles.set(button, "visible", sub == QUESTS && carried.is_some_and(|c| !c.journal().is_empty()));
+        }
+        for (tile, trials) in self.shared.into_iter().zip([false, true]) {
+            if let Some(tile) = tile {
+                tiles.set(tile, "visible", view.notes() && data.trials == trials);
+            }
+        }
+        if let Some(button) = self.swap {
+            let label = match data.trials {
+                true => esm.text("sNotesToggle", "Messages"),
+                false => esm.text("sChallengeToggle", "Défis"),
+            };
+            tiles.set(button, "string", label);
+            tiles.set(button, "target", true);
+        }
+        if let Some(headline) = tiles.find(root, "mm_headline_challengetype") {
+            tiles.set(headline, "visible", view.notes() && data.trials);
         }
         let mut reading = None;
         let rows = if view.map() {
@@ -1297,6 +1333,35 @@ impl DataPage {
                 item_type = 1.;
             }
             rows.len()
+        } else if data.trials {
+            let trials = carried.map(|c| c.trials()).unwrap_or_default();
+            let feats = carried.map(|c| &c.player.feats);
+            let done = |form: u32| feats.and_then(|f| f.done.get(&form)).copied().unwrap_or(0);
+            let rows: Vec<Row> = trials
+                .iter()
+                .map(|c| Row::new(shorten(&c.name)).with("_textalpha", if feats.is_some_and(|f| f.is_open(c)) { 255.0 } else { 128.0 }))
+                .collect();
+            let selected = self.trials.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+            if let Some(chosen) = trials.get(selected) {
+                let heading = match chosen.aim {
+                    Aim::Kill | Aim::Breed(_) => esm.text("sChallengeKill", "Défis massacres"),
+                    Aim::Damage { .. } | Aim::Strike { .. } => esm.text("sChallengeDamage", "Défis dégâts"),
+                    _ => esm.text("sChallengeOther", "Autres défis"),
+                };
+                if let Some(headline) = tiles.find(root, "mm_headline_challengetype") {
+                    tiles.set(headline, "string", heading);
+                }
+                let at = feats.and_then(|f| f.progress.get(&chosen.form)).copied().unwrap_or(0.0);
+                let mut body = format!("{}\n\n{:.0} / {:.0}", chosen.text.trim(), at.floor(), chosen.goal);
+                if done(chosen.form) > 0 {
+                    body += &format!("\n{} : {}", esm.text("sChallengeComplete", "Défi réussi"), done(chosen.form));
+                }
+                if let Some(text) = self.text {
+                    tiles.set(text, "string", fit_words(tiles, text, &body));
+                    item_type = 1.;
+                }
+            }
+            trials.len()
         } else {
             let notes = carried.map(|c| c.notes()).unwrap_or_default();
             let rows: Vec<Row> = notes.iter().map(Row::new).collect();

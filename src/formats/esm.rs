@@ -29,6 +29,7 @@ pub mod combat_style;
 pub mod commute;
 pub mod cover;
 pub mod dialogue;
+pub mod challenges;
 pub mod durability;
 pub mod explosion;
 pub mod gestures;
@@ -1834,6 +1835,10 @@ pub struct EsmContents {
     pub trade: trade::Trade,
     /// Ce qui s'use, et avec quoi on le répare.
     pub durability: durability::Durability,
+    pub challenges: challenges::Challenges,
+    /// Les interphones, les balises et les radios posées (`TACT`), avec leur type de voix, ou 0 : un
+    /// interphone n'a que celle de qui lui répond.
+    pub talkers: HashMap<u32, u32>,
     /// Les images des objets dans les menus (`ICON`).
     pub icons: HashMap<u32, String>,
     /// Les recettes de l'établi, du feu de camp et de la presse.
@@ -2659,6 +2664,7 @@ fn parse_sources(
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
         out.durability.read(sig, form_id, body);
+        out.challenges.read(sig, form_id, body);
         out.impacts.read(sig, form_id, body);
         out.soundscape.read(sig, form_id, body, worldspace, cell_form);
 
@@ -3103,7 +3109,6 @@ fn parse_sources(
                 }
             }
 
-            b"TACT" => radio.activator(form_id, flags, body),
             b"MUSC" => {
                 if let Some(file) = string_subrecord(body, b"FNAM").filter(|s| !s.is_empty()) {
                     let decibels = f32_subrecord(body, b"ANAM").filter(|d| d.is_finite());
@@ -3295,6 +3300,12 @@ fn parse_sources(
                     if let Some(scope) = string_subrecord(body, b"MOD3").filter(|m| !m.is_empty()) {
                         out.scopes.insert(form_id, scope);
                     }
+                }
+                // Un interphone est aussi un objet posé, avec son modèle : lu à part, il restait invisible
+                // et le réticule ne le trouvait pas.
+                if sig == b"TACT" {
+                    radio.activator(form_id, flags, body);
+                    out.talkers.insert(form_id, u32_subrecord(body, b"VNAM").unwrap_or(0));
                 }
                 // Un élément du visage garde aussi sa place parmi les objets de base, où le
                 // corps des personnages va chercher son maillage.

@@ -17,7 +17,7 @@ use crate::App;
 use crate::formats::esm::{ItemKind, Lock};
 use crate::game::activate::{Activatable, Target};
 use crate::game::container::{Exchange, Wish};
-use crate::game::script::Effect;
+use crate::game::script::{Effect, stat};
 use crate::render::fixtures::Fixtures;
 
 /// Longueur du plus grand battant qu'on cherche au-delà de la portée du bras.
@@ -60,8 +60,12 @@ impl crate::Scene {
     ) -> Option<Target> {
         let (reachables, fixtures) = (self.reachables(), self.fixtures());
         let ajar = |form| self.machine.is_open(form) && fixtures.is_solid(form);
-        let mut found = reachables.aim(eye, forward, &|form| hidden(form) || ajar(form));
         let reach = reachables.reach();
+        // Le décor arrête le regard : on n'ouvre pas le coffre de la pièce d'à côté.
+        let wall = self.solid().ray_surface(eye, forward, reach, self.relief()).map_or(f32::INFINITY, |hit| hit.0);
+        let physics = self.loose();
+        let pose = |body: u32| (!physics.is_retired(body)).then(|| physics.model_matrix(body));
+        let mut found = reachables.aim_past(eye, forward, &|form| hidden(form) || ajar(form), wall, &pose);
         fixtures.near(eye, reach + LEAF, &mut |form| {
             let Some(item) = reachables.get(form).filter(|item| item.is_door() && !hidden(form)) else { return };
             if let Some(distance) = fixtures.struck(form, eye, forward, reach, self.solid())
@@ -71,6 +75,51 @@ impl crate::Scene {
             }
         });
         found
+    }
+
+    /// Le milieu de ce qu'on voit d'un objet du lieu, et sa demi-largeur.
+    pub(crate) fn middle_of(&self, form: u32) -> Option<([f32; 3], f32)> {
+        let physics = self.loose();
+        self.reachables().middle(form, &|body| (!physics.is_retired(body)).then(|| physics.model_matrix(body)))
+    }
+
+    /// Regarde chaque objet du lieu depuis seize côtés, et dit ceux que le réticule ne trouve jamais. C'est
+    /// l'essai qui remplace cent captures.
+    pub(crate) fn check_aim(&self, hidden: &dyn Fn(u32) -> bool) -> (usize, usize, Vec<String>) {
+        const EYES: f32 = 118.0;
+        let (reachables, solid, ground) = (self.reachables(), self.solid(), self.relief());
+        let (mut found, mut buried, mut missed) = (0, 0, Vec::new());
+        for form in reachables.forms().filter(|&form| !hidden(form)) {
+            let Some((middle, half)) = self.middle_of(form) else { continue };
+            let (mut seen, mut instead) = (0, HashMap::new());
+            let hit = (0..48).any(|i| {
+                let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_8).sin_cos();
+                let away = half.min(70.0) + [30.0, 55.0, 15.0][i / 16];
+                let above = [middle[0] + c * away, middle[1] + s * away, middle[2] + 20.0];
+                let Some((fall, ..)) = solid.ray_surface(above, [0.0, 0.0, -1.0], 220.0, ground) else { return false };
+                let eye = [above[0], above[1], above[2] - fall + EYES];
+                let to: [f32; 3] = std::array::from_fn(|k| middle[k] - eye[k]);
+                let far = to.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if far - half > reachables.reach() || solid.ray(eye, to.map(|x| x / far), far - half - 12.0).is_some() {
+                    return false;
+                }
+                seen += 1;
+                let target = self.reach_for(eye, to.map(|x| x / far), hidden);
+                let form_of = target.as_ref().map_or(0, |t| t.form);
+                *instead.entry(form_of).or_insert(0) += 1;
+                form_of == form
+            });
+            match (hit, seen) {
+                (true, _) => found += 1,
+                (_, 0) => buried += 1,
+                _ => {
+                    let item = reachables.get(form).unwrap();
+                    let kind = String::from_utf8_lossy(&item.kind).into_owned();
+                    missed.push(format!("{form:08X} {kind} {} ({seen} essais, à la place : {instead:X?})", item.name));
+                }
+            }
+        }
+        (found, buried, missed)
     }
 
     fn fixtures(&self) -> &Fixtures {
@@ -256,6 +305,7 @@ impl App {
         }
         match &item.kind {
             b"TERM" => self.open_terminal(form),
+            b"TACT" => self.call_through(form),
             b"FURN" if self.is_bed(form) => self.open_rest(form, true),
             b"FURN" => self.sit_on(form, item.position),
             _ if item.is_portable() => {
@@ -275,9 +325,19 @@ impl App {
                 // Le son d'abord : il se déclenche là où la porte est, pas là où l'on arrive.
                 self.audio.play_at(item.open_sound, item.position);
                 if let Some(teleport) = item.teleport {
+                    self.scene.machine.lidded(form, true);
                     self.cross(teleport);
                 }
             }
+        }
+    }
+
+    /// Un interphone : on parle à celui qu'un script a mis au bout du fil, où qu'il soit.
+    fn call_through(&mut self, device: u32) {
+        let speaker = self.scene.machine.voice_behind(device);
+        let player = self.scene.machine.player_form();
+        if !self.scene.machine.is_dead(speaker) && self.converse(speaker, player, 0) {
+            self.apply_script_effects();
         }
     }
 
@@ -376,6 +436,8 @@ impl App {
         let Some(item) = self.scene.reachables().get(form).cloned() else { return };
         let (suffix, xp) = RANKS[lock.rank().min(4)];
         let deed = if &item.kind == b"TERM" { "iXPRewardHackComputer" } else { "iXPRewardPickLock" };
+        let deeds = if &item.kind == b"TERM" { stat::COMPUTERS } else { stat::LOCKS };
+        self.scene.machine.tally(deeds, 1.0);
         let xp = self.scene.machine.reward_xp(&format!("{deed}{suffix}"), xp);
         self.tell(format!("{} : {xp}", self.text("sRewardXP", "Points d'expérience acquis")));
         self.release(&item);
@@ -432,6 +494,7 @@ impl App {
 
     /// Soulève ou rabat le couvercle, avec le son du coffre.
     fn lid(&mut self, form: u32, open: bool) {
+        self.scene.machine.lidded(form, open);
         let Some(item) = self.scene.reachables().get(form) else { return };
         let (sound, position) = (if open { item.open_sound } else { item.close_sound }, item.position);
         self.audio.play_at(sound, position);

@@ -39,6 +39,7 @@ mod maim;
 mod party;
 mod slumber;
 mod calendar;
+pub mod feats;
 mod stagecraft;
 mod summon;
 mod talk;
@@ -161,6 +162,10 @@ pub enum Effect {
     Moved { form: u32, at: esm::Standing },
     /// `PlaceAtMe` d'une explosion, d'une mine ou d'une grenade.
     Blast { base: u32, at: esm::Standing },
+    /// Tout ce que quelqu'un a posé et qui attend un détonateur saute.
+    SetOff(u32),
+    /// Une arme tire toute seule, depuis `by`. `target` à 0 : droit devant.
+    Shot { by: u32, weapon: u32, target: u32, times: u32 },
     /// Un lieu à révéler sur la carte, où l'on peut aussitôt voyager si `open`.
     MapMarker { form: u32, open: bool },
     /// Un script a changé l'heure ou le jour : voici les jours écoulés.
@@ -290,6 +295,8 @@ pub struct PlayerState {
     /// L'état des exemplaires abîmés, de 0 à 1, celui dont on se sert d'abord ; voir `exec::wear`.
     #[serde(default)]
     pub wear: HashMap<u32, Vec<f32>>,
+    #[serde(default)]
+    pub feats: feats::Feats,
     /// Les notes ramassées, dans l'ordre.
     pub notes: Vec<u32>,
     pub controls_disabled: bool,
@@ -466,6 +473,7 @@ pub struct Machine {
     stagecraft: stagecraft::Stagecraft,
     calendar: calendar::Calendar,
     gear: wear::Gear,
+    contest: feats::Contest,
     wrecks: wreck::Wrecks,
     wreck_kinds: Arc<HashMap<u32, esm::wreck::Wreck>>,
     wreck_sites: Arc<HashMap<u32, esm::wreck::Site>>,
@@ -627,6 +635,7 @@ impl Machine {
             stagecraft: Default::default(),
             calendar: Default::default(),
             gear: wear::Gear::new(esm),
+            contest: feats::Contest::new(esm),
             wrecks: Default::default(),
             wreck_kinds: esm.wrecks.clone(),
             wreck_sites: esm.wreck_sites.clone(),
@@ -874,6 +883,9 @@ impl Machine {
     /// Le même. Rend l'état de ce qui est parti, pour ce qui s'use.
     fn move_in_bag(&mut self, item: u32, count: i32) -> Vec<f32> {
         let gone = self.part_with(item, -count);
+        if count > 0 {
+            self.gathered(item, count);
+        }
         let held = self.player.inventory.entry(item).or_insert(0);
         *held = (*held + count).max(0);
         let left = *held;
@@ -1054,6 +1066,7 @@ impl Machine {
         self.tick_wrecks(frame.delta);
         self.tick_law(frame.delta);
         self.slumber.rest(frame.delta);
+        self.hand_out();
         self.tick_bag();
 
         let mut ran = 0;
@@ -1414,7 +1427,9 @@ impl Machine {
             Func::CompleteQuest => {
                 if let Some(state) = self.quests.get_mut(&form(0)) {
                     // Elle tourne encore : le jeu l'arrête à part, d'un `StopQuest`.
-                    state.completed = true;
+                    if !std::mem::replace(&mut state.completed, true) {
+                        self.tally(feats::stat::QUESTS, 1.0);
+                    }
                 }
                 Value::ZERO
             }
@@ -1548,6 +1563,8 @@ impl Machine {
                 };
                 Value::Number(self.where_is(on).map_or(0.0, |p| p[index]))
             }
+            Func::IncrementScriptedChallenge | Func::UnlockChallenge | Func::RemoveRecurringFromChallenge
+            | Func::GetChallengeCompleted | Func::GetPcMiscStat | Func::ModPcMiscStat => self.call_feats(func, values, raw),
             Func::GetWeaponHealthPerc | Func::SetWeaponHealthPerc | Func::ModWeaponHealthPerc => {
                 self.call_wear(func, on, &values)
             }
@@ -1558,6 +1575,8 @@ impl Machine {
             | Func::ForceWeather | Func::ReleaseWeather | Func::AutoSave | Func::EnableFastTravel
             | Func::AddItemHealthPercent | Func::RemoveAllTypedItems | Func::ResetInventory
             | Func::SetActorAlpha | Func::PushActorAway | Func::SetBroadcastState | Func::PipBoyRadio
+            | Func::SetTalkingActivatorActor | Func::StartRadioConversation | Func::DetonatePlacedExplosives
+            | Func::FireWeapon | Func::UseWeapon | Func::AddItemToLeveledList
             | Func::PipBoyRadioOff | Func::ForceTerminalBack | Func::ForceFlee | Func::ResetQuest
             | Func::SetPlayerTagSkill | Func::DispelAllSpells | Func::Dispel | Func::DamageObject => {
                 self.call_stagecraft(func, on, values, raw)

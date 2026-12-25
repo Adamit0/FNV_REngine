@@ -260,6 +260,8 @@ pub struct Menu {
     pipboy_rows: usize,
     /// La page « Général » montre les réputations au lieu du karma.
     reputation: bool,
+    /// L'onglet « Divers » montre les défis, et non les notes.
+    trials: bool,
     pub chart: Option<pipboy::maps::Chart>,
     pub stations: Vec<u32>,
     pub radio: super::radio::Radio,
@@ -319,6 +321,7 @@ impl Menu {
             pipboy_row: 0,
             pipboy_rows: 0,
             reputation: false,
+            trials: false,
             loading_time: 0.,
             load_screen: None,
             interface: None,
@@ -610,6 +613,20 @@ impl Menu {
     }
 
     /// Le bouton de la page « Général » : du karma aux réputations, et retour.
+    /// Des notes aux défis, et retour. Rend `true` si l'onglet « Divers » est ouvert.
+    pub fn toggle_trials(&mut self) -> bool {
+        let here = self.pipboy_view().notes();
+        if here {
+            self.trials = !self.trials;
+            self.pipboy_row = 0;
+        }
+        here
+    }
+
+    pub fn shows_trials(&self) -> bool {
+        self.trials
+    }
+
     pub fn toggle_reputation(&mut self) -> bool {
         let here = self.pipboy_tab == 0 && self.pipboy_sub[0] == pipboy::GENERAL;
         if here {
@@ -864,6 +881,7 @@ impl Menu {
                         tuned: self.radio.tuned, caption: &self.radio.caption,
                         tape: Some(&self.tape),
                         reputation: self.reputation,
+                        trials: self.trials,
                         moment: (self.moment.0, self.moment.1.fract() * 24.0),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);

@@ -22,6 +22,9 @@ pub(super) struct Stagecraft {
     veiled: HashSet<u32>,
     /// Les émetteurs qu'un script a allumés ou coupés.
     broadcasts: HashMap<u32, bool>,
+    /// À qui un interphone donne la parole : celui qu'on entend n'est pas là.
+    #[serde(default)]
+    mouthpieces: HashMap<u32, u32>,
     /// Le terminal ouvert doit revenir à sa page d'avant.
     #[serde(skip)]
     step_back: bool,
@@ -69,6 +72,12 @@ impl Machine {
     /// Le script de l'entrée choisie a-t-il demandé de revenir en arrière ? Ne le dit qu'une fois.
     pub fn terminal_steps_back(&mut self) -> bool {
         std::mem::take(&mut self.stagecraft.step_back)
+    }
+
+    /// Qui parle quand le joueur active cet interphone : celui qu'un script a désigné, ou l'appareil
+    /// lui-même.
+    pub fn voice_behind(&self, device: u32) -> u32 {
+        self.stagecraft.mouthpieces.get(&device).copied().unwrap_or(device)
     }
 
     /// Un script interdit-il de voyager d'un bond ?
@@ -149,6 +158,32 @@ impl Machine {
             Func::PipBoyRadioOff => self.effects.push(Effect::Tune(None)),
             Func::ForceTerminalBack => self.stagecraft.step_back = true,
             Func::ForceFlee => self.effects.push(Effect::Flee(on)),
+            Func::SetTalkingActivatorActor => _ = match form(0) {
+                0 => self.stagecraft.mouthpieces.remove(&on),
+                actor => self.stagecraft.mouthpieces.insert(on, actor),
+            },
+            // Une balise ou un haut-parleur se met à parler. Sans sujet, `RadioHello` : c'est celui que les
+            // seize appels du jeu emploient, au clair ou par défaut.
+            Func::StartRadioConversation => {
+                let topic = if form(0) != 0 { form(0) } else { self.talk.radio_hello };
+                let speaker = self.voice_behind(on);
+                if topic != 0 && self.place_of(on) == Some(self.now.here) {
+                    self.effects.push(Effect::Say { speaker, topic, target: self.player_form });
+                }
+            }
+            Func::DetonatePlacedExplosives => self.effects.push(Effect::SetOff(on)),
+            Func::FireWeapon if on != 0 => self.effects.push(Effect::Shot { by: on, weapon: form(0), target: 0, times: 1 }),
+            // `UseWeapon arme tireur cible coups …` : le tireur peut être nommé en argument.
+            Func::UseWeapon => {
+                let by = if form(1) != 0 { form(1) } else { on };
+                if by != 0 && form(2) != 0 {
+                    let times = num(3).clamp(1.0, 10.0) as u32;
+                    self.effects.push(Effect::Shot { by, weapon: form(0), target: form(2), times });
+                }
+            }
+            Func::AddItemToLeveledList => {
+                self.things.extend_list(form(0), (num(2).max(1.0) as u16, form(1), num(3).max(1.0) as i32));
+            }
             // Ses étapes et ses objectifs s'effacent. Le jeu la laisse tourner, et ses variables avec : les
             // scripts qui la relancent les remettent eux-mêmes à zéro.
             Func::ResetQuest => {

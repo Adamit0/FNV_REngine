@@ -31,6 +31,12 @@ impl Machine {
     /// OnHit sont déjà comptés, même si un script a soigné ou blessé la cible.
     pub fn wound(&mut self, who: u32, part: &crate::formats::esm::vats::Part, mut damage: f32, weapon: u32, attacker: u32) {
         let code = u32::from(part.value);
+        // Un mort compte encore : c'est ce coup-là qui l'a tué.
+        let limb = if LIMBS.contains(&code) { (code - LIMBS.start() + 1) as u16 } else { 0 };
+        let mine = attacker == self.player_form && who != attacker;
+        if mine && limb > 0 && damage.is_finite() && damage > 0. {
+            self.landed(who, weapon, limb, super::feats::Blow::Hit, damage);
+        }
         if !LIMBS.contains(&code) || part.health == 0 || !damage.is_finite() || damage <= 0. || self.is_dead(who) {
             return;
         }
@@ -44,6 +50,11 @@ impl Machine {
             let old = self.limb(who, code);
             self.change_limb(who, code, Change::Heal(-100. * damage / capacity));
             if old > 0. && self.limb(who, code) == 0. {
+                if mine {
+                    self.landed(who, weapon, limb, super::feats::Blow::Crippled, 0.);
+                } else if who == self.player_form {
+                    self.tally(super::feats::stat::CRIPPLED, 1.);
+                }
                 println!("[Combat] {who:08X} perd l'usage du membre {}.", part.name);
             }
             self.combat.struck.push((who, part.kind));

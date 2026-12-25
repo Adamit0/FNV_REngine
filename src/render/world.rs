@@ -50,6 +50,7 @@ use crate::formats::ini;
 use crate::formats::nif::{self, NifSubMesh, SubMeshAnimation};
 use crate::game::poise::{ARMED, Anatomy, GUARDED, Poise, RELAXED};
 use crate::game::activate::{Activatable, Leaf, Reachables};
+use crate::game::outline::Outline;
 use crate::game::{animation, animator};
 use crate::game::navigation;
 use crate::game::people::{self, Crowd, Person};
@@ -2491,13 +2492,13 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
     }
     let scripted = contents.object_scripts.contains_key(&r.base_id);
     let portable = contents.items.contains_key(&r.base_id);
-    if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"FURN") {
+    if !scripted && !portable && !matches!(&base.kind, b"DOOR" | b"ACTI" | b"CONT" | b"TERM" | b"TACT" | b"FURN") {
         return None;
     }
     // Un activateur sans nom ni script est un décor qu'animent les scripts des autres : 72 dans le
     // jeu, les halos d'enseigne et les pupitres. Le projecteur du satellite d'Old World Blues,
     // posé au même point que lui, le dérobait au réticule.
-    if &base.kind == b"ACTI" && !scripted && contents.name_of(r).is_none_or(|name| name.trim().is_empty()) {
+    if matches!(&base.kind, b"ACTI" | b"TACT") && !scripted && contents.name_of(r).is_none_or(|name| name.trim().is_empty()) {
         return None;
     }
     let rotation = shaders::placement_rotation(r.rotation);
@@ -2520,6 +2521,32 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
         item: if portable { r.base_id } else { 0 },
         count: r.count,
     })
+}
+
+/// Donne aux objets qu'on vise la forme de leur modèle, partagée entre toutes ses copies.
+pub(super) fn outline<'a>(
+    reachables: &mut Reachables,
+    contents: &esm::EsmContents,
+    references: impl Iterator<Item = &'a esm::Reference>,
+    models: &HashMap<&str, &[nif::NifSubMesh]>,
+) {
+    let mut known: HashMap<&str, Option<Arc<Outline>>> = HashMap::new();
+    for r in references {
+        let Some(base) = contents.base_objects.get(&r.base_id) else { continue };
+        if reachables.get(r.form_id).is_none() {
+            continue;
+        }
+        let shape = known.entry(&base.model).or_insert_with(|| models.get(base.model.as_str()).and_then(|parts| Outline::of(parts)));
+        if let Some(shape) = shape {
+            let rotation = shaders::placement_rotation(r.rotation);
+            reachables.outline(r.form_id, shape.clone(), &nif::NifTransform { rotation, translation: r.position, scale: r.scale });
+        }
+    }
+    let (shaped, bare) = reachables.shapeless();
+    if !bare.is_empty() {
+        let some: Vec<String> = bare.iter().take(5).map(|i| format!("{:08X} {}", i.form, i.name)).collect();
+        println!("[Réticule] {shaped} objet(s) visés sur leur forme, {} sans modèle visible : {}.", bare.len(), some.join(", "));
+    }
 }
 
 /// Ce qu'un personnage de base donne à dessiner, et comment on y est arrivé.
@@ -3647,6 +3674,10 @@ pub fn load_world(
         ),
         _ => eprintln!("[World] Aucun squelette : les personnages restent bras écartés."),
     }
+
+    let drawn: HashMap<&str, &[nif::NifSubMesh]> = prepared.iter().map(|m| (m.path.as_str(), &m.submeshes[..])).collect();
+    let near = contents.references.iter().filter(|r| r.worldspace == worldspace_id && in_region(&r.position));
+    outline(&mut reachables, &contents, near, &drawn);
 
     // --- 3 bis. Le décor solide ---
     //

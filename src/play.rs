@@ -170,6 +170,8 @@ const PLAYER_CENTER: f32 = 40.0;
 const TALK_REACH: f32 = 220.0;
 /// Hauteur de la tête d'un personnage, que vise le réticule pour lui parler.
 const HEAD: f32 = 110.0;
+/// La demi-largeur de quelqu'un qu'on vise pour lui parler.
+const SHOULDERS: f32 = 24.0;
 
 /// La saisie et la reprise du brouillon partagent la limite du champ du jeu.
 pub(crate) fn name_chars(text: &str, used: usize) -> impl Iterator<Item = char> + '_ {
@@ -832,7 +834,7 @@ impl App {
         machine.sync_action_points(self.character.base_action_points(&self.game_data), self.character.action_points);
     }
 
-    fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {
+    pub(crate) fn converse(&mut self, speaker: u32, target: u32, topic: u32) -> bool {
         self.break_up();
         let Some(vfs) = self.vfs.clone() else { return false };
         let Some(dialogue) = self.dialogue.as_mut() else { return false };
@@ -863,15 +865,23 @@ impl App {
         self.face_speaker(dt);
     }
 
-    /// Tourne la vue vers celui qui parle au joueur, comme le jeu : quand c'est lui qui vient, il arrive
-    /// souvent de côté ou de dos.
+    /// Celui qui parle au joueur s'arrête et se tourne vers lui, et la vue vers celui-là, comme dans le
+    /// jeu : quand c'est lui qui vient, il arrive souvent de côté ou de dos. Sans le premier, Sunny
+    /// accueillait le joueur de profil, les yeux sur le mur.
     fn face_speaker(&mut self, dt: f32) {
         /// Par seconde : le regard est posé en une demi-seconde.
         const TURN: f32 = 7.0;
         let player = self.scene.machine.player_form();
         let current = self.dialogue.as_ref().filter(|d| d.aside().is_none()).and_then(|d| d.current.as_ref());
         let Some(speaker) = current.filter(|c| c.target == player).map(|c| c.speaker) else { return };
-        if self.wake.is_some() || self.player.mode != crate::Mode::FirstPerson {
+        if self.wake.is_some() {
+            return;
+        }
+        let feet = self.player.feet;
+        if let Some(cast) = self.scene.cast_here() {
+            cast.meet(speaker, player, feet, false);
+        }
+        if self.player.mode != crate::Mode::FirstPerson {
             return;
         }
         let Some((_, at)) = self.residents().into_iter().find(|&(r, _)| r == speaker) else { return };
@@ -1416,18 +1426,9 @@ impl App {
 
     /// Le personnage que vise le réticule, s'il est plus proche que l'objet visé.
     pub(crate) fn aim_resident(&mut self, eye: [f32; 3], forward: [f32; 3]) {
-        // Debout contre un tabouret, on est dans sa sphère : il est « touché » à distance nulle dans
-        // toutes les directions. Il ne l'emporte alors sur quelqu'un que s'il est mieux visé.
-        let around = self.aimed.as_ref().filter(|t| t.distance <= 0.0).map(|t| {
-            let at = self.scene.reachables().get(t.form).map_or(eye, |item| item.position);
-            let to: [f32; 3] = std::array::from_fn(|a| at[a] + if a == 2 { 16.0 } else { 0.0 } - eye[a]);
-            let along = (0..3).map(|a| to[a] * forward[a]).sum::<f32>().max(0.0);
-            (0..3).map(|a| (to[a] - forward[a] * along).powi(2)).sum::<f32>().sqrt()
-        });
-        let limit = match (&self.aimed, around) {
-            (Some(t), None) => t.distance.min(TALK_REACH),
-            _ => TALK_REACH,
-        };
+        // Ni à travers un mur, ni derrière ce qu'on vise déjà.
+        let wall = self.scene.solid().ray_surface(eye, forward, TALK_REACH, self.scene.relief()).map_or(TALK_REACH, |hit| hit.0 + 20.0);
+        let limit = self.aimed.as_ref().map_or(TALK_REACH, |t| t.distance).min(wall);
         let mut best: Option<(f32, u32, ResidentAction)> = None;
         let residents = self.residents();
         self.aim_hostile(eye, forward, &residents);
@@ -1443,10 +1444,15 @@ impl App {
             // Un corps est à terre, et se fouille.
             let dead = self.scene.machine.is_dead(reference);
             let lying = self.scene.cast_here().is_some_and(|cast| cast.is_asleep(reference));
-            let height = match dead || self.scene.machine.is_down(reference) {
-                true => 12.0,
-                false if lying => HEAD * 0.4,
-                false => HEAD * 0.7,
+            // Debout, on le vise des pieds à la tête et sur sa largeur d'épaules ; couché, là où il est.
+            let (height, girth) = match dead || self.scene.machine.is_down(reference) {
+                true => (12.0, 45.0),
+                false if lying => (HEAD * 0.4, 45.0),
+                false => {
+                    let flat = (position[0] - eye[0]).hypot(position[1] - eye[1]);
+                    let run = forward[0].hypot(forward[1]).max(1e-3);
+                    ((eye[2] + forward[2] / run * flat - position[2]).clamp(10.0, HEAD), SHOULDERS)
+                }
             };
             let center = [position[0], position[1], position[2] + height];
             let to: [f32; 3] = std::array::from_fn(|a| center[a] - eye[a]);
@@ -1455,7 +1461,7 @@ impl App {
                 continue;
             }
             let off: f32 = (0..3).map(|a| (to[a] - forward[a] * along).powi(2)).sum::<f32>().sqrt();
-            if off < around.unwrap_or(45.0).min(45.0) && best.is_none_or(|(d, ..)| along < d)
+            if off < girth && best.is_none_or(|(d, ..)| along < d)
                 && let Some(action) = match dead {
                     true => Some(ResidentAction::Search),
                     false => resident_action(&self.scene.machine, reference),

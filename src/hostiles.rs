@@ -558,6 +558,60 @@ impl App {
         self.scene.solid().ray(from, direction, far).is_none_or(|hit| hit >= far - 16.0)
     }
 
+    /// Une arme qu'un script fait tirer : un piège au bout d'un fil, une fusée éclairante, Duke qui vise un
+    /// extincteur. Sans cible, elle tire droit devant, et le joueur prend ce qui passe par lui.
+    pub(crate) fn shoot_from_script(&mut self, by: u32, weapon: u32, target: u32, times: u32) {
+        /// La portée d'un tir sans cible, et le rayon où une balle touche.
+        const REACH: f32 = 3_000.0;
+        const GIRTH: f32 = 28.0;
+        let here = self.scene.here;
+        let Some(at) = self.scene.machine.whereabouts(by).filter(|at| at.place == here) else { return };
+        let Some(arm) = self.scene.contents.weapons.get(&weapon).cloned() else { return };
+        let muzzle = self.scene.cast_here().and_then(|cast| cast.muzzle(by));
+        let machine = &self.scene.machine;
+        let from = muzzle.unwrap_or(match machine.facts_of(by) {
+            Some(_) => raise(at.position),
+            None => at.position,
+        });
+        let player = machine.player_form();
+        let chest = raise(self.player.feet);
+        let forward = [at.yaw.sin(), at.yaw.cos(), 0.0];
+        let goal = match target {
+            0 => std::array::from_fn(|k| from[k] + forward[k] * REACH),
+            t if t == player => chest,
+            t => match machine.whereabouts(t).map(|at| at.position) {
+                Some(spot) if machine.facts_of(t).is_some() => raise(spot),
+                Some(spot) => spot,
+                None => return,
+            },
+        };
+        self.audio.play_at(if arm.sound_3d != 0 { arm.sound_3d } else { arm.sound_2d }, from);
+        if self.launch_at(by, weapon, from, goal, target) {
+            return;
+        }
+        let struck = match target {
+            0 => {
+                let along: f32 = (0..3).map(|k| (chest[k] - from[k]) * forward[k]).sum();
+                let near: [f32; 3] = std::array::from_fn(|k| from[k] + forward[k] * along);
+                let crossed = flat(near, chest) <= GIRTH && (near[2] - chest[2]).abs() <= EYE;
+                if along <= 0.0 || along > REACH || !crossed || !self.in_sight(from, chest) {
+                    return;
+                }
+                player
+            }
+            t => t,
+        };
+        let damage = arm.damage as f32 * times as f32;
+        if struck != player {
+            self.scene.machine.hit(struck, by, weapon);
+            return;
+        }
+        let through = self.scene.machine.through_player_armor(damage);
+        self.hud_events.hit(from, self.player.feet);
+        self.character.health = (self.character.health - through).max(0.0);
+        self.scene.machine.sync_health(self.character.level, self.character.health, self.character.max_health);
+    }
+
     /// Un coup de `actor` sur `target`.
     fn strike(&mut self, actor: u32, target: u32, attack: &Attack, feet: [f32; 3], aim: [f32; 3]) {
         if attack.flash {

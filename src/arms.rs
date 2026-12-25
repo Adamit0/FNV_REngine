@@ -282,6 +282,7 @@ impl App {
             self.start_reload(&weapon);
             return;
         }
+        self.scene.machine.weapon_fired(form);
         let cadence = if weapon.automatic { self.scene.machine.cadence(form) } else { 1.0 };
         if !thrown {
             self.scene.machine.wear_weapon();

@@ -33,6 +33,7 @@ pub mod movie;
 pub mod navigation;
 pub mod people;
 pub mod physics;
+pub mod outline;
 pub mod pipboy;
 pub mod player;
 pub mod poise;

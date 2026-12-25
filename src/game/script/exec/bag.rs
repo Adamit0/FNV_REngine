@@ -105,6 +105,13 @@ impl Machine {
         }
     }
 
+    /// Le joueur tire : le script de l'arme répond (`OnFire`). Les détonateurs et le téléporteur
+    /// d'« Old World Blues » ne tiennent qu'à ça.
+    pub fn weapon_fired(&mut self, weapon: u32) {
+        self.budget = self.budget.max(1);
+        self.run_item(weapon, &Event::OnFire, self.player_form);
+    }
+
     fn run_item(&mut self, item: u32, event: &Event, holder: u32) {
         let script = self.talk.object_scripts.get(&item);
         let Some(routine) = script.and_then(|s| self.routines.get(s)).cloned() else { return };
@@ -127,5 +134,23 @@ impl Machine {
                 self.memory.entry(item).or_insert(cells);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Effect;
+    use super::*;
+
+    /// Le détonateur du jeu fait sauter les charges posées par son script, et non par son nom.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_the_detonator_answers_the_trigger() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let mut m = Machine::load(&esm);
+        let detonator = esm.forms_by_name["weapnvdetonator"];
+        m.effects.clear();
+        m.weapon_fired(detonator);
+        assert!(m.effects.iter().any(|e| matches!(e, Effect::SetOff(who) if *who == m.player_form)));
     }
 }

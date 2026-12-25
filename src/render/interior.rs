@@ -437,6 +437,8 @@ pub fn install(
     for reference in interior.references.iter().chain(&interior.actors) {
         collect(contents, machine, reference, &mut reachables, &mut lights, &mut mounts, &mut emitters, &mut stats);
     }
+    let drawn: HashMap<&str, &[nif::NifSubMesh]> = prepared.iter().map(|m| (m.path.as_str(), &m.submeshes[..])).collect();
+    world::outline(&mut reachables, contents, interior.references.iter(), &drawn);
 
     // --- Décor solide ---
     //

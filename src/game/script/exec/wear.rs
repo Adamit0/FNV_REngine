@@ -251,6 +251,7 @@ impl Machine {
         self.give(spare, -1);
         self.set_conditions(spare, all);
         self.set_condition(item, mended(before, state, skill));
+        self.tally(feats::stat::REPAIRED, 1.0);
         true
     }
 

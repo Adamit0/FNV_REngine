@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{limbs::LIMBS, slumber::Change as Own};
+use super::{feats::stat, limbs::LIMBS, slumber::Change as Own};
 
 use super::super::func::Func;
 use super::super::parse::Event;
@@ -229,6 +229,7 @@ impl Machine {
             let by = self.through_perks(point::SKILL_BOOK, bonus, 0, 0);
             self.give(item, -1);
             self.raise(skill, by);
+            self.tally(stat::BOOKS, 1.0);
             return Some(Taken::Read { skill, by: by as u32 });
         }
         let consumable = magic.consumables.get(&item)?;
@@ -247,6 +248,7 @@ impl Machine {
         }
         self.give(item, -1);
         self.budget = self.ceiling;
+        self.count_dose(item, consumable, doses.iter().any(is_stimpak), repairs);
         let skilled = |m: &Machine, skill: u32, setting: &str| {
             let mult = m.settings.get(setting).copied().unwrap_or(2.0);
             1.0 + mult * m.player.values.get(&skill).copied().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0
@@ -268,10 +270,32 @@ impl Machine {
                     dose.duration = self.through_perks(point::CHEM_DURATION, dose.duration, 0, 0);
                 }
             }
+            if kind.value == HEALTH as i32 && !kind.harms && !kind.recovers {
+                let healed = dose.magnitude * dose.duration.max(1.0);
+                self.tally(if consumable.food { stat::FOOD_HEALTH } else { stat::STIMPAK_HEALTH }, healed);
+            }
             self.dose(item, kind, &dose);
         }
         self.refresh_body();
         Some(Taken::Done { sound: consumable.sound })
+    }
+
+    /// Tient les statistiques de ce que le joueur avale.
+    fn count_dose(&mut self, item: u32, taken: &crate::formats::esm::magic::Consumable, stimpak: bool, bag: bool) {
+        const RAD_X: u32 = 0x0001_5168;
+        const RAD_AWAY: u32 = 0x0001_5167;
+        let kind = match item {
+            _ if bag => stat::DOCTOR_BAGS,
+            _ if stimpak => stat::STIMPAKS,
+            RAD_X => stat::RAD_X,
+            RAD_AWAY => stat::RAD_AWAY,
+            _ if taken.medicine => stat::CHEMS,
+            _ => u16::MAX,
+        };
+        if kind != u16::MAX {
+            self.tally(kind, 1.0);
+        }
+        self.employed(item);
     }
 
     /// Le joueur soigne quelqu'un avec un objet de son sac. La Médecine compte comme pour lui-même.
@@ -396,7 +420,7 @@ impl Machine {
     }
 
     /// Un bloc d'un script d'effet, au nom du joueur. Rend ses variables.
-    fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>) -> Vec<Value> {
+    pub(super) fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>) -> Vec<Value> {
         let Some(routine) = self.routines.get(&script).cloned() else { return slots };
         slots.resize(routine.variables.len(), Value::ZERO);
         let Some(body) = routine.handler(event).map(|h| h.body.clone()) else { return slots };

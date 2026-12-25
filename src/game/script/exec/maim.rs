@@ -54,22 +54,27 @@ impl Machine {
     /// Le coup vient de porter sur ce membre de `who`, que `hit` a peut-être tué.
     pub fn maim(&mut self, who: u32, parts: &[Part], part: &Part, weapon: u32) {
         let blow = self.combat.blow;
-        self.rend(who, parts, part, blow, weapon);
+        if self.rend(who, parts, part, blow, weapon) {
+            self.tally(super::feats::stat::DISMEMBERED, 1.0);
+        }
     }
 
     /// Un coup sur quelqu'un qui était déjà mort. `force` : voir [`Machine::hit_with`].
     pub fn desecrate(&mut self, who: u32, parts: &[Part], part: &Part, weapon: u32, force: f32) {
         let base = self.combat.damage.get(&weapon).map_or(0., |d| d.base) * self.weapon_skill_factor(weapon) + self.brawn(weapon);
         let blow = self.through_perks(point::WEAPON_DAMAGE, base, weapon, who) * force;
-        self.rend(who, parts, part, blow, weapon);
+        if self.rend(who, parts, part, blow, weapon) {
+            self.tally(super::feats::stat::DISMEMBERED, 1.0);
+        }
     }
 
-    fn rend(&mut self, who: u32, parts: &[Part], part: &Part, blow: f32, weapon: u32) {
+    /// Rend `true` si un membre s'est détaché.
+    fn rend(&mut self, who: u32, parts: &[Part], part: &Part, blow: f32, weapon: u32) -> bool {
         if who == self.player_form || part.kind > 13 || !blow.is_finite() || blow <= 0. || !self.is_dead(who) {
-            return;
+            return false;
         }
         let mut wounds = self.wounds(who);
-        let Some(hp) = self.max_health(who).filter(|&hp| hp > 0. && !wounds.lost(part.kind)) else { return };
+        let Some(hp) = self.max_health(who).filter(|&hp| hp > 0. && !wounds.lost(part.kind)) else { return false };
         let mut spent = blow >= hp * f32::from(part.health.max(1)) / 100.;
         if LIMBS.contains(&u32::from(part.value)) && part.health > 0 {
             let limbs = self.combat.limbs.entry(who).or_insert([100.; 7]);
@@ -86,18 +91,18 @@ impl Machine {
         let (burst, sever) = match (part.kind, spent, bloody) {
             (0, _, true) => (set("imesstorsoexplodechance", 10.), 0.),
             (0, _, false) if blow >= hp => (f32::from(part.gore.burst), 0.),
-            (0, ..) => return,
+            (0, ..) => return false,
             (_, true, true) => (
                 f32::from(part.gore.burst) + set("imesscrippledlimbexplodebonus", 25.),
                 set("icombatdismemberpartchance", 50.),
             ),
             (_, true, false) => (f32::from(part.gore.burst), set("icombatdismemberpartchance", 50.)),
             (_, false, true) => (set("imessintactlimbexplodebonus", 25.), set("imessintactlimbdismemberchance", 15.)),
-            (_, false, false) => return,
+            (_, false, false) => return false,
         };
         let burst = bursts && self.rng.percent() < burst;
         if !burst && !(severs && self.rng.percent() < sever) {
-            return;
+            return false;
         }
         wounds.lose(part.kind, burst);
         if part.kind == 0 {
@@ -108,6 +113,7 @@ impl Machine {
         }
         println!("[Combat] {who:08X} : {} {}.", part.name, if burst { "éclate" } else { "arraché" });
         self.ledger.maimed.insert(who, wounds);
+        true
     }
 
     /// Arrache un membre sans rien demander à personne : la console.

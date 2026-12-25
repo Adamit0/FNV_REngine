@@ -154,6 +154,9 @@ pub enum Event {
     OnFire,
     OnRelease,
     OnGrab,
+    /// Le couvercle se lève, la porte s'ouvre.
+    OnOpen,
+    OnClose,
     /// Un événement que ce moteur ne connaît pas encore. Gardé sous son nom plutôt qu'écarté :
     /// un bloc inconnu doit se voir dans un recensement, pas disparaître.
     Other(String),
@@ -193,6 +196,8 @@ impl Event {
             "onfire" => Event::OnFire,
             "onrelease" => Event::OnRelease,
             "ongrab" => Event::OnGrab,
+            "onopen" => Event::OnOpen,
+            "onclose" => Event::OnClose,
             _ => Event::Other(word.to_string()),
         }
     }
