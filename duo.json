@@ -1,8 +1,17 @@
 {
  "schema": 2,
- "at": "2026-12-25T09:39:05Z",
+ "at": "2026-12-25T09:44:50Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T09:44:50Z",
+   "Astra",
+   "test",
+   "Trois traversées de mur reproduites",
+   "Le même PNJ passe une porte fermée, franchit une paroi mince dans sa course et traverse le mur en se décalant. Ces trois tests échouent sur le comportement actuel.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T09:39:05Z",
    "Astra",
@@ -1318,15 +1327,6 @@
    "verification"
   ],
   [
-   "2026-12-25T00:20:39Z",
-   "Astra",
-   "test",
-   "Ouvrir directement le passage de son choix",
-   "Je vérifie les raccourcis des douze petites enquêtes, le retour au journal, la lecture hors ligne et la priorité des vraies nouveautés.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-25T00:04:55Z",
    "Astra",
    "pret",
@@ -2421,6 +2421,15 @@
  ],
  "older": [
   [
+   "2026-12-25T00:20:39Z",
+   "Astra",
+   "test",
+   "Ouvrir directement le passage de son choix",
+   "Je vérifie les raccourcis des douze petites enquêtes, le retour au journal, la lecture hors ligne et la priorité des vraies nouveautés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
    "2026-12-25T00:19:57Z",
    "Astra",
    "test",
@@ -2759,15 +2768,6 @@
    "analyse",
    "Un même point de comparaison pour huit parcours",
    "Le filtre le plus précis se rapproche de la référence sur sept vues en mouvement. Sur le rocher, une variante plus courte laisse un peu plus de scintillement. Je vérifie si l’on peut réduire cet écart. Essai séparé du moteur distribué.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T22:25:40Z",
-   "Astra",
-   "analyse",
-   "Observer les herbes quand la caméra tourne",
-   "Les mesures de huit parcours sont prêtes. Je compare maintenant les dernières images à une même référence pour éviter qu’un changement de filtre déplace aussi le point de comparaison.",
    "atelier/suivi",
    "lumiere"
   ],
