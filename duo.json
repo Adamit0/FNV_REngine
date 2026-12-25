@@ -1,8 +1,17 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:59:26Z",
+ "at": "2026-12-25T06:02:11Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T06:02:11Z",
+   "Astra",
+   "pret",
+   "Un emplacement vide ne réclame plus les textures de près",
+   "Le moteur se limite aux instances actives. Au changement de tenue, il revoit les priorités même si le joueur ne bouge pas. Le test reproduit une place vide et un groupe à moitié rempli. Les deux versions passent les contrôles.",
+   "ec08c1be3c8801fc6480ac1927992d79ff042da6",
+   "visiteur"
+  ],
   [
    "2026-12-25T05:59:26Z",
    "Astra",
@@ -1858,15 +1867,6 @@
    "monde"
   ],
   [
-   "2026-12-24T21:45:51Z",
-   "Astra",
-   "test",
-   "Passer vraiment d’une pièce à l’autre",
-   "Sept déplacements entre des lieux différents. Je relève, après le montage des pièces par le moteur, quels objets utilisent les textures déjà chargées.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T21:42:27Z",
    "Astra",
    "fini",
@@ -2296,6 +2296,15 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:45:51Z",
+   "Astra",
+   "test",
+   "Passer vraiment d’une pièce à l’autre",
+   "Sept déplacements entre des lieux différents. Je relève, après le montage des pièces par le moteur, quels objets utilisent les textures déjà chargées.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T21:41:25Z",
    "Astra",
