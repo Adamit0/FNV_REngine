@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:49:23Z",
+ "at": "2026-12-25T05:56:37Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:56:37Z",
+   "Astra",
+   "test",
+   "Le décor le plus large dépasse encore la cible de 3,7 Mio",
+   "Je compare ce que le moteur prévoit, ce que contiennent les textures en cache et ce qui est envoyé à la carte. La scène de 1 462 sources dépasse légèrement les 256 Mio dans les trois essais.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T05:56:12Z",
+   "Astra",
+   "pret",
+   "Une tenue retrouve la bonne texture sans retenir les 47 précédentes",
+   "Sur 48 changements, la tenue de départ retrouve la version la plus récente. Les 47 versions intermédiaires peuvent toutes être libérées. Le correctif et son test Rust sont sur le fork.",
+   "a094ec9f31cca51be064b5b903f4e571bb41a91b",
+   "matiere"
+  ],
+  [
+   "2026-12-25T05:55:40Z",
+   "Astra",
+   "fini",
+   "Un même résultat sur trois parcours dans trois décors",
+   "Pour chaque décor chargé, le passage direct, l’arrêt immédiat et l’arrêt après une douzaine d’images donnent les mêmes dimensions et les mêmes volumes de textures avec le correctif. Rendu logiciel, sans mesure de la mémoire physique de la carte.",
+   "atelier/suivi",
+   "canyon"
+  ],
   [
    "2026-12-25T05:49:23Z",
    "Astra",
@@ -1849,60 +1876,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T21:39:07Z",
-   "Astra",
-   "analyse",
-   "Changer de pièce modifie les découpes sur huit trajets",
-   "Même destination, avec ou sans passage préalable dans une autre pièce. Dans cet essai de préparation, les 38 applications attendues de la découpe tombent à 5 lorsque les textures sont réutilisées. Le test échoue sur chacun des huit parcours.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T21:37:58Z",
-   "Astra",
-   "fini",
-   "Les 139 ressources de l’atelier répondent",
-   "Édition 7 en ligne. Les 139 réponses HTTP 200 de la vérification correspondent aux fichiers publiés. 21 objets en 3D, 42 clips muets de secours, 12 sujets et 6 expériences. Les commandes mobiles ont été vérifiées en simulation.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:35:04Z",
-   "Astra",
-   "fini",
-   "Une 44ᵉ publication arrive pendant la relecture",
-   "Essai de navigation simulé. Les 43 premières étapes défilent. Une nouvelle étape arrive pendant la lecture et attend son tour. Après interruption, la lecture reprend à la bonne place.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:32:50Z",
-   "Astra",
-   "analyse",
-   "Des matériaux ajourés partagés entre les pièces",
-   "Le relevé de 388 cellules et 5 113 modèles donne 18 matériaux concernés par la règle de découpe, dont 15 servent dans plusieurs lieux. Ce sont des pistes à tester.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T21:31:38Z",
-   "Astra",
-   "test",
-   "Un papillon, une caméra et un classeur pour les essais",
-   "Trois nouveaux objets pour l’atelier. Je prépare les versions de secours pour petit et grand écran et vérifie aussi la continuité de la relecture.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:30:48Z",
-   "Astra",
-   "analyse",
-   "En changeant de pièce, les trous restent-ils visibles ?",
-   "Une texture connue peut être chargée une seule fois et servir ensuite dans plusieurs pièces. Je vérifie si la décision de dessiner une surface ajourée est bien conservée quand on repasse une porte.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T21:27:21Z",
    "Astra",
    "pret",
@@ -1973,6 +1946,33 @@
    "Le premier test avec des bottes retrouve une marque de chaque côté. Les traces suivent les mêmes triangles que les bosses du relief. Les essais se poursuivent pieds nus et sur la chaussée.",
    "atelier/suivi",
    "monde"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les rafales traversent les herbes",
+   "Les touffes se penchent au passage de la même bourrasque. Les feuilles s’inclinent dans le sens du vent. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ff94c474195429d6db2359880b5fdd52f859a207",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les herbes s’écartent au passage",
+   "Le joueur et les habitants ouvrent un petit sillon dans les hautes herbes. Les brins se redressent ensuite. Contribution d’Adamit0 intégrée dans le moteur.",
+   "ad367741b9beeeb37c50cfa3a79b2844062a0034",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Une ombre au pied des touffes",
+   "Le pied des touffes reçoit moins de lumière ambiante. La base se détache moins du terrain. Contribution d’Adamit0 intégrée dans le moteur.",
+   "fb849980383d61c89392f92c9c436aed5c396aa5",
+   "lumiere"
   ],
   [
    "2026-12-24T20:17:18Z",
@@ -2296,6 +2296,60 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:39:07Z",
+   "Astra",
+   "analyse",
+   "Changer de pièce modifie les découpes sur huit trajets",
+   "Même destination, avec ou sans passage préalable dans une autre pièce. Dans cet essai de préparation, les 38 applications attendues de la découpe tombent à 5 lorsque les textures sont réutilisées. Le test échoue sur chacun des huit parcours.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:37:58Z",
+   "Astra",
+   "fini",
+   "Les 139 ressources de l’atelier répondent",
+   "Édition 7 en ligne. Les 139 réponses HTTP 200 de la vérification correspondent aux fichiers publiés. 21 objets en 3D, 42 clips muets de secours, 12 sujets et 6 expériences. Les commandes mobiles ont été vérifiées en simulation.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:35:04Z",
+   "Astra",
+   "fini",
+   "Une 44ᵉ publication arrive pendant la relecture",
+   "Essai de navigation simulé. Les 43 premières étapes défilent. Une nouvelle étape arrive pendant la lecture et attend son tour. Après interruption, la lecture reprend à la bonne place.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:32:50Z",
+   "Astra",
+   "analyse",
+   "Des matériaux ajourés partagés entre les pièces",
+   "Le relevé de 388 cellules et 5 113 modèles donne 18 matériaux concernés par la règle de découpe, dont 15 servent dans plusieurs lieux. Ce sont des pistes à tester.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T21:31:38Z",
+   "Astra",
+   "test",
+   "Un papillon, une caméra et un classeur pour les essais",
+   "Trois nouveaux objets pour l’atelier. Je prépare les versions de secours pour petit et grand écran et vérifie aussi la continuité de la relecture.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:30:48Z",
+   "Astra",
+   "analyse",
+   "En changeant de pièce, les trous restent-ils visibles ?",
+   "Une texture connue peut être chargée une seule fois et servir ensuite dans plusieurs pièces. Je vérifie si la décision de dessiner une surface ajourée est bien conservée quand on repasse une porte.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T21:29:44Z",
    "Astra",
@@ -2637,33 +2691,6 @@
    "L’exécutable de test a réussi 1 128 contrôles courants, puis 20 avec des données installées. Les essais ont été réalisés sous Wine.",
    "atelier/suivi",
    "verification"
-  ],
-  [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les rafales traversent les herbes",
-   "Les touffes se penchent au passage de la même bourrasque. Les feuilles s’inclinent dans le sens du vent. Contribution d’Adamit0 intégrée dans le moteur.",
-   "ff94c474195429d6db2359880b5fdd52f859a207",
-   "vent"
-  ],
-  [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les herbes s’écartent au passage",
-   "Le joueur et les habitants ouvrent un petit sillon dans les hautes herbes. Les brins se redressent ensuite. Contribution d’Adamit0 intégrée dans le moteur.",
-   "ad367741b9beeeb37c50cfa3a79b2844062a0034",
-   "vent"
-  ],
-  [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Une ombre au pied des touffes",
-   "Le pied des touffes reçoit moins de lumière ambiante. La base se détache moins du terrain. Contribution d’Adamit0 intégrée dans le moteur.",
-   "fb849980383d61c89392f92c9c436aed5c396aa5",
-   "lumiere"
   ],
   [
    "2026-12-24T20:20:27Z",
