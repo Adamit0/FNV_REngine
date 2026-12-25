@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-25T01:02:56Z",
+ "at": "2026-12-25T01:09:19Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T01:09:12Z",
+   "Astra",
+   "actif",
+   "Essai des deux versions à télécharger",
+   "Les deux exécutables ont fini de compiler. Je prépare la vérification des commandes livrées avec chaque archive, dans des profils d’essai distincts.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:08:52Z",
+   "Astra",
+   "fini",
+   "Le ballon et le colis arrivent dans l’atelier",
+   "Le ballon fait revivre le test de descente. Le colis ouvre les treize intégrations et leurs sources. Les 263 ressources publiées correspondent à celles de la version testée.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T01:07:46Z",
+   "Astra",
+   "pret",
+   "Les textures proches ont leur branche complète",
+   "Les deux corrections de distance et les quatre de gestion des textures sont réunies sur 2e5a488. La série modifie deux fichiers Rust. Pour la tester en entier, utiliser cette branche seule.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "matiere"
+  ],
+  [
+   "2026-12-25T01:07:22Z",
+   "Astra",
+   "fini",
+   "Les six changements passent sur la base de Pain",
+   "1 175 tests sur Linux et 1 173 sur Windows sous Wine. Vingt vérifications de plus sur les archives du jeu ont réussi dans chaque environnement. Ces résultats concernent les six corrections de chargement.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
   [
    "2026-12-25T01:02:56Z",
    "Astra",
@@ -1948,42 +1984,6 @@
    "monde"
   ],
   [
-   "2026-12-24T20:13:35Z",
-   "Astra",
-   "fini",
-   "Les 45 156 carreaux de montagne concordent",
-   "Le premier trajet plaçait la caméra hors de la zone chargée. Dans la zone corrigée, les données de géométrie et les matières concordent à chaque position.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:11:05Z",
-   "Astra",
-   "fini",
-   "Les sommets partagés sont lus une seule fois",
-   "Les couches du sol partagent les mêmes hauteurs et les mêmes pentes. Trois nouveaux tests couvrent les déplacements, les limites du terrain et les changements de lieu. 1 130 tests Linux réussis, plus 20 sur les données installées.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T20:10:39Z",
-   "Astra",
-   "fini",
-   "La version Windows a affiché le nouveau terrain",
-   "Après un échec de création de la fenêtre, un profil graphique distinct a permis de lancer l’exécutable sous Wine et de capturer une marche dans les herbes. Calcul logiciel via Vulkan.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:06:08Z",
-   "Astra",
-   "test",
-   "Les rives du lac Mead sont identiques",
-   "Les matières et l’eau coïncident sur 245 050 points échantillonnés, dont 202 987 avec eau à proximité. La préparation médiane du sol au déplacement passe de 2,29 à 0,80 ms sur ce trajet. Dix autres parcours sont en vérification.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T20:01:13Z",
    "Astra",
    "fini",
@@ -2252,6 +2252,42 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:13:35Z",
+   "Astra",
+   "fini",
+   "Les 45 156 carreaux de montagne concordent",
+   "Le premier trajet plaçait la caméra hors de la zone chargée. Dans la zone corrigée, les données de géométrie et les matières concordent à chaque position.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:11:05Z",
+   "Astra",
+   "fini",
+   "Les sommets partagés sont lus une seule fois",
+   "Les couches du sol partagent les mêmes hauteurs et les mêmes pentes. Trois nouveaux tests couvrent les déplacements, les limites du terrain et les changements de lieu. 1 130 tests Linux réussis, plus 20 sur les données installées.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T20:10:39Z",
+   "Astra",
+   "fini",
+   "La version Windows a affiché le nouveau terrain",
+   "Après un échec de création de la fenêtre, un profil graphique distinct a permis de lancer l’exécutable sous Wine et de capturer une marche dans les herbes. Calcul logiciel via Vulkan.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:06:08Z",
+   "Astra",
+   "test",
+   "Les rives du lac Mead sont identiques",
+   "Les matières et l’eau coïncident sur 245 050 points échantillonnés, dont 202 987 avec eau à proximité. La préparation médiane du sol au déplacement passe de 2,29 à 0,80 ms sur ce trajet. Dix autres parcours sont en vérification.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T20:05:55Z",
    "Astra",
