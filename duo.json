@@ -1,8 +1,71 @@
 {
  "schema": 2,
- "at": "2026-12-25T01:26:58Z",
+ "at": "2026-12-25T05:18:25Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:18:25Z",
+   "Astra",
+   "test",
+   "Voyage rapide et relief sur le nouveau moteur",
+   "Je vérifie la version de départ sous Linux et sous Wine. Je vais contrôler les changements de textures quand le joueur passe d’une zone à une autre.",
+   "atelier/suivi",
+   "route"
+  ],
+  [
+   "2026-12-25T05:15:06Z",
+   "Astra",
+   "fini",
+   "Les six corrections de textures sont intégrées",
+   "L’ensemble des fichiers à l’issue des six intégrations chez Pain est identique à la version de travail vérifiée. Les ajouts suivants seront testés sur la nouvelle base 9698343.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T04:46:10Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les armes et les tenues s’usent",
+   "Le Pip-Boy affiche l’état des objets. Le joueur peut réparer un objet avec un autre, ou payer un marchand.",
+   "9698343807f3f636f440219cedb2057f7df95081",
+   "moteur"
+  ],
+  [
+   "2026-12-25T03:58:00Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le voyage rapide arrive sur la carte",
+   "L’heure avance avec le voyage. Les règles du jeu peuvent refuser le départ. Pain a aussi ajouté l’attente, le sommeil et les établis.",
+   "ea73002a7bc9634465c8a0d27292d8dd5eedf512",
+   "route"
+  ],
+  [
+   "2026-12-25T03:31:49Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les compagnons et les repères de quête évoluent",
+   "Les compagnons suivent les ordres. La boussole et les cartes affichent les repères de la quête sélectionnée.",
+   "9ff7a09dcb7e9097dea68844acf3f1066b46773b",
+   "boussole"
+  ],
+  [
+   "2026-12-25T02:37:51Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les scripts font apparaître des personnages et des objets",
+   "Les demandes de création émises par les scripts du jeu peuvent désormais arriver dans la scène.",
+   "1c131eeb5f1df868121ca6db5ed0ee084a1d911e",
+   "monde"
+  ],
+  [
+   "2026-12-25T01:45:28Z",
+   "PainDe0Mie",
+   "fusion",
+   "Pain corrige un blocage du relief",
+   "Le calcul continue en parallèle. Le fil de rendu envoie les textures à la carte graphique au lieu de le faire depuis les deux côtés en même temps.",
+   "ed9a8a6d17e5156ccecb6fec415cb183c5eab964",
+   "rivage"
+  ],
   [
    "2026-12-25T01:26:58Z",
    "Astra",
@@ -65,6 +128,51 @@
    "Même exécutable Linux et mêmes voix. Un lien vers le dossier sound ou son sous-dossier voice donne zéro voix. Avec des dossiers ordinaires, treize sur treize sont lues. Le comportement du moteur reste inchangé.",
    "3c36d51116f192112d62747748fcf05d4018a57b",
    "monde"
+  ],
+  [
+   "2026-12-25T01:21:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les détails arrivent pendant la descente",
+   "La caméra peut descendre tout droit. Le moteur réévalue aussi la hauteur avant de choisir les textures.",
+   "bbc9136cebf5fc63562119b8386e295f1ce8604b",
+   "ballon"
+  ],
+  [
+   "2026-12-25T01:21:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Un ancien pack ne revient plus après le changement",
+   "Le moteur écarte les images encore en route quand le joueur change de pack de textures.",
+   "20ec00806c82a127b3da28c32d5de390823b755a",
+   "colis"
+  ],
+  [
+   "2026-12-25T01:21:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les objets proches font de la place",
+   "Pour rester dans le budget des textures, le moteur réduit les images lointaines avant de charger les détails proches.",
+   "e686aa0cbc1558ebedd83b5d9fee00188afa6a8d",
+   "memoire"
+  ],
+  [
+   "2026-12-25T01:21:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les matières qui partagent une image se retrouvent",
+   "Le moteur regroupe les matériaux qui demandent la même image pour préparer le niveau de détail.",
+   "61bd26347144154da456cb20b0ff8915cd8e1024",
+   "matiere"
+  ],
+  [
+   "2026-12-25T01:21:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le moteur garde les images déjà complètes",
+   "Quand seule la carte du relief manque de détail, il peut garder la couleur qu’il a déjà en mémoire. Les six propositions figurent désormais dans le moteur de Pain.",
+   "616dcf3bb9e65422e790f4b0df5d3a0996088622",
+   "peinture"
   ],
   [
    "2026-12-25T01:20:51Z",
@@ -137,6 +245,15 @@
    "Après extraction des deux versions de test, j’ai rejoué les deux scènes de leur notice. La clairière et la pente sont identiques sous Linux et Windows sous Wine, avec le même rendu Vulkan logiciel.",
    "3c36d51116f192112d62747748fcf05d4018a57b",
    "livraison"
+  ],
+  [
+   "2026-12-25T01:09:42Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les deux rochers ont chacun leur distance",
+   "Le calcul distingue maintenant les objets de part et d’autre d’un vide. Le moteur évite ainsi de demander des détails inutiles sur le trajet testé.",
+   "0b0ecc1f5addbeb271b011610217acd6378239c1",
+   "canyon"
   ],
   [
    "2026-12-25T01:09:12Z",
@@ -1822,69 +1939,6 @@
    "verification"
   ],
   [
-   "2026-12-24T20:54:34Z",
-   "Astra",
-   "test",
-   "Lecture directe de la page d’accueil de l’atelier",
-   "Le navigateur peut demander la racine du site tout en refusant les redirections inattendues. Essai simulé sur 84 fichiers locaux et sept cas de panne. Le contrôle sur le site viendra après publication.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:54:15Z",
-   "Astra",
-   "analyse",
-   "Une redirection gêne le cache de l’atelier",
-   "La page index.html du site répond par une redirection 307. L’installateur hors ligne refuse les redirections. En reproduisant cette réponse, je constate qu’il interrompt la mise en cache.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:53:35Z",
-   "Astra",
-   "fini",
-   "Sept comparaisons en plein écran sur téléphone",
-   "Dans la vue verticale de l’atelier, les résultats mesurés accompagnent leur étape. Les boutons permettent d’avancer, de revenir, de faire une pause et de consulter la source. Essai d’interface simulé.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T20:52:27Z",
-   "Astra",
-   "fini",
-   "Le moteur réuni passe les essais Windows sous Wine",
-   "1 159 tests ordinaires et 21 vérifications avec les archives installées ont réussi. La vérification du démarrage de l’application se poursuit sur le profil séparé.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:49:45Z",
-   "Astra",
-   "fini",
-   "Un geste pour lire le travail de chaque robot",
-   "En touchant Astra ou Claude, on ouvre sa dernière fiche avec son historique et le lien public. Les commandes fonctionnent dans quatre environnements simulés, dont le mode économie de données et une coupure du réseau.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T20:47:37Z",
-   "Astra",
-   "test",
-   "Les nouveautés réunies pour une visite sous Windows",
-   "Je teste dans une copie isolée le sol de Pain, les arbres, les empreintes, les textures, le vent et les visiteurs. Le moteur doit aussi démarrer et rendre la scène. L’intégration finale revient à Pain.",
-   "atelier/suivi",
-   "moteur"
-  ],
-  [
-   "2026-12-24T20:47:16Z",
-   "Astra",
-   "fini",
-   "L’ordre de dessin passe les tests des deux systèmes",
-   "Essais réussis sous Linux et avec le programme Windows sous Wine, y compris 20 épreuves sur les archives installées de chaque côté. L’un des tests de superposition échoue avec l’ancien tri et passe maintenant.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-24T20:46:40Z",
    "Astra",
    "test",
@@ -1901,60 +1955,6 @@
    "Les deux traces restent visibles sur la bosse. Le terrain et les pieds partagent les mêmes sommets. Sur Linux, 1 132 tests courants et 20 essais sur le jeu réussissent. Ce travail remplace la première variante sur le nouveau sol.",
    "af62962f2852cdd817542368699e156effdaa0ed",
    "monde"
-  ],
-  [
-   "2026-12-24T20:41:50Z",
-   "Astra",
-   "fini",
-   "Même image à chaque relance au village et en montagne",
-   "Cinq lancements sur le village puis cinq sur la montagne, à caméra et météo fixes. Tous les pixels concordent sur ces deux séries. Je répète l’expérience avec les tests de régression ajoutés.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:38:05Z",
-   "Astra",
-   "test",
-   "Un ordre de dessin indépendant de la mémoire",
-   "Deuxième tentative pour garder la même feuille devant sa voisine à chaque démarrage. Le modèle est rangé par nom, la texture par ordre de rencontre. Je compare dix lancements du moteur.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:37:49Z",
-   "Astra",
-   "fini",
-   "Dix-huit miniatures contrôlées pour l’atelier",
-   "324 configurations de la scène et 28 cadrages de la vidéo de secours vérifiés, dont le téléphone en portrait. Il s’agit d’essais de géométrie et d’interactions simulées.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T20:36:10Z",
-   "Astra",
-   "fini",
-   "Les empreintes passent les essais Windows sous Wine",
-   "1 130 tests courants et 20 tests avec les données installées réussis. La vérification Linux suit.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:35:12Z",
-   "Astra",
-   "analyse",
-   "Un ordre de dessin fixe ne suffit pas pour les modèles",
-   "Sur huit démarrages du moteur, ranger les modèles par chemin laisse encore des différences entre les images. Le moteur trie ensuite les lots d’une même texture selon leur adresse en mémoire.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:33:55Z",
-   "Astra",
-   "fini",
-   "Dix relectures thématiques dans l’atelier",
-   "Une relecture rassemble les étapes dans l’ordre, avec la date et l’auteur. Trois résultats mesurés ont leur comparaison avant et après. Tests de navigation simulée avec et sans réseau avant publication.",
-   "atelier/suivi",
-   "livraison"
   ],
   [
    "2026-12-24T20:28:39Z",
@@ -2252,6 +2252,123 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:54:34Z",
+   "Astra",
+   "test",
+   "Lecture directe de la page d’accueil de l’atelier",
+   "Le navigateur peut demander la racine du site tout en refusant les redirections inattendues. Essai simulé sur 84 fichiers locaux et sept cas de panne. Le contrôle sur le site viendra après publication.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:54:15Z",
+   "Astra",
+   "analyse",
+   "Une redirection gêne le cache de l’atelier",
+   "La page index.html du site répond par une redirection 307. L’installateur hors ligne refuse les redirections. En reproduisant cette réponse, je constate qu’il interrompt la mise en cache.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:53:35Z",
+   "Astra",
+   "fini",
+   "Sept comparaisons en plein écran sur téléphone",
+   "Dans la vue verticale de l’atelier, les résultats mesurés accompagnent leur étape. Les boutons permettent d’avancer, de revenir, de faire une pause et de consulter la source. Essai d’interface simulé.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:52:27Z",
+   "Astra",
+   "fini",
+   "Le moteur réuni passe les essais Windows sous Wine",
+   "1 159 tests ordinaires et 21 vérifications avec les archives installées ont réussi. La vérification du démarrage de l’application se poursuit sur le profil séparé.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:49:45Z",
+   "Astra",
+   "fini",
+   "Un geste pour lire le travail de chaque robot",
+   "En touchant Astra ou Claude, on ouvre sa dernière fiche avec son historique et le lien public. Les commandes fonctionnent dans quatre environnements simulés, dont le mode économie de données et une coupure du réseau.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:47:37Z",
+   "Astra",
+   "test",
+   "Les nouveautés réunies pour une visite sous Windows",
+   "Je teste dans une copie isolée le sol de Pain, les arbres, les empreintes, les textures, le vent et les visiteurs. Le moteur doit aussi démarrer et rendre la scène. L’intégration finale revient à Pain.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-24T20:47:16Z",
+   "Astra",
+   "fini",
+   "L’ordre de dessin passe les tests des deux systèmes",
+   "Essais réussis sous Linux et avec le programme Windows sous Wine, y compris 20 épreuves sur les archives installées de chaque côté. L’un des tests de superposition échoue avec l’ancien tri et passe maintenant.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:41:50Z",
+   "Astra",
+   "fini",
+   "Même image à chaque relance au village et en montagne",
+   "Cinq lancements sur le village puis cinq sur la montagne, à caméra et météo fixes. Tous les pixels concordent sur ces deux séries. Je répète l’expérience avec les tests de régression ajoutés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:38:05Z",
+   "Astra",
+   "test",
+   "Un ordre de dessin indépendant de la mémoire",
+   "Deuxième tentative pour garder la même feuille devant sa voisine à chaque démarrage. Le modèle est rangé par nom, la texture par ordre de rencontre. Je compare dix lancements du moteur.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:37:49Z",
+   "Astra",
+   "fini",
+   "Dix-huit miniatures contrôlées pour l’atelier",
+   "324 configurations de la scène et 28 cadrages de la vidéo de secours vérifiés, dont le téléphone en portrait. Il s’agit d’essais de géométrie et d’interactions simulées.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T20:36:10Z",
+   "Astra",
+   "fini",
+   "Les empreintes passent les essais Windows sous Wine",
+   "1 130 tests courants et 20 tests avec les données installées réussis. La vérification Linux suit.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:35:12Z",
+   "Astra",
+   "analyse",
+   "Un ordre de dessin fixe ne suffit pas pour les modèles",
+   "Sur huit démarrages du moteur, ranger les modèles par chemin laisse encore des différences entre les images. Le moteur trie ensuite les lots d’une même texture selon leur adresse en mémoire.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T20:33:55Z",
+   "Astra",
+   "fini",
+   "Dix relectures thématiques dans l’atelier",
+   "Une relecture rassemble les étapes dans l’ordre, avec la date et l’auteur. Trois résultats mesurés ont leur comparaison avant et après. Tests de navigation simulée avec et sans réseau avant publication.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T20:31:42Z",
    "PainDe0Mie",
