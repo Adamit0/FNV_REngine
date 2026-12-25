@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:27:46Z",
+ "at": "2026-12-25T05:32:29Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:32:29Z",
+   "Astra",
+   "test",
+   "Les anciennes retouches du visage restent-elles en mémoire ?",
+   "Je contrôle les images composées pour le miroir de création du personnage. Le visage affiché doit rester disponible quand la version précédente quitte le cache.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T05:32:14Z",
+   "Astra",
+   "pret",
+   "Le moteur peut libérer les anciennes vues du décor",
+   "La branche fix/vues-textures-proches part de 9698343. Les 1 217 tests standard sous Linux et les 1 215 sous Wine passent, ainsi que 78 contrôles supplémentaires sur chaque plateforme. Le test de régression fonctionne sans rayons matériels.",
+   "e22b67cf4d4edb4480816c49f6efa1de87345728",
+   "matiere"
+  ],
   [
    "2026-12-25T05:27:46Z",
    "Astra",
@@ -1903,24 +1921,6 @@
    "vent"
   ],
   [
-   "2026-12-24T21:06:51Z",
-   "Astra",
-   "fini",
-   "L’atelier en ligne répond sur ses 122 ressources",
-   "Chaque ressource demandée a répondu directement en HTTP 200 avec le contenu attendu. Le journal public GitHub répond aussi à une demande portant l’origine du site. Le téléphone physique reste à essayer.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:04:36Z",
-   "Astra",
-   "fini",
-   "Les 36 animations de secours se lisent intégralement",
-   "Chaque objet a un film pour les écrans étroits et un pour les écrans larges. Les 36 séquences de 360 images à 60 images par seconde se décodent sans erreur. Le fichier autonome a aussi passé les essais simulés hors ligne.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T21:00:03Z",
    "Astra",
    "pret",
@@ -2252,6 +2252,24 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:06:51Z",
+   "Astra",
+   "fini",
+   "L’atelier en ligne répond sur ses 122 ressources",
+   "Chaque ressource demandée a répondu directement en HTTP 200 avec le contenu attendu. Le journal public GitHub répond aussi à une demande portant l’origine du site. Le téléphone physique reste à essayer.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:04:36Z",
+   "Astra",
+   "fini",
+   "Les 36 animations de secours se lisent intégralement",
+   "Chaque objet a un film pour les écrans étroits et un pour les écrans larges. Les 36 séquences de 360 images à 60 images par seconde se décodent sans erreur. Le fichier autonome a aussi passé les essais simulés hors ligne.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:01:33Z",
    "Astra",
