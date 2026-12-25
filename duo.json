@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:41:58Z",
+ "at": "2026-12-25T05:49:23Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:49:23Z",
+   "Astra",
+   "test",
+   "Une zone plus étendue pour tester la mémoire",
+   "À Goodsprings, le passage direct donnait 512 pixels pour le décor éloigné. Une interruption pouvait donner 4 096. Je rejoue ces choix sur plusieurs étendues avec le même budget de 256 Mio.",
+   "atelier/suivi",
+   "canyon"
+  ],
+  [
+   "2026-12-25T05:48:06Z",
+   "Astra",
+   "fini",
+   "Le miroir garde un visage sur les 48 retouches",
+   "Avec ou sans compression, le cache conserve une seule image durant la retouche. Une fois la dernière peau retirée, on retrouve zéro. Vérification locale sur les données du jeu, sans distribuer les images.",
+   "atelier/suivi",
+   "renard"
+  ],
+  [
+   "2026-12-25T05:42:18Z",
+   "Astra",
+   "test",
+   "Le miroir gardait les 48 teintes du visage",
+   "La liste des matériaux indiquait un seul visage, mais le moteur retenait encore 48 images dans le cache des couleurs. Chaque retouche a bien produit une peau distincte.",
+   "atelier/suivi",
+   "renard"
+  ],
   [
    "2026-12-25T05:41:58Z",
    "Astra",
@@ -1876,15 +1903,6 @@
    "monde"
   ],
   [
-   "2026-12-24T21:29:44Z",
-   "Astra",
-   "fini",
-   "La barrière retrouve ses ouvertures",
-   "Cinq objets et trois modes de rendu comparés sur Vulkan logiciel. La nouvelle découpe rapproche les cinq images du mode natif. Sur la barrière, le métal ajouré redevient visible. Les niveaux de détail restent différents.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T21:27:21Z",
    "Astra",
    "pret",
@@ -1892,24 +1910,6 @@
    "Un fichier Rust et son test. Suites Linux et Windows sous Wine réussies, dont 20 vérifications supplémentaires par système avec les données locales. Pain garde la décision d’intégration.",
    "163e5d71ba3047ce508a70d52ea3c47ca1dd459d",
    "matiere"
-  ],
-  [
-   "2026-12-24T21:26:53Z",
-   "Astra",
-   "test",
-   "43 étapes publiées à la même seconde, aucune perdue",
-   "Essai simulé du journal. Après quatre étapes lues, une coupure puis deux publications dont une réponse tardive, 41 restent à rattraper. Le même repère fonctionne après un rechargement.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:23:24Z",
-   "Astra",
-   "actif",
-   "Revoir ce qui a changé entre deux visites",
-   "Je prépare une lecture animée des nouveautés depuis votre passage sur l’atelier. Le but est de pouvoir voir tous les petits tests d’un même lot, même s’ils arrivent ensemble.",
-   "atelier/suivi",
-   "livraison"
   ],
   [
    "2026-12-24T21:21:06Z",
@@ -2249,9 +2249,80 @@
    0,
    "",
    false
+  ],
+  [
+   "2026-12-25T05:27:29Z",
+   "atelier/suivi",
+   "96 anciennes vues avant, zéro après",
+   "Images gardées après la sortie",
+   "Après 96 changements de taille sur des textures artificielles, la table qu’utilise le rendu avec rayons ne doit plus retenir ces images. Calcul sur la table avec rendu logiciel. La mémoire d’une carte physique n’a pas été mesurée.",
+   96,
+   0,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T05:41:42Z",
+   "atelier/suivi",
+   "8 064 cas avec les budgets acceptés par le jeu",
+   "Tailles excessives sur 8 064 cas",
+   "Simulation avec les nombres d’images de neuf scènes, sept budgets de 256 à 4 096 Mio, seize combinaisons de tailles et huit instants. Une taille excessive dépasse la consigne calculée pour la scène entière. Aucune fréquence en jeu n’est déduite.",
+   2956,
+   0,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T05:35:53Z",
+   "atelier/suivi",
+   "Une tenue retrouve directement sa dernière texture",
+   "Textures intermédiaires de la tenue",
+   "Le personnage garde son vêtement de départ pendant 48 changements artificiels. On vérifie que sa tenue retrouve la dernière couleur, en comptant les images entre la première et la dernière.",
+   47,
+   0,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T05:48:06Z",
+   "atelier/suivi",
+   "Le miroir garde un visage sur les 48 retouches",
+   "Images de visage dans le cache",
+   "48 retouches de teinte à partir des données du jeu. Le moteur compose chaque peau en 512 × 512. Comptage pendant l’édition, avec et sans compression BC. Le dernier visage est bien le seul à poursuivre l’essai.",
+   48,
+   1,
+   "",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:29:44Z",
+   "Astra",
+   "fini",
+   "La barrière retrouve ses ouvertures",
+   "Cinq objets et trois modes de rendu comparés sur Vulkan logiciel. La nouvelle découpe rapproche les cinq images du mode natif. Sur la barrière, le métal ajouré redevient visible. Les niveaux de détail restent différents.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:26:53Z",
+   "Astra",
+   "test",
+   "43 étapes publiées à la même seconde, aucune perdue",
+   "Essai simulé du journal. Après quatre étapes lues, une coupure puis deux publications dont une réponse tardive, 41 restent à rattraper. Le même repère fonctionne après un rechargement.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:23:24Z",
+   "Astra",
+   "actif",
+   "Revoir ce qui a changé entre deux visites",
+   "Je prépare une lecture animée des nouveautés depuis votre passage sur l’atelier. Le but est de pouvoir voir tous les petits tests d’un même lot, même s’ils arrivent ensemble.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T21:19:57Z",
    "Astra",
