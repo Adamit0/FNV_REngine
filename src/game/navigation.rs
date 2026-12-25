@@ -404,7 +404,7 @@ impl Navigation {
 
         let crossed = self.search(start, goal)?;
         let mut path = self.smooth(&crossed, from, to);
-        // Les virages sortent du lissage à plat : on leur rend la hauteur du sol qu'ils touchent.
+        // Recaler chaque point sur le sol le plus proche de sa hauteur dans le couloir.
         for point in path.iter_mut() {
             if let Some(triangle) = self.locate(*point) {
                 if let Some(height) = self.height_in(triangle, *point) {
@@ -507,8 +507,10 @@ impl Navigation {
     /// là où ils se croisent — c'est-à-dire là où un mur oblige vraiment à tourner.
     fn smooth(&self, crossed: &[u32], from: [f32; 3], to: [f32; 3]) -> Vec<[f32; 3]> {
         let flat = |p: [f32; 3]| [p[0], p[1]];
-        let mut gates: Vec<([f32; 2], [f32; 2])> = Vec::with_capacity(crossed.len() + 1);
-        gates.push((flat(from), flat(from)));
+        // Le cône est plat, mais chaque porte garde sa hauteur. Avec un z nul, un virage
+        // sur une passerelle retomberait dans la rue que l'on voit juste au-dessous.
+        let mut gates = Vec::with_capacity(crossed.len() + 1);
+        gates.push((from, from));
 
         for pair in crossed.windows(2) {
             let (here, next) = (pair[0], pair[1]);
@@ -524,19 +526,19 @@ impl Navigation {
             };
             let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
             match cross(heading, [a[0] - middle[0], a[1] - middle[1]]) > 0.0 {
-                true => gates.push((a, b)),
-                false => gates.push((b, a)),
+                true => gates.push((ends[0], ends[1])),
+                false => gates.push((ends[1], ends[0])),
             }
         }
-        gates.push((flat(to), flat(to)));
+        gates.push((to, to));
 
         let mut path: Vec<[f32; 3]> = Vec::new();
-        let (mut apex, mut left, mut right) = (gates[0].0, gates[0].0, gates[0].1);
+        let (mut apex, mut left, mut right) = (flat(from), flat(from), flat(from));
         let (mut apex_at, mut left_at, mut right_at) = (0usize, 0usize, 0usize);
         let mut gate = 1;
 
         while gate < gates.len() {
-            let (next_left, next_right) = gates[gate];
+            let (next_left, next_right) = (flat(gates[gate].0), flat(gates[gate].1));
 
             // Le rayon droit ne peut que se resserrer ; s'il dépasse le gauche, c'est que le
             // gauche touchait un mur : ce mur devient un virage, et l'entonnoir repart de là.
@@ -548,7 +550,7 @@ impl Navigation {
                     right = next_right;
                     right_at = gate;
                 } else {
-                    path.push([left[0], left[1], 0.0]);
+                    path.push(gates[left_at].0);
                     apex = left;
                     apex_at = left_at;
                     left = apex;
@@ -564,7 +566,7 @@ impl Navigation {
                     left = next_left;
                     left_at = gate;
                 } else {
-                    path.push([right[0], right[1], 0.0]);
+                    path.push(gates[right_at].1);
                     apex = right;
                     apex_at = right_at;
                     left = apex;
@@ -819,6 +821,34 @@ mod tests {
         assert_eq!([path[0][0], path[0][1]], [700.0, 100.0]);
         assert_eq!(path[1], [750.0, 650.0, 0.0]);
     }
+
+    #[test]
+    fn un_virage_sur_la_passerelle_garde_la_hauteur_de_la_passerelle() {
+        let rue = slab([0.0, 0.0], 8, 7, 100.0, 0.0);
+        let est = slab([0.0, 0.0], 8, 1, 100.0, 288.0);
+        let nord = slab([700.0, 100.0], 1, 6, 100.0, 288.0);
+        let nav = Navigation::build(&[&rue, &est, &nord]);
+        let path = nav.route([50.0, 50.0, 288.0], [750.0, 650.0, 288.0]).unwrap();
+        assert_eq!(path, [[700.0, 100.0, 288.0], [750.0, 650.0, 288.0]]);
+    }
+
+    #[test]
+    fn une_poursuite_ne_change_pas_d_etage_au_bord_du_maillage() {
+        use crate::game::people::{Crowd, Person};
+        let bas = slab([-100.0, -100.0], 2, 2, 100.0, 0.0);
+        let haut = slab([-100.0, -100.0], 2, 6, 100.0, 288.0);
+        let nav = Navigation::build(&[&bas, &haut]);
+        let mut who = Person::new([0.; 3], 0., 1., 0, 1);
+        who.reference = 7;
+        let mut crowd = Crowd::new(vec![who]);
+        crowd.hunt(7, Some([0., 400., 0.]), 210.);
+        for _ in 0..120 {
+            crowd.stir_in(&nav, &Default::default(), [0.; 3], 12., 85., 1. / 30.);
+            let [_, _, z] = crowd.people()[0].position;
+            assert!(z.abs() < 0.01, "un autre étage est à la verticale, z={z}");
+        }
+    }
+
 
     #[test]
     fn le_flaneur_reste_sur_le_plan_de_marche() {

@@ -144,8 +144,8 @@ impl App {
         // Une commande de capture peut précéder la première animation.
         self.scene.sync_cast(renderer, self.dialogue.as_ref());
         let hour = self.scene.sky.hour();
-        let cast = self.scene.cast_here()?;
-        cast.animate(renderer, eye, hour, 0.);
+        let (cast, solid) = self.scene.cast_with_scenery(self.scene.here)?;
+        cast.animate(renderer, solid, eye, hour, 0.);
 
         let machine = &self.scene.machine;
         let present: HashMap<_, _> = self

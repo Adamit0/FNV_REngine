@@ -8,7 +8,7 @@
 //! Une seule règle : un pas ne rapproche jamais de quelqu'un en deçà du contact. Celui qui s'y trouve
 //! déjà — une porte l'a posé là, un script a déplacé l'autre — peut donc toujours s'éloigner.
 
-use super::{Crowd, Navigation, Person, Presence};
+use super::{CollisionWorld, Crowd, Navigation, Person, Presence};
 use crate::game::player::{BODY_HEIGHT, BODY_RADIUS};
 use crate::game::script::Limp;
 
@@ -124,7 +124,7 @@ impl Crowd {
 
     /// Le pas du joueur de `from` à `to`, arrêté par ceux qu'il rencontre. Il glisse le long d'eux, et
     /// pousse doucement ceux qui tiennent debout sans rien faire.
-    pub fn hold_off(&mut self, nav: &Navigation, from: [f32; 3], to: [f32; 3], dt: f32) -> [f32; 3] {
+    pub fn hold_off(&mut self, nav: &Navigation, solid: &CollisionWorld, from: [f32; 3], to: [f32; 3], dt: f32) -> [f32; 3] {
         let mut at = to;
         let mut met = None;
         for number in 0..self.people.len() {
@@ -154,7 +154,7 @@ impl Crowd {
             // Glisser le long de quelqu'un n'est pas être bloqué par lui.
             (Some((number, false)), before) if step > 0.0 && apart(at, [from[0], from[1]]) < 0.3 * step => {
                 let time = before.filter(|b| b.0 == number).map_or(0.0, |b| b.1);
-                self.shove(nav, number, [wanted[0] / step, wanted[1] / step], dt);
+                self.shove(nav, solid, number, [wanted[0] / step, wanted[1] / step], dt);
                 Some((number, time + dt))
             }
             _ => None,
@@ -163,17 +163,95 @@ impl Crowd {
     }
 
     /// Écarte quelqu'un d'un pas dans cette direction, si le plan de marche l'y porte.
-    fn shove(&mut self, nav: &Navigation, number: usize, toward: [f32; 2], dt: f32) {
+    fn shove(&mut self, nav: &Navigation, solid: &CollisionWorld, number: usize, toward: [f32; 2], dt: f32) {
         let who = &self.people[number];
         let settled = who.is_sitting_down() || who.watch.is_some() || who.gesturing || who.hunting.is_some() || who.limp.is_some();
         if settled || self.bulk(who).girth() * who.scale > TOO_HEAVY {
             return;
         }
-        let at = who.position;
+        let (at, ground) = (who.position, who.ground);
         let next = [at[0] + toward[0] * SHOVE * dt, at[1] + toward[1] * SHOVE * dt, at[2]];
         let Some((triangle, height)) = who.ground.or_else(|| nav.locate(at)).and_then(|from| nav.step(from, next)) else { return };
         let who = &mut self.people[number];
         (who.ground, who.position) = (Some(triangle), [next[0], next[1], height]);
+        self.stop_at_wall(nav, solid, number, at, ground, dt);
+    }
+
+    /// La NAVM ne connaît ni les battants fermés, ni les objets que déplacent les scripts.
+    /// Elle garde la main sur le sol. La capsule ne corrige que le mouvement horizontal.
+    pub(super) fn stop_at_wall(&mut self, nav: &Navigation, solid: &CollisionWorld, number: usize, from: [f32; 3], ground: Option<u32>, dt: f32) {
+        let who = &self.people[number];
+        let to = who.position;
+        let distance = apart(to, [from[0], from[1]]);
+        if distance < 1e-4 || dt <= 0.0 || !who.is_solid() || who.sitting.is_some() || solid.body_count() == 0 {
+            return;
+        }
+        let bulk = self.bulk(who);
+        let radius = (bulk.girth() * who.scale).max(1.0);
+        // Laisser passer un seuil sans que l'escalier ne devienne un mur.
+        let lift = (radius * 0.6).min(12.0);
+        let height = (bulk.height * who.scale - lift).max(2.0 * radius);
+        // Même en courant, la capsule n'avance jamais de son rayon d'un coup.
+        let count = (distance / (0.75 * radius)).ceil().max(1.0);
+        // Garde-fou pour un saut de position aberrant, qui ne doit pas monopoliser une image.
+        if !(1.0..=128.0).contains(&count) {
+            let who = &mut self.people[number];
+            (who.ground, who.position, who.speed) = (ground, from, 0.0);
+            return;
+        }
+        let step = [(to[0] - from[0]) / count, (to[1] - from[1]) / count];
+        let mut at = from;
+        let mut touched = false;
+        let contact = |p: [f32; 3]| {
+            let clear = solid.resolve([p[0], p[1], p[2] + lift], radius, height).position;
+            [clear[0] - p[0], clear[1] - p[1]]
+        };
+        let inward = |push: [f32; 2]| -(push[0] * step[0] + push[1] * step[1]);
+        for part in 1..=count as usize {
+            let before = at;
+            at[0] += step[0];
+            at[1] += step[1];
+            at[2] = from[2] + (to[2] - from[2]) * (part as f32 / count);
+            let mut push = contact(at);
+            // Une porte peut se refermer sur le personnage. Si le pas l'emmène déjà
+            // de l'autre côté, c'est la normale de départ qui doit l'arrêter.
+            // Un pas mesure au plus trois quarts du rayon. Une traversée laisserait
+            // donc au moins un quart du rayon dans la paroi, de part et d'autre.
+            let deep = |v: [f32; 2]| v[0] * v[0] + v[1] * v[1] >= radius * radius / 16.0;
+            let leaving = inward(push) < 0.0 && deep(push);
+            if leaving {
+                push = contact(before);
+                if !deep(push) { continue; }
+            }
+            if inward(push) > 0.0 {
+                // Ne retirer que la part du pas qui entre dans le mur, sans expulser le corps.
+                let share = inward(push) / (push[0] * push[0] + push[1] * push[1]);
+                let share = if leaving { share } else { share.min(1.0) };
+                at[0] += push[0] * share;
+                at[1] += push[1] * share;
+                touched = true;
+            }
+        }
+        if !touched {
+            return;
+        }
+        let who = &mut self.people[number];
+        let remaining = apart(at, [from[0], from[1]]);
+        let landing = match ground {
+            Some(triangle) => nav.step(triangle, at).map(|(t, z)| (Some(t), [at[0], at[1], z])),
+            None => {
+                at[2] = from[2] + (to[2] - from[2]) * (remaining / distance);
+                Some((nav.locate(at), at))
+            }
+        };
+        (who.ground, who.position) = landing.filter(|_| remaining > 1e-3).unwrap_or((ground, from));
+        let dx = who.position[0] - from[0];
+        let dy = who.position[1] - from[1];
+        who.sliding = who.speed;
+        who.speed = who.speed.min(dx.hypot(dy) / dt);
+        if who.hunting.is_some() && who.speed > 0.0 {
+            who.drift = (who.yaw - dx.atan2(dy) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        }
     }
 
     /// Reprend le pas que cet habitant vient de faire depuis `from` : il contourne ceux qu'il croise, et
@@ -270,7 +348,7 @@ mod tests {
         let mut closest = f32::INFINITY;
         for _ in 0..(seconds / DT) as usize {
             let to = [at[0] + step[0] * DT, at[1] + step[1] * DT, at[2]];
-            at = crowd.hold_off(&nav, at, to, DT);
+            at = crowd.hold_off(&nav, &CollisionWorld::default(), at, to, DT);
             closest = closest.min(apart(at, [crowd.people[0].position[0], crowd.people[0].position[1]]));
         }
         (at, closest)
@@ -292,8 +370,8 @@ mod tests {
         let nav = Navigation::build(&[]);
         // Posé sur quelqu'un, on s'éloigne sans être projeté.
         let mut crowd = Crowd::new(vec![someone(0.0, 0.0, 0.0)]);
-        assert_eq!(crowd.hold_off(&nav, [5.0, 0.0, 0.0], [5.0, 0.0, 0.0], DT), [5.0, 0.0, 0.0]);
-        assert_eq!(crowd.hold_off(&nav, [5.0, 0.0, 0.0], [8.0, 0.0, 0.0], DT), [8.0, 0.0, 0.0]);
+        assert_eq!(crowd.hold_off(&nav, &CollisionWorld::default(), [5.0, 0.0, 0.0], [5.0, 0.0, 0.0], DT), [5.0, 0.0, 0.0]);
+        assert_eq!(crowd.hold_off(&nav, &CollisionWorld::default(), [5.0, 0.0, 0.0], [8.0, 0.0, 0.0], DT), [8.0, 0.0, 0.0]);
         // Et à force de pousser, on franchit une porte bouchée.
         let (at, _) = walk(&mut crowd, [0.0, -60.0, 0.0], [0.0, 200.0], PATIENCE + 1.5);
         assert!(at[1] > 40.0, "{at:?}");

@@ -351,22 +351,22 @@ impl CollisionWorld {
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);
-        // Une même case peut être visitée plusieurs fois par un gros objet ; le test de sphère
-        // ci-dessous est assez bon marché pour qu'un dédoublonnage coûterait plus qu'il ne
-        // rapporte, mais un objet vu deux fois pousserait deux fois. D'où le suivi.
-        let mut seen: Vec<u32> = Vec::new();
+        // Un grand objet occupe un rectangle de cases. Seule la première case commune
+        // aux deux rectangles le visite, même après le déplacement d'une porte.
         for gx in lo.0..=hi.0 {
             for gy in lo.1..=hi.1 {
                 let Some(cell) = self.grid.get(&(gx, gy)) else { continue };
                 for &index in cell {
-                    if seen.contains(&index) {
-                        continue;
-                    }
-                    seen.push(index);
                     let body = &self.bodies[index as usize];
                     let span = body.radius + reach;
                     let d2: f32 = (0..3).map(|a| (body.position[a] - at[a]).powi(2)).sum();
                     if d2 <= span * span && !body.absent {
+                        if (gx, gy) != lo {
+                            let first = cell_range(body.position, body.radius).0;
+                            if gx != lo.0.max(first.0) || gy != lo.1.max(first.1) {
+                                continue;
+                            }
+                        }
                         visit(&self.shapes[body.shape], body);
                     }
                 }
@@ -503,6 +503,10 @@ fn penetration(
     let lb: [f32; 3] = local(b);
     let local_radius = radius / scale;
 
+    // Une grande pièce tient parfois en une seule coque. Un triangle entier d'un
+    // même côté de la boîte de la capsule ne peut pas la toucher.
+    let low: [f32; 3] = std::array::from_fn(|i| la[i].min(lb[i]) - local_radius);
+    let high: [f32; 3] = std::array::from_fn(|i| la[i].max(lb[i]) + local_radius);
     let mut best: Option<([f32; 3], f32)> = None;
     for tri in &shape.triangles {
         let p = [
@@ -510,6 +514,9 @@ fn penetration(
             shape.vertices[tri[1] as usize],
             shape.vertices[tri[2] as usize],
         ];
+        if (0..3).any(|i| p.iter().all(|v| v[i] < low[i]) || p.iter().all(|v| v[i] > high[i])) {
+            continue;
+        }
         let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
         if best.is_none_or(|(_, d)| depth > d) {
             best = Some((normal, depth));
@@ -677,6 +684,25 @@ mod tests {
             vec![[0.0, -h, 0.0], [0.0, h, 0.0], [0.0, h, size], [0.0, -h, size]],
             vec![[0, 1, 2], [0, 2, 3]],
         )
+    }
+
+    #[test]
+    fn a_shape_spanning_cells_is_visited_once_even_after_a_move() {
+        let mut world = CollisionWorld::default();
+        let (vertices, triangles) = floor(2.0 * GRID_STEP, 0.0);
+        let shape = world.add_shape(&vertices, &triangles).unwrap();
+        let door = world.place(shape, [-GRID_STEP, 0., 0.], IDENTITY, 1.);
+        let other = world.place(shape, [GRID_STEP, 0., 0.], IDENTITY, 1.);
+        let nearby = |world: &CollisionWorld| {
+            let mut xs = Vec::new();
+            world.for_each_nearby([0.; 3], 2.0 * GRID_STEP, |_, body| xs.push(body.position[0]));
+            xs
+        };
+        assert_eq!(nearby(&world), [-GRID_STEP, GRID_STEP]);
+        world.shift(door, [2.0 * GRID_STEP, -GRID_STEP, 0.], IDENTITY);
+        assert_eq!(nearby(&world), [GRID_STEP, 2.0 * GRID_STEP]);
+        world.set_present(other, false);
+        assert_eq!(nearby(&world), [2.0 * GRID_STEP]);
     }
 
     /// Le même carré, incliné de `slope` en X : une rampe encore praticable.

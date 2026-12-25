@@ -337,8 +337,8 @@ impl Scene {
         };
         let Some(place) = place else { return };
         self.sync_cast_of(place, renderer, None);
-        if let Some(cast) = self.cast_of(place) {
-            cast.animate(renderer, eye, hour, dt);
+        if let Some((cast, solid)) = self.cast_with_scenery(place) {
+            cast.animate(renderer, solid, eye, hour, dt);
         }
     }
 }

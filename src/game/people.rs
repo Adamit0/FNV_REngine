@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use crate::game::collision::CollisionWorld;
 use crate::game::navigation::Navigation;
 use crate::game::script::Limp;
 
@@ -24,6 +25,8 @@ use posts::Watch;
 pub mod bulk;
 pub mod footwork;
 mod posts;
+#[cfg(test)]
+mod walls;
 
 /// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
 ///
@@ -339,6 +342,8 @@ pub struct Person {
     at: usize,
     /// Sa vitesse actuelle, en unités par seconde : c'est elle qui fond la marche dans le repos.
     pub speed: f32,
+    /// Allure demandée avant le glissement le long d'un mur, pour le pas suivant.
+    sliding: f32,
     /// Temps de pause restant avant de repartir, en secondes.
     wait: f32,
     /// Le triangle du plan de marche sur lequel il se tient.
@@ -400,6 +405,7 @@ impl Person {
             path: Vec::new(),
             at: 0,
             speed: 0.0,
+            sliding: 0.0,
             wait: 0.0,
             ground: None,
             seed,
@@ -529,15 +535,19 @@ impl Person {
         let step = step.min(far);
         let (sin, cos) = self.yaw.sin_cos();
         let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
-        match self.ground.and_then(|from| nav.step(from, next)) {
-            Some((triangle, height)) => {
+        // À la sortie du maillage, le sol à l'aplomb peut être celui d'un autre étage.
+        // On ne raccroche qu'une marche à portée. Ailleurs la poursuite reste possible.
+        let floor = self.ground.and_then(|from| nav.step(from, next))
+            .or_else(|| nav.locate(next).and_then(|t| nav.step(t, next)));
+        match floor {
+            Some((triangle, height)) if (height - next[2]).abs() <= ARRIVED + step => {
                 self.ground = Some(triangle);
                 self.position = [next[0], next[1], height];
             }
-            None => {
-                self.ground = nav.locate(next);
-                let height = next[2] + (goal[2] - next[2]) * step / far;
-                self.position = [next[0], next[1], height];
+            _ => {
+                self.ground = None;
+                let rise = if floor.is_some() { 0.0 } else { ((goal[2] - next[2]) * step / far).clamp(-step, step) };
+                self.position = [next[0], next[1], next[2] + rise];
             }
         }
     }
@@ -1045,6 +1055,7 @@ impl Crowd {
             // Il quitte sa place et son occupation pour se battre.
             self.release(number);
             self.people[number].direct(Errand::Still);
+            self.people[number].drive = Default::default();
         }
         let who = &mut self.people[number];
         who.meeting = None;
@@ -1383,11 +1394,16 @@ impl Crowd {
         }
     }
 
+    #[cfg(test)]
+    fn stir(&mut self, nav: &Navigation, eye: [f32; 3], hour: f32, pace: f32, dt: f32) -> usize {
+        self.stir_in(nav, &CollisionWorld::default(), eye, hour, pace, dt)
+    }
+
     /// Fait vaquer à leurs occupations les habitants assez proches, et dit combien marchent.
     ///
     /// `hour` est l'heure de jeu, qui décide de qui est de service ; `pace` l'allure de marche,
     /// lue sur l'animation elle-même pour que les pieds ne patinent pas.
-    pub fn stir(&mut self, nav: &Navigation, eye: [f32; 3], hour: f32, pace: f32, dt: f32) -> usize {
+    pub fn stir_in(&mut self, nav: &Navigation, solid: &CollisionWorld, eye: [f32; 3], hour: f32, pace: f32, dt: f32) -> usize {
         // Une nouvelle heure sonne : chacun reprend l'occupation qui lui revient.
         if self.hour.is_nan() || self.hour.floor() != hour.floor() {
             // À l'arrivée, ou après une nuit passée à dormir, chacun est déjà où l'heure le veut.
@@ -1405,9 +1421,18 @@ impl Crowd {
 
         let mut walking = 0;
         for number in 0..self.people.len() {
-            let (from, ground) = (self.people[number].position, self.people[number].ground);
+            let who = &mut self.people[number];
+            let (from, ground) = (who.position, who.ground);
+            // Ne pas reprojeter à chaque image une allure déjà réduite par la paroi.
+            if dt > 0.0 {
+                if who.speed > 0.0 {
+                    who.speed = who.speed.max(who.sliding);
+                }
+                who.sliding = 0.0;
+            }
             self.live(number, nav, eye, pace, dt);
             self.jostle(nav, number, from, ground, dt);
+            self.stop_at_wall(nav, solid, number, from, ground, dt);
             walking += self.people[number].is_walking() as usize;
         }
         walking
