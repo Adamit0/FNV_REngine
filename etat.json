@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T09:55:08Z",
+ "updated": "2026-12-25T10:06:53Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "PNJ et étages du Bison Steve",
-   "detail": "Trois déplacements restants changent brutalement d’étage.",
-   "stamp": "2026-12-25T09:55:08Z",
+   "task": "Poursuites à Primm",
+   "detail": "Vérifier les trajectoires du Bison Steve après le changement de hauteur.",
+   "stamp": "2026-12-25T10:06:53Z",
    "ref": "atelier/suivi"
   },
   {
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "active",
-   "task": "Profils manette dans le menu",
-   "detail": "Vérifier la place de chaque ligne et les flèches du menu d’origine.",
-   "stamp": "2026-12-25T09:55:08Z",
+   "task": "Contrôler les profils sur Windows",
+   "detail": "La version Windows passe ses tests sous Wine. Les manettes sont simulées.",
+   "stamp": "2026-12-25T10:06:53Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,20 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T10:06:41Z",
+   "tests",
+   "Quatre profils dans les menus du jeu",
+   "atelier/suivi",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:06:41Z",
+   "tests",
+   "Prise en main en fenêtre",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T09:54:59Z",
    "tests",
