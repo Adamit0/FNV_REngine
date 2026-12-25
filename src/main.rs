@@ -2738,8 +2738,8 @@ impl App {
                 let level = self.opts.models.unwrap_or(self.menu.options.display.current.models);
                 self.console.print(format!("Modèles : niveau {level}."));
             }
-            Cmd::Textures(level) => {
-                if let Some(next) = level {
+            Cmd::Textures(choice) => {
+                if let Some(next) = choice {
                     self.menu.options.display.current.set_textures(next);
                     self.keep_display();
                 }
@@ -2749,6 +2749,15 @@ impl App {
                     Some((ready, all)) if all > 0 => format!("Textures : {name}, {ready} affinée(s) sur {all} autour de vous."),
                     _ => format!("Textures : {name}."),
                 });
+                if choice.is_none() && let Some(r) = self.renderer.as_mut() {
+                    let state = if r.prepare_textures() { " en rechargement" } else { "" };
+                    let (base, near, target) = r.textures.cache_bytes();
+                    let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+                    self.console.print(format!(
+                        "Cache{state} (Mio) : fond {:.1} + près {:.1} = {:.1}, cible {:.0}.",
+                        mib(base), mib(near), mib(base + near), mib(target),
+                    ));
+                }
             }
             Cmd::Teinte(enabled) => {
                 let display = &mut self.menu.options.display.current;

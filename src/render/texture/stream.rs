@@ -535,6 +535,13 @@ impl TextureManager {
         bytes + self.water_bytes + self.sky_bytes
     }
 
+    /// Images en place (fond et détails supplémentaires) et cible, en octets.
+    /// Ne mesure ni les envois en cours ni la mémoire réservée par le pilote.
+    pub fn cache_bytes(&mut self) -> (u64, u64, u64) {
+        let extra = self.near.live.values().map(|r| r.sharp.cost as u64).sum();
+        (self.background(), extra, self.memory)
+    }
+
     /// Ce que les textures proches peuvent occuper : la place que les réduites laissent.
     fn room(&mut self) -> usize {
         self.memory.saturating_sub(self.background()).max(self.memory / 8) as usize
@@ -826,6 +833,23 @@ mod tests {
         assert_eq!(room - manager.room(), 72 + 1024 + 341);
         manager.clear();
         assert_eq!(manager.room(), room);
+    }
+
+    #[test]
+    fn the_report_counts_installed_details_and_leaves_the_order_alone() {
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let key = variant("pierre.dds");
+        let image = PreparedTexture::Rgba8 { width: 2, height: 2, pixels: vec![255; 16] };
+        manager.insert(&device, &queue, "signe.png", image);
+        manager.memory = 256 << 20;
+        manager.near.wanted.insert(key.clone(), 2048);
+        assert_eq!(manager.cache_bytes(), (16, 0, 256 << 20));
+        assert_eq!(manager.progress(), (0, 1));
+        let sharp = Sharp { variant: key, side: 2048, color: manager.white.clone(), normal: None, cost: 4 };
+        assert!(manager.install(&device, sharp));
+        assert_eq!(manager.cache_bytes(), (16, 4, 256 << 20));
+        manager.near.forget();
+        assert_eq!(manager.cache_bytes(), (16, 0, 256 << 20));
     }
 
     #[test]
