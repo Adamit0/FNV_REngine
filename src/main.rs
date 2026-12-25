@@ -103,6 +103,7 @@ mod render;
 mod orders;
 mod play;
 mod options;
+mod pad;
 mod hires;
 mod crash;
 mod preferences;
@@ -1599,6 +1600,8 @@ struct App {
     renderer: Option<Renderer>,
 
     pressed: HashSet<KeyCode>,
+    pad: pad::Pad,
+    mouse_fire: bool,
     mouse_captured: bool,
     last_frame: Instant,
     /// Compteur de FPS lissé, affiché dans le titre.
@@ -1825,6 +1828,8 @@ impl App {
             window: None,
             renderer: None,
             pressed: HashSet::new(),
+            pad: pad::Pad::default(),
+            mouse_fire: false,
             mouse_captured: false,
             last_frame: Instant::now(),
             fps_accumulator: 0.0,
@@ -4282,11 +4287,12 @@ impl App {
         self.menu.advance(real);
         self.tick_rest(real);
         // On lit les entrées avant d'emprunter le renderer en mutable.
-        let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
-        let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
-        let up = self.axis(KeyCode::Space, KeyCode::ControlLeft);
-        let sprint = self.pressed.contains(&KeyCode::ShiftLeft);
-        let jump = self.pressed.contains(&KeyCode::Space);
+        let ([x, y], pad_jump, pad_run) = self.pad.motion();
+        let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS) + y;
+        let right = self.axis(KeyCode::KeyD, KeyCode::KeyA) + x;
+        let up = (self.axis(KeyCode::Space, KeyCode::ControlLeft) + f32::from(pad_jump)).min(1.);
+        let sprint = self.pressed.contains(&KeyCode::ShiftLeft) || pad_run;
+        let jump = self.pressed.contains(&KeyCode::Space) || pad_jump;
         // On ne court pas l'arme à l'œil, ni la garde levée.
         let busy = self.sights.level.max(self.brawl.guard) > 0.5;
         let walk = self.strolling || busy;
@@ -4669,6 +4675,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.suspend_pad();
         self.save_options();
         // Arrête le téléchargement, qui reprendra au prochain lancement.
         self.install = None;
@@ -4860,6 +4867,13 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::Focused(false)) {
+            self.mouse_fire = false;
+            self.let_go();
+            self.drop_sights();
+            self.suspend_pad();
+            self.pressed.clear();
+        }
         // Le monde est en construction : la fenêtre se ferme, se déplace et se redessine, mais
         // aucune touche ne doit agir sur la partie qu'on quitte.
         if self.loading.is_some() {
@@ -4979,7 +4993,10 @@ impl ApplicationHandler for App {
                 if state != ElementState::Pressed {
                     self.menu.options.release();
                     self.reflectron_release();
-                    self.trigger(false);
+                    self.mouse_fire = false;
+                    if !self.pad.firing() {
+                        self.trigger(false);
+                    }
                     return;
                 }
                 if self.console.open {
@@ -5006,7 +5023,10 @@ impl ApplicationHandler for App {
                     && self.in_control()
                     && !self.talk_menu_open()
                 {
-                    self.trigger(true);
+                    self.mouse_fire = true;
+                    if !self.pad.firing() {
+                        self.trigger(true);
+                    }
                 }
             }
 
@@ -5117,6 +5137,7 @@ impl ApplicationHandler for App {
         }
         let now = Instant::now();
         if self.loading.is_some() {
+            self.suspend_pad();
             if now >= self.last_frame + loading::FRAME {
                 self.last_frame = now;
                 if let Some(window) = &self.window {
@@ -5140,7 +5161,13 @@ impl ApplicationHandler for App {
         }
         let dt = (now - self.last_frame).as_secs_f32().min(0.1); // borne les à-coups (debug, pause)
         self.last_frame = now;
+        self.poll_pad(event_loop, dt);
+        if self.loading.is_some() || event_loop.exiting() {
+            return;
+        }
+        let health = self.character.health;
         self.frame(dt);
+        self.pad_feedback(health);
 
         self.fps_accumulator += dt;
         self.fps_frames += 1;

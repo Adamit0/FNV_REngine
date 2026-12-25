@@ -29,6 +29,22 @@ fn audio_screen_is_modal_and_keeps_the_installations_defaults() {
 }
 
 #[test]
+fn pad_sliders_and_trigger_choice_reset_together() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.open(Controls);
+    state.input(Input::Set(2, 0));
+    state.input(Input::Set(3, TICKS));
+    state.input(Input::Set(4, 0));
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    let pad = state.controls.current.pad;
+    assert_eq!((pad.speed, pad.dead_zone, pad.rumble, pad.adaptive), (0., 0.5, 0., true));
+    assert_eq!((state.ticks(0), state.ticks(2), state.ticks(3), state.ticks(4)), (10, 0, 20, 0));
+    state.input(Input::Defaults);
+    assert_eq!(state.controls.current, state.controls.defaults);
+}
+
+#[test]
 fn controls_keep_their_selection_and_reset_only_the_current_page() {
     let mut state = Options { has_choices: true, ..Default::default() };
     state.controls.defaults.invert_y = true;
@@ -312,8 +328,10 @@ fn installed_start_and_pause_targets() {
     }
 }
 
+#[track_caller]
 fn click(m: &mut Menu, hit: Hit) {
-    let rect = m.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
+    let rect = m.options.hot.iter().find(|(_, h)| *h == hit)
+        .unwrap_or_else(|| panic!("Cible {hit:?} introuvable, sélection {}", m.options.selected)).0;
     let center = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
     assert_eq!(m.options.hit(center).unwrap().1, hit);
     let input = m.options.click(center).unwrap();
@@ -449,6 +467,26 @@ fn installed_controls_menu() {
                 click(&mut menu, Hit::Arrow(1, if expected { 1 } else { -1 }));
                 assert_eq!(menu.options.controls.current.invert_y, expected);
             }
+            assert!(menu.options_fit(), "commandes hors cadre en {size:?}");
+            for i in 2..=4 {
+                menu.options.input(Input::Move(1));
+                draw(&mut menu);
+                click(&mut menu, Hit::Gauge(i));
+                assert_eq!(menu.options.ticks(i), TICKS / 2);
+            }
+            menu.options.input(Input::Move(1));
+            for expected in [true, false] {
+                draw(&mut menu);
+                click(&mut menu, Hit::Arrow(5, if expected { 1 } else { -1 }));
+                assert_eq!(menu.options.controls.current.pad.adaptive, expected);
+            }
+            menu.options.input(Input::Move(1));
+            menu.options.pad_name = Some("DualSense");
+            draw(&mut menu);
+            assert!(menu.options_fit());
+            assert!(menu.options.testing_pad());
+            click(&mut menu, Hit::Row(6));
+            assert!(!menu.options.hot.iter().any(|(_, h)| matches!(h, Hit::Arrow(6, _))));
             click(&mut menu, Hit::Back);
             draw(&mut menu);
             click(&mut menu, Hit::Category(0));

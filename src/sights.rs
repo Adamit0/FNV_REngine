@@ -188,7 +188,7 @@ impl App {
             }
             return self.lower_sights();
         };
-        let goal = if self.sights.held && !self.reloading() { 1.0 } else { 0.0 };
+        let goal = if (self.sights.held || self.pad.aiming()) && !self.reloading() { 1.0 } else { 0.0 };
         let before = self.sights.level;
         self.sights.level += (goal - before).clamp(-dt / RAISING, dt / RAISING);
         let level = self.sights.level;

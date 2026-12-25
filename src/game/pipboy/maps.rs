@@ -196,7 +196,14 @@ impl Chart {
     }
 
     pub fn drag(&mut self, row: usize, delta: [f32; 2]) {
-        if self.dragging && delta.iter().all(|d| d.is_finite()) {
+        if self.dragging {
+            self.pan(row, delta);
+        }
+    }
+
+    /// Décaler la carte, au clic maintenu ou au stick droit.
+    pub fn pan(&mut self, row: usize, delta: [f32; 2]) {
+        if delta.iter().all(|d| d.is_finite()) {
             let (_, pos) = self.focus(row);
             self.center = Some(std::array::from_fn(|i| {
                 let next = pos[i] - delta[i] / (self.size[i] * self.zoom);
@@ -382,6 +389,11 @@ mod tests {
         chart.follow();
         assert_eq!(chart.focus(1), ("A", [0.5, 0.5]));
         assert_eq!(chart.focus(0).1, chart.player);
+        chart.drag(1, [800., -400.]);
+        assert_eq!(chart.focus(1).1, [0.5, 0.5]);
+        chart.pan(1, [800., -400.]);
+        assert_eq!(chart.focus(1).1, [0.25, 0.75]);
+        assert!(!chart.dragging);
     }
 
     #[test]

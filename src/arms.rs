@@ -219,6 +219,7 @@ impl App {
 
     /// Un menu ou une machine prend la main : le bouton se relâche sans que le coup préparé ne parte.
     pub(crate) fn let_go(&mut self) {
+        self.mouse_fire = false;
         self.unwind();
         self.trigger(false);
     }
@@ -300,6 +301,7 @@ impl App {
         let spread = self.scene.machine.through_perks(point::SPREAD, spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
         self.audio.play_at(sound, eye);
+        self.pad.pulse(self.menu.options.controls.current.pad.rumble, 24000, 44000, 85);
         self.gesture();
         self.make_noise(weapon.sound_level);
         if !thrown {
