@@ -102,6 +102,13 @@ fn through_armor(damage: f32, threshold: f32, floor: f32) -> f32 {
     (damage - threshold).max(damage * floor)
 }
 
+#[cfg(test)]
+impl Combat {
+    pub(super) fn forget_fights(&mut self) {
+        self.fighting.clear();
+    }
+}
+
 impl Machine {
     pub fn sync_health(&mut self, level: u32, current: f32, maximum: f32) {
         self.combat.level = level.max(1);

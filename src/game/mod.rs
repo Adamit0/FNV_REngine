@@ -49,3 +49,5 @@ pub mod vigor;
 pub mod terrain;
 pub mod tile;
 pub mod wake;
+#[cfg(test)]
+mod story;

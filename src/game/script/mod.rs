@@ -36,3 +36,5 @@ pub use exec::{Activation, Change, Crime, Effect, Frame, Limp, Machine, MachineS
 pub use exec::feats::stat;
 pub use exec::{mended, protection, vigour, worth};
 pub use parse::{parse_fragment, parse_script};
+#[cfg(test)]
+pub(crate) use parse::Event;

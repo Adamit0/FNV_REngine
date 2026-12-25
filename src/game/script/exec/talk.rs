@@ -839,6 +839,12 @@ impl Machine {
         if who == self.player_form { self.player.weapon } else { who }
     }
 
+    /// Ce que vaut une condition et si elle tient, pour les essais.
+    #[cfg(test)]
+    pub(crate) fn weigh(&mut self, condition: &Condition, subject: u32, target: u32) -> (Option<f32>, bool) {
+        (self.measure(condition, subject, target), self.check(condition, subject, target))
+    }
+
     /// La valeur de la fonction d'une condition, ou `None` si le moteur ne la tient pas.
     fn measure(&mut self, condition: &Condition, subject: u32, target: u32) -> Option<f32> {
         let who = match condition.run_on {

@@ -41,7 +41,7 @@ pub enum Cue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub topic: u32,
-    info: u32,
+    pub(super) info: u32,
     pub text: String,
 }
 
@@ -149,14 +149,14 @@ pub struct Dialogue {
 
 /// Seules les références voyagent avec la partie. La langue, la voix et le
 /// mouvement des lèvres viennent de l'installation qui la reprend.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DialogueSave {
     known: HashSet<u32>,
     pending: VecDeque<(u32, u32, u32)>,
     current: Option<SavedTurn>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SavedTurn {
     speaker: u32,
     target: u32,

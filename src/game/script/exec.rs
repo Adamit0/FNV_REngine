@@ -399,7 +399,7 @@ pub enum Activation {
 }
 
 /// État mutable uniquement. Le code est relié au chargement du plugin.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MachineSave {
     /// Les anciennes parties ne contiennent aucun acteur blessé.
     #[serde(default)]
@@ -831,6 +831,16 @@ impl Machine {
             staged: true,
             visuals: self.visuals.clone(),
         }
+    }
+
+    /// Le même retour en arrière, mais sur une machine qui a déjà vécu : rien de ce qu'elle a commencé depuis ne reste.
+    #[cfg(test)]
+    pub(crate) fn rewind(&mut self, saved: MachineSave) {
+        self.quests.clear();
+        self.combat.forget_fights();
+        self.objects = saved.objects.clone();
+        self.posts = saved.posts.clone();
+        self.restore(saved);
     }
 
     pub fn restore(&mut self, saved: MachineSave) {
