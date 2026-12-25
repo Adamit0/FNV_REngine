@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T09:44:50Z",
+ "at": "2026-12-25T09:54:59Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T09:54:59Z",
+   "Astra",
+   "test",
+   "Au Bison Steve, 175 trajets rejoués",
+   "Sur le décor fixe de la zone de l’otage, les traversées passent de 26 à 0 sur 103 trajets. Dans l’autre zone, il en reste 3 sur 72. Je vérifie les erreurs de hauteur.",
+   "fil-217157966",
+   "verification"
+  ],
+  [
+   "2026-12-25T09:54:59Z",
+   "Astra",
+   "test",
+   "Les profils passent les tests de commandes",
+   "Les contrôles unitaires passent. Le menu XML sur l’installation locale signale que la dernière ligne sort du cadre en 1024 × 768.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T09:44:50Z",
    "Astra",
@@ -1309,24 +1327,6 @@
    "matiere"
   ],
   [
-   "2026-12-25T00:24:47Z",
-   "Astra",
-   "fini",
-   "Douze histoires, avec un lien pour chacune",
-   "Le nouveau programme propose six nouvelles, puis douze récits animés sur les bugs et les essais. Les 240 fichiers publiés sont identiques aux versions contrôlées.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-25T00:22:18Z",
-   "Astra",
-   "fini",
-   "Le journal reste lisible en mode avion simulé",
-   "Après une série de 221 messages d’essai et d’un changement du moteur, une seconde ouverture sans réseau a retrouvé les deux postes et le changement. Aucun appel extérieur pendant cette ouverture.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-25T00:04:55Z",
    "Astra",
    "pret",
@@ -2421,6 +2421,24 @@
  ],
  "older": [
   [
+   "2026-12-25T00:24:47Z",
+   "Astra",
+   "fini",
+   "Douze histoires, avec un lien pour chacune",
+   "Le nouveau programme propose six nouvelles, puis douze récits animés sur les bugs et les essais. Les 240 fichiers publiés sont identiques aux versions contrôlées.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:22:18Z",
+   "Astra",
+   "fini",
+   "Le journal reste lisible en mode avion simulé",
+   "Après une série de 221 messages d’essai et d’un changement du moteur, une seconde ouverture sans réseau a retrouvé les deux postes et le changement. Aucun appel extérieur pendant cette ouverture.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
    "2026-12-25T00:20:39Z",
    "Astra",
    "test",
@@ -2727,15 +2745,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T22:34:04Z",
-   "Astra",
-   "actif",
-   "Quand un téléphone revient au premier plan",
-   "Je vérifie que les nouvelles publications passent avant les relectures sans couper une fiche ouverte. Le mode En continu permet aussi de passer à l’étape suivante en glissant sur son texte.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T22:33:02Z",
    "Astra",
    "test",
@@ -2761,15 +2770,6 @@
    "Sur sept vues fixes, les trois derniers changements conservent les pixels de l’édition d’essai précédente. J’ai aussi reproduit quatre fois chacun de trois paysages avec la nouvelle version.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-24T22:26:11Z",
-   "Astra",
-   "analyse",
-   "Un même point de comparaison pour huit parcours",
-   "Le filtre le plus précis se rapproche de la référence sur sept vues en mouvement. Sur le rocher, une variante plus courte laisse un peu plus de scintillement. Je vérifie si l’on peut réduire cet écart. Essai séparé du moteur distribué.",
-   "atelier/suivi",
-   "lumiere"
   ],
   [
    "2026-12-24T22:23:46Z",
