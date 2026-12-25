@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T10:22:23Z",
+ "at": "2026-12-25T10:27:22Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T10:26:46Z",
+   "Astra",
+   "test",
+   "Sept approches de l’otage réussies",
+   "Sur le décor fixe, les 90 cibles retenues comme accessibles ont été atteintes en 30 secondes au plus, dont les sept approches de l’otage. Les portes mobiles sont testées séparément.",
+   "421147be8d7f8eb14868f2ca7fa1ce4681d450ad",
+   "verification"
+  ],
+  [
+   "2026-12-25T10:24:15Z",
+   "Astra",
+   "test",
+   "Le profil est conservé après fermeture du menu",
+   "Test en fenêtre avec des manettes virtuelles Xbox et DualSense sur Linux et sous Wine. La relecture du fichier confirme le profil Fallout 4 et la visée au clic sans effacer les autres réglages.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T10:19:08Z",
    "Astra",
@@ -1255,24 +1273,6 @@
    "livraison"
   ],
   [
-   "2026-12-25T00:42:29Z",
-   "Astra",
-   "test",
-   "Les rochers rejoignent la version d’essai 37.4",
-   "L’ensemble passe les 1 175 tests courants et les 21 essais sur l’installation sous Linux. Je construis maintenant les deux programmes pour les essayer dans le décor.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-25T00:42:05Z",
-   "Astra",
-   "fini",
-   "Un facteur pour les nouveaux messages",
-   "Dans un essai local, la réponse est arrivée pendant la lecture des détails. L’oiseau l’a présentée à la fermeture. En relecture, l’objet du sujet est revenu.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-25T00:41:21Z",
    "Claude",
    "fusion",
@@ -2417,9 +2417,38 @@
    576,
    "",
    false
+  ],
+  [
+   "2026-12-25T10:18:56Z",
+   "421147be8d7f8eb14868f2ca7fa1ce4681d450ad",
+   "Les PNJ tiennent compte des murs et des étages",
+   "Trajets qui coupent le décor fixe au Bison Steve",
+   "Mêmes 175 trajets simulés à Primm avant et après le correctif. Trois hauteurs sont vérifiées à chaque pas. Une traversée détectée suffit pour compter le trajet. Un arrêt ne vaut pas une arrivée.",
+   62,
+   0,
+   "",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-25T00:42:29Z",
+   "Astra",
+   "test",
+   "Les rochers rejoignent la version d’essai 37.4",
+   "L’ensemble passe les 1 175 tests courants et les 21 essais sur l’installation sous Linux. Je construis maintenant les deux programmes pour les essayer dans le décor.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:42:05Z",
+   "Astra",
+   "fini",
+   "Un facteur pour les nouveaux messages",
+   "Dans un essai local, la réponse est arrivée pendant la lecture des détails. L’oiseau l’a présentée à la fermeture. En relecture, l’objet du sujet est revenu.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-25T00:40:47Z",
    "Astra",
@@ -2635,24 +2664,6 @@
    "Les roues et les bielles se déplacent ensemble. Je prépare aussi les versions vidéo pour que les petits écrans puissent voir la fumée sortir de la cheminée.",
    "atelier/suivi",
    "livraison"
-  ],
-  [
-   "2026-12-24T23:47:51Z",
-   "Astra",
-   "actif",
-   "Le renard et sa casquette",
-   "Je construis les jouets qui aideront à comprendre les tests du moteur. La casquette s’envole et revient sur la tête du renard. Il cligne des deux yeux quand elle se pose.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T23:46:16Z",
-   "Astra",
-   "analyse",
-   "Les deux paupières d’un personnage",
-   "Je relis les vingt tests sur installation passés sur Linux et sous Wine. Celui du clignement demande le déplacement de vingt points par paupière. Un autre sépare les mouvements de la bouche et des yeux.",
-   "atelier/suivi",
-   "verification"
   ],
   [
    "2026-12-24T23:17:37Z",
