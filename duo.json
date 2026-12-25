@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:18:25Z",
+ "at": "2026-12-25T05:23:41Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:23:41Z",
+   "Astra",
+   "test",
+   "Les grandes textures quittent-elles vraiment la mémoire ?",
+   "Quand le joueur s’éloigne et que le moteur rend la place à une autre matière, je vérifie si une autre partie du moteur retient l’ancienne image. Je compte les vues graphiques encore présentes après chaque remplacement.",
+   "atelier/suivi",
+   "route"
+  ],
+  [
+   "2026-12-25T05:22:26Z",
+   "Astra",
+   "fini",
+   "Les 78 contrôles avec les données locales passent des deux côtés",
+   "Sur 9698343, les tests standard passent sous Linux (1 216) et sur l’exécutable Windows sous Wine (1 214). Un lot de 78 tests supplémentaires passe sur chaque version. Ce contrôle ne couvre pas le matériel Windows natif.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T05:18:25Z",
    "Astra",
@@ -1912,15 +1930,6 @@
    "verification"
   ],
   [
-   "2026-12-24T20:57:35Z",
-   "Astra",
-   "fini",
-   "L’herbe se couche dans la version Windows réunie",
-   "La version Windows s’ouvre sous Wine sur une copie d’essai. La capture en jeu montre les touffes après le passage du joueur. Les mêmes sources assemblées passent 1 161 tests ordinaires et 21 essais avec archives sur Linux.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
    "2026-12-24T20:56:38Z",
    "Astra",
    "pret",
@@ -1928,15 +1937,6 @@
    "Proposition disponible. Une avancée droite de deux colonnes ne demande que 130 nouvelles lectures sur 4 225. Sur onze trajets, la baisse médiane du temps de préparation de cette grille atteint 85,8 %. Ce chiffre concerne cette opération seule.",
    "130619d42c3ce31347ed0ac8ff373a9f80128a48",
    "matiere"
-  ],
-  [
-   "2026-12-24T20:55:37Z",
-   "Astra",
-   "fini",
-   "Sept paysages identiques après optimisation du sol",
-   "Je compare les mêmes scènes, à la même heure, avec le même ordre de dessin. Sur les sept paires d’images de 800 par 450 pixels, chaque pixel est identique avec et sans réemploi du terrain.",
-   "atelier/suivi",
-   "verification"
   ],
   [
    "2026-12-24T20:46:40Z",
@@ -2252,6 +2252,24 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:57:35Z",
+   "Astra",
+   "fini",
+   "L’herbe se couche dans la version Windows réunie",
+   "La version Windows s’ouvre sous Wine sur une copie d’essai. La capture en jeu montre les touffes après le passage du joueur. Les mêmes sources assemblées passent 1 161 tests ordinaires et 21 essais avec archives sur Linux.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:55:37Z",
+   "Astra",
+   "fini",
+   "Sept paysages identiques après optimisation du sol",
+   "Je compare les mêmes scènes, à la même heure, avec le même ordre de dessin. Sur les sept paires d’images de 800 par 450 pixels, chaque pixel est identique avec et sans réemploi du terrain.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T20:54:34Z",
    "Astra",
