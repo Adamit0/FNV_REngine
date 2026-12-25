@@ -13,6 +13,8 @@
 //! `GetQuestVariable` (13 %) —, et c'est ce qui rend leur évaluation abordable bien avant que tout
 //! le jeu soit simulé.
 
+use std::collections::HashMap;
+
 use super::{decode_string, f32_at, subrecords, u32_at};
 
 /// Une comparaison de condition, telle que les trois bits hauts de `CTDA` la codent.
@@ -212,6 +214,39 @@ pub fn parse_topic(body: &[u8]) -> Topic {
     topic
 }
 
+/// Les répliques qu'un sujet emprunte à un autre (`INFC`), et leur rang dans sa liste (`INFX`).
+///
+/// 1 737 sujets n'en ont pas d'autres : « Tenez. <Remettre le Jeton de platine à M. House.> » mène à la
+/// salutation où il le prend. Sans ce lien, 3 046 répliques proposaient des réponses que personne ne voyait.
+pub fn borrowed_lines(body: &[u8]) -> Vec<(u32, u32)> {
+    let mut lines: Vec<(u32, u32)> = Vec::new();
+    for (sig, data) in subrecords(body) {
+        match sig {
+            b"INFC" if data.len() >= 4 => lines.push((u32_at(data, 0), u32::MAX)),
+            b"INFX" if data.len() >= 4 => {
+                if let Some(last) = lines.last_mut() {
+                    last.1 = u32_at(data, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// Glisse dans chaque sujet les répliques qu'il emprunte. `borrowed` : le sujet, la réplique, son rang.
+///
+/// Le rang se compte parmi les répliques du même plugin : celles qu'un DLC a ajoutées depuis ne le décalent pas.
+pub fn lend_lines(topics: &mut HashMap<u32, Topic>, infos: &HashMap<u32, Info>, mut borrowed: Vec<(u32, u32, u32)>) {
+    borrowed.sort_by_key(|&(topic, _, rank)| (topic, rank));
+    for (topic, line, rank) in borrowed {
+        let Some(topic) = topics.get_mut(&topic).filter(|t| infos.contains_key(&line) && !t.infos.contains(&line)) else { continue };
+        let mut kin = topic.infos.iter().enumerate().filter(|(_, form)| *form >> 24 == line >> 24).map(|(i, _)| i);
+        let place = kin.clone().nth(rank as usize).or_else(|| kin.next_back().map(|i| i + 1)).unwrap_or(topic.infos.len());
+        topic.infos.insert(place, line);
+    }
+}
+
 /// Une phrase d'une réplique (`TRDT` suivi de `NAM1`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Response {
@@ -351,6 +386,19 @@ mod tests {
         d.extend_from_slice(&1u32.to_le_bytes());
         d.extend_from_slice(&0u32.to_le_bytes());
         d
+    }
+
+    #[test]
+    fn a_topic_borrows_lines_from_another() {
+        let mut topics = HashMap::from([
+            (1, Topic { infos: vec![10, 11, 0x0100_0001], ..Default::default() }),
+            (2, Topic::default()),
+        ]);
+        let infos: HashMap<u32, Info> = [10, 11, 20, 21, 0x0100_0001].map(|form| (form, Info::default())).into();
+        // Deux rangs de suite, un sujet qui n'a rien à lui, une réplique absente et une déjà là.
+        lend_lines(&mut topics, &infos, vec![(1, 21, 3), (1, 20, 1), (2, 20, 0), (2, 99, 1), (1, 10, 2)]);
+        assert_eq!(topics[&1].infos, [10, 20, 11, 21, 0x0100_0001]);
+        assert_eq!(topics[&2].infos, [20]);
     }
 
     #[test]

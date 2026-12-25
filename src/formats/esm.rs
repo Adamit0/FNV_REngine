@@ -2506,6 +2506,7 @@ fn parse_sources(
     let mut merge = load_order::Merge::new(sources, groups_wanted);
     let mut data: &[u8] = &[];
     let mut out = EsmContents::default();
+    let mut borrowed = Vec::new();
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
     let mut renewal = renewal::Renewal::default();
@@ -2657,6 +2658,7 @@ fn parse_sources(
                             out.interiors.entry(form_id).or_default();
                         }
                     }
+                    b"DIAL" => borrowed.extend(dialogue::borrowed_lines(body).into_iter().map(|(line, rank)| (form_id, line, rank))),
                     b"INFO" => {
                         if let Some(group) = groups.last().filter(|g| g.kind == GRUP_TOPIC_CHILDREN) {
                             out.topics.entry(group.label).or_default().infos.push(form_id);
@@ -3172,6 +3174,7 @@ fn parse_sources(
                 let entry = out.topics.entry(form_id).or_default();
                 let infos = std::mem::take(&mut entry.infos);
                 *entry = Topic { infos, ..topic };
+                borrowed.extend(dialogue::borrowed_lines(body).into_iter().map(|(line, rank)| (form_id, line, rank)));
             }
 
             // Une réplique : le GRUP qui l'enveloppe porte le FormID de son sujet.
@@ -3379,6 +3382,7 @@ fn parse_sources(
     }
 
     merge.place_lines(&mut out);
+    dialogue::lend_lines(&mut out.topics, &out.infos, borrowed);
     if let Some(region) = region {
         terrain::selected(pending, region, &mut out);
     }

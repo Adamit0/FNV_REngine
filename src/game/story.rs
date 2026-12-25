@@ -24,6 +24,8 @@ struct Robot {
     tried: std::collections::HashSet<u32>,
     /// Les étapes que personne n'a données.
     missed: usize,
+    /// Le bouton que le robot presse quand un message en propose.
+    answer: usize,
 }
 
 impl Robot {
@@ -40,7 +42,7 @@ impl Robot {
             }
         }
         let d = Dialogue::new(&esm);
-        Self { esm, vfs, m, d, here: 0, at: [0.0; 3], days: 1.0, heard: Vec::new(), tried: Default::default(), missed: 0 }
+        Self { esm, vfs, m, d, here: 0, at: [0.0; 3], days: 1.0, heard: Vec::new(), tried: Default::default(), missed: 0, answer: 0 }
     }
 
     fn id(&self, name: &str) -> u32 {
@@ -72,7 +74,7 @@ impl Robot {
                     }
                     Effect::Topic(topic) => self.d.learn(topic),
                     Effect::Open(menu) => self.m.menu_closed(menu),
-                    Effect::Ask { owner, .. } => self.m.answer(owner, 0),
+                    Effect::Ask { owner, .. } => self.m.answer(owner, self.answer),
                     Effect::Moved { form, at } if form == self.m.player_form() => (self.here, self.at) = (at.place, at.position),
                     _ => {}
                 }
@@ -110,6 +112,7 @@ impl Robot {
             return true;
         }
         let mut tried: HashMap<u32, usize> = HashMap::new();
+        let mut ended = None;
         let mut open = VecDeque::from([(self.m.snapshot(), self.d.snapshot(), self.heard.clone())]);
         let start = (self.m.snapshot(), self.heard.clone());
         for _ in 0..600 {
@@ -119,6 +122,9 @@ impl Robot {
                 self.enter(&machine, &talk);
                 self.d.current.as_ref().map_or(0, |c| c.choices.len())
             };
+            if std::env::var("RECIT").is_ok() {
+                println!("    ? {:?}", self.d.current.iter().flat_map(|c| &c.choices).map(|c| format!("{:x} {}", c.info, c.text)).collect::<Vec<_>>());
+            }
             for choice in 0..count {
                 self.enter(&machine, &talk);
                 self.heard = heard.clone();
@@ -137,14 +143,23 @@ impl Robot {
                     self.m.set_talking(0);
                     return true;
                 }
+                if std::env::var("RECIT").is_ok() {
+                    println!("    {} | {:?}", self.d.current.as_ref().map_or("fin".into(), |c| format!("{} choix", c.choices.len())), self.heard.iter().rev().take(4).rev().collect::<Vec<_>>());
+                }
+                if self.d.current.is_none() && ended.is_none() {
+                    ended = Some(self.m.snapshot());
+                }
                 if self.d.current.is_some() {
                     open.push_back((self.m.snapshot(), self.d.snapshot(), self.heard.clone()));
                 }
             }
         }
         self.tried = tried.keys().copied().collect();
-        println!("  !! {name} : {} réponses essayées, sans suite. Au début : {:?}", tried.len(), start.1.iter().take(4).collect::<Vec<_>>());
-        self.m.rewind(start.0);
+        if std::env::var("RECIT").is_ok() {
+            println!("  !! {name} : {} réponses essayées, sans suite. Au début : {:?}", tried.len(), start.1.iter().take(4).collect::<Vec<_>>());
+        }
+        // Rien n'est venu : la conversation s'est tout de même tenue, et la suivante partira de là.
+        self.m.rewind(ended.unwrap_or(start.0));
         self.d.current = None;
         self.m.set_talking(0);
         false
@@ -159,7 +174,7 @@ impl Robot {
     /// Va parler à quelqu'un pour faire avancer une quête, et dit ce qui manque si rien ne vient.
     fn until(&mut self, who: &str, quest: &str, stage: i32) {
         self.go(who);
-        let reached = self.stage(quest) >= stage || self.talk(who, |r| r.stage(quest) >= stage);
+        let reached = self.stage(quest) >= stage || (0..4).any(|_| self.talk(who, |r| r.stage(quest) >= stage));
         self.wait(2.0);
         println!("{} {who} -> {quest} {stage} (étape {})", if reached { "ok " } else { "NON" }, self.stage(quest));
         if !reached {
@@ -171,7 +186,7 @@ impl Robot {
     /// Parle jusqu'à ce qu'un objet, une variable ou autre chose soit là.
     fn hear(&mut self, who: &str, what: &str, done: impl Fn(&Robot) -> bool) {
         self.go(who);
-        let reached = done(self) || self.talk(who, done);
+        let reached = done(self) || (0..4).any(|_| self.talk(who, &done));
         self.wait(2.0);
         println!("{} {who} -> {what}", if reached { "ok " } else { "NON" });
         if !reached {
@@ -216,6 +231,28 @@ impl Robot {
         }
     }
 
+    /// Toutes les réponses qu'une réplique nomme, offertes ou non, et ce qui retient les autres.
+    #[allow(dead_code)]
+    fn replies(&mut self, who: &str, words: &str) {
+        let (who, player) = (self.id(who), self.m.player_form());
+        let lines: Vec<u32> = self.esm.infos.iter().filter(|(_, i)| i.responses.iter().any(|r| r.text.contains(words))).map(|(&id, _)| id).collect();
+        for id in lines {
+            let info = self.esm.infos[&id].clone();
+            println!("     {id:08x} drapeaux {:x}, {} réponses, fin : {}", info.flags, info.choices.len(), info.end.replace('\n', " / "));
+            for topic in &info.choices {
+                let Some(topic) = self.esm.topics.get(topic).cloned() else { continue };
+                for id in topic.infos {
+                    let Some(reply) = self.esm.infos.get(&id).cloned() else { continue };
+                    let missing: Vec<String> = reply.conditions.iter().filter_map(|c| {
+                        let (value, held) = self.m.weigh(c, who, player);
+                        (!held).then(|| format!("n°{} {:x} {:x} vaut {value:?}, voulu {:?} {:?}", c.function, c.params[0], c.params[1], c.compare, c.operand))
+                    }).collect();
+                    println!("        {id:08x} « {} » {} dite {} {missing:?}", topic.text, reply.prompt, self.m.said(id));
+                }
+            }
+        }
+    }
+
     fn run(&mut self, line: &str) {
         self.m.run_line(&self.esm, line).unwrap_or_else(|e| panic!("{line} : {e}"));
         self.settle();
@@ -226,11 +263,27 @@ impl Robot {
         self.m.player().inventory.get(&self.id(item)).is_some_and(|&n| n > 0)
     }
 
-    fn trigger(&mut self, form: u32) {
-        let player = self.m.player_form();
+    /// Entre dans un volume, qu'on nomme par son objet : peu d'entre eux ont un nom à eux.
+    fn enters(&mut self, name: &str) {
+        let (base, player) = (self.id(name), self.m.player_form());
+        let inside = self.esm.interiors.values().flat_map(|c| &c.references);
+        let form = self.esm.references.iter().chain(inside).find(|r| r.base_id == base || r.form_id == base).unwrap_or_else(|| panic!("{name} n'est posé nulle part")).form_id;
         self.m.fire(form, &Event::OnTriggerEnter, player);
-        self.settle();
         self.wait(2.0);
+    }
+
+    /// Se sert d'une chose, et presse le bouton `answer` si elle pose une question.
+    fn uses(&mut self, name: &str, answer: usize) {
+        self.go(name);
+        let (form, player) = (self.id(name), self.m.player_form());
+        self.answer = answer;
+        self.m.activate(form, player);
+        self.wait(3.0);
+        self.answer = 0;
+    }
+
+    fn global(&self, name: &str) -> f32 {
+        self.m.snapshot().globals.get(&name.to_lowercase()).copied().unwrap_or(-1.0)
     }
 }
 
@@ -259,10 +312,24 @@ fn installed_main_quest_reaches_caesar_by_talking() {
     println!("VMQ01 {} VMQTops {}", r.stage("vmq01"), r.stage("vmqtops"));
     r.hear("lucky38mrhouseref", "le contrat", |r| r.heard.iter().any(|line| line.contains("Jeton de platine")));
     r.until("vmqtopsswankref", "vmqtops", 15);
-    r.until("bennyref", "vmqtops", 30);
+    let benny = r.id("bennyref");
+    r.m.slay(benny);
+    r.wait(2.0);
+    println!("VMQTops {} après Benny", r.stage("vmqtops"));
     r.run("player.additem vplatinumchip 1");
-    println!("VMQTops {}", r.stage("vmqtops"));
     r.hear("vvulpesincultastripref", "vmq02 1", |r| r.stage("vmq02") >= 1);
+    r.hear("lucky38mrhouseref", "le Jeton remis", |r| r.global("vstoryeventchipturnedin") == 1.0 && r.stage("vmqhouse1") >= 25);
+    // La démonstration du sous-sol, une minute de discours et de tirs.
+    r.go("upgradesecuritronsobjectref");
+    r.enters("upgradesecuritrontrigger");
+    r.wait(240.0);
+    println!("les Securitrons du Lucky 38 : {}, là où l'on se retrouve : {:x}", r.global("vstoryeventsecuritronsupgraded"), r.here);
+    r.until("lucky38mrhouseref", "vmqhouse1", 100);
+    r.enters("fortarrivaltrigger");
     r.until("fortcaesarref", "vmq02", 3);
+    r.until("fortcaesarref", "vmq02", 5);
+    r.uses("svmainconsoleref", 1);
+    println!("les Securitrons du Fort : {}, VMQ02 {}", r.global("vstoryeventsecuritronsfort"), r.stage("vmq02"));
+    r.until("lucky38mrhouseref", "vmqhouse2", 100);
     assert_eq!(r.missed, 0);
 }

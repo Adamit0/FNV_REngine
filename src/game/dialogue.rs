@@ -114,6 +114,8 @@ pub struct Conversation {
     /// Les sujets offerts, quand personne ne parle.
     pub choices: Vec<Choice>,
     pub selected: usize,
+    /// La réplique attend une de ces réponses : on ne s'en va pas sans la donner.
+    imposed: bool,
 }
 
 /// Où en est un aparté.
@@ -164,6 +166,8 @@ struct SavedTurn {
     line: Option<(u32, usize)>,
     choices: Vec<(u32, u32)>,
     selected: usize,
+    #[serde(default)]
+    imposed: bool,
 }
 
 /// Le texte affiché seul se lit à cette vitesse, en caractères par seconde, quand la phrase n'a
@@ -215,6 +219,7 @@ impl Dialogue {
                 line: c.line.as_ref().map(|l| (l.info, l.response)),
                 choices: c.choices.iter().map(|v| (v.topic, v.info)).collect(),
                 selected: c.selected,
+                imposed: c.imposed,
             }),
         })
     }
@@ -236,8 +241,7 @@ impl Dialogue {
         let mut choices = Vec::new();
         let mut selected = 0;
         for (i, (topic, info)) in turn.choices.into_iter().enumerate() {
-            if contents.infos.get(&info).is_some_and(|r| r.topic == topic)
-                && contents.topics.contains_key(&topic)
+            if contents.topics.get(&topic).is_some_and(|t| t.infos.contains(&info))
                 && let Some(choice) = Choice::read(contents, topic, info)
             {
                 if i == turn.selected {
@@ -251,7 +255,7 @@ impl Dialogue {
         }
         self.current = Some(Conversation {
             speaker, target: turn.target, name: speaker_name(machine, speaker),
-            menu: turn.menu, line: None, choices, selected,
+            menu: turn.menu, line: None, choices, selected, imposed: turn.imposed,
         });
         if let Some((info, response)) = turn.line
             && (!machine.said(info) || !self.speak(info, response, contents, machine, vfs))
@@ -357,6 +361,7 @@ impl Dialogue {
             line: None,
             choices: Vec::new(),
             selected: 0,
+            imposed: false,
         });
         if self.begin(id, contents, machine, vfs) {
             return true;
@@ -409,6 +414,7 @@ impl Dialogue {
             line: None,
             choices: Vec::new(),
             selected: 0,
+            imposed: false,
         });
         if self.start(topic, contents, machine, vfs) {
             return true;
@@ -455,6 +461,7 @@ impl Dialogue {
                         line: None,
                         choices: Vec::new(),
                         selected: 0,
+                        imposed: false,
                     });
                 }
             }
@@ -508,9 +515,12 @@ impl Dialogue {
         }
     }
 
-    /// Quitte la conversation, comme Tab dans le jeu — seulement quand on a la main.
+    /// Quitte la conversation avec Tab, seulement quand on a la main et que rien n'attend de réponse.
+    ///
+    /// M. House prend le Jeton de platine, puis attend une réponse : ses trois répliques lancent l'étape 25 de
+    /// sa quête, et aucune ne se redit. S'en aller là condamnait toute son histoire.
     pub fn leave(&mut self, machine: &mut Machine) {
-        if self.current.as_ref().is_some_and(|c| c.menu && c.line.is_none()) {
+        if self.current.as_ref().is_some_and(|c| c.menu && c.line.is_none() && !(c.imposed && !c.choices.is_empty())) {
             self.end(machine);
         }
     }
@@ -607,6 +617,7 @@ impl Dialogue {
             line: None,
             choices: Vec::new(),
             selected: 0,
+            imposed: false,
         });
         if self.begin(id, contents, machine, vfs) {
             return true;
@@ -709,6 +720,7 @@ impl Dialogue {
         if to_player && !info.choices.is_empty() {
             let choices = self.offer(&info.choices, contents, machine);
             if let Some(c) = self.current.as_mut() {
+                c.imposed = !choices.is_empty();
                 // Des réponses à choisir ouvrent le menu, même après un `SayTo`.
                 c.menu |= !choices.is_empty();
                 c.choices = choices;
@@ -762,6 +774,7 @@ impl Dialogue {
         topics.dedup();
         let choices = self.offer(&topics, contents, machine);
         if let Some(c) = self.current.as_mut() {
+            c.imposed = false;
             c.choices = choices;
             c.selected = 0;
         }
@@ -856,6 +869,17 @@ mod tests {
         assert!(d.snapshot().is_none());
         assert!(d.converse(player, player, 1, &esm, &mut machine, &VirtualFileSystem::default()));
         (esm, machine, d)
+    }
+
+    #[test]
+    fn an_expected_answer_cannot_be_walked_away_from() {
+        let (esm, mut machine, mut dialogue) = conversation();
+        dialogue.skip(&esm, &mut machine, &VirtualFileSystem::default());
+        dialogue.leave(&mut machine);
+        assert!(dialogue.menu_open(), "la réplique attend une réponse");
+        dialogue.current.as_mut().unwrap().imposed = false;
+        dialogue.leave(&mut machine);
+        assert!(!dialogue.menu_open());
     }
 
     #[test]
@@ -1131,6 +1155,7 @@ mod tests {
         dialogue.current = Some(Conversation {
             speaker, target: machine.player_form(), name: String::new(), menu: false,
             line: None, choices: Vec::new(), selected: 0,
+ imposed: false,
         });
         // Une vraie phrase de surprise du réveil, échantillonnée sans carte son.
         assert!(dialogue.speak(0x104bef, 0, &contents, &machine, &vfs));

@@ -446,8 +446,12 @@ fn the_game_and_all_its_dlc_load_together() {
     once("relief", all.lands.iter().map(|l| (l.worldspace, l.grid)));
     once("eaux", all.waters.iter().map(|w| (w.worldspace, w.grid)));
     once("stations", all.stations.iter().map(|s| s.form));
-    let lines = once("répliques", all.topics.values().flat_map(|t| &t.infos).copied());
-    assert_eq!(lines, all.infos.len());
+    // Une réplique peut servir à plusieurs sujets, mais jamais deux fois au même.
+    let lines = once("répliques", all.topics.iter().flat_map(|(&topic, t)| t.infos.iter().map(move |&line| (topic, line))));
+    let borrowed = lines - all.topics.values().flat_map(|t| &t.infos).collect::<HashSet<_>>().len();
+    println!("{borrowed} répliques empruntées");
+    assert!(borrowed > 3000);
+    assert_eq!(lines - borrowed, all.infos.len());
     println!(
         "{references} références, {actors} habitants, {} mondes, {} pièces, {lines} répliques, {} quêtes",
         all.worldspaces.len(), all.interiors.len(), all.quests.len()
