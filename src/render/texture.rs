@@ -252,6 +252,8 @@ pub struct TextureManager {
     pub(super) memory: u64,
     /// La taille des fichiers déjà envoyés, et ce qu'on en a gardé.
     sources: HashMap<String, Source>,
+    /// Combien d'images cette scène a déjà réclamées avant une relecture.
+    previous_count: usize,
     /// Des matières entières, pour ce qui se dessine hors du décor : le Pip-Boy, un portrait.
     whole: HashMap<String, Arc<wgpu::BindGroup>>,
     /// Les fichiers ont changé : un pack vient d'arriver.
@@ -361,6 +363,7 @@ impl TextureManager {
             planned: None,
             memory: 4 << 30,
             sources: HashMap::new(),
+            previous_count: 0,
             whole: HashMap::new(),
             outdated: false,
             near: stream::Loader::default(),
@@ -379,7 +382,13 @@ impl TextureManager {
     pub(super) fn stale(&self) -> bool {
         self.outdated
             || self.side != self.next_side
-                && (self.base_for(self.sources.len(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+                && (self.base_for(self.scene_count(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+    }
+
+    // Une relecture vide les sources puis les rapporte peu à peu. Si le joueur
+    // change à nouveau de qualité, la partie déjà revenue ne suffit pas à les compter.
+    fn scene_count(&self) -> usize {
+        self.previous_count.max(self.sources.len())
     }
 
     /// Le plus grand côté que `count` textures peuvent toutes garder.
@@ -411,7 +420,8 @@ impl TextureManager {
     /// Adopte la qualité choisie, et rend les textures à relire. Le cache les garde en attendant ;
     /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
-        self.planned = Some(self.base_for(self.sources.len(), self.next_side));
+        self.previous_count = self.scene_count();
+        self.planned = Some(self.base_for(self.previous_count, self.next_side));
         self.adopt_quality();
         self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
         self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
@@ -890,6 +900,7 @@ impl TextureManager {
         self.cache.clear();
         self.tints.clear();
         self.renewed.clear();
+        self.previous_count = 0;
         self.adopt_quality();
     }
 
@@ -1145,6 +1156,37 @@ fn material_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupting_a_reload_still_budgets_the_whole_scene() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        textures.memory = 512 << 20;
+        textures.next_side = 1024;
+        let image = Source { side: 2048, bytes: 4 << 20, held: 512 };
+        textures.sources.extend((0..1024).map(|n| (n.to_string(), image)));
+        textures.restart();
+        assert_eq!(textures.base, 512);
+
+        // Seule la première image est revenue. Augmenter la taille de près ne change
+        // rien à la taille de fond, même si un nouveau pack oblige à tout relire.
+        textures.sources.insert("0".into(), image);
+        textures.next_side = 2048;
+        assert!(!textures.stale());
+        for _ in 0..2 {
+            textures.reread();
+            assert!(textures.stale());
+            textures.restart();
+            assert_eq!(textures.base, 512);
+        }
+
+        // La pièce suivante a son propre budget.
+        textures.clear();
+        textures.sources.insert("mur".into(), image);
+        textures.restart();
+        assert_eq!(textures.base, 2048);
+    }
 
     #[test]
     fn replacing_a_texture_changes_the_light_it_reflects() {
