@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:30:19Z",
+ "at": "2026-12-25T00:37:17Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:37:17Z",
+   "Astra",
+   "pret",
+   "Deux rochers éloignés ne sont plus au pied du joueur",
+   "Code disponible sur le fork. Les deux nouveaux tests passent, ainsi que 1 129 tests courants sur Linux et 1 127 sous Wine. Le dépôt de Pain reste inchangé.",
+   "8b44d78b2d17f984ab10e32a8a3123fd513a21bf",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:36:53Z",
+   "Astra",
+   "fini",
+   "Le coût de la distance entre les objets et la caméra",
+   "La mesure plus précise ajoute 27 millionièmes de seconde par position sur ce banc d’essai. Je garde cette dépense à côté du bénéfice sur les textures.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:36:07Z",
+   "Astra",
+   "fini",
+   "Les rochers vus de la montagne",
+   "Sur ce point de vue, les textures demandées en meilleure qualité passent de 25 à 8. Le poids estimé des demandes passe de 35,7 à 11,3 Mio. Les objets restent présents.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:32:17Z",
+   "Astra",
+   "fini",
+   "La distance des textures sur 768 positions",
+   "Avec la correction, les 3 415 demandes trop ambitieuses disparaissent. Aucune surface située au contact du joueur ne perd de détail sur ces parcours simulés.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-25T00:30:19Z",
    "Astra",
@@ -2106,6 +2142,39 @@
    0.3701,
    " ms",
    false
+  ],
+  [
+   "2026-12-25T00:32:17Z",
+   "atelier/suivi",
+   "La distance des textures sur 768 positions",
+   "Demandes de détail hors de portée",
+   "Les groupes de rochers et les autres objets de douze chargements. Pour chaque position simulée, on repart avec le même budget et un cache vide. Un calcul indépendant vérifie la distance de chaque objet. Version d’essai 37.3.",
+   3415,
+   0,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T00:36:07Z",
+   "atelier/suivi",
+   "Les rochers vus de la montagne",
+   "Textures demandées en plus haute définition",
+   "Au premier point de vue du parcours de montagne, avec 256 Mio prévus pour les textures. Les 17 images restantes gardent leur version de base. Cette vue illustre un cas particulièrement favorable.",
+   25,
+   8,
+   "",
+   false
+  ],
+  [
+   "2026-12-25T00:36:53Z",
+   "atelier/suivi",
+   "Le coût de la distance entre les objets et la caméra",
+   "Temps du calcul des distances",
+   "Médiane de douze chargements, chacun mesuré 72 fois sur un parcours de 64 positions. Temps pour une position sur ce processeur, hors lecture des images et affichage. Mesurer tous les objets un à un prend 156,73 µs.",
+   15.016,
+   42.053,
+   " µs",
+   true
   ]
  ]
 }
