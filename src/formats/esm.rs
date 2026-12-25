@@ -29,6 +29,7 @@ pub mod combat_style;
 pub mod commute;
 pub mod cover;
 pub mod dialogue;
+pub mod explosion;
 pub mod gestures;
 pub mod image;
 pub mod impact;
@@ -40,6 +41,7 @@ pub mod radio;
 pub mod soundscape;
 pub mod stage;
 pub mod stores;
+pub mod summon;
 pub mod terminal;
 mod terrain;
 pub mod cameras;
@@ -1280,6 +1282,13 @@ pub struct Weapon {
     pub kill_impulse: f32,
 }
 
+impl Weapon {
+    /// Elle quitte la main : grenades (10), mines (11 et 12), lances et couteaux (13).
+    pub fn is_thrown(&self) -> bool {
+        self.anim_type >= 10
+    }
+}
+
 fn parse_weapon(body: &[u8]) -> Weapon {
     let data = subrecord(body, b"DATA").unwrap_or(&[]);
     let dnam = subrecord(body, b"DNAM").unwrap_or(&[]);
@@ -1751,6 +1760,9 @@ pub struct EsmContents {
     pub weapons: HashMap<u32, Weapon>,
     /// Paramètres de vol par FormID du projectile.
     pub projectiles: HashMap<u32, Projectile>,
+    /// Les explosions (`EXPL`), et les projectiles qui en portent une, par FormID.
+    pub explosions: HashMap<u32, explosion::Explosion>,
+    pub charges: HashMap<u32, explosion::Charge>,
     /// Membres dans l’ordre de chaque BPTD, indexés par le FormID de la fiche.
     pub body_parts: HashMap<u32, Vec<vats::Part>>,
     /// Les lambeaux que laisse un membre arraché (`DEBR`).
@@ -1884,6 +1896,9 @@ pub struct EsmContents {
     pub disabled_actors: Vec<u32>,
     /// Qui les scripts déplacent, et vers où (`MoveTo`), par identifiants d'éditeur en minuscules.
     pub(crate) moves: HashSet<(String, String)>,
+    /// Les `PlaceAtMe` des scripts, et les doublures qu'ils appellent : voir [`summon`].
+    pub(crate) calls: Vec<summon::Call>,
+    pub spares: Arc<summon::Spares>,
     /// À qui les scripts imposent un paquet (`AddScriptPackage`), et lequel.
     pub(crate) orders: HashSet<(String, String)>,
     /// La référence à laquelle chacune est liée (`XLKR`) : les étapes d'une patrouille.
@@ -1984,6 +1999,7 @@ impl EsmContents {
         }
         self.plan_commutes(main);
         self.plan_moves(main);
+        self.plan_summons(main);
         for land in Arc::make_mut(&mut self.territories).values_mut() {
             land.settle(main);
         }
@@ -2674,6 +2690,7 @@ fn parse_sources(
                 let source = decode_string(source);
                 note_moves(&source, &mut out.moves);
                 note_orders(&source, &mut out.orders);
+                summon::note(form_id, &source, &mut out.calls);
                 staged.script(form_id, &source);
             }
         }
@@ -3187,6 +3204,9 @@ fn parse_sources(
                 }
                 if sig == b"PROJ" && let Some(projectile) = parse_projectile(body) {
                     out.projectiles.insert(form_id, projectile);
+                }
+                if matches!(sig, b"PROJ" | b"EXPL") {
+                    explosion::read(&mut out, form_id, sig == b"EXPL", body);
                 }
                 if sig == b"WEAP" {
                     out.weapons.insert(form_id, parse_weapon(body));

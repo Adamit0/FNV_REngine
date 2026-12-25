@@ -1150,7 +1150,7 @@ mod tests {
         machine.set_stage(quest, 0);
         let (mut lines, mut voiced, mut named) = (Vec::new(), 0, false);
         for _ in 0..(90 * 10) {
-            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: [0.0; 3], here });
+            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: [0.0; 3], here, facing: 0.0 });
             for effect in machine.drain_effects() {
                 match effect {
                     Effect::Say { speaker, topic, target } => dialogue.say(speaker, topic, target),
@@ -1268,7 +1268,7 @@ mod tests {
                 }
                 _ => {}
             }
-            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: you, here });
+            machine.tick(Frame { delta: 0.1, hour: 9.0, days: 0.0, player: you, here, facing: 0.0 });
             machine.triggers(&[(player, lift(you)), (doc, lift(doc_at))]);
             for effect in machine.drain_effects() {
                 match effect {

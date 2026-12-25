@@ -18,7 +18,7 @@ use super::{subrecord, u32_at, EsmContents, INITIALLY_DISABLED};
 const DEPTH: usize = 16;
 
 /// Qui se montre au départ, et qui suit qui.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Stage {
     /// Éteints au départ, leur parent compris dans le calcul.
     dormant: HashSet<u32>,
@@ -33,6 +33,12 @@ pub struct Stage {
 impl Stage {
     pub fn is_dormant(&self, form: u32) -> bool {
         self.dormant.contains(&form)
+    }
+
+    /// Des références nées éteintes, qu'un script allumera.
+    pub(super) fn add_dormant(&mut self, forms: impl Iterator<Item = u32> + Clone) {
+        self.dormant.extend(forms.clone());
+        self.movable.extend(forms);
     }
 
     /// Cette référence peut-elle paraître ou disparaître en cours de partie ?

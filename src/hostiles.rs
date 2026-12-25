@@ -570,6 +570,15 @@ impl App {
         };
         let seed = self.scene.machine.clock().to_bits() ^ actor.rotate_left(13);
         let landed = (0..attack.projectiles).filter(|&shot| roll(seed, shot) < chance).count() as f32;
+        // Une roquette ratée éclate à côté, ce qui n'est pas rien.
+        if attack.ranged {
+            let off = |k: u32| (roll(seed, 70 + k) - 0.5) * 360.0;
+            let goal = if landed > 0.0 { aim } else { [aim[0] + off(0), aim[1] + off(1), aim[2] - EYE] };
+            let from = self.scene.cast_here().and_then(|cast| cast.muzzle(actor)).unwrap_or(raise(feet));
+            if self.launch_at(actor, attack.weapon, from, goal, if landed > 0.0 { target } else { 0 }) {
+                return;
+            }
+        }
         let player = self.scene.machine.player_form();
         let arm = if attack.weapon != 0 { attack.weapon } else { self.scene.machine.base_of(actor) };
         if landed <= 0.0 {

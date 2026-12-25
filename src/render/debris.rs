@@ -343,6 +343,58 @@ impl Debris {
         self.launch(renderer, skins, pieces, RigidBodyMotion { mass: 2.0, friction: 0.9, restitution: 0.05, ..loose() });
     }
 
+    /// Lance un modèle entier, d'un seul bloc, et rend son corps : une grenade, une mine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn toss(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        model: &NifModel,
+        from: V,
+        velocity: V,
+        still: bool,
+    ) -> Option<u32> {
+        let mut bounds = None;
+        let mut skins = Vec::new();
+        for sub in model.submeshes.iter().filter(|s| !s.dismember_cap && !s.indices.is_empty()) {
+            sub.positions.iter().for_each(|&p| grown(&mut bounds, p));
+            let vertices = world::build_vertices_swaying(sub, Sway::None);
+            skins.push(Skin {
+                of: vec![0; vertices.len()],
+                vertices,
+                indices: sub.indices.clone(),
+                texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
+                alpha_threshold: arsenal::threshold(&sub.material),
+                flags: world::material_flags(&sub.material),
+                opacity: world::material_opacity(&sub.material),
+                emissive: world::material_emissive(&sub.material),
+            });
+        }
+        let spin = if still { [0.0; 3] } else { [velocity[1] * -0.01, velocity[0] * 0.01, 2.0] };
+        let at = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [from[0], from[1], from[2], 1.0]];
+        let piece = Piece { bounds: bounds?, at, velocity, spin };
+        let friction = if still { 1.5 } else { 0.6 };
+        self.launch(renderer, skins, vec![piece], RigidBodyMotion { mass: 1.5, friction, restitution: 0.3, ..loose() });
+        self.bursts.back()?.bodies.first().copied()
+    }
+
+    /// Où est un morceau lancé, tant qu'il n'a pas été balayé.
+    pub fn whereabouts(&self, body: u32) -> Option<V> {
+        self.bursts.iter().any(|burst| burst.bodies.contains(&body)).then(|| self.world.bounding_sphere(body).0)
+    }
+
+    /// Fait disparaître un morceau lancé : la grenade a éclaté.
+    pub fn vanish(&mut self, renderer: &mut Renderer, body: u32) {
+        let Some(rank) = self.bursts.iter().position(|burst| burst.bodies.contains(&body)) else { return };
+        let Some(burst) = self.bursts.remove(rank) else { return };
+        for shown in &burst.shown {
+            renderer.fill_cast_slot(self.first + shown.slot, None);
+            self.free.push(shown.slot);
+        }
+        burst.bodies.iter().for_each(|&body| self.world.discard(body));
+    }
+
     fn launch(&mut self, renderer: &mut Renderer, skins: Vec<Skin>, pieces: Vec<Piece>, motion: RigidBodyMotion) {
         if pieces.is_empty() || skins.is_empty() || skins.len() > SLOTS {
             return;

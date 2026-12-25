@@ -8,6 +8,7 @@ mod tracks;
 
 use super::Renderer;
 use super::blood::{self, Blood};
+use crate::formats::esm::explosion::Look;
 use super::camera::{
     Camera, FrameUniform, MAX_LIGHTS, vec3_cross as cross, vec3_dot as dot, vec3_normalize as unit,
 };
@@ -73,7 +74,13 @@ struct Event {
     normal: V,
     age: f32,
     mark: bool,
+    /// L'échelle d'une explosion, et de quoi elle est faite.
+    size: f32,
+    look: Look,
 }
+
+/// Le rayon d'une grenade à fragmentation, celle dont le dessin a la taille un.
+const GRENADE: f32 = 900.;
 
 impl Effect {
     pub fn duration_ms(self) -> u16 {
@@ -163,7 +170,14 @@ impl Bursts {
             normal: unit(normal),
             age,
             mark,
+            size: 1.,
+            look: Look::Fire,
         };
+        self.add(event);
+    }
+
+    fn add(&mut self, event: Event) {
+        let age = event.age;
         if !(0.0..event.life()).contains(&age) {
             return;
         }
@@ -190,7 +204,8 @@ impl Bursts {
         for e in self.events.iter().rev() {
             let (radius, power, duration) = match e.kind {
                 Effect::Muzzle => (260., 4., 0.065),
-                Effect::Explosion => (660., 8., 0.29),
+                Effect::Explosion if e.look == Look::Smoke => continue,
+                Effect::Explosion => (660. * e.size.sqrt(), 8. * e.size.sqrt(), 0.29 * e.size.sqrt()),
                 _ => continue,
             };
             if e.age >= duration {
@@ -202,7 +217,12 @@ impl Bursts {
             }
             let color = power * (1. - e.age / duration).powi(2);
             frame.light_position[i] = [e.at[0], e.at[1], e.at[2], radius];
-            frame.light_color[i] = [color, color * 0.53, color * 0.16, 2.];
+            let tone = match e.look {
+                Look::Pulse => [0.3, 0.6, 1.],
+                Look::Plasma => [0.25, 1., 0.35],
+                _ => [1., 0.53, 0.16],
+            };
+            frame.light_color[i] = [color * tone[0], color * tone[1], color * tone[2], 2.];
             frame.light_count[0] += 1.0;
         }
     }
@@ -220,7 +240,7 @@ impl Bursts {
             // Les traces de balles durent huit secondes. Écarter celles
             // derrière soi avant de recalculer les trajectoires.
             let radius = match e.kind {
-                Effect::Explosion => 800.,
+                Effect::Explosion => 800. * e.size,
                 _ if e.age >= 0.85 => 6.,
                 _ => 260.,
             };
@@ -262,6 +282,15 @@ impl Renderer {
         }
     }
 
+    /// Une explosion de ce rayon. Invisible, elle ne laisse rien à l'écran.
+    pub fn explode(&mut self, at: V, radius: f32, look: Look) {
+        if look == Look::Unseen || !at.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let size = (radius / GRENADE).clamp(0.2, 3.);
+        self.effects.bursts.add(Event { kind: Effect::Explosion, at, normal: UP, age: 0., mark: true, size, look });
+    }
+
     /// La console peut regarder le résultat à un âge précis, sans avancer les
     /// autres effets, le jeu ou l'horloge du monde.
     pub fn preview_effect(&mut self, kind: Effect, age: f32) {
@@ -299,6 +328,8 @@ impl Event {
             normal: n,
             age: t,
             mark,
+            size: whole,
+            look,
         } = self;
         let (x, y) = basis(n);
         // Même point, même gerbe. Aucune dépendance à l'ordre des tirs ni au
@@ -345,7 +376,7 @@ impl Event {
         }
         if kind == Water || kind == Explosion {
             let a = if kind == Water { t / self.life() } else { t / 0.35 };
-            let r = 3. + a * if kind == Water { 45. } else { 200. };
+            let r = 3. + a * if kind == Water { 45. } else { 200. * whole };
             put(
                 Shape::Ring,
                 along(at, n, 0.45),
@@ -354,7 +385,12 @@ impl Event {
                 if kind == Water {
                     [0.65, 0.85, 1.]
                 } else {
-                    [1., 0.64, 0.38]
+                    match look {
+                        Look::Pulse => [0.45, 0.75, 1.],
+                        Look::Plasma => [0.45, 1., 0.5],
+                        Look::Smoke => [0.35; 3],
+                        _ => [1., 0.64, 0.38],
+                    }
                 },
                 // Le rond lui-même est dans l'eau, voir `render::ripples` : il n'en reste que l'écume.
                 (1. - a) * if kind == Water { 0.25 } else { 0.85 },
@@ -385,7 +421,12 @@ impl Event {
         // Les volutes dérivent vers le haut. Leur vitesse initiale décroît
         // rapidement. Le feu baisse avant que la fumée ne se disperse.
         let (clouds, duration, size, color) = match kind {
-            Explosion => (9, 2.2, 80., [0.14, 0.11, 0.095]),
+            Explosion => match look {
+                Look::Pulse => (4, 0.9, 80. * whole, [0.3, 0.42, 0.6]),
+                Look::Plasma => (7, 1.5, 80. * whole, [0.16, 0.42, 0.16]),
+                Look::Smoke => (9, 2.2, 80. * whole, [0.5, 0.49, 0.46]),
+                _ => (9, 2.2, 80. * whole, [0.14, 0.11, 0.095]),
+            },
             Dirt => (6, 0.85, 14., [0.63, 0.43, 0.24]),
             Stone => (5, 0.66, 10., [0.57, 0.54, 0.48]),
             Wood => (3, 0.54, 8., [0.54, 0.34, 0.15]),
@@ -408,14 +449,18 @@ impl Event {
                 (if kind == Explosion { 0.85 } else { 0.56 }) * (1. - a),
                 noise,
             );
-            if kind == Explosion {
+            if kind == Explosion && look != Look::Smoke {
                 let hot = 1. - t / (0.22 + random() * 0.38);
                 put(
                     Shape::Fire,
                     centre,
                     scale(right, r * 1.23),
                     scale(up, r * 1.23),
-                    [2.5, 0.12 + 0.38 * hot, 0.014],
+                    match look {
+                        Look::Pulse => [0.3, 0.7 + 0.5 * hot, 2.6],
+                        Look::Plasma => [0.2, 2.2, 0.35 + 0.3 * hot],
+                        _ => [2.5, 0.12 + 0.38 * hot, 0.014],
+                    },
                     hot,
                     noise,
                 );
@@ -425,7 +470,14 @@ impl Event {
         // vitesse projetée à l'écran, même si le tir est vu de profil.
         let (shape, count, rgb, speed, width, trail, lifetime) = match kind {
             Metal => (Shape::Spark, 18, [5.6, 2.3, 0.27], 310., 0.55, 0.023, 0.41),
-            Explosion => (Shape::Spark, 26, [6., 1.8, 0.13], 440., 1.5, 0.035, 0.93),
+            Explosion => {
+                let rgb = match look {
+                    Look::Pulse => [1.2, 3., 6.],
+                    Look::Plasma => [0.9, 6., 1.2],
+                    _ => [6., 1.8, 0.13],
+                };
+                (Shape::Spark, if look == Look::Smoke { 0 } else { 26 }, rgb, 440. * whole.sqrt(), 1.5 * whole.sqrt(), 0.035, 0.93)
+            }
             Muzzle => (Shape::Spark, 6, [6., 2.6, 0.42], 180., 0.32, 0.012, 0.10),
             Water => (Shape::Drop, 23, [0.60, 0.82, 1.], 215., 1.21, 0.011, 0.67),
             Blood => (Shape::Drop, 16, [0.48, 0.009, 0.004], 152., 1.35, 0.012, 0.65),

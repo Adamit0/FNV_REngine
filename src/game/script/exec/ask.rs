@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn turn(m: &mut Machine) {
-        m.tick(Frame { delta: 1.0, hour: 12.0, days: 1.0, player: [0.0; 3], here: 0 });
+        m.tick(Frame { delta: 1.0, hour: 12.0, days: 1.0, ..Default::default() });
         m.drain_effects();
     }
 

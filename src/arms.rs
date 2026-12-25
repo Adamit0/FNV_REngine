@@ -153,7 +153,7 @@ impl App {
         self.reload_now();
         self.trigger = Trigger::default();
         let label = self.scene.contents.names.get(&form).cloned().unwrap_or_default();
-        if self.scene.contents.weapons.get(&form).is_some_and(|w| w.anim_type == 13) {
+        if self.scene.contents.weapons.get(&form).is_some_and(|w| w.is_thrown()) {
             return format!("{label} en main, {} en tout.", self.scene.machine.throws_left(form));
         }
         format!("{label} en main, {} balle(s) au chargeur.", self.scene.machine.player().clip)
@@ -215,7 +215,7 @@ impl App {
             }
         }
         self.tick_reload(dt);
-        if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic && w.anim_type != 13) {
+        if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic && !w.is_thrown()) {
             self.fire();
         }
     }
@@ -240,7 +240,7 @@ impl App {
         }
         let Some((eye, forward)) = self.sight() else { return };
 
-        let thrown = weapon.anim_type == 13;
+        let thrown = weapon.is_thrown();
         if thrown && !self.scene.machine.throw_weapon(form, 0.) {
             return;
         }
@@ -271,6 +271,13 @@ impl App {
         let data = self.scene.contents.clone();
         let mut poses = HashMap::new();
         let projectiles = if thrown { 1 } else { weapon.projectiles };
+        if self.launch_explosive(form, &weapon, eye, forward, spread) {
+            self.apply_script_effects();
+            if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
+                self.start_reload(&weapon);
+            }
+            return;
+        }
         for shot in 0..projectiles {
             let direction = self.scatter(forward, spread, shot);
             let struck = self.trace(eye, direction);
@@ -309,6 +316,40 @@ impl App {
         if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
             self.start_reload(&weapon);
         }
+    }
+
+    /// Une grenade part de la main, une mine tombe aux pieds, une roquette file vers ce qu'on vise.
+    /// `false` si cette arme ne tire rien qui explose.
+    fn launch_explosive(&mut self, form: u32, weapon: &Weapon, eye: [f32; 3], forward: [f32; 3], spread: f32) -> bool {
+        let data = self.scene.contents.clone();
+        let player = self.scene.machine.player_form();
+        if data.forms_by_name.get("weapnvdetonator") == Some(&form) {
+            self.set_off(player);
+            return true;
+        }
+        let Some(charge) = data.charges.get(&weapon.projectile) else { return false };
+        let from = std::array::from_fn(|k| eye[k] + forward[k] * 22.0 - if k == 2 { 8.0 } else { 0.0 });
+        if charge.lobbed {
+            let speed = if charge.proximity > 1.0 { 160.0 } else { charge.speed };
+            // Un peu au-dessus du regard, comme on lance.
+            let velocity = std::array::from_fn(|k| forward[k] * speed + if k == 2 { speed * 0.12 } else { 0.0 });
+            if charge.remote {
+                self.scene.machine.offer_detonator(data.forms_by_name.get("weapnvdetonator").copied().unwrap_or(0));
+            }
+            return self.launch(weapon.projectile, form, player, from, velocity, from, 0);
+        }
+        for shot in 0..weapon.projectiles {
+            let direction = self.scatter(forward, spread, shot);
+            let (distance, struck) = match self.trace(eye, direction) {
+                Struck::Reference(target, distance) => (distance, target),
+                Struck::Loose(_, distance) | Struck::Scenery(distance, ..) => (distance, 0),
+                Struck::Nothing => (SHOT_RANGE, 0),
+            };
+            // Juste devant le mur, pour que le souffle n'y soit pas enfermé.
+            let goal = std::array::from_fn(|k| eye[k] + direction[k] * (distance - 6.0).max(1.0));
+            self.launch(weapon.projectile, form, player, from, [0.0; 3], goal, struck);
+        }
+        true
     }
 
     /// D'où le joueur regarde, et vers où. À la troisième personne, la caméra est derrière lui.
@@ -548,7 +589,7 @@ impl App {
     /// Au HUD, le nombre d'armes de jet ou « chargeur/réserve » pour les armes à feu.
     pub(crate) fn ammo_readout(&self) -> Option<String> {
         let (form, weapon) = self.weapon()?;
-        if weapon.anim_type == 13 {
+        if weapon.is_thrown() {
             return Some(self.scene.machine.throws_left(form).to_string());
         }
         if weapon.ammo == 0 {

@@ -105,16 +105,23 @@ impl Machine {
         wanted
     }
 
-    /// Les lances et les couteaux de jet (type 13) sont leur propre munition.
+    /// Les grenades, les mines et les armes de jet (types 10 à 13) sont leur propre munition.
     pub fn throws_left(&self, form: u32) -> u32 {
         self.player.inventory.get(&form).copied().unwrap_or(0).max(0) as u32
+    }
+
+    /// Qui pose du C-4 reçoit le détonateur qui va avec.
+    pub fn offer_detonator(&mut self, form: u32) {
+        if form != 0 && !self.has(form) {
+            self.give(form, 1);
+        }
     }
 
     /// Au lâcher, même un raté coûte une arme. La main se vide au dernier exemplaire.
     /// Hors V.A.T.S., le lancer ne coûte aucun PA.
     pub fn throw_weapon(&mut self, form: u32, cost: f32) -> bool {
         if self.player.weapon != form || !self.player.weapon_out
-            || !self.weapon_specs.get(&form).is_some_and(|s| s.0 == 13)
+            || !self.weapon_specs.get(&form).is_some_and(|s| s.0 >= 10)
             || self.throws_left(form) == 0 || (cost != 0. && !self.spend_ap(cost))
         {
             return false;

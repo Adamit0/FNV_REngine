@@ -404,7 +404,8 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("resetai", Func::ResetAI, Support::Kept),
     ("addtofaction", Func::AddToFaction, Support::Kept),
     ("removefromfaction", Func::RemoveFromFaction, Support::Kept),
-    ("placeatme", Func::PlaceAtMe, Support::Pending("rien ne peut apparaître en cours de partie")),
+    ("placeatme", Func::PlaceAtMe, Support::Kept),
+    ("placeleveledactoratme", Func::PlaceAtMe, Support::Kept),
     ("look", Func::Look, Support::Kept),
     ("stoplook", Func::StopLook, Support::Kept),
     ("unlock", Func::Unlock, Support::Kept),
@@ -625,8 +626,8 @@ mod tests {
     #[test]
     fn a_pending_function_says_what_is_missing() {
         let vocabulary = Vocabulary::default();
-        let Some((_, Support::Pending(reason))) = vocabulary.look_up("PlaceAtMe") else {
-            panic!("PlaceAtMe ne devrait pas être tenue tant que rien ne peut apparaître en cours de partie");
+        let Some((_, Support::Pending(reason))) = vocabulary.look_up("AddAchievement") else {
+            panic!("AddAchievement ne devrait pas être tenue sans succès à décerner");
         };
         assert!(!reason.is_empty());
     }

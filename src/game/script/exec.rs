@@ -37,6 +37,7 @@ mod limbs;
 mod lists;
 mod maim;
 mod slumber;
+mod summon;
 mod talk;
 mod things;
 
@@ -138,6 +139,8 @@ pub enum Effect {
     Removed(u32),
     /// Une référence à déplacer devant une autre.
     Moved { form: u32, at: esm::Standing },
+    /// `PlaceAtMe` d'une explosion, d'une mine ou d'une grenade.
+    Blast { base: u32, at: esm::Standing },
     /// Un lieu à révéler sur la carte.
     MapMarker(u32),
     /// Les commandes du joueur à rendre ou à retirer.
@@ -189,11 +192,13 @@ pub struct Frame {
     pub player: [f32; 3],
     /// Dans quel lieu : 0 dehors, le FormID de la cellule quand il est entré quelque part.
     pub here: u32,
+    /// Vers où le joueur regarde : un lacet du plugin, en radians.
+    pub facing: f32,
 }
 
 impl Default for Frame {
     fn default() -> Self {
-        Self { delta: 0.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0 }
+        Self { delta: 0.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0, facing: 0.0 }
     }
 }
 
@@ -391,6 +396,8 @@ pub struct Machine {
     dwellings: HashMap<u32, u32>,
     /// Qui se montre au départ, et qui suit qui.
     stage: Arc<esm::stage::Stage>,
+    /// Ceux qu'un `PlaceAtMe` peut faire venir.
+    summons: summon::Summons,
     /// Où le plugin pose les références que les scripts nomment, où les scripts les ont mises
     /// depuis, et où se tiennent à cet instant les habitants du lieu où est le joueur.
     places: Arc<HashMap<u32, esm::Standing>>,
@@ -544,6 +551,7 @@ impl Machine {
                 .chain(esm.actor_refs.iter().map(|r| (r.form_id, 0)))
                 .collect(),
             stage: esm.stage.clone(),
+            summons: summon::Summons::new(esm),
             places: esm.places.clone(),
             posts: HashMap::new(),
             residents: HashMap::new(),
@@ -1414,6 +1422,7 @@ impl Machine {
                 self.effects.push(Effect::Removed(on));
                 Value::ZERO
             }
+            Func::PlaceAtMe => self.call_place(on, values),
             Func::GetIsID => Value::of(self.base_of(on) == form(0)),
             Func::IsInInterior => Value::of(self.is_indoors(on)),
             // « Cette référence est-elle dans cette cellule-là ? » L'argument est le nom
@@ -1843,7 +1852,7 @@ mod tests {
     }
 
     fn here() -> Frame {
-        Frame { delta: 1.0, hour: 12.0, days: 0.0, player: [0.0; 3], here: 0 }
+        Frame { delta: 1.0, ..Frame::default() }
     }
 
     /// La porte de la Ligne de partage : elle demande, puis s'ouvre au second bouton.
@@ -2458,7 +2467,7 @@ mod tests {
     #[test]
     fn the_report_measures_coverage_over_real_calls() {
         let esm = plugin(
-            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nPlaceAtMe 1\nend\n",
+            "scn S\nbegin GameMode\nRewardXP 10\nRewardKarma 5\nAddAchievement 1\nend\n",
             &[],
         );
         let machine = Machine::load(&esm);

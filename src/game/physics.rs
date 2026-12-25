@@ -442,6 +442,15 @@ impl PhysicsWorld {
         *self = Self { gravity: self.gravity, first: self.first, solitary: self.solitary, ..Self::default() };
     }
 
+    /// Ce corps a-t-il quitté le monde : ramassé, brisé ou caché ?
+    pub fn is_retired(&self, body: u32) -> bool {
+        self.bodies.get(body as usize).is_none_or(|body| body.retired)
+    }
+
+    pub fn gravity(&self) -> f32 {
+        self.gravity
+    }
+
     pub fn body_count(&self) -> usize {
         self.bodies.len()
     }

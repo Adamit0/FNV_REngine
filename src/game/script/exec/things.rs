@@ -196,6 +196,12 @@ impl Machine {
 
     /// Range des objets dans un coffre, ou en retire si `count` est négatif. Rend ce qui a
     /// réellement bougé.
+    /// Son sac redevient celui que le plugin lui donne.
+    pub(super) fn forget_bag(&mut self, form: u32) {
+        self.things.contents.remove(&form);
+        self.things.gifts.remove(&form);
+    }
+
     pub(super) fn stow(&mut self, form: u32, item: u32, count: i32) -> i32 {
         self.note_item(super::bag::Fate::Added, item, form, count);
         let is_container = self.things.stores.placed.contains_key(&form);

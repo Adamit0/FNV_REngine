@@ -68,6 +68,7 @@ mod brawl;
 mod chatter;
 mod commute;
 mod arms;
+mod blast;
 mod breakage;
 mod gore;
 mod corpses;
@@ -1733,6 +1734,8 @@ struct App {
     hidden: HashSet<u32>,
     /// Les modèles déjà lus pour être mis en morceaux.
     broken: breakage::Broken,
+    /// Les grenades en l'air, les mines posées et les roquettes en vol.
+    charges: Vec<blast::Live>,
     /// Ce qui saigne encore.
     gore: gore::Gore,
     /// Lieux visités ou révélés par les quêtes, propres à cette partie.
@@ -1840,6 +1843,7 @@ impl App {
             reminders: Reminders::default(),
             hidden: HashSet::new(),
             broken: Default::default(),
+            charges: Vec::new(),
             gore: Default::default(),
             discoveries: Default::default(),
             controls_allowed: true,
@@ -2608,6 +2612,18 @@ impl App {
                     true => "Occlusion seule : blanc = plein ciel, noir = recoin fermé.",
                     false => "Retour à l'image.",
                 });
+            }
+
+            Cmd::Appeler(name, count, distance) => {
+                let known = self.scene.contents.forms_by_name.get(&name.to_lowercase()).copied();
+                let base = known.or_else(|| u32::from_str_radix(name.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let facing = self.renderer.as_ref().map_or(0.0, |r| std::f32::consts::FRAC_PI_2 - r.camera().yaw);
+                let line = match self.scene.machine.summon_near_player(base, count, distance, facing, self.scene.here, self.player.feet) {
+                    0 => format!("Rien ne vient : '{name}' n'a pas de doublure ici."),
+                    form => format!("Arrivé : {form:08X}."),
+                };
+                self.console.print(line);
+                self.apply_script_effects();
             }
 
             Cmd::Effet(kind, ms) => {
@@ -3691,6 +3707,7 @@ impl App {
                     self.reconsider_all();
                 }
                 game::script::Effect::Moved { form, at } => self.move_to(form, at),
+                game::script::Effect::Blast { base, at } => self.blast_from_script(base, at),
                 // Reconnu, pas appliqué. On ne le dit qu'une fois, sans quoi un script bavard
                 // remplirait la console.
                 _ => {
@@ -4260,6 +4277,7 @@ impl App {
                     false => self.player.feet,
                 },
                 here: self.scene.here,
+                facing: std::f32::consts::FRAC_PI_2 - camera.yaw,
             });
             // Les particules avancent avec le temps réel, indépendamment du rendu.
             renderer.advance(dt);
@@ -4335,6 +4353,7 @@ impl App {
         }
         if moves {
             self.tick_weapon(dt);
+            self.tick_charges(dt);
             self.tick_gore(dt);
             self.tick_stealth(dt);
             self.tick_swim(dt);

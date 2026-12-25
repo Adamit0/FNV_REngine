@@ -24,7 +24,7 @@ enum Step {
 
 impl App {
     pub(super) fn start_reload(&mut self, weapon: &Weapon) {
-        if self.reloading() || weapon.anim_type == 13 || !self.can_add_round(weapon) {
+        if self.reloading() || weapon.is_thrown() || !self.can_add_round(weapon) {
             return;
         }
         let form = self.scene.machine.player().weapon;

@@ -477,6 +477,7 @@ fn places(record: &[u8], sub: &[u8], len: usize) -> Places {
         (b"CSNO", b"DATA") => Every(0, 4),
         (b"ECZN", b"DATA") | (b"LAND", b"ATXT" | b"BTXT") | (b"QUST", b"QSTA") => At(&[0]),
         (b"EXPL", b"DATA") => At(&[12, 16, 28, 32]),
+        (b"EXPL", b"MNAM" | b"INAM") => At(&[0]),
         (b"IDLE" | b"CPTH", b"ANAM") | (b"LSCR", b"LNAM") => At(&[0, 4]),
         (b"INFO", b"TRDT") => At(&[16]),
         (b"IPDS", b"DATA") => Every(0, 4),

@@ -123,6 +123,8 @@ pub enum Cmd {
     Ciel(SkyMode),
     /// Aperçu devant la caméra à un âge donné en millisecondes.
     Effet(Effect, u16),
+    /// `placeatme <base> [combien] [distance]` : faire venir quelqu'un, ou une explosion, devant soi.
+    Appeler(String, u32, f32),
     Yeux(bool),
     Pupilles(Option<u8>),
     /// Aperçu du taux de perfusion, sans modifier la santé.
@@ -454,6 +456,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "placeatme" | "appeler" => {
+            let name = args.first().ok_or("placeatme <base> [combien] [distance], par nom ou par FormID.")?;
+            let count = args.get(1).map_or(Ok(1), |n| n.parse()).map_err(|_| "Nombre attendu.")?;
+            let distance = args.get(2).map_or(Ok(200.0), |n| n.parse()).map_err(|_| "Distance attendue.")?;
+            Ok(Cmd::Appeler(name.to_string(), count, distance))
+        }
         "effet" => {
             let (kind, ms) = match args.as_slice() {
                 [kind] => (kind, 0),
@@ -686,6 +694,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),
     ("ciel original|atmosphere", "changer le rendu du ciel extérieur"),
+    ("placeatme <base> [n] [d]", "faire venir une doublure du lieu, une mine ou une explosion, à d unités"),
     ("effet <nom> [ms]", "terre, pierre, bois, métal, verre, eau, sang, canon, explosion"),
     ("yeux on|off", "cornée, film lacrymal et iris réactif"),
     ("pupilles auto|0..100", "ouverture automatique ou aperçu du minimum au maximum"),
@@ -1128,6 +1137,8 @@ mod tests {
 
     #[test]
     fn additem_accepts_the_player_prefix_and_a_count() {
+        assert_eq!(parse("player.placeatme Mine 2 300"), Ok(Cmd::Appeler("Mine".into(), 2, 300.0)));
+        assert!(parse("placeatme").is_err());
         assert_eq!(parse("player.additem f 100"), Ok(Cmd::AjouterObjet("f".into(), 100)));
         assert_eq!(parse("additem Stimpak"), Ok(Cmd::AjouterObjet("Stimpak".into(), 1)));
         assert_eq!(parse("additem Stimpak -2"), Ok(Cmd::AjouterObjet("Stimpak".into(), -2)));

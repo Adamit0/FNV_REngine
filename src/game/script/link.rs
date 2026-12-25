@@ -556,13 +556,13 @@ mod tests {
     /// comme telle noierait la vraie liste des manques.
     #[test]
     fn a_keyword_argument_is_not_a_missing_function() {
-        let (_, report) = link("scn S\nbegin GameMode\nPlayGroup Forward 1\nPlaceAtMe 1\nend\n");
+        let (_, report) = link("scn S\nbegin GameMode\nPlayGroup Forward 1\nAddAchievement 1\nend\n");
         assert!(
             report.unknown.is_empty(),
             "`Forward` est un argument, pas un appel : {:?}",
             report.unknown
         );
-        assert_eq!(report.pending, 1, "PlaceAtMe, elle, est bien reconnue sans être tenue");
+        assert_eq!(report.pending, 1, "AddAchievement, elle, est bien reconnue sans être tenue");
     }
 
     /// Mais un vrai inconnu en tête d'instruction doit se compter, sinon on ne saura jamais ce
@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn coverage_counts_calls_not_functions() {
         let (_, report) = link(
-            "scn S\nbegin GameMode\nSetStage VMS38 10\nSetStage VMS38 20\nPlaceAtMe 1\nend\n",
+            "scn S\nbegin GameMode\nSetStage VMS38 10\nSetStage VMS38 20\nAddAchievement 1\nend\n",
         );
         assert_eq!(report.kept, 2);
         assert_eq!(report.pending, 1);
