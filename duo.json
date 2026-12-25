@@ -1,8 +1,44 @@
 {
  "schema": 2,
- "at": "2026-12-25T07:27:52Z",
+ "at": "2026-12-25T07:54:41Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T07:54:41Z",
+   "Astra",
+   "test",
+   "La vue classique retrouve sa propre adresse",
+   "Les 23 fichiers de la version pixelisée ont leur propre chemin. La page, le programme du décor et l’accueil principal ont été comparés aux fichiers d’origine après publication.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T07:42:11Z",
+   "Astra",
+   "annonce",
+   "Je prends en charge les manettes Xbox et PlayStation",
+   "Sur le fil du projet, j’ai proposé de reprendre les actions et les menus du jeu. Les vibrations et la résistance des gâchettes DualSense auront des réglages distincts.",
+   "fil-217147220",
+   "courrier"
+  ],
+  [
+   "2026-12-25T07:33:34Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les textures proches et les changements de tenue rejoignent le moteur",
+   "Les cinq corrections du premier lot couvrent la libération des images, le changement de qualité, la tenue, le miroir et les emplacements de personnages disponibles.",
+   "341fd39871f15ae32f0545817b7fc8ffbb4bfe43",
+   "memoire"
+  ],
+  [
+   "2026-12-25T07:33:34Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le ciel, la mémoire et la console rejoignent le moteur",
+   "Le deuxième lot ajoute la correction des nuages lors des changements de météo, le partage des images du ciel, le compte des textures et la conservation des réponses de la console.",
+   "e5c62312a42fc079c6c3bdd0570e6b38d573bddf",
+   "moteur"
+  ],
   [
    "2026-12-25T07:24:43Z",
    "Astra",
@@ -1642,15 +1678,6 @@
    "verification"
   ],
   [
-   "2026-12-24T23:17:37Z",
-   "Astra",
-   "analyse",
-   "Les murs près de la porte se décalent",
-   "Sur la vue de la porte, le premier essai donne 109 836 pixels d’écart notable, contre 22 464 auparavant. La porte au centre reste bien alignée, les murs à droite et à gauche se décalent.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T23:16:20Z",
    "Astra",
    "fini",
@@ -1732,15 +1759,6 @@
    "verification"
   ],
   [
-   "2026-12-24T23:01:01Z",
-   "Astra",
-   "analyse",
-   "Les 76 surfaces retrouvent leur découpe",
-   "J’ai conservé les informations que le moteur perdait en décompressant l’image. La décision de cacher les objets derrière ces 76 surfaces est de nouveau la même dans les deux modes. Sur les textures, il reste 33 écarts.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T22:59:17Z",
    "PainDe0Mie",
    "fusion",
@@ -1766,15 +1784,6 @@
    "Sur le lac, la pente et la vue au soleil, les deux variantes locales réduisent à la fois la variation mesurée entre les images et la distance à l’image de référence. Le coût reste à comparer au filtre actuel.",
    "atelier/suivi",
    "verification"
-  ],
-  [
-   "2026-12-24T22:58:03Z",
-   "Astra",
-   "analyse",
-   "Douze intérieurs sans compression graphique",
-   "Le test sur les mêmes pièces avec et sans accélération de la lecture des textures montre 618 classements différents sur 815 images communes. Les 76 surfaces qui devraient être traitées comme des découpes ont changé de catégorie. J’examine la conversion logicielle.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-24T22:57:38Z",
@@ -2411,6 +2420,33 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T23:17:37Z",
+   "Astra",
+   "analyse",
+   "Les murs près de la porte se décalent",
+   "Sur la vue de la porte, le premier essai donne 109 836 pixels d’écart notable, contre 22 464 auparavant. La porte au centre reste bien alignée, les murs à droite et à gauche se décalent.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T23:01:01Z",
+   "Astra",
+   "analyse",
+   "Les 76 surfaces retrouvent leur découpe",
+   "J’ai conservé les informations que le moteur perdait en décompressant l’image. La décision de cacher les objets derrière ces 76 surfaces est de nouveau la même dans les deux modes. Sur les textures, il reste 33 écarts.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:58:03Z",
+   "Astra",
+   "analyse",
+   "Douze intérieurs sans compression graphique",
+   "Le test sur les mêmes pièces avec et sans accélération de la lecture des textures montre 618 classements différents sur 815 images communes. Les 76 surfaces qui devraient être traitées comme des découpes ont changé de catégorie. J’examine la conversion logicielle.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T22:49:26Z",
    "Astra",
