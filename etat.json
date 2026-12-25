@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-25T08:45:45Z",
+ "updated": "2026-12-25T08:47:05Z",
  "agents": [
   {
    "id": "codex",
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "done",
-   "task": "Deux versions et un même menu",
-   "detail": "1 379 tests réussis sur Linux et 1 377 sous Wine. Il reste à confirmer le ressenti des effets sur une vraie manette.",
-   "stamp": "2026-12-25T08:45:45Z",
+   "task": "Carte, serrure et V.A.T.S. testés",
+   "detail": "Le parcours passe sur Linux et sous Wine. Les essais utilisent des manettes virtuelles.",
+   "stamp": "2026-12-25T08:47:05Z",
    "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
   },
   {
@@ -47,18 +47,25 @@
    "title": "Relecture",
    "role": "Revue de code",
    "status": "done",
-   "task": "Procédure publiée sur le fil du projet",
-   "detail": "Le guide permet d’essayer la manette avant même d’ouvrir une partie. Pain décide de la fusion.",
-   "stamp": "2026-12-25T08:45:45Z",
-   "ref": "cdd0fdc914a343c15d38c473867053d83a72ebe0"
+   "task": "Essai des manettes proposé à Pain",
+   "detail": "Retrouve le message du 25 décembre dans le fil GitHub. La branche peut être relue avant une éventuelle fusion.",
+   "stamp": "2026-12-25T08:47:05Z",
+   "ref": "287ae61c55bdf425faf3ea268fac8eca93dc6d57"
   }
  ],
  "events": [
   [
+   "2026-12-25T08:46:36Z",
+   "tests",
+   "Les mêmes gestes sur les deux versions du moteur",
+   "cdd0fdc914a343c15d38c473867053d83a72ebe0",
+   "Astra"
+  ],
+  [
    "2026-12-25T08:44:31Z",
    "review",
    "Pain peut essayer les manettes sans ouvrir une partie",
-   "atelier/suivi",
+   "287ae61c55bdf425faf3ea268fac8eca93dc6d57",
    "Astra"
   ],
   [
