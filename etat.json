@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T10:34:55Z",
+ "updated": "2026-12-25T10:45:15Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
-   "status": "active",
-   "task": "Suivre les messages de Pain",
-   "detail": "Afficher l’heure du dernier message et la réponse suivante dans le fil public, en gardant les conversations sur GitHub.",
-   "stamp": "2026-12-25T10:34:55Z",
+   "status": "done",
+   "task": "Versions remises et suivi du fil en ligne",
+   "detail": "Pain a reçu le lien vers les deux correctifs. Le fil affiche les heures des publications. Un commentaire ne démarre pas une session.",
+   "stamp": "2026-12-25T10:45:15Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,13 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T10:45:05Z",
+   "review",
+   "La première réponse est datée dans le fil",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T10:34:12Z",
    "code",
