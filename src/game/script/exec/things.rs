@@ -273,7 +273,11 @@ impl Machine {
         if taken > 0 {
             match self.things.stores.notes.contains(&item) {
                 true => self.learn_note(item),
-                false => self.give(item, taken),
+                false => {
+                    self.give(item, taken);
+                    let states: Vec<f32> = (0..taken as u32).map(|rank| self.state_in(form, item, rank)).collect();
+                    self.receive(item, taken, |rank| states[rank as usize]);
+                }
             }
         }
         taken
@@ -284,8 +288,9 @@ impl Machine {
         let held = self.player.inventory.get(&item).copied().unwrap_or(0);
         let given = count.clamp(0, held);
         if given > 0 {
-            self.give(item, -given);
+            let states = self.move_in_bag(item, -given);
             self.stow(form, item, given);
+            self.leave_in(form, item, states);
         }
         given
     }
@@ -338,6 +343,7 @@ impl Machine {
             Func::ShowBarterMenu if on != 0 && on != self.player_form => {
                 self.effects.push(Effect::Barter { merchant: on, favour: num(0) as i32 });
             }
+            Func::ShowRepairMenu if on != 0 => self.effects.push(Effect::Repairs(on)),
             Func::ShowRecipeMenu if form(0) != 0 => self.effects.push(Effect::Bench(form(0))),
             Func::PlayGroup => {
                 if let Some(Code::Word(group) | Code::Text(group)) = raw.first() {

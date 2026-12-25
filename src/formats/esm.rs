@@ -29,6 +29,7 @@ pub mod combat_style;
 pub mod commute;
 pub mod cover;
 pub mod dialogue;
+pub mod durability;
 pub mod explosion;
 pub mod gestures;
 pub mod image;
@@ -1831,6 +1832,10 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Qui fait commerce, de quoi, et dans quel coffre.
     pub trade: trade::Trade,
+    /// Ce qui s'use, et avec quoi on le répare.
+    pub durability: durability::Durability,
+    /// Les images des objets dans les menus (`ICON`).
+    pub icons: HashMap<u32, String>,
     /// Les recettes de l'établi, du feu de camp et de la presse.
     pub recipes: HashMap<u32, recipes::Recipe>,
     /// Ce qui joue où : repères de musique, jeux de pistes, ambiances.
@@ -2653,6 +2658,7 @@ fn parse_sources(
 
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
+        out.durability.read(sig, form_id, body);
         out.impacts.read(sig, form_id, body);
         out.soundscape.read(sig, form_id, body, worldspace, cell_form);
 
@@ -3252,6 +3258,9 @@ fn parse_sources(
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
+                    if let Some(icon) = string_subrecord(body, b"ICON").filter(|path| !path.is_empty()) {
+                        out.icons.insert(form_id, icon);
+                    }
                 }
                 if is_concealed(sig, body) {
                     out.concealed.insert(form_id);

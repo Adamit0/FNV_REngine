@@ -45,6 +45,12 @@ pub(crate) struct Flights {
 }
 
 impl Flights {
+    /// `ForceFlee` : il s'enfuit, courageux ou non.
+    pub(crate) fn force(&mut self, actor: u32) {
+        self.bay.remove(&actor);
+        self.away.entry(actor).or_insert(Flight { goal: None, rethink: 0.0, hidden: 0.0 });
+    }
+
     pub(crate) fn away(&self, actor: u32) -> bool {
         self.away.contains_key(&actor)
     }

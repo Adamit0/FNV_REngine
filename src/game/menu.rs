@@ -161,6 +161,7 @@ pub struct Interface {
     container: Option<super::container::Panel>,
     barter: Option<super::barter::Panel>,
     bench: Option<super::craft::Panel>,
+    mending: Option<super::mend::Panel>,
     wheel: Option<super::wheel::Panel>,
     rest: Option<super::rest::Panel>,
     lockpick: Option<super::lockpick::Panel>,
@@ -185,6 +186,7 @@ impl Interface {
         let container = super::container::Panel::build(&mut tiles);
         let barter = super::barter::Panel::build(&mut tiles);
         let bench = super::craft::Panel::build(&mut tiles);
+        let mending = super::mend::Panel::build(&mut tiles);
         let wheel = super::wheel::Panel::build(&mut tiles);
         let rest = super::rest::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
@@ -203,7 +205,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, bench, wheel, rest, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, bench, mending, wheel, rest, lockpick, hacking }
     }
 }
 
@@ -232,6 +234,7 @@ pub struct Menu {
     /// L'affaire en cours avec un marchand.
     pub barter: Option<super::barter::Barter>,
     pub bench: Option<super::craft::Bench>,
+    pub mending: Option<super::mend::Mending>,
     /// La roue des ordres, ouverte sur un compagnon.
     pub wheel: Option<super::wheel::Wheel>,
     /// Attendre ou dormir.
@@ -298,6 +301,7 @@ impl Menu {
             exchange: None,
             barter: None,
             bench: None,
+            mending: None,
             wheel: None,
             rest: None,
             ask: None,
@@ -570,6 +574,10 @@ impl Menu {
         }
     }
 
+    pub fn has_mending(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.mending.is_some())
+    }
+
     pub fn has_bench(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.bench.is_some())
     }
@@ -684,6 +692,10 @@ impl Menu {
                         let hot = tiles.draw(message.root, list, &colors, Placement::default());
                         self.talk_hot = message.hot(&hot);
                     }
+                    return;
+                }
+                if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, Placement::default());
                     return;
                 }
                 if let (Some(bench), Some(panel), Some(data)) = (&self.bench, &mut interface.bench, carried) {
@@ -841,6 +853,11 @@ impl Menu {
             }
             Screen::Pipboy => {
                 list.rect(canvas, Color::BLACK);
+                if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
+                    let placement = pipboy::placement(width, height);
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, placement);
+                    return;
+                }
                 if let Some(pipboy) = interface.pipboy.as_mut() {
                     let data = pipboy::DataView {
                         chart: self.chart.as_ref(), stations: &self.stations,

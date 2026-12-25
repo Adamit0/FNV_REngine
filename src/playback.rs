@@ -187,7 +187,11 @@ impl Attack {
         if machine.player().clip < rounds || (self.landed.is_none() && !machine.spend_ap(self.cost)) {
             return false;
         }
-        machine.spend(rounds)
+        let paid = machine.spend(rounds);
+        if paid {
+            machine.wear_weapon();
+        }
+        paid
     }
 
     /// Le plan a assez duré. `last` : plus rien ne suit, ou la cible tombe, et on s'attarde.

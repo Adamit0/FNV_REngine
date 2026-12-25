@@ -17,7 +17,7 @@ const HOSTILE_RANGE: [f32; 2] = [3000.0, 2000.0];
 
 /// Ce qui empêche d'attendre ou de voyager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Hindrance {
+pub(crate) enum Hindrance {
     Fighting,
     Hostile,
     Airborne,
@@ -50,7 +50,7 @@ impl App {
         (self.opts.world.worldspace.clone(), 0, feet)
     }
 
-    fn hindrance(&self) -> Option<Hindrance> {
+    pub(crate) fn hindrance(&self) -> Option<Hindrance> {
         let machine = &self.scene.machine;
         let player = machine.player_form();
         if machine.fighters().iter().any(|&(who, target)| target == player && !machine.is_dead(who)) {
@@ -149,6 +149,9 @@ impl App {
 
     /// La souris au-dessus du Pip-Boy.
     pub(crate) fn pipboy_hover(&mut self) {
+        if self.mending_hover() {
+            return;
+        }
         if let Some((_, view)) = self.menu.ask.as_mut() {
             if let Some(answer) = self.menu.talk_at(self.cursor)
                 && let Some((_, view)) = self.menu.ask.as_mut()
@@ -176,6 +179,9 @@ impl App {
 
     /// Un clic dans le Pip-Boy. Rend la touche à jouer à sa place, ou `None` si tout est fait.
     pub(crate) fn pipboy_click(&mut self) -> Option<KeyCode> {
+        if self.mending_click() {
+            return None;
+        }
         if self.menu.ask.is_some() {
             if self.menu.talk_at(self.cursor).is_some() {
                 self.pipboy_hover();

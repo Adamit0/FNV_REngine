@@ -34,7 +34,7 @@ impl App {
         self.set_mouse_capture(false);
     }
 
-    fn money(&self) -> u32 {
+    pub(crate) fn money(&self) -> u32 {
         self.scene.contents.forms_by_name.get("caps001").copied().unwrap_or(0xF)
     }
 
@@ -43,7 +43,13 @@ impl App {
         let content = self.scene.machine.content(barter.chest, &barter.stock).clone();
         let player = self.scene.machine.player();
         let bag = player.inventory.iter().map(|(&item, &count)| (item, count)).collect();
-        barter.refresh(&self.scene.contents, &bag, &content, &player.worn, money);
+        let machine = &self.scene.machine;
+        let chest = barter.chest;
+        let state = |side: usize, item: u32| match side {
+            0 => machine.spare_state(item),
+            _ => machine.state_held(chest, item),
+        };
+        barter.refresh(&self.scene.contents, &bag, &content, &player.worn, money, &state);
     }
 
     /// Une touche pendant un troc. Rend `true` si un marchand tient boutique.

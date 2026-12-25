@@ -103,6 +103,10 @@ impl App {
         if kind == ItemKind::Apparel {
             match self.scene.machine.player().worn.contains(&line.form) {
                 true => self.scene.machine.take_off(line.form),
+                false if !self.scene.machine.usable(line.form) => {
+                    self.tell(self.text("sCantEquipBrokenItem", "Cet objet est cassé."));
+                    return false;
+                }
                 false => _ = self.scene.machine.wear(line.form),
             }
             self.audio.play_interface("uiitemsclothingup");
@@ -115,6 +119,10 @@ impl App {
                 self.scene.machine.equip_weapon(0);
                 self.audio.play_interface("uiitemgunssmallup");
                 println!("[Armes] {} rangé.", line.name);
+            }
+            false if !self.scene.machine.usable(line.form) => {
+                self.tell(self.text("sCantEquipBrokenItem", "Cet objet est cassé."));
+                return false;
             }
             false => {
                 self.scene.machine.equip_weapon(line.form);
@@ -274,10 +282,14 @@ impl App {
             self.start_reload(&weapon);
             return;
         }
+        let cadence = if weapon.automatic { self.scene.machine.cadence(form) } else { 1.0 };
+        if !thrown {
+            self.scene.machine.wear_weapon();
+        }
         self.trigger.cooldown = match weapon.shots_per_second > 0.0 {
             true => 1.0 / weapon.shots_per_second,
             false => DEFAULT_INTERVAL,
-        } / self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0).max(0.1);
+        } / (cadence * self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0)).max(0.1);
         let spread = self.wavering(&weapon, form);
         let spread = self.scene.machine.through_perks(point::SPREAD, spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
@@ -468,6 +480,7 @@ impl App {
                 self.desecrate(target, eye, forward, None, form, force);
             }
             let damage = self.scene.machine.hit_with(target, player, form, force);
+            self.scene.machine.wear_weapon();
             self.shove(target, std::array::from_fn(|k| eye[k] + forward[k] * distance), forward, form, damage);
             if damage > 0. {
                 let pose = self.pose_of(&data, target, eye);

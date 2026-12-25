@@ -117,7 +117,12 @@ impl Barter {
     }
 
     /// Relit les deux colonnes. `money` désigne les capsules, qui ne sont pas une marchandise.
-    pub fn refresh(&mut self, esm: &EsmContents, bag: &BTreeMap<u32, i32>, content: &BTreeMap<u32, i32>, worn: &[u32], money: u32) {
+    ///
+    /// `state` donne l'état d'un objet selon le côté d'où il vient : usé, il vaut moins.
+    pub fn refresh(
+        &mut self, esm: &EsmContents, bag: &BTreeMap<u32, i32>, content: &BTreeMap<u32, i32>, worn: &[u32], money: u32,
+        state: &dyn Fn(usize, u32) -> Option<f32>,
+    ) {
         self.caps = [bag, content].map(|side| side.get(&money).copied().unwrap_or(0));
         for (side, own) in [bag, content].into_iter().enumerate() {
             // Ce qui quitte ce côté est compté de l'autre.
@@ -127,6 +132,8 @@ impl Barter {
             let kept = own.iter().filter(|&(&item, _)| shown(item)).map(|(&item, &count)| (item, count - leaves(&item)));
             let came = self.deal.iter().map(|(&item, &n)| (item, -n * toward));
             let priced = |mut line: Line, moved: bool| {
+                let from = if moved { 1 - side } else { side };
+                line = line.clone().in_state(state(from, line.form));
                 // Acheter se fait au prix d'achat des deux côtés de l'écran.
                 line.value = if (side == 1) != moved { self.rates.price(line.value) } else { self.rates.offer(line.value) };
                 let worn = side == 0 && !moved && worn.contains(&line.form);
@@ -291,6 +298,7 @@ pub struct Panel {
     accept: TileId,
     exit: TileId,
     data: Option<TileId>,
+    icon: Option<TileId>,
     quantity: Option<Quantity>,
 }
 
@@ -314,6 +322,7 @@ impl Panel {
             accept: tiles.find(root, "bm_buttonx")?,
             exit: tiles.find(root, "bm_buttonb")?,
             data: tiles.find(root, "bm_itemdata"),
+            icon: tiles.find(root, "bm_itemicon"),
             quantity: Quantity::build(tiles),
             root,
         })
@@ -346,7 +355,10 @@ impl Panel {
         tiles.set(self.accept, "target", !barter.deal.is_empty());
         let chosen = barter.entry().map(|entry| &entry.line);
         if let Some(data) = self.data {
-            pipboy::item_card(tiles, data, chosen);
+            pipboy::item_card(tiles, data, esm, chosen);
+        }
+        if let Some(icon) = self.icon {
+            pipboy::picture(tiles, icon, esm, chosen.map(|line| line.form));
         }
         let hot = tiles.draw(self.root, list, colors, Placement::default());
         if let (Some(amount), Some(quantity), Some(line)) = (barter.amount, &self.quantity, chosen) {
@@ -395,7 +407,7 @@ mod tests {
     fn refresh(barter: &mut Barter, esm: &EsmContents) {
         let bag = BTreeMap::from([(1, 1), (2, 1), (CAPS, 100)]);
         let content = BTreeMap::from([(2, 2), (3, 50), (CAPS, 60)]);
-        barter.refresh(esm, &bag, &content, &[2], CAPS);
+        barter.refresh(esm, &bag, &content, &[2], CAPS, &|_, _| None);
     }
 
     #[test]

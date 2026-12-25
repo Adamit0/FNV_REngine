@@ -95,6 +95,11 @@ impl Reader {
             self.page += 1;
         } else if let Some(entry) = self.entry(esm) {
             machine.run_terminal(self.current.id, self.current.rows[self.current.selected], self.form);
+            // `ForceTerminalBack` : l'entrée agit, puis rend la page d'avant au lieu d'ouvrir la sienne. À la
+            // racine, elle referme le terminal.
+            if machine.terminal_steps_back() {
+                return self.back(esm, machine);
+            }
             match entry.target {
                 Target::Menu(id) => {
                     let above: Vec<u32> =

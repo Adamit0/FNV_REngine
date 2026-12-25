@@ -188,6 +188,7 @@ pub struct Panel {
     make: TileId,
     exit: TileId,
     data: Option<TileId>,
+    icon: Option<TileId>,
     quantity: Option<Quantity>,
 }
 
@@ -208,6 +209,7 @@ impl Panel {
             make: tiles.find(root, "rm_buttonx")?,
             exit: tiles.find(root, "rm_buttonb")?,
             data: tiles.find(root, "rm_itemdata"),
+            icon: tiles.find(root, "rm_itemicon"),
             quantity: Quantity::build(tiles),
             root,
         })
@@ -254,7 +256,10 @@ impl Panel {
         if let Some(data) = self.data {
             // La fiche est celle de ce que l'on va obtenir.
             let made = recipe.map(|r| pipboy::all_lines(esm, r.yields.iter().copied()));
-            pipboy::item_card(tiles, data, made.as_ref().and_then(|lines| lines.first()));
+            pipboy::item_card(tiles, data, esm, made.as_ref().and_then(|lines| lines.first()));
+        }
+        if let Some(icon) = self.icon {
+            pipboy::picture(tiles, icon, esm, recipe.and_then(|r| r.yields.first()).map(|&(item, _)| item));
         }
         let hot = tiles.draw(self.root, list, colors, Placement::default());
         if let (Some(amount), Some(quantity), Some(entry)) = (bench.amount, &self.quantity, entry) {

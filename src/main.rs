@@ -89,6 +89,7 @@ mod tactics;
 mod third_person;
 mod playback;
 mod craft;
+mod mend;
 mod trade;
 mod vats;
 mod voyage;
@@ -741,7 +742,7 @@ impl Scene {
             cast.speaking(dialogue.and_then(game::dialogue::Dialogue::expression));
             cast.sync(
                 renderer,
-                |reference| machine.is_present(reference) && machine.is_at(reference, place),
+                |reference| machine.is_present(reference) && machine.is_at(reference, place) && !machine.is_veiled(reference),
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
                 |reference| machine.furniture_of(reference),
@@ -2013,7 +2014,7 @@ impl App {
             stealth: self.stealth_label(),
             air: self.air(),
             scope: self.scope_in_view(),
-            weapon_condition: drawn.then_some(1.),
+            weapon_condition: drawn.then(|| self.scene.machine.condition(self.scene.machine.player().weapon).unwrap_or(1.0)),
             prompt,
             health: [self.character.health, self.character.max_health],
             action_points: [self.scene.machine.action_points(), self.character.action_points],
@@ -2043,7 +2044,9 @@ impl App {
         let esm = &self.scene.contents;
         let world = esm.worldspace_by_editor_id(&self.opts.world.worldspace).map_or(0, |w| w.form_id);
         for s in &esm.stations {
-            if !self.hidden.contains(&s.form) && s.reaches(world, self.scene.here, at) {
+            // `SetBroadcastState` l'emporte sur l'état de départ de l'antenne.
+            let on_air = self.scene.machine.broadcasts(s.form).unwrap_or(!self.hidden.contains(&s.form));
+            if on_air && s.reaches(world, self.scene.here, at) {
                 self.menu.stations.push(s.form);
             } else if self.menu.radio.tuned == Some(s.form) {
                 self.menu.radio.tune(&mut self.audio, None);
@@ -2303,6 +2306,7 @@ impl App {
         self.menu.ask = None;
         self.menu.barter = None;
         self.menu.bench = None;
+        self.menu.mending = None;
         self.menu.hack = None;
         self.close_picking();
         self.doormen = Default::default();
@@ -2576,6 +2580,8 @@ impl App {
                 self.console.print(format!("{} : {value}.", game::character::SKILLS[rank].editor_id));
             }
             Cmd::Touche(code, seconds) => {
+                // Le nombre de lignes d'une liste n'est connu qu'une fois qu'elle est dessinée.
+                self.refresh_interface();
                 self.pressed.insert(code);
                 self.key_pressed(code, event_loop);
                 self.play_for(seconds);
@@ -3757,7 +3763,8 @@ impl App {
         // Un script peut réactiver plusieurs habitants d'un coup. Les remettre
         // en scène avant la prochaine interaction, même sans image entre les deux.
         if effects.iter().any(|effect| matches!(effect,
-            game::script::Effect::Shown { form, .. } if self.scene.machine.facts_of(*form).is_some()
+            game::script::Effect::Shown { form, .. } | game::script::Effect::Veiled(form)
+                if self.scene.machine.facts_of(*form).is_some()
         )) && let Some(renderer) = self.renderer.as_mut() {
             self.scene.sync_cast(renderer, self.dialogue.as_ref());
         }
@@ -3830,6 +3837,7 @@ impl App {
                 }
                 game::script::Effect::Rest { bed, asleep } => self.open_rest(bed, asleep),
                 game::script::Effect::Slept(hours) => self.slept(hours),
+                game::script::Effect::Repairs(merchant) => self.open_repair_services(merchant),
                 game::script::Effect::Bench(place) => self.open_bench(place),
                 game::script::Effect::PlayerControls(allowed) => {
                     self.controls_allowed = allowed;
@@ -3853,6 +3861,15 @@ impl App {
                     // quand `VCG01` passe à 80, à la porte quand elle passe à 110.
                     self.reconsider_all();
                 }
+                game::script::Effect::Veiled(_) => {}
+                game::script::Effect::Tune(station) => {
+                    let known = station.filter(|form| self.scene.contents.stations.iter().any(|s| s.form == *form));
+                    if known.is_some() == station.is_some() {
+                        self.menu.radio.tune(&mut self.audio, known);
+                    }
+                }
+                game::script::Effect::Flee(who) => self.hostiles.flights.force(who),
+                game::script::Effect::Thrust { who, from, force } => self.thrust(who, from, force),
                 game::script::Effect::Moved { form, at } => self.move_to(form, at),
                 game::script::Effect::Blast { base, at } => self.blast_from_script(base, at),
                 // Reconnu, pas appliqué. On ne le dit qu'une fois, sans quoi un script bavard
@@ -3976,7 +3993,7 @@ impl App {
         if self.menu.screen == Screen::Playing && self.level_key(code) {
             return;
         }
-        if self.menu.screen == Screen::Pipboy && self.voyage_key(code) {
+        if self.menu.screen == Screen::Pipboy && (self.mending_key(code) || self.voyage_key(code)) {
             return;
         }
         if self.pipboy_body_key(code) {
@@ -4056,7 +4073,7 @@ impl App {
                 // Depuis un écran de jeu, on revient au monde ; depuis le menu principal, il n'y
                 // a nulle part où revenir.
                 KeyCode::KeyR if self.menu.screen == Screen::Pipboy => {
-                    if self.menu.toggle_reputation() {
+                    if !self.open_mending() && self.menu.toggle_reputation() {
                         self.audio.play_interface("uipipboytab");
                     }
                 }
@@ -4899,7 +4916,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if self.menu.screen == Screen::Pipboy && state == ElementState::Pressed && !self.console.open
-                    && (self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
+                    && (self.menu.mending.is_some() || self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
                 {
                     if let Some(code) = self.pipboy_click() {
                         self.key_pressed(code, event_loop);
@@ -4978,7 +4995,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if !self.console.open && self.menu.scroll_page(-amount * 48.) { return; }
-                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.menu.barter.is_some() || self.menu.bench.is_some() || self.levelup.is_some()) && amount != 0.0 {
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.menu.barter.is_some() || self.menu.bench.is_some() || self.menu.mending.is_some() || self.levelup.is_some()) && amount != 0.0 {
                     let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
                     _ = self.level_key(code) || self.talk_key(code);
                     return;

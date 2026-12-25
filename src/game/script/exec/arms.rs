@@ -19,6 +19,9 @@ impl Machine {
     /// autre, et c'est ce que fait le jeu.
     pub fn equip_weapon(&mut self, weapon: u32) {
         self.unload();
+        if self.player.weapon != weapon {
+            self.pick_best(weapon);
+        }
         let before = std::mem::replace(&mut self.player.weapon, weapon);
         if before != weapon {
             self.note_item(Fate::Unequipped, before, self.player_form, 1);
@@ -39,8 +42,11 @@ impl Machine {
     /// sac.
     pub fn wear(&mut self, item: u32) -> bool {
         let Some(&(slots, _)) = self.armor_specs.get(&item) else { return false };
-        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 {
+        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 || !self.usable(item) {
             return false;
+        }
+        if !self.player.worn.contains(&item) {
+            self.pick_best(item);
         }
         let specs = &self.armor_specs;
         let mut worn = std::mem::take(&mut self.player.worn);
@@ -70,7 +76,7 @@ impl Machine {
 
     /// Le seuil de dégâts du joueur : la somme de ce qu'il porte, de ses aptitudes et des drogues.
     pub fn player_threshold(&self) -> f32 {
-        let worn: f32 = self.player.worn.iter().filter_map(|item| self.armor_specs.get(item)).map(|s| s.1).sum();
+        let worn: f32 = self.player.worn.iter().filter_map(|item| Some(self.armor_specs.get(item)?.1 * self.protection(*item))).sum();
         (worn + self.body.threshold).max(0.0)
     }
 
@@ -182,6 +188,11 @@ impl Machine {
         }
     }
 
+    /// Le même numéro, pour une arme et non pour qui la tient.
+    pub(super) fn weapon_kind_of(&self, weapon: u32) -> f32 {
+        self.weapon_specs.get(&weapon).map_or(1.0, |specs| f32::from(specs.0) + 1.0)
+    }
+
     /// Ce que le corps ajoute aux dégâts d'une arme de mêlée : la force pour une lame ou une masse,
     /// la compétence « Mains nues » pour un poing. C'est tout ce que font des poings vides, dont le
     /// record vaut zéro.
@@ -206,12 +217,6 @@ impl Machine {
             Func::GetWeaponAnimType => {
                 Value::Number(if player { self.weapon_kind(on) } else { 0.0 })
             }
-            // L'état de l'arme tenue, en pour cent. Le moteur n'use pas encore les armes : elles
-            // sont toutes neuves. Rendre 0, comme une fonction inconnue, ferait croire au script
-            // `VCGTutorialSCRIPT` que l'arme est cassée (`GetWeaponHealthPerc < 25`) : il
-            // ouvrirait le tutoriel de réparation dès le lit de Doc Mitchell, avant sa première
-            // phrase.
-            Func::GetWeaponHealthPerc => Value::Number(100.0),
             Func::GetEquipped => {
                 let item = form(0);
                 Value::of(match player {
@@ -285,7 +290,7 @@ mod tests {
         let contents = crate::formats::esm::EsmContents::default();
         let mut machine = Machine::load(&contents);
         let player = machine.player_form();
-        assert_eq!(machine.call_arms(Func::GetWeaponHealthPerc, player, &[]).number(), 100.0);
+        assert_eq!(machine.call_wear(Func::GetWeaponHealthPerc, player, &[]).number(), 100.0);
         let vocabulary = Vocabulary::default();
         assert_eq!(vocabulary.look_up("GetWeaponHealthPerc"), Some((Func::GetWeaponHealthPerc, Support::Kept)));
     }

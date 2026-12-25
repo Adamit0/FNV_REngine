@@ -189,6 +189,7 @@ impl App {
         let push = way.map(|v| v / far * force * strength * PUSH);
         self.avatar.shove(point, push);
         let mut lost = self.scene.machine.through_player_armor(damage * strength);
+        self.scene.machine.wear_armor((damage * strength - lost).max(0.0));
         if self.playback.is_some() {
             lost *= self.scene.contents.setting("fVATSPlayerDamageMult", 0.75);
         }

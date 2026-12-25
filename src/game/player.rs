@@ -158,11 +158,16 @@ pub struct Player {
     /// Il nage : l'eau le porte, et il va où il regarde.
     pub swimming: bool,
     drift: [f32; 3],
+    /// Ce qui le projette, à l'horizontale.
+    push: [f32; 2],
 }
+
+/// Ce que le sol retient par seconde de qui est projeté : il s'arrête en une demi-seconde.
+const SCRAPE: f32 = 6.0;
 
 impl Player {
     pub fn new(feet: [f32; 3], mode: Mode) -> Self {
-        Self { feet, vertical_speed: 0.0, on_ground: false, mode, swimming: false, drift: [0.0; 3] }
+        Self { feet, vertical_speed: 0.0, on_ground: false, mode, swimming: false, drift: [0.0; 3], push: [0.0; 2] }
     }
 
     /// Position de la caméra : les yeux, au-dessus des pieds.
@@ -208,6 +213,37 @@ impl Player {
         lift
     }
 
+    /// Le projette à cette vitesse, en unités par seconde.
+    pub fn throw(&mut self, velocity: [f32; 3]) {
+        self.push = [velocity[0], velocity[1]];
+        self.vertical_speed = self.vertical_speed.max(velocity[2]);
+        self.on_ground = false;
+    }
+
+    /// Le vol de qui est projeté, par petits pas : à 700 unités par seconde, une image de trop le ferait passer
+    /// de l'autre côté d'un mur. Ce que le mur lui prend est perdu.
+    fn fly(&mut self, solid: &CollisionWorld, dt: f32) {
+        let far = self.push[0].hypot(self.push[1]) * dt;
+        if far < 1e-3 {
+            return;
+        }
+        let steps = (far / (BODY_RADIUS * 0.5)).ceil();
+        let from = self.feet;
+        for _ in 0..steps as u32 {
+            for axis in 0..2 {
+                self.feet[axis] += self.push[axis] * dt / steps;
+            }
+            let held = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
+            (self.feet[0], self.feet[1]) = (held.position[0], held.position[1]);
+        }
+        let grip = if self.on_ground { (1.0 - SCRAPE * dt).max(0.0) } else { 1.0 };
+        for axis in 0..2 {
+            let gone = (self.feet[axis] - from[axis]) / dt;
+            // Un mur arrête, il ne renvoie pas.
+            self.push[axis] = if gone * self.push[axis] <= 0.0 { 0.0 } else { gone * grip };
+        }
+    }
+
     /// Avance la simulation d'un pas et renvoie la nouvelle position des yeux.
     ///
     /// `solid` est le décor qui l'arrête — murs, rochers, meubles. Il passe **après** le relief :
@@ -244,6 +280,7 @@ impl Player {
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
         self.feet[0] += (cos_yaw * input.forward + sin_yaw * input.right) * speed * dt;
         self.feet[1] += (sin_yaw * input.forward - cos_yaw * input.right) * speed * dt;
+        self.fly(solid, dt);
 
         match ground {
             Ground::Void => {
@@ -379,6 +416,22 @@ mod tests {
 
     /// Un saut doit culminer à peu près à la hauteur annoncée. La marge tient au pas de temps
     /// discret : le sommet tombe rarement pile sur une image.
+    /// Projeté, on s'arrête : ni glissade sans fin, ni arrêt net.
+    #[test]
+    fn a_thrown_player_flies_then_stops() {
+        let (mut player, movement, solid) = walker(0.0);
+        player.throw([400.0, 0.0, 140.0]);
+        let mut go = |frames: u32| {
+            for _ in 0..frames {
+                player.step(Ground::Terrain(0.0), &solid, 0.0, Input::default(), &movement, DT);
+            }
+            player.feet[0]
+        };
+        let landed = go(120);
+        assert!((60.0..500.0).contains(&landed), "{landed}");
+        assert!(go(60) - landed < 1.0);
+    }
+
     #[test]
     fn a_jump_reaches_about_its_nominal_height() {
         let (mut player, movement, solid) = walker(0.0);

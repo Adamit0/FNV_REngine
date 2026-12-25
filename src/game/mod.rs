@@ -27,6 +27,7 @@ pub mod hacking;
 pub mod hud;
 pub mod levelup;
 pub mod lockpick;
+pub mod mend;
 pub mod menu;
 pub mod movie;
 pub mod navigation;

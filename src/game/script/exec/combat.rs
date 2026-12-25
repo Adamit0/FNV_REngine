@@ -16,8 +16,12 @@ impl Damage {
     fn of(weapon: &crate::formats::esm::Weapon) -> Self {
         // Pour une automatique, le multiplicateur de l'arme est donné par seconde.
         let rate = if weapon.automatic && weapon.shots_per_second > 0. { weapon.shots_per_second } else { 1. };
+        // Le plugin donne les dégâts de la décharge entière (45 pour sept plombs du fusil de caravane) :
+        // chaque plomb n'en porte que sa part, et c'est à elle que s'oppose le seuil de la cible. Le bonus
+        // critique, lui, est déjà celui d'un plomb (6 pour ce même fusil).
+        let shares = weapon.projectiles.max(1) as f32;
         Self {
-            base: weapon.damage,
+            base: weapon.damage / shares,
             bonus: f32::from(weapon.critical_damage),
             multiplier: weapon.critical_multiplier / rate,
             on_hit: weapon.on_hit,
@@ -223,7 +227,7 @@ impl Machine {
         if target == attacker || !self.can_target(target) || self.max_health(target).is_none() {
             return 0.;
         }
-        let base = profile.base * self.weapon_skill_factor(weapon) + self.brawn(weapon);
+        let base = profile.base * self.weapon_skill_factor(weapon) * self.vigour(weapon) + self.brawn(weapon);
         let base = self.through_perks(super::point::WEAPON_DAMAGE, base, weapon, target) * force;
         if !base.is_finite() || base <= 0. {
             return 0.;
@@ -846,6 +850,14 @@ mod tests {
             );
             assert_eq!(m.player().xp, xp);
         }
+    }
+
+    #[test]
+    fn a_shell_shares_its_damage_between_its_pellets() {
+        let shell = crate::formats::esm::Weapon { damage: 45.0, critical_damage: 6, projectiles: 7, ..Default::default() };
+        let pellet = Damage::of(&shell);
+        assert!((pellet.base * 7.0 - 45.0).abs() < 1e-3);
+        assert_eq!(pellet.bonus, 6.0);
     }
 
     #[test]

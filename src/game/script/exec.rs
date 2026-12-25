@@ -44,12 +44,14 @@ mod summon;
 mod talk;
 mod things;
 mod wardrobe;
+pub mod wear;
 mod wreck;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;
+pub use wear::{mended, protection, vigour, worth};
 pub use wardrobe::Change;
 pub use talk::{Menu, Situation, Swing, actor_value_code};
 
@@ -167,6 +169,16 @@ pub enum Effect {
     Rest { bed: u32, asleep: bool },
     /// `ShowRecipeMenu` : les recettes de cet endroit (`RCCT`).
     Bench(u32),
+    /// `SetActorAlpha` : cette personne vient de disparaître, ou de reparaître.
+    Veiled(u32),
+    /// `PushActorAway` : `who` est projeté par ce qui se tient en `from`.
+    Thrust { who: u32, from: [f32; 3], force: f32 },
+    /// La radio du Pip-Boy se règle sur cette station, ou se tait.
+    Tune(Option<u32>),
+    /// Elle prend la fuite.
+    Flee(u32),
+    /// `ShowRepairMenu` : ce marchand remet en état ce que porte le joueur.
+    Repairs(u32),
     /// `SetPCSleepHours` : tant d'heures ont passé pendant le fondu au noir.
     Slept(u32),
     /// Les commandes du joueur à rendre ou à retirer.
@@ -275,6 +287,9 @@ pub struct PlayerState {
     pub reputation: HashMap<u32, (f32, f32)>,
     /// Ce que le joueur porte, par FormID d'objet.
     pub inventory: HashMap<u32, i32>,
+    /// L'état des exemplaires abîmés, de 0 à 1, celui dont on se sert d'abord ; voir `exec::wear`.
+    #[serde(default)]
+    pub wear: HashMap<u32, Vec<f32>>,
     /// Les notes ramassées, dans l'ordre.
     pub notes: Vec<u32>,
     pub controls_disabled: bool,
@@ -408,6 +423,9 @@ pub struct MachineSave {
     stagecraft: stagecraft::Stagecraft,
     #[serde(default)]
     calendar: calendar::Calendar,
+    /// L'état de ce que le joueur a déposé dans un coffre.
+    #[serde(default)]
+    stowed: HashMap<u32, HashMap<u32, Vec<f32>>>,
     #[serde(default)]
     wrecks: wreck::Wrecks,
     #[serde(default)]
@@ -447,6 +465,7 @@ pub struct Machine {
     ledger: ask::Ledger,
     stagecraft: stagecraft::Stagecraft,
     calendar: calendar::Calendar,
+    gear: wear::Gear,
     wrecks: wreck::Wrecks,
     wreck_kinds: Arc<HashMap<u32, esm::wreck::Wreck>>,
     wreck_sites: Arc<HashMap<u32, esm::wreck::Site>>,
@@ -607,6 +626,7 @@ impl Machine {
             ledger: Default::default(),
             stagecraft: Default::default(),
             calendar: Default::default(),
+            gear: wear::Gear::new(esm),
             wrecks: Default::default(),
             wreck_kinds: esm.wrecks.clone(),
             wreck_sites: esm.wreck_sites.clone(),
@@ -770,6 +790,7 @@ impl Machine {
             ledger: self.ledger.clone(),
             stagecraft: self.stagecraft.clone(),
             calendar: self.calendar.clone(),
+            stowed: self.gear.stowed.clone(),
             wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
@@ -790,6 +811,7 @@ impl Machine {
         self.ledger = saved.ledger;
         self.stagecraft = saved.stagecraft;
         self.calendar = saved.calendar;
+        self.gear.stowed = saved.stowed;
         self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
         self.things.restore(saved.things);
@@ -846,6 +868,12 @@ impl Machine {
     /// par la console ou ramassé par terre est vu des scripts exactement comme s'ils l'avaient
     /// donné eux-mêmes. Une ligne qui tombe à zéro disparaît, au lieu de rester affichée vide.
     pub fn give(&mut self, item: u32, count: i32) {
+        self.move_in_bag(item, count);
+    }
+
+    /// Le même. Rend l'état de ce qui est parti, pour ce qui s'use.
+    fn move_in_bag(&mut self, item: u32, count: i32) -> Vec<f32> {
+        let gone = self.part_with(item, -count);
         let held = self.player.inventory.entry(item).or_insert(0);
         *held = (*held + count).max(0);
         let left = *held;
@@ -858,6 +886,7 @@ impl Machine {
                 self.equip_weapon(0);
             }
         }
+        gone
     }
 
     /// Une note rejoint celles du joueur, une seule fois.
@@ -882,7 +911,9 @@ impl Machine {
             true => self.learn_note(item),
             false => {
                 self.carry_memory(form, item);
-                self.give(item, count.max(1))
+                self.give(item, count.max(1));
+                let state = self.gear.made.lying(form, item);
+                self.receive(item, count.max(1), |_| state);
             }
         }
         if let Some(state) = self.object_or_actor(form) {
@@ -1517,12 +1548,17 @@ impl Machine {
                 };
                 Value::Number(self.where_is(on).map_or(0.0, |p| p[index]))
             }
+            Func::GetWeaponHealthPerc | Func::SetWeaponHealthPerc | Func::ModWeaponHealthPerc => {
+                self.call_wear(func, on, &values)
+            }
             Func::IsPcSleeping | Func::WakeUpPc | Func::ShowSleepWaitMenu | Func::SetPcSleepHours => {
                 self.call_calendar(func, on, &values)
             }
             Func::EnterTrigger | Func::SetActorFullName | Func::SetPos | Func::SetAngle | Func::Rotate
             | Func::ForceWeather | Func::ReleaseWeather | Func::AutoSave | Func::EnableFastTravel
             | Func::AddItemHealthPercent | Func::RemoveAllTypedItems | Func::ResetInventory
+            | Func::SetActorAlpha | Func::PushActorAway | Func::SetBroadcastState | Func::PipBoyRadio
+            | Func::PipBoyRadioOff | Func::ForceTerminalBack | Func::ForceFlee | Func::ResetQuest
             | Func::SetPlayerTagSkill | Func::DispelAllSpells | Func::Dispel | Func::DamageObject => {
                 self.call_stagecraft(func, on, values, raw)
             }
@@ -1588,7 +1624,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu => {
+            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu | Func::ShowRepairMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {
@@ -1681,7 +1717,7 @@ impl Machine {
             }
 
             // --- Les armes : voir `arms`. ---
-            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc
+            Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped
             | Func::EquipItem | Func::UnequipItem => {
                 self.call_arms(func, on, values)
             }

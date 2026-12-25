@@ -621,6 +621,7 @@ impl App {
         if self.playback.is_some() {
             per_shot *= data.setting("fVATSPlayerDamageMult", 0.75);
         }
+        machine.wear_armor((attack.damage * kept - per_shot).max(0.0) * landed);
         let damage = per_shot * landed;
         for shot in 0..landed as u32 {
             if let Some(p) = part(shot) {

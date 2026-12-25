@@ -58,6 +58,17 @@ pub struct Line {
     pub weight: f32,
     /// Prix unitaire, en capsules.
     pub value: i32,
+    /// Son état, de 0 à 1, s'il s'use.
+    pub condition: Option<f32>,
+}
+
+impl Line {
+    /// Le même, dans cet état : usé, il vaut moins.
+    pub fn in_state(mut self, state: Option<f32>) -> Self {
+        self.value = (self.value as f32 * super::script::worth(state.unwrap_or(1.0))).round() as i32;
+        self.condition = state;
+        self
+    }
 }
 
 /// Une quête telle que l'onglet « Données » la montre.
@@ -93,6 +104,18 @@ impl Carried<'_> {
             .unwrap_or(0)
     }
 
+    fn condition(&self, item: u32) -> Option<f32> {
+        let states = self.player.wear.get(&item);
+        let first = || states.and_then(|states| states.first()).copied().unwrap_or(1.0);
+        self.contents.durability.health.contains_key(&item).then(first)
+    }
+
+    /// Le seuil de dégâts de ce qu'on a sur soi, dans l'état où c'est.
+    pub fn threshold(&self) -> f32 {
+        let worn = self.player.worn.iter();
+        worn.filter_map(|item| Some(self.contents.armors.get(item)?.threshold * super::script::protection(self.condition(*item).unwrap_or(1.0)))).sum()
+    }
+
     /// Le poids de tout ce qu'on porte.
     pub fn total_weight(&self) -> f32 {
         self.player
@@ -122,7 +145,8 @@ impl Carried<'_> {
                     count,
                     weight: item.map_or(0.0, |i| i.weight),
                     value: item.map_or(0, |i| i.value),
-                })
+                    condition: None,
+                }.in_state(self.condition(form)))
             })
             .collect();
         lines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.form.cmp(&b.form)));
@@ -214,6 +238,7 @@ pub(super) fn all_lines(contents: &EsmContents, bag: impl Iterator<Item = (u32, 
                 count,
                 weight: item.map_or(0.0, |i| i.weight),
                 value: item.map_or(0, |i| i.value),
+                condition: None,
             })
         })
         .collect();
@@ -229,20 +254,78 @@ pub(super) fn line_row(line: &Line) -> Row {
     }
 }
 
-/// La fiche de l'objet choisi (`item_stats_display.xml`) : son poids et sa valeur.
-///
-/// Les autres cartouches — dégâts, état, effets — attendent des données que le moteur ne lit pas
-/// encore : ils restent cachés.
-pub(super) fn item_card(tiles: &mut Tiles, info: TileId, chosen: Option<&Line>) {
+/// La fiche de l'objet choisi (`item_stats_display.xml`) : ce qu'il pèse et vaut, ce qu'il fait, son état.
+pub(super) fn item_card(tiles: &mut Tiles, info: TileId, esm: &EsmContents, chosen: Option<&Line>) {
     for card in tiles.children(info).to_vec() {
         tiles.set(card, "visible", false);
     }
-    for name in ["weightinfo", "valueinfo"] {
-        show(tiles, info, name, chosen.is_some());
+    let Some(line) = chosen else { return };
+    let mut fill = |name: &str, value: Value| {
+        show(tiles, info, name, true);
+        card(tiles, info, name, value);
+    };
+    fill("weightinfo", weight(line.weight).into());
+    fill("valueinfo", line.value.into());
+    let state = line.condition.unwrap_or(1.0);
+    if let Some(weapon) = esm.weapons.get(&line.form) {
+        let blow = weapon.damage * super::script::vigour(esm, weapon.anim_type <= 2, state);
+        let pace = if weapon.shots_per_second > 0.0 { weapon.shots_per_second } else { 1.0 };
+        fill("dpsinfo", ((blow * pace).round() as i32).into());
+        fill("daminfo", (blow.round() as i32).into());
+        if let Some(ammo) = esm.names.get(&weapon.ammo) {
+            fill("ammoinfo", "".into());
+            if let Some(tile) = tiles.find(info, "ammoinfo") {
+                tiles.set(tile, "_title", shorten(ammo));
+            }
+        }
+        // Le fichier superpose les dégâts à ceux par seconde, et laisse au code de les séparer.
+        if let Some(tile) = tiles.find(info, "daminfo") {
+            tiles.set(tile, "alpha", 255.0);
+            tiles.set(tile, "y", -tiles.num(info, "user1"));
+        }
+    } else if let Some(armor) = esm.armors.get(&line.form).filter(|armor| armor.threshold > 0.0) {
+        fill("damagethresholdinfo", ((armor.threshold * super::script::protection(state)).round() as i32).into());
+    } else if let Some(dose) = esm.magic.consumables.get(&line.form) {
+        let effects = effects_of(esm, &dose.doses);
+        if !effects.is_empty() {
+            fill("effectsinfo", effects.into());
+        }
     }
-    if let Some(line) = chosen {
-        card(tiles, info, "weightinfo", weight(line.weight));
-        card(tiles, info, "valueinfo", line.value);
+    if let (Some(state), Some(tile)) = (line.condition, tiles.find(info, "conditioninfo")) {
+        tiles.set(tile, "visible", true);
+        tiles.set(tile, "user5", state);
+        tiles.set(tile, "_value", "");
+        // Le repère de la jauge : aux trois quarts pour une arme, à la moitié pour une tenue.
+        tiles.set(tile, "user6", esm.weapons.contains_key(&line.form));
+    }
+}
+
+/// « Santé +20 (5 s), Radiations +4 » : ce que fait un remède ou un plat.
+fn effects_of(esm: &EsmContents, doses: &[crate::formats::esm::magic::Dose]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for dose in doses {
+        let Some(name) = esm.names.get(&dose.kind).filter(|name| !name.trim().is_empty()) else { continue };
+        let harms = esm.magic.kinds.get(&dose.kind).is_some_and(|kind| kind.harms);
+        let mut text = name.trim().to_owned();
+        if dose.magnitude > 0.0 {
+            text += &format!(" {}{:.0}", if harms { '-' } else { '+' }, dose.magnitude);
+        }
+        if dose.duration > 0.0 {
+            text += &format!(" ({:.0} s)", dose.duration);
+        }
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out.join(", ")
+}
+
+/// L'image d'un objet, dans la tuile que chaque écran lui réserve.
+pub(super) fn picture(tiles: &mut Tiles, tile: TileId, esm: &EsmContents, item: Option<u32>) {
+    let path = item.and_then(|item| esm.icons.get(&item));
+    tiles.set(tile, "visible", path.is_some());
+    if let Some(path) = path {
+        tiles.set(tile, "filename", path.as_str());
     }
 }
 
@@ -250,8 +333,7 @@ pub(super) fn item_card(tiles: &mut Tiles, info: TileId, chosen: Option<&Line>) 
 pub fn kind_label(esm: &EsmContents, kind: ItemKind) -> String {
     match kind {
         ItemKind::Weapon => esm.text("sInventoryWeapons", "Armes"),
-        // Le plugin français ne nomme pas cet onglet-là : aucun `GMST` ne porte « Apparel ».
-        ItemKind::Apparel => "Tenues",
+        ItemKind::Apparel => esm.text("sInventoryApparel", "Vêtements"),
         ItemKind::Aid => esm.text("sInventoryAid", "Aide"),
         ItemKind::Misc => esm.text("sInventoryMisc", "Divers"),
         ItemKind::Ammo => esm.text("sInventoryAmmoTab", "Mun."),
@@ -433,7 +515,8 @@ impl PipboyScreens {
                 }
                 1 => {
                     let page = self.items.as_ref()?;
-                    sub(page.tabs.as_ref(), tile).or_else(|| row(page.list.as_ref(), tile))
+                    let repair = (page.repair == Some(tile)).then_some(Hit::Key('R'));
+                    repair.or_else(|| sub(page.tabs.as_ref(), tile)).or_else(|| row(page.list.as_ref(), tile))
                 }
                 _ => {
                     let page = self.data.as_ref()?;
@@ -946,6 +1029,8 @@ struct ItemsPage {
     list: Option<List>,
     tabs: Option<Tabline>,
     info: Option<TileId>,
+    icon: Option<TileId>,
+    repair: Option<TileId>,
 }
 
 impl ItemsPage {
@@ -961,6 +1046,8 @@ impl ItemsPage {
             list: List::find(tiles, root, "im_inventorylist", "IM_InventoryListTemplate"),
             tabs: Tabline::find(tiles, root, "im_tabline"),
             info: tiles.find(root, "im_iteminforect"),
+            icon: tiles.find(root, "im_itemicon"),
+            repair: tiles.find(root, "im_repairbutton"),
         })
     }
 
@@ -971,7 +1058,7 @@ impl ItemsPage {
         let carried_weight = carried.map_or(0.0, |c| c.total_weight());
         card(tiles, root, "im_headline_playerwginfo", format!("{}/{}", carried_weight.round(), character.carry_weight.round()));
         card(tiles, root, "im_headline_playerhpinfo", format!("{}/{}", character.health.round(), character.max_health.round()));
-        card(tiles, root, "im_headline_playerdtinfo", "0");
+        card(tiles, root, "im_headline_playerdtinfo", carried.map_or(0.0, |c| c.threshold()).round());
         card(tiles, root, "im_headline_playercapsinfo", carried.map_or(0, |c| c.caps()));
 
         if let Some(tabs) = self.tabs.as_mut() {
@@ -1003,7 +1090,20 @@ impl ItemsPage {
         // La fiche de l'objet choisi : son poids et sa valeur, dans les cartouches du bas.
         let chosen = lines.get(selected);
         if let Some(info) = self.info {
-            item_card(tiles, info, chosen);
+            item_card(tiles, info, carried.map_or(esm, |c| c.contents), chosen);
+            // Ce qu'il reste de ses munitions dans le sac.
+            if let (Some(c), Some(line)) = (carried, chosen)
+                && let Some(weapon) = c.contents.weapons.get(&line.form).filter(|weapon| weapon.ammo != 0)
+            {
+                card(tiles, info, "ammoinfo", c.player.inventory.get(&weapon.ammo).copied().unwrap_or(0));
+            }
+        }
+        if let Some(icon) = self.icon {
+            picture(tiles, icon, carried.map_or(esm, |c| c.contents), chosen.map(|line| line.form));
+        }
+        // Rien à réparer sur ce qui est neuf.
+        if let Some(button) = self.repair {
+            tiles.set(button, "target", chosen.and_then(|line| line.condition).is_some_and(|state| state < 1.0));
         }
         lines.len()
     }

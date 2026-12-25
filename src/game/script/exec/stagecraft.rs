@@ -17,7 +17,20 @@ pub(super) struct Stagecraft {
     weather: u32,
     /// Les scripts interdisent le voyage rapide, ou la sauvegarde, ou l'attente.
     grounded: bool,
+    /// Ceux qu'un script a rendus invisibles : les taupes et les perceurs du DLC « Lonesome Road » attendent
+    /// ainsi sous terre.
+    veiled: HashSet<u32>,
+    /// Les émetteurs qu'un script a allumés ou coupés.
+    broadcasts: HashMap<u32, bool>,
+    /// Le terminal ouvert doit revenir à sa page d'avant.
+    #[serde(skip)]
+    step_back: bool,
 }
+
+/// En deçà, on ne voit plus personne.
+const UNSEEN: f32 = 0.05;
+/// La fatigue de qui est projeté : il lui faut trois secondes pour se relever.
+const FLOORED: f32 = -30.0;
 
 /// Le genre d'un record, tel que `RemoveAllTypedItems` le numérote. Les scripts du jeu n'emploient que ces
 /// cinq-là.
@@ -42,6 +55,20 @@ impl Machine {
     /// La météo qu'un script impose.
     pub fn forced_weather(&self) -> Option<u32> {
         Some(self.stagecraft.weather).filter(|&weather| weather != 0)
+    }
+
+    pub fn is_veiled(&self, form: u32) -> bool {
+        self.stagecraft.veiled.contains(&form)
+    }
+
+    /// Ce qu'un script a décidé d'un émetteur, s'il en a décidé.
+    pub fn broadcasts(&self, station: u32) -> Option<bool> {
+        self.stagecraft.broadcasts.get(&station).copied()
+    }
+
+    /// Le script de l'entrée choisie a-t-il demandé de revenir en arrière ? Ne le dit qu'une fois.
+    pub fn terminal_steps_back(&mut self) -> bool {
+        std::mem::take(&mut self.stagecraft.step_back)
     }
 
     /// Un script interdit-il de voyager d'un bond ?
@@ -96,6 +123,42 @@ impl Machine {
                 self.stagecraft.weather = 0;
                 self.effects.push(Effect::Weather);
             }
+            Func::SetActorAlpha if on != 0 && on != self.player_form => {
+                let changed = match num(0) < UNSEEN {
+                    true => self.stagecraft.veiled.insert(on),
+                    false => self.stagecraft.veiled.remove(&on),
+                };
+                if changed {
+                    self.effects.push(Effect::Veiled(on));
+                }
+            }
+            Func::SetActorAlpha => {}
+            Func::PushActorAway => {
+                let who = form(0);
+                if let Some(from) = self.where_is(on).filter(|_| who != 0 && who != on) {
+                    if who != self.player_form && !self.is_dead(who) && self.facts_of(who).is_some() {
+                        self.change_own(who, slumber::FATIGUE, slumber::Change::Force(FLOORED));
+                    }
+                    self.effects.push(Effect::Thrust { who, from, force: num(1) });
+                }
+            }
+            Func::SetBroadcastState => {
+                self.stagecraft.broadcasts.insert(on, num(0) != 0.0);
+            }
+            Func::PipBoyRadio => self.effects.push(Effect::Tune(Some(form(1)).filter(|&station| station != 0))),
+            Func::PipBoyRadioOff => self.effects.push(Effect::Tune(None)),
+            Func::ForceTerminalBack => self.stagecraft.step_back = true,
+            Func::ForceFlee => self.effects.push(Effect::Flee(on)),
+            // Ses étapes et ses objectifs s'effacent. Le jeu la laisse tourner, et ses variables avec : les
+            // scripts qui la relancent les remettent eux-mêmes à zéro.
+            Func::ResetQuest => {
+                if let Some(quest) = self.quests.get_mut(&form(0)) {
+                    (quest.completed, quest.failed, quest.stage) = (false, false, 0);
+                    quest.stages_done.clear();
+                    quest.objectives_displayed.clear();
+                    quest.objectives_completed.clear();
+                }
+            }
             Func::DamageObject => _ = self.damage_object(on, num(0)),
             Func::AutoSave => self.effects.push(Effect::Save),
             Func::EnableFastTravel => self.stagecraft.grounded = num(0) == 0.0,
@@ -118,8 +181,15 @@ impl Machine {
                     self.displace(on, at);
                 }
             }
-            // L'état de l'objet se perd : rien ne s'use ici. L'objet, lui, arrive.
-            Func::AddItemHealthPercent => return self.call_things(Func::AddItem, on, values, raw),
+            Func::AddItemHealthPercent => {
+                let (item, count) = (form(0), num(1).max(0.0) as i32);
+                self.call_things(Func::AddItem, on, values, raw);
+                let state = num(2).clamp(0.01, 1.0);
+                match on == self.player_form {
+                    true => self.receive(item, count, |_| state),
+                    false => self.leave_in(on, item, vec![state; count.min(100) as usize]),
+                }
+            }
             Func::RemoveAllTypedItems => self.take_kind(on, form(0), num(3) as u32, form(4)),
             Func::ResetInventory => self.forget_content(on),
             Func::SetPlayerTagSkill => {
@@ -186,6 +256,30 @@ mod tests {
         let zero = Value::Number(0.0);
         m.call_stagecraft(Func::RemoveAllTypedItems, me, &[Value::Ref(0), zero, zero, Value::Number(40.0), Value::Ref(0)], &[]);
         assert_eq!(m.player().inventory.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn the_buried_stay_out_of_sight_and_stations_fall_silent() {
+        let mut m = machine();
+        m.call_stagecraft(Func::SetActorAlpha, 7, &[Value::Number(0.0)], &[]);
+        m.call_stagecraft(Func::SetActorAlpha, 7, &[Value::Number(0.0)], &[]);
+        m.call_stagecraft(Func::SetBroadcastState, 8, &[Value::Number(0.0)], &[]);
+        assert!(m.is_veiled(7));
+        assert_eq!((m.broadcasts(8), m.broadcasts(9)), (Some(false), None));
+        assert_eq!(m.drain_effects().iter().filter(|e| matches!(e, Effect::Veiled(7))).count(), 1);
+        let saved = serde_json::to_string(&m.snapshot()).unwrap();
+        m.call_stagecraft(Func::SetActorAlpha, 7, &[Value::Number(1.0)], &[]);
+        assert!(!m.is_veiled(7));
+        m.restore(serde_json::from_str(&saved).unwrap());
+        assert!(m.is_veiled(7) && m.broadcasts(8) == Some(false));
+    }
+
+    #[test]
+    fn a_terminal_steps_back_once() {
+        let mut m = machine();
+        m.call_stagecraft(Func::ForceTerminalBack, 0, &[], &[]);
+        assert!(m.terminal_steps_back());
+        assert!(!m.terminal_steps_back());
     }
 
     #[test]

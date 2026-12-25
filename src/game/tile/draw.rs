@@ -287,7 +287,9 @@ impl Tiles {
         // au milieu d'une image de 64, perdent ainsi leur marge à toutes les tailles.
         let trimmed = [k.cropx, k.cropy].map(|axis| self.defines_id(id, axis).then(|| self.value(id, axis).num()));
         let (rect, uv) = match (trimmed, file, zoom) {
-            ([Some(x), Some(y)], Some(file), Some(zoom)) if zoom > 0.0 => window(position, size, file, zoom / 100.0, [x, y]),
+            ([x, y], Some(file), Some(zoom)) if zoom > 0.0 && (x.is_some() || y.is_some()) => {
+                window(position, size, file, zoom / 100.0, [x.unwrap_or(0.0), y.unwrap_or(0.0)])
+            }
             _ => image_geometry(position, size, file, zoom, tiled, crop)?,
         };
         if rect.width <= 0.0 || rect.height <= 0.0 {

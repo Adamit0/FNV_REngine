@@ -79,9 +79,17 @@ impl Exchange {
 
     /// Relit les deux colonnes. La sélection reste sur son rang : vider un coffre ligne à ligne ne
     /// demande que d'appuyer plusieurs fois.
-    pub fn refresh(&mut self, esm: &EsmContents, bag: impl Iterator<Item = (u32, i32)>, content: &BTreeMap<u32, i32>) {
+    ///
+    /// `state` donne l'état d'un objet selon le côté où il est.
+    pub fn refresh(
+        &mut self, esm: &EsmContents, bag: impl Iterator<Item = (u32, i32)>, content: &BTreeMap<u32, i32>,
+        state: &dyn Fn(usize, u32) -> Option<f32>,
+    ) {
         self.sides[0] = pipboy::all_lines(esm, bag);
         self.sides[1] = pipboy::all_lines(esm, content.iter().map(|(&item, &count)| (item, count)));
+        for (side, lines) in self.sides.iter_mut().enumerate() {
+            lines.iter_mut().for_each(|line| *line = line.clone().in_state(state(side, line.form)));
+        }
         for (side, lines) in self.sides.iter().enumerate() {
             self.selected[side] = self.selected[side].min(lines.len().saturating_sub(1));
         }
@@ -194,6 +202,7 @@ pub struct Panel {
     caps: Option<TileId>,
     arrow: Option<TileId>,
     data: Option<TileId>,
+    icon: Option<TileId>,
     take_all: TileId,
     exit: TileId,
     quantity: Option<Quantity>,
@@ -229,6 +238,7 @@ impl Panel {
             caps: tiles.find(root, "cm_items_capslabel"),
             arrow: tiles.find(root, "cm_arrowicon"),
             data: tiles.find(root, "cm_itemdata"),
+            icon: tiles.find(root, "cm_itemicon"),
             take_all: tiles.find(root, "cm_takeallbutton")?,
             exit: tiles.find(root, "cm_exitbutton")?,
             quantity: Quantity::build(tiles),
@@ -263,7 +273,10 @@ impl Panel {
             tiles.set(arrow, "user0", if exchange.side == 0 { 1.0 } else { 2.0 });
         }
         if let Some(data) = self.data {
-            pipboy::item_card(tiles, data, chosen);
+            pipboy::item_card(tiles, data, esm, chosen);
+        }
+        if let Some(icon) = self.icon {
+            pipboy::picture(tiles, icon, esm, chosen.map(|line| line.form));
         }
         let hot = tiles.draw(self.root, list, colors, Placement::default());
         if let (Some(amount), Some(quantity), Some(line)) = (exchange.amount, &self.quantity, chosen) {
@@ -348,7 +361,7 @@ mod tests {
     fn a_stack_asks_how_many_and_a_single_item_does_not() {
         let esm = contents();
         let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), None);
-        x.refresh(&esm, std::iter::empty(), &BTreeMap::from([(1, 2), (2, 30)]));
+        x.refresh(&esm, std::iter::empty(), &BTreeMap::from([(1, 2), (2, 30)]), &|_, _| None);
         assert_eq!(x.confirm(), Wish::Take { item: 1, count: 1 });
         x.step(1);
         assert_eq!(x.confirm(), Wish::Nothing);
@@ -368,11 +381,11 @@ mod tests {
     fn an_empty_side_hands_over_to_the_other() {
         let esm = contents();
         let mut x = Exchange::new(9, String::new(), Vec::new(), None);
-        x.refresh(&esm, [(3, 1), (1, 1)].into_iter(), &BTreeMap::new());
+        x.refresh(&esm, [(3, 1), (1, 1)].into_iter(), &BTreeMap::new(), &|_, _| None);
         assert_eq!(x.confirm(), Wish::Put { item: 3, count: 1 }, "rangés par nom");
         x.turn(1);
         assert_eq!(x.side, 0, "on ne passe pas sur une colonne vide");
-        x.refresh(&esm, [(3, 1)].into_iter(), &BTreeMap::from([(1, 1)]));
+        x.refresh(&esm, [(3, 1)].into_iter(), &BTreeMap::from([(1, 1)]), &|_, _| None);
         assert_eq!(x.click(RIGHT), Wish::Take { item: 1, count: 1 });
         x.hover(RIGHT + 5);
         assert_eq!(x.selected, [0, 0]);
@@ -389,7 +402,7 @@ mod tests {
         let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
         let mut panel = Panel::build(&mut tiles).unwrap();
         let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), None);
-        x.refresh(&esm, [(3, 1)].into_iter(), &BTreeMap::from([(1, 1), (2, 30)]));
+        x.refresh(&esm, [(3, 1)].into_iter(), &BTreeMap::from([(1, 1), (2, 30)]), &|_, _| None);
         let mut list = DrawList::default();
         panel.draw(&mut tiles, &mut list, &Default::default(), &esm, &x, 12);
         let shown = tiles.find(panel.lists[1].items[1], "listitemtext").unwrap();

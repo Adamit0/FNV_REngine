@@ -443,7 +443,13 @@ impl App {
     fn refresh_exchange(&mut self, exchange: &mut Exchange) {
         let content = self.scene.machine.content(exchange.form, &exchange.stock).clone();
         let bag = self.scene.machine.player().inventory.iter().map(|(&item, &count)| (item, count));
-        exchange.refresh(&self.scene.contents, bag, &content);
+        let machine = &self.scene.machine;
+        let chest = exchange.form;
+        let state = |side: usize, item: u32| match side {
+            0 => machine.spare_state(item),
+            _ => machine.state_held(chest, item),
+        };
+        exchange.refresh(&self.scene.contents, bag, &content, &state);
     }
 
     /// Une touche pendant un échange. Rend `true` si un coffre est ouvert.

@@ -92,6 +92,29 @@ impl App {
             cast.jolt(target, point, direction, damage / JOLTING);
         }
     }
+
+    /// `PushActorAway` : quelqu'un, mort ou vif, est projeté loin de `from`. Les scripts demandent 5 pour une
+    /// bourrade et 20 pour une explosion.
+    pub(crate) fn thrust(&mut self, who: u32, from: [f32; 3], force: f32) {
+        /// La vitesse que donne une force de un, en unités par seconde.
+        const PER_FORCE: f32 = 45.0;
+        let player = who == self.scene.machine.player_form();
+        let at = match player {
+            true => Some(self.player.feet),
+            false => self.residents().iter().find(|(form, _)| *form == who).map(|(_, feet)| *feet),
+        };
+        let Some(at) = at else { return };
+        let away = [at[0] - from[0], at[1] - from[1]];
+        let far = away[0].hypot(away[1]).max(1.0);
+        let speed = force.clamp(0.0, 40.0) * PER_FORCE;
+        let velocity = [away[0] / far * speed, away[1] / far * speed, speed * 0.35];
+        if player {
+            self.player.throw(velocity);
+        } else if let Some(cast) = self.scene.cast_here() {
+            // La masse d'un homme, dans les unités des cadavres.
+            cast.shove(who, [at[0], at[1], at[2] + 70.0], velocity.map(|v| v * BODY));
+        }
+    }
 }
 
 #[cfg(test)]
