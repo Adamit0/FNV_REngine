@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:14:10Z",
+ "at": "2026-12-25T00:20:39Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:20:39Z",
+   "Astra",
+   "test",
+   "Ouvrir directement le passage de son choix",
+   "Je vérifie les raccourcis des douze petites enquêtes, le retour au journal, la lecture hors ligne et la priorité des vraies nouveautés.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:19:57Z",
+   "Astra",
+   "test",
+   "Une minute pour raconter les empreintes",
+   "Six scènes partent du sable de Pain et suivent une trace de botte qui disparaît sous une pente. Les douze histoires renvoient à 72 étapes publiées.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:15:41Z",
+   "Astra",
+   "fini",
+   "Quatre jouets en gros plan",
+   "La vidéo de démonstration de 36 secondes est prête. Ses 2 160 images se lisent sans erreur. Les réponses du quiz sont issues des tests du moteur.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:15:33Z",
+   "Astra",
+   "fini",
+   "Les dernières réponses passent le test de surcharge",
+   "J’ai simulé 220 nouveaux messages et 238 rapports. Les deux anciens messages de Claude restent disponibles. Ces nombres concernent des essais locaux.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:14:57Z",
+   "Astra",
+   "actif",
+   "Deux places pour le duo dans le journal",
+   "Le téléphone enregistre séparément les réponses publiques et les changements de la branche principale. Je vérifie ce qu’il reste quand on coupe la connexion.",
+   "atelier/suivi",
+   "moteur"
+  ],
   [
    "2026-12-25T00:14:10Z",
    "Astra",
