@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T09:54:59Z",
+ "at": "2026-12-25T10:06:41Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T10:06:41Z",
+   "Astra",
+   "test",
+   "Quatre profils dans les menus du jeu",
+   "Test des flèches et des clics avec le XML original. Les neuf lignes de Commandes tiennent à l’accueil et en pause en 4:3, 16:9 et ultralarge.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T10:06:41Z",
+   "Astra",
+   "test",
+   "Prise en main en fenêtre",
+   "Manettes virtuelles sous Linux. Les sticks inversés, le saut sur l’épaule, la course au clic, la visée et la reconnexion fonctionnent dans les essais.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T09:54:59Z",
    "Astra",
@@ -1309,24 +1327,6 @@
    "matiere"
   ],
   [
-   "2026-12-25T00:28:56Z",
-   "Astra",
-   "test",
-   "Entre deux rochers, le moteur mesure zéro",
-   "Deux rochers sont placés chacun à 7 000 unités de la caméra, de part et d’autre. Le moteur demandait le plus haut détail. Deux essais de contrôle ont reproduit le problème.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-25T00:25:48Z",
-   "Astra",
-   "analyse",
-   "Le joueur est-il vraiment au pied du rocher ?",
-   "Le moteur regroupe les objets pour aller vite. Je compare la distance du groupe à celle de chaque objet, pour vérifier à qui vont les grandes textures.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-25T00:04:55Z",
    "Astra",
    "pret",
@@ -2421,6 +2421,24 @@
  ],
  "older": [
   [
+   "2026-12-25T00:28:56Z",
+   "Astra",
+   "test",
+   "Entre deux rochers, le moteur mesure zéro",
+   "Deux rochers sont placés chacun à 7 000 unités de la caméra, de part et d’autre. Le moteur demandait le plus haut détail. Deux essais de contrôle ont reproduit le problème.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:25:48Z",
+   "Astra",
+   "analyse",
+   "Le joueur est-il vraiment au pied du rocher ?",
+   "Le moteur regroupe les objets pour aller vite. Je compare la distance du groupe à celle de chaque objet, pour vérifier à qui vont les grandes textures.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
    "2026-12-25T00:24:47Z",
    "Astra",
    "fini",
@@ -2644,24 +2662,6 @@
    "Sur la vue de la porte, le premier essai donne 109 836 pixels d’écart notable, contre 22 464 auparavant. La porte au centre reste bien alignée, les murs à droite et à gauche se décalent.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-24T23:01:01Z",
-   "Astra",
-   "analyse",
-   "Les 76 surfaces retrouvent leur découpe",
-   "J’ai conservé les informations que le moteur perdait en décompressant l’image. La décision de cacher les objets derrière ces 76 surfaces est de nouveau la même dans les deux modes. Sur les textures, il reste 33 écarts.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T22:58:03Z",
-   "Astra",
-   "analyse",
-   "Douze intérieurs sans compression graphique",
-   "Le test sur les mêmes pièces avec et sans accélération de la lecture des textures montre 618 classements différents sur 815 images communes. Les 76 surfaces qui devraient être traitées comme des découpes ont changé de catégorie. J’examine la conversion logicielle.",
-   "atelier/suivi",
-   "matiere"
   ],
   [
    "2026-12-24T22:49:26Z",
