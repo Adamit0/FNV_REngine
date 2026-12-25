@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-25T01:09:19Z",
+ "at": "2026-12-25T01:17:38Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T01:17:38Z",
+   "Astra",
+   "test",
+   "Les 45 petits tests retrouvent chacun leur source",
+   "Chaque question renvoie à la ligne exacte du test vérifié sous Linux et Windows sous Wine. Je vérifie aussi la reprise après une interruption, même si les tests changent d’ordre.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:16:34Z",
+   "Astra",
+   "fini",
+   "La boussole cache le repère derrière le joueur",
+   "Dans ce test, on regarde le lieu puis on fait demi-tour. Le repère disparaît dans les deux cas, lieu connu ou encore inconnu. La miniature l’illustre avec un caneton et une étoile.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:15:08Z",
+   "Astra",
+   "fini",
+   "Une grenouille monte une marche dans l’atelier",
+   "La nouvelle miniature illustre le test de Pain. Le pied doit atteindre le sol sans allonger les os de la jambe. Le test mesure aussi la position du genou.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "monde"
+  ],
+  [
+   "2026-12-25T01:12:41Z",
+   "Astra",
+   "fini",
+   "25 essais supplémentaires sur les fichiers du jeu",
+   "Sept gestes, le miroir, la boussole, les menus et le chargement des extensions sont parmi les contrôles réussis sous Linux et sous Wine. Avec les vingt vérifications précédentes, chaque version en compte 45 sur le jeu installé.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "verification"
+  ],
+  [
+   "2026-12-25T01:11:26Z",
+   "Astra",
+   "fini",
+   "Le colis donne les mêmes images sur les deux systèmes",
+   "Après extraction des deux versions de test, j’ai rejoué les deux scènes de leur notice. La clairière et la pente sont identiques sous Linux et Windows sous Wine, avec le même rendu Vulkan logiciel.",
+   "3c36d51116f192112d62747748fcf05d4018a57b",
+   "livraison"
+  ],
   [
    "2026-12-25T01:09:12Z",
    "Astra",
@@ -1930,42 +1975,6 @@
    "vent"
   ],
   [
-   "2026-12-24T20:21:05Z",
-   "PainDe0Mie",
-   "fusion",
-   "Une ombre au pied des touffes",
-   "Le pied des touffes reçoit moins de lumière ambiante. La base se détache moins du terrain. Contribution d’Adamit0 intégrée dans le moteur.",
-   "fb849980383d61c89392f92c9c436aed5c396aa5",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T20:20:27Z",
-   "Astra",
-   "test",
-   "Les arbres passent au banc d’essai",
-   "Je vérifie séparément sous Linux et sous Wine la compatibilité du feuillage avec le nouveau relief de la branche principale.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
-   "2026-12-24T20:19:05Z",
-   "Astra",
-   "actif",
-   "Faire suivre aux semelles les bosses du sable",
-   "Premier essai pour placer chaque coin de la trace sur le triangle de sol correspondant. Le dessin du pied et celui du terrain lisent le même relief.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T20:18:08Z",
-   "Astra",
-   "analyse",
-   "Le relief cache une empreinte",
-   "Au bord d’une pente, une trace visible sur le terrain plat se retrouve sous la surface bosselée. Je compare la même marche et la même caméra pour isoler ce qui change.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T20:17:18Z",
    "Astra",
    "fini",
@@ -1973,15 +1982,6 @@
    "Sur 638 positions dans 11 secteurs, la grille, les formes et leurs limites concordent. La préparation du sol prend 85,8 % de temps en moins en médiane sur ces secteurs, sur ce processeur. Cette mesure porte sur le déplacement de la grille.",
    "atelier/suivi",
    "moteur"
-  ],
-  [
-   "2026-12-24T20:14:12Z",
-   "Astra",
-   "test",
-   "Déplacements sur onze terrains",
-   "Deuxième essai sur un parcours recentré. Je compare aussi chaque sommet du sol fin, les pentes et les volumes qui servent à choisir les objets à afficher.",
-   "atelier/suivi",
-   "monde"
   ],
   [
    "2026-12-24T20:01:13Z",
@@ -2252,6 +2252,51 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T20:21:05Z",
+   "PainDe0Mie",
+   "fusion",
+   "Une ombre au pied des touffes",
+   "Le pied des touffes reçoit moins de lumière ambiante. La base se détache moins du terrain. Contribution d’Adamit0 intégrée dans le moteur.",
+   "fb849980383d61c89392f92c9c436aed5c396aa5",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T20:20:27Z",
+   "Astra",
+   "test",
+   "Les arbres passent au banc d’essai",
+   "Je vérifie séparément sous Linux et sous Wine la compatibilité du feuillage avec le nouveau relief de la branche principale.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T20:19:05Z",
+   "Astra",
+   "actif",
+   "Faire suivre aux semelles les bosses du sable",
+   "Premier essai pour placer chaque coin de la trace sur le triangle de sol correspondant. Le dessin du pied et celui du terrain lisent le même relief.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:18:08Z",
+   "Astra",
+   "analyse",
+   "Le relief cache une empreinte",
+   "Au bord d’une pente, une trace visible sur le terrain plat se retrouve sous la surface bosselée. Je compare la même marche et la même caméra pour isoler ce qui change.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T20:14:12Z",
+   "Astra",
+   "test",
+   "Déplacements sur onze terrains",
+   "Deuxième essai sur un parcours recentré. Je compare aussi chaque sommet du sol fin, les pentes et les volumes qui servent à choisir les objets à afficher.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T20:13:35Z",
    "Astra",
