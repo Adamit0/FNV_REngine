@@ -22,6 +22,58 @@ Saisissez votre nom puis validez avec **Entrée**. Un champ vide conserve le nom
 le Reflectron pour l'apparence, la machine Vit-o-Matic pour le S.P.E.C.I.A.L., puis les
 compétences de prédilection et les traits.
 
+## Manettes Xbox et PlayStation
+
+Branchez une manette avant ou pendant la partie. Le moteur utilise la première
+reconnue par SDL2, en parallèle du clavier et de la souris. Si SDL2 manque,
+le jeu reste utilisable au clavier et à la souris.
+
+- **Windows x64**. Placez `SDL2.dll` à côté de `fnv_rengine.exe` dans
+  `target/release` pour `cargo run --release`. Prenez la DLL dans
+  [l’archive Windows x64 de SDL2](https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10-win32-x64.zip).
+- **Linux**. Installez la bibliothèque `libSDL2-2.0.so.0` de votre distribution
+  (`libsdl2-2.0-0` sous Debian). Vérifiez que votre session a accès à la manette.
+
+Dans **Options → Commandes**, choisissez **Tester la manette** et validez
+avec **A** ou **Croix**. La ligne affiche la famille détectée. Réglez
+**Vibrations** à zéro pour les couper, **Zone morte** si un stick dérive et
+**Sensibilité manette** pour la vitesse du regard. **Inverser Y** s’applique
+aussi au stick droit. Les choix sont enregistrés dans `Controls.ini`.
+
+| Action | Xbox | PlayStation |
+| --- | --- | --- |
+| Marcher et regarder | Sticks gauche et droit | Sticks gauche et droit |
+| Interagir ou valider | A | Croix |
+| Pip-Boy ou retour | B | Rond |
+| Dégainer ou recharger | X | Carré |
+| Sauter | Y | Triangle |
+| Viser ou parer | LT | L2 |
+| Attaquer | RT | R2 |
+| Courir | LB | L1 |
+| Ouvrir le V.A.T.S. | RB | R1 |
+| Se baisser | Clic du stick gauche | L3 |
+| Changer de vue | Clic du stick droit | R3 |
+| Attendre | Affichage | Partage ou clic du pavé tactile si reconnu |
+| Mettre en pause | Menu | Options |
+
+Dans les menus, utilisez la croix directionnelle ou le stick gauche.
+Pour le nom, **→** ajoute une lettre, **↑ ↓** la changent, **←** efface,
+**X / Carré** ajoute un espace et **Y / Triangle** change la casse.
+**RB / R1** termine une étape de création. Dans le Pip-Boy, **← →** change
+d’onglet, **LB / RB** ou **L1 / R1** de rubrique. Sur la carte, le stick
+droit déplace la vue, son clic la recentre et les gâchettes règlent le zoom.
+Dans le V.A.T.S., sélectionnez avec les directions, ajoutez avec **A / Croix**,
+annulez avec **B / Rond**, validez avec **X / Carré**. Pour crocheter,
+inclinez le stick gauche et tenez **RT / R2**.
+
+Les tirs et dégâts commandent les moteurs de vibration quand le pilote le
+permet. Les **gâchettes adaptatives** sont facultatives et désactivées au
+départ. Pour les essayer sur DualSense, privilégiez l’USB et la reconnaissance
+directe par SDL2. Si Steam Input présente une Xbox, la résistance est indisponible.
+L’essai dure moins d’une seconde. En jeu, la résistance augmente à la visée
+avec une arme à feu. Elle se relâche dans les menus et en quittant la
+fenêtre. Les vibrations utilisent le mode standard de SDL2.
+
 ## DLC
 
 Les DLC installés se chargent avec le jeu, sans option. `--sans-dlc` garde le jeu de base

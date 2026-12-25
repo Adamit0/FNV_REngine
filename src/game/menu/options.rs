@@ -3,7 +3,7 @@
 
 use super::{EsmContents, HotSpot, Rect, TileId, Tiles};
 use crate::audio::settings::{Volume, Volumes};
-use crate::game::controls::Mouse;
+use crate::game::controls;
 use crate::game::display::{TEXTURE_SIZES, Upscaler};
 use crate::game::pipboy::{List, Row};
 use crate::game::talk::MessageView;
@@ -54,7 +54,7 @@ impl Section {
                 Level(Volume::Speech),
                 Level(Volume::Footsteps),
             ],
-            Controls => &[Sensitivity, InvertY],
+            Controls => &[Sensitivity, InvertY, PadSpeed, DeadZone, Rumble, Adaptive, TestPad],
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
             Distance => &[Grass, Rays, Clouds, Relief],
@@ -69,6 +69,11 @@ enum Field {
     Level(Volume),
     Sensitivity,
     InvertY,
+    PadSpeed,
+    DeadZone,
+    Rumble,
+    Adaptive,
+    TestPad,
     Vsync,
     Limit,
     Scale,
@@ -91,7 +96,7 @@ enum Field {
 
 impl Field {
     fn gauge(self) -> bool {
-        matches!(self, Self::Level(_) | Self::Sensitivity)
+        matches!(self, Self::Level(_) | Self::Sensitivity | Self::PadSpeed | Self::DeadZone | Self::Rumble)
     }
 
     /// Le réglage d'ampleur que cette ligne tient.
@@ -112,6 +117,11 @@ impl Field {
             Self::Level(Volume::Footsteps) => ("sFootstepsVolume", "Pas"),
             Self::Sensitivity => ("sMouseSensitivity", "Sensibilité"),
             Self::InvertY => ("sInvertY", "Inverser Y"),
+            Self::PadSpeed => ("sPadSpeed", "Sensibilité manette"),
+            Self::DeadZone => ("sPadDeadZone", "Zone morte"),
+            Self::Rumble => ("sPadRumble", "Vibrations"),
+            Self::Adaptive => ("sPadAdaptiveTriggers", "Gâchettes adaptatives"),
+            Self::TestPad => ("sTestPad", "Tester la manette"),
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
@@ -184,7 +194,8 @@ pub enum Order {
 #[derive(Default)]
 pub struct Options {
     pub volumes: Volumes,
-    pub controls: Profile<Mouse>,
+    pub controls: Profile<controls::Controls>,
+    pub pad_name: Option<&'static str>,
     pub display: Profile<crate::game::display::Display>,
     pub(super) has_choices: bool,
     page: Page,
@@ -265,6 +276,10 @@ impl Options {
         self.page != Closed
     }
 
+    pub fn testing_pad(&self) -> bool {
+        matches!(self.field(self.selected), Some(Field::TestPad))
+    }
+
     pub fn editing(&self) -> bool {
         matches!(self.page, Edit(_))
     }
@@ -299,6 +314,9 @@ impl Options {
         let value = match self.field(i) {
             Some(Field::Level(volume)) => volume.value(self.volumes.current),
             Some(Field::Sensitivity) => self.controls.current.position(),
+            Some(Field::PadSpeed) => self.controls.current.pad.speed,
+            Some(Field::DeadZone) => self.controls.current.pad.dead_zone * 2.0,
+            Some(Field::Rumble) => self.controls.current.pad.rumble,
             _ => return 0,
         };
         (value * TICKS as f32).round() as usize
@@ -310,6 +328,8 @@ impl Options {
         let toggle = |value: bool| step.map_or(!value, |n| n > 0);
         match self.field(self.selected) {
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
+            Some(Field::TestPad) => {}
+            Some(Field::Adaptive) => self.controls.current.pad.adaptive = toggle(self.controls.current.pad.adaptive),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
             Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
             Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
@@ -372,6 +392,9 @@ impl Options {
                 match self.field(i) {
                     Some(Field::Level(volume)) => volume.set(&mut self.volumes.current, value),
                     Some(Field::Sensitivity) => self.controls.current.set_position(value),
+                    Some(Field::PadSpeed) => self.controls.current.pad.speed = value,
+                    Some(Field::DeadZone) => self.controls.current.pad.dead_zone = value * 0.5,
+                    Some(Field::Rumble) => self.controls.current.pad.rumble = value,
                     _ => return,
                 }
                 self.selected = i;
@@ -580,6 +603,7 @@ impl Panel {
             if let Some(value) = toggle {
                 // Garder les flèches au même endroit quand la valeur change.
                 let samples: &[&str] = match field {
+                    Field::TestPad => &["DualSense", "DualShock"],
                     Field::Limit => &[UNLIMITED, "360"],
                     Field::Scale => &["100 %", "85 %"],
                     Field::Textures => &TEXTURE_SIZES,
@@ -628,6 +652,10 @@ impl Panel {
             }
             for (name, hit) in [area, (left, Hit::Arrow(i, -1)), (right, Hit::Arrow(i, 1))] {
                 if let Some(id) = tiles.find(row, name) {
+                    if matches!(field, Field::TestPad) && matches!(hit, Hit::Arrow(..)) {
+                        tiles.set(id, "visible", false);
+                        continue;
+                    }
                     self.targets.insert(id, hit);
                 }
             }
@@ -757,9 +785,14 @@ impl Panel {
                             1
                         }
                     }
-                    item @ (Field::InvertY | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
+                    Field::TestPad => {
+                        tiles.set(row, "user0", state.pad_name.unwrap_or("Aucune"));
+                        1
+                    }
+                    item @ (Field::InvertY | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
+                            Field::Adaptive => state.controls.current.pad.adaptive,
                             Field::Windows => state.display.current.windows,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,

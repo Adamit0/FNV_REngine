@@ -98,7 +98,13 @@ impl App {
         const PUSH: [KeyCode; 6] = [
             KeyCode::KeyA, KeyCode::KeyD, KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::Space, KeyCode::KeyW,
         ];
-        let forcing = PUSH.iter().any(|key| self.pressed.contains(key));
+        let (pin, turn) = self.pad.lock();
+        if let (Some(angle), Some(picking)) = (pin, self.picking.as_mut())
+            && let Some(event) = picking.state.lean(angle * lockpick::REACH)
+        {
+            self.picking_event(event);
+        }
+        let forcing = turn || PUSH.iter().any(|key| self.pressed.contains(key));
         let Some(picking) = self.picking.as_mut() else { return };
         if let Some(event) = picking.state.advance(dt, forcing) {
             self.picking_event(event);

@@ -64,6 +64,10 @@ impl App {
 
     pub(crate) fn option_input(&mut self, input: Input) {
         let options = &mut self.menu.options;
+        if input == Input::Select && options.testing_pad() {
+            self.pad.test(options.controls.current.pad);
+            return;
+        }
         let previous = options.volumes.current;
         let mouse = options.controls.current;
         let display = options.display.current;

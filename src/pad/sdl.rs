@@ -1,0 +1,207 @@
+//! SDL2 traduit les manettes en boutons Xbox, quelle que soit la marque.
+//! winit reste seul responsable de la fenêtre et de la file d'événements.
+
+use super::{Sample, TriggerMode};
+use libloading::Library;
+use std::ffi::{c_int, c_void};
+use std::ptr;
+use std::time::{Duration, Instant};
+
+const GAMECONTROLLER: u32 = 0x2000;
+type Handle = *mut c_void;
+type State = unsafe extern "C" fn(c_int) -> c_int;
+type Rumble = unsafe extern "C" fn(Handle, u16, u16, u32) -> c_int;
+type Effect = unsafe extern "C" fn(Handle, *const c_void, c_int) -> c_int;
+
+pub(super) struct Driver {
+    device: Handle,
+    next_scan: Instant,
+    adaptive: bool,
+    pub name: &'static str,
+    resistance: TriggerMode,
+    vibrating: bool,
+    update: unsafe extern "C" fn(),
+    count: unsafe extern "C" fn() -> c_int,
+    mapped: State,
+    open: unsafe extern "C" fn(c_int) -> Handle,
+    attached: unsafe extern "C" fn(Handle) -> c_int,
+    close: unsafe extern "C" fn(Handle),
+    button: unsafe extern "C" fn(Handle, c_int) -> u8,
+    axis: unsafe extern "C" fn(Handle, c_int) -> i16,
+    kind: Option<unsafe extern "C" fn(Handle) -> c_int>,
+    vendor: Option<unsafe extern "C" fn(Handle) -> u16>,
+    rumble: Option<Rumble>,
+    effect: Option<Effect>,
+    quit: unsafe extern "C" fn(u32),
+    _library: Library,
+}
+
+impl Driver {
+    pub(super) fn load() -> Option<Self> {
+        // Sous Windows, ne jamais chercher la DLL dans le répertoire du jeu ou le PATH.
+        #[cfg(windows)]
+        let path = std::env::current_exe().ok()?.with_file_name("SDL2.dll");
+        #[cfg(not(windows))]
+        let path = "libSDL2-2.0.so.0";
+        // ABI SDL2 (SDL_gamecontroller.h). Tous les symboles obligatoires sont
+        // résolus avant l'initialisation et la bibliothèque survit à leur dernier appel.
+        unsafe {
+            #[cfg(windows)]
+            let lib: Library = libloading::os::windows::Library::load_with_flags(
+                path,
+                libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .ok()?
+            .into();
+            #[cfg(not(windows))]
+            let lib = Library::new(path).ok()?;
+            let ready = lib.get::<unsafe extern "C" fn()>(b"SDL_SetMainReady").ok()?;
+            let init = lib.get::<unsafe extern "C" fn(u32) -> c_int>(b"SDL_InitSubSystem").ok()?;
+            let events = lib.get::<State>(b"SDL_GameControllerEventState").ok()?;
+            let joysticks = lib.get::<State>(b"SDL_JoystickEventState").ok()?;
+            let update = *lib.get(b"SDL_GameControllerUpdate").ok()?;
+            let count = *lib.get(b"SDL_NumJoysticks").ok()?;
+            let mapped = *lib.get(b"SDL_IsGameController").ok()?;
+            let open = *lib.get(b"SDL_GameControllerOpen").ok()?;
+            let attached = *lib.get(b"SDL_GameControllerGetAttached").ok()?;
+            let close = *lib.get(b"SDL_GameControllerClose").ok()?;
+            let button = *lib.get(b"SDL_GameControllerGetButton").ok()?;
+            let axis = *lib.get(b"SDL_GameControllerGetAxis").ok()?;
+            let quit = *lib.get(b"SDL_QuitSubSystem").ok()?;
+            ready();
+            if init(GAMECONTROLLER) < 0 {
+                return None;
+            }
+            events(0);
+            joysticks(0);
+            Some(Self {
+                device: ptr::null_mut(),
+                next_scan: Instant::now(),
+                adaptive: false,
+                name: "Manette",
+                resistance: TriggerMode::Off,
+                vibrating: false,
+                update,
+                count,
+                mapped,
+                open,
+                attached,
+                close,
+                button,
+                axis,
+                quit,
+                kind: lib.get(b"SDL_GameControllerGetType").ok().map(|s| *s),
+                vendor: lib.get(b"SDL_GameControllerGetVendor").ok().map(|s| *s),
+                rumble: lib.get(b"SDL_GameControllerRumble").ok().map(|s| *s),
+                effect: lib.get(b"SDL_GameControllerSendEffect").ok().map(|s| *s),
+                _library: lib,
+            })
+        }
+    }
+
+    pub(super) fn read(&mut self) -> Option<Sample> {
+        if self.device.is_null() && Instant::now() < self.next_scan {
+            return None;
+        }
+        // Toutes les lectures s'effectuent sur le fil de la fenêtre, entre
+        // l'ouverture et la fermeture de la même manette.
+        unsafe {
+            (self.update)();
+            if self.device.is_null() {
+                self.next_scan = Instant::now() + Duration::from_millis(500);
+                for i in 0..(self.count)() {
+                    if (self.mapped)(i) == 0 {
+                        continue;
+                    }
+                    self.device = (self.open)(i);
+                    if !self.device.is_null() {
+                        // SDL_CONTROLLER_TYPE_PS5. Steam Input peut présenter une Xbox.
+                        let kind = self.kind.map(|f| f(self.device)).unwrap_or_default();
+                        self.adaptive = self.effect.is_some()
+                            && kind == 7
+                            && self.vendor.is_some_and(|f| f(self.device) == 0x054c); // Sony
+                        self.name = match kind {
+                            1 | 2 => "Xbox",
+                            3 | 4 => "DualShock",
+                            7 => "DualSense",
+                            _ => "Manette",
+                        };
+                        println!("[Manette] {} connectée.", self.name);
+                        break;
+                    }
+                }
+            }
+            if self.device.is_null() {
+                return None;
+            }
+            if (self.attached)(self.device) == 0 {
+                // Une manette retirée ne peut plus recevoir d'ordre de repos.
+                self.close_device();
+                return None;
+            }
+            let mut buttons = 0;
+            for i in 0..=20 {
+                if (self.button)(self.device, i) != 0 {
+                    buttons |= 1 << i;
+                }
+            }
+            Some(Sample { buttons, axes: std::array::from_fn(|i| (self.axis)(self.device, i as c_int)) })
+        }
+    }
+
+    pub(super) fn pulse(&mut self, low: u16, high: u16, ms: u32) {
+        if let Some(send) = self.rumble
+            && !self.device.is_null()
+        {
+            // SDL suit la durée. La pause, le changement d'écran et la perte
+            // de focus l'arrêtent aussi explicitement.
+            self.vibrating = unsafe { send(self.device, low, high, ms) } == 0 && ms > 0;
+        }
+    }
+
+    pub(super) fn triggers(&mut self, mode: TriggerMode) {
+        if self.device.is_null() || !self.adaptive || mode == self.resistance {
+            return;
+        }
+        let Some(send) = self.effect else { return };
+        let bytes = mode.packet();
+        // La taille et les deux décalages sont ceux de DS5EffectsState_t dans testgamecontroller.c.
+        if unsafe { send(self.device, bytes.as_ptr().cast(), bytes.len() as c_int) } == 0 {
+            self.resistance = mode;
+        } else {
+            // En cas de refus pendant la visée, effacer la résistance déjà installée.
+            if self.resistance != TriggerMode::Off {
+                let reset = TriggerMode::Off.packet();
+                unsafe { send(self.device, reset.as_ptr().cast(), reset.len() as c_int) };
+                self.resistance = TriggerMode::Off;
+            }
+            self.adaptive = false;
+            eprintln!("[Manette] Le pilote refuse l'effet des gâchettes.");
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        if self.vibrating {
+            self.pulse(0, 0, 0);
+        }
+        self.triggers(TriggerMode::Off);
+    }
+
+    fn close_device(&mut self) {
+        unsafe { (self.close)(self.device) };
+        self.device = ptr::null_mut();
+        self.resistance = TriggerMode::Off;
+        self.adaptive = false;
+        self.vibrating = false;
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if !self.device.is_null() {
+            self.stop();
+            self.close_device();
+        }
+        unsafe { (self.quit)(GAMECONTROLLER) }
+    }
+}

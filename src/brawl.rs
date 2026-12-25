@@ -139,7 +139,7 @@ impl App {
                 }
             }
             // On ne pare pas en frappant.
-            let goal = if self.sights.held && !self.striking() { 1.0 } else { 0.0 };
+            let goal = if (self.sights.held || self.pad.aiming()) && !self.striking() { 1.0 } else { 0.0 };
             self.brawl.guard += (goal - self.brawl.guard).clamp(-dt / RAISING, dt / RAISING);
         }
         self.viewmodel.guard(self.brawl.guard);
