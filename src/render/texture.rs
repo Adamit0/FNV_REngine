@@ -530,7 +530,18 @@ impl TextureManager {
     /// Oublie les textures dont le chemin satisfait `which` : ce qui les dessine encore les garde,
     /// et leur mémoire se libère avec lui.
     pub fn forget(&mut self, which: impl Fn(&str) -> bool) {
-        self.cache.retain(|key, _| !which(key));
+        // Le miroir compose une nouvelle peau à chaque retouche. Retirer seulement le
+        // groupe laissait chaque couleur dans le cache des vues, et dans le budget du décor.
+        for (key, _) in self.cache.extract_if(|key, _| which(key)) {
+            self.tints.remove(&key);
+            self.whole.remove(&key);
+            let MaterialKey { diffuse, threshold, .. } = MaterialKey::parse(&key);
+            if which(diffuse) {
+                self.diffuse_views.remove(&(diffuse.to_owned(), threshold));
+                self.sources.remove(diffuse);
+            }
+        }
+        self.sweep();
     }
 
     pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
@@ -1520,6 +1531,27 @@ mod tests {
         assert_eq!((w, h, pixels.len()), (4, 4, 8));
         assert_eq!(pixels.as_ptr(), first);
         assert_eq!(transfer(&image, w, h, pixels).as_ptr(), first);
+    }
+
+    #[test]
+    fn the_mirror_can_drop_one_skin_without_losing_the_next() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        let skin = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
+        let old = "visage:ff000001:peau.dds|tete_n.dds";
+        let next = "visage:ff000002:peau.dds|tete_n.dds";
+        let held = textures.insert_whole(&device, &queue, old, skin(3));
+        let visible = textures.insert_whole(&device, &queue, next, skin(8));
+        textures.forget(|path| crate::render::face::is_skin_of(0xff000001, path));
+        assert!(textures.get_whole(old).is_none());
+        assert!(textures.tint(old).is_none());
+        assert_eq!(textures.diffuse_views.len(), 1);
+        assert_eq!(textures.sources.len(), 1);
+        assert!(textures.sources.contains_key(material_paths(next).0));
+        assert!(textures.normal_views.contains_key("tete_n.dds"));
+        assert!(Arc::ptr_eq(&visible, &textures.get_whole(next).unwrap()));
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 
     #[test]
