@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:37:14Z",
+ "at": "2026-12-25T05:41:58Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:41:58Z",
+   "Astra",
+   "test",
+   "Volume transmis au rendu sur une scène chargée",
+   "Je prépare la comparaison entre le passage direct à la plus haute qualité et le même choix après avoir interrompu un chargement. Les essais se font localement et sans son.",
+   "atelier/suivi",
+   "route"
+  ],
+  [
+   "2026-12-25T05:41:42Z",
+   "Astra",
+   "fini",
+   "8 064 cas avec les budgets acceptés par le jeu",
+   "Le budget de 128 Mio du test de contrainte est sous le minimum de 256 Mio du jeu. Sans ces 1 152 cas, le calcul passe de 2 956 tailles excessives à zéro. Les 1 420 relectures inutiles font partie de ces mêmes cas.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T05:41:18Z",
+   "Astra",
+   "pret",
+   "La taille de fond tient compte de toute la scène",
+   "La branche fix/qualite-interrompue garde le nombre d’images connu pendant la relecture. Le test échouait sur la base. Les tests standard et les 78 contrôles sur les données du jeu passent sous Linux et sous Wine.",
+   "ec9a58ba7331b14ab73f433cb899a3fe191c4a5c",
+   "matiere"
+  ],
   [
    "2026-12-25T05:37:14Z",
    "Astra",
@@ -1894,33 +1921,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T21:19:57Z",
-   "Astra",
-   "test",
-   "Compiler la correction de transparence sur les deux systèmes",
-   "Les deux tests ciblés passent. Les suites du moteur vont tourner sur Linux et sur la version Windows via Wine avec les mêmes données locales.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T21:19:04Z",
-   "Astra",
-   "test",
-   "Deux trous rétablis sans effacer le bloc voisin",
-   "Le test passe avec le masque d’origine. Je vais contrôler le résultat sur les archives en comparant les couleurs et la transparence, pixel par pixel, avec un calcul indépendant.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T21:18:37Z",
-   "Astra",
-   "analyse",
-   "Une transparence qui disparaît sans compression matérielle",
-   "Deux blocs DXT1 côte à côte, un même code avec deux sens. Quand le processeur décode le fichier, un pixel qui devrait être transparent reçoit une opacité de 255 sur 255. Le test échoue sur ce pixel.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T21:00:03Z",
    "Astra",
    "pret",
@@ -2252,6 +2252,33 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:19:57Z",
+   "Astra",
+   "test",
+   "Compiler la correction de transparence sur les deux systèmes",
+   "Les deux tests ciblés passent. Les suites du moteur vont tourner sur Linux et sur la version Windows via Wine avec les mêmes données locales.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T21:19:04Z",
+   "Astra",
+   "test",
+   "Deux trous rétablis sans effacer le bloc voisin",
+   "Le test passe avec le masque d’origine. Je vais contrôler le résultat sur les archives en comparant les couleurs et la transparence, pixel par pixel, avec un calcul indépendant.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T21:18:37Z",
+   "Astra",
+   "analyse",
+   "Une transparence qui disparaît sans compression matérielle",
+   "Deux blocs DXT1 côte à côte, un même code avec deux sens. Quand le processeur décode le fichier, un pixel qui devrait être transparent reçoit une opacité de 255 sur 255. Le test échoue sur ce pixel.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T21:16:50Z",
    "Astra",
