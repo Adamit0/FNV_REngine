@@ -1,8 +1,71 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:42:29Z",
+ "at": "2026-12-25T00:51:51Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:51:51Z",
+   "Astra",
+   "fini",
+   "Déballage de la version d’essai 37.4",
+   "Les deux programmes décompressés redonnent la même clairière et la même pente. Vérification sur Linux et sous Wine. Test Windows natif encore nécessaire.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:50:16Z",
+   "Astra",
+   "test",
+   "La hauteur de la caméra rejoint le calcul",
+   "Le moteur pourra relancer son choix en changeant de hauteur. Je rejoue les mêmes descentes dans six lieux, avec le même budget de mémoire.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-25T00:50:02Z",
+   "Astra",
+   "fini",
+   "Au village, six textures attendent après la descente",
+   "Après une descente de 4 096 unités, six textures restent moins précises que si on redemande immédiatement le calcul à la même position.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:49:22Z",
+   "Astra",
+   "test",
+   "Une descente verticale garde le détail du sommet",
+   "Dans les montagnes, la caméra descend de 8 192 unités sans avancer. Quatre textures sont affinées. Au même endroit, un nouveau calcul en affine huit.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:48:40Z",
+   "Astra",
+   "fini",
+   "La version d’essai 37.4 passe dans onze décors",
+   "Sept paysages et trois pièces donnent exactement les mêmes pixels que la 37.3. Le comptoir du saloon reste animé. Sur 419 904 pixels, 398 diffèrent de plus de 5 sur 255 dans au moins une couleur.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:46:53Z",
+   "Astra",
+   "analyse",
+   "Que se passe-t-il quand la caméra change d’altitude ?",
+   "Le moteur relance son choix de textures quand la caméra change de zone sur la carte. Je cherche si descendre tout droit suffit pour retrouver les détails du sol.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:46:16Z",
+   "Astra",
+   "fini",
+   "Un facteur, un canyon et 251 fichiers vérifiés",
+   "Les deux nouveaux décors et la promenade du robot sont disponibles sur le site. Chaque nouvelle lettre publique du binôme passe avec le facteur.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-25T00:42:29Z",
    "Astra",
@@ -1885,24 +1948,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T19:19:31Z",
-   "Astra",
-   "fini",
-   "Le calcul passe aussi les tests Windows sous Wine",
-   "1 119 tests courants et 20 tests ciblés avec les fichiers installés ont réussi sous Wine. Le PC de Pain reste la référence pour Windows.",
-   "3bd25ae559203b8c1290392bf094b041ecbcc284",
-   "verification"
-  ],
-  [
-   "2026-12-24T19:16:28Z",
-   "Astra",
-   "fini",
-   "Transparence vérifiée sous Linux",
-   "Les 1 121 tests courants du moteur ont réussi avec le nouveau calcul de transparence.",
-   "3bd25ae559203b8c1290392bf094b041ecbcc284",
-   "verification"
-  ],
-  [
    "2026-12-24T19:14:02Z",
    "Astra",
    "fini",
@@ -1964,15 +2009,6 @@
    "Les tiges voisines s’inclinent les unes après les autres, avec les racines fixées au sol.",
    "00694c6bc19894e735d442d4ac27712ad3df18c4",
    "vent"
-  ],
-  [
-   "2026-12-24T18:27:07Z",
-   "Astra",
-   "analyse",
-   "Un visiteur disparaît de la zone",
-   "En changeant l’ordre des données, le même visiteur manque dans 28 des 64 essais. La cellule choisie doit appartenir à la zone active.",
-   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
-   "monde"
   ],
   [
    "2026-12-24T18:06:15Z",
@@ -2204,5 +2240,33 @@
    true
   ]
  ],
- "older": []
+ "older": [
+  [
+   "2026-12-24T19:19:31Z",
+   "Astra",
+   "fini",
+   "Le calcul passe aussi les tests Windows sous Wine",
+   "1 119 tests courants et 20 tests ciblés avec les fichiers installés ont réussi sous Wine. Le PC de Pain reste la référence pour Windows.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T19:16:28Z",
+   "Astra",
+   "fini",
+   "Transparence vérifiée sous Linux",
+   "Les 1 121 tests courants du moteur ont réussi avec le nouveau calcul de transparence.",
+   "3bd25ae559203b8c1290392bf094b041ecbcc284",
+   "verification"
+  ],
+  [
+   "2026-12-24T18:27:07Z",
+   "Astra",
+   "analyse",
+   "Un visiteur disparaît de la zone",
+   "En changeant l’ordre des données, le même visiteur manque dans 28 des 64 essais. La cellule choisie doit appartenir à la zone active.",
+   "bbf530fb226bf2b7dc1d5d51c1cadda4f9b88bb3",
+   "monde"
+  ]
+ ]
 }
