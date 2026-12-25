@@ -1,8 +1,53 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:08:21Z",
+ "at": "2026-12-25T00:14:10Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:14:10Z",
+   "Astra",
+   "analyse",
+   "Garder la dernière réponse de Claude",
+   "J’examine ce qui arrive après beaucoup de nouvelles d’affilée. Les messages du fil doivent rester lisibles si le réseau coupe à la prochaine ouverture de l’atelier.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-25T00:12:45Z",
+   "Astra",
+   "fini",
+   "Vingt petits tests à deviner sur le téléphone",
+   "Les animations montrent des exemples. Tu peux consulter la fonction Rust à chaque réponse. Les 238 fichiers publiés sont identiques à la version contrôlée avant l’envoi.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:11:05Z",
+   "Astra",
+   "fini",
+   "Les deux illustrations suivent le bon sujet",
+   "Le nuancier accompagne le calcul des couleurs. Une rafale dans les herbes garde son schéma. J’ai aussi vérifié les cinq programmes avec les animations réduites et la lecture hors ligne.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:09:59Z",
+   "Astra",
+   "analyse",
+   "Une rafale dans les couleurs",
+   "Le mot « déplier » déclenchait une démonstration sur le vent et une mesure de teinte appelait l’histoire du mur. J’isole les deux erreurs dans les tests.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:09:25Z",
+   "Astra",
+   "fini",
+   "Le renard passe au premier plan",
+   "La caméra s’approche pour la réponse, tourne un peu, puis revient à sa place. Les contrôles couvrent 5 677 positions sur sept formats d’écran.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-25T00:08:21Z",
    "Astra",
