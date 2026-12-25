@@ -30,11 +30,23 @@ pub(super) struct Ledger {
     /// Ceux que les scripts tiennent en alerte.
     alert: HashSet<u32>,
     /// Les compagnons du joueur.
-    teammates: HashSet<u32>,
+    pub(super) teammates: HashSet<u32>,
+    /// Ceux qui ne s'offusquent pas d'une balle perdue (`SetIgnoreFriendlyHits`).
+    #[serde(default)]
+    pub(super) forgiving: HashSet<u32>,
+    /// La façon de se battre qu'un script leur a donnée (`SetCombatStyle`).
+    #[serde(default)]
+    pub(super) manners: HashMap<u32, u32>,
     /// Qui ne peut pas mourir, par objet de base, quand un script en a décidé autrement que le plugin.
     essential: HashMap<u32, bool>,
+    /// De même pour une seule référence (`SetActorRefEssential`), qui passe devant.
+    #[serde(default)]
+    vital: HashMap<u32, bool>,
     /// Le paquet qu'un script impose à quelqu'un, jusqu'à ce qu'il l'ait achevé.
     orders: HashMap<u32, u32>,
+    /// La quête que le joueur a choisi de suivre, ou 0.
+    #[serde(default)]
+    tracked: u32,
     /// Les membres que les morts ont perdus.
     pub(super) maimed: HashMap<u32, super::maim::Wounds>,
 }
@@ -60,10 +72,9 @@ impl Machine {
     /// Ne peut-il pas mourir ? Le plugin le dit, sauf si l'histoire l'a changé : le Légat Lanius ne
     /// devient mortel qu'à la dernière bataille.
     pub(super) fn is_essential(&self, who: u32) -> bool {
-        self.ledger
-            .essential
-            .get(&self.base_of(who))
-            .copied()
+        let ledger = &self.ledger;
+        let told = ledger.vital.get(&who).or_else(|| ledger.essential.get(&self.base_of(who)));
+        told.copied()
             .unwrap_or_else(|| self.facts_of(who).is_some_and(|f| f.essential))
     }
 
@@ -72,11 +83,20 @@ impl Machine {
         self.ledger.restrained.contains(&who)
     }
 
+    #[cfg(test)]
+    pub(super) fn call_teammate(&mut self, who: u32, on: bool) {
+        self.call_ask(Func::SetPlayerTeammate, who, &[Value::of(on)], 0);
+    }
+
     pub fn is_teammate(&self, who: u32) -> bool {
         self.ledger.teammates.contains(&who)
     }
 
     /// Cette chose est-elle hors d'usage ? Un ascenseur ou un terminal détruit ne répond plus.
+    pub(super) fn break_down(&mut self, form: u32) {
+        self.ledger.destroyed.insert(form);
+    }
+
     pub fn is_destroyed(&self, form: u32) -> bool {
         self.ledger.destroyed.contains(&form)
     }
@@ -149,6 +169,15 @@ impl Machine {
                 || self.player.effects.iter().any(|e| e.is_from(kind, source)))
     }
 
+    /// La quête choisie au Pip-Boy ou imposée par un script, ou 0.
+    pub fn tracked(&self) -> u32 {
+        self.ledger.tracked
+    }
+
+    pub fn track(&mut self, quest: u32) {
+        self.ledger.tracked = quest;
+    }
+
     pub(super) fn call_ask(&mut self, func: Func, on: u32, values: &[Value], context_self: u32) -> Value {
         let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
         let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
@@ -159,6 +188,10 @@ impl Machine {
         };
         match func {
             Func::GetIsReference => Value::of(on != 0 && on == form(0)),
+            Func::ForceActiveQuest => {
+                self.effects.push(Effect::Follow(form(0)));
+                Value::ZERO
+            }
             Func::IsInCombat => Value::of(self.in_combat(on)),
             Func::GetCombatTarget => Value::Ref(self.combat_target(on).unwrap_or(0)),
             Func::GetInSameCell => Value::of(self.same_cell(on, form(0))),
@@ -168,7 +201,7 @@ impl Machine {
             Func::HasMagicEffect => Value::of(self.under_effect(on, Some(form(0)), None)),
             Func::IsSpellTarget => Value::of(self.under_effect(on, None, Some(form(0)))),
             Func::GetDestroyed => Value::of(self.is_destroyed(on)),
-            Func::GetDestructionStage => Value::Number(if self.is_destroyed(on) { 1.0 } else { 0.0 }),
+            Func::GetDestructionStage => Value::Number(self.destruction_stage(on)),
             Func::SetDestroyed => {
                 mark(&mut self.ledger.destroyed, num(0) != 0.0);
                 Value::ZERO
@@ -189,6 +222,20 @@ impl Machine {
                 // Sans argument, c'est oui.
                 mark(&mut self.ledger.teammates, values.is_empty() || num(0) != 0.0);
                 self.effects.push(Effect::Reconsider(on));
+                Value::ZERO
+            }
+            Func::SetIgnoreFriendlyHits => {
+                mark(&mut self.ledger.forgiving, values.is_empty() || num(0) != 0.0);
+                Value::ZERO
+            }
+            Func::SetCombatStyle => {
+                if form(0) != 0 && self.ledger.manners.insert(on, form(0)) != Some(form(0)) {
+                    self.effects.push(Effect::Restyled(on));
+                }
+                Value::ZERO
+            }
+            Func::OpenTeammateContainer => {
+                self.effects.push(Effect::Trade(on));
                 Value::ZERO
             }
             Func::GetTalkedToPC => Value::of(self.player.talked.contains(&on)),
@@ -218,6 +265,10 @@ impl Machine {
             Func::GetRestrained => Value::of(self.is_restrained(on)),
             Func::SetGhost => {
                 mark(&mut self.ledger.ghosts, num(0) != 0.0);
+                Value::ZERO
+            }
+            Func::SetActorRefEssential => {
+                self.ledger.vital.insert(on, num(0) != 0.0);
                 Value::ZERO
             }
             Func::SetEssential => {

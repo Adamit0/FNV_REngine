@@ -210,6 +210,8 @@ pub enum Cmd {
     /// l'ordre : `reflectron 0 2` ouvre l'ethnie et prend la troisième. `retour` revient aux
     /// catégories.
     Reflectron(Vec<usize>),
+    /// `script <ligne>` : exécuter une ligne de script du jeu, `SunnyREF.EquipItem ArmorLeather`.
+    Script(String),
     /// Vider le journal.
     Effacer,
     Quitter,
@@ -456,6 +458,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             None => Err("ao <0 à 4>, ao vue (occlusion seule), ao image.".into()),
         },
 
+        "script" => match line.split_once(char::is_whitespace) {
+            Some((_, code)) => Ok(Cmd::Script(code.trim().to_string())),
+            None => Err("script <ligne>, par exemple script SunnyREF.EquipItem ArmorLeather.".into()),
+        },
         "placeatme" | "appeler" => {
             let name = args.first().ok_or("placeatme <base> [combien] [distance], par nom ou par FormID.")?;
             let count = args.get(1).map_or(Ok(1), |n| n.parse()).map_err(|_| "Nombre attendu.")?;
@@ -725,6 +731,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
     ("culling [on|off]", "élimination hors champ"),
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
+    ("script <ligne>", "exécuter une ligne de script du jeu, comme dans sa console"),
     ("equipitem [objet]", "prendre une arme du sac en main ou enfiler une tenue ; seul, ranger l'arme"),
     ("tirer", "un coup de détente, comme un clic gauche"),
     ("viser", "porter l'arme à l'œil ou la baisser, comme le clic droit ; au corps à corps, lever la garde"),

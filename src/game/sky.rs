@@ -343,6 +343,16 @@ impl Sky {
         changed
     }
 
+    /// Prend la météo qu'un script impose, ou retrouve celle du climat. Rend `true` si elle change : ses
+    /// nuages sont alors à charger.
+    pub fn impose(&mut self, esm: &EsmContents, worldspace: u32, forced: Option<u32>) -> bool {
+        let wanted = forced.and_then(|form| esm.weathers.get(&form).cloned()).or_else(|| Self::over(esm, worldspace).1);
+        let name = |weather: &Option<Weather>| weather.as_ref().map(|w| w.editor_id.clone());
+        let changed = name(&wanted) != name(&self.weather);
+        self.weather = wanted;
+        changed
+    }
+
     /// Impose une heure, par exemple pour comparer deux captures au même instant.
     /// L'heure courante, dans `[0, 24)`.
     pub fn hour(&self) -> f32 {
@@ -511,16 +521,22 @@ impl Sky {
 
         // Le brouillard a deux réglages, un de jour et un de nuit ; on glisse de l'un à l'autre
         // avec la hauteur du soleil, comme le reste des couleurs.
-        let fog_range = (
-            lerp(weather.fog_night.0, weather.fog_day.0, daylight),
-            lerp(weather.fog_night.1, weather.fog_day.1, daylight),
-        );
+        // Une météo de tempête n'en donne parfois qu'un, l'autre à zéro : `HVDustStorm` noyait tout à midi.
+        let given = |fog: (f32, f32), other: (f32, f32)| if fog.1 > fog.0 { fog } else { other };
+        let (night, day) = (given(weather.fog_night, weather.fog_day), given(weather.fog_day, weather.fog_night));
+        let fog_range = (lerp(night.0, day.0, daylight), lerp(night.1, day.1, daylight));
+        // Ni de couleur de ciel : le jeu le montre à travers la poussière, c'est-à-dire de sa couleur.
+        let fog = self.blend(weather, sky_color::FOG);
+        let sky = |family: usize| {
+            let own = self.blend(weather, family);
+            if daylight > 0.0 && own == [0.0; 3] { fog } else { own }
+        };
 
         Atmosphere {
-            sky_upper: self.blend(weather, sky_color::SKY_UPPER),
-            sky_lower: self.blend(weather, sky_color::SKY_LOWER),
+            sky_upper: sky(sky_color::SKY_UPPER),
+            sky_lower: sky(sky_color::SKY_LOWER),
             horizon: self.blend(weather, sky_color::HORIZON),
-            fog: self.blend(weather, sky_color::FOG),
+            fog,
             ambient: self.blend(weather, sky_color::AMBIENT),
             sunlight: self.blend(weather, sky_color::SUNLIGHT),
             sunbeam: self.sunbeam(weather),

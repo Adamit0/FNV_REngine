@@ -77,7 +77,13 @@ impl App {
     /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
         let view = self.menu.pipboy_view();
-        if view.tab != 1 || !self.world_loaded {
+        if !self.world_loaded {
+            return false;
+        }
+        if view.tab == 2 && view.sub == crate::game::pipboy::QUESTS {
+            return self.pipboy_follow(view.row);
+        }
+        if view.tab != 1 {
             return false;
         }
         let kind = crate::formats::esm::ITEM_KINDS[view.sub.min(crate::formats::esm::ITEM_KINDS.len() - 1)];
@@ -88,6 +94,7 @@ impl App {
             contents: &self.scene.contents,
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
+            followed: None,
         };
         let Some(line) = carried.lines(kind).get(view.row).cloned() else { return false };
         if kind == ItemKind::Aid {
@@ -121,6 +128,21 @@ impl App {
             }
         }
         self.trigger = Trigger::default();
+        true
+    }
+
+    /// Entrée sur une quête du journal : c'est elle que le joueur suit. Une quête finie ne se suit plus.
+    fn pipboy_follow(&mut self, row: usize) -> bool {
+        let carried = crate::game::pipboy::Carried {
+            contents: &self.scene.contents,
+            player: self.scene.machine.player(),
+            quests: self.scene.machine.quests(),
+            followed: None,
+        };
+        let journal = carried.journal();
+        let Some(quest) = journal.get(row).filter(|quest| !quest.completed).map(|quest| quest.form) else { return false };
+        self.follow_quest(quest);
+        self.audio.play_interface("uimenuprevnext");
         true
     }
 
@@ -463,6 +485,9 @@ impl App {
 
     /// Ce coup touche un objet au bout de son chemin : il part, ou il se casse.
     pub(crate) fn knock_at(&mut self, struck: &Struck, eye: [f32; 3], way: [f32; 3], weapon: u32) {
+        if let Struck::Reference(_, distance) | Struck::Loose(_, distance) | Struck::Scenery(distance, ..) = *struck {
+            self.batter_at(std::array::from_fn(|k| eye[k] + way[k] * distance), weapon);
+        }
         if let Struck::Reference(_, distance) | Struck::Loose(_, distance) = *struck {
             self.knock(struck, std::array::from_fn(|k| eye[k] + way[k] * distance), way, weapon);
         }

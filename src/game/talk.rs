@@ -80,6 +80,7 @@ pub fn control_labels(esm: &crate::formats::esm::EsmContents, text: &str) -> Str
             "suactnquickload" => esm.text("sKBF9", "F9"),
             "suactnjump" | "skbspace" => esm.text("sKBSpace", "Space"),
             "suactnrun" => esm.text("sKBLShift", "Shift"),
+            "suactnvats" => esm.text("sKBV", "V"),
             "suactnuse" | "smouseleftbutton" => esm.text("sMouseLeftButton", "LMB"),
             "smouserightbutton" => esm.text("sMouseRightButton", "RMB"),
             "sdevicemouse" => esm.text(&key, "Mouse"),

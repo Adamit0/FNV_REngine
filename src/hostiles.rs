@@ -23,6 +23,7 @@ use crate::formats::esm::{EsmContents, impact::FLESH, combat_style::{self, Allow
 use crate::flight::Nerve;
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
+use crate::game::script::Change;
 use crate::tactics::Reach;
 use std::collections::{HashMap, HashSet};
 
@@ -126,10 +127,18 @@ struct Blow {
 
 impl Hostiles {
     /// Ce que cet habitant a pour se battre ; `holds` dit si son corps sait tenir telle arme.
-    fn attack(&mut self, contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool) -> &Attack {
+    fn attack(
+        &mut self, contents: &EsmContents, reference: u32, change: Option<&Change>, manner: Option<u32>, holds: impl Fn(Stance) -> bool,
+    ) -> &Attack {
         let dry = &self.magazines.dry;
         let has_ammo = |weapon| !dry.contains(&(reference, weapon));
-        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, holds, has_ammo))
+        self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, change, manner, holds, has_ammo))
+    }
+
+    /// Il n'a plus les mêmes armes : il choisira de nouveau.
+    pub(crate) fn rearm(&mut self, reference: u32) {
+        self.attacks.remove(&reference);
+        self.drawn.remove(&reference);
     }
 }
 
@@ -162,19 +171,9 @@ impl App {
             }
         }
         // Un objectif peut être un habitant mobile, une porte ou un objet.
-        let mut best = f32::INFINITY;
-        for form in self.reminders.targets(&self.scene.contents) {
-            if self.hidden.contains(&form) || !machine.is_present(form) { continue; }
-            let position = residents.iter().find(|r| r.0 == form).map(|r| r.1)
-                .or_else(|| self.scene.reachables().get(form).map(|r| r.position))
-                .or_else(|| self.hud_events.objective_position(self.scene.here, form));
-            if let Some(p) = position {
-                let d = flat(p, origin);
-                if d < best {
-                    markers.objective(bearing(p));
-                    best = d;
-                }
-            }
+        self.update_guide(residents);
+        for mark in self.guide.goals.iter().filter_map(|goal| goal.mark) {
+            markers.objective(bearing(mark));
         }
         self.hud_events.markers = markers;
         self.hud_events.aimed = target;
@@ -190,9 +189,9 @@ impl App {
         let (form, left) = self.hud_events.target?;
         let machine = &self.scene.machine;
         if self.hidden.contains(&form) || !machine.can_target(form) { return None; }
-        let name = self.scene.contents.names.get(&machine.base_of(form))?;
+        let name = machine.known_as(form)?;
         Some(crate::game::hud::Enemy {
-            name: name.clone(),
+            name: name.to_string(),
             health: machine.health_fraction(form),
             aimed: self.hud_events.aimed == Some(form),
             alpha: (left * 2.).min(1.),
@@ -483,9 +482,11 @@ impl App {
 
     fn attack_by(&mut self, actor: u32) -> Attack {
         let contents = self.scene.contents.clone();
+        let change = self.scene.machine.change_of(actor).cloned();
+        let manner = self.scene.machine.manner_of(actor);
         let cast = self.scene.cast_here();
         let holds = |stance| cast.as_ref().is_some_and(|cast| cast.can_hold(actor, stance));
-        self.hostiles.attack(&contents, actor, holds).clone()
+        self.hostiles.attack(&contents, actor, change.as_ref(), manner, holds).clone()
     }
 
     /// Fait sortir son arme à `actor`, s'il ne la tient pas déjà. Rend le temps qu'il lui faut
@@ -654,11 +655,12 @@ fn in_field(at: [f32; 3], yaw: f32, point: [f32; 3]) -> bool {
 /// prend que l'arme incorporée à son corps, ou celle qu'elle sait tenir (`holds`). Personne ne garde en
 /// main une arme sans munitions (`has_ammo`).
 fn attack_of(
-    contents: &EsmContents, reference: u32, holds: impl Fn(Stance) -> bool, has_ammo: impl Fn(u32) -> bool,
+    contents: &EsmContents, reference: u32, change: Option<&Change>, manner: Option<u32>, holds: impl Fn(Stance) -> bool,
+    has_ammo: impl Fn(u32) -> bool,
 ) -> Attack {
     let actor = contents.bases.get(&reference).and_then(|&base| contents.resolved_actor(base));
     let name = actor.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{reference:08X}"));
-    let style = actor.as_ref().map_or(0, |a| a.combat_style);
+    let style = manner.unwrap_or_else(|| actor.as_ref().map_or(0, |a| a.combat_style));
     let style = contents.combat_styles.get(&style).or_else(|| contents.combat_styles.get(&combat_style::DEFAULT));
     let style = style.copied().unwrap_or_default();
     let bare = |damage: f32, name: String| Attack {
@@ -672,10 +674,12 @@ fn attack_of(
     };
     // Les armes de l'inventaire, déroulées comme les vêtements : une arme à feu d'abord, sinon
     // une arme blanche. Grenades et mines restent dans la poche.
-    let weapons: Vec<u32> = actor
-        .inventory
-        .iter()
-        .flat_map(|&item| contents.unroll_item(item, reference))
+    // Ce qu'un script lui a donné s'y ajoute, et ce qu'il a perdu ne compte plus.
+    let plain = Change::default();
+    let change = change.unwrap_or(&plain);
+    let own = actor.inventory.iter().filter(|_| !change.bare).flat_map(|&item| contents.unroll_item(item, reference));
+    let own = own.filter(|item| !change.off.contains(item));
+    let weapons: Vec<u32> = change.on.iter().chain(&change.given).copied().chain(own)
         .filter(|&item| has_ammo(item))
         .filter(|item| contents.weapons.get(item).is_some_and(|w| {
             !actor.creature || w.embedded || holds(Stance::of_weapon(w.anim_type))
@@ -690,7 +694,9 @@ fn attack_of(
         Allowed::Melee => weapons.iter().find(blade).or_else(|| weapons.iter().find(gun)),
         _ => weapons.iter().find(gun).or_else(|| weapons.iter().find(blade)),
     };
-    let Some(&form) = chosen else { return bare(natural, name) };
+    // Celle qu'on lui a mise en main l'emporte sur les autres.
+    let imposed = weapons.iter().find(|weapon| change.on.contains(weapon));
+    let Some(&form) = imposed.or(chosen) else { return bare(natural, name) };
     let weapon = &contents.weapons[&form];
     let ranged = gun(&&form);
     let reach = match ranged {
@@ -773,7 +779,7 @@ mod tests {
         contents.bases.insert(0x10, 0x20);
         let stats = ActorStats { base_health: 20, attack_damage: 5, ..Default::default() };
         contents.actors.insert(0x20, Actor { creature: true, stats: Some(stats), name: "Gecko".into(), ..Default::default() });
-        let attack = attack_of(&contents, 0x10, |_| false, |_| true);
+        let attack = attack_of(&contents, 0x10, None, None, |_| false, |_| true);
         assert_eq!((attack.weapon, attack.damage, attack.reach, attack.ranged), (0, 5.0, REACH, false));
     }
 
@@ -784,12 +790,18 @@ mod tests {
         contents.actors.insert(0x20, Actor { inventory: vec![0x30, 0x31], name: "Sunny".into(), ..Default::default() });
         contents.weapons.insert(0x30, Weapon { anim_type: 1, damage: 10.0, ..Default::default() });
         contents.weapons.insert(0x31, Weapon { anim_type: 5, damage: 18.0, shots_per_second: 2.0, max_range: 9_000.0, ..Default::default() });
-        let attack = attack_of(&contents, 0x10, |_| false, |_| true);
+        let attack = attack_of(&contents, 0x10, None, None, |_| false, |_| true);
         assert_eq!(attack.weapon, 0x31, "le fusil passe avant le couteau");
         assert_eq!((attack.damage, attack.reach, attack.interval), (18.0, 4_000.0, AIMING));
         assert!(attack.ranged);
         // À court de balles, il lui reste son couteau.
-        assert_eq!(attack_of(&contents, 0x10, |_| false, |weapon| weapon != 0x31).weapon, 0x30);
+        assert_eq!(attack_of(&contents, 0x10, None, None, |_| false, |weapon| weapon != 0x31).weapon, 0x30);
+        // Un script lui met le couteau en main, ou lui prend son fusil.
+        let armed = |change| attack_of(&contents, 0x10, Some(&change), None, |_| false, |_| true).weapon;
+        assert_eq!(armed(Change { on: vec![0x30], ..Default::default() }), 0x30);
+        assert_eq!(armed(Change { off: vec![0x31], ..Default::default() }), 0x30);
+        assert_eq!(armed(Change { bare: true, ..Default::default() }), 0);
+        assert_eq!(armed(Change { bare: true, given: vec![0x31], ..Default::default() }), 0x31);
     }
 
     #[test]

@@ -84,6 +84,10 @@ pub struct ActorFacts {
     pub(super) confidence: u8,
     /// Le seuil de dégâts de ce qu'il porte, voir `EsmContents::worn_threshold`.
     pub(super) threshold: f32,
+    /// Son inventaire, listes comprises, et ce qu'il y a de tenues et d'armes, une fois tiré au sort.
+    pub(super) inventory: Vec<u32>,
+    pub(super) closet: Vec<u32>,
+    pub(super) weapons: Vec<u32>,
 }
 
 /// L'état propre au dialogue et aux personnages.
@@ -120,6 +124,8 @@ pub(in super::super) struct Talk {
     pub(super) packages: HashMap<u32, u32>,
     /// Qui se tient dans quel volume, pour distinguer l'entrée du séjour.
     inside: HashSet<(u32, u32)>,
+    /// Les lieux que le joueur a portés sur sa carte.
+    charted: HashSet<u32>,
     /// Les numéros de condition non tenus, déjà signalés.
     announced: HashSet<u16>,
 }
@@ -145,6 +151,9 @@ impl Talk {
             .filter_map(|&base| {
                 let actor = esm.resolved_actor(base)?;
                 let threshold = esm.worn_threshold(&actor, base);
+                let closet = esm.closet(&actor, base);
+                let unrolled = actor.inventory.iter().flat_map(|&item| esm.unroll_item(item, base));
+                let weapons = unrolled.filter(|item| esm.weapons.contains_key(item)).collect();
                 Some((
                     base,
                     ActorFacts {
@@ -163,6 +172,9 @@ impl Talk {
                         assistance: actor.assistance,
                         confidence: actor.confidence,
                         threshold,
+                        inventory: actor.inventory,
+                        closet,
+                        weapons,
                     },
                 ))
             })
@@ -477,6 +489,27 @@ impl Machine {
         self.run_fragment(&steps, speaker);
     }
 
+    /// Ce que le joueur connaît de la carte.
+    pub fn chart(&mut self, known: &HashSet<u32>) {
+        if self.talk.charted.len() != known.len() {
+            self.talk.charted = known.clone();
+        }
+    }
+
+    /// Lance une ligne de script tapée à la console, comme le jeu d'origine : `ArcadeREF.EquipItem X`.
+    pub fn run_line(&mut self, esm: &EsmContents, line: &str) -> Result<(), String> {
+        let body = parse::parse_fragment(line).map_err(|e| format!("{e:?}"))?;
+        let mut linker = Linker::new(esm).resume(&self.global_names);
+        let steps = linker.link_fragment(&body, &[]);
+        let more = linker.globals().into_iter().skip(self.global_names.len());
+        for (name, value) in more.collect::<Vec<_>>() {
+            self.global_names.push(name);
+            self.globals.push(value);
+        }
+        self.run_fragment(&steps, self.player_form);
+        Ok(())
+    }
+
     /// Lance le code d'une entrée de terminal, au nom du terminal `on`.
     pub fn run_terminal(&mut self, terminal: u32, rank: usize, on: u32) {
         let Some(steps) = self.talk.terminal_scripts.get(&(terminal, rank)).cloned() else { return };
@@ -703,7 +736,7 @@ impl Machine {
         self.fire_filtered(speaker, Event::SayToDone, topic);
     }
 
-    fn fire_filtered(&mut self, form: u32, event: Event, who: u32) -> bool {
+    pub(super) fn fire_filtered(&mut self, form: u32, event: Event, who: u32) -> bool {
         self.fire_matching(form, event, who, who)
     }
 
@@ -890,6 +923,7 @@ impl Machine {
             91 => of(self.in_combat(who)),
             // GetDestroyed, GetRestrained, GetPlayerTeammate.
             203 => of(self.is_destroyed(who)),
+            471 => self.destruction_stage(who),
             244 => of(self.is_restrained(who)),
             454 => of(self.is_teammate(who)),
             // HasMagicEffect, IsSpellTarget.
@@ -900,6 +934,10 @@ impl Machine {
             460 => of(self.faction_relation(who, self.player_form) == 1.0),
             // GetLocked, GetLockLevel.
             5 => of(self.lock_of(who).is_some()),
+            // GetPos, dont l'argument est la lettre de l'axe.
+            6 => self.where_is(who).and_then(|at| at.get(a.wrapping_sub(u32::from(b'X')) as usize).copied()).unwrap_or(0.0),
+            // GetMapMarkerVisible : 2, on peut s'y rendre.
+            492 => if self.talk.charted.contains(&who) { 2.0 } else { 0.0 },
             65 => self.lock_of(who).map_or(0.0, |lock| f32::from(lock.level)),
             // Exists : la référence est là.
             415 => of(self.is_present(who)),

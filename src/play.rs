@@ -184,6 +184,7 @@ impl App {
             || self.menu.terminal.is_some()
             || self.menu.exchange.is_some()
             || self.menu.barter.is_some()
+            || self.menu.wheel.is_some()
             || self.menu.hack.is_some()
             || self.picking.is_some()
             || self.name_entry.is_some()
@@ -259,6 +260,7 @@ impl App {
                 }
             }
             Effect::Resume(form) => self.use_default(form),
+            Effect::Trade(who) => self.trade_with(who),
             Effect::Open(menu) => self.open_menu(menu),
             Effect::Barter { merchant, favour } => self.open_barter(merchant, favour as f32),
             Effect::Gesture { who, idle } => {
@@ -845,6 +847,7 @@ impl App {
         let contents = self.scene.contents.clone();
         let was_open = self.talk_menu_open();
         if let Some(dialogue) = self.dialogue.as_mut() {
+            dialogue.break_for_combat(&mut self.scene.machine);
             dialogue.update(dt, &contents, &mut self.scene.machine, &vfs);
             // Une capture n'a personne pour choisir : la première réponse, tant que la scène du
             // réveil se joue. Une conversation ouverte à la console reste affichée.
@@ -910,7 +913,7 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
-        if self.exchange_key(code) || self.barter_key(code) || self.picking_key(code) || self.hacking_key(code) {
+        if self.exchange_key(code) || self.wheel_key(code) || self.barter_key(code) || self.picking_key(code) || self.hacking_key(code) {
             return true;
         }
         if let Some(reader) = &mut self.menu.terminal {
@@ -1001,7 +1004,7 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.level_click() || self.exchange_click() || self.barter_click() || self.picking_click() || self.hacking_click() {
+        if self.level_click() || self.wheel_click() || self.exchange_click() || self.barter_click() || self.picking_click() || self.hacking_click() {
             return true;
         }
         if self.menu.terminal.is_some() {
@@ -1069,7 +1072,7 @@ impl App {
         if self.mirror.is_some() {
             return self.reflectron_hover();
         }
-        if self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.hacking_hover() {
+        if self.wheel_hover() || self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.hacking_hover() {
             return;
         }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };

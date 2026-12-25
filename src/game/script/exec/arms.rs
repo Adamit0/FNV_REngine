@@ -214,7 +214,18 @@ impl Machine {
             Func::GetWeaponHealthPerc => Value::Number(100.0),
             Func::GetEquipped => {
                 let item = form(0);
-                Value::of(player && item != 0 && (item == self.player.weapon || self.player.worn.contains(&item)))
+                Value::of(match player {
+                    true => item != 0 && (item == self.player.weapon || self.player.worn.contains(&item)),
+                    false => self.has_equipped(on, item),
+                })
+            }
+            Func::EquipItem if !player => {
+                self.equip_other(on, form(0));
+                Value::ZERO
+            }
+            Func::UnequipItem if !player => {
+                self.unequip_other(on, form(0));
+                Value::ZERO
             }
             Func::UnequipItem => {
                 let item = form(0);

@@ -978,6 +978,7 @@ impl App {
             return true;
         }
         self.scene.machine.restore(s.machine);
+        self.settle_weather();
         if let Some(renderer) = self.renderer.as_mut() {
             self.scene.settle_all_fixtures(renderer);
         }
@@ -985,6 +986,7 @@ impl App {
         let places: Vec<u32> = std::iter::once(0).chain(self.scene.interiors.keys().copied()).collect();
         for place in places {
             self.settle_posts(place);
+            self.settle_pictures(place);
         }
         self.scene.refresh_packages = true;
         self.commutes.arriving = true;

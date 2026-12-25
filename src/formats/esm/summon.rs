@@ -226,6 +226,7 @@ mod tests {
     }
 
     /// Les scènes du jeu qui font venir du monde ont de qui puiser, au même nom d'un lancement à l'autre.
+    /// `VHDLegionWestDamRanger04` n'y est pas : son script de relève existe, mais personne ne le porte.
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_battles_find_their_understudies() {
@@ -244,13 +245,9 @@ mod tests {
         }
         for name in [
             "HVEvilBenefitPaladinAttacker", "VFSFreesideThugRandom", "VHDLegionPowerPlant04Legionary", "VHDLegionPowerPlant03Trooper",
-            "VHDIntakeTowerLegionary", "vHDLVLCLLegionary", "VSpawnScavTier0Raven", "VHDLegionWestDamRanger04",
+            "VHDIntakeTowerLegionary", "vHDLVLCLLegionary", "VSpawnScavTier0Raven",
         ] {
             let base = esm.forms_by_name[&name.to_lowercase()];
-            // Écrit pour le barrage, puis jamais posé.
-            if name == "VHDLegionWestDamRanger04" && !esm.bases.values().any(|&b| b == base) {
-                continue;
-            }
             assert!(esm.spares.keys().any(|key| key.1 == base), "{name} n'a pas de doublure");
         }
         assert!((60..900).contains(&total), "{total}");

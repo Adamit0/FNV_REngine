@@ -48,6 +48,8 @@ pub struct Exchange {
     pub stock: Vec<(u32, i32)>,
     /// Celui à qui appartient le contenu : le prendre est un vol.
     pub owner: Option<u32>,
+    /// Le poids que peut porter un compagnon. Un coffre n'en a pas.
+    pub limit: Option<f32>,
     /// Ce qu'on lui a pris depuis l'ouverture. Le vol se juge en refermant : remettre tout en place
     /// avant de partir n'en est pas un.
     pub stolen: BTreeMap<u32, i32>,
@@ -66,6 +68,7 @@ impl Exchange {
             title,
             stock,
             owner,
+            limit: None,
             stolen: BTreeMap::new(),
             sides: Default::default(),
             selected: [0; 2],

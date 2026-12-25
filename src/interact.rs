@@ -108,6 +108,18 @@ impl crate::Scene {
         props.settle(only, &|form| machine.is_present(form) && vistas.shows(form, around), &mut set);
     }
 
+    /// Pose ailleurs un morceau du décor. Voir [`Props::put`].
+    ///
+    /// [`Props::put`]: crate::render::props::Props::put
+    pub(crate) fn put_prop(&mut self, form: u32, at: &crate::formats::esm::Standing, renderer: &mut crate::Renderer) -> bool {
+        let (props, collision, fixtures, physics) = match self.interiors.get_mut(&at.place) {
+            Some(m) => (&mut m.props, &mut m.collision, &mut m.fixtures, &mut m.physics),
+            None => (&mut self.props, &mut self.collision, &mut self.fixtures, &mut self.physics),
+        };
+        let mut set = crate::render::props::Set { renderer, collision, fixtures, physics };
+        props.put(form, at.position, at.yaw, &mut set)
+    }
+
     /// De même pour toutes les pièces montées et pour le dehors.
     pub(crate) fn settle_all_props(&mut self, only: Option<u32>, renderer: &mut crate::Renderer) {
         let places: Vec<u32> = std::iter::once(0).chain(self.interiors.keys().copied()).collect();
@@ -229,12 +241,12 @@ impl App {
     /// Ce que fait le moteur quand aucun script ne l'en empêche. `form` est ce que le joueur active.
     pub(crate) fn use_default(&mut self, form: u32) {
         // Quelqu'un : on lui parle, ou on le fouille.
-        if self.talk_to(form) || self.search_body(form) {
+        if self.open_wheel(form) || self.talk_to(form) || self.search_body(form) {
             return;
         }
         if self.scene.machine.can_target(form) && self.scene.machine.limp(form).is_some() {
             let contents = &self.scene.contents;
-            let name = contents.names.get(&self.scene.machine.base_of(form)).cloned().unwrap_or_default();
+            let name = self.scene.machine.known_as(form).unwrap_or_default();
             let text = format!("{name} {}", contents.text("sNoTalkUnConscious", "est inconscient(e).").trim());
             return self.tell(text);
         }
@@ -390,15 +402,21 @@ impl App {
         }
         let base = machine.base_of(form);
         let contents = &self.scene.contents;
-        let name = contents.names.get(&base).cloned().unwrap_or_default();
+        let name = machine.known_as(form).unwrap_or_default().to_string();
         let stock = contents.resolved_actor(base).map(|actor| actor.stock).unwrap_or_default();
         // Les affaires d'un mort ne sont plus à personne.
         self.open_container(Exchange::new(form, name, stock, None));
         true
     }
 
-    fn open_container(&mut self, mut exchange: Exchange) {
-        if self.talk_menu_open() || !self.menu.has_containers() {
+    fn open_container(&mut self, exchange: Exchange) {
+        if !self.talk_menu_open() {
+            self.show_exchange(exchange);
+        }
+    }
+
+    pub(crate) fn show_exchange(&mut self, mut exchange: Exchange) {
+        if !self.menu.has_containers() {
             return;
         }
         self.scene.machine.content(exchange.form, &exchange.stock);
@@ -480,6 +498,11 @@ impl App {
                 *exchange.stolen.entry(item).or_insert(0) += taken;
                 self.item_sound(item);
             }
+            Wish::Put { item, count } if self.overburdened(&exchange, item, count) => {
+                let text = self.scene.contents.text("sTeammateOverencumbered", "ne peut rien porter de plus.").trim().to_string();
+                self.audio.play_interface("uimenucancel");
+                self.tell(format!("{} {text}", exchange.title));
+            }
             Wish::Put { item, count } => {
                 let given = self.scene.machine.put_into(form, item, count);
                 if let Some(stolen) = exchange.stolen.get_mut(&item) {
@@ -489,8 +512,11 @@ impl App {
             }
             Wish::TakeAll | Wish::Close => {
                 if wish == Wish::TakeAll {
-                    let all: Vec<_> =
-                        self.scene.machine.content(form, &exchange.stock).iter().map(|(&i, &n)| (i, n)).collect();
+                    // Ce qui ne se voit pas ne se prend pas : les armes de Boone restent à Boone.
+                    let contents = self.scene.contents.clone();
+                    let content = self.scene.machine.content(form, &exchange.stock);
+                    let shown = content.iter().filter(|(item, _)| !contents.concealed.contains(item));
+                    let all: Vec<_> = shown.map(|(&i, &n)| (i, n)).collect();
                     if let Some(&(item, _)) = all.first() {
                         self.item_sound(item);
                     }
@@ -500,7 +526,8 @@ impl App {
                     }
                 }
                 self.lid(form, false);
-                self.set_mouse_capture(true);
+                // Un compagnon échange sans quitter la conversation.
+                self.set_mouse_capture(!self.talk_menu_open());
                 let stolen: Vec<(u32, i32)> = exchange.stolen.into_iter().filter(|&(_, n)| n > 0).collect();
                 if let Some(owner) = exchange.owner.filter(|_| !stolen.is_empty()) {
                     self.scene.machine.report_theft(owner, &stolen);
@@ -513,6 +540,17 @@ impl App {
             self.refresh_exchange(&mut exchange);
         }
         self.menu.exchange = Some(exchange);
+    }
+
+    /// Un compagnon plierait-il sous ce qu'on lui tend ?
+    fn overburdened(&mut self, exchange: &Exchange, item: u32, count: i32) -> bool {
+        let Some(limit) = exchange.limit else { return false };
+        let contents = self.scene.contents.clone();
+        let weight = |item: u32| contents.items.get(&item).map_or(0.0, |i| i.weight);
+        let content = self.scene.machine.content(exchange.form, &exchange.stock);
+        let carried: f32 = content.iter().map(|(&item, &n)| weight(item) * n as f32).sum();
+        let added = weight(item) * count as f32;
+        added > 0.0 && carried + added > limit
     }
 
     /// Le bruit de chaque famille d'objets : une arme ne se ramasse pas comme un chiffon.

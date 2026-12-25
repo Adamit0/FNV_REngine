@@ -9,6 +9,7 @@ pub mod activate;
 pub mod animation;
 pub mod animator;
 pub mod barter;
+pub mod wheel;
 pub mod gesture;
 pub mod handling;
 pub mod character;

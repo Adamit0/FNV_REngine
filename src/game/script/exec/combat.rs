@@ -200,7 +200,7 @@ impl Machine {
     }
 
     pub fn is_present(&self, form: u32) -> bool {
-        self.is_enabled(form) && !self.objects.get(&form).is_some_and(|o| o.deleted)
+        self.is_enabled(form) && !self.is_masked(form) && !self.objects.get(&form).is_some_and(|o| o.deleted)
     }
 
     pub fn can_target(&self, form: u32) -> bool {
@@ -308,7 +308,7 @@ impl Machine {
         if damage <= 0. || target == self.player_form || self.is_ghost(target) || self.max_health(target).is_none() {
             return 0.;
         }
-        let threshold = self.facts_of(target).map_or(0., |f| f.threshold);
+        let threshold = self.threshold_of(target);
         let damage = through_armor(damage, threshold, self.combat.min_damage);
         self.combat.blow = damage;
         let hp = self.health_value(target, false);
@@ -317,11 +317,14 @@ impl Machine {
         }
         if attacker == self.player_form {
             *self.combat.dealt.entry(target).or_default() += damage.min(hp);
-            if self.is_innocent(target) {
+            if self.is_innocent(target) && !self.is_teammate(target) {
                 self.assault(target);
             }
         }
-        if damage >= hp {
+        if damage >= hp && self.is_teammate(target) {
+            self.combat_log(format!("{target:08X}, compagnon du joueur, est à terre."));
+            self.fell(target);
+        } else if damage >= hp {
             self.kill(target, attacker);
             self.dispatch_deaths();
         } else {
@@ -333,7 +336,7 @@ impl Machine {
         }
         // Qui survit à un coup riposte, même s'il n'en voulait à personne : c'est ce qui fait
         // tourner Sunny Smiles contre le joueur qui lui tire dessus.
-        if attacker != 0 && self.can_target(target) {
+        if attacker != 0 && self.can_target(target) && !self.forgives(target, attacker) {
             self.start_combat(target, attacker);
         }
         damage.min(hp)
@@ -353,6 +356,10 @@ impl Machine {
     /// `actor` se met à attaquer `target`. Le bloc `OnStartCombat` de son script part la
     /// première fois, pas quand il change de cible.
     pub fn start_combat(&mut self, actor: u32, target: u32) {
+        // Un compagnon ne se retourne pas contre les siens : la balle était perdue.
+        if self.in_party(actor) && self.in_party(target) {
+            return;
+        }
         if actor == target || actor == self.player_form || target == 0 || !self.can_act(actor) || !self.can_target(target)
             || self.is_restrained(actor)
         {
@@ -401,8 +408,8 @@ impl Machine {
             return;
         };
         if self.is_essential(target) {
-            self.combat.health.insert(target, 1.);
             self.combat_log(format!("{target:08X} est essentiel, maintenu à 1 PV."));
+            self.fell(target);
             return;
         }
         let murder = match killer == self.player_form {
@@ -787,6 +794,27 @@ mod tests {
         assert!(m.holds(&[condition(46, 1.), condition(431, 0.)], TARGET, player));
         assert!(!m.is_dead(SECOND));
         assert!(!m.is_dead(0x1234));
+    }
+
+    #[test]
+    fn a_teammate_neither_dies_nor_turns_on_the_player() {
+        let mut m = fixture(Actor { aggression: 1, ..npc() }, "");
+        let player = m.player_form();
+        m.call_teammate(TARGET, true);
+        m.strike(TARGET, player, 0, 2.0);
+        assert_eq!(m.combat_target(TARGET), None, "un coup perdu ne le retourne pas");
+        assert_eq!(m.health_value(TARGET, false), m.max_health(TARGET).unwrap() - 2.0);
+        m.start_combat(SECOND, player);
+        assert_eq!(m.party_foes(), [SECOND]);
+        m.strike(TARGET, SECOND, 0, 100_000.0);
+        assert!(!m.is_dead(TARGET) && m.is_down(TARGET) && !m.can_act(TARGET));
+        assert_eq!(m.health_value(TARGET, false), 1.0);
+        m.mend_party(1.0);
+        assert!(m.health_value(TARGET, false) > 1.0);
+        // Congédié, il redevient mortel.
+        m.call_teammate(TARGET, false);
+        m.strike(TARGET, SECOND, 0, 100_000.0);
+        assert!(m.is_dead(TARGET));
     }
 
     #[test]

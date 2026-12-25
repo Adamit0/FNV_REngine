@@ -220,7 +220,7 @@ impl App {
     }
 
     /// Il quitte un lieu pour l'autre. Son corps d'ici et celui de là-bas oublient ce qu'ils faisaient.
-    fn change_place(&mut self, who: u32, to: Standing) {
+    pub(crate) fn change_place(&mut self, who: u32, to: Standing) {
         for place in [self.scene.here, to.place] {
             if let Some(cast) = self.scene.cast_of(place) {
                 cast.resume(who);
@@ -327,7 +327,7 @@ impl App {
     }
 
     /// Le joueur verrait-il quelqu'un apparaître ou disparaître ici ?
-    fn noticed(&self, at: [f32; 3]) -> bool {
+    pub(crate) fn noticed(&self, at: [f32; 3]) -> bool {
         let Some(renderer) = self.renderer.as_ref() else { return false };
         let camera = renderer.camera();
         let to: [f32; 3] = std::array::from_fn(|i| at[i] + if i == 2 { CHEST } else { 0.0 } - camera.position[i]);

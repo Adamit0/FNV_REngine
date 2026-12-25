@@ -42,6 +42,7 @@ pub mod soundscape;
 pub mod stage;
 pub mod stores;
 pub mod summon;
+pub mod wreck;
 pub mod terminal;
 mod terrain;
 pub mod cameras;
@@ -905,6 +906,8 @@ const INITIALLY_DISABLED: u32 = 0x0000_0800;
 pub struct ActorStats {
     pub base_health: i32,
     pub endurance: u8,
+    /// Sa Force : ce que peut porter un compagnon.
+    pub strength: u8,
     pub level: u16,
     pub auto_calc: bool,
     pub player_mult: bool,
@@ -1174,6 +1177,18 @@ fn parse_item(sig: &[u8], body: &[u8]) -> Option<Item> {
     Some(Item { kind, value, weight: weight.max(0.0) })
 }
 
+/// Un objet que le jeu ne montre pas au joueur : les armes, tenues et munitions que leurs porteurs gardent
+/// pour eux. 74 armes, 55 tenues et 16 munitions, dont la « Magical Companion Ammo » des compagnons.
+fn is_concealed(sig: &[u8], body: &[u8]) -> bool {
+    let (field, at, bit): (&[u8; 4], usize, u8) = match sig {
+        b"WEAP" => (b"DNAM", 12, 0x80),
+        b"ARMO" => (b"BMDT", 4, 0x40),
+        b"AMMO" => (b"DATA", 4, 0x02),
+        _ => return false,
+    };
+    subrecord(body, field).and_then(|d| d.get(at)).is_some_and(|flags| flags & bit != 0)
+}
+
 /// Les trois champs de PROJ.DATA qui déterminent la portée d'un lancer.
 /// La gravité est un facteur de celle du monde, la vitesse en unités du jeu par seconde.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1394,6 +1409,8 @@ pub struct Package {
     pub address: Option<Address>,
     /// Qui suivre, ou accompagner (`PTDT`) ; 0 pour personne.
     pub leader: u32,
+    /// À quelle distance le suivre, en unités : 330 pour un compagnon, 500 si on lui a dit de s'écarter.
+    pub distance: f32,
 }
 
 /// Ce qu'un paquet de dialogue fait dire (`PTDT` et `PKDD`).
@@ -1643,7 +1660,15 @@ pub struct QuestObjective {
     /// Le texte affiché au joueur (`NNAM`), déjà dans la langue de l'installation.
     pub text: String,
     /// Références visées (`QSTA`), celles que la boussole et la carte pointent.
-    pub targets: Vec<u32>,
+    pub targets: Vec<QuestTarget>,
+}
+
+/// Une référence visée par un objectif (`QSTA`), et quand elle compte.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestTarget {
+    pub form: u32,
+    /// Son `CTDA` : la fleur tant qu'on ne l'a pas, la porte tant qu'on est dehors.
+    pub conditions: Vec<dialogue::Condition>,
 }
 
 /// Une quête (`QUST`).
@@ -1793,6 +1818,8 @@ pub struct EsmContents {
     /// Ce qui se ramasse et se porte, indexé par FormID : armes, vêtements, nourriture,
     /// munitions, clés, notes et le reste. Voir [`parse_item`].
     pub items: HashMap<u32, Item>,
+    /// Ceux que le jeu ne montre jamais au joueur : voir [`is_concealed`].
+    pub concealed: HashSet<u32>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
     pub notes: HashMap<u32, Note>,
     /// Répertoires des terminaux, verrouillés ou non, y compris les sous-menus sans modèle.
@@ -1899,6 +1926,9 @@ pub struct EsmContents {
     /// Les `PlaceAtMe` des scripts, et les doublures qu'ils appellent : voir [`summon`].
     pub(crate) calls: Vec<summon::Call>,
     pub spares: Arc<summon::Spares>,
+    /// Ce qui se détruit, par objet de base, et les références de ces objets.
+    pub wrecks: Arc<HashMap<u32, wreck::Wreck>>,
+    pub wreck_sites: Arc<HashMap<u32, wreck::Site>>,
     /// À qui les scripts imposent un paquet (`AddScriptPackage`), et lequel.
     pub(crate) orders: HashSet<(String, String)>,
     /// La référence à laquelle chacune est liée (`XLKR`) : les étapes d'une patrouille.
@@ -2000,6 +2030,7 @@ impl EsmContents {
         self.plan_commutes(main);
         self.plan_moves(main);
         self.plan_summons(main);
+        self.plan_wrecks(main);
         for land in Arc::make_mut(&mut self.territories).values_mut() {
             land.settle(main);
         }
@@ -2300,17 +2331,13 @@ impl EsmContents {
     /// sexe ne se porte pas. C'est la règle qui l'habille à l'écran, et celle qui compte son
     /// armure : ce qu'on voit sur lui est ce qui le protège.
     pub fn worn(&self, actor: &Actor, seed: u32) -> Vec<u32> {
-        let mut covered = 0u32;
-        let mut worn = Vec::new();
-        for item in actor.inventory.iter().flat_map(|&item| self.unroll_item(item, seed)) {
-            let Some(armor) = self.armors.get(&item) else { continue };
-            if armor.slots & !covered == 0 || armor.model(actor.female).is_none() {
-                continue;
-            }
-            covered |= armor.slots;
-            worn.push(item);
-        }
-        worn
+        layer(self.closet(actor, seed).into_iter(), |item| self.armors[item].slots)
+    }
+
+    /// Toutes les tenues qu'il possède et qui se voient sur lui, dans l'ordre de son inventaire.
+    pub fn closet(&self, actor: &Actor, seed: u32) -> Vec<u32> {
+        let items = actor.inventory.iter().flat_map(|&item| self.unroll_item(item, seed));
+        items.filter(|item| self.armors.get(item).is_some_and(|armor| armor.model(actor.female).is_some())).collect()
     }
 
     /// La race qui parle pour toutes celles de même peau : 24 races, mais cinq peaux par sexe.
@@ -2363,6 +2390,18 @@ impl EsmContents {
         let Some(picked) = lowest_entry(entries, draw) else { return };
         self.unroll_into(picked, draw, depth + 1, found);
     }
+}
+
+/// Empile des tenues : chacune ne se porte que si elle couvre quelque chose de plus que les précédentes.
+pub fn layer(items: impl Iterator<Item = u32>, slots: impl Fn(&u32) -> u32) -> Vec<u32> {
+    let mut covered = 0;
+    items
+        .filter(|item| {
+            let more = slots(item) & !covered != 0;
+            covered |= slots(item);
+            more
+        })
+        .collect()
 }
 
 fn lowest_entry(entries: &[LeveledEntry], draw: u32) -> Option<u32> {
@@ -2989,6 +3028,9 @@ fn parse_sources(
                     if let Some(item) = parse_item(sig, body) {
                         out.items.insert(form_id, item);
                     }
+                    if is_concealed(sig, body) {
+                        out.concealed.insert(form_id);
+                    }
                 }
                 if let Some(model) = string_subrecord(body, b"MOD2").filter(|m| !m.is_empty()) {
                     out.base_objects.insert(
@@ -3189,6 +3231,12 @@ fn parse_sources(
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
+                }
+                if is_concealed(sig, body) {
+                    out.concealed.insert(form_id);
+                }
+                if !matches!(sig, b"PROJ" | b"WEAP") {
+                    wreck::read(&mut out, form_id, body);
                 }
                 if sig == b"NOTE" && let Some(note) = parse_note(body) {
                     out.notes.insert(form_id, note);
@@ -3896,12 +3944,13 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             (false, 7..) => (u32_at(d, 0) as i32, d[6]),
             _ => return None,
         };
+        let strength = d.get(if creature { 10 } else { 4 }).copied().unwrap_or(0);
         let attack_damage = match (creature, d.len()) {
             (true, 10..) => u16_at(d, 8) as i16,
             _ => 0,
         };
         Some(ActorStats {
-            base_health, endurance, level: word(8), attack_damage,
+            base_health, endurance, strength, level: word(8), attack_damage,
             auto_calc: flags & 0x10 != 0, player_mult: flags & 0x80 != 0,
             min_level: word(10), max_level: word(12),
         })
@@ -4090,6 +4139,12 @@ fn parse_quest(body: &[u8]) -> Quest {
                     entry.conditions.push(condition);
                 }
             }
+            b"CTDA" => {
+                let target = quest.objectives.last_mut().and_then(|objective| objective.targets.last_mut());
+                if let (Some(target), Some(condition)) = (target, dialogue::parse_condition(data)) {
+                    target.conditions.push(condition);
+                }
+            }
             b"CNAM" => {
                 if let Some(entry) = open_entry(&mut quest) {
                     entry.text = decode_string(data);
@@ -4115,7 +4170,7 @@ fn parse_quest(body: &[u8]) -> Quest {
             }
             b"QSTA" if data.len() >= 4 => {
                 if let Some(objective) = quest.objectives.last_mut() {
-                    objective.targets.push(u32_at(data, 0));
+                    objective.targets.push(QuestTarget { form: u32_at(data, 0), conditions: Vec::new() });
                 }
             }
             _ => {}
@@ -4194,10 +4249,11 @@ fn parse_package(body: &[u8]) -> Package {
 
     let leader = matches!(kind, package::FOLLOW | package::ACCOMPANY)
         .then(|| subrecord(body, b"PTDT").filter(|d| d.len() >= 8 && i32_at(d, 0) == 0))
-        .flatten()
-        .map_or(0, |d| u32_at(d, 4));
+        .flatten();
+    let distance = leader.filter(|d| d.len() >= 12).map_or(0.0, |d| i32_at(d, 8).max(0) as f32);
+    let leader = leader.map_or(0, |d| u32_at(d, 4));
 
-    Package { kind, place, radius, hour, duration, sociable, address, leader }
+    Package { kind, place, radius, hour, duration, sociable, address, leader, distance }
 }
 
 /// Décode un maillage de navigation (`NAVM`).
@@ -5147,6 +5203,7 @@ mod tests {
             sociable: true,
             address: None,
             leader: 0,
+            distance: 0.0,
         };
         assert!(pack.on_duty(23.0));
         assert!(pack.on_duty(3.0), "l'intervalle passe minuit");
@@ -5554,7 +5611,9 @@ mod tests {
         let main = esm.worldspace_by_editor_id("WastelandNV").unwrap().form_id;
         let before = esm.references.len() + esm.interiors.values().map(|c| c.references.len()).sum::<usize>();
         esm.open_worlds(main);
-        let after = esm.references.len() + esm.interiors.values().map(|c| c.references.len()).sum::<usize>();
+        // Les doublures de ce que les scripts feront apparaître s'y ajoutent, et ne comptent pas.
+        let own = |all: &[Reference]| all.iter().filter(|r| r.form_id < summon::BORN).count();
+        let after = own(&esm.references) + esm.interiors.values().map(|c| own(&c.references)).sum::<usize>();
         assert_eq!(before, after, "aucune référence ne se perd en route");
         for (name, least) in [("TheStripWorldNew", 80), ("FreesideNorthWorld", 40), ("TheFortWorld", 10), ("BoulderCityWorld", 5)] {
             let world = esm.worldspace_by_editor_id(name).unwrap().form_id;
@@ -6237,6 +6296,7 @@ mod tests {
         push_subrecord(&mut body, b"NNAM", b"Aller voir.\0");
         push_subrecord(&mut body, b"QSTA", &0xAAAAu32.to_le_bytes());
         push_subrecord(&mut body, b"QSTA", &0xBBBBu32.to_le_bytes());
+        push_subrecord(&mut body, b"CTDA", &[0u8; 28]);
 
         let quest = parse_quest(&body);
         assert_eq!(quest.editor_id, "MaQuete");
@@ -6261,7 +6321,8 @@ mod tests {
         assert_eq!(quest.objectives.len(), 1);
         assert_eq!(quest.objectives[0].index, 10);
         assert_eq!(quest.objectives[0].text, "Aller voir.");
-        assert_eq!(quest.objectives[0].targets, [0xAAAA, 0xBBBB]);
+        let targets: Vec<_> = quest.objectives[0].targets.iter().map(|t| (t.form, t.conditions.len())).collect();
+        assert_eq!(targets, [(0xAAAA, 0), (0xBBBB, 1)]);
     }
 
     /// Huit étapes du jeu portent plusieurs entrées de journal : la même étape se raconte

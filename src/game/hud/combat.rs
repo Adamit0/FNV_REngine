@@ -1,5 +1,6 @@
 //! Indicateurs temporaires du HUD. Les durées suivent le jeu, pas le temps
 //! passé dans le Pip-Boy. Les tuiles sont créées une seule fois.
+use crate::formats::esm::Standing;
 use super::{AMMO_Y, EsmContents, HUD_ALT, HUD_MAIN, HudState, Message, TICK_WIDTH, TileId, Tiles};
 
 const HIT_SLOTS: usize = 4;
@@ -34,7 +35,7 @@ pub struct Events {
     pub target: Option<(u32, f32)>,
     pub aimed: Option<u32>,
     pub markers: super::Landmarks,
-    destinations: std::collections::HashMap<(u32, u32), [f32; 3]>,
+    destinations: std::collections::HashMap<u32, Standing>,
 }
 
 impl Events {
@@ -44,11 +45,12 @@ impl Events {
     pub fn new(esm: &EsmContents, world: &str) -> Self {
         let mut events = Self::default();
         let wanted: std::collections::HashSet<_> =
-            esm.quests.values().flat_map(|q| &q.objectives).flat_map(|o| o.targets.iter().copied()).collect();
+            esm.quests.values().flat_map(|q| &q.objectives).flat_map(|o| o.targets.iter().map(|t| t.form)).collect();
+        let at = |place, position| Standing { place, position, yaw: 0.0 };
         if let Some(w) = esm.worldspace_by_editor_id(world) {
             for r in esm.references.iter().chain(&esm.actor_refs) {
                 if r.worldspace == w.form_id && wanted.contains(&r.form_id) {
-                    events.destinations.insert((0, r.form_id), r.position);
+                    events.destinations.insert(r.form_id, at(0, r.position));
                 }
             }
             for m in &esm.markers {
@@ -56,22 +58,23 @@ impl Events {
                     // Les marqueurs de carte ne portent que XY. Le cap et
                     // la distance horizontale de la boussole ignorent Z.
                     let [x, y] = m.position;
-                    events.destinations.insert((0, m.form), [x, y, 0.]);
+                    events.destinations.insert(m.form, at(0, [x, y, 0.]));
                 }
             }
         }
         for (&cell, room) in &esm.interiors {
             for r in room.references.iter().chain(&room.actors) {
                 if wanted.contains(&r.form_id) {
-                    events.destinations.insert((cell, r.form_id), r.position);
+                    events.destinations.insert(r.form_id, at(cell, r.position));
                 }
             }
         }
         events
     }
 
-    pub fn objective_position(&self, cell: u32, form: u32) -> Option<[f32; 3]> {
-        self.destinations.get(&(cell, form)).copied()
+    /// Où le plugin pose cette cible.
+    pub fn destination(&self, form: u32) -> Option<Standing> {
+        self.destinations.get(&form).copied()
     }
 
     pub fn hit(&mut self, from: [f32; 3], player: [f32; 3]) {

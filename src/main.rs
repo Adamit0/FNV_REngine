@@ -67,10 +67,12 @@ mod acting;
 mod brawl;
 mod chatter;
 mod commute;
+mod company;
 mod arms;
 mod blast;
 mod breakage;
 mod gore;
+mod guide;
 mod corpses;
 mod death;
 mod flight;
@@ -88,6 +90,8 @@ mod third_person;
 mod playback;
 mod trade;
 mod vats;
+mod wheel;
+mod wreck;
 mod audio;
 mod formats;
 mod game;
@@ -1711,6 +1715,9 @@ struct App {
     /// Ce que la musique et l'interface font entendre : voir `score`.
     cues: score::Cues,
     commutes: commute::Commutes,
+    company: company::Company,
+    /// Un script a mis fin à la partie : on rentre au menu à la fin de l'image.
+    over: bool,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
     greeted: HashMap<u32, u32>,
     /// La cinématique en cours, et la voix qui porte son son.
@@ -1730,12 +1737,15 @@ struct App {
     hud_events: game::hud::Events,
     notice_mood: game::hud::Mood,
     reminders: Reminders,
+    guide: guide::Guide,
     /// Les références qu'un script a éteintes ou effacées : elles ne se visent plus.
     hidden: HashSet<u32>,
     /// Les modèles déjà lus pour être mis en morceaux.
     broken: breakage::Broken,
     /// Les grenades en l'air, les mines posées et les roquettes en vol.
     charges: Vec<blast::Live>,
+    /// Ceux qui ont changé de tenue depuis le chargement.
+    restyled: HashSet<u32>,
     /// Ce qui saigne encore.
     gore: gore::Gore,
     /// Lieux visités ou révélés par les quêtes, propres à cette partie.
@@ -1801,6 +1811,8 @@ impl App {
             chatter: Default::default(),
             cues: Default::default(),
             commutes: Default::default(),
+            company: Default::default(),
+            over: false,
             greeted: HashMap::new(),
             opts,
             window: None,
@@ -1841,9 +1853,11 @@ impl App {
             hud_events: Default::default(),
             notice_mood: Default::default(),
             reminders: Reminders::default(),
+            guide: Default::default(),
             hidden: HashSet::new(),
             broken: Default::default(),
             charges: Vec::new(),
+            restyled: HashSet::new(),
             gore: Default::default(),
             discoveries: Default::default(),
             controls_allowed: true,
@@ -1982,6 +1996,7 @@ impl App {
         });
         let player = self.scene.machine.player();
         let drawn = player.weapon_out && self.scene.contents.weapons.contains_key(&player.weapon);
+        let staged = self.scene.machine.player().staged;
         HudState {
             landmarks,
             hide_reticle: self.sights.level >= sights::SIGHTED || !self.in_control() || self.console.open || message_box.is_some() || name_entry.is_some(),
@@ -1999,7 +2014,8 @@ impl App {
             action_points: [self.scene.machine.action_points(), self.character.action_points],
             heading: (90.0 - yaw).rem_euclid(360.0),
             message,
-            reminder: self.reminders.current(),
+            reminder: self.reminders.current().filter(|_| !staged),
+            staged,
             subtitle,
             dialog,
             message_box,
@@ -2044,6 +2060,13 @@ impl App {
         if self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.pipboy_view().radio() {
             self.scan_stations();
         }
+        // Le but de la quête suivie se cherche avant : il faut toute la partie pour trouver son chemin.
+        let goals = match self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.chart.is_none() {
+            true if self.menu.pipboy_view().map() => {
+                self.goals_outside(if self.scene.here == 0 { self.player.feet } else { self.outdoor_feet })
+            }
+            _ => Vec::new(),
+        };
         let Some(renderer) = self.renderer.as_mut() else { return };
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
         // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
@@ -2055,16 +2078,17 @@ impl App {
             };
             if self.menu.chart.is_none() && view.sub == 0 {
                 use game::pipboy::maps::local;
+                let marks: Vec<_> = self.guide.goals.iter().filter_map(|goal| goal.mark).collect();
                 let (chart, rgba) = local::survey(
                     &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
-                    self.scene.here, &self.hidden, feet,
+                    self.scene.here, &self.hidden, feet, &marks,
                 );
                 renderer.set_streamed_image(local::KEY, &rgba, local::SIDE, local::SIDE);
                 self.menu.chart = Some(chart);
             } else if self.menu.chart.is_none() {
                 let feet = if self.scene.here == 0 { feet } else { self.outdoor_feet };
                 self.menu.chart = self.discoveries.world_map(
-                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet,
+                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet, &goals,
                 );
             }
             if let Some(chart) = self.menu.chart.as_mut() {
@@ -2080,6 +2104,7 @@ impl App {
             contents: &self.scene.contents,
             player: self.scene.machine.player(),
             quests: self.scene.machine.quests(),
+            followed: guide::followed(&self.scene.contents, self.scene.machine.quests(), self.scene.machine.tracked()),
         });
         // Le Pip-Boy montre les valeurs du moment, drogues et aptitudes comprises.
         let mut shown = self.character.clone();
@@ -2270,6 +2295,7 @@ impl App {
         self.announcements.clear();
         self.menu.terminal = None;
         self.menu.exchange = None;
+        self.menu.wheel = None;
         self.menu.barter = None;
         self.menu.hack = None;
         self.close_picking();
@@ -2553,8 +2579,9 @@ impl App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let canvas = render::ui::canvas_size(renderer.size.width, renderer.size.height);
                 self.cursor = [canvas[0] * x, canvas[1] * y];
+                // Un menu ne sait où sont ses zones qu'une fois dessiné, et rien ne l'est pendant un essai.
+                self.refresh_interface();
                 if self.menu.vats.is_some() {
-                    self.refresh_interface();
                     if let Some(view) = self.menu.vats.as_mut() { view.hover(self.cursor); }
                 } else {
                     self.talk_hover();
@@ -2612,6 +2639,14 @@ impl App {
                     true => "Occlusion seule : blanc = plein ciel, noir = recoin fermé.",
                     false => "Retour à l'image.",
                 });
+            }
+
+            Cmd::Script(code) => {
+                let contents = self.scene.contents.clone();
+                if let Err(e) = self.scene.machine.run_line(&contents, &code) {
+                    self.console.print(format!("Ligne illisible : {e}"));
+                }
+                self.apply_script_effects();
             }
 
             Cmd::Appeler(name, count, distance) => {
@@ -3373,6 +3408,12 @@ impl App {
         self.directed.remove(&form);
         self.scene.refresh_packages |= at.place == self.scene.here;
         if let Some(renderer) = self.renderer.as_mut()
+            && self.scene.put_prop(form, &at, renderer)
+        {
+            return;
+        }
+        self.house(form, &at);
+        if let Some(renderer) = self.renderer.as_mut()
             && let Some(cast) = self.scene.cast_of(at.place)
         {
             cast.put(renderer, form, &at);
@@ -3395,15 +3436,81 @@ impl App {
         }
     }
 
+    /// Remet sur les choses de ce lieu les images que les scripts y ont posées.
+    pub(crate) fn settle_pictures(&mut self, place: u32) {
+        for form in self.scene.machine.repainted() {
+            if self.scene.contents.fixture_ref(form).is_some_and(|(at, _)| at == place) {
+                self.repaint(form);
+            }
+        }
+    }
+
+    /// Met le ciel à la météo que les scripts imposent, ou lui rend celle du climat.
+    pub(crate) fn settle_weather(&mut self) {
+        let contents = self.scene.contents.clone();
+        let world = if self.scene.here == 0 || self.scene.relief().is_none() { self.world_form() } else { self.scene.here };
+        let forced = self.scene.machine.forced_weather();
+        if self.scene.sky.impose(&contents, world, forced)
+            && let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref())
+        {
+            renderer.load_sky(vfs, &self.scene.sky);
+        }
+    }
+
+    /// `SwapTexture`. Une chose dont le lieu n'est pas monté attendra qu'on y entre.
+    fn repaint(&mut self, form: u32) {
+        let contents = self.scene.contents.clone();
+        let Some((place, reference)) = contents.fixture_ref(form) else { return };
+        let location = match place {
+            0 => 0,
+            cell => match self.scene.interiors.get(&cell) {
+                Some(mounted) => mounted.location,
+                None => return,
+            },
+        };
+        let Some(base) = contents.base_objects.get(&reference.base_id) else { return };
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else { return };
+        for (shape, picture) in self.scene.machine.pictures_on(form) {
+            let painted = renderer.repaint(vfs, &base.model, &shape, &picture, reference.position, location);
+            println!("[Décor] {form:08X} montre « {picture} » ({painted} lot(s)).");
+        }
+    }
+
     /// Met à leur nouvelle place ceux que les scripts ont déplacés avant que ce lieu soit monté.
     pub(crate) fn settle_posts(&mut self, place: u32) {
         let posts = self.scene.machine.posts();
         let here: Vec<_> = posts.iter().filter(|(_, at)| at.place == place).map(|(&form, &at)| (form, at)).collect();
+        for (form, at) in &here {
+            if self.renderer.as_mut().is_none_or(|renderer| !self.scene.put_prop(*form, at, renderer)) {
+                self.house(*form, at);
+            }
+        }
         if let Some(renderer) = self.renderer.as_mut()
             && let Some(cast) = self.scene.cast_of(place)
         {
             for (form, at) in here {
                 cast.put(renderer, form, &at);
+            }
+        }
+        // Et dans leur tenue du moment, ou rendue à celle du plugin si la partie reprise est plus ancienne.
+        self.restyled.extend(self.scene.machine.restyled());
+        for who in self.restyled.iter().copied().collect::<Vec<_>>() {
+            self.restyle(who, Some(place));
+        }
+    }
+
+    /// Montre `who` dans sa tenue du moment, dans ce lieu ou partout où il est.
+    fn restyle(&mut self, who: u32, place: Option<u32>) {
+        self.hostiles.rearm(who);
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else { return };
+        let (contents, worn) = (self.scene.contents.clone(), self.scene.machine.worn_by(who));
+        let places = match place {
+            Some(place) => vec![place],
+            None => std::iter::once(0).chain(self.scene.interiors.keys().copied()).collect(),
+        };
+        for place in places {
+            if let Some(cast) = self.scene.cast_of(place) {
+                cast.redress(renderer, vfs, &contents, who, &worn);
             }
         }
     }
@@ -3446,6 +3553,8 @@ impl App {
         }
         self.scene.street.leave();
 
+        // Les siens passent la porte avec lui : voir `company`.
+        self.company.set_out(self.retinue());
         self.scene.here = cell;
         self.scene.refresh_packages = true;
         self.commutes.arriving = true;
@@ -3454,7 +3563,9 @@ impl App {
         let open = self.scene.relief().is_some();
         if open {
             let world = if cell == 0 { self.world_form() } else { cell };
-            if self.scene.sky.travel(&self.scene.contents, world)
+            let forced = self.scene.machine.forced_weather();
+            let changed = self.scene.sky.travel(&self.scene.contents, world);
+            if (self.scene.sky.impose(&self.scene.contents, world, forced) || changed)
                 && let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref())
             {
                 renderer.load_sky(vfs, &self.scene.sky);
@@ -3653,6 +3764,15 @@ impl App {
                         false => self.hidden.insert(form),
                     };
                     self.settle_stage(Some(form));
+                }
+                game::script::Effect::Follow(quest) => self.follow_quest(quest),
+                game::script::Effect::Repainted(form) => self.repaint(form),
+                game::script::Effect::Over => self.over = true,
+                game::script::Effect::Weather => self.settle_weather(),
+                game::script::Effect::Save => self.auto_save(),
+                game::script::Effect::Restyled(who) => {
+                    self.restyled.insert(who);
+                    self.restyle(who, None);
                 }
                 game::script::Effect::Removed(form) => {
                     self.hidden.insert(form);
@@ -4343,6 +4463,12 @@ impl App {
             self.arrivals(frame.player);
             self.apply_script_effects();
         }
+        // La fin du jeu : le générique, puis le menu principal.
+        if std::mem::take(&mut self.over) {
+            self.main_menu();
+            self.menu.open_page(MenuPage::Credits);
+            return;
+        }
         // La parole avance aussi menu ouvert : c'est là que Doc dit ses répliques.
         if world {
             self.tick_fixtures(dt);
@@ -4363,6 +4489,7 @@ impl App {
             self.tick_growth();
             self.tick_routines(dt);
             self.tick_commuters(dt);
+            self.tick_company(dt);
             self.tick_passing(dt);
             self.tick_chatter(dt);
             self.tick_announcements();

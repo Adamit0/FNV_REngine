@@ -175,6 +175,7 @@ impl App {
         self.scene.settle_props(cell, None, renderer);
         self.hide_collected_in(cell);
         self.settle_posts(cell);
+        self.settle_pictures(cell);
         Ok(())
     }
 

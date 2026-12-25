@@ -1298,6 +1298,26 @@ impl Crowd {
         }
     }
 
+    /// Quelqu'un de plus, venu d'un autre lieu. Rend son rang.
+    pub fn welcome(&mut self, person: Person) -> usize {
+        self.people.push(person);
+        self.people.len() - 1
+    }
+
+    /// Un corps de plus au catalogue : son squelette, et la place qu'il prend.
+    pub fn learn_body(&mut self, rig: usize, bulk: bulk::Bulk) {
+        self.rigs.push(rig);
+        self.bulks.push(bulk);
+    }
+
+    /// Lui donne une autre tenue, par son rang dans le catalogue.
+    pub fn dress(&mut self, number: usize, body: usize, complexion: Option<[u8; 3]>) {
+        if let Some(person) = self.people.get_mut(number) {
+            person.body = body;
+            person.complexion = complexion;
+        }
+    }
+
     /// Dit si l'habitant de ce rang est là et vivant, et rend `true` si son état a changé. Un mort
     /// garde son compte de secondes ; un absent qui revient repart vivant, ou déjà au sol s'il
     /// était mort.
@@ -1489,7 +1509,7 @@ impl Crowd {
 /// `yaw`, le dos au siège), puis sur les côtés, puis devant, de plus en plus loin, et l'on retient
 /// le point situé un pas au-delà du bord trouvé — un point sur le bord même laisserait le premier
 /// pas du chemin retomber dans le trou autour du meuble.
-fn foothold(nav: &Navigation, around: [f32; 3], yaw: f32) -> Option<[f32; 3]> {
+pub(crate) fn foothold(nav: &Navigation, around: [f32; 3], yaw: f32) -> Option<[f32; 3]> {
     let (sin, cos) = yaw.sin_cos();
     let ground = |point: [f32; 3]| {
         let triangle = nav.locate(point)?;

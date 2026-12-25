@@ -202,7 +202,8 @@ impl Tiles {
         let order = items.len();
 
         match tile.kind {
-            Kind::Image => {
+            // Une part de la roue des compagnons : une image comme une autre, que l'on désigne par sa direction.
+            Kind::Image | Kind::Radial => {
                 if let Some(command) = self.image_command(id, position, [width, height], color, colors, placement) {
                     items.push(Item { depth, order, clip, command });
                 }

@@ -39,6 +39,9 @@ pub(super) struct Things {
     stocked: HashMap<u32, f32>,
     /// La dernière séquence qu'un script a jouée sur chaque référence.
     groups: HashMap<u32, String>,
+    /// L'image qu'un script a posée sur chaque forme d'une chose.
+    #[serde(default)]
+    pictures: BTreeMap<u32, BTreeMap<String, String>>,
     #[serde(skip)]
     pub(super) stores: Arc<Stores>,
 }
@@ -142,6 +145,12 @@ impl Machine {
         &self.things.contents[&form]
     }
 
+    /// `ResetInventory` : ce coffre se retirera au sort, comme au premier jour.
+    pub(super) fn forget_content(&mut self, form: u32) {
+        self.things.contents.remove(&form);
+        self.things.gifts.remove(&form);
+    }
+
     /// Ce qu'il porte, y compris les munitions déjà en place dans son arme.
     /// Une vérification du chargeur ne doit rien retirer du butin.
     ///
@@ -204,6 +213,33 @@ impl Machine {
 
     pub(super) fn stow(&mut self, form: u32, item: u32, count: i32) -> i32 {
         self.note_item(super::bag::Fate::Added, item, form, count);
+        let moved = self.shift(form, item, count);
+        if count > 0 || moved < 0 && self.count_of(form, item) <= 0 {
+            self.bag_changed(form, item, count > 0);
+        }
+        moved
+    }
+
+    /// Combien il en a. Tant que son sac est fermé, ce que le plugin y met compte pour un.
+    fn count_of(&mut self, form: u32, item: u32) -> i32 {
+        if self.things.stores.placed.contains_key(&form) || self.things.contents.contains_key(&form) {
+            return self.content(form, &[]).get(&item).copied().unwrap_or(0);
+        }
+        let own = self.facts_of(form).is_some_and(|facts| facts.inventory.contains(&item));
+        let gift = self.things.gifts.get(&form).and_then(|bag| bag.get(&item)).copied().unwrap_or(0);
+        i32::from(own) + gift
+    }
+
+    /// A-t-il ceci ?
+    pub(super) fn owns(&mut self, form: u32, item: u32) -> bool {
+        let sealed = !self.things.contents.contains_key(&form);
+        // Une tenue ou une arme tirée d'une liste.
+        let drawn = |f: &super::talk::ActorFacts| f.closet.contains(&item) || f.weapons.contains(&item);
+        let taken = self.things.gifts.get(&form).and_then(|bag| bag.get(&item)).is_some_and(|&n| n < 0);
+        self.count_of(form, item) > 0 || sealed && !taken && self.facts_of(form).is_some_and(drawn)
+    }
+
+    fn shift(&mut self, form: u32, item: u32, count: i32) -> i32 {
         let is_container = self.things.stores.placed.contains_key(&form);
         if !is_container && !self.things.contents.contains_key(&form) {
             // Quelqu'un dont on n'a pas encore ouvert le sac : on s'en souvient pour plus tard.
@@ -260,6 +296,17 @@ impl Machine {
         }
     }
 
+    /// Les images qu'un script a posées sur cette chose, forme par forme.
+    pub fn pictures_on(&self, form: u32) -> Vec<(String, String)> {
+        let pictures = self.things.pictures.get(&form);
+        pictures.into_iter().flatten().map(|(shape, picture)| (shape.clone(), picture.clone())).collect()
+    }
+
+    /// Les choses qui ont changé d'image.
+    pub fn repainted(&self) -> Vec<u32> {
+        self.things.pictures.keys().copied().collect()
+    }
+
     pub(super) fn call_things(&mut self, func: Func, on: u32, values: &[Value], raw: &[Code]) -> Value {
         let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
         let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
@@ -287,6 +334,18 @@ impl Machine {
                     self.effects.push(Effect::Group { form: on, group: group.clone() });
                 }
             }
+            Func::SwapTexture => {
+                let word = |i: usize| match raw.get(i) {
+                    Some(Code::Word(w) | Code::Text(w)) => w.clone(),
+                    _ => String::new(),
+                };
+                let (form, shape, picture) = (form(0), word(1), word(2));
+                if form != 0 && !picture.is_empty() {
+                    self.things.pictures.entry(form).or_default().insert(shape, picture);
+                    self.effects.push(Effect::Repainted(form));
+                }
+            }
+            Func::ExitGame => self.effects.push(Effect::Over),
             Func::PlaySound => self.effects.push(Effect::Sound { sound: form(0), at: 0 }),
             Func::PlayMusic => self.effects.push(Effect::Music(form(0))),
             Func::PlaySound3D => self.effects.push(Effect::Sound { sound: form(0), at: on }),
@@ -314,10 +373,8 @@ impl Machine {
                 let item = form(0);
                 let count = if on == self.player_form {
                     self.player.inventory.get(&item).copied()
-                } else if self.things.stores.placed.contains_key(&on) || self.things.contents.contains_key(&on) {
-                    self.content(on, &[]).get(&item).copied()
                 } else {
-                    self.things.gifts.get(&on).and_then(|bag| bag.get(&item)).copied()
+                    Some(self.count_of(on, item))
                 };
                 return Value::Number(count.unwrap_or(0).max(0) as f32);
             }
@@ -333,7 +390,10 @@ impl Machine {
                         }
                         self.player.inventory.iter().map(|(&item, &count)| (item, count)).collect()
                     }
-                    false => self.content(on, &[]).iter().map(|(&item, &count)| (item, count)).collect(),
+                    false => {
+                        self.strip(on);
+                        self.content(on, &[]).iter().map(|(&item, &count)| (item, count)).collect()
+                    }
                 };
                 for (item, count) in bag {
                     match on == self.player_form {

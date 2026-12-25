@@ -528,7 +528,7 @@ pub fn install(
     //
     // Les statues des habitants reçoivent des numéros de corps, pris à la suite de ceux du dehors
     // et des pièces déjà montées : c'est par eux que la scène animée les escamote.
-    let handle_base = renderer.claim_bodies(people.population() as u32);
+    let handle_base = renderer.claim_bodies((people.population() + world::GUESTS) as u32);
     let mut openings = Vec::new();
     let recipes = prepared.iter().map(|model| super::quality::Recipe {
         path: model.path.clone(),
@@ -669,7 +669,8 @@ pub fn install(
     };
     let walkable: Vec<&esm::NavMesh> = contents.nav_meshes.iter().filter(own).collect();
     let cast = match rigs {
-        Some(rigs) if people.population() > 0 => {
+        // Même vide : un compagnon du joueur peut y entrer avec lui.
+        Some(rigs) => {
             let textures = &renderer.textures;
             let mut cast = Cast::assemble(
                 rigs,

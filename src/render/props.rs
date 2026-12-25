@@ -25,7 +25,15 @@ type Placement = ([f32; 3], [f32; 3], f32);
 
 enum Means {
     /// Un morceau de décor, ses corps solides avec lui.
-    Still { handle: u32, model: [[f32; 4]; 4], sphere: ([f32; 3], f32), solid: Option<u32> },
+    Still {
+        handle: u32,
+        model: [[f32; 4]; 4],
+        sphere: ([f32; 3], f32),
+        solid: Option<u32>,
+        /// Sa pose, et le milieu de son modèle, pour le poser ailleurs.
+        placement: Placement,
+        centre: [f32; 3],
+    },
     /// Un objet que la physique fait rouler.
     Loose(u32),
     /// Une porte, un coffre : voir [`Fixtures`].
@@ -83,9 +91,27 @@ impl Props {
             let sphere = (super::world::transform_point(&model, centre), radius * scale.abs().max(1e-3));
             handles[slot] = handle;
             let solid = solids.and_then(|solids| solids.get(slot)).copied();
-            self.insert(form, Means::Still { handle, model, sphere, solid });
+            self.insert(form, Means::Still { handle, model, sphere, solid, placement: placements[slot], centre });
         }
         handles
+    }
+
+    /// Pose ailleurs un morceau du décor, son corps solide avec lui : un champ de force qu'on écarte, une
+    /// caisse qu'on descend. Rend `false` si la référence n'en est pas un.
+    pub fn put(&mut self, form: u32, at: [f32; 3], yaw: f32, set: &mut Set) -> bool {
+        let Some(prop) = self.by_form.get_mut(&form) else { return false };
+        let Means::Still { handle, model, sphere, solid, placement, centre } = &mut prop.means else { return false };
+        let (rotation, scale) = ([placement.1[0], placement.1[1], yaw], placement.2);
+        *placement = (at, rotation, scale);
+        *model = shaders::create_instance_raw(at, rotation, scale, 0.0, 0).model_matrix;
+        sphere.0 = super::world::transform_point(model, *centre);
+        if let Some(solid) = *solid {
+            set.collision.shift(solid, at, shaders::placement_rotation(rotation));
+        }
+        if prop.shown {
+            set.renderer.move_body(*handle, *model, *sphere);
+        }
+        true
     }
 
     pub fn len(&self) -> usize {
@@ -116,7 +142,7 @@ impl Prop {
         }
         self.shown = visible;
         match self.means {
-            Means::Still { handle, model, sphere, solid } => {
+            Means::Still { handle, model, sphere, solid, .. } => {
                 match visible {
                     true => set.renderer.move_body(handle, model, sphere),
                     false => vanish(set.renderer, handle, model[3]),

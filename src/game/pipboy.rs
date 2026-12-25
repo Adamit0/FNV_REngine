@@ -42,6 +42,8 @@ pub struct Carried<'a> {
     pub contents: &'a EsmContents,
     pub player: &'a PlayerState,
     pub quests: &'a HashMap<u32, QuestState>,
+    /// La quête que le joueur suit.
+    pub followed: Option<u32>,
 }
 
 /// Une ligne de l'inventaire : une sorte d'objet et combien on en porte.
@@ -59,6 +61,7 @@ pub struct Line {
 /// Une quête telle que l'onglet « Données » la montre.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuestLine {
+    pub form: u32,
     pub name: String,
     pub completed: bool,
     /// Les objectifs affichés, dans l'ordre du plugin, et s'ils sont remplis.
@@ -134,8 +137,8 @@ impl Carried<'_> {
             .quests
             .iter()
             .filter(|(_, state)| !state.objectives_displayed.is_empty())
-            .filter_map(|(form, state)| {
-                let quest = self.contents.quests.get(form)?;
+            .filter_map(|(&form, state)| {
+                let quest = self.contents.quests.get(&form)?;
                 if quest.name.is_empty() {
                     return None;
                 }
@@ -156,6 +159,7 @@ impl Carried<'_> {
                     .unwrap_or_default()
                     .to_string();
                 Some(QuestLine {
+                    form,
                     name: quest.name.clone(),
                     completed: state.over(),
                     objectives,
@@ -198,7 +202,7 @@ impl Carried<'_> {
 /// les créatures, que le jeu ne montre jamais.
 pub(super) fn all_lines(contents: &EsmContents, bag: impl Iterator<Item = (u32, i32)>) -> Vec<Line> {
     let mut lines: Vec<Line> = bag
-        .filter(|&(_, count)| count > 0)
+        .filter(|(form, count)| *count > 0 && !contents.concealed.contains(form))
         .filter_map(|(form, count)| {
             let name = contents.names.get(&form).filter(|name| !name.trim().is_empty())?.clone();
             let item = contents.items.get(&form);
@@ -984,7 +988,7 @@ impl DataPage {
             root,
             tabs: Tabline::find(tiles, root, "mm_tabline"),
             maps: [maps::Panel::local(), maps::Panel::default()],
-            quests: List::find(tiles, root, "mm_questslist", "MM_ListTemplate"),
+            quests: List::find(tiles, root, "mm_questslist", "MM_ListMarkerTemplate"),
             notes: List::find(tiles, root, "mm_noteslist", "MM_ListTemplate"),
             radio: List::find(tiles, root, "mm_radiostationlist", "MM_ListMarkerTemplate"),
             objectives,
@@ -1088,7 +1092,15 @@ impl DataPage {
             self.maps[sub].update(tiles, root, chart, view.row)
         } else if sub == QUESTS {
             let journal = carried.map(|c| c.journal()).unwrap_or_default();
-            let rows: Vec<Row> = journal.iter().map(|q| Row::new(q.name.as_str())).collect();
+            let rows: Vec<Row> = journal
+                .iter()
+                .map(|q| {
+                    let followed = carried.is_some_and(|c| c.followed == Some(q.form));
+                    // Un carré plein devant la quête suivie ; les quêtes finies s'effacent à demi.
+                    let row = Row::new(q.name.as_str()).with("_selected", if followed { 1.0 } else { 0.0 });
+                    row.with("_textalpha", if q.completed { 128.0 } else { 255.0 })
+                })
+                .collect();
             let selected = self.quests.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
             // Les objectifs de la quête choisie, chacun devant sa case : pleine s'il est rempli.
             // Le gabarit choisit l'image par `_selected` (0 ou 1) et ne montre la case vide que
@@ -1255,7 +1267,7 @@ mod tests {
             machine.set_actor_value(code, (code - 25) as f32 * 10.);
         }
         for remaining in [2, 1] {
-            let carried = Carried { contents: &esm, player: machine.player(), quests: &quests };
+            let carried = Carried { contents: &esm, player: machine.player(), quests: &quests, followed: None };
             page.update(&mut tiles, view, &esm, &character, Some(&carried), false);
             let button = tiles.find(page.root, "stats_drbag_button").unwrap();
             assert_eq!(tiles.get(button, "string").text(), format!("{} ({remaining})", esm.names[&bag]));
@@ -1283,7 +1295,7 @@ mod tests {
         let mut page = DataPage::build(&mut tiles).unwrap();
         let player = PlayerState::default();
         let quests = HashMap::new();
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
         let world = esm.worldspace_by_editor_id("WastelandNV").unwrap().form_id;
         let received = |at| esm.stations.iter()
             .filter(|s| !s.disabled && s.reaches(world, 0, at))
@@ -1336,7 +1348,7 @@ mod tests {
         esm.notes.insert(3, Note::Image("absent.dds".into()));
         esm.notes.insert(5, Note::Text("\nPremier indice\nDeuxième indice".into()));
         let player = PlayerState { notes: vec![2, 1, 3, 4, 5], ..Default::default() };
-        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new() };
+        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new(), followed: None };
         assert_eq!(carried.notes()[4], "Premier indice");
         for (row, kind) in [(0, 1.), (1, 2.), (2, 0.), (3, 0.)] {
             let view = View { tab: 2, sub: NOTES, row };
@@ -1368,7 +1380,7 @@ mod tests {
         }).collect();
         notes.sort_unstable();
         let player = PlayerState { notes: vec![notes.last().unwrap().1, notes[0].1], ..Default::default() };
-        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new() };
+        let carried = Carried { contents: &esm, player: &player, quests: &HashMap::new(), followed: None };
         let show = |screens: &mut PipboyScreens, tiles: &mut Tiles, row| {
             let view = View { tab: 2, sub: NOTES, row };
             screens.data.as_mut().unwrap().update(tiles, view, &esm, Some(&carried), DataView::default());
@@ -1449,7 +1461,7 @@ mod tests {
     fn items_are_shelved_by_kind_and_sorted_by_name() {
         let esm = plugin();
         let (player, quests) = state();
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
 
         let aid: Vec<String> = carried.lines(ItemKind::Aid).into_iter().map(|l| l.name).collect();
         assert_eq!(aid, ["Bière", "Stimpak"]);
@@ -1463,7 +1475,7 @@ mod tests {
     fn caps_stand_apart_and_unknown_forms_are_kept() {
         let esm = plugin();
         let (player, quests) = state();
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
 
         assert_eq!(carried.caps(), 120);
         let misc: Vec<String> = carried.lines(ItemKind::Misc).into_iter().map(|l| l.name).collect();
@@ -1474,7 +1486,7 @@ mod tests {
     fn the_load_counts_every_unit() {
         let esm = plugin();
         let (player, quests) = state();
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
         assert_eq!(carried.total_weight(), 3.0 + 6.0, "un pistolet et six bières");
     }
 
@@ -1484,7 +1496,7 @@ mod tests {
     fn the_journal_lists_known_quests_only() {
         let esm = plugin();
         let (player, quests) = state();
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
 
         let journal = carried.journal();
         assert_eq!(journal.len(), 1);
@@ -1504,7 +1516,7 @@ mod tests {
         done.completed = true;
         quests.insert(0x202, done);
 
-        let carried = Carried { contents: &esm, player: &player, quests: &quests };
+        let carried = Carried { contents: &esm, player: &player, quests: &quests, followed: None };
         let names: Vec<String> = carried.journal().into_iter().map(|q| q.name).collect();
         assert_eq!(names, ["Encore un effort", "Achevée"], "malgré sa priorité plus haute");
     }

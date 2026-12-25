@@ -26,6 +26,10 @@ pub(in crate::render) mod ground;
 #[path = "acting.rs"]
 pub(super) mod acting;
 pub(crate) use acting::Idler;
+#[path = "guests.rs"]
+mod guests;
+#[path = "restyle.rs"]
+mod restyle;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
 #[path = "corpse.rs"]
@@ -596,6 +600,8 @@ pub struct Rigs {
     /// Le squelette de chaque pièce de créature, par chemin de modèle ; `None` quand il n'a pas
     /// pu être lu. Un modèle absent d'ici est porté par un humanoïde.
     of_model: HashMap<String, Option<usize>>,
+    /// Le rang de chaque squelette de créature déjà lu, par chemin.
+    by_skeleton: HashMap<String, Option<usize>>,
 }
 
 impl Rigs {
@@ -622,7 +628,7 @@ impl Rigs {
                 of_model.len()
             );
         }
-        Rigs { list, of_model }
+        Rigs { list, of_model, by_skeleton }
     }
 
     /// Le rang du squelette qui porte ce modèle, ou `None` pour une créature sans squelette lisible.
@@ -1060,10 +1066,15 @@ pub struct Cast {
     slices: HashMap<maim::Slice, Option<usize>>,
     tears: Vec<maim::Tear>,
     outfits: Vec<Outfit>,
+    /// Les modèles de chaque tenue, et les morceaux de chaque modèle, pour en coudre d'autres.
+    wardrobe: Vec<Vec<String>>,
+    by_model: HashMap<String, Vec<usize>>,
     crowd: Crowd,
     /// Premier numéro de corps réservé aux habitants : celui d'un habitant est ce nombre plus son
     /// rang. Les corps rigides de la physique occupent les numéros d'avant.
     handle_base: u32,
+    /// Combien de gens cette scène peut compter, venus d'ailleurs compris : voir [`GUESTS`].
+    capacity: usize,
     /// Ce que chaque emplacement de rendu porte : `(rang en scène, morceau)`.
     ///
     /// Le rang, et non le numéro de l'habitant : c'est lui qui indexe les poses de l'image, et
@@ -1461,6 +1472,53 @@ impl Cast {
         let person = self.crowd.people().iter().position(|p| p.reference == reference);
         let pace = person.map_or(0.0, |person| self.rig_of(person).moves.running_pace(self.build(person)));
         self.crowd.hunt(reference, goal, pace)
+    }
+
+    /// Lui fait suivre quelqu'un, au pas ou à la course.
+    pub fn tail(&mut self, reference: u32, goal: [f32; 3], run: bool) {
+        let Some(person) = self.resident(reference) else { return };
+        let (moves, build) = (&self.rig_of(person).moves, self.build(person));
+        let pace = if run { moves.running_pace(build) } else { moves.walking_pace(build) };
+        self.crowd.hunt(reference, Some(goal), pace.max(self.rig.pace()));
+    }
+
+    /// Où reculer depuis `at` pour s'éloigner de `from`, sans quitter le sol : droit derrière, ou de biais.
+    pub fn retreat(&self, at: [f32; 3], from: [f32; 3], reach: f32) -> [f32; 3] {
+        let away = (at[0] - from[0]).atan2(at[1] - from[1]);
+        for reach in [reach, reach * 0.5] {
+            for turn in [0.0, 0.6, -0.6, 1.2, -1.2] {
+                let (sin, cos) = (away + turn).sin_cos();
+                let point = [at[0] + sin * reach, at[1] + cos * reach, at[2]];
+                let ground = self.navigation.locate(point).and_then(|t| self.navigation.step(t, point));
+                if let Some((_, height)) = ground.filter(|(_, height)| (height - at[2]).abs() < 96.0)
+                    && self.navigation.route(at, [point[0], point[1], height]).is_some()
+                {
+                    return [point[0], point[1], height];
+                }
+            }
+        }
+        at
+    }
+
+    /// Une place où se tenir près de `at`, derrière qui regarde vers `yaw`, et d'où l'on peut le rejoindre.
+    pub fn beside(&self, at: [f32; 3], yaw: f32, rank: usize) -> [f32; 3] {
+        let turn = [0.45, -0.45, 1.2, -1.2, 0.0, 2.0, -2.0, 2.8];
+        for reach in [120.0, 80.0, 170.0, 45.0] {
+            for n in 0..turn.len() {
+                let (sin, cos) = (yaw + turn[(n + rank) % turn.len()]).sin_cos();
+                let point = [at[0] - sin * reach, at[1] - cos * reach, at[2]];
+                let ground = self.navigation.locate(point).and_then(|t| self.navigation.step(t, point));
+                let Some((_, height)) = ground.filter(|(_, height)| (height - at[2]).abs() < 96.0) else { continue };
+                let point = [point[0], point[1], height];
+                let taken = |who: &Person| (who.position[0] - point[0]).hypot(who.position[1] - point[1]) < 40.0;
+                if !self.crowd.people().iter().any(|who| who.presence == people::Presence::Here && taken(who))
+                    && (self.navigation.locate(at).is_none() || self.navigation.route(point, at).is_some())
+                {
+                    return point;
+                }
+            }
+        }
+        at
     }
 
     /// Tourne un habitant vers un point : voir [`Crowd::face`].
@@ -2086,10 +2144,12 @@ impl Cast {
         let per_person = outfits.iter().map(|o| o.parts.len()).max().unwrap_or(0).min(32) + arsenal::WEAPON_SLOTS;
 
         let crowd = Crowd::new(people.crowd);
+        let crowd_size = crowd.people().len();
         // Une cabane d'un seul habitant n'en réserve pas pour vingt-quatre.
         // Et de quoi montrer la chair d'une poignée de corps entamés.
         const GORE_SLOTS: usize = 32;
-        let slots = people::STAGE_SIZE.min(crowd.people().len()) * per_person + GORE_SLOTS;
+        let company = GUESTS_ON_STAGE.min(people::STAGE_SIZE.saturating_sub(crowd.people().len())) * per_person.max(GUEST_PARTS);
+        let slots = people::STAGE_SIZE.min(crowd.people().len()) * per_person + company + GORE_SLOTS;
         let animators = crowd
             .people()
             .iter()
@@ -2114,6 +2174,8 @@ impl Cast {
             slices: HashMap::new(),
             tears: Vec::new(),
             outfits,
+            by_model: by_path.into_iter().map(|(path, parts)| (path.to_string(), parts)).collect(),
+            wardrobe: people.wardrobe,
             animators,
             gazes: vec![Gaze::default(); crowd.people().len()],
             poises: vec![Poise::default(); crowd.people().len()],
@@ -2122,6 +2184,7 @@ impl Cast {
             elapsed: 0.0,
             crowd,
             handle_base,
+            capacity: crowd_size + GUESTS,
             filled: vec![None; slots],
             hidden: Vec::new(),
             skinned: vec![Vec::new(); slots],
@@ -2332,6 +2395,14 @@ impl Cast {
     }
 }
 
+/// Combien de gens peuvent entrer dans un lieu où rien ne les prévoyait : les compagnons du joueur, un
+/// humain et un robot ou un chien, et ceux qu'un script emmène. Chacun demande son numéro de corps.
+pub(super) const GUESTS: usize = 8;
+/// Et combien peuvent s'y montrer ensemble dans une pièce qui ne compte personne d'autre.
+const GUESTS_ON_STAGE: usize = 3;
+/// Un habitant armé et coiffé fait une vingtaine de morceaux.
+const GUEST_PARTS: usize = 24;
+
 /// Un habitant lointain est revu une image sur seize, soit quatre fois par seconde au moins.
 const FAR_ROUND: usize = 16;
 /// Trois cellules.
@@ -2503,6 +2574,17 @@ pub(super) fn dress_actor(
     base_id: u32,
     on_head: &mut HashSet<String>,
 ) -> Dressed {
+    dress_in(contents, actor, base_id, &contents.worn(actor, base_id), on_head)
+}
+
+/// [`dress_actor`], dans une tenue choisie : ses pièces, celles qui comptent le plus d'abord.
+pub(super) fn dress_in(
+    contents: &esm::EsmContents,
+    actor: &esm::Actor,
+    base_id: u32,
+    worn: &[u32],
+    on_head: &mut HashSet<String>,
+) -> Dressed {
     use esm::biped;
 
     // Une créature porte son maillage entier : ni race ni vêtements à composer.
@@ -2532,8 +2614,8 @@ pub(super) fn dress_actor(
     let owner = face::face_owner(actor, base_id);
 
     // Les vêtements portés, la tenue d'abord : voir `EsmContents::worn`.
-    for item in contents.worn(actor, base_id) {
-        let Some(armor) = contents.armors.get(&item) else { continue };
+    for item in worn {
+        let Some(armor) = contents.armors.get(item) else { continue };
         if let Some(model) = armor.model(actor.female) {
             models.push(face::outfit_key(contents, actor, model));
             covered |= armor.slots;
@@ -3948,7 +4030,7 @@ pub fn load_world(
     // numéros d'après, sans jamais pouvoir escamoter un habitant du dehors.
     let physics_base = renderer.claim_bodies(physics.body_count() as u32);
     debug_assert_eq!(physics_base, 0, "la physique numérote ses corps depuis zéro");
-    let handle_base = renderer.claim_bodies(people.crowd.len() as u32);
+    let handle_base = renderer.claim_bodies((people.crowd.len() + GUESTS) as u32);
     let mut actor_bodies: HashMap<usize, Vec<u32>> = HashMap::new();
     for (number, model) in prepared.iter().enumerate() {
         let Some(wearers) = people.wearers.get(&model.path) else { continue };

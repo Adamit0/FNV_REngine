@@ -160,6 +160,7 @@ pub struct Interface {
     terminal: Option<super::terminal::Panel>,
     container: Option<super::container::Panel>,
     barter: Option<super::barter::Panel>,
+    wheel: Option<super::wheel::Panel>,
     lockpick: Option<super::lockpick::Panel>,
     hacking: Option<super::hacking::Panel>,
 }
@@ -181,6 +182,7 @@ impl Interface {
         let terminal = super::terminal::Panel::build(&mut tiles);
         let container = super::container::Panel::build(&mut tiles);
         let barter = super::barter::Panel::build(&mut tiles);
+        let wheel = super::wheel::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
         let levelup = super::levelup::LevelScreen::build(&mut tiles);
         let hacking = super::hacking::Panel::build(&mut tiles);
@@ -197,7 +199,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, wheel, lockpick, hacking }
     }
 }
 
@@ -225,6 +227,8 @@ pub struct Menu {
     pub exchange: Option<super::container::Exchange>,
     /// L'affaire en cours avec un marchand.
     pub barter: Option<super::barter::Barter>,
+    /// La roue des ordres, ouverte sur un compagnon.
+    pub wheel: Option<super::wheel::Wheel>,
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub hack: Option<super::hacking::Hack>,
@@ -280,6 +284,7 @@ impl Menu {
             terminal: None,
             exchange: None,
             barter: None,
+            wheel: None,
             lockpick: None,
             hack: None,
             levelup: None,
@@ -519,6 +524,10 @@ impl Menu {
         self.interface.as_ref().is_some_and(|ui| ui.container.is_some())
     }
 
+    pub fn has_wheel(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.wheel.is_some())
+    }
+
     pub fn has_barter(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.barter.is_some())
     }
@@ -629,6 +638,10 @@ impl Menu {
                         let hot = tiles.draw(message.root, list, &colors, Placement::default());
                         self.talk_hot = message.hot(&hot);
                     }
+                    return;
+                }
+                if let (Some(wheel), Some(panel)) = (&mut self.wheel, &mut interface.wheel) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, esm, wheel);
                     return;
                 }
                 if let (Some(hack), Some(panel), Some(data)) = (&self.hack, &interface.hacking, carried) {

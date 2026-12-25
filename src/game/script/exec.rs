@@ -36,15 +36,20 @@ mod image;
 mod limbs;
 mod lists;
 mod maim;
+mod party;
 mod slumber;
+mod stagecraft;
 mod summon;
 mod talk;
 mod things;
+mod wardrobe;
+mod wreck;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;
+pub use wardrobe::Change;
 pub use talk::{Menu, Situation, Swing, actor_value_code};
 
 /// Distance au joueur au-delà de laquelle une référence scriptée s'endort, en unités du jeu.
@@ -135,8 +140,20 @@ pub enum Effect {
     Crime(Crime),
     /// Une référence à faire apparaître ou disparaître.
     Shown { form: u32, visible: bool },
+    /// `ForceActiveQuest` : la quête que le joueur suit désormais.
+    Follow(u32),
     /// Une référence à retirer définitivement de la scène.
     Removed(u32),
+    /// La tenue ou l'arme de quelqu'un n'est plus la même.
+    Restyled(u32),
+    /// `SwapTexture` : une chose posée change d'image. Voir [`Machine::pictures_on`].
+    Repainted(u32),
+    /// `ForceWeather`, `ReleaseWeatherOverride` : voir [`Machine::forced_weather`].
+    Weather,
+    /// `AutoSave`, avant un passage dont on ne revient pas.
+    Save,
+    /// `ExitGame` : la partie est finie, retour au menu principal.
+    Over,
     /// Une référence à déplacer devant une autre.
     Moved { form: u32, at: esm::Standing },
     /// `PlaceAtMe` d'une explosion, d'une mine ou d'une grenade.
@@ -157,6 +174,8 @@ pub enum Effect {
     Ask { message: u32, owner: u32 },
     /// Un script reprend l'activation qu'il avait retenue : à ce que fait le moteur par défaut.
     Resume(u32),
+    /// `OpenTeammateContainer` : le joueur échange avec ce personnage bien vivant.
+    Trade(u32),
     /// Un écran de création du personnage.
     Open(Menu),
     /// `ShowBarterMenu` : ce marchand ouvre boutique, avec une remise ou une pénalité.
@@ -250,6 +269,9 @@ pub struct PlayerState {
     /// Les notes ramassées, dans l'ordre.
     pub notes: Vec<u32>,
     pub controls_disabled: bool,
+    /// `SetInCharGen` : une scène se joue, sans jauges ni montée de niveau.
+    #[serde(default)]
+    pub staged: bool,
     /// Le personnage est une femme : `SexChange`, au réveil, le décide, puis le Reflectron.
     #[serde(default)]
     pub female: bool,
@@ -356,6 +378,8 @@ pub struct MachineSave {
     /// Absent des parties d'avant les serrures et les coffres.
     #[serde(default)]
     things: things::Things,
+    #[serde(default)]
+    wardrobe: wardrobe::Wardrobe,
     /// Les crimes, les factions et les propriétés que la partie a changés.
     #[serde(default)]
     law: Option<crime::Record>,
@@ -371,6 +395,10 @@ pub struct MachineSave {
     /// Ce que l'histoire a décidé des gens et des choses, et ce qui attend dans les sacs.
     #[serde(default)]
     ledger: ask::Ledger,
+    #[serde(default)]
+    stagecraft: stagecraft::Stagecraft,
+    #[serde(default)]
+    wrecks: wreck::Wrecks,
     #[serde(default)]
     bag: bag::Bag,
     pub player: PlayerState,
@@ -406,6 +434,12 @@ pub struct Machine {
     combat: combat::Combat,
     slumber: slumber::Slumber,
     ledger: ask::Ledger,
+    stagecraft: stagecraft::Stagecraft,
+    wrecks: wreck::Wrecks,
+    wreck_kinds: Arc<HashMap<u32, esm::wreck::Wreck>>,
+    wreck_sites: Arc<HashMap<u32, esm::wreck::Site>>,
+    /// Le genre de chaque objet, au numéro du langage de script.
+    item_kinds: HashMap<u32, u32>,
     bag: bag::Bag,
     /// Les régions que les scripts interrogent, et le genre de chaque paquet d'IA.
     territories: Arc<HashMap<u32, esm::vistas::Territory>>,
@@ -413,6 +447,7 @@ pub struct Machine {
     law: crime::Law,
     body: body::Body,
     things: things::Things,
+    wardrobe: wardrobe::Wardrobe,
     image_effects: Arc<HashMap<u32, esm::image::ImageEffect>>,
     visuals: Vec<image::Visual>,
     /// Le code de chaque script, par FormID de script. Partagé par toutes ses instances.
@@ -558,12 +593,18 @@ impl Machine {
             combat: combat::Combat::new(esm),
             slumber: Default::default(),
             ledger: Default::default(),
+            stagecraft: Default::default(),
+            wrecks: Default::default(),
+            wreck_kinds: esm.wrecks.clone(),
+            wreck_sites: esm.wreck_sites.clone(),
+            item_kinds: Self::kinds_of(esm),
             bag: bag::Bag::new(living),
             territories: esm.territories.clone(),
             package_kinds: esm.packages.iter().map(|(&form, p)| (form, p.kind)).collect(),
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
             things: things::Things::new(&esm.stores),
+            wardrobe: Default::default(),
             image_effects: esm.image_effects.clone(),
             visuals: Vec::new(),
             routines,
@@ -709,10 +750,13 @@ impl Machine {
             dealt: self.combat.dealt.clone(),
             law: Some(self.law.record.clone()),
             things: self.things.clone(),
+            wardrobe: self.wardrobe.clone(),
             posts: self.posts.clone(),
             lists: self.talk.form_lists.added.clone(),
             slumber: self.slumber.clone(),
             ledger: self.ledger.clone(),
+            stagecraft: self.stagecraft.clone(),
+            wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
@@ -730,8 +774,11 @@ impl Machine {
         self.combat.dealt = saved.dealt;
         self.slumber = saved.slumber;
         self.ledger = saved.ledger;
+        self.stagecraft = saved.stagecraft;
+        self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
         self.things.restore(saved.things);
+        self.wardrobe = saved.wardrobe;
         self.player = saved.player;
         self.restore_law(saved.law);
         self.talk.form_lists.added = saved.lists;
@@ -956,6 +1003,7 @@ impl Machine {
         self.clock += frame.delta;
         self.budget = self.ceiling;
         self.tick_body(frame.delta);
+        self.tick_wrecks(frame.delta);
         self.tick_law(frame.delta);
         self.slumber.rest(frame.delta);
         self.tick_bag();
@@ -1452,7 +1500,12 @@ impl Machine {
                 };
                 Value::Number(self.where_is(on).map_or(0.0, |p| p[index]))
             }
-            Func::SetPos => Value::ZERO,
+            Func::EnterTrigger | Func::SetActorFullName | Func::SetPos | Func::SetAngle | Func::Rotate
+            | Func::ForceWeather | Func::ReleaseWeather | Func::AutoSave | Func::EnableFastTravel
+            | Func::AddItemHealthPercent | Func::RemoveAllTypedItems | Func::ResetInventory
+            | Func::SetPlayerTagSkill | Func::DispelAllSpells | Func::Dispel | Func::DamageObject => {
+                self.call_stagecraft(func, on, values, raw)
+            }
             Func::MoveTo => {
                 if let Some(mut at) = self.whereabouts(form(0)) {
                     for (axis, value) in at.position.iter_mut().enumerate() {
@@ -1515,7 +1568,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu => {
+            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {
@@ -1546,6 +1599,10 @@ impl Machine {
                     self.player.controls_disabled = disabled;
                     self.effects.push(Effect::PlayerControls(!disabled));
                 }
+                Value::ZERO
+            }
+            Func::SetInCharGen => {
+                self.player.staged = num(0) != 0.0;
                 Value::ZERO
             }
             Func::GetPlayerControlsDisabled => Value::of(self.player.controls_disabled),
@@ -1604,7 +1661,6 @@ impl Machine {
             }
 
             // --- Les armes : voir `arms`. ---
-            Func::EquipItem | Func::UnequipItem if on != self.player_form => self.unmet(func),
             Func::IsWeaponOut | Func::GetWeaponAnimType | Func::GetEquipped | Func::GetWeaponHealthPerc
             | Func::EquipItem | Func::UnequipItem => {
                 self.call_arms(func, on, values)
@@ -2286,7 +2342,7 @@ mod tests {
     /// Une fonction non tenue rend 0 — et le dit une fois, pas à chaque image.
     #[test]
     fn an_unmet_function_answers_zero_and_says_so_once() {
-        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to SwapTexture\nend\n", &["x"]);
+        let esm = plugin("scn S\nshort x\nbegin GameMode\nset x to PlayBink\nend\n", &["x"]);
         let mut machine = Machine::load(&esm);
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
 
@@ -2295,7 +2351,7 @@ mod tests {
         }
         assert_eq!(machine.variable(0x100, 0), Value::ZERO);
         assert_eq!(machine.unmet_functions().len(), 1, "signalée une fois pour cinq images");
-        assert!(machine.unmet_functions()[0].contains("swaptexture"));
+        assert!(machine.unmet_functions()[0].contains("playbink"));
     }
 
     /// Une quête ne tourne pas à l'image : elle a sa cadence, et `GetSecondsPassed` doit la

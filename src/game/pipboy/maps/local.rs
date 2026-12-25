@@ -50,6 +50,7 @@ pub fn survey(
     here: u32,
     hidden: &HashSet<u32>,
     feet: [f32; 3],
+    goals: &[[f32; 3]],
 ) -> (Chart, Vec<u8>) {
     let outside = here == 0;
     let world = esm.worldspace_by_editor_id(world).map(|w| w.form_id);
@@ -123,6 +124,7 @@ pub fn survey(
         player: area.project(feet),
         angle: 0.,
         places,
+        goals: goals.iter().map(|&at| area.project(at)).collect(),
         zoom: 1.,
         center: overview.then_some([0.5, 0.5]),
         dragging: false,
@@ -241,9 +243,9 @@ mod tests {
             triangles: vec![NavTriangle { corners: [0, 1, 2], ..Default::default() }],
             ..Default::default()
         });
-        let room = |cell| survey(&esm, "", &HeightField::default(), cell, &HashSet::new(), [0.; 3]);
+        let room = |cell| survey(&esm, "", &HeightField::default(), cell, &HashSet::new(), [0.; 3], &[[0.; 3]]);
         let (chart, floor) = room(1);
-        assert_eq!(chart.player, [0.5, 0.5]);
+        assert_eq!([chart.player, chart.goals[0]], [[0.5, 0.5]; 2]);
         assert_eq!(chart.center, Some([0.5, 0.5]));
         assert!(floor[(N * N / 2 + N / 2) * 4] > 0);
         assert!(room(2).1.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 0));
@@ -259,7 +261,7 @@ mod tests {
         let (&cell, room) =
             esm.interiors.iter().find(|(_, r)| r.editor_id.eq_ignore_ascii_case("GSDocMitchellHouse")).unwrap();
         let door = room.references.iter().find(|r| r.teleport.is_some()).unwrap();
-        let draw = |hidden| survey(&esm, "WastelandNV", &HeightField::default(), cell, &hidden, door.position);
+        let draw = |hidden| survey(&esm, "WastelandNV", &HeightField::default(), cell, &hidden, door.position, &[]);
         let (chart, pixels) = draw(HashSet::new());
         assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
         assert!(chart.places.iter().any(|(_, p)| *p == chart.player));

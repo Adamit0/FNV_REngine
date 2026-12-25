@@ -163,6 +163,8 @@ pub struct HudState {
     /// Une machine occupe l'écran — le testeur de VIGUEUR. Le jeu retire alors tout le HUD :
     /// c'est elle, le menu.
     pub machine: bool,
+    /// Une scène se joue : ni jauges, ni boussole, ni rappel. Voir `PlayerState::staged`.
+    pub staged: bool,
     /// L'écran des compétences marquées ou celui des traits, quand la quête l'ouvre.
     pub choice: Option<(super::chargen::Chooser, super::chargen::ChoiceView)>,
     /// Le Reflectron, quand la quête l'ouvre.
@@ -429,10 +431,12 @@ impl Hud {
         if let Some(gauge) = &self.health {
             tiles.set(gauge.rect, "x", margin[0]);
             tiles.set(gauge.rect, "y", bottom);
+            tiles.set(gauge.rect, "visible", !state.staged);
             Self::fill(tiles, gauge, state.health);
         }
         if let Some(gauge) = &self.action_points {
             let x = screen.width - margin[0] - ACTION_POINTS_WIDTH + 4.;
+            tiles.set(gauge.rect, "visible", !state.staged);
             tiles.set(gauge.rect, "x", x);
             tiles.set(gauge.rect, "y", bottom);
             Self::fill(tiles, gauge, state.action_points);

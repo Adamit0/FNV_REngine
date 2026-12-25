@@ -43,6 +43,7 @@ mod soil;
 pub mod sky;
 mod clouds;
 mod relief;
+mod repaint;
 pub mod texture;
 mod trace;
 mod trees;

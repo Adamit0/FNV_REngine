@@ -24,13 +24,13 @@ struct Place {
 pub struct Landmarks {
     places: [Option<Place>; LIMIT],
     threats: [Option<f32>; LIMIT],
-    quest: Option<f32>,
+    goals: [Option<f32>; LIMIT],
 }
 
 impl Landmarks {
     pub fn copy_targets(&mut self, other: &Self) {
         self.threats = other.threats;
-        self.quest = other.quest;
+        self.goals = other.goals;
     }
 
     pub fn hostile(&mut self, bearing: f32) {
@@ -40,7 +40,9 @@ impl Landmarks {
     }
 
     pub fn objective(&mut self, bearing: f32) {
-        self.quest = Some(bearing);
+        if let Some(slot) = self.goals.iter_mut().find(|x| x.is_none()) {
+            *slot = Some(bearing);
+        }
     }
 
     pub fn nearby(
@@ -82,7 +84,7 @@ pub(super) struct Compass {
     icons: Vec<TileId>,
     unknown: String,
     threats: Vec<TileId>,
-    quest: Option<TileId>,
+    goals: Vec<TileId>,
 }
 
 impl Compass {
@@ -114,14 +116,15 @@ impl Compass {
             tiles.set(id, "clips", true);
             Some(id)
         }).collect();
-        let quest = tiles.instantiate(window, "template_compass_icon_quest");
-        if let Some(id) = quest {
+        let goals = (0..LIMIT).filter_map(|_| {
+            let id = tiles.instantiate(window, "template_compass_icon_quest")?;
             tiles.set(id, "width", 36.);
             tiles.set(id, "height", 44.);
             tiles.set(id, "y", 38.);
             tiles.set(id, "clips", false);
-        }
-        Some(Self { window, icons, unknown, threats, quest })
+            Some(id)
+        }).collect();
+        Some(Self { window, icons, unknown, threats, goals })
     }
 
     pub(super) fn update(&self, tiles: &mut Tiles, heading: f32, places: &Landmarks) {
@@ -137,9 +140,9 @@ impl Compass {
                 tiles.set(id, "_Heading", x - 9.);
             }
         }
-        if let Some(id) = self.quest {
-            tiles.set(id, "visible", places.quest.is_some());
-            if let Some(b) = places.quest {
+        for (&id, &goal) in self.goals.iter().zip(&places.goals) {
+            tiles.set(id, "visible", goal.is_some());
+            if let Some(b) = goal {
                 let delta = (b - heading + 180.).rem_euclid(360.) - 180.;
                 let x = (anchor + delta * strip / 360.).clamp(16., (window - 55.).max(16.));
                 tiles.set(id, "_Heading", x - 11.);

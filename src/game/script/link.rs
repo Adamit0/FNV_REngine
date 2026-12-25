@@ -163,6 +163,13 @@ impl<'a> Linker<'a> {
         }
     }
 
+    /// Reprend les rangs déjà donnés aux globales, pour lier du code à une machine qui tourne.
+    pub fn resume(mut self, names: &[String]) -> Self {
+        self.global_names = names.to_vec();
+        self.global_index = names.iter().enumerate().map(|(rank, name)| (name.clone(), rank as u16)).collect();
+        self
+    }
+
     /// Les globales rencontrées, avec leur valeur de départ, dans l'ordre des rangs.
     pub fn globals(&self) -> Vec<(String, f32)> {
         self.global_names

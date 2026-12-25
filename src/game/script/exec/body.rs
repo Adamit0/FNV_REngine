@@ -274,6 +274,28 @@ impl Machine {
         Some(Taken::Done { sound: consumable.sound })
     }
 
+    /// Le joueur soigne quelqu'un avec un objet de son sac. La Médecine compte comme pour lui-même.
+    pub fn nurse(&mut self, who: u32, item: u32) -> Option<Taken> {
+        let most = self.max_health(who).filter(|_| !self.is_dead(who))?;
+        if self.player.inventory.get(&item).copied().unwrap_or(0) <= 0 {
+            return None;
+        }
+        let now = self.health_value(who, false);
+        if now >= most {
+            return Some(Taken::FullHealth);
+        }
+        let magic = self.body.magic.clone();
+        let consumable = magic.consumables.get(&item)?;
+        let heals = |d: &&Dose| magic.kinds.get(&d.kind).is_some_and(|k| k.value == HEALTH as i32 && !k.harms);
+        let given: f32 = consumable.doses.iter().filter(|d| self.qualifies(&d.conditions)).filter(heals)
+            .map(|d| d.magnitude * d.duration.max(1.0)).sum();
+        let mult = self.settings.get("fmagicmedicineskillmult").copied().unwrap_or(2.0);
+        let medicine = 1.0 + mult * self.player.values.get(&MEDICINE).copied().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+        self.give(item, -1);
+        self.mend(who, given * medicine);
+        Some(Taken::Done { sound: consumable.sound })
+    }
+
     /// Applique au joueur les effets d'une capacité (`CastImmediateOnSelf`).
     fn cast_on_player(&mut self, spell: u32) {
         let magic = self.body.magic.clone();
@@ -283,6 +305,14 @@ impl Machine {
             }
         }
         self.refresh_body();
+    }
+
+    /// Met fin aux effets en cours : ceux de `spell`, ou tous. Ils s'achèvent au tour suivant, comme s'ils
+    /// étaient arrivés à leur terme.
+    pub(super) fn dispel(&mut self, spell: Option<u32>) {
+        for effect in self.player.effects.iter_mut().filter(|e| spell.is_none_or(|spell| e.source == spell)) {
+            effect.left = 0.0;
+        }
     }
 
     fn dose(&mut self, source: u32, kind: EffectKind, dose: &Dose) {

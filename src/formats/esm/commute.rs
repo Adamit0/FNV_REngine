@@ -53,7 +53,7 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl EsmContents {
     /// Relève les portes et les trajets. `main` est le monde de la Mojave, le lieu 0.
-    pub(super) fn plan_commutes(&mut self, main: u32) {
+    pub(crate) fn plan_commutes(&mut self, main: u32) {
         let outside = |list: &'_ [Reference]| -> Vec<(u32, Reference)> {
             list.iter().filter(|r| r.worldspace == main).map(|r| (0, r.clone())).collect()
         };
@@ -130,6 +130,20 @@ impl EsmContents {
         self.commuters = commuters;
     }
 
+    /// Une chose posée, et le lieu où elle est : 0 pour le dehors.
+    pub fn fixture_ref(&self, form: u32) -> Option<(u32, &Reference)> {
+        let inside = self.interiors.iter().find_map(|(&cell, room)| {
+            room.references.iter().find(|r| r.form_id == form).map(|r| (cell, r))
+        });
+        inside.or_else(|| self.references.iter().find(|r| r.form_id == form).map(|r| (0, r)))
+    }
+
+    /// Où le plugin a posé ce personnage.
+    pub fn actor_ref(&self, form: u32) -> Option<&Reference> {
+        let inside = self.interiors.values().flat_map(|room| &room.actors);
+        self.actor_refs.iter().chain(inside).find(|r| r.form_id == form)
+    }
+
     /// Par où l'on entre dans ce lieu quand on vient de `home`.
     fn way_in(&self, home: Standing, place: u32) -> Option<Standing> {
         // Toutes les pièces ne se rejoignent pas : `FreesideNPCDump` n'a pas de porte, et ses dix Kings
@@ -147,9 +161,15 @@ impl EsmContents {
         }
         // En unités entières : l'ordre d'un tas ne se fait pas sur des flottants.
         let cost = |a, b| flat(a, b) as u64;
+        // La boussole refait ce calcul en pleine partie : relire toutes les portes à chaque pièce coûterait.
+        let mut exits: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (rank, way) in self.passages.iter().enumerate() {
+            exits.entry(way.from.place).or_default().push(rank);
+        }
+        let exits = |place: u32| exits.get(&place).into_iter().flatten().map(|&rank| (rank, &self.passages[rank]));
         let mut best: HashMap<usize, (u64, Option<usize>)> = HashMap::new();
         let mut queue = BinaryHeap::new();
-        for (rank, way) in self.passages.iter().enumerate().filter(|(_, way)| way.from.place == from.place) {
+        for (rank, way) in exits(from.place) {
             let spent = cost(from.position, way.from.position);
             best.insert(rank, (spent, None));
             queue.push(Reverse((spent, rank, false)));
@@ -168,7 +188,7 @@ impl EsmContents {
                 queue.push(Reverse((spent + goal.map_or(0, |goal| cost(here.position, goal)), rank, true)));
                 continue;
             }
-            for (next, way) in self.passages.iter().enumerate().filter(|(_, way)| way.from.place == here.place) {
+            for (next, way) in exits(here.place) {
                 let total = spent + cost(here.position, way.from.position);
                 if best.get(&next).is_none_or(|&(known, _)| total < known) {
                     best.insert(next, (total, Some(rank)));
@@ -238,7 +258,7 @@ mod tests {
     #[test]
     fn those_whose_packages_lead_elsewhere_travel_and_the_others_stay() {
         let mut esm = town();
-        let pack = |kind, place| Package { kind, place, radius: 0.0, hour: None, duration: 0.0, sociable: true, address: None, leader: 0 };
+        let pack = |kind, place| Package { kind, place, radius: 0.0, hour: None, duration: 0.0, sociable: true, address: None, leader: 0, distance: 0.0 };
         esm.packages.insert(1, pack(package::SLEEP, Place::Cell(11)));
         esm.packages.insert(2, pack(package::SANDBOX, Place::Mark));
         esm.packages.insert(3, pack(package::FOLLOW, Place::Reference(300)));

@@ -60,6 +60,7 @@ impl Discoveries {
         world: &str,
         hidden: &HashSet<u32>,
         [x, y, _]: [f32; 3],
+        goals: &[[f32; 2]],
     ) -> Option<Chart> {
         let world = esm.worldspace_by_editor_id(world)?;
         let map = world.map.as_ref()?;
@@ -83,6 +84,7 @@ impl Discoveries {
             player: map.project([x, y])?,
             angle: 0.,
             places,
+            goals: goals.iter().filter_map(|&at| map.project(at)).collect(),
             zoom: 1.0,
             center: None,
             dragging: false,
@@ -98,6 +100,8 @@ pub struct Chart {
     player: [f32; 2],
     angle: f32,
     places: Vec<(String, [f32; 2])>,
+    /// Les repères de la quête suivie, dans le plan de l'image.
+    goals: Vec<[f32; 2]>,
     zoom: f32,
     center: Option<[f32; 2]>,
     pub dragging: bool,
@@ -146,10 +150,14 @@ impl Chart {
     }
 }
 
+/// Largeur d'un repère de quête, dans l'unité des menus : une fois et demie celle d'un lieu choisi.
+const GOAL: f32 = 45.0;
+
 /// Réutiliser les instances du gabarit, y compris en revenant d'une autre page du Pip-Boy.
 #[derive(Default)]
 pub(super) struct Panel {
     pins: Vec<TileId>,
+    goals: Vec<TileId>,
     local: bool,
 }
 
@@ -220,6 +228,21 @@ impl Panel {
                 tiles.set(id, "_y", *v);
             }
         }
+        // Les repères de quête du jeu, un gabarit par carte : celui de la carte locale reste au bord du cadre.
+        tiles.set(parent, "user1", GOAL);
+        let template = if self.local { "LocalMapQuestMarkerTemplate" } else { "WorldMapQuestMarkerTemplate" };
+        while self.goals.len() < chart.goals.len() {
+            let Some(id) = tiles.instantiate(parent, template) else { break };
+            self.goals.push(id);
+            tiles.set(id, "filename", r"Interface\HUD\glow_hud_compass_objective_marker.dds");
+        }
+        for (i, &id) in self.goals.iter().enumerate() {
+            tiles.set(id, "visible", i < chart.goals.len());
+            if let Some(&[u, v]) = chart.goals.get(i) {
+                tiles.set(id, "_x", u);
+                tiles.set(id, "_y", v);
+            }
+        }
         chart.places.len() + 1
     }
 }
@@ -273,6 +296,7 @@ mod tests {
             player: [0., 0.],
             angle: 0.,
             places: vec![("A".into(), [0.5, 0.5])],
+            goals: Vec::new(),
             center: None,
             dragging: true,
         };
@@ -305,9 +329,9 @@ mod tests {
         let marker =
             esm.markers.iter().find(|m| m.world == world.form_id && !m.disabled && !m.visible).unwrap();
         let [x, y] = marker.position;
-        let before = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.]).unwrap();
+        let before = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.], &[]).unwrap();
         found.reveal(&esm, marker.form);
-        let mut chart = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.]).unwrap();
+        let mut chart = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.], &[[x, y]]).unwrap();
         assert_eq!(chart.places.len(), before.places.len() + 1);
         let mut panel = Panel::default();
         chart.face(0.);
@@ -317,9 +341,11 @@ mod tests {
         let pin = panel.pins[0];
         assert!(tiles.get(pin, "_selected").truthy());
         assert_eq!(tiles.num(pin, "_x"), chart.places[0].1[0]);
+        assert_eq!([tiles.num(panel.goals[0], "_x"), tiles.num(panel.goals[0], "width")], [chart.player[0], GOAL]);
         let caption = tiles.find(root, "mm_highlightlocationname").unwrap();
         assert!(tiles.get(caption, "string").text().is_empty());
         panel.update(&mut tiles, root, Some(&before), 0);
         assert!(!tiles.get(*panel.pins.last().unwrap(), "visible").truthy());
+        assert!(!tiles.get(panel.goals[0], "visible").truthy());
     }
 }

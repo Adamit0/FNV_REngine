@@ -150,7 +150,9 @@ impl App {
 
     fn may_live(&self, actor: u32, place: u32) -> bool {
         let contents = &self.scene.contents;
+        // Son corps peut entrer dans tout lieu déjà monté : voir `render::guests`.
         contents.places.get(&actor).is_some_and(|home| home.place == place)
+            || self.scene.machine.is_teammate(actor)
             || contents.travellers.get(&place).is_some_and(|list| list.iter().any(|r| r.form_id == actor))
     }
 
@@ -182,7 +184,7 @@ impl App {
         let player = self.scene.machine.player_form();
         let feet = self.player.feet;
         let followers: Vec<(u32, u32, [f32; 3])> =
-            self.directed.iter().filter(|(_, d)| d.leader != 0).map(|(&who, d)| (who, d.leader, d.goal)).collect();
+            self.directed.iter().filter(|(_, d)| d.leader != 0 && !(d.leader == player && self.heels(d.package))).map(|(&who, d)| (who, d.leader, d.goal)).collect();
         if followers.is_empty() {
             return;
         }

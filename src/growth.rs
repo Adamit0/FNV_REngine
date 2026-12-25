@@ -132,6 +132,7 @@ impl App {
         if self.levelup.is_some()
             || !self.world_loaded
             || !self.controls_allowed
+            || self.scene.machine.player().staged
             || self.character.health <= 0.0
             || self.wake.is_some()
             // La file du V.A.T.S. finit de se jouer d'abord.

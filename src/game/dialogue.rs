@@ -250,7 +250,7 @@ impl Dialogue {
             return;
         }
         self.current = Some(Conversation {
-            speaker, target: turn.target, name: speaker_name(contents, machine, speaker),
+            speaker, target: turn.target, name: speaker_name(machine, speaker),
             menu: turn.menu, line: None, choices, selected,
         });
         if let Some((info, response)) = turn.line
@@ -347,7 +347,7 @@ impl Dialogue {
         self.current = Some(Conversation {
             speaker,
             target: other,
-            name: speaker_name(contents, machine, speaker),
+            name: speaker_name(machine, speaker),
             menu: false,
             line: None,
             choices: Vec::new(),
@@ -399,7 +399,7 @@ impl Dialogue {
         self.current = Some(Conversation {
             speaker,
             target,
-            name: speaker_name(contents, machine, speaker),
+            name: speaker_name(machine, speaker),
             menu: true,
             line: None,
             choices: Vec::new(),
@@ -445,7 +445,7 @@ impl Dialogue {
                     self.current = Some(Conversation {
                         speaker,
                         target,
-                        name: speaker_name(contents, machine, speaker),
+                        name: speaker_name(machine, speaker),
                         menu: false,
                         line: None,
                         choices: Vec::new(),
@@ -510,6 +510,16 @@ impl Dialogue {
         }
     }
 
+    /// Celui qui se bat ne bavarde plus, fût-il au milieu d'un mot : 33 scripts lancent un combat depuis une
+    /// réplique. La phrase en cours d'un aparté, elle, se finit d'elle-même.
+    pub fn break_for_combat(&mut self, machine: &mut Machine) {
+        let player = machine.player_form();
+        let fights = |who: u32| who != player && machine.combat_target(who) == Some(player);
+        if self.current.as_ref().is_some_and(|c| c.menu && fights(c.speaker)) {
+            self.end(machine);
+        }
+    }
+
     // --- Rouages ---------------------------------------------------------------------------
 
     /// La réplique qui se dirait : la première du sujet dont tout tient, ou une au hasard du
@@ -521,6 +531,11 @@ impl Dialogue {
     /// salutations de remplissage ne se mêlent pas à celles d'un personnage.
     fn pick(&self, topic: u32, speaker: u32, target: u32, contents: &EsmContents, machine: &mut Machine) -> Option<u32> {
         self.pick_among(topic, speaker, target, contents, machine, &|_, _| true)
+    }
+
+    /// `speaker` a-t-il quelque chose à répondre au joueur sur ce sujet ?
+    pub fn answers(&self, topic: u32, speaker: u32, contents: &EsmContents, machine: &mut Machine) -> bool {
+        self.pick(topic, speaker, machine.player_form(), contents, machine).is_some()
     }
 
     /// La même, parmi les seules répliques que `keep` retient.
@@ -582,7 +597,7 @@ impl Dialogue {
         self.current = Some(Conversation {
             speaker,
             target,
-            name: speaker_name(contents, machine, speaker),
+            name: speaker_name(machine, speaker),
             menu: false,
             line: None,
             choices: Vec::new(),
@@ -773,13 +788,8 @@ fn same_words(a: &Info, b: &Info) -> bool {
     a.responses.iter().map(|r| &r.text).eq(b.responses.iter().map(|r| &r.text))
 }
 
-fn speaker_name(contents: &EsmContents, machine: &Machine, speaker: u32) -> String {
-    contents
-        .names
-        .get(&speaker)
-        .or_else(|| contents.names.get(&machine.base_of(speaker)))
-        .cloned()
-        .unwrap_or_default()
+fn speaker_name(machine: &Machine, speaker: u32) -> String {
+    machine.known_as(speaker).unwrap_or_default().to_string()
 }
 
 /// Le chemin du fichier de voix d'une phrase.

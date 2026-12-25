@@ -16,6 +16,14 @@ pub struct Reminder {
     left: f32,
 }
 
+impl Reminder {
+    /// Quatre secondes au moins pour lire, puis une seconde de fondu. Un long paragraphe (jusqu'à 176
+    /// caractères en français) demande davantage de temps.
+    fn new(text: &str, done: bool) -> Self {
+        Self { text: text.to_string(), done, left: (text.chars().count() as f32 / 16.0).clamp(4.0, 12.0) + 1.0 }
+    }
+}
+
 #[derive(Default)]
 pub struct Reminders {
     known: HashMap<Key, bool>,
@@ -38,15 +46,16 @@ impl Reminders {
         *self = Self { known: visible(states).collect(), ..Self::default() };
     }
 
-    /// Le journal ne propose pas encore de sélection de quête. Pour les
-    /// objectifs ouverts, préférer la priorité de l'ESM puis le FormID.
-    pub fn targets<'a>(&self, esm: &'a EsmContents) -> impl Iterator<Item = u32> + 'a {
-        self.known.iter().filter_map(|(&(form, index), &done)| {
-            if done { return None; }
-            let quest = esm.quests.get(&form)?;
-            let objective = quest.objectives.iter().find(|o| o.index == index && !o.targets.is_empty())?;
-            Some(((std::cmp::Reverse(quest.priority), form, index), &objective.targets))
-        }).min_by_key(|(key, _)| *key).into_iter().flat_map(|(_, targets)| targets.iter().copied())
+    /// Redit ce que demande une quête : le joueur vient de la choisir.
+    pub fn recall(&mut self, esm: &EsmContents, states: &HashMap<u32, QuestState>, quest: u32) {
+        let (Some(record), Some(state)) = (esm.quests.get(&quest), states.get(&quest)) else { return };
+        self.pending.clear();
+        for objective in &record.objectives {
+            let open = state.objectives_displayed.contains(&objective.index) && !state.objectives_completed.contains(&objective.index);
+            if open && !objective.text.trim().is_empty() {
+                self.pending.push_back(((quest, objective.index), Reminder::new(&objective.text, false)));
+            }
+        }
     }
 
     pub fn current(&self) -> Option<Reminder> {
@@ -82,10 +91,7 @@ impl Reminders {
         // puis suivre la priorité du journal, indépendamment de l'ordre des tables.
         changes.sort_unstable_by_key(|&(open, priority, key, ..)| (open, priority, key));
         for (open, _, key, o) in changes {
-            // Quatre secondes au moins pour lire, puis une seconde de fondu. Un long
-            // paragraphe (jusqu'à 176 caractères en français) demande davantage de temps.
-            let left = (o.text.chars().count() as f32 / 16.0).clamp(4.0, 12.0) + 1.0;
-            let reminder = Reminder { text: o.text.clone(), done: !open, left };
+            let reminder = Reminder::new(&o.text, !open);
             if let Some((_, old)) = self.pending.iter_mut().find(|r| r.0 == key) {
                 *old = reminder;
             } else {
@@ -157,15 +163,16 @@ mod tests {
     }
 
     #[test]
-    fn compass_follows_an_open_objective_and_forgets_it_on_completion() {
-        let (mut esm, mut states, mut reminders) = fixture();
-        esm.quests.get_mut(&1).unwrap().objectives[0].targets.push(123);
-        states.get_mut(&1).unwrap().objectives_displayed.insert(10);
+    fn choosing_a_quest_repeats_what_it_asks() {
+        let (esm, mut states, mut reminders) = fixture();
+        let quest = states.get_mut(&1).unwrap();
+        quest.objectives_displayed.extend([10, 20]);
+        quest.objectives_completed.insert(10);
         reminders.restore(&states);
-        assert_eq!(reminders.targets(&esm).collect::<Vec<_>>(), [123]);
-        states.get_mut(&1).unwrap().objectives_completed.insert(10);
-        reminders.update(&esm, &states, 0.);
-        assert!(reminders.targets(&esm).next().is_none());
+        assert!(reminders.current().is_none());
+        reminders.recall(&esm, &states, 1);
+        assert_eq!(reminders.current().unwrap().text, "Étape 20");
+        assert_eq!(reminders.pending.len(), 1);
     }
 
     #[test]

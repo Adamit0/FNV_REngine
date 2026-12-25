@@ -128,6 +128,7 @@ impl Machine {
         self.combat.limbs.remove(&form);
         self.ledger.maimed.remove(&form);
         self.forget_bag(form);
+        self.forget_style(form);
         self.memory.remove(&form);
         self.last_run.remove(&form);
     }

@@ -26,7 +26,7 @@ pub struct Stage {
     followers: HashMap<u32, Vec<(u32, bool)>>,
     /// Le parent de chacun.
     parents: HashMap<u32, u32>,
-    /// Ceux dont un script peut changer la visibilité.
+    /// Ceux dont un script peut changer la visibilité, ou la place.
     movable: HashSet<u32>,
 }
 
@@ -36,8 +36,13 @@ impl Stage {
     }
 
     /// Des références nées éteintes, qu'un script allumera.
-    pub(super) fn add_dormant(&mut self, forms: impl Iterator<Item = u32> + Clone) {
+    pub(crate) fn add_dormant(&mut self, forms: impl Iterator<Item = u32> + Clone) {
         self.dormant.extend(forms.clone());
+        self.movable.extend(forms);
+    }
+
+    /// Des références qu'autre chose que les scripts fera disparaître.
+    pub(crate) fn add_movable(&mut self, forms: impl Iterator<Item = u32>) {
         self.movable.extend(forms);
     }
 
@@ -102,7 +107,7 @@ impl Notes {
             let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
             for word in line.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | '(' | ')')) {
                 let (on, verb) = word.rsplit_once('.').unwrap_or(("", word));
-                if !matches!(verb, "enable" | "disable" | "markfordelete") {
+                if !matches!(verb, "enable" | "disable" | "markfordelete" | "moveto" | "setpos" | "setangle" | "rotate") {
                     continue;
                 }
                 match on {
