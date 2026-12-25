@@ -239,6 +239,9 @@ pub struct TextureManager {
     default: Arc<wgpu::BindGroup>,
     supports_bc: bool,
     uploaded_bytes: u64,
+    /// Images sans vue dans les tables de matériaux.
+    water_bytes: u64,
+    pub(super) sky_bytes: u64,
     /// Où en était ce compte au dernier envoi, et de quoi l'attendre. Voir [`Self::ship`].
     shipped: (u64, Option<wgpu::SubmissionIndex>),
     // Le choix ne s'applique qu'en relisant tout le cache, ou en le vidant. Sinon
@@ -357,6 +360,8 @@ impl TextureManager {
             default,
             supports_bc,
             uploaded_bytes: 0,
+            water_bytes: 0,
+            sky_bytes: 0,
             shipped: (0, None),
             side: FULL,
             next_side: FULL,
@@ -554,6 +559,7 @@ impl TextureManager {
                 .or_else(|| prepare(bytes, false))?
         };
         let view = self.upload_levels(device, queue, path, &image, false, distant(self.side))?;
+        self.water_bytes += view_bytes(&view);
         let group = self.bound(device, [&view, &self.flat, &self.black_cube, &self.flat, &self.white, &self.level]);
         self.cache.insert(key, group.clone());
         Some(group)
@@ -908,12 +914,25 @@ impl TextureManager {
         self.sources.clear();
         self.whole.clear();
         self.uploaded_bytes = 0;
+        self.water_bytes = 0;
+        self.sky_bytes = 0;
         self.shipped.0 = 0;
         self.side = self.next_side;
         self.base = self.planned.take().unwrap_or(self.side).min(self.side);
         self.outdated = false;
         self.near.clear();
     }
+}
+
+/// Volume utile des niveaux de la texture, sans l'alignement propre à la carte.
+pub(super) fn view_bytes(view: &wgpu::TextureView) -> u64 {
+    let t = view.texture();
+    let (w, h) = (t.width(), t.height());
+    let (bw, bh) = t.format().block_dimensions();
+    let blocks: u64 = (0..t.mip_level_count()).map(|i| {
+        u64::from((w >> i).max(1).div_ceil(bw)) * u64::from((h >> i).max(1).div_ceil(bh))
+    }).sum();
+    blocks * u64::from(t.format().block_copy_size(None).unwrap_or(0)) * u64::from(t.depth_or_array_layers())
 }
 
 /// Aucune limite de taille : le plus grand choix du joueur.

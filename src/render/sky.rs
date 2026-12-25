@@ -128,6 +128,9 @@ impl SkyTextures {
 
         self.phase = phase % self.moons.len();
         self.rebuild(device);
+        // Deux couches du même ciel peuvent partager une seule image.
+        let views: std::collections::HashSet<_> = self.clouds.iter().chain(&self.moons).collect();
+        textures.sky_bytes = views.into_iter().map(texture::view_bytes).sum();
 
         // Nommer chaque couche par son rôle plutôt que par son numéro : c'est la seule façon de
         // voir d'un coup d'œil qu'une météo a bien son plafond bas et pas seulement des anneaux.

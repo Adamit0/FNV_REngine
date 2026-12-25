@@ -90,6 +90,8 @@ pub(in crate::render) struct Loader {
     place: Option<(u16, [i32; 3])>,
     dirty: bool,
     ranked: Option<Instant>,
+    /// Relevé des vues du décor entre deux chargements.
+    footprint: Option<(u64, usize, u64)>,
     order: Option<Arc<Order>>,
     link: Option<Link>,
 }
@@ -254,6 +256,7 @@ impl Loader {
         // Fermer aussi la file des réponses, y compris celles déjà en route.
         self.link = None;
         self.names.clear();
+        self.footprint = None;
         self.forget();
     }
 
@@ -513,11 +516,28 @@ impl TextureManager {
         }
     }
 
+    /// Les vues changent au chargement et quand le miroir oublie une couleur,
+    /// pas à chaque déplacement du joueur.
+    fn background(&mut self) -> u64 {
+        let colors = self.diffuse_views.len();
+        if let Some((sent, count, bytes)) = self.near.footprint
+            && sent == self.uploaded_bytes && count == colors
+        {
+            return bytes + self.water_bytes + self.sky_bytes;
+        }
+        // Un fichier peut fournir plusieurs découpes ou un relief et un masque à des tailles différentes.
+        let views = self.diffuse_views.values().chain(self.hollow_views.values()).chain(
+            [&self.normal_views, &self.mask_views, &self.cube_views, &self.glow_views]
+                .into_iter().flat_map(|table| table.values().flatten()),
+        );
+        let bytes = views.map(super::view_bytes).sum::<u64>();
+        self.near.footprint = Some((self.uploaded_bytes, colors, bytes));
+        bytes + self.water_bytes + self.sky_bytes
+    }
+
     /// Ce que les textures proches peuvent occuper : la place que les réduites laissent.
-    fn room(&self) -> usize {
-        let held = |s: &Source| (0..(s.side / s.held.max(1)).max(1).ilog2()).fold(s.bytes, |bytes, _| bytes / 4) as u64;
-        let everywhere = self.sources.values().map(held).sum();
-        self.memory.saturating_sub(everywhere).max(self.memory / 8) as usize
+    fn room(&mut self) -> usize {
+        self.memory.saturating_sub(self.background()).max(self.memory / 8) as usize
     }
 
     fn request(&self, variant: Variant, side: u32) -> Request {
@@ -540,7 +560,7 @@ impl TextureManager {
         if !(moved || near.dirty) || soon {
             return;
         }
-        let Some(source) = &self.source else { return };
+        let Some(source) = self.source.as_ref().map(Arc::downgrade) else { return };
         (near.place, near.dirty, near.ranked) = (Some(place), false, Some(Instant::now()));
         let distances = near.distances(groups, eye, here);
         // Le lointain n'a rien à demander, sauf à garder ce qu'il a déjà.
@@ -569,7 +589,7 @@ impl TextureManager {
         let (kept, asked) = share(&seen, live, self.side, self.base, room);
         self.near.wanted = asked.iter().cloned().collect();
         let wanted = asked.into_iter().map(|(v, side)| self.request(v, side)).collect();
-        let order = Arc::new(Order { source: Arc::downgrade(source), wanted });
+        let order = Arc::new(Order { source, wanted });
         let near = &mut self.near;
         near.live.retain(|variant, _| kept.contains(variant));
         // Remplacer l'ancien ordre l'annule.
@@ -773,6 +793,39 @@ mod tests {
             assert!(used <= 5 * MIB, "deux grandes textures en même temps");
         }
         assert_eq!(used, 5 * MIB);
+    }
+
+    #[test]
+    fn the_budget_counts_each_view_and_only_the_levels_sent() {
+        use crate::formats::dds::DdsFormat;
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let room = manager.room();
+        manager.base = 4;
+        let image = || PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Rgba8,
+            vec![(8, 4, vec![255; 128]), (4, 2, vec![255; 32]), (2, 1, vec![255; 8])], false));
+        let insert = |m: &mut TextureManager, key| {
+            m.insert_scenery(&device, &queue, key, image(), super::super::Opacity::Solid);
+        };
+        insert(&mut manager, "herbe.dds||||100");
+        assert_eq!(room - manager.room(), 40);
+        insert(&mut manager, "herbe.dds||||128");
+        assert_eq!(room - manager.room(), 80);
+        // Une autre matière utilise la même vue. Aucun envoi de plus.
+        insert(&mut manager, "herbe.dds|absent.dds|||128");
+        assert_eq!(room - manager.room(), 80);
+        let logo = PreparedTexture::Rgba8 { width: 4, height: 2, pixels: vec![255; 32] };
+        manager.insert(&device, &queue, "signe.png", logo);
+        assert_eq!(room - manager.room(), 112);
+        manager.diffuse_views.remove(&("herbe.dds".to_owned(), 100));
+        assert_eq!(room - manager.room(), 72);
+
+        // Le moteur crée aussi les creux d'une surface, de 16 × 16 jusqu'à 1 × 1.
+        let rock = PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Rgba8,
+            vec![(16, 16, vec![128; 1024])], false));
+        manager.insert_normal(&device, &queue, "pierre_n.dds", Some(&rock), true);
+        assert_eq!(room - manager.room(), 72 + 1024 + 341);
+        manager.clear();
+        assert_eq!(manager.room(), room);
     }
 
     #[test]
