@@ -1,27 +1,33 @@
-//! Le Pip-Boy ne connaît pas tous les lieux du plugin. On y accède en passant à proximité
-//! ou par ShowMap, sans accorder pour autant le voyage rapide.
+//! Le Pip-Boy ne connaît pas tous les lieux du plugin. On les découvre en passant à proximité, et l'on
+//! peut alors y revenir d'un bond. `ShowMap` en signale sans y donner accès : leur icône reste creuse.
 
 use std::collections::HashSet;
 
 use super::{EsmContents, TileId, Tiles};
-use crate::formats::esm::CELL_SIZE;
+use crate::formats::esm::{CELL_SIZE, map::Marker};
 
 pub mod local;
 
 #[derive(Default)]
 pub struct Discoveries {
     pub known: HashSet<u32>,
+    /// Ceux où l'on peut voyager : le joueur y est passé, ou un script l'a permis.
+    pub visited: HashSet<u32>,
 }
 
 impl Discoveries {
     pub fn start(&mut self, esm: &EsmContents, hidden: &mut HashSet<u32>) {
         self.known.clear();
+        self.visited.clear();
         hidden.extend(esm.markers.iter().filter(|m| m.disabled).map(|m| m.form));
     }
 
-    pub fn reveal(&mut self, esm: &EsmContents, form: u32) {
+    pub fn reveal(&mut self, esm: &EsmContents, form: u32, open: bool) {
         if esm.markers.iter().any(|m| m.form == form) {
             self.known.insert(form);
+            if open {
+                self.visited.insert(form);
+            }
         }
     }
 
@@ -37,7 +43,7 @@ impl Discoveries {
         let mut closest = None;
         let mut best = f32::INFINITY;
         for m in &esm.markers {
-            if m.world != world || m.visible {
+            if m.world != world {
                 continue;
             }
             // En l'absence de XRDS, retenir une demi-cellule.
@@ -46,7 +52,9 @@ impl Discoveries {
             if d > radius * radius || !d.is_finite() || hidden.contains(&m.form) {
                 continue;
             }
-            if self.known.insert(m.form) && d < best {
+            // Signalé d'avance ou non, un lieu n'est découvert qu'une fois sur place.
+            self.known.insert(m.form);
+            if self.visited.insert(m.form) && d < best {
                 closest = Some(m.form);
                 best = d;
             }
@@ -73,10 +81,10 @@ impl Discoveries {
                 continue;
             }
             if let (Some(name), Some(uv)) = (esm.names.get(&m.form), map.project(m.position)) {
-                places.push((name.clone(), uv));
+                places.push(Spot { name: name.clone(), at: uv, form: m.form, icon: icon(m, self.visited.contains(&m.form)) });
             }
         }
-        places.sort_by(|a, b| a.0.cmp(&b.0));
+        places.sort_by(|a, b| a.name.cmp(&b.name));
         Some(Chart {
             image: map.image.clone(),
             size: map.size,
@@ -88,8 +96,43 @@ impl Discoveries {
             zoom: 1.0,
             center: None,
             dragging: false,
+            pointed: None,
         })
     }
+}
+
+/// L'icône d'un lieu : celle de son genre, ou le carré vide de ceux que l'on n'a pas encore atteints.
+fn icon(marker: &Marker, visited: bool) -> &'static str {
+    if !(visited || marker.open) {
+        return r"Interface\Icons\World Map\icon_map_undiscovered.dds";
+    }
+    match marker.kind {
+        1 => r"Interface\Icons\World Map\icon_map_city.dds",
+        2 => r"Interface\Icons\World Map\icon_map_settlement.dds",
+        3 => r"Interface\Icons\World Map\icon_map_encampment.dds",
+        4 => r"Interface\Icons\World Map\icon_map_natural_landmark.dds",
+        5 => r"Interface\Icons\World Map\icon_map_cave.dds",
+        6 => r"Interface\Icons\World Map\icon_map_factory.dds",
+        7 => r"Interface\Icons\World Map\icon_map_monument.dds",
+        8 => r"Interface\Icons\World Map\icon_map_military.dds",
+        9 => r"Interface\Icons\World Map\icon_map_office.dds",
+        10 => r"Interface\Icons\World Map\icon_map_ruins_town.dds",
+        11 => r"Interface\Icons\World Map\icon_map_ruins_urban.dds",
+        12 => r"Interface\Icons\World Map\icon_map_ruins_sewer.dds",
+        13 => r"Interface\Icons\World Map\icon_map_metro.dds",
+        14 => r"Interface\Icons\World Map\icon_map_vault.dds",
+        _ => r"Interface\Icons\World Map\icon_map_settlement.dds",
+    }
+}
+
+/// Un lieu nommé de la carte.
+pub(super) struct Spot {
+    pub name: String,
+    /// Dans le plan de l'image, de 0 à 1.
+    pub at: [f32; 2],
+    /// Le repère où voyager, ou zéro : la carte locale ne montre que des portes.
+    pub form: u32,
+    pub icon: &'static str,
 }
 
 /// La première ligne recentre la carte sur le joueur. Les autres parcourent les lieux connus.
@@ -99,21 +142,33 @@ pub struct Chart {
     title: String,
     player: [f32; 2],
     angle: f32,
-    places: Vec<(String, [f32; 2])>,
+    places: Vec<Spot>,
     /// Les repères de la quête suivie, dans le plan de l'image.
     goals: Vec<[f32; 2]>,
     zoom: f32,
     center: Option<[f32; 2]>,
     pub dragging: bool,
+    /// Le lieu sous la souris.
+    pub pointed: Option<usize>,
 }
 
 impl Chart {
+    /// Le lieu que l'on désigne : celui de la souris, sinon celui de la liste. Son nom, et où voyager.
+    pub fn chosen(&self, row: usize) -> Option<(&str, u32)> {
+        let listed = || row.checked_sub(1).filter(|_| self.center.is_none());
+        let spot = self.places.get(self.pointed.or_else(listed)?)?;
+        Some((spot.name.as_str(), spot.form)).filter(|&(_, form)| form != 0)
+    }
+
     /// Le lacet part de l'est dans le monde. Le curseur part du nord et l'écran va vers le bas.
     pub fn face(&mut self, yaw: f32) {
         self.angle = std::f32::consts::FRAC_PI_2 - yaw;
     }
 
     pub(super) fn heading(&self, row: usize) -> &str {
+        if let Some(spot) = self.pointed.and_then(|i| self.places.get(i)) {
+            return &spot.name;
+        }
         let (title, _) = self.focus(row);
         if title.is_empty() { &self.title } else { title }
     }
@@ -123,7 +178,7 @@ impl Chart {
             return ("", center);
         }
         match row.checked_sub(1).and_then(|i| self.places.get(i)) {
-            Some((name, pos)) => (name, *pos),
+            Some(spot) => (&spot.name, spot.at),
             None => (&self.title, self.player),
         }
     }
@@ -136,6 +191,7 @@ impl Chart {
 
     pub fn follow(&mut self) {
         self.dragging = false;
+        self.pointed = None;
         self.center = None;
     }
 
@@ -164,6 +220,11 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn local() -> Self {
         Self { local: true, ..Self::default() }
+    }
+
+    /// Le lieu dont cette tuile est l'icône.
+    pub(super) fn pin(&self, tile: TileId) -> Option<usize> {
+        self.pins.iter().position(|&pin| pin == tile)
     }
 
     pub(super) fn update(
@@ -214,16 +275,20 @@ impl Panel {
         while self.pins.len() < chart.places.len() {
             let Some(id) = tiles.instantiate(parent, "MapMarkerTemplate") else { break };
             self.pins.push(id);
-            tiles.set(id, "filename", r"Interface\Worldmap\waypoint_node.dds");
-            tiles.set(id, "zoom", 0.0);
-            tiles.set(id, "user0", false);
+            // Le gabarit ne se laisse pas viser : le jeu appelait lui-même son clic.
+            tiles.set(id, "target", !self.local);
+            if self.local {
+                tiles.set(id, "zoom", 0.0);
+            }
         }
         for (i, &id) in self.pins.iter().enumerate() {
             tiles.set(id, "visible", i < chart.places.len());
-            if let Some((name, [u, v])) = chart.places.get(i) {
+            if let Some(Spot { name, at: [u, v], icon, .. }) = chart.places.get(i) {
+                tiles.set(id, "filename", *icon);
                 tiles.set(id, "_markerindex", i);
                 tiles.set(id, "_locationname", name.as_str());
-                tiles.set(id, "_selected", chart.center.is_none() && i + 1 == row);
+                let listed = chart.center.is_none() && chart.pointed.is_none() && i + 1 == row;
+                tiles.set(id, "_selected", listed || chart.pointed == Some(i));
                 tiles.set(id, "_x", *u);
                 tiles.set(id, "_y", *v);
             }
@@ -263,6 +328,10 @@ mod tests {
             radius: Some(5.),
             visible: false,
             disabled: false,
+            open: false,
+            kind: 2,
+            arrival: 0,
+            height: 0.,
         };
         esm.markers = vec![
             marker,
@@ -279,9 +348,10 @@ mod tests {
         assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), None);
         hidden.remove(&12);
         assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), Some(12));
-        found.reveal(&esm, 13);
-        found.reveal(&esm, 99);
+        found.reveal(&esm, 13, false);
+        found.reveal(&esm, 99, true);
         assert_eq!(found.known, HashSet::from([10, 12, 13, 14]));
+        assert_eq!(found.visited, HashSet::from([10, 12, 14]), "signalé n'est pas découvert");
         found.start(&esm, &mut hidden);
         assert!(found.known.is_empty() && hidden.contains(&12));
     }
@@ -295,15 +365,18 @@ mod tests {
             zoom: 1.,
             player: [0., 0.],
             angle: 0.,
-            places: vec![("A".into(), [0.5, 0.5])],
+            places: vec![Spot { name: "A".into(), at: [0.5, 0.5], form: 7, icon: "" }],
             goals: Vec::new(),
             center: None,
             dragging: true,
+            pointed: None,
         };
+        assert_eq!(chart.chosen(1), Some(("A", 7)));
         chart.drag(1, [200., -100.]);
         chart.zoom(100.);
         assert_eq!(chart.zoom, 4.);
         assert_eq!(chart.focus(1).1, [0.25, 0.75]);
+        assert_eq!(chart.chosen(1), None, "une carte déplacée ne désigne plus la liste");
         chart.drag(1, [8000., -8000.]);
         assert_eq!(chart.focus(1).1, [0., 1.]);
         chart.follow();
@@ -330,7 +403,7 @@ mod tests {
             esm.markers.iter().find(|m| m.world == world.form_id && !m.disabled && !m.visible).unwrap();
         let [x, y] = marker.position;
         let before = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.], &[]).unwrap();
-        found.reveal(&esm, marker.form);
+        found.reveal(&esm, marker.form, true);
         let mut chart = found.world_map(&esm, &world.editor_id, &hidden, [x, y, 0.], &[[x, y]]).unwrap();
         assert_eq!(chart.places.len(), before.places.len() + 1);
         let mut panel = Panel::default();
@@ -340,7 +413,7 @@ mod tests {
         assert_eq!(tiles.num(cursor, "rotateangle"), std::f32::consts::FRAC_PI_2);
         let pin = panel.pins[0];
         assert!(tiles.get(pin, "_selected").truthy());
-        assert_eq!(tiles.num(pin, "_x"), chart.places[0].1[0]);
+        assert_eq!(tiles.num(pin, "_x"), chart.places[0].at[0]);
         assert_eq!([tiles.num(panel.goals[0], "_x"), tiles.num(panel.goals[0], "width")], [chart.player[0], GOAL]);
         let caption = tiles.find(root, "mm_highlightlocationname").unwrap();
         assert!(tiles.get(caption, "string").text().is_empty());

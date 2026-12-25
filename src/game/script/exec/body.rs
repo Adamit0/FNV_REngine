@@ -29,7 +29,7 @@ use crate::formats::esm::dialogue::Condition;
 const LUCK: u32 = 11;
 const AP: u32 = 12;
 pub(super) const CRIT_CHANCE: u32 = 14;
-const HEALTH: u32 = 16;
+pub(super) const HEALTH: u32 = 16;
 const DAMAGE_RESISTANCE: u32 = 18;
 const RADIATION_RESISTANCE: u32 = 20;
 const MEDICINE: u32 = 37;
@@ -348,7 +348,7 @@ impl Machine {
         });
     }
 
-    fn restore_limbs(&mut self, by: f32) {
+    pub(super) fn restore_limbs(&mut self, by: f32) {
         // Les six jauges du joueur, comme dans RestoreAllBodyPartsSCRIPT.
         for code in 25..=30 {
             self.change_limb(self.player_form, code, Own::Heal(by));
@@ -357,7 +357,7 @@ impl Machine {
 
     /// Change pour de bon une réserve : les points de vie ou les radiations. Les besoins du mode
     /// Hardcore (73 à 75) n'existent pas encore.
-    fn change(&mut self, value: u32, by: f32) {
+    pub(super) fn change(&mut self, value: u32, by: f32) {
         match value {
             _ if LIMBS.contains(&value) => self.change_limb(self.player_form, value, Own::Heal(by)),
             HEALTH => {

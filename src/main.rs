@@ -88,8 +88,10 @@ mod passing;
 mod tactics;
 mod third_person;
 mod playback;
+mod craft;
 mod trade;
 mod vats;
+mod voyage;
 mod wheel;
 mod wreck;
 mod audio;
@@ -1948,13 +1950,16 @@ impl App {
         let yaw = self.renderer.as_ref().map_or(0.0, |r| r.camera().yaw.to_degrees());
         // En vol, se repérer depuis la caméra. À la troisième personne, garder
         // les pieds du joueur, même si un mur rapproche la caméra de son dos.
-        let mut landmarks = if self.scene.here == 0 && self.world_loaded && self.menu.screen.world_runs() {
+        let world = (self.world_loaded && self.menu.screen.world_runs() && (self.scene.here == 0 || self.scene.relief().is_some()))
+            .then(|| self.scene.contents.world_named(self.scene.here, &self.opts.world.worldspace))
+            .flatten();
+        let mut landmarks = if let Some(world) = world {
             let at = match (self.player.mode, &self.renderer) {
                 (Mode::God, Some(r)) => r.camera().position,
                 _ => self.player.feet,
             };
             game::hud::Landmarks::nearby(
-                &self.scene.contents, &self.opts.world.worldspace, at, &self.hidden, &self.discoveries.known,
+                &self.scene.contents, &world, at, &self.hidden, &self.discoveries.visited,
             )
         } else {
             Default::default()
@@ -2061,12 +2066,12 @@ impl App {
             self.scan_stations();
         }
         // Le but de la quête suivie se cherche avant : il faut toute la partie pour trouver son chemin.
-        let goals = match self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.chart.is_none() {
-            true if self.menu.pipboy_view().map() => {
-                self.goals_outside(if self.scene.here == 0 { self.player.feet } else { self.outdoor_feet })
-            }
-            _ => Vec::new(),
-        };
+        let mapping = self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.chart.is_none();
+        let mapped = (mapping && self.menu.pipboy_view().map()).then(|| self.mapped_world());
+        let goals = mapped.as_ref().map_or(Vec::new(), |&(_, world, feet)| self.goals_outside(world, feet));
+        if self.world_loaded {
+            self.menu.moment = (self.scene.machine.date(), self.scene.sky.days());
+        }
         let Some(renderer) = self.renderer.as_mut() else { return };
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
         // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
@@ -2085,11 +2090,9 @@ impl App {
                 );
                 renderer.set_streamed_image(local::KEY, &rgba, local::SIDE, local::SIDE);
                 self.menu.chart = Some(chart);
-            } else if self.menu.chart.is_none() {
-                let feet = if self.scene.here == 0 { feet } else { self.outdoor_feet };
-                self.menu.chart = self.discoveries.world_map(
-                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, feet, &goals,
-                );
+            } else if let Some((world, _, at)) = &mapped {
+                let feet = if self.scene.here == 0 { feet } else { *at };
+                self.menu.chart = self.discoveries.world_map(&self.scene.contents, world, &self.hidden, feet, &goals);
             }
             if let Some(chart) = self.menu.chart.as_mut() {
                 chart.face(renderer.camera().yaw);
@@ -2296,7 +2299,10 @@ impl App {
         self.menu.terminal = None;
         self.menu.exchange = None;
         self.menu.wheel = None;
+        self.menu.rest = None;
+        self.menu.ask = None;
         self.menu.barter = None;
+        self.menu.bench = None;
         self.menu.hack = None;
         self.close_picking();
         self.doormen = Default::default();
@@ -2583,8 +2589,19 @@ impl App {
                 self.refresh_interface();
                 if self.menu.vats.is_some() {
                     if let Some(view) = self.menu.vats.as_mut() { view.hover(self.cursor); }
+                } else if self.menu.screen == Screen::Pipboy {
+                    self.pipboy_hover();
                 } else {
                     self.talk_hover();
+                }
+            }
+
+            Cmd::Clic => {
+                self.refresh_interface();
+                if self.menu.screen != Screen::Pipboy {
+                    self.talk_click();
+                } else if let Some(code) = self.pipboy_click() {
+                    self.key_pressed(code, event_loop);
                 }
             }
 
@@ -3799,11 +3816,21 @@ impl App {
                 game::script::Effect::PerkLost(perk) => self.character.traits.retain(|&t| t != perk),
                 game::script::Effect::AllMarkers => {
                     let known = self.scene.contents.markers.iter().filter(|m| !self.hidden.contains(&m.form));
-                    self.discoveries.known.extend(known.map(|m| m.form));
+                    let known: Vec<u32> = known.map(|m| m.form).collect();
+                    self.discoveries.known.extend(&known);
+                    // `tmm 1` ouvre aussi les routes, comme dans la console du jeu.
+                    self.discoveries.visited.extend(&known);
                 }
-                game::script::Effect::MapMarker(form) => {
-                    self.discoveries.reveal(&self.scene.contents, form);
+                game::script::Effect::MapMarker { form, open } => {
+                    self.discoveries.reveal(&self.scene.contents, form, open);
                 }
+                game::script::Effect::Clock(days) => {
+                    self.scene.sky.set_days(days);
+                    self.skip_hours(0.0);
+                }
+                game::script::Effect::Rest { bed, asleep } => self.open_rest(bed, asleep),
+                game::script::Effect::Slept(hours) => self.slept(hours),
+                game::script::Effect::Bench(place) => self.open_bench(place),
                 game::script::Effect::PlayerControls(allowed) => {
                     self.controls_allowed = allowed;
                     // `EnablePlayerControls` de l'étape 55 : le joueur sort du lit, une fois debout.
@@ -3949,6 +3976,9 @@ impl App {
         if self.menu.screen == Screen::Playing && self.level_key(code) {
             return;
         }
+        if self.menu.screen == Screen::Pipboy && self.voyage_key(code) {
+            return;
+        }
         if self.pipboy_body_key(code) {
             return;
         }
@@ -4071,6 +4101,8 @@ impl App {
                 self.toggle_view();
             }
             KeyCode::ControlLeft if self.in_control() => self.toggle_sneaking(),
+            // T comme dans le jeu : laisser passer des heures.
+            KeyCode::KeyT if self.in_control() => self.open_rest(0, false),
             KeyCode::CapsLock => self.strolling = !self.strolling,
             KeyCode::F2 => self.screenshot(),
             _ => {}
@@ -4196,6 +4228,7 @@ impl App {
         let dt = pace.map_or(real, |p| real * p.world);
         let body = pace.map_or(real, |p| real * p.body);
         self.menu.advance(real);
+        self.tick_rest(real);
         // On lit les entrées avant d'emprunter le renderer en mutable.
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS);
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA);
@@ -4431,10 +4464,10 @@ impl App {
         self.tick_light(false);
         self.aim_now();
         if let Some(frame) = script_frame {
-            if frame.here == 0 && !matches!(self.player.mode, Mode::God)
-                && let Some(form) = self.discoveries.visit(
-                    &self.scene.contents, &self.opts.world.worldspace, &self.hidden, frame.player,
-                )
+            let outdoors = frame.here == 0 || self.scene.relief().is_some();
+            if outdoors && !matches!(self.player.mode, Mode::God)
+                && let Some(world) = self.scene.contents.world_named(frame.here, &self.opts.world.worldspace)
+                && let Some(form) = self.discoveries.visit(&self.scene.contents, &world, &self.hidden, frame.player)
                 && let Some(name) = self.scene.contents.names.get(&form)
             {
                 self.hud_events.discover(name.clone());
@@ -4812,8 +4845,14 @@ impl ApplicationHandler for App {
                     view.hover(self.cursor);
                     return;
                 }
+                if self.menu.screen == Screen::Pipboy && !self.console.open
+                    && self.menu.chart.as_ref().is_none_or(|chart| !chart.dragging)
+                {
+                    self.pipboy_hover();
+                }
+                let Some(renderer) = self.renderer.as_ref() else { return };
                 let row = self.menu.selection();
-                if !self.console.open && let Some(chart) = &mut self.menu.chart {
+                if !self.console.open && self.menu.ask.is_none() && let Some(chart) = &mut self.menu.chart {
                     let [w, h] = ui::canvas_size(renderer.size.width, renderer.size.height);
                     let scale = game::pipboy::placement(w, h).scale;
                     chart.drag(row, std::array::from_fn(|i| (self.cursor[i] - before[i]) / scale));
@@ -4859,6 +4898,14 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if self.menu.screen == Screen::Pipboy && state == ElementState::Pressed && !self.console.open
+                    && (self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
+                {
+                    if let Some(code) = self.pipboy_click() {
+                        self.key_pressed(code, event_loop);
+                    }
+                    return;
+                }
                 if let Some(chart) = &mut self.menu.chart {
                     chart.dragging = state == ElementState::Pressed && !self.console.open;
                     if chart.dragging {
@@ -4931,7 +4978,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if !self.console.open && self.menu.scroll_page(-amount * 48.) { return; }
-                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.menu.barter.is_some() || self.levelup.is_some()) && amount != 0.0 {
+                if !self.console.open && (self.message_box.is_some() || self.menu.terminal.is_some() || self.menu.exchange.is_some() || self.menu.barter.is_some() || self.menu.bench.is_some() || self.levelup.is_some()) && amount != 0.0 {
                     let code = if amount > 0.0 { KeyCode::PageUp } else { KeyCode::PageDown };
                     _ = self.level_key(code) || self.talk_key(code);
                     return;

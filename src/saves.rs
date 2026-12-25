@@ -88,6 +88,9 @@ struct State {
     // Absent des premières sauvegardes, qui n'enregistraient pas les découvertes.
     #[serde(default)]
     markers: Option<HashSet<u32>>,
+    /// Ceux où l'on peut voyager.
+    #[serde(default)]
+    visited: Option<HashSet<u32>>,
     // Un FormID nul signifie « éteinte ». Sans ce champ, la partie précède la
     // radio et les stations désactivées n'ont pas encore rejoint hidden.
     #[serde(default)]
@@ -506,6 +509,7 @@ mod tests {
             hidden: HashSet::from([777]),
             seat: Some(101),
             markers: Some(HashSet::from([445])),
+            visited: Some(HashSet::from([445])),
             radio: Some(112),
             vertical: -1.,
             grounded: false,
@@ -776,6 +780,7 @@ impl App {
             hidden: self.hidden.clone(),
             seat: self.seated.filter(|&(_, pos)| !god && pos == feet).map(|(form, _)| form),
             markers: Some(self.discoveries.known.clone()),
+            visited: Some(self.discoveries.visited.clone()),
             radio: Some(self.menu.radio.tuned.unwrap_or(0)),
             outdoor: Some(self.outdoor_feet),
             creation: crate::play::CreationSave::capture(
@@ -956,7 +961,11 @@ impl App {
             self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
         }
         match s.markers {
-            Some(known) => self.discoveries.known = known,
+            // Avant le voyage rapide, tout lieu connu l'était pour y être passé.
+            Some(known) => {
+                self.discoveries.visited = s.visited.unwrap_or_else(|| known.clone());
+                self.discoveries.known = known;
+            }
             None => self.discoveries.start(&self.scene.contents, &mut self.hidden),
         }
         self.menu.chart = None;

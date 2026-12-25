@@ -198,6 +198,16 @@ impl Machine {
         }
     }
 
+    /// Suit une recette : les ingrédients quittent le sac, le produit y entre.
+    pub fn craft(&mut self, needs: &[(u32, i32)], yields: &[(u32, i32)], times: i32) {
+        for &(item, count) in needs {
+            self.give(item, -count * times);
+        }
+        for &(item, count) in yields {
+            self.give(item, count * times);
+        }
+    }
+
     /// Un coffre déjà ouvert, et qui n'a plus rien.
     pub fn is_emptied(&self, form: u32) -> bool {
         self.things.contents.get(&form).is_some_and(|content| content.is_empty())
@@ -328,6 +338,7 @@ impl Machine {
             Func::ShowBarterMenu if on != 0 && on != self.player_form => {
                 self.effects.push(Effect::Barter { merchant: on, favour: num(0) as i32 });
             }
+            Func::ShowRecipeMenu if form(0) != 0 => self.effects.push(Effect::Bench(form(0))),
             Func::PlayGroup => {
                 if let Some(Code::Word(group) | Code::Text(group)) = raw.first() {
                     self.things.groups.insert(on, group.clone());

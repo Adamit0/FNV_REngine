@@ -1,7 +1,7 @@
 //! Fond de la carte locale, calculé à son ouverture. Le XML garde la charge du cadrage,
 //! du curseur, de la légende et des repères. Ici on ne dessine que le sol.
 
-use super::{CELL_SIZE, Chart, EsmContents, HashSet};
+use super::{CELL_SIZE, Chart, EsmContents, HashSet, Spot};
 use crate::formats::esm::NavMesh;
 use crate::game::terrain::HeightField;
 
@@ -112,8 +112,14 @@ pub fn survey(
         let points = meshes.iter().flat_map(|m| m.vertices.iter().copied());
         Area::inside(feet, points.chain(doors.iter().map(|d| d.1)))
     };
-    let mut places: Vec<_> = doors.iter().map(|(name, p)| (name.to_string(), area.project(*p))).collect();
-    places.sort_by(|a, b| a.0.cmp(&b.0));
+    let spot = |&(name, p): &(&str, [f32; 3])| Spot {
+        name: name.to_string(),
+        at: area.project(p),
+        form: 0,
+        icon: r"Interface\Worldmap\waypoint_node.dds",
+    };
+    let mut places: Vec<_> = doors.iter().map(spot).collect();
+    places.sort_by(|a, b| a.name.cmp(&b.name));
     // À un seuil, centrer une petite pièce sur le joueur en couperait la moitié.
     // Une grande zone garde une échelle lisible, avec le joueur au centre.
     let overview = !outside && area.span <= CELL_SIZE;
@@ -128,6 +134,7 @@ pub fn survey(
         zoom: 1.,
         center: overview.then_some([0.5, 0.5]),
         dragging: false,
+        pointed: None,
     };
     let mut floor = vec![0u8; N * N];
     for mesh in meshes {
@@ -264,7 +271,7 @@ mod tests {
         let draw = |hidden| survey(&esm, "WastelandNV", &HeightField::default(), cell, &hidden, door.position, &[]);
         let (chart, pixels) = draw(HashSet::new());
         assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
-        assert!(chart.places.iter().any(|(_, p)| *p == chart.player));
+        assert!(chart.places.iter().any(|spot| spot.at == chart.player));
         assert_eq!(chart.center, Some([0.5, 0.5]));
         assert_ne!(chart.player, [0.5, 0.5]);
         let (without, _) = draw(HashSet::from([door.form_id]));

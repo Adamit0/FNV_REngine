@@ -160,7 +160,9 @@ pub struct Interface {
     terminal: Option<super::terminal::Panel>,
     container: Option<super::container::Panel>,
     barter: Option<super::barter::Panel>,
+    bench: Option<super::craft::Panel>,
     wheel: Option<super::wheel::Panel>,
+    rest: Option<super::rest::Panel>,
     lockpick: Option<super::lockpick::Panel>,
     hacking: Option<super::hacking::Panel>,
 }
@@ -182,7 +184,9 @@ impl Interface {
         let terminal = super::terminal::Panel::build(&mut tiles);
         let container = super::container::Panel::build(&mut tiles);
         let barter = super::barter::Panel::build(&mut tiles);
+        let bench = super::craft::Panel::build(&mut tiles);
         let wheel = super::wheel::Panel::build(&mut tiles);
+        let rest = super::rest::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
         let levelup = super::levelup::LevelScreen::build(&mut tiles);
         let hacking = super::hacking::Panel::build(&mut tiles);
@@ -199,7 +203,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, wheel, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, bench, wheel, rest, lockpick, hacking }
     }
 }
 
@@ -227,8 +231,17 @@ pub struct Menu {
     pub exchange: Option<super::container::Exchange>,
     /// L'affaire en cours avec un marchand.
     pub barter: Option<super::barter::Barter>,
+    pub bench: Option<super::craft::Bench>,
     /// La roue des ordres, ouverte sur un compagnon.
     pub wheel: Option<super::wheel::Wheel>,
+    /// Attendre ou dormir.
+    pub rest: Option<super::rest::Rest>,
+    /// La question posée par-dessus la carte, et le lieu où elle mène.
+    pub ask: Option<(u32, super::talk::MessageView)>,
+    /// Le calendrier de la partie, et les jours écoulés.
+    pub moment: ([i32; 3], f32),
+    /// Ce que la souris désigne dans le Pip-Boy.
+    pipboy_hot: Vec<(Rect, pipboy::Hit)>,
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub hack: Option<super::hacking::Hack>,
@@ -284,7 +297,12 @@ impl Menu {
             terminal: None,
             exchange: None,
             barter: None,
+            bench: None,
             wheel: None,
+            rest: None,
+            ask: None,
+            moment: ([19, 9, 2281], 9.5 / 24.0),
+            pipboy_hot: Vec::new(),
             lockpick: None,
             hack: None,
             levelup: None,
@@ -331,6 +349,7 @@ impl Menu {
 
     pub fn go_to(&mut self, screen: Screen) {
         self.vats = None;
+        self.ask = None;
         self.options.close();
         self.open_page(Page::Root);
         self.extras.elapsed = 0.;
@@ -528,6 +547,33 @@ impl Menu {
         self.interface.as_ref().is_some_and(|ui| ui.wheel.is_some())
     }
 
+    pub fn has_rest(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.rest.is_some())
+    }
+
+    /// Ce que le Pip-Boy a sous ce point.
+    pub fn pipboy_at(&self, position: [f32; 2]) -> Option<pipboy::Hit> {
+        let mut under = self.pipboy_hot.iter().rev().filter(|(rect, _)| rect.contains(position));
+        under.next().map(|&(_, hit)| hit)
+    }
+
+    /// La souris choisit une ligne. Rend `true` si ce n'était pas déjà elle.
+    pub fn point_row(&mut self, row: usize) -> bool {
+        std::mem::replace(&mut self.pipboy_row, row) != row
+    }
+
+    pub fn open_sub_tab(&mut self, sub: usize) {
+        if sub < pipboy::sub_tab_count(self.pipboy_tab) {
+            self.chart = None;
+            self.pipboy_sub[self.pipboy_tab] = sub;
+            self.pipboy_row = 0;
+        }
+    }
+
+    pub fn has_bench(&self) -> bool {
+        self.interface.as_ref().is_some_and(|ui| ui.bench.is_some())
+    }
+
     pub fn has_barter(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.barter.is_some())
     }
@@ -640,8 +686,16 @@ impl Menu {
                     }
                     return;
                 }
+                if let (Some(bench), Some(panel), Some(data)) = (&self.bench, &mut interface.bench, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, bench);
+                    return;
+                }
                 if let (Some(wheel), Some(panel)) = (&mut self.wheel, &mut interface.wheel) {
                     self.talk_hot = panel.draw(tiles, list, &colors, esm, wheel);
+                    return;
+                }
+                if let (Some(rest), Some(panel)) = (&mut self.rest, &interface.rest) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, esm, rest, self.moment.1);
                     return;
                 }
                 if let (Some(hack), Some(panel), Some(data)) = (&self.hack, &interface.hacking, carried) {
@@ -793,14 +847,21 @@ impl Menu {
                         tuned: self.radio.tuned, caption: &self.radio.caption,
                         tape: Some(&self.tape),
                         reputation: self.reputation,
+                        moment: (self.moment.0, self.moment.1.fract() * 24.0),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);
-                    tiles.draw(shown.root, list, &colors, placement);
+                    let hot = tiles.draw(shown.root, list, &colors, placement);
+                    self.pipboy_hot = pipboy.hits(tiles, pipboy_view, &hot);
                     // La liste a pu rétrécir depuis l'image précédente — un objet consommé, une
                     // quête achevée.
                     self.pipboy_row = shown.row;
                     self.pipboy_rows = shown.rows;
+                }
+                if let (Some((_, view)), Some(message)) = (&self.ask, interface.message.as_mut()) {
+                    message.update(tiles, view);
+                    let hot = tiles.draw(message.root, list, &colors, Placement::default());
+                    self.talk_hot = message.hot(&hot);
                 }
             }
         }

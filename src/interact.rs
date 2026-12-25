@@ -256,6 +256,7 @@ impl App {
         }
         match &item.kind {
             b"TERM" => self.open_terminal(form),
+            b"FURN" if self.is_bed(form) => self.open_rest(form, true),
             b"FURN" => self.sit_on(form, item.position),
             _ if item.is_portable() => {
                 let owner = self.scene.machine.owner_of(form);

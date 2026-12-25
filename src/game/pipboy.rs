@@ -16,7 +16,9 @@ use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note};
 
 use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState, alignment, standing_in, standing_title, xp_for};
+use super::tile::draw::HotSpot;
 use super::tile::{Placement, TileId, Tiles, Value};
+use crate::render::ui::Rect;
 
 pub mod maps;
 pub mod tape;
@@ -275,6 +277,21 @@ pub struct DataView<'a> {
     pub tape: Option<&'a tape::Player>,
     /// La page « Général » de « Stats » montre les réputations.
     pub reputation: bool,
+    /// Le jour, le mois compté depuis zéro, l'année, et l'heure.
+    pub moment: ([i32; 3], f32),
+}
+
+/// Ce que la souris peut désigner dans le Pip-Boy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// Une ligne de la liste ouverte.
+    Row(usize),
+    /// Une rubrique de l'onglet.
+    Sub(usize),
+    /// Un lieu de la carte du monde.
+    Place(usize),
+    /// Un bouton de « Stats », par la touche qu'il affiche.
+    Key(char),
 }
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
@@ -394,6 +411,44 @@ impl PipboyScreens {
             },
         };
         Shown { root, row: view.row.min(rows.saturating_sub(1)), rows }
+    }
+
+    /// Ce que chaque zone cliquable commande, sur la page montrée.
+    pub fn hits(&self, tiles: &Tiles, view: View, hot: &[HotSpot]) -> Vec<(Rect, Hit)> {
+        let row = |list: Option<&List>, tile: TileId| {
+            list.and_then(|l| l.items.iter().position(|&item| item == tile)).map(Hit::Row)
+        };
+        let sub = |tabs: Option<&Tabline>, tile: TileId| {
+            tabs.and_then(|t| t.buttons.iter().position(|&button| button == tile)).map(Hit::Sub)
+        };
+        let find = |tile: TileId| -> Option<Hit> {
+            match view.tab {
+                0 => {
+                    let page = self.stats.as_ref()?;
+                    let named = |name: &str| tiles.find(page.root, name) == Some(tile);
+                    let tab = STATS_TABS.iter().position(|name| named(name)).map(Hit::Sub);
+                    let button = || STATS_BUTTONS.iter().find(|(name, _)| named(name)).map(|&(_, key)| Hit::Key(key));
+                    let lists = [&page.special, &page.skills, &page.perks, &page.general, &page.reputations];
+                    tab.or_else(button).or_else(|| lists.iter().find_map(|list| row(list.as_ref(), tile)))
+                }
+                1 => {
+                    let page = self.items.as_ref()?;
+                    sub(page.tabs.as_ref(), tile).or_else(|| row(page.list.as_ref(), tile))
+                }
+                _ => {
+                    let page = self.data.as_ref()?;
+                    let list = match view.sub {
+                        0 => None,
+                        1 => return page.maps[1].pin(tile).map(Hit::Place).or_else(|| sub(page.tabs.as_ref(), tile)),
+                        QUESTS => page.quests.as_ref(),
+                        _ if view.radio() => page.radio.as_ref(),
+                        _ => page.notes.as_ref(),
+                    };
+                    sub(page.tabs.as_ref(), tile).or_else(|| row(list, tile))
+                }
+            }
+        };
+        hot.iter().filter_map(|spot| Some((spot.rect, find(spot.tile)?))).collect()
     }
 }
 
@@ -615,6 +670,12 @@ fn show(tiles: &mut Tiles, root: TileId, name: &str, visible: bool) {
         tiles.set(tile, "visible", visible);
     }
 }
+
+/// Les rubriques de « Stats », en bas de l'écran, et ses boutons avec la touche qu'ils portent.
+const STATS_TABS: [&str; STATS_PAGES] =
+    ["stats_tailline_status", "stats_tailline_special", "stats_tailline_skills", "stats_tailline_perks", "stats_tailline_general"];
+const STATS_BUTTONS: [(&str, char); 3] =
+    [("stats_stimpak_button", 'S'), ("stats_drbag_button", 'E'), ("stats_genrep_button", 'R')];
 
 /// « Stats » (`stats_menu.xml`).
 struct StatsPage {
@@ -1051,17 +1112,14 @@ impl DataPage {
             ];
             tabs.update(tiles, &labels, &DATA_TAB_INDEX, DATA_TAB_INDEX[sub]);
         }
-        // La date et l'heure, en haut à droite : celles du calendrier du jeu (`GameDay`,
-        // `GameMonth`, `GameYear`, `GameHour`), au 19 octobre 2281 à 9 h 30 si le plugin ne les
-        // donne pas. Le mois y compte depuis zéro.
+        // La date et l'heure, en haut à droite. Le mois se compte depuis zéro.
         if let Some(date) = tiles.find(root, "mm_headline_timedateinfo") {
-            let global = |name: &str, default: f32| carried.map_or(default, |c| c.contents.global(name, default));
-            let hour = global("GameHour", 9.5);
+            let ([day, month, year], hour) = data.moment;
             let text = format!(
                 "{:02}.{:02}.{}, {}:{:02}",
-                global("GameDay", 19.0) as i32,
-                global("GameMonth", 9.0) as i32 + 1,
-                global("GameYear", 2281.0) as i32,
+                day,
+                month + 1,
+                year,
                 hour.floor() as i32,
                 (hour.fract() * 60.0).floor() as i32,
             );

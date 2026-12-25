@@ -22,7 +22,7 @@ fn skill_code(rank: usize) -> u32 {
 }
 
 /// Le rang d'une compétence par son numéro. `BigGuns` (33) n'en a plus.
-fn skill_rank(code: u32) -> Option<usize> {
+pub(crate) fn skill_rank(code: u32) -> Option<usize> {
     (0..SKILLS.len()).find(|&rank| skill_code(rank) == code)
 }
 

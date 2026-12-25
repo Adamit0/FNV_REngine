@@ -283,7 +283,13 @@ impl Tiles {
         let tiled = self.value(id, k.tile).truthy();
         let crop = [self.value(id, k.cropoffsetx).num(), self.value(id, k.cropoffsety).num()];
         let file = self.library.image_size(&filename);
-        let (rect, uv) = image_geometry(position, size, file, zoom, tiled, crop)?;
+        // `cropx` rogne après l'agrandissement, dans l'unité de l'écran : les icônes de la carte, dessinées
+        // au milieu d'une image de 64, perdent ainsi leur marge à toutes les tailles.
+        let trimmed = [k.cropx, k.cropy].map(|axis| self.defines_id(id, axis).then(|| self.value(id, axis).num()));
+        let (rect, uv) = match (trimmed, file, zoom) {
+            ([Some(x), Some(y)], Some(file), Some(zoom)) if zoom > 0.0 => window(position, size, file, zoom / 100.0, [x, y]),
+            _ => image_geometry(position, size, file, zoom, tiled, crop)?,
+        };
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return None;
         }
@@ -334,6 +340,16 @@ impl Tiles {
             scale: placement.scale,
         })
     }
+}
+
+/// Une image vue par une fenêtre de la taille de la tuile, `crop` unités d'écran après son coin.
+fn window(position: [f32; 2], size: [f32; 2], file: [f32; 2], factor: f32, crop: [f32; 2]) -> (Rect, [f32; 4]) {
+    let whole = file.map(|side| (side * factor).max(1e-3));
+    let shown: [f32; 2] = std::array::from_fn(|i| size[i].min(whole[i] - crop[i]).max(0.0));
+    let uv = [
+        crop[0] / whole[0], crop[1] / whole[1], (crop[0] + shown[0]) / whole[0], (crop[1] + shown[1]) / whole[1],
+    ];
+    (Rect::new(position[0], position[1], shown[0], shown[1]), uv)
 }
 
 /// Le rectangle à l'écran et la portion de texture d'une image.

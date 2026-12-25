@@ -70,6 +70,8 @@ pub enum Cmd {
     Touche(winit::keyboard::KeyCode, f32),
     /// Poser la souris, en parts de l'écran.
     Souris(f32, f32),
+    /// Le bouton gauche, là où est la souris, dans un écran ouvert.
+    Clic,
     /// Se poser devant une référence, par son numéro.
     Devant(u32),
     /// Face au visage de quelqu'un : sa référence, la distance, et l'angle autour de lui en degrés.
@@ -325,7 +327,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
-                ("f5", F5), ("f9", F9), ("r", KeyR), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
+                ("f5", F5), ("f9", F9), ("r", KeyR), ("t", KeyT), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
             ]
             .into_iter()
             .find(|(known, _)| *known == name)
@@ -336,6 +338,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 
         "souris" | "mouse" => Ok(Cmd::Souris(number(0, "la part de largeur")?, number(1, "la part de hauteur")?)),
 
+        "clic" | "click" => Ok(Cmd::Clic),
         "musique" | "music" => Ok(Cmd::Musique),
         "ou" | "où" | "pos" | "where" => Ok(Cmd::Ou),
 

@@ -38,6 +38,7 @@ pub mod load_order;
 pub mod magic;
 pub mod map;
 pub mod radio;
+pub mod recipes;
 pub mod soundscape;
 pub mod stage;
 pub mod stores;
@@ -1820,6 +1821,8 @@ pub struct EsmContents {
     pub items: HashMap<u32, Item>,
     /// Ceux que le jeu ne montre jamais au joueur : voir [`is_concealed`].
     pub concealed: HashSet<u32>,
+    /// Les meubles où l'on dort.
+    pub beds: HashSet<u32>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
     pub notes: HashMap<u32, Note>,
     /// Répertoires des terminaux, verrouillés ou non, y compris les sous-menus sans modèle.
@@ -1828,6 +1831,8 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Qui fait commerce, de quoi, et dans quel coffre.
     pub trade: trade::Trade,
+    /// Les recettes de l'établi, du feu de camp et de la presse.
+    pub recipes: HashMap<u32, recipes::Recipe>,
     /// Ce qui joue où : repères de musique, jeux de pistes, ambiances.
     pub soundscape: soundscape::Soundscape,
     /// Le bruit des armes sur chaque matière.
@@ -2060,6 +2065,8 @@ impl EsmContents {
             outside.clone().map(|r| (0, r)).chain(inside)
         };
         linked.extend(all().map(|(_, r)| r.linked));
+        // Où mène chaque lieu de la carte.
+        linked.extend(self.markers.iter().map(|m| m.arrival));
         let links = all().filter(|(_, r)| r.linked != 0).map(|(_, r)| (r.form_id, r.linked)).collect();
         let mut places = HashMap::new();
         for (place, r) in all() {
@@ -2123,6 +2130,14 @@ impl EsmContents {
     /// Retrouve un worldspace par son identifiant d'éditeur (insensible à la casse).
     pub fn worldspace_by_editor_id(&self, editor_id: &str) -> Option<&Worldspace> {
         self.worldspaces.iter().find(|w| w.editor_id.eq_ignore_ascii_case(editor_id))
+    }
+
+    /// Le monde à ciel ouvert de ce lieu, par son nom d'éditeur : `main` pour le dehors.
+    pub fn world_named(&self, place: u32, main: &str) -> Option<String> {
+        match place {
+            0 => Some(main.to_string()),
+            _ => self.worldspaces.iter().find(|w| w.form_id == place).map(|w| w.editor_id.clone()),
+        }
     }
 
     /// Nom affichable d'une référence posée : le sien s'il a été redéfini, sinon celui de son
@@ -3154,6 +3169,12 @@ fn parse_sources(
 
             // Une liste de formes (`FLST`) : 28 % des conditions de dialogue demandent « la voix
             // du locuteur est-elle dans cette liste ? » plutôt que de nommer une voix.
+            b"RCPE" => {
+                if let Some(recipe) = recipes::Recipe::parse(body) {
+                    out.recipes.insert(form_id, recipe);
+                }
+            }
+
             b"FLST" => {
                 out.form_lists.insert(
                     form_id,
@@ -3234,6 +3255,10 @@ fn parse_sources(
                 }
                 if is_concealed(sig, body) {
                     out.concealed.insert(form_id);
+                }
+                // Le bit de poids fort de `MNAM` dit que l'on s'y couche, le suivant que l'on s'y assoit.
+                if sig == b"FURN" && u32_subrecord(body, b"MNAM").is_some_and(|flags| flags >> 31 == 1) {
+                    out.beds.insert(form_id);
                 }
                 if !matches!(sig, b"PROJ" | b"WEAP") {
                     wreck::read(&mut out, form_id, body);

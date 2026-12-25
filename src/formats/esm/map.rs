@@ -2,7 +2,7 @@
 //! renseignements distincts du WRLD. Chaque lieu est lui-même une référence posée (XMRK).
 
 use super::{
-    CELL_SIZE, INITIALLY_DISABLED, f32_at, f32_subrecord, i32_at, string_subrecord, subrecord, u16_at,
+    CELL_SIZE, INITIALLY_DISABLED, f32_at, f32_subrecord, i32_at, string_subrecord, subrecord, u16_at, u32_subrecord,
 };
 
 #[derive(Debug, Clone)]
@@ -44,6 +44,13 @@ pub struct Marker {
     pub radius: Option<f32>,
     pub visible: bool,
     pub disabled: bool,
+    /// On peut y voyager sans y être allé.
+    pub open: bool,
+    /// Le genre du lieu (`TNAM`), de 1 (une ville) à 14 (un abri) : son icône sur la carte.
+    pub kind: u8,
+    /// Où l'on arrive : 182 des 189 lieux de la Mojave désignent un repère, parfois loin de leur centre.
+    pub arrival: u32,
+    pub height: f32,
 }
 
 pub(super) fn marker(body: &[u8], form: u32, world: u32, flags: u32) -> Option<Marker> {
@@ -52,12 +59,17 @@ pub(super) fn marker(body: &[u8], form: u32, world: u32, flags: u32) -> Option<M
     if !position.iter().all(|v| v.is_finite()) {
         return None;
     }
+    let flags_shown = subrecord(body, b"FNAM").and_then(|b| b.first()).copied().unwrap_or(0);
     Some(Marker {
         form,
         world,
         position,
         radius: f32_subrecord(body, b"XRDS").filter(|r| r.is_finite() && *r >= 0.0),
-        visible: subrecord(body, b"FNAM").and_then(|b| b.first()).is_some_and(|f| f & 1 != 0),
+        visible: flags_shown & 1 != 0,
         disabled: flags & INITIALLY_DISABLED != 0,
+        open: flags_shown & 2 != 0,
+        kind: subrecord(body, b"TNAM").and_then(|b| b.first()).copied().unwrap_or(0),
+        arrival: u32_subrecord(body, b"XLKR").unwrap_or(0),
+        height: f32_at(d, 8),
     })
 }

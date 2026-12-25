@@ -184,7 +184,9 @@ impl App {
             || self.menu.terminal.is_some()
             || self.menu.exchange.is_some()
             || self.menu.barter.is_some()
+            || self.menu.bench.is_some()
             || self.menu.wheel.is_some()
+            || self.menu.rest.is_some()
             || self.menu.hack.is_some()
             || self.picking.is_some()
             || self.name_entry.is_some()
@@ -913,7 +915,7 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
-        if self.exchange_key(code) || self.wheel_key(code) || self.barter_key(code) || self.picking_key(code) || self.hacking_key(code) {
+        if self.exchange_key(code) || self.wheel_key(code) || self.rest_key(code) || self.barter_key(code) || self.bench_key(code) || self.picking_key(code) || self.hacking_key(code) {
             return true;
         }
         if let Some(reader) = &mut self.menu.terminal {
@@ -1004,7 +1006,7 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.level_click() || self.wheel_click() || self.exchange_click() || self.barter_click() || self.picking_click() || self.hacking_click() {
+        if self.level_click() || self.wheel_click() || self.rest_click() || self.exchange_click() || self.barter_click() || self.bench_click() || self.picking_click() || self.hacking_click() {
             return true;
         }
         if self.menu.terminal.is_some() {
@@ -1082,6 +1084,10 @@ impl App {
         }
         if let Some(barter) = &mut self.menu.barter {
             barter.hover(index);
+            return;
+        }
+        if let Some(bench) = &mut self.menu.bench {
+            bench.hover(index);
             return;
         }
         if let Some(reader) = &mut self.menu.terminal {

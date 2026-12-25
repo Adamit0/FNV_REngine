@@ -376,6 +376,28 @@ impl Sky {
         self.day as f32 + self.hour / 24.0
     }
 
+    /// Reprend le calendrier au jour dit, fraction comprise.
+    pub fn set_days(&mut self, days: f32) {
+        self.day = days.max(0.0) as u32;
+        self.hour = days.max(0.0).fract() * 24.0;
+    }
+
+    /// Des heures passent d'un coup, même si l'horloge est arrêtée.
+    pub fn skip(&mut self, hours: f32) {
+        let hour = self.hour + hours.max(0.0);
+        self.day += (hour / 24.0) as u32;
+        self.hour = hour.rem_euclid(24.0);
+    }
+
+    /// Combien d'heures du jeu durent tant de secondes, et l'inverse.
+    pub fn hours_in(&self, seconds: f32) -> f32 {
+        seconds * self.timescale / 3600.0
+    }
+
+    pub fn seconds_in(&self, hours: f32) -> f32 {
+        hours * 3600.0 / self.timescale.max(1.0)
+    }
+
     /// La météo en cours, pour ce qu'elle fait entendre.
     pub fn weather(&self) -> Option<&Weather> {
         self.weather.as_ref()

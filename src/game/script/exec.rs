@@ -38,6 +38,7 @@ mod lists;
 mod maim;
 mod party;
 mod slumber;
+mod calendar;
 mod stagecraft;
 mod summon;
 mod talk;
@@ -158,8 +159,16 @@ pub enum Effect {
     Moved { form: u32, at: esm::Standing },
     /// `PlaceAtMe` d'une explosion, d'une mine ou d'une grenade.
     Blast { base: u32, at: esm::Standing },
-    /// Un lieu à révéler sur la carte.
-    MapMarker(u32),
+    /// Un lieu à révéler sur la carte, où l'on peut aussitôt voyager si `open`.
+    MapMarker { form: u32, open: bool },
+    /// Un script a changé l'heure ou le jour : voici les jours écoulés.
+    Clock(f32),
+    /// `ShowSleepWaitMenu` : combien d'heures attendre, ou dormir dans ce lit.
+    Rest { bed: u32, asleep: bool },
+    /// `ShowRecipeMenu` : les recettes de cet endroit (`RCCT`).
+    Bench(u32),
+    /// `SetPCSleepHours` : tant d'heures ont passé pendant le fondu au noir.
+    Slept(u32),
     /// Les commandes du joueur à rendre ou à retirer.
     PlayerControls(bool),
     /// Une quête vient de franchir une étape : de quoi mettre le journal à jour.
@@ -398,6 +407,8 @@ pub struct MachineSave {
     #[serde(default)]
     stagecraft: stagecraft::Stagecraft,
     #[serde(default)]
+    calendar: calendar::Calendar,
+    #[serde(default)]
     wrecks: wreck::Wrecks,
     #[serde(default)]
     bag: bag::Bag,
@@ -435,6 +446,7 @@ pub struct Machine {
     slumber: slumber::Slumber,
     ledger: ask::Ledger,
     stagecraft: stagecraft::Stagecraft,
+    calendar: calendar::Calendar,
     wrecks: wreck::Wrecks,
     wreck_kinds: Arc<HashMap<u32, esm::wreck::Wreck>>,
     wreck_sites: Arc<HashMap<u32, esm::wreck::Site>>,
@@ -594,6 +606,7 @@ impl Machine {
             slumber: Default::default(),
             ledger: Default::default(),
             stagecraft: Default::default(),
+            calendar: Default::default(),
             wrecks: Default::default(),
             wreck_kinds: esm.wrecks.clone(),
             wreck_sites: esm.wreck_sites.clone(),
@@ -756,6 +769,7 @@ impl Machine {
             slumber: self.slumber.clone(),
             ledger: self.ledger.clone(),
             stagecraft: self.stagecraft.clone(),
+            calendar: self.calendar.clone(),
             wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
@@ -775,6 +789,7 @@ impl Machine {
         self.slumber = saved.slumber;
         self.ledger = saved.ledger;
         self.stagecraft = saved.stagecraft;
+        self.calendar = saved.calendar;
         self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
         self.things.restore(saved.things);
@@ -1000,6 +1015,8 @@ impl Machine {
     /// l'espérer.
     pub fn tick(&mut self, frame: Frame) -> usize {
         self.now = frame;
+        self.tick_calendar();
+        let frame = self.now;
         self.clock += frame.delta;
         self.budget = self.ceiling;
         self.tick_body(frame.delta);
@@ -1500,6 +1517,9 @@ impl Machine {
                 };
                 Value::Number(self.where_is(on).map_or(0.0, |p| p[index]))
             }
+            Func::IsPcSleeping | Func::WakeUpPc | Func::ShowSleepWaitMenu | Func::SetPcSleepHours => {
+                self.call_calendar(func, on, &values)
+            }
             Func::EnterTrigger | Func::SetActorFullName | Func::SetPos | Func::SetAngle | Func::Rotate
             | Func::ForceWeather | Func::ReleaseWeather | Func::AutoSave | Func::EnableFastTravel
             | Func::AddItemHealthPercent | Func::RemoveAllTypedItems | Func::ResetInventory
@@ -1568,7 +1588,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu => {
+            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {
@@ -1585,7 +1605,7 @@ impl Machine {
                 Value::ZERO
             }
             Func::ShowMap => {
-                self.effects.push(Effect::MapMarker(form(0)));
+                self.effects.push(Effect::MapMarker { form: form(0), open: num(1) != 0.0 });
                 Value::ZERO
             }
             // Le premier argument dit si les jambes sont concernées ; sans argument, tout l'est.

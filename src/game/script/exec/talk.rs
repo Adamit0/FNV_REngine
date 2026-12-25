@@ -527,7 +527,7 @@ impl Machine {
     }
 
     /// Fait tourner le bloc `begin MenuMode` d'un script pour ce menu, s'il en a un.
-    fn menu_mode(&mut self, form: u32, code: &str, action: u32) {
+    pub(super) fn menu_mode(&mut self, form: u32, code: &str, action: u32) {
         let script = self.script_of(form).or_else(|| self.talk.object_scripts.get(&self.base_of(form)).copied());
         let Some(routine) = script.and_then(|s| self.routines.get(&s).cloned()) else { return };
         let handler = routine

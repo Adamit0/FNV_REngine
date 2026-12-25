@@ -562,6 +562,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         seat: None,
         radio: None,
         markers: None,
+        visited: None,
         vertical: 0.,
         grounded: false,
         question: None,

@@ -122,14 +122,14 @@ impl App {
     }
 
     /// Où chaque cible se montre sur la carte du monde : à sa place, ou à la porte du dehors qui y mène.
-    pub(crate) fn goals_outside(&self, feet: [f32; 3]) -> Vec<[f32; 2]> {
-        let start = Standing { place: 0, position: feet, yaw: 0.0 };
+    pub(crate) fn goals_outside(&self, world: u32, feet: [f32; 3]) -> Vec<[f32; 2]> {
+        let start = Standing { place: world, position: feet, yaw: 0.0 };
         let spot = |goal: &Goal| -> Option<[f32; 2]> {
             let [x, y, _] = match goal.at.place {
-                0 => goal.at.position,
+                place if place == world => goal.at.position,
                 place => {
                     let legs = self.scene.contents.route(start, place, Some(goal.at.position))?;
-                    legs.iter().rev().find(|leg| leg.from.place == 0)?.from.position
+                    legs.iter().rev().find(|leg| leg.from.place == world)?.from.position
                 }
             };
             Some([x, y])

@@ -2515,7 +2515,8 @@ pub(super) fn activatable(contents: &esm::EsmContents, r: &esm::Reference) -> Op
         teleport: r.teleport,
         open_sound: contents.object_sounds.get(&r.base_id).map_or(0, |s| s.open),
         close_sound: contents.object_sounds.get(&r.base_id).map_or(0, |s| s.close),
-        verb: [r.form_id, r.base_id].iter().find_map(|id| contents.action_texts.get(id)).cloned(),
+        verb: [r.form_id, r.base_id].iter().find_map(|id| contents.action_texts.get(id)).cloned()
+            .or_else(|| contents.beds.contains(&r.base_id).then(|| contents.text("sTargetTypeSleep", "Dormir").to_string())),
         item: if portable { r.base_id } else { 0 },
         count: r.count,
     })
