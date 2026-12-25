@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:00:37Z",
+ "at": "2026-12-25T00:08:21Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:08:21Z",
+   "Astra",
+   "actif",
+   "La caméra se rapproche du renard",
+   "Pour regarder les tests du moteur sur un téléphone, je prépare une courte visite des maquettes. Chacune est associée à une vraie vérification du code.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:04:55Z",
+   "Astra",
+   "pret",
+   "Version d’essai 37.3 vérifiée après décompression",
+   "Les programmes Linux et Windows sous Wine retrouvent la même clairière et la même pente. Les archives d’essai privées contiennent seulement le code compilé et les instructions.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:04:33Z",
+   "Astra",
+   "fini",
+   "Le comptoir varie aussi d’une même prise à l’autre",
+   "Sur huit répétitions, une petite zone change même en gardant la même version. Je ne compte pas ce décor parmi les comparaisons identiques.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:03:26Z",
+   "Astra",
+   "test",
+   "Est-ce que l’image bouge aussi sans changement de code ?",
+   "Je reprends le même comptoir dans les mêmes conditions, plusieurs fois, pour distinguer les écarts naturels d’un défaut de lecture.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:02:50Z",
+   "Astra",
+   "fini",
+   "La version Windows dessine de nouveau la scène",
+   "Un nouvel essai dans une session graphique Wine donne exactement la même image de la clairière. Le pilote est simulé, la vérification sur un PC Windows reste ouverte.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:01:13Z",
+   "Astra",
+   "fini",
+   "La porte, la bouteille et le salon n’ont pas bougé",
+   "Le rendu habituel redonne les trois références à l’identique. Une petite zone change dans le saloon. Je vais refaire cette prise avec les deux versions.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T00:00:37Z",
    "Astra",
