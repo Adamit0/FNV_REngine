@@ -10,6 +10,7 @@ pub use blood::Fall;
 pub mod debris;
 mod dust;
 mod eyes;
+mod fills;
 mod fsr3;
 mod gather;
 pub mod fixtures;
@@ -2041,7 +2042,7 @@ impl Renderer {
             }), soil::layout(12, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
         });
         let rocks = rocks::Field::new(&device);
-        let soil = soil::Soil::new(&device, &queue);
+        let soil = soil::Soil::new(&device, &mut textures.fills);
         let bounce = bounce::Bounce::new(&device);
         let skin_lut = skin::lookup(&device, &queue);
         let noise = dust::Dust::blank_noise(&device);
@@ -3683,6 +3684,7 @@ impl Renderer {
     }
 
     fn update_textures(&mut self, wait: bool) {
+        self.textures.fills.settle(&self.queue, wait);
         // Des textures arrivent encore, d'une autre qualité : attendre qu'elles y soient toutes.
         if self.quality.textures.is_some() {
             return;

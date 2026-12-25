@@ -8,6 +8,7 @@
 //! Le calcul se fait à l'écart, une texture à la fois. La carte naît plate et se remplit quand elle
 //! est prête : aucun chargement ne l'attend. Le shader y suit ensuite le regard (`relief.wgsl`).
 
+use super::fills::{Fills, Level};
 use super::texture::PreparedTexture;
 use crate::formats::dds::DdsFormat;
 
@@ -48,7 +49,7 @@ fn has_relief(path: &str) -> bool {
 }
 
 /// La carte des creux d'une carte de normales : 0 en surface, 1 au plus profond.
-pub(super) fn view_of(device: &wgpu::Device, queue: &wgpu::Queue, path: &str, image: &PreparedTexture) -> Option<wgpu::TextureView> {
+pub(super) fn view_of(device: &wgpu::Device, fills: &mut Fills, path: &str, image: &PreparedTexture) -> Option<wgpu::TextureView> {
     if !has_relief(path) {
         return None;
     }
@@ -65,19 +66,18 @@ pub(super) fn view_of(device: &wgpu::Device, queue: &wgpu::Queue, path: &str, im
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let (queue, bytes) = (queue.clone(), bytes.to_vec());
-    rayon::spawn(move || {
-        let Some(mut depths) = hollows(&slopes(&bytes, format, width as usize, height as usize), width as usize, height as usize) else { return };
+    let bytes = bytes.to_vec();
+    fills.later(texture, move || {
+        let Some(mut depths) = hollows(&slopes(&bytes, format, width as usize, height as usize), width as usize, height as usize) else { return Vec::new() };
         let (mut w, mut h) = (width, height);
-        for level in 0..levels {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                &depths,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            (depths, w, h) = halved(&depths, w, h);
-        }
+        (0..levels)
+            .map(|level| {
+                let (less, half_w, half_h) = halved(&depths, w, h);
+                let done = Level { level, layer: 0, size: [w, h], row: w, bytes: std::mem::replace(&mut depths, less) };
+                (w, h) = (half_w, half_h);
+                done
+            })
+            .collect()
     });
     Some(view)
 }

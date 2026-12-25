@@ -12,6 +12,7 @@
 //! terre et l'herbe (2 et 4). Le bitume reste lisse, et la roche aussi (10), sauf où l'eau dépose : la moitié
 //! des rives du lac Mead sont peintes en « roche de canyon », même celles où l'on entre dans l'eau à pied.
 
+use super::fills::Level;
 use super::{Cluster, DrawGroup, GroupUpload, ModelVertex, Renderer, ripples::half, shaders::{self, InstanceRaw}};
 use crate::game::terrain::HeightField;
 use rayon::prelude::*;
@@ -213,7 +214,7 @@ pub(super) struct Soil {
 }
 
 impl Soil {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn new(device: &wgpu::Device, fills: &mut super::fills::Fills) -> Self {
         let window = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Matières du sol"),
             size: wgpu::Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
@@ -236,25 +237,22 @@ impl Soil {
         });
         let views = (window.create_view(&Default::default()), grains.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }));
         // Le calcul se fait à l'écart : le sol naît plat et prend son relief bien avant la fin du chargement.
-        let queue = queue.clone();
-        rayon::spawn(move || {
-            (0..LAYERS).into_par_iter().for_each(|layer| {
+        let levels = grains.mip_level_count();
+        fills.later(grains, move || {
+            let one = |layer: u32| {
                 let mut texels = layer_texels(layer as usize);
                 let mut side = GRID;
-                for level in 0..grains.mip_level_count() {
-                    let bytes: Vec<u16> = texels.iter().flatten().map(|&v| half(v)).collect();
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo { texture: &grains, mip_level: level, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
-                        bytemuck::cast_slice(&bytes),
-                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side as u32 * 8), rows_per_image: None },
-                        wgpu::Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
-                    );
+                (0..levels).map(move |level| {
+                    let bytes = texels.iter().flatten().flat_map(|&v| half(v).to_ne_bytes()).collect();
+                    let done = Level { level, layer, size: [side as u32; 2], row: side as u32 * 8, bytes };
                     if side > 1 {
                         texels = halved(&texels, side);
                         side /= 2;
                     }
-                }
-            });
+                    done
+                })
+            };
+            (0..LAYERS).into_par_iter().flat_map_iter(one).collect()
         });
         Self {
             places: HashMap::new(),

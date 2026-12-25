@@ -257,6 +257,8 @@ pub struct TextureManager {
     /// Les fichiers ont changé : un pack vient d'arriver.
     outdated: bool,
     pub(super) near: stream::Loader,
+    /// Ce qui se calcule à l'écart et attend d'être envoyé.
+    pub(super) fills: super::fills::Fills,
     /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
     /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
     renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
@@ -362,6 +364,7 @@ impl TextureManager {
             whole: HashMap::new(),
             outdated: false,
             near: stream::Loader::default(),
+            fills: Default::default(),
             renewed: HashMap::new(),
             tints: HashMap::new(),
         }
@@ -662,7 +665,9 @@ impl TextureManager {
         if matches!(image, Some(PreparedTexture::Dds(img)) if img.format == DdsFormat::Bc1) {
             self.unmasked.insert(path.to_owned());
         }
-        if let Some(view) = image.and_then(|image| super::relief::view_of(device, queue, path, image)) {
+        // Un chargement en lance des centaines : les prendre en route, plutôt que tous à la fin.
+        self.fills.settle(queue, false);
+        if let Some(view) = image.and_then(|image| super::relief::view_of(device, &mut self.fills, path, image)) {
             self.hollow_views.insert(path.to_owned(), view);
         }
         // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
