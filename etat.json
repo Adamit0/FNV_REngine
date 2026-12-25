@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T09:45:00Z",
+ "updated": "2026-12-25T09:55:08Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "Faire respecter les portes aux PNJ",
-   "detail": "Le personnage doit s’arrêter, longer le mur puis repartir à l’ouverture.",
-   "stamp": "2026-12-25T09:45:00Z",
+   "task": "PNJ et étages du Bison Steve",
+   "detail": "Trois déplacements restants changent brutalement d’étage.",
+   "stamp": "2026-12-25T09:55:08Z",
    "ref": "atelier/suivi"
   },
   {
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "active",
-   "task": "Vérifier cinq scénarios",
-   "detail": "Les trois défauts sont reproduits. Deux contrôles ajoutent les poussées et la sortie d’un chevauchement.",
-   "stamp": "2026-12-25T09:45:00Z",
+   "task": "Profils manette dans le menu",
+   "detail": "Vérifier la place de chaque ligne et les flèches du menu d’origine.",
+   "stamp": "2026-12-25T09:55:08Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,20 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T09:54:59Z",
+   "tests",
+   "Au Bison Steve, 175 trajets rejoués",
+   "287ae61c55bdf425faf3ea268fac8eca93dc6d57",
+   "Astra"
+  ],
+  [
+   "2026-12-25T09:54:59Z",
+   "tests",
+   "Les profils passent les tests de commandes",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T09:44:50Z",
    "tests",
