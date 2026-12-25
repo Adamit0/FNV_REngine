@@ -34,11 +34,25 @@ le jeu reste utilisable au clavier et à la souris.
 - **Linux**. Installez la bibliothèque `libSDL2-2.0.so.0` de votre distribution
   (`libsdl2-2.0-0` sous Debian). Vérifiez que votre session a accès à la manette.
 
-Dans **Options → Commandes**, choisissez **Tester la manette** et validez
+Dans **Options → Commandes**, choisissez **Test manette** et validez
 avec **A** ou **Croix**. La ligne affiche la famille détectée. Réglez
 **Vibrations** à zéro pour les couper, **Zone morte** si un stick dérive et
-**Sensibilité manette** pour la vitesse du regard. **Inverser Y** s’applique
-aussi au stick droit. Les choix sont enregistrés dans `Controls.ini`.
+**Vue manette** pour la vitesse du regard. **Inverser Y** s’applique aussi
+au stick qui dirige la caméra. Les choix sont enregistrés dans `Controls.ini`.
+
+**Profil manette** se règle avec les flèches ou en validant la ligne.
+**Visée au clic** permet de relâcher LT ou L2 après un appui. Un second appui
+ou l’ouverture d’un menu met fin à la visée. Cette option agit aussi sur la garde.
+
+| Profil | Ce qui change en jeu |
+| --- | --- |
+| New Vegas | Commandes par défaut, détaillées ci-dessous. |
+| Fallout 4 | Clic du stick gauche (L3) pour courir en avançant, clic du stick droit (R3) pour se baisser, LB ou L1 pour le V.A.T.S., Affichage ou pavé tactile pour la vue. RB ou R1 sert à attendre. |
+| Saut L1/LB | LB ou L1 pour sauter sans lâcher le stick droit, Y ou Triangle pour courir. |
+| Gaucher | Stick droit pour marcher, gauche pour regarder. Les clics suivent leurs sticks. |
+
+Le profil inspiré de Fallout 4 coupe la course au deuxième clic, à l’arrêt
+ou en visant. Les menus gardent les mêmes boutons pour tous les profils.
 
 | Action | Xbox | PlayStation |
 | --- | --- | --- |
@@ -67,8 +81,8 @@ annulez avec **B / Rond**, validez avec **X / Carré**. Pour crocheter,
 inclinez le stick gauche et tenez **RT / R2**.
 
 Les tirs et dégâts commandent les moteurs de vibration quand le pilote le
-permet. Les **gâchettes adaptatives** sont facultatives et désactivées au
-départ. Pour les essayer sur DualSense, privilégiez l’USB et la reconnaissance
+permet. Les **gâchettes adaptatives** (« Gâch. adapt. ») sont facultatives et
+désactivées au départ. Pour les essayer sur DualSense, privilégiez l’USB et la reconnaissance
 directe par SDL2. Si Steam Input présente une Xbox, la résistance est indisponible.
 L’essai dure moins d’une seconde. En jeu, la résistance augmente à la visée
 avec une arme à feu. Elle se relâche dans les menus et en quittant la

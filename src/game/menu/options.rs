@@ -13,6 +13,7 @@ use crate::preferences::Profile;
 mod tests;
 
 const TICKS: usize = 20;
+const LAYOUTS: [&str; controls::Layout::ALL.len()] = ["New Vegas", "Fallout 4", "Saut L1/LB", "Gaucher"];
 const UNLIMITED: &str = "Libre";
 const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
 const MOTION: [&str; 4] = ["Aucun", "Léger", "Normal", "Ample"];
@@ -54,7 +55,7 @@ impl Section {
                 Level(Volume::Speech),
                 Level(Volume::Footsteps),
             ],
-            Controls => &[Sensitivity, InvertY, PadSpeed, DeadZone, Rumble, Adaptive, TestPad],
+            Controls => &[Sensitivity, InvertY, PadSpeed, DeadZone, Rumble, Adaptive, TestPad, Layout, ToggleAim],
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
             Distance => &[Grass, Rays, Clouds, Relief],
@@ -74,6 +75,8 @@ enum Field {
     Rumble,
     Adaptive,
     TestPad,
+    Layout,
+    ToggleAim,
     Vsync,
     Limit,
     Scale,
@@ -117,11 +120,13 @@ impl Field {
             Self::Level(Volume::Footsteps) => ("sFootstepsVolume", "Pas"),
             Self::Sensitivity => ("sMouseSensitivity", "Sensibilité"),
             Self::InvertY => ("sInvertY", "Inverser Y"),
-            Self::PadSpeed => ("sPadSpeed", "Sensibilité manette"),
+            Self::PadSpeed => ("sPadSpeed", "Vue manette"),
             Self::DeadZone => ("sPadDeadZone", "Zone morte"),
             Self::Rumble => ("sPadRumble", "Vibrations"),
-            Self::Adaptive => ("sPadAdaptiveTriggers", "Gâchettes adaptatives"),
-            Self::TestPad => ("sTestPad", "Tester la manette"),
+            Self::Adaptive => ("sPadAdaptiveTriggers", "Gâch. adapt."),
+            Self::Layout => ("sPadLayout", "Profil manette"),
+            Self::ToggleAim => ("sPadToggleAim", "Visée au clic"),
+            Self::TestPad => ("sTestPad", "Test manette"),
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
@@ -329,6 +334,8 @@ impl Options {
         match self.field(self.selected) {
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
             Some(Field::TestPad) => {}
+            Some(Field::Layout) => self.controls.current.pad.layout.adjust(step),
+            Some(Field::ToggleAim) => self.controls.current.pad.toggle_aim = toggle(self.controls.current.pad.toggle_aim),
             Some(Field::Adaptive) => self.controls.current.pad.adaptive = toggle(self.controls.current.pad.adaptive),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
             Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
@@ -603,6 +610,7 @@ impl Panel {
             if let Some(value) = toggle {
                 // Garder les flèches au même endroit quand la valeur change.
                 let samples: &[&str] = match field {
+                    Field::Layout => &LAYOUTS,
                     Field::TestPad => &["DualSense", "DualShock"],
                     Field::Limit => &[UNLIMITED, "360"],
                     Field::Scale => &["100 %", "85 %"],
@@ -785,14 +793,20 @@ impl Panel {
                             1
                         }
                     }
+                    Field::Layout => {
+                        let i = state.controls.current.pad.layout as usize;
+                        tiles.set(row, "user0", LAYOUTS[i]);
+                        if i == 0 { 2 } else if i + 1 == LAYOUTS.len() { 0 } else { 1 }
+                    }
                     Field::TestPad => {
                         tiles.set(row, "user0", state.pad_name.unwrap_or("Aucune"));
                         1
                     }
-                    item @ (Field::InvertY | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
+                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Adaptive => state.controls.current.pad.adaptive,
+                            Field::ToggleAim => state.controls.current.pad.toggle_aim,
                             Field::Windows => state.display.current.windows,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,

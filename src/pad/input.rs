@@ -1,7 +1,7 @@
 //! Conversion des axes et des boutons SDL en commandes du jeu, sans écrire
 //! dans l'ensemble des touches physiques que tient winit.
 
-use crate::{KeyCode, game::controls::Gamepad};
+use crate::{KeyCode, game::controls::{Gamepad, Layout}};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sample {
@@ -65,6 +65,9 @@ pub(super) struct Input {
     direction: Option<KeyCode>,
     delay: f32,
     pin: bool,
+    mapping: (Layout, bool),
+    aiming: bool,
+    sprinting: bool,
 }
 
 // La zone morte est un disque. En sortir lentement doit faire avancer au pas.
@@ -180,6 +183,27 @@ pub(super) fn edit_name(name: &mut String, key: KeyCode) {
     name.extend(crate::play::name_chars(next.encode_utf8(&mut buf), name.chars().count()));
 }
 
+// Après le filtrage des appuis, traduire les boutons en ceux de la disposition
+// d'origine. Toujours lire le masque initial, même pour deux boutons tenus ensemble.
+fn in_world(layout: Layout, buttons: u32) -> u32 {
+    let swaps: &[(u32, u32)] = match layout {
+        Layout::Vegas => return buttons,
+        Layout::Fallout4 => &[(L3, LB), (LB, RB), (RB, VIEW), (VIEW | TOUCH, R3), (R3, L3)],
+        Layout::Jumper => &[(LB, Y), (Y, LB)],
+        Layout::Southpaw => &[(L3, R3), (R3, L3)],
+    };
+    let mut out = buttons;
+    for &(from, _) in swaps {
+        out &= !from;
+    }
+    for &(from, to) in swaps {
+        if buttons & from != 0 {
+            out |= to;
+        }
+    }
+    out
+}
+
 impl Input {
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
         let mut held = sample.buttons;
@@ -193,9 +217,13 @@ impl Input {
             stick(sample.axes[0], sample.axes[1], pad.dead_zone),
             stick(sample.axes[2], sample.axes[3], pad.dead_zone),
         ];
-        if self.context != Some(context) {
+        let mapping = (pad.layout, pad.toggle_aim);
+        if self.context != Some(context) || (context == Context::World && self.mapping != mapping) {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
+            self.mapping = mapping;
+            self.sprinting = false;
+            self.aiming = false;
             self.blocked = held;
             self.wait = [true; 2];
             self.direction = None;
@@ -211,6 +239,15 @@ impl Input {
                 *axis = [0.; 2];
             }
         }
+        let pressed = if context == Context::World {
+            held = in_world(pad.layout, held);
+            in_world(pad.layout, pressed)
+        } else {
+            pressed
+        };
+        if matches!(context, Context::World | Context::Wake) && pad.layout == Layout::Southpaw {
+            axes.swap(0, 1);
+        }
         let [left, right] = axes;
         let mut frame = Frame { key: action(context, pressed), ..Frame::default() };
         match context {
@@ -222,9 +259,21 @@ impl Input {
                 if context == Context::World {
                     frame.movement = [left[0], -left[1]];
                     frame.jump = held & Y != 0;
-                    frame.run = held & LB != 0;
                     frame.fire = held & RT != 0;
-                    frame.aim = held & LT != 0;
+                    if pad.toggle_aim {
+                        self.aiming ^= pressed & LT != 0;
+                        frame.aim = self.aiming;
+                    } else {
+                        frame.aim = held & LT != 0;
+                    }
+                    if pad.layout == Layout::Fallout4 {
+                        // Un clic lance la course. Lâcher le stick ou viser l'arrête.
+                        self.sprinting ^= pressed & LB != 0;
+                        self.sprinting &= !frame.aim && left != [0.; 2];
+                        frame.run = self.sprinting;
+                    } else {
+                        frame.run = held & LB != 0;
+                    }
                 }
             }
             Context::Lock => {
@@ -260,6 +309,98 @@ mod tests {
 
     fn step(input: &mut Input, context: Context, buttons: u32, rt: i16) -> Frame {
         input.step(Sample { buttons, axes: [0, 0, 0, 0, 0, rt] }, context, Gamepad::default(), 0.05)
+    }
+
+    #[test]
+    fn only_world_bindings_change_and_action_buttons_do_not_repeat() {
+        for (layout, button, key) in [
+            (Layout::Vegas, LB, None), (Layout::Vegas, RB, Some(KeyV)),
+            (Layout::Fallout4, LB, Some(KeyV)), (Layout::Fallout4, RB, Some(KeyT)),
+            (Layout::Fallout4, VIEW, Some(KeyF)), (Layout::Fallout4, TOUCH, Some(KeyF)),
+            (Layout::Fallout4, R3, Some(ControlLeft)), (Layout::Fallout4, L3, None),
+            (Layout::Southpaw, L3, Some(KeyF)), (Layout::Southpaw, R3, Some(ControlLeft)),
+        ] {
+            let pad = Gamepad { layout, ..Default::default() };
+            let mut input = Input::default();
+            let mut press = |context, buttons| input.step(Sample { buttons, ..Default::default() }, context, pad, 0.02);
+            press(World, 0);
+            assert_eq!(press(World, button).key, key);
+            assert_eq!(press(World, button).key, None);
+            assert_eq!(press(World, START | A).key, Some(Escape));
+            assert_eq!(press(Menu, A).key, None);
+            press(Menu, 0);
+            assert_eq!(press(Menu, A).key, Some(Enter));
+            assert_eq!(press(Menu, B).key, Some(Escape));
+            press(Pipboy, 0);
+            assert_eq!(press(Pipboy, R3).key, Some(Home));
+        }
+    }
+
+    #[test]
+    fn sprint_click_ends_on_another_click_a_stop_aiming_or_a_menu() {
+        let pad = Gamepad { layout: Layout::Fallout4, ..Default::default() };
+        let mut input = Input::default();
+        let mut press = |context, buttons, y, aim| {
+            input.step(Sample { buttons, axes: [0, y, 0, 0, aim, 0] }, context, pad, 0.02)
+        };
+        let forward = i16::MIN;
+        press(World, 0, 0, 0);
+        assert!(press(World, L3, forward, 0).run);
+        assert!(press(World, 0, forward, 0).run);
+        assert!(!press(World, L3, forward, 0).run);
+        press(World, 0, forward, 0);
+        assert!(press(World, L3, forward, 0).run);
+        assert!(!press(World, 0, 0, 0).run);
+        assert!(!press(World, 0, forward, 0).run);
+        assert!(press(World, L3, forward, 0).run);
+        assert!(!press(World, 0, forward, i16::MAX).run);
+        assert!(!press(World, 0, forward, 0).run);
+        assert!(press(World, L3, forward, 0).run);
+        press(Menu, 0, 0, 0);
+        press(World, 0, 0, 0);
+        assert!(!press(World, 0, forward, 0).run);
+    }
+
+    #[test]
+    fn toggle_aim_uses_trigger_edges_and_clears_on_context_or_profile_change() {
+        let mut input = Input::default();
+        let mut press = |context, layout, lt| {
+            let pad = Gamepad { layout, toggle_aim: true, ..Default::default() };
+            input.step(Sample { axes: [0, 0, 0, 0, lt, 0], ..Default::default() }, context, pad, 0.02)
+        };
+        assert!(!press(World, Layout::Vegas, i16::MAX).aim);
+        press(World, Layout::Vegas, 0);
+        for lt in [12000, 10000, 12000, 0] {
+            assert!(press(World, Layout::Vegas, lt).aim);
+        }
+        assert!(!press(World, Layout::Vegas, 12000).aim);
+        press(World, Layout::Vegas, 0);
+        assert!(press(World, Layout::Vegas, 12000).aim);
+        assert!(!press(World, Layout::Fallout4, 12000).aim);
+        press(World, Layout::Fallout4, 0);
+        assert!(press(World, Layout::Fallout4, 12000).aim);
+        press(Options, Layout::Fallout4, 0);
+        assert!(!press(World, Layout::Fallout4, 0).aim);
+    }
+
+    #[test]
+    fn jumping_and_looking_can_share_a_frame_and_southpaw_swaps_only_world_sticks() {
+        let mut input = Input::default();
+        let mut pad = Gamepad { layout: Layout::Jumper, ..Default::default() };
+        input.step(Sample::default(), World, pad, 0.02);
+        let sample = Sample { buttons: LB | Y, axes: [0, 0, i16::MAX, 0, 0, 0] };
+        let both = input.step(sample, World, pad, 0.02);
+        assert!(both.jump && both.run && both.look[0] > 0.);
+        let jump = input.step(Sample { buttons: LB, ..sample }, World, pad, 0.02);
+        assert!(jump.jump && !jump.run);
+        pad.layout = Layout::Southpaw;
+        assert!(!input.step(sample, World, pad, 0.02).jump);
+        input.step(Sample::default(), World, pad, 0.02);
+        let swapped = input.step(sample, World, pad, 0.02);
+        assert!(swapped.movement[0] > 0.9 && swapped.look == [0.; 2]);
+        input.step(Sample::default(), Options, pad, 0.02);
+        let menu = Sample { buttons: 0, axes: [0, i16::MIN, 0, 0, 0, 0] };
+        assert_eq!(input.step(menu, Options, pad, 0.02).key, Some(ArrowUp));
     }
 
     #[test]

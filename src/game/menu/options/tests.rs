@@ -45,6 +45,27 @@ fn pad_sliders_and_trigger_choice_reset_together() {
 }
 
 #[test]
+fn the_controller_layout_stops_at_arrows_cycles_on_select_and_resets() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.open(Controls);
+    state.input(Input::Move(-1));
+    state.input(Input::Select);
+    assert!(state.controls.current.pad.toggle_aim);
+    state.input(Input::Move(-1));
+    state.input(Input::Adjust(-1));
+    for layout in controls::Layout::ALL {
+        assert_eq!(state.controls.current.pad.layout, layout);
+        state.input(Input::Adjust(1));
+    }
+    assert_eq!(state.controls.current.pad.layout, controls::Layout::Southpaw);
+    state.input(Input::Select);
+    assert_eq!(state.controls.current.pad.layout, controls::Layout::Vegas);
+    state.input(Input::Select);
+    state.input(Input::Defaults);
+    assert_eq!(state.controls.current, state.controls.defaults);
+}
+
+#[test]
 fn controls_keep_their_selection_and_reset_only_the_current_page() {
     let mut state = Options { has_choices: true, ..Default::default() };
     state.controls.defaults.invert_y = true;
@@ -487,6 +508,21 @@ fn installed_controls_menu() {
             assert!(menu.options.testing_pad());
             click(&mut menu, Hit::Row(6));
             assert!(!menu.options.hot.iter().any(|(_, h)| matches!(h, Hit::Arrow(6, _))));
+            menu.options.input(Input::Move(1));
+            for layout in controls::Layout::ALL {
+                draw(&mut menu);
+                assert!(menu.options_fit(), "{layout:?} {size:?}");
+                assert_eq!(menu.options.controls.current.pad.layout, layout);
+                click(&mut menu, Hit::Row(7));
+            }
+            assert_eq!(menu.options.controls.current.pad.layout, controls::Layout::Vegas);
+            menu.options.input(Input::Move(1));
+            for value in [true, false] {
+                draw(&mut menu);
+                assert!(menu.options_fit());
+                click(&mut menu, Hit::Arrow(8, if value { 1 } else { -1 }));
+                assert_eq!(menu.options.controls.current.pad.toggle_aim, value);
+            }
             click(&mut menu, Hit::Back);
             draw(&mut menu);
             click(&mut menu, Hit::Category(0));
