@@ -252,6 +252,8 @@ pub struct TextureManager {
     pub(super) memory: u64,
     /// La taille des fichiers déjà envoyés, et ce qu'on en a gardé.
     sources: HashMap<String, Source>,
+    /// Combien d'images cette scène a déjà réclamées avant une relecture.
+    previous_count: usize,
     /// Des matières entières, pour ce qui se dessine hors du décor : le Pip-Boy, un portrait.
     whole: HashMap<String, Arc<wgpu::BindGroup>>,
     /// Les fichiers ont changé : un pack vient d'arriver.
@@ -259,9 +261,9 @@ pub struct TextureManager {
     pub(super) near: stream::Loader,
     /// Ce qui se calcule à l'écart et attend d'être envoyé.
     pub(super) fills: super::fills::Fills,
-    /// Ce qui a remplacé une texture encore employée ailleurs, par son adresse. La référence faible
-    /// retient l'adresse, qu'une autre texture ne peut donc pas reprendre, mais pas l'image.
-    renewed: HashMap<usize, (Weak<wgpu::BindGroup>, Arc<wgpu::BindGroup>)>,
+    /// La clé de chaque ancienne texture encore employée ailleurs. La référence faible réserve
+    /// son adresse. Seul le cache garde la version courante, même après plusieurs relectures.
+    renewed: HashMap<usize, (Weak<wgpu::BindGroup>, String)>,
     tints: HashMap<String, ([f32; 3], Opacity)>,
     /// La couleur et la lueur de chaque matière, par l'adresse de son groupe. Voir [`super::trace`].
     painted: std::sync::Mutex<HashMap<usize, (Weak<wgpu::BindGroup>, [wgpu::TextureView; 2])>>,
@@ -361,6 +363,7 @@ impl TextureManager {
             planned: None,
             memory: 4 << 30,
             sources: HashMap::new(),
+            previous_count: 0,
             whole: HashMap::new(),
             outdated: false,
             near: stream::Loader::default(),
@@ -379,7 +382,13 @@ impl TextureManager {
     pub(super) fn stale(&self) -> bool {
         self.outdated
             || self.side != self.next_side
-                && (self.base_for(self.sources.len(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+                && (self.base_for(self.scene_count(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+    }
+
+    // Une relecture vide les sources puis les rapporte peu à peu. Si le joueur
+    // change à nouveau de qualité, la partie déjà revenue ne suffit pas à les compter.
+    fn scene_count(&self) -> usize {
+        self.previous_count.max(self.sources.len())
     }
 
     /// Le plus grand côté que `count` textures peuvent toutes garder.
@@ -411,7 +420,8 @@ impl TextureManager {
     /// Adopte la qualité choisie, et rend les textures à relire. Le cache les garde en attendant ;
     /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
-        self.planned = Some(self.base_for(self.sources.len(), self.next_side));
+        self.previous_count = self.scene_count();
+        self.planned = Some(self.base_for(self.previous_count, self.next_side));
         self.adopt_quality();
         self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
         self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
@@ -425,7 +435,7 @@ impl TextureManager {
         let new = self.bind(device, queue, key, &image, true)?;
         self.near.offer(key);
         self.remember(key, &image, opacity, &new);
-        self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), new.clone()));
+        self.renewed.insert(Arc::as_ptr(&old) as usize, (Arc::downgrade(&old), key.to_owned()));
         Some((old, new))
     }
 
@@ -448,13 +458,8 @@ impl TextureManager {
 
     /// Ce qui a remplacé cette texture, si elle l'a été, même plusieurs fois.
     pub(super) fn current(&self, group: &Arc<wgpu::BindGroup>) -> Option<Arc<wgpu::BindGroup>> {
-        let mut found = None;
-        let mut at = Arc::as_ptr(group) as usize;
-        while let Some((_, new)) = self.renewed.get(&at) {
-            at = Arc::as_ptr(new) as usize;
-            found = Some(new.clone());
-        }
-        found
+        let (_, key) = self.renewed.get(&(Arc::as_ptr(group) as usize))?;
+        self.get(key)
     }
 
     /// Range une carte de relief, sauf si une texture plus pressée l'a déjà fait lire.
@@ -525,7 +530,18 @@ impl TextureManager {
     /// Oublie les textures dont le chemin satisfait `which` : ce qui les dessine encore les garde,
     /// et leur mémoire se libère avec lui.
     pub fn forget(&mut self, which: impl Fn(&str) -> bool) {
-        self.cache.retain(|key, _| !which(key));
+        // Le miroir compose une nouvelle peau à chaque retouche. Retirer seulement le
+        // groupe laissait chaque couleur dans le cache des vues, et dans le budget du décor.
+        for (key, _) in self.cache.extract_if(|key, _| which(key)) {
+            self.tints.remove(&key);
+            self.whole.remove(&key);
+            let MaterialKey { diffuse, threshold, .. } = MaterialKey::parse(&key);
+            if which(diffuse) {
+                self.diffuse_views.remove(&(diffuse.to_owned(), threshold));
+                self.sources.remove(diffuse);
+            }
+        }
+        self.sweep();
     }
 
     pub fn get(&self, key: &str) -> Option<Arc<wgpu::BindGroup>> {
@@ -890,6 +906,7 @@ impl TextureManager {
         self.cache.clear();
         self.tints.clear();
         self.renewed.clear();
+        self.previous_count = 0;
         self.adopt_quality();
     }
 
@@ -1147,6 +1164,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupting_a_reload_still_budgets_the_whole_scene() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        textures.memory = 512 << 20;
+        textures.next_side = 1024;
+        let image = Source { side: 2048, bytes: 4 << 20, held: 512 };
+        textures.sources.extend((0..1024).map(|n| (n.to_string(), image)));
+        textures.restart();
+        assert_eq!(textures.base, 512);
+
+        // Seule la première image est revenue. Augmenter la taille de près ne change
+        // rien à la taille de fond, même si un nouveau pack oblige à tout relire.
+        textures.sources.insert("0".into(), image);
+        textures.next_side = 2048;
+        assert!(!textures.stale());
+        for _ in 0..2 {
+            textures.reread();
+            assert!(textures.stale());
+            textures.restart();
+            assert_eq!(textures.base, 512);
+        }
+
+        // La pièce suivante a son propre budget.
+        textures.clear();
+        textures.sources.insert("mur".into(), image);
+        textures.restart();
+        assert_eq!(textures.base, 2048);
+    }
+
+    #[test]
     fn replacing_a_texture_changes_the_light_it_reflects() {
         let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
@@ -1185,6 +1233,29 @@ mod tests {
         let actual = average(&PreparedTexture::Rgba8 { width: 2, height: 1, pixels }).unwrap();
         let expected = [(convert(10.0 / 255.0) + 1.0) * 0.5, convert(11.0 / 255.0) * 0.5, convert(128.0 / 255.0) * 0.5];
         assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-7));
+    }
+
+    #[test]
+    fn a_late_actor_finds_the_latest_texture_without_pinning_intermediate_ones() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        let key = "veste.dds";
+        let cloth = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
+        let first = textures.insert_ready(&device, &queue, key, cloth(0), Opacity::Solid);
+        let mut previous = Weak::new();
+
+        // Le personnage garde la première tenue pendant plusieurs relectures.
+        for red in [30, 60, 90] {
+            textures.restart();
+            let (_, fresh) = textures.renew(&device, &queue, key, cloth(red), Opacity::Solid).unwrap();
+            assert!(Arc::ptr_eq(&textures.current(&first).unwrap(), &fresh));
+            assert!(previous.upgrade().is_none());
+            previous = Arc::downgrade(&fresh);
+        }
+        textures.clear();
+        assert!(textures.current(&first).is_none());
+        assert!(previous.upgrade().is_none());
     }
 
     #[test]
@@ -1460,6 +1531,27 @@ mod tests {
         assert_eq!((w, h, pixels.len()), (4, 4, 8));
         assert_eq!(pixels.as_ptr(), first);
         assert_eq!(transfer(&image, w, h, pixels).as_ptr(), first);
+    }
+
+    #[test]
+    fn the_mirror_can_drop_one_skin_without_losing_the_next() {
+        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut textures = TextureManager::new(&device, &queue, false, 1);
+        let skin = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
+        let old = "visage:ff000001:peau.dds|tete_n.dds";
+        let next = "visage:ff000002:peau.dds|tete_n.dds";
+        let held = textures.insert_whole(&device, &queue, old, skin(3));
+        let visible = textures.insert_whole(&device, &queue, next, skin(8));
+        textures.forget(|path| crate::render::face::is_skin_of(0xff000001, path));
+        assert!(textures.get_whole(old).is_none());
+        assert!(textures.tint(old).is_none());
+        assert_eq!(textures.diffuse_views.len(), 1);
+        assert_eq!(textures.sources.len(), 1);
+        assert!(textures.sources.contains_key(material_paths(next).0));
+        assert!(textures.normal_views.contains_key("tete_n.dds"));
+        assert!(Arc::ptr_eq(&visible, &textures.get_whole(next).unwrap()));
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 
     #[test]

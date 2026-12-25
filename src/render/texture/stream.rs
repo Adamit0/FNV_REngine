@@ -305,18 +305,23 @@ impl Loader {
     /// Au plus près de l'œil, pour chaque version réduite encore dessinée ici.
     fn distances(&self, groups: &[DrawGroup], eye: [f32; 3], here: u16) -> HashMap<usize, Proximity> {
         let mut near = HashMap::new();
-        for g in groups.iter().filter(|g| g.location == here) {
+        for g in groups.iter().filter(|g| g.location == here && g.active > 0) {
             let worn = address(&g.texture);
             let near = near.entry(self.originals.get(&worn).map_or(worn, address)).or_insert(Proximity::FAR);
             for c in &g.clusters {
                 if near.inside {
                     break;
                 }
+                // Les emplacements libres gardent parfois leur dernière sphère.
+                let end = c.range.end.min(g.active);
+                if c.range.start >= end {
+                    continue;
+                }
                 let gap = if c.range.len() == 1 { 0. } else { crate::render::distance2(c.center, eye).sqrt() - c.radius };
-                near.include(gap, eye, &g.instance_spheres[c.range.clone()]);
+                near.include(gap, eye, &g.instance_spheres[c.range.start..end]);
             }
             if g.clusters.is_empty() {
-                for sphere in g.instance_spheres.iter().filter(|s| s.1 > 0.0) {
+                for sphere in g.instance_spheres.iter().take(g.active).filter(|s| s.1 > 0.0) {
                     near.include(0., eye, std::slice::from_ref(sphere));
                 }
             }
@@ -462,6 +467,7 @@ impl TextureManager {
             }
             (self.side, self.near.dirty) = (self.next_side, true);
             self.whole.clear();
+            self.sweep();
         }
         // Rien à affiner quand toute la scène tient déjà à la taille choisie.
         if self.base >= self.side || !self.near.connect(device, queue, self.supports_bc) {
@@ -474,6 +480,7 @@ impl TextureManager {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let mut fresh = false;
+            let mut replaced = false;
             for _ in 0..PER_FRAME {
                 let Some(link) = &self.near.link else { return };
                 let answer = match wait {
@@ -481,7 +488,10 @@ impl TextureManager {
                     false => link.ready.try_recv().map_err(|e| e == TryRecvError::Disconnected),
                 };
                 match answer {
-                    Ok(Ready::Install(sharp)) => fresh |= self.install(device, sharp),
+                    Ok(Ready::Install(sharp)) => {
+                        replaced |= self.near.live.contains_key(&sharp.variant);
+                        fresh |= self.install(device, sharp);
+                    }
                     Ok(Ready::Done(order)) => {
                         let current = self.near.order.as_ref().is_some_and(|o| std::ptr::eq(order.as_ptr(), Arc::as_ptr(o)));
                         if current {
@@ -501,6 +511,11 @@ impl TextureManager {
             }
             if fresh {
                 self.near.dress(groups);
+                // Après l'échange seulement, les lots ont lâché les anciennes vues. Un lot
+                // de simples ajouts ne justifie pas de parcourir toute la table des rayons.
+                if replaced {
+                    self.sweep();
+                }
             }
             if !wait || self.near.order.is_none() {
                 return;
@@ -582,6 +597,9 @@ impl TextureManager {
             self.bind_near(device, &variant);
         }
         self.near.dress(groups);
+        // En plein air, le joueur peut parcourir toute la carte sans recharger la scène.
+        // Les couleurs écartées du voisinage ne doivent pas rester dans la table des rayons.
+        self.sweep();
     }
 
     /// Donne une texture en place à toutes les matières qui la portent.
@@ -677,6 +695,31 @@ mod tests {
         assert_eq!((at(0., 512), at(f32::INFINITY, 4096)), (None, None));
         assert_eq!(seen("mur", 0., 4096).ideal(2048, 512), Some(2048), "le choix du joueur borne tout");
         assert_eq!(seen("mur", 0., 2048).cost(512), 512 * 512);
+    }
+
+    #[test]
+    fn empty_slots_and_spare_instances_do_not_claim_the_nearest_texture() {
+        use crate::render::{BlendMode, Layer, meshes};
+        let Some((device, _, manager, _)) = loading() else { return };
+        let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+        }));
+        let texture = manager.default_bind_group();
+        let mut group = DrawGroup::blank(part(), part(), 3, 3, texture.clone(), BlendMode::Opaque, Layer::Cutout, 1);
+        let eye = [0.; 3];
+        let distances = |g: &DrawGroup| manager.near.distances(std::slice::from_ref(g), eye, 1);
+
+        // Le personnage est parti, sa dernière sphère est restée sur place.
+        group.instance_spheres[0] = (eye, 1.);
+        assert!(distances(&group).is_empty());
+
+        // La grappe a deux places, celle au pied du joueur est libre.
+        group.instance_spheres.insert(0, ([30., 0., 0.], 3.));
+        group.clusters[0].range = 0..2;
+        group.active = 1;
+        assert_eq!(distances(&group)[&address(&texture)].distance, 27.);
+        group.active = 2;
+        assert!(distances(&group)[&address(&texture)].inside);
     }
 
     #[test]
@@ -858,6 +901,41 @@ mod tests {
         assert!(request.normal.is_none());
         manager.sources.get_mut("n.dds").unwrap().held = 2048;
         assert!(manager.request(leaf, 2048).normal.is_some());
+    }
+
+    /// Même sans matériel pour les rayons, reproduire les vues que le rendu conserve pour eux.
+    #[test]
+    fn replacing_and_evicting_nearby_textures_releases_their_views() {
+        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let wall = variant("mur.dds");
+        let base = manager.default_bind_group();
+        manager.keep(&wall.color, base.clone());
+        manager.near.offer(&wall.color);
+        manager.near.order = Some(Arc::new(Order { source: Weak::new(), wanted: Vec::new() }));
+        let remember = |manager: &mut TextureManager, group: &Arc<wgpu::BindGroup>| {
+            let views = [manager.white.clone(), manager.black.clone()];
+            manager.painted.get_mut().unwrap().insert(address(group), (Arc::downgrade(group), views));
+        };
+        remember(&mut manager, &base);
+        for side in [2048, 1024, 2048] {
+            manager.near.wanted.insert(wall.clone(), side);
+            let sharp = Sharp { variant: wall.clone(), side, color: manager.white.clone(), normal: None, cost: MIB };
+            assert!(send.send(Ready::Install(sharp)).is_ok());
+            manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+            let current = manager.near.shown(base.clone());
+            assert!(!Arc::ptr_eq(&base, &current));
+            remember(&mut manager, &current);
+            assert_eq!(manager.painted.get_mut().unwrap().len(), 2, "seules la base et la dernière restent");
+        }
+
+        // Arrivé ailleurs sans place, le mur perd sa version de près.
+        manager.source = Some(Arc::new(VirtualFileSystem::default()));
+        manager.memory = 0;
+        manager.rank(&device, &mut [], [0.; 3], 1, true);
+        assert!(manager.near.live.is_empty());
+        let views = manager.painted.get_mut().unwrap();
+        assert_eq!(views.len(), 1);
+        assert!(views.contains_key(&address(&base)));
     }
 
     #[test]

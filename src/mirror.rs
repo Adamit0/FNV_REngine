@@ -475,6 +475,7 @@ impl App {
         self.character.appearance = Some(appearance);
         if let Some(renderer) = self.renderer.as_mut() {
             mirror.parts.hide(renderer);
+            renderer.textures.forget(|path| crate::render::face::is_skin_of(mirror.owner, path));
             let (position, yaw, pitch, field) = mirror.camera;
             renderer.set_field_of_view(field);
             renderer.set_camera_pose(position, yaw, pitch);
