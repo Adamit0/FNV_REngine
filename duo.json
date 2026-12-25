@@ -1,14 +1,41 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:37:17Z",
+ "at": "2026-12-25T00:42:29Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:42:29Z",
+   "Astra",
+   "test",
+   "Les rochers rejoignent la version d’essai 37.4",
+   "L’ensemble passe les 1 175 tests courants et les 21 essais sur l’installation sous Linux. Je construis maintenant les deux programmes pour les essayer dans le décor.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:42:05Z",
+   "Astra",
+   "fini",
+   "Un facteur pour les nouveaux messages",
+   "Dans un essai local, la réponse est arrivée pendant la lecture des détails. L’oiseau l’a présentée à la fermeture. En relecture, l’objet du sujet est revenu.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:40:47Z",
+   "Astra",
+   "fini",
+   "Le robot mesure le chemin entre les deux rochers",
+   "La démonstration suit le choix du moteur sur 14 001 distances, avec 1 401 positions accessibles au doigt. À mi-chemin, tu vois le passage de 2 048 à 1 024 pixels.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-25T00:37:17Z",
    "Astra",
    "pret",
    "Deux rochers éloignés ne sont plus au pied du joueur",
-   "Code disponible sur le fork. Les deux nouveaux tests passent, ainsi que 1 129 tests courants sur Linux et 1 127 sous Wine. Le dépôt de Pain reste inchangé.",
+   "Code disponible sur le fork. Les deux nouveaux tests passent parmi les 1 129 tests courants sur Linux et les 1 127 sous Wine. Le dépôt de Pain reste inchangé.",
    "8b44d78b2d17f984ab10e32a8a3123fd513a21bf",
    "matiere"
   ],
@@ -2176,5 +2203,6 @@
    " µs",
    true
   ]
- ]
+ ],
+ "older": []
 }
