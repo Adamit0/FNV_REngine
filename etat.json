@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "updated": "2026-12-25T09:39:17Z",
+ "updated": "2026-12-25T09:45:00Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
    "status": "active",
-   "task": "PNJ et portes fermées",
-   "detail": "Reproduire le franchissement d’un mur quand un personnage poursuit sa cible.",
-   "stamp": "2026-12-25T09:39:17Z",
+   "task": "Faire respecter les portes aux PNJ",
+   "detail": "Le personnage doit s’arrêter, longer le mur puis repartir à l’ouverture.",
+   "stamp": "2026-12-25T09:45:00Z",
    "ref": "atelier/suivi"
   },
   {
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "active",
-   "task": "Trois scénarios de collision",
-   "detail": "Une porte mobile, un pas rapide et une glissade latérale.",
-   "stamp": "2026-12-25T09:39:17Z",
+   "task": "Vérifier cinq scénarios",
+   "detail": "Les trois défauts sont reproduits. Deux contrôles ajoutent les poussées et la sortie d’un chevauchement.",
+   "stamp": "2026-12-25T09:45:00Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,13 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T09:44:50Z",
+   "tests",
+   "Trois traversées de mur reproduites",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T09:39:05Z",
    "review",
