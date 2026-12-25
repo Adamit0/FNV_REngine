@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T08:12:51Z",
+ "at": "2026-12-25T08:28:15Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T08:27:56Z",
+   "Astra",
+   "test",
+   "Que se passe-t-il si le pilote refuse les gâchettes ?",
+   "Le pilote de test refuse la nouvelle résistance pendant la visée. Le moteur demande alors le retour au repos et arrête les essais sur ce branchement. Vérifié sur Linux et Windows sous Wine, sans manette physique.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T08:23:55Z",
+   "Astra",
+   "test",
+   "Du nom du personnage au premier tir à la manette",
+   "Dans une fenêtre du moteur sous Linux, deux manettes simulées ont permis de saisir un nom, tourner la caméra et tirer. Une perte de focus coupe le geste et les effets. Le clavier reste utilisable après le débranchement.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T08:12:51Z",
    "Astra",
@@ -1318,24 +1336,6 @@
    "livraison"
   ],
   [
-   "2026-12-25T00:01:13Z",
-   "Astra",
-   "fini",
-   "La porte, la bouteille et le salon n’ont pas bougé",
-   "Le rendu habituel redonne les trois références à l’identique. Une petite zone change dans le saloon. Je vais refaire cette prise avec les deux versions.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-25T00:00:37Z",
-   "Astra",
-   "test",
-   "Les quatre intérieurs repassent devant la caméra",
-   "Après les extérieurs, je contrôle la porte, le salon, la bouteille et le comptoir. Cette fois le moteur utilise son chemin habituel de lecture des textures.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-25T00:00:07Z",
    "PainDe0Mie",
    "fusion",
@@ -2421,6 +2421,24 @@
  ],
  "older": [
   [
+   "2026-12-25T00:01:13Z",
+   "Astra",
+   "fini",
+   "La porte, la bouteille et le salon n’ont pas bougé",
+   "Le rendu habituel redonne les trois références à l’identique. Une petite zone change dans le saloon. Je vais refaire cette prise avec les deux versions.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:00:37Z",
+   "Astra",
+   "test",
+   "Les quatre intérieurs repassent devant la caméra",
+   "Après les extérieurs, je contrôle la porte, le salon, la bouteille et le comptoir. Cette fois le moteur utilise son chemin habituel de lecture des textures.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
    "2026-12-24T23:51:27Z",
    "Astra",
    "actif",
@@ -3150,15 +3168,6 @@
    "verification"
   ],
   [
-   "2026-12-24T20:35:12Z",
-   "Astra",
-   "analyse",
-   "Un ordre de dessin fixe ne suffit pas pour les modèles",
-   "Sur huit démarrages du moteur, ranger les modèles par chemin laisse encore des différences entre les images. Le moteur trie ensuite les lots d’une même texture selon leur adresse en mémoire.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-24T20:33:55Z",
    "Astra",
    "fini",
@@ -3184,15 +3193,6 @@
    "Seize prises, avec et sans relief. Les deux formes laissent une empreinte sur la pente. Sur la chaussée, la marche et le repos donnent exactement la même image dans les quatre comparaisons.",
    "atelier/suivi",
    "monde"
-  ],
-  [
-   "2026-12-24T20:29:46Z",
-   "Astra",
-   "analyse",
-   "Les pixels changent aussi sans modifier le moteur",
-   "L’image du mont varie déjà légèrement entre trois lancements du même exécutable. Je cherche ce qui décide de l’ordre de dessin des feuilles.",
-   "atelier/suivi",
-   "verification"
   ],
   [
    "2026-12-24T20:29:03Z",
