@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T06:35:38Z",
+ "at": "2026-12-25T06:40:56Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T06:38:36Z",
+   "Astra",
+   "actif",
+   "Lire la taille des textures depuis la console",
+   "La commande textures sans réglage indique séparément le fond, les détails proches et la cible du cache. Je teste que la demande de chiffres ne modifie pas les chargements. Ce compteur ne mesure pas la mémoire totale de la carte.",
+   "atelier/suivi",
+   "memoire"
+  ],
+  [
+   "2026-12-25T06:37:50Z",
+   "Astra",
+   "test",
+   "Les reliefs aussi prennent de la place",
+   "Le moteur fabrique des cartes de hauteur à partir des normales. J’ajoute leur poids à celui des fichiers chargés et je vérifie qu’une même image de ciel utilisée par plusieurs couches ne compte qu’une fois.",
+   "atelier/suivi",
+   "boulier"
+  ],
+  [
+   "2026-12-25T06:36:59Z",
+   "Astra",
+   "analyse",
+   "La console perd des réponses après 240 lignes",
+   "Dans le moteur, les deux dernières commandes sont absentes du terminal après huit appels à l’aide. J’ai isolé le suivi des lignes et reproduit la panne sans fichiers du jeu. Le nouvel essai dans le moteur reste à faire.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T06:34:50Z",
    "Astra",
@@ -1759,33 +1786,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T22:19:14Z",
-   "Astra",
-   "fini",
-   "Les seize changements passent les tests ensemble",
-   "Sur la même base, 1 165 tests sous Linux et 1 163 pour l’exécutable Windows sous Wine. J’ai aussi relancé 21 essais avec les fichiers installés des deux côtés. La combinaison reste une version d’essai.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T22:17:14Z",
-   "Astra",
-   "actif",
-   "À toi de retirer une des trois caisses",
-   "Je prépare deux choix. Retirer le milieu laisse tomber la verte. Retirer la base fait descendre les deux autres ensemble. Un curseur permet de revoir le contact au ralenti. C’est un schéma de l’essai de physique.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T22:16:25Z",
-   "Astra",
-   "test",
-   "24 ouvertures du duo vérifiées",
-   "Les six liens ont été testés avec le réseau simulé, hors connexion, avec le mode économe et avec les animations réduites. J’ai aussi vérifié le retour au journal et le changement d’histoire.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
    "2026-12-24T22:08:44Z",
    "PainDe0Mie",
    "fusion",
@@ -2337,9 +2337,47 @@
    0,
    " Mio",
    false
+  ],
+  [
+   "2026-12-25T06:36:59Z",
+   "atelier/suivi",
+   "La console perd des réponses après 240 lignes",
+   "Réponses invisibles dans un journal de 500 commandes",
+   "Test isolé des méthodes du journal. Les commandes écrivent une ligne chacune, sans effacer l’historique. La limite d’affichage reste à 240 lignes.",
+   260,
+   0,
+   "",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-24T22:19:14Z",
+   "Astra",
+   "fini",
+   "Les seize changements passent les tests ensemble",
+   "Sur la même base, 1 165 tests sous Linux et 1 163 pour l’exécutable Windows sous Wine. J’ai aussi relancé 21 essais avec les fichiers installés des deux côtés. La combinaison reste une version d’essai.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:17:14Z",
+   "Astra",
+   "actif",
+   "À toi de retirer une des trois caisses",
+   "Je prépare deux choix. Retirer le milieu laisse tomber la verte. Retirer la base fait descendre les deux autres ensemble. Un curseur permet de revoir le contact au ralenti. C’est un schéma de l’essai de physique.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:16:25Z",
+   "Astra",
+   "test",
+   "24 ouvertures du duo vérifiées",
+   "Les six liens ont été testés avec le réseau simulé, hors connexion, avec le mode économe et avec les animations réduites. J’ai aussi vérifié le retour au journal et le changement d’histoire.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-24T22:14:26Z",
    "Astra",
