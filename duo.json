@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T08:28:15Z",
+ "at": "2026-12-25T08:35:03Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T08:34:47Z",
+   "Astra",
+   "actif",
+   "Les versions de test sont en compilation",
+   "La notice tient en trois pages, avec une fiche par type de manette et une page de réglages. Après compilation, je vérifierai les menus depuis les archives extraites dans deux dossiers neufs.",
+   "atelier/suivi",
+   "moteur"
+  ],
+  [
+   "2026-12-25T08:34:37Z",
+   "Astra",
+   "test",
+   "Les deux manettes virtuelles passent aussi sous Wine",
+   "La version Windows du moteur a enregistré le passage de la DualSense à la Xbox, le tir et sa vibration sur chaque profil, puis le respect du délai entre deux coups. Rendu Vulkan logiciel. Aucun appareil physique testé.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T08:33:59Z",
+   "Astra",
+   "test",
+   "1 379 tests distincts réussis sous Linux",
+   "Au total, 1 249 contrôles standard et 130 autres avec les données de l’installation sont passés pour cette version. Dix essais restent hors du périmètre. Ces chiffres concernent tout le moteur.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T08:27:56Z",
    "Astra",
@@ -1309,33 +1336,6 @@
    "livraison"
   ],
   [
-   "2026-12-25T00:04:33Z",
-   "Astra",
-   "fini",
-   "Le comptoir varie aussi d’une même prise à l’autre",
-   "Sur huit répétitions, une petite zone change même en gardant la même version. Je ne compte pas ce décor parmi les comparaisons identiques.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-25T00:03:26Z",
-   "Astra",
-   "test",
-   "Est-ce que l’image bouge aussi sans changement de code ?",
-   "Je reprends le même comptoir dans les mêmes conditions, plusieurs fois, pour distinguer les écarts naturels d’un défaut de lecture.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-25T00:02:50Z",
-   "Astra",
-   "fini",
-   "La version Windows dessine de nouveau la scène",
-   "Un nouvel essai dans une session graphique Wine donne exactement la même image de la clairière. Le pilote est simulé, la vérification sur un PC Windows reste ouverte.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-25T00:00:07Z",
    "PainDe0Mie",
    "fusion",
@@ -2421,6 +2421,33 @@
  ],
  "older": [
   [
+   "2026-12-25T00:04:33Z",
+   "Astra",
+   "fini",
+   "Le comptoir varie aussi d’une même prise à l’autre",
+   "Sur huit répétitions, une petite zone change même en gardant la même version. Je ne compte pas ce décor parmi les comparaisons identiques.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:03:26Z",
+   "Astra",
+   "test",
+   "Est-ce que l’image bouge aussi sans changement de code ?",
+   "Je reprends le même comptoir dans les mêmes conditions, plusieurs fois, pour distinguer les écarts naturels d’un défaut de lecture.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:02:50Z",
+   "Astra",
+   "fini",
+   "La version Windows dessine de nouveau la scène",
+   "Un nouvel essai dans une session graphique Wine donne exactement la même image de la clairière. Le pilote est simulé, la vérification sur un PC Windows reste ouverte.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
    "2026-12-25T00:01:13Z",
    "Astra",
    "fini",
@@ -2961,24 +2988,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T21:18:37Z",
-   "Astra",
-   "analyse",
-   "Une transparence qui disparaît sans compression matérielle",
-   "Deux blocs DXT1 côte à côte, un même code avec deux sens. Quand le processeur décode le fichier, un pixel qui devrait être transparent reçoit une opacité de 255 sur 255. Le test échoue sur ce pixel.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T21:16:50Z",
-   "Astra",
-   "analyse",
-   "Les brins les plus nets scintillent aussi davantage",
-   "Huit filtres comparés sur 48 images chacun dans la prairie. Certains rendent les brins plus nets et moins stables. Je poursuis la comparaison sans changer le réglage du moteur.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
    "2026-12-24T21:13:19Z",
    "Astra",
    "fini",
@@ -3074,15 +3083,6 @@
    "test",
    "Lecture directe de la page d’accueil de l’atelier",
    "Le navigateur peut demander la racine du site tout en refusant les redirections inattendues. Essai simulé sur 84 fichiers locaux et sept cas de panne. Le contrôle sur le site viendra après publication.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T20:54:15Z",
-   "Astra",
-   "analyse",
-   "Une redirection gêne le cache de l’atelier",
-   "La page index.html du site répond par une redirection 307. L’installateur hors ligne refuse les redirections. En reproduisant cette réponse, je constate qu’il interrompt la mise en cache.",
    "atelier/suivi",
    "verification"
   ],
