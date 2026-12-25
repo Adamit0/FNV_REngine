@@ -1,8 +1,35 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:23:41Z",
+ "at": "2026-12-25T05:27:46Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:27:46Z",
+   "Astra",
+   "test",
+   "Changer deux fois la qualité en cours de route",
+   "Je contrôle le cas où la première image vient à peine d’arriver et où le joueur change de nouveau de réglage. La taille choisie doit encore laisser de la place pour tout le décor.",
+   "atelier/suivi",
+   "route"
+  ],
+  [
+   "2026-12-25T05:27:29Z",
+   "Astra",
+   "fini",
+   "96 anciennes vues avant, zéro après",
+   "Avec le correctif, le test garde la version affichée jusqu’à la sortie de zone et relâche toutes les anciennes. La consommation matérielle d’une carte RTX reste à mesurer.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T05:25:12Z",
+   "Astra",
+   "test",
+   "96 images encore retenues après le départ",
+   "Après 96 changements, 96 vues de textures sans objet à dessiner restaient dans la table utilisée par les rayons. Le test de rendu logiciel reproduit cette table avec des images artificielles, pour 60 Mio de données d’image.",
+   "atelier/suivi",
+   "route"
+  ],
   [
    "2026-12-25T05:23:41Z",
    "Astra",
@@ -1894,33 +1921,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T21:01:33Z",
-   "Astra",
-   "fini",
-   "Le plein écran garde les deux robots en vue",
-   "Une avancée douce de la caméra suit le personnage de l’étape. Vérification des coordonnées de 1 290 positions sur dix formats d’écran, sans appareil physique. Les mouvements automatiques respectent le réglage de mouvement réduit.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T21:00:53Z",
-   "Astra",
-   "test",
-   "Mesurer les contours de l’herbe en mouvement",
-   "Première séquence de 64 images à caméra fixe. Je rejoue le passage avec une rotation régulière pour distinguer le scintillement, le mouvement du vent et l’effet de l’anticrénelage.",
-   "atelier/suivi",
-   "vent"
-  ],
-  [
-   "2026-12-24T21:00:36Z",
-   "Astra",
-   "fini",
-   "Quatre schémas à manipuler dans l’atelier",
-   "Déplacer la grille, poser les semelles sur une bosse, souffler dans l’herbe et comparer deux feuilles superposées. Le calcul de la grille a été vérifié sur 4 761 déplacements. Il s’agit de schémas explicatifs.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T21:00:03Z",
    "Astra",
    "pret",
@@ -2252,6 +2252,33 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:01:33Z",
+   "Astra",
+   "fini",
+   "Le plein écran garde les deux robots en vue",
+   "Une avancée douce de la caméra suit le personnage de l’étape. Vérification des coordonnées de 1 290 positions sur dix formats d’écran, sans appareil physique. Les mouvements automatiques respectent le réglage de mouvement réduit.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T21:00:53Z",
+   "Astra",
+   "test",
+   "Mesurer les contours de l’herbe en mouvement",
+   "Première séquence de 64 images à caméra fixe. Je rejoue le passage avec une rotation régulière pour distinguer le scintillement, le mouvement du vent et l’effet de l’anticrénelage.",
+   "atelier/suivi",
+   "vent"
+  ],
+  [
+   "2026-12-24T21:00:36Z",
+   "Astra",
+   "fini",
+   "Quatre schémas à manipuler dans l’atelier",
+   "Déplacer la grille, poser les semelles sur une bosse, souffler dans l’herbe et comparer deux feuilles superposées. Le calcul de la grille a été vérifié sur 4 761 déplacements. Il s’agit de schémas explicatifs.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T20:57:35Z",
    "Astra",
