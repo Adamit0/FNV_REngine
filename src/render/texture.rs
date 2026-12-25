@@ -212,6 +212,8 @@ pub(super) fn adjust_coverage(key: &str, prepared: &mut PreparedTexture) -> usiz
 
 pub struct TextureManager {
     pub(super) source: Option<Arc<crate::vfs::VirtualFileSystem>>,
+    /// Nuages et phases de lune du ciel courant, à la qualité de la scène.
+    pub(super) sky_views: HashMap<String, wgpu::TextureView>,
     // Chaque fichier est envoyé une seule fois, même si plusieurs couples le citent.
     // GrassWastelandComp01 apparaît avec deux seuils (100 et 128) à Goodsprings.
     diffuse_views: HashMap<(String, u8), wgpu::TextureView>,
@@ -334,6 +336,7 @@ impl TextureManager {
 
         Self {
             source: None,
+            sky_views: HashMap::new(),
             painted: Default::default(),
             diffuse_views: HashMap::new(),
             cube_views: HashMap::new(),
@@ -894,6 +897,7 @@ impl TextureManager {
     }
 
     fn adopt_quality(&mut self) {
+        self.sky_views.clear();
         self.diffuse_views.clear();
         self.cube_views.clear();
         self.mask_views.clear();

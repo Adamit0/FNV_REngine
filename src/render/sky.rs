@@ -100,13 +100,25 @@ impl SkyTextures {
         cloud_paths: &[String; cloud_layer::COUNT],
         phase: usize,
     ) {
+        // Une météo n'envoie que ce qui change. La lune traverse les changements
+        // de temps. Les nuages qui n'ont plus de couche rendent leur place.
+        let mounted = textures.source.as_deref().is_some_and(|source| std::ptr::eq(source, vfs));
+        textures.sky_views.retain(|path, _| mounted
+            && (MOON_PHASES.contains(&path.as_str()) || cloud_paths.contains(path)));
         let mut load_one = |path: &str| -> Option<wgpu::TextureView> {
             if path.is_empty() {
                 return None;
             }
+            if let Some(view) = textures.sky_views.get(path) {
+                return Some(view.clone());
+            }
             let bytes = vfs.read_texture(path).ok()?;
             let prepared = texture::prepare(bytes, textures.supports_bc())?;
-            textures.upload(device, queue, path, prepared)
+            let view = textures.upload(device, queue, path, prepared)?;
+            if mounted {
+                textures.sky_views.insert(path.to_owned(), view.clone());
+            }
+            Some(view)
         };
 
         // Une couche manquante doit aussi effacer celle de la météo précédente.
@@ -201,4 +213,27 @@ fn an_absent_layer_clears_the_previous_sky_and_keeps_the_lunar_calendar() {
     assert_eq!(sky.phase, 4);
     sky.set_phase(&device, MOON_PHASES.len() + 2);
     assert_eq!(sky.phase, 2);
+}
+
+#[test]
+fn a_new_weather_keeps_the_moon_until_the_pack_changes() {
+    let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let mut textures = TextureManager::new(&device, &queue, false, 1);
+    let mut sky = SkyTextures::empty(&device, &queue, &mut textures);
+    let vfs = std::sync::Arc::new(VirtualFileSystem::default());
+    textures.source = Some(vfs.clone());
+    let moon = textures.blank().clone();
+    textures.sky_views.insert(MOON_PHASES[4].to_owned(), moon.clone());
+    textures.sky_views.insert("pluie.dds".into(), moon.clone());
+
+    let paths = std::array::from_fn(|_| String::new());
+    sky.load(&device, &queue, &mut textures, &vfs, &paths, 4);
+    assert_eq!(sky.moons[4], moon);
+    assert!(!textures.sky_views.contains_key("pluie.dds"));
+
+    textures.reread();
+    textures.restart();
+    sky.load(&device, &queue, &mut textures, &vfs, &paths, 4);
+    assert_ne!(sky.moons[4], moon);
 }
