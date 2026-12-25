@@ -1,8 +1,17 @@
 {
  "schema": 2,
- "at": "2026-12-25T05:56:37Z",
+ "at": "2026-12-25T05:59:26Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T05:59:26Z",
+   "Astra",
+   "pret",
+   "Les retouches du miroir libèrent la couleur précédente",
+   "Le changement de teinte retire la vue précédente. Quitter le miroir retire aussi la dernière. Un test vérifie que le relief partagé et la couleur du second visage restent disponibles. Contrôles Linux et version Windows sous Wine réussis.",
+   "13a06abde13267bbc40dbfb0dfe730425fe9ab55",
+   "nuancier"
+  ],
   [
    "2026-12-25T05:56:37Z",
    "Astra",
@@ -1867,15 +1876,6 @@
    "matiere"
   ],
   [
-   "2026-12-24T21:41:25Z",
-   "Astra",
-   "test",
-   "Mémoriser la découpe avant de franchir la porte",
-   "Le moteur distingue une surface pleine, une surface ajourée et les autres transparences. Je compare ce qu’il décide avec et sans cache après le changement de pièce.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
    "2026-12-24T21:27:21Z",
    "Astra",
    "pret",
@@ -2296,6 +2296,15 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T21:41:25Z",
+   "Astra",
+   "test",
+   "Mémoriser la découpe avant de franchir la porte",
+   "Le moteur distingue une surface pleine, une surface ajourée et les autres transparences. Je compare ce qu’il décide avec et sans cache après le changement de pièce.",
+   "atelier/suivi",
+   "matiere"
+  ],
   [
    "2026-12-24T21:39:07Z",
    "Astra",
