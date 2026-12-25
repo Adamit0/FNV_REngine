@@ -46,6 +46,7 @@ pub mod stage;
 pub mod stores;
 pub mod summon;
 pub mod wreck;
+pub mod renewal;
 pub mod terminal;
 mod terrain;
 pub mod cameras;
@@ -1823,8 +1824,6 @@ pub struct EsmContents {
     pub items: HashMap<u32, Item>,
     /// Ceux que le jeu ne montre jamais au joueur : voir [`is_concealed`].
     pub concealed: HashSet<u32>,
-    /// Ceux dont une quête a besoin (bit 0x400 du record) : on ne les jette pas.
-    pub quest_items: HashSet<u32>,
     /// Les meubles où l'on dort.
     pub beds: HashSet<u32>,
     /// Les notes lisibles, y compris celles sans modèle que les scripts donnent au joueur.
@@ -1835,6 +1834,8 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Qui fait commerce, de quoi, et dans quel coffre.
     pub trade: trade::Trade,
+    /// Ce qui revient quand le joueur s'absente.
+    pub renewal: Arc<renewal::Renewal>,
     /// Ce qui s'use, et avec quoi on le répare.
     pub durability: durability::Durability,
     pub challenges: challenges::Challenges,
@@ -2048,6 +2049,7 @@ impl EsmContents {
         self.plan_moves(main);
         self.plan_summons(main);
         self.plan_wrecks(main);
+        self.plan_renewal(main);
         for land in Arc::make_mut(&mut self.territories).values_mut() {
             land.settle(main);
         }
@@ -2504,6 +2506,7 @@ fn parse_sources(
     let mut out = EsmContents::default();
     let mut radio = radio::Index::default();
     let mut stores = Stores::default();
+    let mut renewal = renewal::Renewal::default();
     let mut magic = magic::Magic::default();
     let mut gestures = gestures::Gestures::default();
     let mut cameras = cameras::Cameras::default();
@@ -2665,6 +2668,7 @@ fn parse_sources(
 
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
+        renewal.read(sig, form_id, body);
         out.durability.read(sig, form_id, body);
         out.challenges.read(sig, form_id, body);
         out.impacts.read(sig, form_id, body);
@@ -3056,9 +3060,6 @@ fn parse_sources(
                 if sig == b"ARMO" {
                     if let Some(item) = parse_item(sig, body) {
                         out.items.insert(form_id, item);
-                        if flags & 0x400 != 0 {
-                            out.quest_items.insert(form_id);
-                        }
                     }
                     if is_concealed(sig, body) {
                         out.concealed.insert(form_id);
@@ -3268,9 +3269,6 @@ fn parse_sources(
             _ => {
                 if let Some(item) = parse_item(sig, body) {
                     out.items.insert(form_id, item);
-                    if flags & 0x400 != 0 {
-                        out.quest_items.insert(form_id);
-                    }
                     if let Some(icon) = string_subrecord(body, b"ICON").filter(|path| !path.is_empty()) {
                         out.icons.insert(form_id, icon);
                     }
@@ -3464,6 +3462,7 @@ fn parse_sources(
         }
     }
     out.stores = Arc::new(stores);
+    out.renewal = Arc::new(renewal);
     out.magic = Arc::new(magic);
     gestures.settle();
     out.gestures = Arc::new(gestures);

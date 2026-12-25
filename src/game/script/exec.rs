@@ -41,6 +41,7 @@ mod slumber;
 mod calendar;
 pub mod feats;
 mod stagecraft;
+mod renewal;
 pub mod strays;
 mod summon;
 mod talk;
@@ -440,6 +441,8 @@ pub struct MachineSave {
     bag: bag::Bag,
     #[serde(default)]
     strays: strays::Strays,
+    #[serde(default)]
+    absences: renewal::Absences,
     pub player: PlayerState,
     pub quests: HashMap<u32, QuestState>,
     pub globals: HashMap<String, f32>,
@@ -460,6 +463,9 @@ pub struct MachineSave {
 pub struct Machine {
     /// Ce qu'on a laissé tomber.
     strays: strays::Strays,
+    /// Ce qui se refait en l'absence du joueur, et depuis quand il est absent.
+    renewal: Arc<esm::renewal::Renewal>,
+    absences: renewal::Absences,
     /// Les petits mondes à ciel ouvert, et le lieu de chaque habitant qui ne vit pas dans la Mojave.
     open_worlds: HashSet<u32>,
     dwellings: HashMap<u32, u32>,
@@ -647,6 +653,8 @@ impl Machine {
             item_kinds: Self::kinds_of(esm),
             bag: bag::Bag::new(living),
             strays: Default::default(),
+            renewal: esm.renewal.clone(),
+            absences: Default::default(),
             territories: esm.territories.clone(),
             package_kinds: esm.packages.iter().map(|(&form, p)| (form, p.kind)).collect(),
             law: crime::Law::new(esm),
@@ -809,6 +817,7 @@ impl Machine {
             wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
             strays: self.strays.clone(),
+            absences: self.absences.clone(),
             player: self.player.clone(), quests: self.quests.clone(),
             // L'ordre des rangs dépend de l'itération des HashMap au liage.
             globals: self.global_names.iter().cloned().zip(self.globals.iter().copied()).collect(),
@@ -831,6 +840,7 @@ impl Machine {
         self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
         self.strays = saved.strays;
+        self.absences = saved.absences;
         self.things.restore(saved.things);
         self.wardrobe = saved.wardrobe;
         self.player = saved.player;
@@ -1081,6 +1091,7 @@ impl Machine {
         self.slumber.rest(frame.delta);
         self.hand_out();
         self.tick_bag();
+        self.tick_renewal();
 
         let mut ran = 0;
         for index in 0..self.instances.len() {

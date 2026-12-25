@@ -112,6 +112,28 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Ce qui a été détruit dans ce lieu redevient entier.
+    pub(super) fn mend_wrecks(&mut self, holds: impl Fn(&esm::wreck::Site) -> bool) {
+        let (sites, kinds) = (self.wreck_sites.clone(), self.wreck_kinds.clone());
+        let worn: Vec<u32> = self.wrecks.wear.keys().copied().filter(|form| sites.get(form).is_some_and(&holds)).collect();
+        for form in worn {
+            let (site, passed) = (&sites[&form], self.wrecks.wear.remove(&form).map_or(0, |wear| wear.passed));
+            let tiers = &kinds[&site.base].tiers[..passed];
+            for &(_, hulk) in &site.hulks {
+                self.show(hulk, false);
+            }
+            self.repair_thing(form);
+            if tiers.iter().any(|tier| tier.flags & VANISHES != 0) {
+                self.show(form, true);
+            }
+            if self.wrecks.masked.remove(&form) && self.is_enabled(form) {
+                self.effects.push(Effect::Shown { form, visible: true });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +168,13 @@ mod tests {
         assert_eq!(m.destruction_stage(TRAP), 2.0);
         assert!(m.effects.iter().any(|e| matches!(e, Effect::Blast { base: 9, .. })));
         assert!(!m.is_enabled(TRAP) && !m.damage_object(TRAP, 5.0));
+
+        // Le lieu se refait : il est de nouveau entier, et peut sauter encore.
+        m.mend_wrecks(|site| site.place == 7);
+        assert!(!m.is_present(TRAP), "ce n'est pas son lieu");
+        m.mend_wrecks(|site| site.place == 0);
+        assert!(m.is_present(TRAP) && !m.is_enabled(HULK) && !m.is_destroyed(TRAP) && m.destruction_stage(TRAP) == 0.0);
+        assert!(m.damage_object(TRAP, 5.0));
     }
 
     #[test]

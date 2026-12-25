@@ -28,6 +28,8 @@ pub struct Mechanism {
     sequences: Vec<Animation>,
     /// Nœud qui porte chaque sous-maillage, dans l'ordre du fichier.
     bones: Vec<Option<usize>>,
+    /// Leur nom, par lequel une séquence les efface.
+    names: Vec<String>,
     /// Centre et rayon de chaque sous-maillage au repos.
     spheres: Vec<([f32; 3], f32)>,
     /// Les corps solides et le nœud de chacun.
@@ -44,7 +46,8 @@ impl Mechanism {
         let moves = |s: &Animation| {
             s.duration() > 0.0
                 && !s.name.to_ascii_lowercase().ends_with("idle")
-                && s.tracks.iter().any(|t| model.skeleton.find(&t.bone).is_some())
+                && (s.tracks.iter().any(|t| model.skeleton.find(&t.bone).is_some())
+                    || s.fades.iter().any(|(name, _)| fades_out(&model.sequences, name) && model.model.submeshes.iter().any(|sub| &sub.name == name)))
         };
         if !model.sequences.iter().any(moves) {
             return None;
@@ -57,6 +60,7 @@ impl Mechanism {
         });
         Some(Self {
             bones: bones.collect(),
+            names: model.model.submeshes.iter().map(|sub| sub.name.clone()).collect(),
             spheres: model.model.submeshes.iter().map(super::world::submesh_bounding_sphere).collect(),
             solids: model.solids,
             unrest: model.skeleton.rest_pose().iter().map(NifTransform::inverse).collect(),
@@ -72,6 +76,21 @@ impl Mechanism {
 
     fn sequence(&self, name: &str) -> Option<usize> {
         self.sequences.iter().position(|s| s.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Quels sous-maillages une séquence efface à cet instant. Une image suffit à toutes celles du jeu : on
+    /// les ôte à mi-chemin, sans fondu.
+    fn fade(&self, faded: &mut [bool], sequence: usize, time: f32) {
+        for (name, keys) in self.sequences[sequence].fades.iter().filter(|(name, _)| fades_out(&self.sequences, name)) {
+            // `sample` recommence au début une fois la dernière clé passée.
+            let opacity = match keys.keys.last() {
+                Some(&(end, last)) if time >= end => last,
+                _ => keys.sample(time),
+            };
+            for (part, _) in self.names.iter().enumerate().filter(|(_, other)| *other == name) {
+                faded[part] = opacity < 0.5;
+            }
+        }
     }
 
     /// Ce que devient chaque nœud à un instant d'une séquence, à partir de la pose `pose`, qui
@@ -97,6 +116,14 @@ impl Mechanism {
             };
         }
     }
+}
+
+/// Les séquences font-elles paraître et disparaître cette forme, au lieu d'en faire varier le reflet ? Il
+/// faut les regarder ensemble : le maïs reste opaque tout le long de l'une et absent tout le long de l'autre.
+fn fades_out(sequences: &[Animation], name: &str) -> bool {
+    let keys = sequences.iter().flat_map(|s| &s.fades).filter(|(other, _)| other == name).flat_map(|(_, keys)| &keys.keys);
+    let ends = keys.fold((f32::MAX, f32::MIN), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
+    ends.0 < 0.05 && ends.1 > 0.95
 }
 
 /// Lit d'un coup les mécanismes d'une série de modèles. Ceux qui ne bougent pas n'y figurent pas.
@@ -132,6 +159,8 @@ struct Fixture {
     /// Ceux qui ne suivent aucun nœud : le chambranle, le corps du coffre.
     still: Vec<u32>,
     pose: Vec<NifTransform>,
+    /// Les sous-maillages qu'une séquence a effacés.
+    faded: Vec<bool>,
     /// Séquence en cours, et l'instant où elle en est.
     playing: Option<(usize, f32)>,
     /// A quitté sa pose d'origine.
@@ -193,6 +222,7 @@ impl Fixtures {
             solids,
             still,
             pose: mechanism.skeleton.bones.iter().map(|b| b.rest).collect(),
+            faded: vec![false; mechanism.bones.len()],
             playing: None,
             displaced: false,
             absent: false,
@@ -259,6 +289,7 @@ impl Fixtures {
         self.moving.retain(|&i| i != index);
         let end = fixture.mechanism.sequences[sequence].stop;
         fixture.mechanism.pose(&mut fixture.pose, sequence, end);
+        fixture.mechanism.fade(&mut fixture.faded, sequence, end);
         fixture.apply(renderer, collision);
     }
 
@@ -271,6 +302,7 @@ impl Fixtures {
             fixture.playing = None;
             fixture.displaced = false;
             fixture.pose = fixture.mechanism.skeleton.bones.iter().map(|b| b.rest).collect();
+            fixture.faded.fill(false);
             fixture.apply(renderer, collision);
         }
         for (form, group) in groups {
@@ -337,6 +369,7 @@ impl Fixtures {
                 }
             }
             mechanism.pose(&mut fixture.pose, number, now);
+            mechanism.fade(&mut fixture.faded, number, now);
             fixture.apply(renderer, collision);
             let running = now < sequence.stop;
             fixture.playing = running.then_some((number, now));
@@ -356,7 +389,7 @@ impl Fixture {
         };
         for (part, (bone, &(centre, radius))) in mechanism.bones.iter().zip(&mechanism.spheres).enumerate() {
             let at = bone.map_or(self.placement, placed);
-            if self.absent {
+            if self.absent || self.faded[part] {
                 let [x, y, z] = at.translation;
                 super::props::vanish(renderer, self.handles + part as u32, [x, y, z, 1.0]);
                 continue;
@@ -398,6 +431,34 @@ mod tests {
         assert_eq!(sound_of("sound: DRSMetalOfficeSingle01Open\r\n"), Some("DRSMetalOfficeSingle01Open"));
         assert_eq!(sound_of("start"), None);
         assert_eq!(sound_of("Sound:"), None);
+    }
+
+    /// Cueillir une plante lui ôte ses fruits, et les lui rendre la remet comme elle était.
+    #[test]
+    #[ignore]
+    fn a_picked_plant_loses_its_fruit_and_grows_it_back() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for (path, picked, whole) in [
+            (r"landscape\trees\nvbananayucca.nif", "Forward", "Backward"),
+            (r"trees\nevada_agave\nv_nevadaagave01.nif", "Forward", "Backward"),
+            (r"landscape\trees\nvhoneymesquite.nif", "Forward", "Backward"),
+            (r"landscape\plants\nvpinto_fruited.nif", "Forward", "Backward"),
+            (r"landscape\plants\maize_healthy01.nif", "Backward", "Forward"),
+        ] {
+            let plant = Mechanism::load(&vfs, path).expect(path);
+            let shown = |name: &str| {
+                let sequence = plant.sequence(name).expect(path);
+                let end = plant.sequences[sequence].stop;
+                let mut pose: Vec<NifTransform> = plant.skeleton.bones.iter().map(|b| b.rest).collect();
+                let mut faded = vec![false; plant.parts()];
+                plant.pose(&mut pose, sequence, end);
+                plant.fade(&mut faded, sequence, end);
+                let world = plant.skeleton.to_world(&pose);
+                plant.bones.iter().zip(faded).filter(|(bone, faded)| !faded && bone.is_none_or(|b| world[b].scale > 0.01)).count()
+            };
+            println!("{path} : {} formes entière, {} cueillie", shown(whole), shown(picked));
+            assert!(shown(picked) < shown(whole) && shown(picked) > 0, "{path}");
+        }
     }
 
     /// Toutes les portes du jeu, ouvertes puis refermées : la séquence `Open` doit partir de la

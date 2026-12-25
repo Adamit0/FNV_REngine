@@ -239,7 +239,7 @@ impl Default for NifMaterial {
 /// du sens exact de tangentes que rien ne permet de vérifier.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FloatTrack {
-    keys: Vec<(f32, f32)>,
+    pub(crate) keys: Vec<(f32, f32)>,
 }
 
 impl FloatTrack {
@@ -721,6 +721,8 @@ pub struct Animation {
     pub start: f32,
     pub stop: f32,
     pub tracks: Vec<BoneTrack>,
+    /// L'opacité de ses formes, par leur nom : le maïs cueilli n'est pas ôté, il s'efface.
+    pub fades: Vec<(String, FloatTrack)>,
     /// Repères datés de la séquence (`NiTextKeyExtraData`), dans l'ordre du fichier : `start`,
     /// `end`, et ce que le moteur doit faire à cet instant — dans les séquences de marche,
     /// `FootLeft` et `FootRight` à chaque pas.
@@ -878,6 +880,7 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
         start: sequence.start,
         stop: sequence.stop,
         tracks: Vec::new(),
+        fades: Vec::new(),
         text_keys: usize::try_from(sequence.text_keys)
             .ok()
             .and_then(|block| idx.text_keys.get(&block))
@@ -885,7 +888,7 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
             .unwrap_or_default(),
     };
 
-    for &(_, interpolator, name) in &sequence.controlled {
+    for &(controller, interpolator, name) in &sequence.controlled {
         let bone = usize::try_from(name).ok().and_then(|s| header.strings.get(s));
         let (Some(bone), Ok(interpolator)) = (bone, usize::try_from(interpolator)) else {
             continue;
@@ -905,6 +908,17 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
                 (None, Some(fixed)) => Curve::Fixed(fixed),
                 (None, None) => Curve::Silent,
             };
+            // Les fruits du yucca rétrécissent jusqu'à rien quand on les cueille.
+            if let Some(keys) = keys.map(|k| &k.scale.keys).filter(|k| !k.is_empty()) {
+                track.scale = Curve::Keys(keys.iter().map(|&(time, scale)| (time, [scale])).collect());
+            }
+        } else if let Some(&(_, data)) = idx.float_interpolators.get(&interpolator) {
+            let driver = usize::try_from(controller).ok().and_then(|c| idx.float_controllers.get(&c));
+            let keys = usize::try_from(data).ok().and_then(|d| idx.float_data.get(&d));
+            if let (Some(FloatController { kind: FloatControllerKind::Alpha, .. }), Some(keys)) = (driver, keys) {
+                animation.fades.push((bone.clone(), keys.clone()));
+            }
+            continue;
         } else if let Some(spline) = idx.spline_interpolators.get(&interpolator) {
             let points = usize::try_from(spline.basis)
                 .ok()

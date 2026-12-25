@@ -685,6 +685,7 @@ impl Machine {
         self.instance(form)
             .map(|i| i.base)
             .or_else(|| self.talk.refs.get(&form).copied())
+            .or_else(|| self.stray(form).map(|stray| stray.item))
             .unwrap_or(0)
     }
 

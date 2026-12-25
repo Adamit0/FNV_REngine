@@ -97,6 +97,10 @@ impl Machine {
         self.ledger.destroyed.insert(form);
     }
 
+    pub(super) fn repair_thing(&mut self, form: u32) {
+        self.ledger.destroyed.remove(&form);
+    }
+
     pub fn is_destroyed(&self, form: u32) -> bool {
         self.ledger.destroyed.contains(&form)
     }

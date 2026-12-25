@@ -3686,7 +3686,10 @@ impl App {
         let (eye, forward) = (camera.position, camera.forward());
         let hidden = &self.hidden;
         let machine = &self.scene.machine;
-        let found = self.scene.reach_for(eye, forward, &|form| hidden.contains(&form) || !machine.is_present(form));
+        let found = self.scene.reach_for(eye, forward, &|form| {
+            // `SetDestroyed` : une plante cueillie ne se cueille pas deux fois.
+            hidden.contains(&form) || !machine.is_present(form) || machine.is_destroyed(form) && machine.facts_of(form).is_none()
+        });
         self.aimed = found;
         self.aim_resident(eye, forward);
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu

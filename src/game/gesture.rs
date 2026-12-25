@@ -284,7 +284,7 @@ mod tests {
     fn gesture(loops: u8) -> Gesture {
         let key = |at: f32, text: &str| (at, text.to_string());
         let clip = Clip {
-            animation: Animation {
+            animation: Animation { fades: Vec::new(),
                 name: String::new(),
                 start: 1.0,
                 stop: 5.0,

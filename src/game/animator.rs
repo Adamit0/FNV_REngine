@@ -1370,7 +1370,7 @@ mod tests {
 
     /// Un clip vide d'une durée donnée, qui impose une allure donnée.
     fn clip(duration: f32, pace: f32) -> Clip {
-        Clip { animation: Animation { name: String::new(), start: 0.0, stop: duration, tracks: Vec::new(), text_keys: Vec::new() }, pace, bones: Vec::new(), feet: Vec::new() }
+        Clip { animation: Animation { fades: Vec::new(), name: String::new(), start: 0.0, stop: duration, tracks: Vec::new(), text_keys: Vec::new() }, pace, bones: Vec::new(), feet: Vec::new() }
     }
 
     #[test]
@@ -1432,7 +1432,7 @@ mod tests {
             (1.033, "Enum: Right"),
             (1.2, "end"),
         ];
-        let animation = Animation {
+        let animation = Animation { fades: Vec::new(),
             name: String::new(),
             start: 0.0,
             stop: 1.2,

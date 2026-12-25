@@ -326,7 +326,7 @@ mod tests {
         // Un quart de tour du bras autour de X : le sommet, une unité au-dessus de l'attache,
         // doit basculer vers -Y sans changer de distance à l'os.
         let quarter = (std::f32::consts::FRAC_PI_4).sin_cos();
-        let animation = Animation {
+        let animation = Animation { fades: Vec::new(),
             name: "essai".into(),
             start: 0.0,
             stop: 1.0,
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn un_os_muet_laisse_le_squelette_au_repos() {
         let skeleton = two_bones();
-        let animation = Animation {
+        let animation = Animation { fades: Vec::new(),
             name: "vide".into(),
             start: 0.0,
             stop: 1.0,
@@ -389,7 +389,7 @@ mod tests {
 
     /// Un cycle de marche, avec sa progression sur le nœud d'accumulation.
     fn forward_clip(distance: f32, duration: f32) -> Animation {
-        Animation {
+        Animation { fades: Vec::new(),
             name: "Forward".into(),
             start: 0.0,
             stop: duration,
