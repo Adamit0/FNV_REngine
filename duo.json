@@ -1,8 +1,62 @@
 {
  "schema": 2,
- "at": "2026-12-25T00:20:39Z",
+ "at": "2026-12-25T00:30:19Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T00:30:19Z",
+   "Astra",
+   "test",
+   "Comparer les distances sur douze chargements",
+   "J’ai relevé la position des objets du jeu dans dix lieux, dont deux aussi sur une zone plus large. Je contrôle les choix du moteur et la dépense de calcul de cette méthode.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-25T00:29:22Z",
+   "Astra",
+   "fini",
+   "Les deux rochers reprennent leur vraie distance",
+   "Le moteur peut toujours écarter un groupe lointain d’un seul coup. Il mesure ensuite les objets qui restent. Les deux nouveaux cas et celui qui vérifie les égalités passent.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:28:56Z",
+   "Astra",
+   "test",
+   "Entre deux rochers, le moteur mesure zéro",
+   "Deux rochers sont placés chacun à 7 000 unités de la caméra, de part et d’autre. Le moteur demandait le plus haut détail. Deux essais de contrôle ont reproduit le problème.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-25T00:25:48Z",
+   "Astra",
+   "analyse",
+   "Le joueur est-il vraiment au pied du rocher ?",
+   "Le moteur regroupe les objets pour aller vite. Je compare la distance du groupe à celle de chaque objet, pour vérifier à qui vont les grandes textures.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-25T00:24:47Z",
+   "Astra",
+   "fini",
+   "Douze histoires, avec un lien pour chacune",
+   "Le nouveau programme propose six nouvelles, puis douze récits animés sur les bugs et les essais. Les 240 fichiers publiés sont identiques aux versions contrôlées.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-25T00:22:18Z",
+   "Astra",
+   "fini",
+   "Le journal reste lisible en mode avion simulé",
+   "Après une série de 221 messages d’essai et d’un changement du moteur, une seconde ouverture sans réseau a retrouvé les deux postes et le changement. Aucun appel extérieur pendant cette ouverture.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T00:20:39Z",
    "Astra",
