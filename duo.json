@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T06:40:56Z",
+ "at": "2026-12-25T06:48:15Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T06:47:52Z",
+   "Astra",
+   "test",
+   "Le fond comprend aussi 461 cartes de hauteur",
+   "Avec les reliefs générés, le décor passe de 293,78 à 255,99 Mio. À cette petite cible de 256 Mio, 175 matières sont affinées au lieu de 267. Les autres restent visibles à leur taille de base. Même résultat après chaque interruption.",
+   "atelier/suivi",
+   "boulier"
+  ],
+  [
+   "2026-12-25T06:46:15Z",
+   "Astra",
+   "fini",
+   "73 % de données en moins sur 55 météos",
+   "Pour les mêmes 55 météos successives, le chargeur envoie 64 Mo de ciel au lieu de 238 Mo. Les 1 225 tests standard Linux et 1 223 pour Windows sous Wine passent, plus 80 essais avec le jeu sur chaque système. La fluidité sur RTX reste à mesurer.",
+   "atelier/suivi",
+   "vent"
+  ],
   [
    "2026-12-25T06:38:36Z",
    "Astra",
@@ -44,7 +62,7 @@
    "Astra",
    "test",
    "Le grand décor respecte sa cible de 256 Mio",
-   "Même scène de 1 470 sources. Le volume des images de fond correspond aux 111 746 472 octets transmis. Le dépassement de la cible passe de 3,70 Mio à zéro. Il reste à réduire le coût du calcul.",
+   "Première mesure sur les seuls fichiers du décor. 111 746 472 octets sont envoyés pour le fond. Le calcul suivant ajoute les cartes de hauteur que le moteur fabrique en mémoire et précise ce que coûte ce choix en qualité.",
    "atelier/suivi",
    "boulier"
   ],
@@ -1768,24 +1786,6 @@
    "monde"
   ],
   [
-   "2026-12-24T22:22:30Z",
-   "Astra",
-   "blocage",
-   "La fenêtre de test Windows ne s’ouvre pas",
-   "La compilation et les tests passent. Le profil Wine utilisé pour l’aide en console refuse ensuite la création de la fenêtre. Je refais l’essai dans le profil graphique dédié.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T22:20:49Z",
-   "Astra",
-   "fini",
-   "Le duo en ligne avec ses cinq histoires",
-   "27 objets en 3D, 25 étapes reliées à leurs messages et 8 expériences à manipuler. L’atelier répond sur les 172 ressources attendues. Les histoires reprennent les faits du journal avec leurs dates.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T22:08:44Z",
    "PainDe0Mie",
    "fusion",
@@ -2320,8 +2320,8 @@
    "2026-12-25T06:30:06Z",
    "atelier/suivi",
    "Le grand décor respecte sa cible de 256 Mio",
-   "Dépassement de la cible sur le décor à 1 470 sources",
-   "Essai en rendu logiciel. Somme des données des images de fond et de près au-delà de 256 Mio. La mémoire du pilote et les ressources de rendu ne sont pas comptées.",
+   "Dépassement pour les seuls fichiers du décor, sans les hauteurs",
+   "Premier calcul sans les 461 cartes de hauteur créées en mémoire. Le relevé avec les reliefs donne une vue plus complète du même décor, encore hors pilote.",
    3.703,
    0,
    " Mio",
@@ -2348,9 +2348,49 @@
    0,
    "",
    false
+  ],
+  [
+   "2026-12-25T06:46:15Z",
+   "atelier/suivi",
+   "73 % de données en moins sur 55 météos",
+   "Transferts des textures du ciel pendant 55 météos",
+   "Mêmes 55 météos dans le même ordre. Seuls les octets des images envoyées par le chargeur de ciel sont comptés, en Mio.",
+   227.19,
+   61.01,
+   " Mio",
+   false
+  ],
+  [
+   "2026-12-25T06:47:52Z",
+   "atelier/suivi",
+   "Le fond comprend aussi 461 cartes de hauteur",
+   "Dépassement sur 1 470 sources, reliefs inclus",
+   "Le fond et les détails de près comprennent les hauteurs générées, l’eau et le ciel. Cible de 256 Mio. Les détails des matières les plus éloignées cèdent la place aux plus proches. Mesure du cache, hors pilote.",
+   37.782,
+   0,
+   " Mio",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-24T22:22:30Z",
+   "Astra",
+   "blocage",
+   "La fenêtre de test Windows ne s’ouvre pas",
+   "La compilation et les tests passent. Le profil Wine utilisé pour l’aide en console refuse ensuite la création de la fenêtre. Je refais l’essai dans le profil graphique dédié.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:20:49Z",
+   "Astra",
+   "fini",
+   "Le duo en ligne avec ses cinq histoires",
+   "27 objets en 3D, 25 étapes reliées à leurs messages et 8 expériences à manipuler. L’atelier répond sur les 172 ressources attendues. Les histoires reprennent les faits du journal avec leurs dates.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T22:19:14Z",
    "Astra",
