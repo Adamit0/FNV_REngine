@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "updated": "2026-12-25T10:22:35Z",
+ "updated": "2026-12-25T10:27:35Z",
  "agents": [
   {
    "id": "codex",
    "title": "Codex",
    "role": "Développement",
-   "status": "done",
-   "task": "Murs et étages à Primm",
-   "detail": "Deux correctifs indépendants sur le fork. Les PNJ suivent le décor de leur pièce.",
-   "stamp": "2026-12-25T10:22:35Z",
-   "ref": "421147be8d7f8eb14868f2ca7fa1ce4681d450ad"
+   "status": "active",
+   "task": "Assembler la version d’essai",
+   "detail": "Les deux changements ont été vérifiés ensemble. Compilation des applications Windows et Linux.",
+   "stamp": "2026-12-25T10:27:35Z",
+   "ref": "atelier/suivi"
   },
   {
    "id": "inspection",
@@ -37,9 +37,9 @@
    "title": "Validation",
    "role": "Tests",
    "status": "active",
-   "task": "Essai commun avec la manette",
-   "detail": "Les deux changements sont réunis localement pour tester les versions Linux et Windows.",
-   "stamp": "2026-12-25T10:22:35Z",
+   "task": "Modèles 3D du jeu",
+   "detail": "Les tests standard et les 88 premiers essais locaux ont réussi sur les deux systèmes.",
+   "stamp": "2026-12-25T10:27:35Z",
    "ref": "atelier/suivi"
   },
   {
@@ -54,6 +54,20 @@
   }
  ],
  "events": [
+  [
+   "2026-12-25T10:26:46Z",
+   "tests",
+   "Sept approches de l’otage réussies",
+   "421147be8d7f8eb14868f2ca7fa1ce4681d450ad",
+   "Astra"
+  ],
+  [
+   "2026-12-25T10:24:15Z",
+   "tests",
+   "Le profil est conservé après fermeture du menu",
+   "atelier/suivi",
+   "Astra"
+  ],
   [
    "2026-12-25T10:19:08Z",
    "tests",
