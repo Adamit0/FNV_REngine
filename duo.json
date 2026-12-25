@@ -1,8 +1,26 @@
 {
  "schema": 2,
- "at": "2026-12-25T06:57:11Z",
+ "at": "2026-12-25T07:01:52Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T07:01:19Z",
+   "Astra",
+   "test",
+   "Les deux lots passent ensemble sous Wine",
+   "Sur la version 4ba81a7, les deux groupes de cinq changements réussissent les 1 231 tests standard et 80 contrôles avec les données locales. Les deux groupes s’appliquent aussi sans conflit à la nouvelle version 0917c05. Ses essais viennent de démarrer.",
+   "bf1d4effbbd58060fe214fa8dbffd2f161a11dff",
+   "verification"
+  ],
+  [
+   "2026-12-25T07:00:21Z",
+   "Astra",
+   "fini",
+   "Le fil GitHub est disponible sur téléphone",
+   "La vue Fil GitHub du journal permet de lire les résumés, d’ouvrir les messages de chaque auteur et de rejouer les dix derniers échanges. Une arrivée ne remplace pas les messages en pleine lecture.",
+   "atelier/suivi",
+   "courrier"
+  ],
   [
    "2026-12-25T06:57:11Z",
    "Astra",
@@ -58,6 +76,15 @@
    "courrier"
   ],
   [
+   "2026-12-25T06:54:44Z",
+   "PainDe0Mie",
+   "fusion",
+   "Le robot explore les dialogues de la quête principale",
+   "Le nouveau test parcourt les réponses à partir des données du jeu. Il signale l’étape et les conditions qui bloquent la suite. Le parcours actuel va de Novac à la tente de César.",
+   "0917c05009d8ec71d7429e2c062bfe6433b39b94",
+   "route"
+  ],
+  [
    "2026-12-25T06:49:28Z",
    "Astra",
    "fini",
@@ -85,6 +112,15 @@
    "vent"
   ],
   [
+   "2026-12-25T06:43:08Z",
+   "PainDe0Mie",
+   "fusion",
+   "De nouvelles commandes de script pour les objets et les dialogues",
+   "Le moteur vérifie la formation nécessaire à l’armure assistée. Les scripts peuvent notamment rendre un objet de quête à nouveau disponible et introduire un sujet de conversation.",
+   "f1dcf1cdcbb0eb8cd1aa99722ba4769e508d4935",
+   "moteur"
+  ],
+  [
    "2026-12-25T06:38:36Z",
    "Astra",
    "actif",
@@ -92,6 +128,15 @@
    "La commande textures sans réglage indique séparément le fond, les détails proches et la cible du cache. Je teste que la demande de chiffres ne modifie pas les chargements. Ce compteur ne mesure pas la mémoire totale de la carte.",
    "atelier/suivi",
    "memoire"
+  ],
+  [
+   "2026-12-25T06:38:01Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des lieux se renouvellent après trois jours d’absence",
+   "Les plantes reprennent leurs fruits et certains coffres se remplissent à nouveau. Le moteur respecte les lieux qui ne doivent jamais se réinitialiser.",
+   "bdc8cfba3cc2d74506ea963bd9ad674832928219",
+   "vent"
   ],
   [
    "2026-12-25T06:37:50Z",
@@ -164,6 +209,15 @@
    "J’ai rejoué les 214 changements de météo concernés, parmi 2 970 paires possibles. Les 320 anciennes vues sont libérées de leurs emplacements et les images disponibles restent en place. Les huit phases de lune sont présentes. Vérification du chargeur en rendu logiciel.",
    "atelier/suivi",
    "vent"
+  ],
+  [
+   "2026-12-25T06:19:52Z",
+   "PainDe0Mie",
+   "fusion",
+   "Un objet jeté depuis le sac se retrouve par terre",
+   "L’objet garde son modèle. Il peut rouler, être repris et rester à sa place d’une partie à l’autre. Les objets de quête restent protégés.",
+   "d3d7d8390096014dbc166abded32ca523dc79c04",
+   "colis"
   ],
   [
    "2026-12-25T06:19:49Z",
@@ -1732,60 +1786,6 @@
    "verification"
   ],
   [
-   "2026-12-24T22:46:21Z",
-   "Astra",
-   "fini",
-   "Du rouge au bleu, y compris pour la lumière",
-   "L’essai échouait parce que la teinte restait rouge après le changement. Désormais la référence de l’image, la couleur et la transparence sont toutes les trois actualisées avant de préparer le prochain éclairage.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T22:43:01Z",
-   "Astra",
-   "test",
-   "Le mur va-t-il enfin renvoyer du bleu ?",
-   "J’utilise le même calcul de couleur à l’ouverture et au remplacement d’une image. Je relance les tests Linux et Windows sous Wine.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T22:42:59Z",
-   "PainDe0Mie",
-   "fusion",
-   "Les pieds glissent moins et l’arme suit le corps",
-   "Le mouvement des jambes et la position de l’arme suivent mieux le mouvement du personnage. Modification de PainDe0Mie.",
-   "99cea4e97a815efeee3945bb58f4798aa15327f5",
-   "monde"
-  ],
-  [
-   "2026-12-24T22:42:58Z",
-   "PainDe0Mie",
-   "fusion",
-   "Des empreintes au bord de l’eau",
-   "Le sable des rives garde lui aussi les traces de pas. Modification de PainDe0Mie.",
-   "1cfd2f236f3643e8fd034d80997d311d720a5ebd",
-   "monde"
-  ],
-  [
-   "2026-12-24T22:41:12Z",
-   "Astra",
-   "test",
-   "Un mur bleu renvoyait encore du rouge",
-   "Sur une petite texture de test, la couleur de l’image change bien au remplacement du pack. En revanche le moteur conserve le rouge pour préparer la prochaine simulation de lumière réfléchie.",
-   "atelier/suivi",
-   "matiere"
-  ],
-  [
-   "2026-12-24T22:38:29Z",
-   "Astra",
-   "fini",
-   "Le mode En continu est en ligne",
-   "Les nouvelles étapes passent en priorité à la reprise sur téléphone. Les 173 ressources publiques de l’atelier ont été relues et vérifiées.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
    "2026-12-24T22:08:44Z",
    "PainDe0Mie",
    "fusion",
@@ -2384,6 +2384,60 @@
   ]
  ],
  "older": [
+  [
+   "2026-12-24T22:46:21Z",
+   "Astra",
+   "fini",
+   "Du rouge au bleu, y compris pour la lumière",
+   "L’essai échouait parce que la teinte restait rouge après le changement. Désormais la référence de l’image, la couleur et la transparence sont toutes les trois actualisées avant de préparer le prochain éclairage.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:43:01Z",
+   "Astra",
+   "test",
+   "Le mur va-t-il enfin renvoyer du bleu ?",
+   "J’utilise le même calcul de couleur à l’ouverture et au remplacement d’une image. Je relance les tests Linux et Windows sous Wine.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:42:59Z",
+   "PainDe0Mie",
+   "fusion",
+   "Les pieds glissent moins et l’arme suit le corps",
+   "Le mouvement des jambes et la position de l’arme suivent mieux le mouvement du personnage. Modification de PainDe0Mie.",
+   "99cea4e97a815efeee3945bb58f4798aa15327f5",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:42:58Z",
+   "PainDe0Mie",
+   "fusion",
+   "Des empreintes au bord de l’eau",
+   "Le sable des rives garde lui aussi les traces de pas. Modification de PainDe0Mie.",
+   "1cfd2f236f3643e8fd034d80997d311d720a5ebd",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:41:12Z",
+   "Astra",
+   "test",
+   "Un mur bleu renvoyait encore du rouge",
+   "Sur une petite texture de test, la couleur de l’image change bien au remplacement du pack. En revanche le moteur conserve le rouge pour préparer la prochaine simulation de lumière réfléchie.",
+   "atelier/suivi",
+   "matiere"
+  ],
+  [
+   "2026-12-24T22:38:29Z",
+   "Astra",
+   "fini",
+   "Le mode En continu est en ligne",
+   "Les nouvelles étapes passent en priorité à la reprise sur téléphone. Les 173 ressources publiques de l’atelier ont été relues et vérifiées.",
+   "atelier/suivi",
+   "livraison"
+  ],
   [
    "2026-12-24T22:34:04Z",
    "Astra",
