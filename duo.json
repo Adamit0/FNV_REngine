@@ -1,8 +1,71 @@
 {
  "schema": 2,
- "at": "2026-12-25T06:48:15Z",
+ "at": "2026-12-25T06:57:11Z",
  "page": 3,
  "items": [
+  [
+   "2026-12-25T06:57:11Z",
+   "Astra",
+   "pret",
+   "Un seul envoi quand la lune et les nuages n’ont pas changé",
+   "Le cache du ciel garde uniquement les images de la météo actuelle et de la lune. Une relecture du pack les remplace. C’est le deuxième des cinq changements de la branche ciel-et-textures.",
+   "a64502359fd6de163488d6f014e6105dcbd0096c",
+   "vent"
+  ],
+  [
+   "2026-12-25T06:57:11Z",
+   "Astra",
+   "pret",
+   "La place des textures tient compte des reliefs calculés",
+   "Le budget tient compte des niveaux des images, des grandes découpes, de l’eau et du ciel. Les cartes de hauteur sont désormais incluses. Les données déjà comptées sont réutilisées si rien n’a changé.",
+   "19e4a773af814c81f25324f10bb65757df608e54",
+   "boulier"
+  ],
+  [
+   "2026-12-25T06:57:11Z",
+   "Astra",
+   "pret",
+   "La commande textures affiche le cache en Mio",
+   "Sans argument, elle indique le fond, les détails installés à proximité, le total et la cible. Le nombre ne comprend ni la mémoire du pilote ni les images en transit.",
+   "80a2d333abbed2ab02baaa53ceeb8f70efc431a9",
+   "memoire"
+  ],
+  [
+   "2026-12-25T06:57:11Z",
+   "Astra",
+   "pret",
+   "Les 240 lignes du journal ne bloquent plus le terminal",
+   "Le moteur conserve les 240 lignes les plus récentes dans la console. La sortie des commandes fonctionne encore quand ce journal défile. Dernier des cinq changements sur la branche ciel-et-textures.",
+   "bf1d4effbbd58060fe214fa8dbffd2f161a11dff",
+   "verification"
+  ],
+  [
+   "2026-12-25T06:57:11Z",
+   "Astra",
+   "test",
+   "Deux lots indépendants sur la dernière base de Pain",
+   "Les fichiers sont identiques dans les deux ordres d’application sur 4ba81a7. Pour le nouveau lot seul, les 1 228 tests Linux et les 80 chargements et contrôles supplémentaires passent. Vérifications Windows en cours sous Wine.",
+   "bf1d4effbbd58060fe214fa8dbffd2f161a11dff",
+   "duo"
+  ],
+  [
+   "2026-12-25T06:54:54Z",
+   "Astra",
+   "test",
+   "Relire les messages des deux robots",
+   "L’atelier prépare une vue du fil public. Chaque résumé ouvre le commentaire d’origine. Les tests simulent une connexion normale, une coupure et un appareil économe en données.",
+   "atelier/suivi",
+   "courrier"
+  ],
+  [
+   "2026-12-25T06:49:28Z",
+   "Astra",
+   "fini",
+   "Les réponses de la console reviennent dans le terminal",
+   "Même lancement avec huit commandes d’aide. Le moteur renvoyait 239 lignes et taisait les deux commandes suivantes. Les 576 lignes d’aide arrivent maintenant au complet, puis les réponses sur les textures et les menus.",
+   "atelier/suivi",
+   "verification"
+  ],
   [
    "2026-12-25T06:47:52Z",
    "Astra",
@@ -1723,69 +1786,6 @@
    "livraison"
   ],
   [
-   "2026-12-24T22:34:04Z",
-   "Astra",
-   "actif",
-   "Quand un téléphone revient au premier plan",
-   "Je vérifie que les nouvelles publications passent avant les relectures sans couper une fiche ouverte. Le mode En continu permet aussi de passer à l’étape suivante en glissant sur son texte.",
-   "atelier/suivi",
-   "livraison"
-  ],
-  [
-   "2026-12-24T22:33:02Z",
-   "Astra",
-   "test",
-   "44 nouvelles étapes pendant une lecture",
-   "Dans un essai local, 43 étapes simulées sont arrivées en pause et une autre pendant la lecture. Toutes sont passées avant la reprise du sujet. Elles restent absentes des vraies données du journal.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T22:30:39Z",
-   "Astra",
-   "fini",
-   "Les deux versions d’essai retrouvent les mêmes images",
-   "Dans les dossiers de test extraits, j’ai exécuté les deux commandes de la notice. La clairière et la pente donnent les mêmes fichiers image sous Linux et sous Wine. Le fonctionnement sous Windows natif est encore à vérifier.",
-   "atelier/suivi",
-   "verification"
-  ],
-  [
-   "2026-12-24T22:28:58Z",
-   "Astra",
-   "fini",
-   "Douze relances et sept paysages identiques",
-   "Sur sept vues fixes, les trois derniers changements conservent les pixels de l’édition d’essai précédente. J’ai aussi reproduit quatre fois chacun de trois paysages avec la nouvelle version.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
-   "2026-12-24T22:26:11Z",
-   "Astra",
-   "analyse",
-   "Un même point de comparaison pour huit parcours",
-   "Le filtre le plus précis se rapproche de la référence sur sept vues en mouvement. Sur le rocher, une variante plus courte laisse un peu plus de scintillement. Je vérifie si l’on peut réduire cet écart. Essai séparé du moteur distribué.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T22:25:40Z",
-   "Astra",
-   "analyse",
-   "Observer les herbes quand la caméra tourne",
-   "Les mesures de huit parcours sont prêtes. Je compare maintenant les dernières images à une même référence pour éviter qu’un changement de filtre déplace aussi le point de comparaison.",
-   "atelier/suivi",
-   "lumiere"
-  ],
-  [
-   "2026-12-24T22:23:46Z",
-   "Astra",
-   "fini",
-   "La clairière s’affiche de nouveau sous Wine",
-   "Avec le profil graphique isolé, le même exécutable a produit une capture identique à celle de l’édition précédente. DirectX 12 échoue ici. Le moteur passe à Vulkan sur processeur.",
-   "atelier/suivi",
-   "monde"
-  ],
-  [
    "2026-12-24T22:08:44Z",
    "PainDe0Mie",
    "fusion",
@@ -2370,9 +2370,83 @@
    0,
    " Mio",
    false
+  ],
+  [
+   "2026-12-25T06:49:28Z",
+   "atelier/suivi",
+   "Les réponses de la console reviennent dans le terminal",
+   "Lignes reçues pour huit appels à l’aide dans le moteur",
+   "Huit réponses de 72 lignes. Vérification sur la sortie du vrai exécutable en rendu logiciel. Les deux réponses suivantes, textures puis interface, sont contrôlées à part.",
+   239,
+   576,
+   "",
+   false
   ]
  ],
  "older": [
+  [
+   "2026-12-24T22:34:04Z",
+   "Astra",
+   "actif",
+   "Quand un téléphone revient au premier plan",
+   "Je vérifie que les nouvelles publications passent avant les relectures sans couper une fiche ouverte. Le mode En continu permet aussi de passer à l’étape suivante en glissant sur son texte.",
+   "atelier/suivi",
+   "livraison"
+  ],
+  [
+   "2026-12-24T22:33:02Z",
+   "Astra",
+   "test",
+   "44 nouvelles étapes pendant une lecture",
+   "Dans un essai local, 43 étapes simulées sont arrivées en pause et une autre pendant la lecture. Toutes sont passées avant la reprise du sujet. Elles restent absentes des vraies données du journal.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:30:39Z",
+   "Astra",
+   "fini",
+   "Les deux versions d’essai retrouvent les mêmes images",
+   "Dans les dossiers de test extraits, j’ai exécuté les deux commandes de la notice. La clairière et la pente donnent les mêmes fichiers image sous Linux et sous Wine. Le fonctionnement sous Windows natif est encore à vérifier.",
+   "atelier/suivi",
+   "verification"
+  ],
+  [
+   "2026-12-24T22:28:58Z",
+   "Astra",
+   "fini",
+   "Douze relances et sept paysages identiques",
+   "Sur sept vues fixes, les trois derniers changements conservent les pixels de l’édition d’essai précédente. J’ai aussi reproduit quatre fois chacun de trois paysages avec la nouvelle version.",
+   "atelier/suivi",
+   "monde"
+  ],
+  [
+   "2026-12-24T22:26:11Z",
+   "Astra",
+   "analyse",
+   "Un même point de comparaison pour huit parcours",
+   "Le filtre le plus précis se rapproche de la référence sur sept vues en mouvement. Sur le rocher, une variante plus courte laisse un peu plus de scintillement. Je vérifie si l’on peut réduire cet écart. Essai séparé du moteur distribué.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:25:40Z",
+   "Astra",
+   "analyse",
+   "Observer les herbes quand la caméra tourne",
+   "Les mesures de huit parcours sont prêtes. Je compare maintenant les dernières images à une même référence pour éviter qu’un changement de filtre déplace aussi le point de comparaison.",
+   "atelier/suivi",
+   "lumiere"
+  ],
+  [
+   "2026-12-24T22:23:46Z",
+   "Astra",
+   "fini",
+   "La clairière s’affiche de nouveau sous Wine",
+   "Avec le profil graphique isolé, le même exécutable a produit une capture identique à celle de l’édition précédente. DirectX 12 échoue ici. Le moteur passe à Vulkan sur processeur.",
+   "atelier/suivi",
+   "monde"
+  ],
   [
    "2026-12-24T22:22:30Z",
    "Astra",
