@@ -2568,6 +2568,7 @@ fn parse_sources(
     let mut cell_form: u32 = 0;
     // Tampon réutilisé pour la décompression, pour ne pas réallouer à chaque record compressé.
     let mut scratch: Vec<u8> = Vec::new();
+    let mut decoder = None;
     let mut terrain = terrain::Batch::default();
     let mut pending = Vec::new();
 
@@ -2661,7 +2662,7 @@ fn parse_sources(
                 && let Some(bytes) = terrain.take(data, header_start)
             {
                 scratch = bytes;
-            } else if decompress(raw, &mut scratch).is_none() {
+            } else if terrain::unpack(&mut decoder, raw, &mut scratch).is_none() {
                 out.stats.decompression_failures += 1;
                 continue;
             }
@@ -4971,6 +4972,26 @@ mod tests {
         let mut raw = (data.len() as u32).to_le_bytes().to_vec();
         raw.extend(encoder.finish().unwrap());
         raw
+    }
+
+    #[test]
+    fn compressed_settings_survive_a_wrong_length_and_a_broken_neighbour() {
+        let mut file = Vec::new();
+        for (id, key) in ["sFirst", "sSize", "sSum", "sBroken", "sLast"].into_iter().enumerate() {
+            let mut raw = compressed(&gmst_body(key, format!("{id}\0")));
+            match id {
+                1 => raw[..4].copy_from_slice(&1u32.to_le_bytes()),
+                2 => *raw.last_mut().unwrap() ^= 1,
+                3 => raw.truncate(3),
+                _ => {}
+            }
+            push_record(&mut file, b"GMST", 100 + id as u32, FLAG_COMPRESSED, &raw);
+        }
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.stats.decompression_failures, 1);
+        for (key, value) in [("sFirst", "0"), ("sSize", "1"), ("sSum", "2"), ("sBroken", "?"), ("sLast", "4")] {
+            assert_eq!(esm.text(key, "?"), value);
+        }
     }
 
     #[test]
