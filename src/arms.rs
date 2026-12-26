@@ -31,6 +31,8 @@ const DEFAULT_INTERVAL: f32 = 0.33;
 const SHOT_RANGE: f32 = 8_000.0;
 /// Demi-largeur d'un habitant vu par une balle, et hauteur de sa tête.
 const BODY_RADIUS: f32 = 24.0;
+/// Le projectile explosif s'arrête juste avant la surface touchée.
+const STANDOFF: f32 = 6.0;
 const BODY_HEIGHT: f32 = 128.0;
 /// L'allonge d'une arme de mêlée de portée 1 (`fCombatDistance`), entre les surfaces de deux corps.
 const BLOW_REACH: f32 = 128.0;
@@ -388,7 +390,7 @@ impl App {
                 Struck::Nothing => (SHOT_RANGE, 0),
             };
             // Juste devant le mur, pour que le souffle n'y soit pas enfermé.
-            let goal = std::array::from_fn(|k| eye[k] + direction[k] * (distance - 6.0).max(1.0));
+            let goal = std::array::from_fn(|k| eye[k] + direction[k] * (distance - STANDOFF).max(1.0));
             self.launch(weapon.projectile, form, player, from, [0.0; 3], goal, struck);
         }
         true
@@ -611,9 +613,8 @@ impl App {
         }
         // Les morts, membre par membre.
         let nearest = best.map_or(range, |(distance, _)| distance);
-        if let Some((form, distance, _)) = cast.and_then(|cast| cast.corpse_struck(eye, direction, nearest))
-            && form != spared && !hidden.contains(&form)
-        {
+        let accepts = |form| form != spared && self.corpse_visible(form);
+        if let Some((form, distance, _)) = cast.and_then(|cast| cast.corpse_struck(eye, direction, nearest, accepts)) {
             best = Some((distance, form));
         }
         // Ce que rien ne nomme : la physique le connaît, et sa boîte est plus juste qu'une sphère.
@@ -664,29 +665,44 @@ fn in_front(feet: [f32; 3], forward: [f32; 3], reach: f32, near: &[(u32, [f32; 3
         .map(|(_, who, at)| (who, at))
 }
 
+/// Quand le projectile arrive, la cible peut s'être écartée. Retrouver le même cylindre
+/// que pour la visée, à la marge d'arrêt près, indépendamment du rayon du souffle.
+pub(crate) fn still_hit(feet: [f32; 3], at: [f32; 3]) -> bool {
+    let height = at[2] - feet[2];
+    let radial = (at[0] - feet[0]).hypot(at[1] - feet[1]);
+    let gap = (radial - BODY_RADIUS).max(0.0).hypot(height - height.clamp(0.0, BODY_HEIGHT));
+    gap <= STANDOFF + 0.01
+}
+
 /// La distance à laquelle un rayon entre dans un cylindre vertical posé sur `feet`.
 fn hits_upright(eye: [f32; 3], direction: [f32; 3], feet: [f32; 3], radius: f32, height: f32) -> Option<f32> {
-    // Dans le plan horizontal, le rayon contre un cercle ; puis la hauteur du point trouvé.
-    let (dx, dy) = (direction[0], direction[1]);
-    let (ox, oy) = (eye[0] - feet[0], eye[1] - feet[1]);
+    // Il faut se trouver à la fois dans le disque horizontal et entre les deux
+    // bases. Le premier point peut être sur le sommet, notamment vu d'un étage.
+    let [dx, dy, dz] = direction;
+    let [ox, oy, oz] = std::array::from_fn(|k| eye[k] - feet[k]);
     let a = dx * dx + dy * dy;
-    let inside_at = |t: f32| {
-        let z = eye[2] + direction[2] * t - feet[2];
-        (0.0..=height).contains(&z)
-    };
-    if a < 1e-8 {
-        // Regard vertical : dedans ou pas du tout.
-        return (ox * ox + oy * oy <= radius * radius).then_some(0.0).filter(|&t| inside_at(t));
-    }
-    let b = 2.0 * (ox * dx + oy * dy);
     let c = ox * ox + oy * oy - radius * radius;
-    let disc = b * b - 4.0 * a * c;
-    if disc < 0.0 {
+    let (mut near, mut far) = (0.0_f32, f32::INFINITY);
+    if a > 0.0 {
+        let b = ox * dx + oy * dy;
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        near = near.max((-b - root) / a);
+        far = (-b + root) / a;
+    } else if c > 0.0 {
         return None;
     }
-    let root = disc.sqrt();
-    let (near, far) = ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a));
-    [near.max(0.0), far].into_iter().find(|&t| t >= 0.0 && t <= far && inside_at(t))
+    if dz != 0.0 {
+        let (bottom, top) = (-oz / dz, (height - oz) / dz);
+        near = near.max(bottom.min(top));
+        far = far.min(bottom.max(top));
+    } else if !(0.0..=height).contains(&oz) {
+        return None;
+    }
+    (near <= far).then_some(near)
 }
 
 /// Le cylindre du tir a déjà désigné la victime. On approche le membre
@@ -736,6 +752,22 @@ mod tests {
         assert_eq!(in_front([0.; 3], [-1., 0., 0.], 80., &people).unwrap().0, 3);
         assert_eq!(in_front([0.; 3], [0., -1., 0.], 500., &people), None, "ni de côté, ni à l'étage");
         assert_eq!(in_front([0.; 3], [0., 1., 0.], 500., &[(5, [10., -3., 0.])]).unwrap().0, 5, "tout contre soi");
+    }
+
+    #[test]
+    fn a_steep_shot_hits_the_end_of_the_body_before_the_ground() {
+        let feet = [0., 0., 20.];
+        let hit = |eye, way| hits_upright(eye, way, feet, 24., 128.);
+        assert_eq!(hit([0., 0., 300.], [0., 0., -1.]), Some(152.));
+        assert_eq!(hit([0., 0., -30.], [0., 0., 1.]), Some(50.));
+        assert_eq!(hit([25., 0., 300.], [0., 0., -1.]), None);
+        assert_eq!(hit([0., 0., 300.], [0., 0., 1.]), None);
+        assert_eq!(hit([0., 0., 50.], [0., 0., -1.]), Some(0.));
+        // Le rayon passe au-dessus du bord proche, entre par le haut et ressort par le côté.
+        let way = normalize([1., 0., -1.]);
+        let distance = hit([-50., 0., 198.], way).unwrap();
+        assert!((distance - 50. * 2f32.sqrt()).abs() < 0.001);
+        assert_eq!(hit([-50., 0., 258.], way), None);
     }
 
     #[test]

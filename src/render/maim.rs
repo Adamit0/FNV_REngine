@@ -270,6 +270,47 @@ impl Sliced {
     }
 }
 
+/// Si la coupe a fait disparaître la dernière pièce, remettre la statue
+/// ferait réapparaître le corps entier. Une tenue vide dès le départ, en
+/// revanche, n'a rien pour remplacer sa statue.
+pub(super) fn replaces_statue(before: usize, after: usize, free: usize) -> bool {
+    after <= free && (before != 0 || after != 0)
+}
+
+impl Cut {
+    /// Les effets suivent ce qui reste à l'écran. Même demandé entier, un
+    /// membre sans os physique ne peut pas tomber à côté du corps.
+    fn tear(&self, reference: u32, kind: u8, at: V3, way: V3) -> Tear {
+        Tear { reference, kind, burst: self.wounds.lost(kind), at, way }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_piece_does_not_bring_back_the_intact_body() {
+        assert!(replaces_statue(2, 0, 0));
+        assert!(!replaces_statue(0, 0, 5), "tenue sans texture");
+        assert!(replaces_statue(2, 3, 3), "il y a de la place pour le moignon");
+        assert!(!replaces_statue(2, 3, 2), "aucune tenue partielle");
+    }
+
+    #[test]
+    fn a_limb_that_cannot_fall_has_no_second_bleeding_end() {
+        let mut cut = Cut::default();
+        for kind in [3, 5] {
+            cut.asked.lose(kind, false);
+            cut.wounds.lose(kind, kind == 3);
+        }
+        let tear = |kind| cut.tear(17, kind, [0.; 3], [0., 0., 1.]);
+        assert!(tear(3).burst);
+        assert!(!tear(5).burst);
+        assert!(!cut.asked.lost(3), "la demande des scripts reste inchangée");
+    }
+}
+
 impl Cast {
     /// Coupe ce que les scripts disent coupé. `maimed` : les morts entamés d'ici, et de quoi est fait
     /// leur corps.
@@ -328,7 +369,7 @@ impl Cast {
                     corpse.cut.wounds.lose(0, burst);
                 }
                 if fresh && place.is_some() {
-                    tears.push(Tear { reference, kind, burst, at, way });
+                    tears.push(corpse.cut.tear(reference, kind, at, way));
                 }
             }
             corpse.cut.asked = wounds;
@@ -405,24 +446,28 @@ impl Cast {
         find().unwrap_or([None, None])
     }
 
-    /// Le mort que ce rayon touche en premier, à quelle distance, et le membre touché.
-    pub fn corpse_struck(&self, origin: V3, way: V3, range: f32) -> Option<(u32, f32, Option<usize>)> {
+    /// Le premier mort admissible sur ce rayon, à quelle distance et sur quel os. Une poupée
+    /// reste en mémoire pendant un `Disable` : elle ne doit pas masquer celle de derrière.
+    pub fn corpse_struck(&self, origin: V3, way: V3, range: f32, accepts: impl Fn(u32) -> bool) -> Option<(u32, f32, usize)> {
         self.morgue
             .corpses
             .iter()
             .filter(|(_, corpse)| !corpse.unseen)
             .filter_map(|(&person, corpse)| {
                 let who = &self.crowd.people()[person];
+                if !matches!(who.presence, crate::game::people::Presence::Fallen(_)) {
+                    return None;
+                }
                 let near: V3 = std::array::from_fn(|k| who.position[k] - origin[k]);
                 let along = (0..3).map(|k| near[k] * way[k]).sum::<f32>().clamp(0.0, range);
                 let off = (0..3).map(|k| (near[k] - way[k] * along).powi(2)).sum::<f32>();
                 // Le sol sous le corps, et non son milieu : la marge est large.
-                if off > (corpse.extent + 60.0).powi(2) {
+                if off > (corpse.extent + 60.0).powi(2) || !accepts(who.reference) {
                     return None;
                 }
-                corpse.doll.ray(origin, way, range).map(|(far, bone)| (who.reference, far, Some(bone)))
+                corpse.doll.ray(origin, way, range).map(|(far, bone)| (who.reference, far, bone))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
     }
 
     /// Le membre de `parts` auquel appartient cet os, sur le corps de `reference`.
@@ -442,4 +487,118 @@ const KICK: f32 = 105.0;
 fn unit(v: V3) -> V3 {
     let far = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if far > 1e-5 { v.map(|x| x / far) } else { [0.0, 0.0, 1.0] }
+}
+
+#[cfg(test)]
+mod shot_tests {
+    use super::super::{Cast, PeopleStats, Rig, Rigs};
+    use crate::arms::Struck;
+    use crate::formats::esm::{Actor, ActorStats, EsmContents, laid::Laid};
+    use crate::game::{collision::CollisionWorld, navigation::Navigation, people::{Person, Presence}, ragdoll::Surroundings};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "nécessite le squelette humanoïde du jeu"]
+    fn a_hidden_body_does_not_shield_another_or_steal_its_impulse() {
+        // Deux poupées identiques en enfilade, sans fiche de membre. On vise leur bassin.
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let human = Arc::new(Rig::load(&vfs).unwrap());
+        let mut people = PeopleStats { wardrobe: vec![Vec::new()], ..Default::default() };
+        let mut data = EsmContents::default();
+        data.actors.insert(0xabc, Actor { stats: Some(ActorStats { base_health: 0, ..Default::default() }), ..Default::default() });
+        let mut laid = HashMap::new();
+        let (front, back) = (0xaaa, 0xaab);
+        for (reference, x) in [(front, 200.0), (back, 400.0)] {
+            data.bases.insert(reference, 0xabc);
+            let position = [x, 0.0, 100.0];
+            let mut who = Person::new(position, 0.0, 1.0, 0, reference);
+            who.reference = reference;
+            who.presence = Presence::Fallen(f32::INFINITY);
+            people.crowd.push(who);
+            let limbs = vec![([0.0; 3], [0.0; 3]); human.ragdoll.limbs.len()];
+            laid.insert(reference, Laid { position, rotation: [0.0; 3], limbs });
+        }
+        let rigs = Rigs::load(human, &vfs, &HashMap::new());
+        let mut cast = Cast::assemble(
+            rigs, [], &|_| None, &Default::default(), people, 0, &|_| (0.0, 0.0), Arc::new(Navigation::build(&[])),
+        );
+        let solid = CollisionWorld::default();
+        let around = Surroundings { solid: &solid, ground: None };
+        cast.tumble([0.0; 3], 0.0, around, &laid, &[]);
+        let [_, y, z] = cast.morgue.corpses[&0].doll.heart();
+        let (eye, way) = ([0.0, y, z], [1.0, 0.0, 0.0]);
+        assert!(cast.corpse_struck(eye, way, 50.0, |_| true).is_none());
+        let mut app = crate::App::new(crate::Options::default());
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.scene.cast = Some(cast);
+        let aim = |app: &crate::App, spare| match app.trace_past(eye, way, spare) {
+            Struck::Reference(form, distance) => (form, distance),
+            other => panic!("aucun corps touché : {other:?}"),
+        };
+        let first = aim(&app, 0);
+        let second = aim(&app, front);
+        assert_eq!((first.0, second.0), (front, back));
+        assert!((second.1 - first.1 - 200.0).abs() < 0.01);
+        app.hidden.insert(front);
+        assert_eq!(aim(&app, 0), second);
+        app.hidden.remove(&front);
+        app.scene.machine.register_object(front, false);
+        assert_eq!(aim(&app, 0), second, "désactivé avant la prochaine image");
+        app.desecrate(back, eye, way, None, 0, 1.0);
+        let cast = app.scene.cast.as_mut().unwrap();
+        cast.crowd.set_presence(0, false, true);
+        assert_eq!(cast.corpse_struck(eye, way, 800.0, |_| true).unwrap().0, back);
+        cast.tumble(eye, 1.0 / 60.0, around, &laid, &[]);
+        assert!(cast.morgue.corpses[&0].doll.is_asleep());
+        assert!(!cast.morgue.corpses[&1].doll.is_asleep(), "le choc ne dépend pas d'un membre nommé");
+    }
+
+    #[test]
+    #[ignore = "nécessite le squelette humanoïde du jeu"]
+    fn direct_hit_and_blast_can_each_deliver_the_final_blow() {
+        use crate::formats::esm::{Weapon, explosion::Explosion, vats};
+        let vfs = crate::vfs::VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let human = Arc::new(Rig::load(&vfs).unwrap());
+        let (target, base, weapon, blast, by) = (0xaaa, 0xabc, 0xaaa1, 0xbbb1, 0xccc);
+        let at = [1000.0, 0.0, 100.0];
+        let mut data = EsmContents::default();
+        data.actors.insert(base, Actor { body_data: vats::HUMANOID, stats: Some(ActorStats { base_health: 50, ..Default::default() }), ..Default::default() });
+        data.bases.insert(target, base);
+        data.body_parts.insert(vats::HUMANOID, vec![vats::Part {
+            kind: 1, value: 25, health: 20, bone: "Bip01 Head".into(), root: "Bip01 Neck1".into(),
+            gore: vats::Gore { explodable: true, burst: 100, ..Default::default() }, ..Default::default()
+        }]);
+        let mut people = PeopleStats { wardrobe: vec![Vec::new()], ..Default::default() };
+        let mut who = Person::new(at, 0.0, 1.0, 0, target);
+        who.reference = target;
+        people.crowd.push(who);
+        let mut cast = Cast::assemble(
+            Rigs::load(human, &vfs, &HashMap::new()), [], &|_| None, &Default::default(), people, 0, &|_| (0.0, 0.0), Arc::new(Navigation::build(&[])),
+        );
+        cast.crowd.restage(at);
+        cast.hidden.push(0);
+        let mut app = crate::App::new(crate::Options::default());
+        app.scene.cast = Some(cast);
+        app.scene.contents = Arc::new(data);
+        let mut hit = |direct, wave, point, struck| {
+            let data = Arc::get_mut(&mut app.scene.contents).unwrap();
+            data.weapons.insert(weapon, Weapon { damage: direct, on_hit: 2, ..Default::default() });
+            data.explosions.insert(blast, Explosion { radius: 40.0, damage: wave, ..Default::default() });
+            app.scene.machine = crate::game::script::Machine::load(data);
+            app.detonate(blast, point, by, weapon, struck);
+            (app.scene.machine.is_dead(target), app.scene.machine.wounds(target).lost(1))
+        };
+        // La décharge tue à elle seule, même si le souffle est seulement visuel.
+        let close = [1000.0, 0.0, 170.0];
+        let high = [970.0, 0.0, 225.0];
+        assert_eq!(hit(120.0, 0.0, close, target), (true, true));
+        assert_eq!(hit(120.0, 0.0, high, target), (true, true));
+        assert_eq!(hit(120.0, 0.0, high, 0), (false, false));
+        assert_eq!(hit(120.0, 0.0, [800.0, 0.0, 225.0], target), (false, false));
+        assert_eq!(hit(10.0, 45.0, close, target), (true, true));
+        assert_eq!(hit(10.0, 5.0, close, target), (false, false));
+        assert_eq!(hit(0.0, 70.0, close, 0), (true, true));
+    }
 }

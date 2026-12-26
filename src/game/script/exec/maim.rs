@@ -116,18 +116,33 @@ impl Machine {
         true
     }
 
-    /// Arrache un membre sans rien demander à personne : la console.
-    pub fn tear(&mut self, who: u32, parts: &[Part], kind: u8, burst: bool) -> bool {
-        let known = parts.iter().any(|p| p.kind == kind) && kind <= 13;
-        if known && who != self.player_form && self.is_dead(who) {
-            let mut wounds = self.wounds(who);
-            wounds.lose(kind, burst);
-            if kind == 0 {
-                parts.iter().filter(|p| p.kind <= 13 && p.gore.severable).for_each(|p| wounds.lose(p.kind, false));
-            }
-            self.ledger.maimed.insert(who, wounds);
+    /// La console donne le coup de grâce. Une erreur de numéro ne doit tuer personne.
+    pub fn tear(&mut self, who: u32, here: u32, parts: &[Part], kind: u8, burst: bool) -> Result<(), String> {
+        if who == self.player_form {
+            return Err("Cette commande ne s'applique pas au joueur.".into());
         }
-        known
+        if self.max_health(who).is_none() || !self.is_present(who) || !self.is_at(who, here) || self.is_veiled(who) {
+            return Err(format!("Aucun personnage {who:08X} dans ce lieu."));
+        }
+        if kind > 13 || !parts.iter().any(|p| p.kind == kind) {
+            return Err(format!("{who:08X} n'a pas de membre {kind}."));
+        }
+        if !self.is_dead(who) {
+            if self.is_essential(who) {
+                return Err(format!("{who:08X} est essentiel et ne peut pas mourir."));
+            }
+            self.slay(who);
+            if !self.is_dead(who) {
+                return Err(format!("{who:08X} est encore en vie."));
+            }
+        }
+        let mut wounds = self.wounds(who);
+        wounds.lose(kind, burst);
+        if kind == 0 {
+            parts.iter().filter(|p| p.kind <= 13 && p.gore.severable).for_each(|p| wounds.lose(p.kind, false));
+        }
+        self.ledger.maimed.insert(who, wounds);
+        Ok(())
     }
 }
 
@@ -135,6 +150,53 @@ impl Machine {
 mod tests {
     use super::*;
     use crate::formats::esm::vats::HUMANOID;
+
+    const WHO: u32 = 0xaaa;
+
+    fn scene(essential: bool) -> Machine {
+        use crate::formats::esm::{Actor, ActorStats, EsmContents};
+        let mut esm = EsmContents::default();
+        esm.bases.insert(WHO, 0xbbb);
+        let stats = ActorStats { base_health: 35, endurance: 1, ..Default::default() };
+        esm.actors.insert(0xbbb, Actor { essential, stats: Some(stats), ..Default::default() });
+        Machine::load(&esm)
+    }
+
+    #[test]
+    fn the_console_checks_the_actor_and_limb_before_killing() {
+        let parts = [Part { kind: 1, ..Default::default() }];
+        let mut m = scene(false);
+        assert!(m.tear(WHO, 0, &parts, 5, false).is_err());
+        assert!(m.tear(m.player_form(), 0, &parts, 1, true).is_err());
+        assert!(m.tear(0x123, 0, &parts, 1, true).is_err());
+        m.show(WHO, false);
+        assert!(m.tear(WHO, 0, &parts, 1, true).is_err());
+        m.show(WHO, true);
+        m.post(WHO, crate::formats::esm::Standing { place: 42, position: [0.; 3], yaw: 0. });
+        assert!(m.tear(WHO, 0, &parts, 1, true).is_err());
+        assert_eq!(m.health_left(WHO), 35.);
+        assert!(m.combat.dealt.is_empty() && m.maimed().next().is_none());
+    }
+
+    #[test]
+    fn the_console_leaves_an_essential_actor_untouched() {
+        let mut m = scene(true);
+        let parts = [Part { kind: 1, ..Default::default() }];
+        assert!(m.tear(WHO, 0, &parts, 1, true).is_err());
+        assert_eq!(m.health_left(WHO), 35.);
+        assert!(m.combat.dealt.is_empty() && m.maimed().next().is_none());
+    }
+
+    #[test]
+    fn the_console_can_sever_then_burst_a_limb_without_a_second_kill() {
+        let mut m = scene(false);
+        let parts = [Part { kind: 1, ..Default::default() }];
+        m.tear(WHO, 0, &parts, 1, false).unwrap();
+        assert!(m.is_dead(WHO) && m.wounds(WHO).has(1) && !m.wounds(WHO).lost(1));
+        m.drain_effects();
+        m.tear(WHO, 0, &parts, 1, true).unwrap();
+        assert!(m.wounds(WHO).lost(1) && m.drain_effects().is_empty());
+    }
 
     #[test]
     fn a_limb_burst_is_a_limb_lost() {

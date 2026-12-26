@@ -1941,7 +1941,7 @@ impl Cast {
             // à la fois animé et statufié, chaque moitié dans une pose différente. Et une tenue
             // dont aucun morceau n'a de texture ne monte pas du tout, faute de quoi on lui
             // retirerait sa statue sans rien mettre à la place.
-            if parts == 0 || slot + parts > self.filled.len() {
+            if !maim::replaces_statue(self.outfits[outfit].parts.len(), parts, self.filled.len() - slot) {
                 if self.morgue.pose(person).is_some() {
                     let (matrix, sphere) = self.block(person);
                     renderer.move_body(self.handle_base + person as u32, matrix, sphere);
