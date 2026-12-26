@@ -1997,7 +1997,7 @@ pub struct EsmContents {
     pub travellers: HashMap<u32, Vec<Reference>>,
     /// Ceux dont la journée se passe en plusieurs lieux, et les portes entre ces lieux : voir [`commute`].
     pub commuters: Vec<commute::Commuter>,
-    pub passages: Vec<commute::Passage>,
+    pub passages: commute::Passages,
     /// Les cellules closes du jeu et tout ce qu'elles contiennent, par FormID de cellule.
     ///
     /// Elles ne rejoignent pas [`Self::references`] parce qu'elles ne se chargent pas comme le
