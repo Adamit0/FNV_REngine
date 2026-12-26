@@ -297,6 +297,34 @@ impl Machine {
         moved
     }
 
+    /// Un script donne au joueur un objet ou une liste de niveau. Un seul AddItem par objet,
+    /// mais chaque exemplaire d'arme garde l'état du lot effectivement tiré.
+    pub(super) fn script_gift(&mut self, item: u32, count: i32, explicit: Option<f32>) {
+        if !self.things.stores.lists.contains_key(&item) {
+            self.give(item, count);
+            if let Some(state) = explicit {
+                self.receive(item, count, |_| state);
+            }
+            return;
+        }
+        let mut lots = HashMap::<u32, Vec<(i32, f32)>>::new();
+        let level = self.combat.level.max(1) as u16;
+        let items = self.things.stores.fill_with(&[(item, count)], level, &mut || self.rng.draw(), |item, n, state| {
+            if self.weapon_specs.contains_key(&item) {
+                lots.entry(item).or_default().push((n, explicit.unwrap_or(state)));
+            }
+        });
+        for (item, n) in items {
+            self.give(item, n);
+            if let Some(lots) = lots.remove(&item)
+                && lots.iter().any(|&(_, state)| state < 1.0)
+            {
+                let mut states = lots.into_iter().flat_map(|(n, state)| std::iter::repeat_n(state, n as usize));
+                self.receive(item, n, |_| states.next().unwrap_or(1.0));
+            }
+        }
+    }
+
     /// Le joueur prend dans un coffre ou sur un corps. Une note rejoint ses notes.
     pub fn take_from(&mut self, form: u32, item: u32, count: i32) -> i32 {
         let taken = -self.stow(form, item, -count.max(0));
@@ -400,17 +428,10 @@ impl Machine {
                 let count = num(1).max(0.0) as i32;
                 let (item, removing) = (form(0), func == Func::RemoveItem);
                 if on == self.player_form {
-                    // Une liste de niveau se tire au moment où on la donne.
-                    if !removing && self.things.stores.lists.contains_key(&item) {
-                        let (stores, level) = (self.things.stores.clone(), self.combat.level.max(1) as u16);
-                        let rng = &mut self.rng;
-                        for (item, n) in
-                            stores.fill(&[(item, count)], level, &mut || rng.draw())
-                        {
-                            self.give(item, n);
-                        }
+                    if removing {
+                        self.give(item, -count);
                     } else {
-                        self.give(item, if removing { -count } else { count });
+                        self.script_gift(item, count, None);
                     }
                 } else if on != 0 && item != 0 {
                     self.stow(on, item, if removing { -count } else { count });
@@ -590,6 +611,75 @@ mod tests {
         assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 7), (30, 1)]));
         assert!(m.player().inventory.is_empty());
         assert_eq!((m.player().weapon, m.player().clip), (0, 0));
+    }
+
+    #[test]
+    fn script_gifts_keep_existing_weapons_and_respect_an_explicit_condition() {
+        let mut esm = EsmContents::default();
+        esm.weapons.insert(7, Default::default());
+        for (item, list) in [(7, 70), (8, 80)] {
+            esm.durability.health.insert(item, 100.0);
+            let loot = Arc::make_mut(&mut esm.stores).lists.entry(list).or_default();
+            loot.entries.push((1, item, 2));
+            loot.states.push(0.35);
+        }
+        let mut m = Machine::load(&esm);
+        m.give(7, 1);
+        m.set_condition(7, 0.5);
+        let args = [Value::Ref(70), Value::Number(1.0), Value::Number(0.85)];
+        m.call_things(Func::AddItem, PLAYER, &args[..2], &[]);
+        m.call_stagecraft(Func::AddItemHealthPercent, PLAYER, &args, &[]);
+        m.call_things(Func::AddItem, PLAYER, &[Value::Ref(7), Value::Number(1.0)], &[]);
+        assert_eq!(m.conditions(7), [0.5, 0.35, 0.35, 0.85, 0.85, 1.0]);
+        m.call_things(Func::AddItem, PLAYER, &[Value::Ref(80), Value::Number(1.0)], &[]);
+        assert_eq!(m.conditions(8), [1.0, 1.0], "un autre objet ne change pas");
+        let mut again = Machine::load(&esm);
+        again.restore(m.snapshot());
+        assert_eq!(again.conditions(7), m.conditions(7));
+    }
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_sunny_gives_the_rifle_in_the_condition_she_rolled() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let rifle = esm.forms_by_name["weapnvvarmintrifle"];
+        let mut m = Machine::load(&esm);
+        let mut rolls = super::super::Rng(m.rng.0);
+        rolls.draw(); // Chance que la liste ne donne rien.
+        let state = [0.30, 0.35, 0.40][rolls.draw() as usize % 3];
+        m.call_things(Func::AddItem, PLAYER, &[Value::Ref(0x0009_6C06), Value::Number(1.0)], &[]);
+        assert_eq!(m.rng.0, rolls.0, "aucun tirage de plus");
+        assert_eq!(m.conditions(rifle), [state]);
+        m.equip_weapon(rifle);
+        assert_eq!(m.player().weapon, rifle);
+        assert!(m.vigour(rifle) < 1.0);
+    }
+
+
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_sunny_dialogue_delivers_one_rifle_and_thirty_rounds() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let rifle = esm.forms_by_name["weapnvvarmintrifle"];
+        let sunny = esm.forms_by_name["sunnyref"];
+        let mut m = Machine::load(&esm);
+        let speak = |m: &mut Machine| {
+            m.set_talking(sunny);
+            m.run_info(0x0010_A1E6, false, sunny);
+            m.run_info(0x0010_A1E6, true, sunny);
+        };
+        speak(&mut m);
+        let state = m.condition(rifle).unwrap();
+        assert!([0.30, 0.35, 0.40].contains(&state), "{state}");
+        assert_eq!(m.conditions(rifle), [state]);
+        assert_eq!(m.player().weapon, rifle);
+        let rounds = |m: &Machine| m.player().inventory.get(&0x4240).copied().unwrap_or(0) + m.player().clip as i32;
+        assert_eq!(rounds(&m), 30);
+        // Si le joueur en avait déjà un, Sunny le lui laisse en l'état.
+        m.set_condition(rifle, 0.7);
+        speak(&mut m);
+        assert_eq!(m.conditions(rifle), [0.7]);
+        assert_eq!(rounds(&m), 60);
     }
 
     #[test]

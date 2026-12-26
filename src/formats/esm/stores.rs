@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{subrecord, subrecords, u16_at, u32_at, u32_subrecord};
+use super::{f32_at, subrecord, subrecords, u16_at, u32_at, u32_subrecord};
 
 /// Une serrure (`XLOC`) : son niveau et sa clé.
 ///
@@ -55,6 +55,8 @@ impl Lock {
 pub struct LootList {
     /// Niveau requis, objet, quantité.
     pub entries: Vec<(u16, u32, i32)>,
+    /// État par entrée (`COED`+8). Les entrées sans état, notamment celles ajoutées par script, sont neuves.
+    pub(crate) states: Vec<f32>,
     /// Chances sur cent que la liste ne donne rien (`LVLD`), ou la globale qui les porte (`LVLG`).
     pub chance_none: u8,
     pub chance_global: u32,
@@ -75,11 +77,26 @@ impl LootList {
     }
 
     pub(super) fn parse(body: &[u8]) -> Self {
+        let (mut entries, mut states) = (Vec::new(), Vec::new());
+        let mut fields = subrecords(body).peekable();
+        while let Some((sig, data)) = fields.next() {
+            if sig != b"LVLO" || data.len() < 10 {
+                continue;
+            }
+            // Seul le COED qui suit ce LVLO lui appartient. Une même arme peut figurer à plusieurs états.
+            if let Some(&(b"COED", state)) = fields.peek()
+                && state.len() >= 12
+                && let value = f32_at(state, 8)
+                && value > 0.0 && value < 1.0
+            {
+                states.resize(entries.len(), 1.0);
+                states.push(value);
+            }
+            entries.push((u16_at(data, 0), u32_at(data, 4), i32::from(u16_at(data, 8)).max(1)));
+        }
         Self {
-            entries: subrecords(body)
-                .filter(|&(sig, data)| sig == b"LVLO" && data.len() >= 10)
-                .map(|(_, data)| (u16_at(data, 0), u32_at(data, 4), i32::from(u16_at(data, 8)).max(1)))
-                .collect(),
+            entries,
+            states,
             chance_none: subrecord(body, b"LVLD").and_then(|d| d.first().copied()).unwrap_or(0),
             chance_global: u32_subrecord(body, b"LVLG").unwrap_or(0),
             flags: subrecord(body, b"LVLF").and_then(|d| d.first().copied()).unwrap_or(0),
@@ -114,9 +131,19 @@ impl Stores {
     /// `draw` rend un nombre au hasard. Le jeu fait ce tirage une fois, à la première ouverture :
     /// c'est à l'appelant de garder le résultat.
     pub fn fill(&self, items: &[(u32, i32)], level: u16, draw: &mut dyn FnMut() -> u32) -> BTreeMap<u32, i32> {
+        self.fill_with(items, level, draw, |_, _, _| {})
+    }
+
+    /// Le même tirage, avec l'état de chaque lot avant le regroupement par objet.
+    pub(crate) fn fill_with(
+        &self, items: &[(u32, i32)], level: u16, draw: &mut dyn FnMut() -> u32, mut picked: impl FnMut(u32, i32, f32),
+    ) -> BTreeMap<u32, i32> {
         let mut found = BTreeMap::new();
         for &(item, count) in items {
-            self.draw_into(item, count, level, 0, draw, &mut found);
+            self.draw_into((item, count, 1.0), level, 0, draw, &mut |item, n, state| {
+                *found.entry(item).or_insert(0) += n;
+                picked(item, n, state);
+            });
         }
         found.retain(|_, count| *count > 0);
         found
@@ -124,18 +151,17 @@ impl Stores {
 
     fn draw_into(
         &self,
-        item: u32,
-        count: i32,
+        (item, count, state): (u32, i32, f32),
         level: u16,
         depth: usize,
         draw: &mut dyn FnMut() -> u32,
-        found: &mut BTreeMap<u32, i32>,
+        add: &mut dyn FnMut(u32, i32, f32),
     ) {
         /// Les listes s'imbriquent sur trois ou quatre étages ; au-delà, c'est un cycle.
         const MAX_DEPTH: usize = 8;
 
         let Some(list) = self.lists.get(&item) else {
-            *found.entry(item).or_insert(0) += count.max(1);
+            add(item, count.max(1), state);
             return;
         };
         if depth >= MAX_DEPTH {
@@ -145,11 +171,11 @@ impl Stores {
             true => (count.clamp(1, 100), 1),
             false => (1, count.max(1)),
         };
-        let within: Vec<_> = list.entries.iter().filter(|e| e.0 <= level).collect();
-        let top = within.iter().map(|e| e.0).max().unwrap_or(0);
+        let within: Vec<_> = list.entries.iter().enumerate().filter(|(_, e)| e.0 <= level).collect();
+        let top = within.iter().map(|(_, e)| e.0).max().unwrap_or(0);
         let open: Vec<_> = within
             .into_iter()
-            .filter(|e| list.flags & (LootList::ALL_LEVELS | LootList::USE_ALL) != 0 || e.0 == top)
+            .filter(|(_, e)| list.flags & (LootList::ALL_LEVELS | LootList::USE_ALL) != 0 || e.0 == top)
             .collect();
         if open.is_empty() {
             return;
@@ -165,8 +191,9 @@ impl Stores {
                     &open[i..=i]
                 }
             };
-            for &&(_, item, n) in picked {
-                self.draw_into(item, n * each, level, depth + 1, draw, found);
+            for &(rank, &(_, item, n)) in picked {
+                let state = list.states.get(rank).copied().unwrap_or(1.0);
+                self.draw_into((item, n * each, state), level, depth + 1, draw, add);
             }
         }
     }
@@ -196,9 +223,38 @@ mod tests {
     }
 
     #[test]
+    fn each_lot_keeps_its_own_condition_through_nested_lists() {
+        let mut body = Vec::new();
+        let mut field = |tag: &[u8; 4], data: &[u8]| {
+            body.extend(tag);
+            body.extend((data.len() as u16).to_le_bytes());
+            body.extend(data);
+        };
+        field(b"LVLF", &[LootList::USE_ALL]);
+        for (level, state) in [(8, Some(0.9f32)), (1, Some(0.3)), (1, None), (1, Some(f32::NAN)), (1, Some(0.4))] {
+            field(b"LVLO", &[level, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0]);
+            if let Some(state) = state {
+                field(b"COED", &[0u8; 8].into_iter().chain(state.to_le_bytes()).collect::<Vec<_>>());
+            }
+        }
+        field(b"LVLO", &[]);
+        field(b"COED", &[0; 4]);
+        let mut stores = Stores::default();
+        stores.lists.insert(1, LootList::parse(&body));
+        stores.lists.entry(2).or_default().entries.push((1, 1, 2));
+        let mut lots = Vec::new();
+        let mut calls = 0;
+        let items = stores.fill_with(&[(2, 1)], 1, &mut || { calls += 1; 0 }, |id, n, state| lots.push((id, n, state)));
+        assert_eq!(items, BTreeMap::from([(7, 8)]));
+        assert_eq!(lots, [(7, 2, 0.3), (7, 2, 1.0), (7, 2, 1.0), (7, 2, 0.4)]);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
     fn a_loot_list_obeys_its_level_its_flags_and_its_chance() {
         let list = |entries: &[(u16, u32, i32)], chance_none, flags| LootList {
             entries: entries.to_vec(),
+            states: Vec::new(),
             chance_none,
             chance_global: 0,
             flags,
