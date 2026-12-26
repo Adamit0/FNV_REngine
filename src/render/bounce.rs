@@ -570,6 +570,9 @@ impl Bounce {
         self.field = None;
         self.stage = None;
         self.asked = None;
+        // La prochaine scène peut attribuer le même numéro à une autre pièce.
+        self.glass = (0, Vec::new());
+        self.star = None;
     }
 
     pub(super) fn write(&self, uniform: &mut FrameUniform, place: u16) {
@@ -911,6 +914,25 @@ mod tests {
         assert!(light(0.0) < 0.6 * light(1500.0), "{} contre {}", light(0.0), light(1500.0));
         assert!(light(0.0) > 0.15 * light(1500.0), "jamais noir : {}", light(0.0));
         assert!(light(700.0) > light(0.0));
+    }
+
+    #[test]
+    #[ignore = "nécessite un adaptateur graphique, même logiciel"]
+    fn a_room_number_can_be_reused_with_different_windows() {
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+        let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut light = Bounce::new(&device);
+        light.glass = (1, vec![Pane {
+            centre: [0.; 3],
+            normal: [1., 0., 0.],
+            side: [0., 1., 0.],
+            half: [40., 60.],
+        }]);
+        light.star = Some(([-1., 0., 0.], [1.; 3]));
+        light.forget();
+        assert_ne!(light.glass.0, 1, "la nouvelle pièce 1 doit refaire son masque");
+        assert!(light.glass.1.is_empty());
+        assert!(light.star.is_none());
     }
 
     /// Une pièce fermée, percée à l'ouest : le soleil n'y pose qu'une tache, là où la vitre le dit, et
