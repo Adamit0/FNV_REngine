@@ -596,7 +596,7 @@ OPTIONS
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
   --menu affichage         régler la synchronisation, la cadence et la résolution 3D
-  --menu jouabilite        régler les animations
+  --menu jouabilite        régler les animations et le démembrement
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
   --menu notes            avec --play, lire les notes du Pip-Boy (molette ou Page haut/bas)
@@ -2287,6 +2287,7 @@ impl App {
     /// Le monde est prêt et le renderer revenu : la partie commence, ou reprend.
     fn enter_world(&mut self, loaded: (Player, Scene), visible: bool) {
         (self.player, self.scene) = loaded;
+        self.scene.machine.set_dismemberment(self.menu.options.display.current.dismemberment);
         self.script_notices = game::hud::Notices::default();
         self.world_loaded = true;
         (self.playback, self.focus) = (None, None);

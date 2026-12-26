@@ -114,6 +114,24 @@ impl Scale {
     }
 }
 
+/// Pour les prochains coups seulement. La partie garde la trace des membres
+/// déjà perdus, tandis que la préférence reste celle du joueur.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dismemberment {
+    Off,
+    #[default]
+    ByWeapon,
+    AllWeapons,
+}
+
+impl Dismemberment {
+    const MODES: [Self; 3] = [Self::Off, Self::ByWeapon, Self::AllWeapons];
+
+    pub fn adjust(&mut self, direction: Option<i32>) {
+        *self = Self::MODES[step(&[0, 1, 2], *self as u32, direction) as usize];
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Display {
     pub vsync: bool,
@@ -137,6 +155,7 @@ pub struct Display {
     pub body_motion: u8,
     pub hit_motion: u8,
     pub feet: bool,
+    pub dismemberment: Dismemberment,
     /// L'herbe : celle du jeu, fournie ou dense, qui est le choix par défaut. Voir `render::world::grass`.
     pub grass: u8,
     /// Le lancer de rayons : rien, les ombres, puis les reflets, puis la lumière indirecte. Éteint par
@@ -155,7 +174,7 @@ pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, grass: 2, rays: 0, clouds: true, relief: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, dismemberment: Dismemberment::default(), grass: 2, rays: 0, clouds: true, relief: true }
     }
 }
 
@@ -202,6 +221,7 @@ impl Display {
 
     /// Reprend d'un autre jeu de réglages ceux de la page « Jouabilité ».
     pub fn take_gameplay(&mut self, from: Self) {
+        self.dismemberment = from.dismemberment;
         (self.lively, self.weapon_motion, self.body_motion, self.hit_motion, self.feet) =
             (from.lively, from.weapon_motion, from.body_motion, from.hit_motion, from.feet);
     }
@@ -308,6 +328,11 @@ impl Settings for Display {
             Some("0") if value.scale.upscaler == Upscaler::Fsr1 => value.scale.upscaler = Upscaler::Plain,
             _ => {}
         }
+        if let Some(n) = ini.get(Self::SECTION, "iDismemberment").and_then(|s| s.parse::<usize>().ok())
+            && let Some(&mode) = Dismemberment::MODES.get(n)
+        {
+            value.dismemberment = mode;
+        }
         // Si les deux sont demandés, FSR 3 l'emporte.
         match ini.get(Self::SECTION, "bFSR3") {
             Some("1") => value.scale.upscaler = Upscaler::Fsr3,
@@ -338,6 +363,7 @@ impl Settings for Display {
             ("iBodyMotion", self.body_motion.to_string()),
             ("iHitReaction", self.hit_motion.to_string()),
             ("bFootPlacement", u8::from(self.feet).to_string()),
+            ("iDismemberment", (self.dismemberment as u8).to_string()),
             ("iGrassDetail", self.grass.to_string()),
             ("iRayTracing", self.rays.to_string()),
             ("bVolumetricClouds", u8::from(self.clouds).to_string()),
@@ -372,6 +398,19 @@ mod tests {
             assert_eq!(personal(&updated("", d), base), d);
         }
         assert_eq!(personal("[Display]\nbVolumetricClouds=2", base), base);
+    }
+
+    #[test]
+    fn dismemberment_is_a_preference_and_old_profiles_keep_weapon_rules() {
+        let base = Display::default();
+        assert_eq!(base.dismemberment, Dismemberment::ByWeapon);
+        for mode in Dismemberment::MODES {
+            let display = Display { dismemberment: mode, ..base };
+            assert_eq!(personal(&updated("", display), base), display);
+            for invalid in ["", "-1", "3", "x"] {
+                assert_eq!(personal(&format!("[Display]\niDismemberment={invalid}"), display), display);
+            }
+        }
     }
 
     #[test]
