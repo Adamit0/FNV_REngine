@@ -2071,9 +2071,9 @@ impl EsmContents {
             self.interiors.insert(world.form_id, place);
         }
         for (list, actors) in [(&mut self.references, false), (&mut self.actor_refs, true)] {
-            let (moved, kept) = std::mem::take(list).into_iter().partition(|r| reached.contains(&r.worldspace));
-            *list = kept;
-            for reference in moved {
+            // Garder les objets du dehors dans leur tableau. Les autres rejoignent
+            // directement leur lieu, dans l'ordre du fichier, sans liste intermédiaire.
+            for reference in list.extract_if(.., |r| reached.contains(&r.worldspace)) {
                 let place = self.interiors.get_mut(&reference.worldspace).expect("rangé juste au-dessus");
                 if actors { place.actors.push(reference) } else { place.references.push(reference) }
             }
@@ -2083,6 +2083,9 @@ impl EsmContents {
         self.plan_summons(main);
         self.plan_wrecks(main);
         self.plan_renewal(main);
+        // Les repères et les épaves sont en place. Rendre l'espace des autres mondes.
+        self.references.shrink_to_fit();
+        self.actor_refs.shrink_to_fit();
         for land in Arc::make_mut(&mut self.territories).values_mut() {
             land.settle(main);
         }
@@ -5685,6 +5688,27 @@ mod tests {
         note_moves("Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64", &mut moves);
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(moves, [pair("benny", "topsmarker"), pair("player", "fort")].into());
+    }
+
+    #[test]
+    fn moving_places_out_keeps_both_objects_and_actors_in_file_order() {
+        let mut file = Vec::new();
+        let (main, other) = (1, 0x01000801);
+        push_record(&mut file, b"WRLD", main, 0, &[]);
+        push_record(&mut file, b"WRLD", other, 0, &[]);
+        for (world, id) in [(main, 10), (other, 20), (main, 30), (other, 40)] {
+            let mut group = Vec::new();
+            push_record(&mut group, b"REFR", id, 0, &refr_body(2, [0.; 3], None));
+            push_record(&mut group, b"ACHR", id + 1, 0, &refr_body(3, [0.; 3], None));
+            push_group(&mut file, GRUP_WORLD_CHILDREN, world, &group);
+        }
+        let mut esm = parse_groups(&file, None);
+        esm.open_worlds(main);
+        let ids = |list: &[Reference]| list.iter().map(|r| r.form_id).collect::<Vec<_>>();
+        assert_eq!(ids(&esm.references), [10, 30]);
+        assert_eq!(ids(&esm.actor_refs), [11, 31]);
+        assert_eq!(ids(&esm.interiors[&other].references), [20, 40]);
+        assert_eq!(ids(&esm.interiors[&other].actors), [21, 41]);
     }
 
     #[test]
