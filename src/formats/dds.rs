@@ -217,15 +217,30 @@ impl DdsImage {
             return false;
         }
         let Some((_, _, blocks)) = self.mip(0) else { return false };
-        let (mut full, mut between, mut all) = (0usize, 0usize, 0usize);
-        for block in blocks.chunks_exact(16) {
+        let blocks = blocks.chunks_exact(16);
+        let total = blocks.len() * 16;
+        let (mut not_full, mut between) = (0, 0);
+        for block in blocks {
+            // En DXT3, tous les alphas peuvent être au maximum. En DXT5,
+            // seize indices nuls reprennent la première borne. Avec deux
+            // bornes opaques, seule la palette décroissante exclut le zéro.
+            let opaque = match self.format {
+                DdsFormat::Bc2 => block[..8] == [255; 8],
+                _ => block[0] >= 230 && (block[2..8] == [0; 6] || (block[0] > block[1] && block[1] >= 230)),
+            };
+            if opaque {
+                continue;
+            }
             for alpha in block_alpha(self.format, block) {
-                full += usize::from(alpha >= 230);
+                not_full += usize::from(alpha < 230);
                 between += usize::from((26..230).contains(&alpha));
-                all += 1;
+            }
+            // Même une fin entièrement opaque ne rattraperait plus ces pixels.
+            if not_full > total / 10 || between > total / 33 {
+                return false;
             }
         }
-        all > 0 && full * 10 >= all * 9 && between * 33 <= all
+        total > 0
     }
 
     pub fn is_cube(&self) -> bool {
@@ -614,6 +629,39 @@ mod tests {
         assert!(!image(0, 4), "6 % de texels à demi transparents");
         assert!(!image(16, 0), "un quart de trous : le jeu a voulu autre chose");
         assert_eq!(block_alpha(DdsFormat::Bc3, &[255, 0, 0b10_001_000, 0, 0, 0, 0, 0])[..3], [255, 0, 218]);
+    }
+
+    #[test]
+    fn the_last_block_can_put_a_sheet_over_either_limit() {
+        for format in [DdsFormat::Bc2, DdsFormat::Bc3] {
+            let pierced = |holes, glass| {
+                let mut bytes = Vec::new();
+                for i in (0..330).rev() {
+                    let alpha = if i < glass { 136 } else if i < holes + glass { 0 } else { 255 };
+                    let mut block = [0; 16];
+                    if format == DdsFormat::Bc2 {
+                        block[..8].fill(alpha);
+                    } else {
+                        block[0] = alpha;
+                    }
+                    bytes.extend(block);
+                }
+                DdsImage::from_levels(format, vec![(132, 40, bytes)], true).is_pierced()
+            };
+            assert!(pierced(23, 10));
+            assert!(!pierced(24, 10));
+            assert!(!pierced(22, 11));
+        }
+    }
+
+    #[test]
+    fn equal_dxt5_endpoints_can_still_hide_a_hole() {
+        // Deux bornes à 255 et partout le code 6, transparent dans cette palette.
+        let alpha = (0..16).fold(0xffffu64, |bits, i| bits | (6 << (16 + 3 * i)));
+        let mut block = vec![0; 16];
+        block[..8].copy_from_slice(&alpha.to_le_bytes());
+        let image = DdsImage::from_levels(DdsFormat::Bc3, vec![(4, 4, block)], true);
+        assert!(!image.is_pierced());
     }
 
     #[test]
