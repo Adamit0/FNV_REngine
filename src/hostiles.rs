@@ -759,10 +759,13 @@ fn attack_of(
         true => DEFAULT_RANGE,
         false => MELEE_REACH,
     };
+    // Comme pour le joueur, le plugin donne les dégâts de toute la décharge.
+    // Les plombs manqués ne reportent pas leur part sur ceux qui touchent.
+    let projectiles = weapon.projectiles.max(1);
     Attack {
         weapon: form,
-        damage: weapon.damage.max(1.0),
-        projectiles: weapon.projectiles.max(1),
+        damage: weapon.damage.max(1.0) / projectiles as f32,
+        projectiles,
         reach,
         near: if ranged { (weapon.min_range * style.range.0).min(reach * 0.5) } else { 0.0 },
         style,
@@ -857,6 +860,22 @@ mod tests {
         assert_eq!(armed(Change { off: vec![0x31], ..Default::default() }), 0x30);
         assert_eq!(armed(Change { bare: true, ..Default::default() }), 0);
         assert_eq!(armed(Change { bare: true, given: vec![0x31], ..Default::default() }), 0x31);
+    }
+
+    #[test]
+    fn a_shooter_shares_the_shell_between_pellets_before_armour() {
+        let mut data = EsmContents::default();
+        data.bases.insert(0x10, 0x20);
+        data.actors.insert(0x20, Actor { inventory: vec![0x31], ..Default::default() });
+        for (damage, projectiles) in [(70.0, 7), (45.0, 7), (18.0, 1), (10.0, 0)] {
+            data.weapons.insert(0x31, Weapon { anim_type: 5, damage, projectiles, ..Default::default() });
+            let attack = attack_of(&data, 0x10, None, None, |_| false, |_| true);
+            assert_eq!(attack.projectiles, projectiles.max(1));
+            assert!((attack.damage * attack.projectiles as f32 - damage).abs() < 1e-4);
+            if damage == 70.0 {
+                assert_eq!(attack.damage * 3., 30., "trois plombs touchent sur sept");
+            }
+        }
     }
 
     #[test]

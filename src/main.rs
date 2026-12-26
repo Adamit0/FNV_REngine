@@ -2569,12 +2569,9 @@ impl App {
                 self.apply_script_effects();
             }
             Cmd::Demembrer(form, kind, burst) => {
-                if !self.scene.machine.is_dead(form) {
-                    self.scene.machine.slay(form);
-                    self.apply_script_effects();
-                }
-                if !self.tear_off(form, kind, burst) {
-                    self.console.print(format!("{form:08X} n'a pas de membre {kind}."));
+                match self.tear_off(form, kind, burst) {
+                    Ok(()) => self.apply_script_effects(),
+                    Err(message) => self.console.print(message),
                 }
             }
             Cmd::Membre(code, value) => {

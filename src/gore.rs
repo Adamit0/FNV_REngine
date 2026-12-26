@@ -120,28 +120,38 @@ impl App {
         self.scene.machine.maim(who, parts, part, weapon);
     }
 
+    /// Les scripts peuvent retirer un corps avant que la scène ait eu le temps de le cacher.
+    pub(crate) fn corpse_visible(&self, who: u32) -> bool {
+        let machine = &self.scene.machine;
+        !self.hidden.contains(&who) && machine.is_present(who) && machine.is_at(who, self.scene.here) && !machine.is_veiled(who)
+    }
+
     /// Un coup sur un mort. `known` : le membre touché, si l'appelant le connaît ; sinon, celui que le
     /// regard rencontre sur le corps tombé.
     pub(crate) fn desecrate(&mut self, who: u32, eye: V3, way: V3, known: Option<&Part>, weapon: u32, force: f32) {
+        if !self.corpse_visible(who) {
+            return;
+        }
         let contents = self.scene.contents.clone();
         let parts = parts_of(&self.scene, who).to_vec();
-        let struck = self.scene.cast_seen().and_then(|cast| {
-            let (_, _, bone) = cast.corpse_struck(eye, way, 20_000.0).filter(|(other, ..)| *other == who)?;
-            cast.limb_of(who, bone?, &parts)
-        });
-        let Some(part) = struck.or(known) else { return };
-        self.scene.machine.desecrate(who, &parts, part, weapon, force);
-        let damage = contents.weapons.get(&weapon).map_or(8.0, |w| w.damage) * force;
-        let far = self.scene.cast_seen().and_then(|cast| cast.corpse_struck(eye, way, 20_000.0)).map(|(_, far, _)| far);
-        if let Some(far) = far {
+        let cast = self.scene.cast_seen();
+        let hit = cast.and_then(|cast| cast.corpse_struck(eye, way, 20_000.0, |form| form == who));
+        let struck = hit.and_then(|(_, _, bone)| cast?.limb_of(who, bone, &parts));
+        if let Some(part) = struck.or(known) {
+            self.scene.machine.desecrate(who, &parts, part, weapon, force);
+        }
+        // Une créature sans fiche de membre reçoit tout de même le choc, au point touché sur
+        // sa propre poupée. Un autre corps sur la trajectoire n'en donne jamais la distance.
+        if let Some((_, far, _)) = hit {
+            let damage = contents.weapons.get(&weapon).map_or(8.0, |w| w.damage) * force;
             self.shove(who, std::array::from_fn(|k| eye[k] + way[k] * far), way, weapon, damage);
         }
     }
 
-    /// La console : arrache un membre à un mort.
-    pub(crate) fn tear_off(&mut self, who: u32, kind: u8, burst: bool) -> bool {
+    /// La console : la machine vérifie la cible et le membre avant le coup fatal.
+    pub(crate) fn tear_off(&mut self, who: u32, kind: u8, burst: bool) -> Result<(), String> {
         let parts = parts_of(&self.scene, who).to_vec();
-        self.scene.machine.tear(who, &parts, kind, burst)
+        self.scene.machine.tear(who, self.scene.here, &parts, kind, burst)
     }
 
     /// Le sang d'un coup qui n'arrache rien : `way` est la direction du coup.
@@ -366,5 +376,18 @@ mod tests {
         assert_eq!(Flesh::of(crate::formats::esm::impact::FLESH), Flesh::Blood);
         assert_eq!(Flesh::of(9), Flesh::Machine);
         assert_eq!(Flesh::of(10), Flesh::Ichor);
+    }
+
+    #[test]
+    fn a_corpse_can_be_removed_by_the_scene_or_by_a_script() {
+        let mut app = App::new(crate::Options::default());
+        let who = 0x1234;
+        assert!(app.corpse_visible(who));
+        app.hidden.insert(who);
+        assert!(!app.corpse_visible(who));
+        app.hidden.remove(&who);
+        assert!(app.corpse_visible(who));
+        app.scene.machine.register_object(who, false);
+        assert!(!app.corpse_visible(who));
     }
 }

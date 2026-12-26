@@ -104,7 +104,13 @@ impl App {
         for (form, feet) in self.residents() {
             let point = nearest(feet, heart);
             let strength = share(length(sub(point, heart)), blast.radius);
-            if strength <= 0.0 || self.hidden.contains(&form) || !self.scene.machine.is_present(form)
+            // Le rayon ne vaut que pour le souffle. Certains projectiles infligent
+            // tous leurs dégâts au choc, avec une explosion seulement visuelle.
+            let direct = form == struck && weapon != 0 && {
+                let sag = self.scene.cast_seen().map_or(0.0, |cast| cast.sag(form));
+                crate::arms::still_hit([feet[0], feet[1], feet[2] - sag], at)
+            };
+            if (!direct && strength <= 0.0) || !self.corpse_visible(form)
                 || !blast.through && !self.in_sight(heart, raise(feet)) && !self.in_sight(heart, point)
             {
                 continue;
@@ -113,21 +119,28 @@ impl App {
             let far = length(way).max(1.0);
             let force = blast.force * strength * PUSH;
             let push = way.map(|v| v / far * force);
-            let alive = self.scene.machine.can_target(form);
-            if alive && struck == form && weapon != 0 {
-                match by == player {
-                    true => _ = self.scene.machine.hit(form, by, weapon),
-                    false => {
-                        let direct = data.weapons.get(&weapon).map_or(0.0, |w| w.damage);
-                        self.scene.machine.strike(form, by, weapon, direct);
-                    }
+            let impact = if direct && self.scene.machine.can_target(form) {
+                if by == player {
+                    self.scene.machine.hit(form, by, weapon)
+                } else {
+                    let damage = data.weapons.get(&weapon).map_or(0.0, |w| w.damage);
+                    self.scene.machine.strike(form, by, weapon, damage)
                 }
+            } else {
+                0.0
+            };
+            // Une seule décision, sur le coup fatal. Ne pas envoyer un deuxième OnHit
+            // si le projectile a tué la cible avant l'arrivée du souffle.
+            if impact > 0.0 && self.scene.machine.is_dead(form) {
+                self.blow_apart(form, at, weapon);
+            } else if strength > 0.0 && blast.damage > 0.0 && self.scene.machine.can_target(form)
+                && self.scene.machine.strike(form, by, weapon, blast.damage * strength) > 0.0
+                && self.scene.machine.is_dead(form)
+            {
+                self.blow_apart(form, point, weapon);
             }
-            if alive && blast.damage > 0.0 {
-                self.scene.machine.strike(form, by, weapon, blast.damage * strength);
-                if self.scene.machine.is_dead(form) {
-                    self.blow_apart(form, point, weapon);
-                }
+            if strength <= 0.0 {
+                continue;
             }
             if let Some(cast) = self.scene.cast_here() {
                 cast.shove(form, point, push);
