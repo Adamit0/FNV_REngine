@@ -218,11 +218,12 @@ impl Machine {
             }
             Func::AddItemHealthPercent => {
                 let (item, count) = (form(0), num(1).max(0.0) as i32);
-                self.call_things(Func::AddItem, on, values, raw);
                 let state = num(2).clamp(0.01, 1.0);
-                match on == self.player_form {
-                    true => self.receive(item, count, |_| state),
-                    false => self.leave_in(on, item, vec![state; count.min(100) as usize]),
+                if on == self.player_form {
+                    self.script_gift(item, count, Some(state));
+                } else {
+                    self.call_things(Func::AddItem, on, values, raw);
+                    self.leave_in(on, item, vec![state; count.min(100) as usize]);
                 }
             }
             Func::RemoveAllTypedItems => self.take_kind(on, form(0), num(3) as u32, form(4)),
