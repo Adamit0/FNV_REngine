@@ -445,7 +445,21 @@ fn write_table(device: &wgpu::Device, queue: &wgpu::Queue, table: &mut wgpu::Buf
     grown
 }
 
+/// La lumière indirecte éteinte laisse les ombres et les reflets actifs.
+/// Le niveau demandé reste en mémoire pour le prochain changement.
+fn active_level(level: u8, ready: bool, bounce: bool) -> u8 {
+    match (ready, bounce) {
+        (false, _) => 0,
+        (true, false) => level.min(MOST - 1),
+        (true, true) => level,
+    }
+}
+
 impl Renderer {
+    pub(super) fn active_rays(&self) -> u8 {
+        active_level(self.tracer.level, self.tracer.ready(), self.bounce.enabled)
+    }
+
     pub fn rays_available(&self) -> bool {
         available(&self.device)
     }
@@ -808,6 +822,17 @@ mod tests {
         let mut shelf = Shelf::default();
         assert_eq!([10, 20, 10, 30, 20].map(|key| shelf.rank(key, 2, || key)), [0, 1, 0, 0, 1]);
         assert_eq!(shelf.items, [10, 20]);
+    }
+
+    #[test]
+    fn disabling_indirect_light_skips_gathering_but_keeps_shadows_and_reflections() {
+        for (chosen, without) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
+            assert_eq!(active_level(chosen, true, false), without);
+            assert_eq!(active_level(chosen, true, true), chosen);
+            for enabled in [false, true] {
+                assert_eq!(active_level(chosen, false, enabled), 0);
+            }
+        }
     }
 
     /// Le shader relit la table par mots de quatre octets.

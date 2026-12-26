@@ -44,6 +44,7 @@ pub(super) struct Combat {
     pub(super) blow: f32,
     /// L'atout « Carnage sanglant ».
     pub(super) bloody: u32,
+    pub(super) dismemberment: crate::game::display::Dismemberment,
     /// Ce que chaque faction pense des autres, d'après le plugin ; voir `Machine::regard`.
     pub(super) reactions: HashMap<(u32, u32), u32>,
     endurance_mult: f32,
@@ -77,6 +78,7 @@ impl Combat {
             player_max: 0.,
             damage: esm.weapons.iter().map(|(&id, w)| (id, Damage::of(w))).collect(),
             blow: 0.,
+            dismemberment: Default::default(),
             bloody: esm.forms_by_name.get("bloodymess").copied().unwrap_or(0),
             reactions: esm.faction_reactions.clone(),
             endurance_mult: esm.setting("fAVDNPCHealthEnduranceMult", 5.),

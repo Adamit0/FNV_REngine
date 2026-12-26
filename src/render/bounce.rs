@@ -748,7 +748,7 @@ impl Renderer {
             self.bounce.receive(&self.queue, true);
             if self.bounce.busy {
                 // Le fil n'est plus là : l'ambiance du jeu suffira.
-                self.bounce.enabled = false;
+                self.set_bounce(false);
             }
         }
     }
@@ -790,6 +790,10 @@ impl Renderer {
     }
 
     pub fn set_bounce(&mut self, on: bool) {
+        if self.bounce.enabled != on && self.gatherer.is_some() {
+            // Ne pas accumuler sur une image datant d'avant la coupure.
+            self.temporal.restart();
+        }
         self.bounce.enabled = on;
     }
 

@@ -1,7 +1,8 @@
 //! Entrées de StartMenu. Les options ont la priorité sur les raccourcis de pause, et chacune
 //! s'applique dès qu'on la change, partie en cours comprise.
 
-use crate::game::menu::options::{HighRes, Input, Order};
+use crate::game::display::Effects;
+use crate::game::menu::options::{HighRes, Input, Order, Section};
 use crate::hires::{self, Install};
 use crate::render::quality;
 use crate::{App, KeyCode, Screen};
@@ -10,6 +11,83 @@ use std::time::{Duration, Instant};
 /// Le temps de parcourir les choix d'un réglage aux flèches : on ne relit le monde que pour celui
 /// sur lequel le joueur s'arrête.
 const SETTLE: Duration = Duration::from_millis(300);
+
+pub(crate) enum GraphicsChange {
+    Start,
+    Preset,
+    Restore(Section),
+    Adjust(Effects),
+}
+
+impl crate::Options {
+    /// Au lancement les arguments explicites ont priorité sur les préférences.
+    /// Ensuite, ne toucher qu'aux effets modifiés. Un changement de peau ne doit pas,
+    /// par exemple, effacer une exposition réglée dans la console.
+    pub(crate) fn apply_graphics(&mut self, r: &mut crate::render::Renderer, change: GraphicsChange, now: Effects) {
+        let start = matches!(change, GraphicsChange::Start);
+        let was = match change {
+            GraphicsChange::Adjust(previous) => previous,
+            _ => now,
+        };
+        let reset = |page| match change {
+            GraphicsChange::Restore(open) => open == Section::Display || open == page,
+            GraphicsChange::Adjust(_) => false,
+            _ => true,
+        };
+        let light = reset(Section::Light);
+        let image = reset(Section::Image);
+        let exposure_changed = (image && !matches!(change, GraphicsChange::Preset)) || was.exposure != now.exposure;
+        let percent = |n: u16| f32::from(n) / 100.0;
+        if light || was.shadows != now.shadows {
+            if !start {
+                self.shadows = None;
+            }
+            r.set_sun_shadows(self.shadows.unwrap_or(now.shadows));
+        }
+        if light || was.lamps != now.lamps {
+            r.set_lamp_shadows(now.lamps && !(start && self.shadows == Some(0)));
+        }
+        if light || was.ao != now.ao {
+            let strength = self.ao.take().unwrap_or_else(|| percent(now.ao));
+            let debug = if start { self.ao_debug } else { r.ambient_occlusion().1 };
+            r.set_ambient_occlusion(strength, debug);
+        }
+        if exposure_changed || image || was.bloom != now.bloom {
+            let (mut exposure, mut bloom) = r.tonemap();
+            if exposure_changed {
+                exposure = self.expo.take().unwrap_or_else(|| percent(now.exposure));
+            }
+            if image || was.bloom != now.bloom {
+                bloom = self.bloom.take().unwrap_or_else(|| percent(now.bloom));
+            }
+            r.set_tonemap(exposure, bloom);
+        }
+        if reset(Section::Distance) || was.wind != now.wind {
+            r.set_wind(self.vent.take().unwrap_or_else(|| percent(now.wind)));
+        }
+        if reset(Section::Distance) || was.sky != now.sky {
+            r.sky_mode = self.sky_mode.take().unwrap_or(now.sky);
+        }
+        if reset(Section::Detail) || was.skin != now.skin {
+            r.skin_quality = now.skin;
+        }
+        if light || was.air != now.air {
+            r.set_air(now.air);
+        }
+        if light || was.bounce != now.bounce {
+            r.set_bounce(now.bounce);
+        }
+        if light || was.reflections != now.reflections {
+            r.reflections = now.reflections;
+        }
+        if reset(Section::Detail) || was.normals != now.normals {
+            r.normal_maps = now.normals;
+        }
+        if reset(Section::Detail) || was.materials != now.materials {
+            r.materials = now.materials;
+        }
+    }
+}
 
 impl App {
     /// Même accès aux rubriques par `--menu`, en fenêtre et en capture.
@@ -72,22 +150,28 @@ impl App {
         let mouse = options.controls.current;
         let display = options.display.current;
         let editing = options.editing();
+        let preset = options.choosing_preset() && matches!(input, Input::Select | Input::Adjust(_));
+        let restore = options.graphics_defaults(input);
         options.input(input);
         let changed = options.volumes.current != previous;
         if changed {
             self.audio.set_levels(options.volumes.current);
         }
-        if options.display.current != display {
+        if restore.is_some() || options.display.current != display {
+            self.scene.machine.set_dismemberment(options.display.current.dismemberment);
             // La ligne de commande valait pour le lancement, le menu a le dernier mot.
-            if options.display.current.models != display.models {
+            if preset || matches!(restore, Some(Section::Display | Section::Detail)) || options.display.current.models != display.models {
                 self.opts.models = None;
             }
             self.chosen_at = Some(Instant::now());
             if let Some(renderer) = self.renderer.as_mut() {
-                if !renderer.rays_available() {
-                    options.display.current.rays = 0;
-                }
                 renderer.set_display(options.display.current);
+                let change = match restore {
+                    Some(page) => GraphicsChange::Restore(page),
+                    None if preset => GraphicsChange::Preset,
+                    None => GraphicsChange::Adjust(display.effects),
+                };
+                self.opts.apply_graphics(renderer, change, options.display.current.effects);
             }
         }
         if changed || options.controls.current != mouse || options.display.current != display {
