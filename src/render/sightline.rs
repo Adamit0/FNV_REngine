@@ -89,10 +89,18 @@ impl Sight {
             depth -= 1;
             let node = &self.nodes[stack[depth] as usize];
             let (mut enter, mut leave) = (from, best.map_or(f32::MAX, |b| b.0));
+            // Le signe du rayon donne l'ordre des deux plans de chaque axe.
+            // Un contact au bord de la boîte doit encore atteindre les faces.
             for a in 0..3 {
-                let (t, u) = ((node.low[a] - origin[a]) * inverse[a], (node.high[a] - origin[a]) * inverse[a]);
-                enter = enter.max(t.min(u));
-                leave = leave.min(t.max(u));
+                let (lo, hi) = if inverse[a] < 0.0 {
+                    (node.high[a], node.low[a])
+                } else {
+                    (node.low[a], node.high[a])
+                };
+                let near = (lo - origin[a]) * inverse[a];
+                let far = (hi - origin[a]) * inverse[a];
+                if near > enter { enter = near; }
+                if far < leave { leave = far; }
             }
             if enter > leave {
                 continue;
@@ -322,28 +330,41 @@ const GLANCES: [(f32, f32); 12] = [
 /// Range `faces[start..end]` sous un nœud, et rend son numéro.
 fn split(faces: &mut [Face], start: usize, end: usize, nodes: &mut Vec<Node>) -> u32 {
     let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let id = nodes.len() as u32;
+    if end - start <= 6 {
+        // Les sommets ne servent qu'ici. Chaque étage au-dessus hérite
+        // des deux boîtes de ses enfants sans relire tous leurs triangles.
+        for face in &faces[start..end] {
+            for a in 0..3 {
+                for p in [0.0, face.edges[0][a], face.edges[1][a]] {
+                    low[a] = low[a].min(face.corner[a] + p);
+                    high[a] = high[a].max(face.corner[a] + p);
+                }
+            }
+        }
+        nodes.push(Node { low, high, first: start as u32, second: 0, count: (end - start) as u32 });
+        return id;
+    }
     let middle = |f: &Face, a: usize| f.corner[a] + (f.edges[0][a] + f.edges[1][a]) / 3.0;
     let (mut near, mut far) = (low, high);
     for face in &faces[start..end] {
         for a in 0..3 {
-            for p in [0.0, face.edges[0][a], face.edges[1][a]] {
-                low[a] = low[a].min(face.corner[a] + p);
-                high[a] = high[a].max(face.corner[a] + p);
-            }
             near[a] = near[a].min(middle(face, a));
             far[a] = far[a].max(middle(face, a));
         }
     }
-    let id = nodes.len() as u32;
-    nodes.push(Node { low, high, first: start as u32, second: 0, count: (end - start) as u32 });
-    if end - start > 6 {
-        let axis = (0..3).max_by(|&a, &b| (far[a] - near[a]).total_cmp(&(far[b] - near[b]))).unwrap_or(0);
-        let half = (end - start) / 2;
-        faces[start..end].select_nth_unstable_by(half, |a, b| middle(a, axis).total_cmp(&middle(b, axis)));
-        let first = split(faces, start, start + half, nodes);
-        let second = split(faces, start + half, end, nodes);
-        nodes[id as usize] = Node { low, high, first, second, count: 0 };
+    let axis = (0..3).max_by(|&a, &b| (far[a] - near[a]).total_cmp(&(far[b] - near[b]))).unwrap_or(0);
+    let half = (end - start) / 2;
+    faces[start..end].select_nth_unstable_by(half, |a, b| middle(a, axis).total_cmp(&middle(b, axis)));
+    nodes.push(Node { low, high, first: 0, second: 0, count: 0 });
+    let first = split(faces, start, start + half, nodes);
+    let second = split(faces, start + half, end, nodes);
+    let (left, right) = (&nodes[first as usize], &nodes[second as usize]);
+    for a in 0..3 {
+        low[a] = left.low[a].min(right.low[a]);
+        high[a] = left.high[a].max(right.high[a]);
     }
+    nodes[id as usize] = Node { low, high, first, second, count: 0 };
     id
 }
 
@@ -380,6 +401,27 @@ mod tests {
         let at = |dx: f32, z: f32| [x + dx, 0.0, z];
         let quad = [at(-50.0, 60.0), at(50.0, 60.0), at(50.0, 160.0), at(-50.0, 160.0)];
         bays(&[[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]]).0
+    }
+
+    #[test]
+    fn the_nearest_face_and_its_orientation_survive_a_split_on_each_axis() {
+        // Vingt-trois faces réparties dans les deux moitiés de l'arbre.
+        // Les sommets débordent nettement la boîte de leurs centres.
+        for axis in 0..3 {
+            let turn = |mut p: [f32; 3]| { p.rotate_left(axis); p };
+            let walls = (-11..=11).map(|i| {
+                let z = i as f32;
+                ([turn([0., 0., z]), turn([4., 0., z]), turn([0., 4., z])], false)
+            }).collect();
+            let sight = Sight::new(walls, vec![]);
+            let down = turn([0., 0., -1.]);
+            let start = turn([0.5, 3., 20.]);
+            assert_eq!(sight.first(start, down, 0.), Some((9., true)));
+            assert_eq!(sight.first(start, down, 9.), Some((10., true)));
+            assert_eq!(sight.first(turn([0.5, 3., -20.]), turn([0., 0., 1.]), 0.), Some((9., false)));
+            assert_eq!(sight.first(turn([2., 1., 19.]), turn([-0.125, 0., -1.]), 0.), Some((8., true)));
+            assert_eq!(sight.first(turn([5., 1., 20.]), down, 0.), None);
+        }
     }
 
     #[test]
