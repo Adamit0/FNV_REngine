@@ -426,15 +426,15 @@ impl Renderer {
     fn order_textures(&mut self, contents: &Arc<EsmContents>) -> Option<Job<Repainted>> {
         let vfs = self.textures.source.clone()?;
         self.textures.near.restore(&mut self.groups);
+        let cached = self.textures.restart();
+        self.textures.rebind_parts(&mut self.groups);
         let supports_bc = self.textures.supports_bc();
         let mut near: HashMap<*const wgpu::BindGroup, f32> = HashMap::new();
         for group in self.groups.iter().filter(|g| g.location == self.here) {
             let d = near.entry(Arc::as_ptr(&group.texture)).or_insert(f32::INFINITY);
             *d = d.min(distance(group, self.camera.position));
         }
-        let mut keys: Vec<(f32, String)> = self
-            .textures
-            .restart()
+        let mut keys: Vec<(f32, String)> = cached
             .into_iter()
             .map(|(key, group)| (near.get(&Arc::as_ptr(&group)).copied().unwrap_or(f32::INFINITY), key))
             .collect();

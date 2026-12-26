@@ -456,6 +456,29 @@ fn sector(eye: [f32; 3]) -> [i32; 3] {
 }
 
 impl TextureManager {
+    /// Une tenue ou une arme peut encore porter sa version entière, distincte de celle du
+    /// décor. Garder sa clé comme pour les autres remplacements, jamais l'ancienne vue.
+    pub(super) fn retire_whole(&mut self) {
+        self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
+        for (key, old) in self.whole.drain() {
+            if Arc::strong_count(&old) > 1 {
+                self.near.offer(&key);
+                self.renewed.insert(address(&old), (Arc::downgrade(&old), key));
+            }
+        }
+    }
+
+    /// Rattacher aussi les pièces déjà en place. Les suivantes passent par fill_cast_slot.
+    pub(in crate::render) fn rebind_parts(&self, groups: &mut [DrawGroup]) {
+        if !self.renewed.is_empty() {
+            for group in groups {
+                if let Some(current) = self.current(&group.texture) {
+                    group.texture = self.near.shown(current);
+                }
+            }
+        }
+    }
+
     /// Avance les textures proches d'une image. `wait` : les captures et les mesures attendent que tout
     /// soit en place, une minute au plus.
     pub(in crate::render) fn poll_near(
@@ -475,7 +498,10 @@ impl TextureManager {
                 }
             }
             (self.side, self.near.dirty) = (self.next_side, true);
-            self.whole.clear();
+            if !self.whole.is_empty() {
+                self.retire_whole();
+                self.rebind_parts(groups);
+            }
             self.sweep();
         }
         // Rien à affiner quand toute la scène tient déjà à la taille choisie.
@@ -952,6 +978,31 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_first_seen_on_the_player_returns_to_original_too() {
+        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let key = "arme.dds";
+        manager.base = 1024;
+        manager.side = 4096;
+        manager.next_side = 1024;
+        manager.memory = 2 << 20; // Même fond 1K dans les deux sens.
+        let worn = manager.insert_whole(&device, &queue, key, fabric(255));
+        assert!(Arc::ptr_eq(&worn, &manager.get_whole(key).unwrap()));
+        assert!(!manager.stale());
+
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        let original = manager.get_whole(key).unwrap();
+        assert_eq!(manager.diffuse_views[&(key.to_owned(), 0)].texture().width(), 1024);
+        assert!(manager.current(&worn).is_some_and(|now| Arc::ptr_eq(&now, &original)));
+
+        // L'arme peut rester en main quand le joueur revient au réglage plus fin.
+        manager.next_side = 4096;
+        assert!(!manager.stale());
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert!(manager.get_whole(key).is_none());
+        assert!(manager.near.names.contains_key(&variant(key)));
+    }
+
+    #[test]
     fn a_full_mask_does_not_make_the_normal_from_the_same_path_full() {
         let Some((device, queue, mut manager, _send)) = loading() else { return };
         let levels = vec![(8, 16, vec![255; 512]), (4, 8, vec![255; 128])];
@@ -1035,6 +1086,54 @@ mod tests {
         manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
         assert!(!manager.near.live.contains_key(&key));
         assert_eq!(manager.near.wanted[&key], 2048);
+    }
+
+    // Une matière du décor aussi portée par le joueur. La ligne de 2048 texels suffit à
+    // produire deux groupes différents sans avoir à charger un personnage complet.
+    fn fabric(shade: u8) -> PreparedTexture {
+        let levels = vec![(2048, 2, vec![shade; 16384]), (1024, 1, vec![shade; 4096])];
+        PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8, levels, false))
+    }
+
+    #[test]
+    fn returning_to_original_rebinds_a_whole_texture_already_on_screen() {
+        use crate::render::{BlendMode, Layer, meshes};
+        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 4096;
+        manager.next_side = 1024;
+        let key = "veste.dds";
+        let base = manager.insert_ready(&device, &queue, key, fabric(255), super::super::Opacity::Solid);
+        let worn = manager.insert_whole(&device, &queue, key, fabric(255));
+        assert!(!manager.stale() && !Arc::ptr_eq(&base, &worn));
+
+        let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+        }));
+        let mut groups = [DrawGroup::blank(part(), part(), 3, 3, worn.clone(), BlendMode::Opaque, Layer::Cutout, 1)];
+        manager.poll_near(&device, &queue, &mut groups, [0.; 3], 1, false);
+        assert!(Arc::ptr_eq(&base, &groups[0].texture));
+        assert!(Arc::ptr_eq(&base, &manager.current(&worn).unwrap()));
+    }
+
+    #[test]
+    fn a_stowed_weapon_with_a_whole_texture_follows_pack_replacements() {
+        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 2048;
+        manager.next_side = 2048;
+        let key = "arme.dds";
+        let base = manager.insert_ready(&device, &queue, key, fabric(255), super::super::Opacity::Solid);
+        let stowed = manager.insert_whole(&device, &queue, key, fabric(255));
+        assert!(!Arc::ptr_eq(&base, &stowed));
+        for shade in [128, 64] {
+            manager.reread();
+            manager.restart();
+            let (_, fresh) = manager.renew(&device, &queue, key, fabric(shade), super::super::Opacity::Solid).unwrap();
+            assert!(manager.current(&stowed).is_some_and(|now| Arc::ptr_eq(&now, &fresh)));
+        }
+        manager.clear();
+        assert!(manager.current(&stowed).is_none());
     }
 
     #[test]

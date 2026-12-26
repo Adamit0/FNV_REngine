@@ -430,8 +430,8 @@ impl TextureManager {
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
         self.previous_count = self.scene_count();
         self.planned = Some(self.base_for(self.previous_count, self.next_side));
+        self.retire_whole();
         self.adopt_quality();
-        self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
         self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
     }
 
@@ -620,26 +620,41 @@ impl TextureManager {
 
     /// Range une matière à sa pleine taille, à côté de la version réduite que le décor garde.
     pub(super) fn insert_whole(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, mut prepared: PreparedTexture) -> Arc<wgpu::BindGroup> {
-        if !self.cache.contains_key(key) && !self.reduced(key) {
-            return self.insert(device, queue, key, prepared);
-        }
+        // Même si la première à l'afficher est une arme en main, c'est la taille de fond qui
+        // doit rester dans le cache commun. Sinon revenir à 1K y laisserait sa version 4K.
+        let (diffuse, normal) = material_paths(key);
+        let scenery = matches!(prepared, PreparedTexture::Dds(_))
+            && !diffuse.contains(':') && !is_interface(diffuse) && !is_distant(diffuse);
+        let read = normal.filter(|path| !self.normal_views.contains_key(*path) || self.reduced(path));
+        let relief = read.and_then(|path| {
+            let image = self.source.as_ref().and_then(|vfs| vfs.read_texture(path).ok())
+                .and_then(|bytes| prepare(bytes, self.supports_bc));
+            // Une seule lecture pour le fond et la version de près.
+            if !self.normal_views.contains_key(path) {
+                self.insert_normal(device, queue, path, image.as_ref(), scenery);
+            }
+            image
+        });
         adjust_coverage(key, &mut prepared);
         if !self.cache.contains_key(key) {
-            // Une autre matière a déjà apporté l'une de ses images, réduite.
-            let Some(group) = self.bind(device, queue, key, &prepared, false) else { return self.default.clone() };
+            let Some(group) = self.bind(device, queue, key, &prepared, scenery) else { return self.default.clone() };
+            if scenery {
+                self.near.offer(key);
+            }
             self.remember(key, &prepared, prepared.opacity(), &group);
+        }
+        if !self.reduced(key) {
+            return self.cache[key].clone();
         }
         let color = match &prepared {
             PreparedTexture::Dds(image) => stream::upload(device, queue, key, image, true, self.side),
             PreparedTexture::Rgba8 { .. } => None,
         };
-        let normal = material_paths(key).1
-            .and_then(|path| self.source.as_ref()?.read_texture(path).ok())
-            .and_then(|bytes| prepare(bytes, self.supports_bc))
-            .and_then(|image| match image {
-                PreparedTexture::Dds(image) => stream::upload(device, queue, key, &image, false, self.side),
-                PreparedTexture::Rgba8 { .. } => None,
-            });
+        let sharper = relief.filter(|_| normal.is_some_and(|path| self.reduced(path)));
+        let normal = sharper.and_then(|image| match image {
+            PreparedTexture::Dds(image) => stream::upload(device, queue, key, &image, false, self.side),
+            PreparedTexture::Rgba8 { .. } => None,
+        });
         let Some(color) = color else { return self.cache[key].clone() };
         let group = self.dress(device, key, &color, normal.as_ref());
         self.whole.insert(key.to_owned(), group.clone());
