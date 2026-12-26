@@ -4840,19 +4840,13 @@ impl Renderer {
 
     pub fn render_still(&mut self, width: u32, height: u32, preview: bool) -> Result<Vec<u8>, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
-        // Une vignette de sauvegarde se réduit de toute façon à l'œil : une image suffit, et la
-        // partie n'attend pas.
-        let still = self.temporal.enabled && width >= 640;
-        let phases = if still { self.temporal.still(self.scale.size(width, height).0, width) } else { 1 };
         self.outside_view(width, height, |r| {
-            // Monter FSR 3 pour une seule image coûterait plus que l'image elle-même.
-            let (scale, upscaling) = (r.scale, r.temporal.upscaling);
-            if !still {
-                (r.scale, r.temporal.upscaling) = (scale.without_memory(), false);
-            }
+            let settings = (r.scale, r.temporal.enabled, r.temporal.upscaling);
+            (r.scale, r.temporal.enabled, r.temporal.upscaling) = temporal::for_still(width, settings);
+            let phases = if r.temporal.enabled { r.temporal.still(r.scale.size(width, height).0, width) } else { 1 };
             let targets = r.make_targets(width, height);
             let result = r.capture(width, height, &targets, phases, preview);
-            (r.scale, r.temporal.upscaling) = (scale, upscaling);
+            (r.scale, r.temporal.enabled, r.temporal.upscaling) = settings;
             result
         })
     }
