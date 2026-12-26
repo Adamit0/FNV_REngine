@@ -929,7 +929,7 @@ impl App {
         }
         if let Some(r) = &mut self.renderer {
             r.enter(0, true);
-            r.set_shadows(self.opts.shadows);
+            r.refresh_sun_shadows();
         }
     }
 
