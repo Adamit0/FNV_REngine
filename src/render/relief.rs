@@ -38,14 +38,28 @@ pub(super) fn shader() -> String {
     )
 }
 
-/// Un corps, un vêtement ou une arme a ses creux dans son maillage, et sa texture découpée en
-/// morceaux ne supporte pas d'être glissée.
+/// Ne décaler que les surfaces qui s'y prêtent. La carte de normales reste
+/// éclairée dans tous les cas, même sans carte de profondeur.
 fn has_relief(path: &str) -> bool {
     const WITHOUT: [&str; 11] = [
         "characters", "armor", "clothes", "weapons", "creatures", "plants", "trees", "effects", "interface", "clutter\\food", "pipboy",
     ];
     let path = path.to_ascii_lowercase().replace('/', "\\");
-    !WITHOUT.iter().any(|part| path.contains(part))
+    if WITHOUT.iter().any(|part| path.contains(part)) {
+        return false;
+    }
+    // Sur un plancher ou une cloison, le décalage courbe les lignes droites
+    // et disjoint les panneaux. Les grottes rangées avec les bâtiments ont
+    // aussi des « floor » et « wall », même hors du dossier Caves dans les DLC.
+    let mut parts = path.rsplit('\\');
+    let file = parts.next().unwrap_or_default();
+    let building = parts.any(|part| matches!(part, "architecture" | "dungeons"));
+    if !building || path.contains("cave") || file.contains("rock") || file.contains("rubble") {
+        return true;
+    }
+    // À Goodsprings des parois partagent un atlas, les tapis celui du manoir.
+    let flat = ["floor", "wall", "ceil", "door", "trim", "carpet", "tile", "interior", "mansionkit"];
+    !path.contains("\\nv_goodsprings\\") && !flat.iter().any(|part| file.contains(part))
 }
 
 /// La carte des creux d'une carte de normales : 0 en surface, 1 au plus profond.
@@ -305,7 +319,36 @@ mod tests {
     }
 
     #[test]
-    fn walls_have_relief_and_bodies_do_not() {
+    fn goodsprings_floors_walls_and_ceilings_stay_straight() {
+        for path in [
+            r"Textures\Dungeons\NV_CraftsmanHomesInterior\NVCraftsmanHomes_InteriorFloor_N.dds",
+            "dungeons/nv_craftsmanhomesinterior/nvcraftsmanhomes_interiorwall01_n.dds",
+            "textures/architecture/westside/nvcraftsmanintceiling_n.dds",
+            "textures/dungeons/office/offrmwallinside01_n.dds",
+            "textures/dungeons/office/offdoorsm01_n.dds",
+            "textures/dungeons/facility/facrmtrim01_n.dds",
+            "textures/dungeons/nv_goodsprings/nvsaloonint_n.dds",
+            "textures/dlc04/dungeons/dlc04mansionkit03_n.dds",
+        ] {
+            assert!(!has_relief(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn cave_floors_and_walls_keep_their_relief() {
+        for path in [
+            "textures/dungeons/caves/cavesmoothfloor01_n.dds",
+            r"Textures\Dungeons\Caves\CaveRockWall03_N.dds",
+            "textures/dlc04/dungeons/dlc04cavesandyfloor01_n.dds",
+            "textures/landscape/rockwall01_n.dds",
+            "textures/dungeons/metro/rubblefloor01_n.dds",
+        ] {
+            assert!(has_relief(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn brick_and_dirt_have_relief_and_bodies_do_not() {
         assert!(has_relief("textures\\architecture\\urban\\brick01_n.dds"));
         assert!(has_relief("textures/landscape/dirt01_n.dds"));
         assert!(!has_relief("Textures\\Characters\\Male\\body_n.dds"));
