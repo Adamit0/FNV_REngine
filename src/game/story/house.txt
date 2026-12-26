@@ -1,0 +1,39 @@
+# M. House, du Jeton de platine à la bataille du barrage Hoover.
+étape lucky38mrhouseref vmqhouse1 25
+va upgradesecuritronsobjectref
+entre upgradesecuritrontrigger
+attend 240
+étape lucky38mrhouseref vmqhouse1 100
+entre fortarrivaltrigger
+étape fortcaesarref vmq02 5
+utilise svmainconsoleref 1
+étape lucky38mrhouseref vmqhouse2 100
+affiche lucky38mrhouseref vmqhouse3 40
+set vstoryeventboomers to 1
+étape lucky38mrhouseref vmqhouse3 100
+affiche lucky38mrhouseref vmqhouse4 50
+dialogue lucky38mrhouseref: m'intéresser à l'Omerta
+set vstoryeventracket to 1
+étape lucky38mrhouseref vmqhouse4 100
+affiche lucky38mrhouseref vmqhouse5 60
+dialogue lucky38mrhouseref: Je continue
+set vstoryeventbos to 2
+addreputation repnvncr 1 5
+addreputation repnvncr 1 5
+étape lucky38mrhouseref vmqhouse5 100
+affiche lucky38mrhouseref vmqhouse6 70
+setstage vmq03a 100
+étape lucky38mrhouseref vmqhouse6 100
+affiche lucky38mrhouseref vmqhouse7 76
+utilise eldoradowallterminal 1
+étape lucky38mrhouseref vmqhouse7 100
+répond 1
+dialogue lucky38mrhouseref: Je me sens d'attaque
+attend 10
+étape vhdmaincontrolpanel1ref vhdhousebattle 20
+utilise vhdeastppconsoleref 1
+entre vhdsecuritronvaulttrg
+étape vlegionlegatelaniusref vhdhousebattle 50
+attend 10
+étape vhdgeneraloliverref2 vhdhousebattle 90
+aborde vhdsecuritronhouseref vfreeformhooverdamvhdsecuritronhousetopic000

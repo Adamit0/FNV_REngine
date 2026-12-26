@@ -471,6 +471,9 @@ impl Dialogue {
             }
             if !self.menu_open() {
                 self.end(machine);
+                // Rien à dire n'est pas un silence sans fin : le script reprend la main, sans quoi le
+                // diaporama de la fin s'arrête sur la première communauté dont le sort n'est pas écrit.
+                machine.has_spoken(speaker, topic);
             }
         }
     }

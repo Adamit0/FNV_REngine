@@ -1,0 +1,36 @@
+# La RNC, du Jeton de platine à la bataille du barrage Hoover.
+entre vms23starttrigtopsref
+étape vambassadorcrockerref vms23 10
+setstage vms15 110
+set vstoryeventboomers to 1
+étape vambassadorcrockerref vms23 100
+étape vambassadorcrockerref vms29 10
+set VStoryState to 40
+startquest vmq05
+setstage vmq05 10
+étape vhdcolonelmooreref vmq05 20
+set vstoryeventkhans to 2
+attend 6
+étape vhdcolonelmooreref vmq05 30
+setstage vms21 50
+étape vhdcolonelmooreref vmq05 40
+tue nvcrmrhouse01ref
+étape vhdcolonelmooreref vmq05 50
+setobjectivecompleted vmq05 50 1
+setobjectivedisplayed vmq05 55 1
+set vstoryeventbos to 2
+étape vhdcolonelmooreref vmq05 60
+setstage vmq03a 100
+attend 10
+répond 1
+dialogue vhdcolonelmooreref: Le président est reparti
+attend 20
+dialogue vhdgeneraloliverref: C'est quoi, toute cette / De quelle occasion
+attend 15
+aborde vhdgeneraloliverref vhdoliverconversationcontinue: D'accord, je vais
+variable vlegionlegatelaniusref vlegateshowdown 29 1
+attend 10
+entre vhdlegatebattleendtriggerref
+attend 20
+étape vhdgeneraloliverref2 vhdbattlecontroller 30
+attend 20

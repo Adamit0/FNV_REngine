@@ -1,0 +1,31 @@
+# La Légion, du Jeton de platine à la bataille du barrage Hoover.
+entre fortarrivaltrigger
+étape fortcaesarref vmq02 5
+utilise svmainconsoleref 1
+setstage vmq02 7
+étape fortcaesarref vmq02 10
+tue nvcrmrhouse01ref
+étape fortcaesarref vmq02 20
+set vstoryeventboomers to 1
+dialogue fortcaesarref: J'ai déjà l'amitié
+set vstoryeventcaesarcured to 1
+set vms35.nsurgerystatus to 7
+setstage vms35 100
+set vmq02.resolvedwgs to 1
+set vdialoguecaesar.wgsquest to 3
+set vdialoguecaesar.bosquest to 1
+dialogue fortcaesarref: Tout va bien / Où vais-je trouver
+set vstoryeventbos to 2
+set vmq02.resolvedbrotherhood to 1
+set vdialoguecaesar.bosquest to 3
+dialogue fortcaesarref: Tuer le président / Je tuerai
+étape fortcaesarref vmq03b 10
+setstage vmq03b 100
+dialogue fortcaesarref: Combattre pour la Légion
+entre vhdlegionenterlegatestenttrigger
+dialogue vlegionlegatelaniusref: Je suis prêt(e), que faut-il / Et que voulez-vous / Il est temps de rendre visite
+reste vhdlegionenterlegatestenttrigger 5
+aborde vhdgeneraloliverref vhdoliverlegionfightstarter: Rien n'oblige / La Légion a bloqué / Il est encore temps / solution de rechange / Et votre devoir / Le barrage est déjà perdu
+reste vhdolivercombatdialogtriggerref 15
+utilise vlegionlegatelaniusref 1
+attend 5

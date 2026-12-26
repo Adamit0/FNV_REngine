@@ -533,12 +533,10 @@ impl Machine {
     pub(super) fn menu_mode(&mut self, form: u32, code: &str, action: u32) {
         let script = self.script_of(form).or_else(|| self.talk.object_scripts.get(&self.base_of(form)).copied());
         let Some(routine) = script.and_then(|s| self.routines.get(&s).cloned()) else { return };
-        let handler = routine
-            .blocks
-            .iter()
-            .find(|b| b.event == Event::MenuMode && b.filter.first().is_none_or(|f| f.as_str() == code));
-        if let Some(body) = handler.map(|b| b.body.clone()) {
-            self.run_body(form, routine, &body, action);
+        for block in routine.handlers(&Event::MenuMode) {
+            if block.filter.first().is_none_or(|f| f.as_str() == code) {
+                self.run_body(form, routine.clone(), &block.body, action);
+            }
         }
     }
 
@@ -744,7 +742,7 @@ impl Machine {
         self.fire_matching(form, event, who, who)
     }
 
-    /// Tire le premier bloc de l'événement dont le filtre désigne `filter`, avec `action` pour
+    /// Tire les blocs de l'événement dont le filtre désigne `filter`, avec `action` pour
     /// référence d'action. Les deux ne se confondent pas toujours : le filtre d'un `OnHitWith`
     /// est l'arme, mais c'est le tireur que le bloc voit comme `GetActionRef`.
     pub(super) fn fire_matching(&mut self, form: u32, event: Event, filter: u32, action: u32) -> bool {
@@ -753,12 +751,14 @@ impl Machine {
         let Some(routine) = script.and_then(|s| self.routines.get(&s).cloned()) else {
             return false;
         };
-        let Some(handler) = routine.blocks.iter().find(|b| b.event == event && self.talk.passes(&b.filter, filter)) else {
-            return false;
-        };
-        let body = handler.body.clone();
-        self.run_body(form, routine, &body, action);
-        true
+        let mut answered = false;
+        for block in routine.handlers(&event) {
+            if self.talk.passes(&block.filter, filter) {
+                self.run_body(form, routine.clone(), &block.body, action);
+                answered = true;
+            }
+        }
+        answered
     }
 
     /// Fait tourner un bloc sans toucher à l'horloge du script : un `OnTrigger` tiré à chaque

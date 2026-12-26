@@ -107,6 +107,14 @@ impl Routine {
     pub fn handler(&self, event: &Event) -> Option<&Handler> {
         self.blocks.iter().find(|b| &b.event == event)
     }
+
+    /// Tous les blocs qui répondent à cet événement, dans l'ordre du script.
+    ///
+    /// Un script peut en écrire deux du même genre, et le jeu les joue l'un après l'autre : le légat
+    /// Lanius ne félicite le joueur que dans son second `OnActivate`.
+    pub fn handlers<'a>(&'a self, event: &'a Event) -> impl Iterator<Item = &'a Handler> {
+        self.blocks.iter().filter(move |b| &b.event == event)
+    }
 }
 
 /// Ce que le liage a rencontré, pour pouvoir le dire.

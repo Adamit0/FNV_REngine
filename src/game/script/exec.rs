@@ -1188,19 +1188,21 @@ impl Machine {
     fn run_with(&mut self, form: u32, event: &Event, action: u32) -> bool {
         let Some(script) = self.script_of(form) else { return false };
         let Some(routine) = self.routines.get(&script).cloned() else { return false };
-        let Some(handler) = routine.handler(event) else { return false };
+        if routine.handler(event).is_none() {
+            return false;
+        }
 
-        let slots = self.memory.remove(&form).unwrap_or_else(|| vec![Value::ZERO; routine.variables.len()]);
         // Depuis le tour précédent *de ce script*, et non depuis l'image précédente. La
         // différence n'est pas cosmétique : un script de quête qui tourne toutes les cinq
         // secondes verrait s'écouler une seconde là où cinq ont passé, et tous les
         // compte-à-rebours du jeu s'en trouveraient cinq fois trop lents.
         let last = self.last_run.insert(form, self.clock).unwrap_or(self.clock - self.now.delta);
         let elapsed = (self.clock - last).max(0.0);
-        let context = Context { self_ref: form, action, slots, elapsed, routine: routine.clone() };
-
-        let body = handler.body.clone();
-        self.execute_body(&body, context);
+        for handler in routine.handlers(event) {
+            let slots = self.memory.remove(&form).unwrap_or_else(|| vec![Value::ZERO; routine.variables.len()]);
+            let context = Context { self_ref: form, action, slots, elapsed, routine: routine.clone() };
+            self.execute_body(&handler.body, context);
+        }
         true
     }
 
@@ -1423,6 +1425,9 @@ impl Machine {
             Func::SetObjectiveDisplayed => {
                 let (quest, index, shown) = (form(0), num(1) as i32, num(2) != 0.0);
                 if let Some(state) = self.quests.get_mut(&quest) {
+                    // Un objectif montré démarre la quête : `VMQYesMan01` n'est lancée par rien d'autre, et
+                    // la suite du plan de Benny attend qu'elle tourne.
+                    state.running |= shown && !state.over();
                     match shown {
                         true => state.objectives_displayed.insert(index),
                         false => state.objectives_displayed.remove(&index),
@@ -2570,6 +2575,17 @@ mod tests {
         machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
         assert!(!machine.has_activation_handler(0x100));
         assert_eq!(machine.activate(0x100, 0x14), Activation::Default);
+    }
+
+    /// Le légat Lanius a deux blocs `OnActivate`, et ne félicite le joueur que dans le second. Le
+    /// `Return` de l'un n'arrête pas l'autre.
+    #[test]
+    fn a_script_plays_every_block_of_an_event() {
+        let esm = plugin("scn S\nshort n\nbegin OnActivate\nset n to n + 1\nreturn\nend\nbegin OnActivate\nset n to n + 10\nend\n", &["n"]);
+        let mut machine = Machine::load(&esm);
+        machine.place(&reference(0x100, [0.0; 3]), SCRIPT);
+        machine.activate(0x100, 0x14);
+        assert_eq!(machine.variable(0x100, 0), Value::Number(11.0));
     }
 
     /// `GetActionRef` et `IsActionRef` disent qui a activé. C'est par là que passent les 376

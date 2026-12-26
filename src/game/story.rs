@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use super::dialogue::Dialogue;
 use super::script::{Effect, Event, Frame, Machine};
 use crate::formats::esm::EsmContents;
+use crate::formats::esm::dialogue::{Compare, Condition, Operand, RunOn};
 use crate::vfs::VirtualFileSystem;
 
 struct Robot {
@@ -26,6 +27,8 @@ struct Robot {
     missed: usize,
     /// Le bouton que le robot presse quand un message en propose.
     answer: usize,
+    /// Un script a rendu la main au menu principal.
+    over: bool,
 }
 
 impl Robot {
@@ -42,7 +45,7 @@ impl Robot {
             }
         }
         let d = Dialogue::new(&esm);
-        Self { esm, vfs, m, d, here: 0, at: [0.0; 3], days: 1.0, heard: Vec::new(), tried: Default::default(), missed: 0, answer: 0 }
+        Self { esm, vfs, m, d, here: 0, at: [0.0; 3], days: 1.0, heard: Vec::new(), tried: Default::default(), missed: 0, answer: 0, over: false }
     }
 
     fn id(&self, name: &str) -> u32 {
@@ -74,6 +77,7 @@ impl Robot {
                     }
                     Effect::Topic(topic) => self.d.learn(topic),
                     Effect::Open(menu) => self.m.menu_closed(menu),
+                    Effect::Over => self.over = true,
                     Effect::Ask { owner, .. } => self.m.answer(owner, self.answer),
                     Effect::Moved { form, at } if form == self.m.player_form() => (self.here, self.at) = (at.place, at.position),
                     _ => {}
@@ -102,7 +106,7 @@ impl Robot {
     }
 
     /// Parle à quelqu'un jusqu'à ce que `done` soit vrai, en essayant toutes les réponses.
-    fn talk(&mut self, name: &str, done: impl Fn(&Robot) -> bool) -> bool {
+    fn talk(&mut self, name: &str, done: impl Fn(&mut Robot) -> bool) -> bool {
         let (who, player) = (self.id(name), self.m.player_form());
         self.heard.clear();
         self.d.current = None;
@@ -165,6 +169,35 @@ impl Robot {
         false
     }
 
+    /// Tient une conversation précise : à chaque menu, la réponse qui contient le morceau suivant.
+    fn answer_with(&mut self, name: &str, words: &[&str]) {
+        self.go(name);
+        let (who, player) = (self.id(name), self.m.player_form());
+        self.heard.clear();
+        self.d.current = None;
+        self.d.converse(who, player, 0, &self.esm, &mut self.m, &self.vfs);
+        self.listen();
+        self.answers(name, words);
+    }
+
+    /// Répond à la conversation ouverte, puis la quitte.
+    fn answers(&mut self, name: &str, words: &[&str]) {
+        for word in words {
+            let offered: Vec<String> = self.d.current.iter().flat_map(|c| &c.choices).map(|c| c.text.clone()).collect();
+            let Some(choice) = offered.iter().position(|text| text.contains(word)) else {
+                println!("NON {name} : « {word} » n'est pas proposé parmi {offered:#?}, après {:?}", self.heard.last());
+                self.missed += 1;
+                break;
+            };
+            self.d.hover(choice);
+            self.d.choose(&self.esm, &mut self.m, &self.vfs);
+            self.listen();
+        }
+        self.d.current = None;
+        self.m.set_talking(0);
+        self.wait(2.0);
+    }
+
     fn enter(&mut self, machine: &super::script::MachineSave, talk: &super::dialogue::DialogueSave) {
         self.m.rewind(machine.clone());
         self.m.drain_effects();
@@ -184,7 +217,7 @@ impl Robot {
     }
 
     /// Parle jusqu'à ce qu'un objet, une variable ou autre chose soit là.
-    fn hear(&mut self, who: &str, what: &str, done: impl Fn(&Robot) -> bool) {
+    fn hear(&mut self, who: &str, what: &str, done: impl Fn(&mut Robot) -> bool) {
         self.go(who);
         let reached = done(self) || (0..4).any(|_| self.talk(who, &done));
         self.wait(2.0);
@@ -263,27 +296,52 @@ impl Robot {
         self.m.player().inventory.get(&self.id(item)).is_some_and(|&n| n > 0)
     }
 
+    /// La référence d'un nom, ou la première posée de l'objet qu'il désigne.
+    fn placed(&self, name: &str) -> u32 {
+        let base = self.id(name);
+        let inside = self.esm.interiors.values().flat_map(|c| &c.references);
+        self.esm.references.iter().chain(inside).find(|r| r.base_id == base || r.form_id == base).map_or(base, |r| r.form_id)
+    }
+
     /// Entre dans un volume, qu'on nomme par son objet : peu d'entre eux ont un nom à eux.
     fn enters(&mut self, name: &str) {
-        let (base, player) = (self.id(name), self.m.player_form());
-        let inside = self.esm.interiors.values().flat_map(|c| &c.references);
-        let form = self.esm.references.iter().chain(inside).find(|r| r.base_id == base || r.form_id == base).unwrap_or_else(|| panic!("{name} n'est posé nulle part")).form_id;
+        let (form, player) = (self.placed(name), self.m.player_form());
         self.m.fire(form, &Event::OnTriggerEnter, player);
         self.wait(2.0);
     }
 
+    /// Reste dans un volume : son script tourne à chaque image.
+    fn stays(&mut self, name: &str, seconds: f32) {
+        let (form, player) = (self.placed(name), self.m.player_form());
+        for _ in 0..(seconds * 5.0) as usize {
+            self.m.fire(form, &Event::OnTrigger, player);
+            self.wait(0.2);
+        }
+    }
+
     /// Se sert d'une chose, et presse le bouton `answer` si elle pose une question.
     fn uses(&mut self, name: &str, answer: usize) {
-        self.go(name);
-        let (form, player) = (self.id(name), self.m.player_form());
+        let (form, player) = (self.placed(name), self.m.player_form());
+        if let Some(at) = self.m.whereabouts(form) {
+            (self.here, self.at) = (at.place, at.position);
+            // Le monteur la dirait présente à qui se tient devant : son script tourne.
+            self.m.follow(vec![(form, at.position)]);
+        }
+        self.wait(1.0);
         self.answer = answer;
         self.m.activate(form, player);
-        self.wait(3.0);
+        self.wait(1.0);
+        self.listen();
+        self.wait(2.0);
         self.answer = 0;
     }
 
     fn finished(&self, quest: &str, objective: u32) -> bool {
         self.m.quests().get(&self.id(quest)).is_some_and(|q| q.objectives_completed.contains(&(objective as _)))
+    }
+
+    fn shown(&self, quest: &str, objective: u32) -> bool {
+        self.m.quests().get(&self.id(quest)).is_some_and(|q| q.objectives_displayed.contains(&(objective as _)))
     }
 
     fn global(&self, name: &str) -> f32 {
@@ -324,53 +382,6 @@ fn with_the_chip() -> Robot {
 
 #[test]
 #[ignore = "nécessite les données Steam de Fallout New Vegas"]
-fn installed_mr_house_takes_the_chip_and_an_ally() {
-    let mut r = with_the_chip();
-    r.hear("lucky38mrhouseref", "le Jeton remis", |r| r.global("vstoryeventchipturnedin") == 1.0 && r.stage("vmqhouse1") >= 25);
-    // La démonstration du sous-sol, une minute de discours et de tirs.
-    r.go("upgradesecuritronsobjectref");
-    r.enters("upgradesecuritrontrigger");
-    r.wait(240.0);
-    println!("les Securitrons du Lucky 38 : {}, là où l'on se retrouve : {:x}", r.global("vstoryeventsecuritronsupgraded"), r.here);
-    r.until("lucky38mrhouseref", "vmqhouse1", 100);
-    r.enters("fortarrivaltrigger");
-    r.until("fortcaesarref", "vmq02", 3);
-    r.until("fortcaesarref", "vmq02", 5);
-    r.uses("svmainconsoleref", 1);
-    println!("les Securitrons du Fort : {}, VMQ02 {}", r.global("vstoryeventsecuritronsfort"), r.stage("vmq02"));
-    r.until("lucky38mrhouseref", "vmqhouse2", 100);
-    assert_eq!(r.missed, 0);
-}
-
-#[test]
-#[ignore = "nécessite les données Steam de Fallout New Vegas"]
-fn installed_yes_man_unfolds_bennys_plan() {
-    let mut r = with_the_chip();
-    r.hear("vmqtopsyesmanref", "le plan de Benny", |r| r.m.quests()[&r.id("vmqyesman01")].objectives_displayed.len() > 0);
-    let house = r.id("nvcrmrhouse01ref");
-    r.m.slay(house);
-    r.wait(3.0);
-    println!("M. House hors jeu : {}", r.global("vstoryeventmrhouseneutralized"));
-    r.hear("vmqtopsyesmanref", "SetObjectiveCompleted VMQYesMan01 50 1", |r| r.finished("vmqyesman01", 50));
-    assert_eq!(r.missed, 0);
-}
-
-#[test]
-#[ignore = "nécessite les données Steam de Fallout New Vegas"]
-fn installed_ambassador_crocker_sends_you_to_the_boomers_then_the_king() {
-    let mut r = with_the_chip();
-    r.enters("vms23starttrigtopsref");
-    r.until("vambassadorcrockerref", "vms23", 10);
-    // Les Boomers se rallient à Nellis, une histoire à part entière.
-    r.run("setstage vms15 110");
-    r.run("set vstoryeventboomers to 1");
-    r.until("vambassadorcrockerref", "vms23", 100);
-    r.until("vambassadorcrockerref", "vms29", 10);
-    assert_eq!(r.missed, 0);
-}
-
-#[test]
-#[ignore = "nécessite les données Steam de Fallout New Vegas"]
 fn installed_caesar_sees_his_bunker_fall_and_house_after_it() {
     let mut r = with_the_chip();
     r.enters("fortarrivaltrigger");
@@ -390,4 +401,138 @@ fn installed_caesar_sees_his_bunker_fall_and_house_after_it() {
     r.wait(3.0);
     r.until("fortcaesarref", "vmq02", 20);
     assert_eq!(r.missed, 0);
+}
+
+/// Le diaporama de la fin, de la première phrase du narrateur au retour au menu.
+fn epilogue(r: &mut Robot) -> Vec<String> {
+    r.d.current = None;
+    r.enters("endingtrigger");
+    let mut told: Vec<String> = Vec::new();
+    for _ in 0..3000 {
+        r.wait(0.4);
+        if let Some((_, text)) = r.d.subtitle()
+            && told.last().is_none_or(|last| last != text)
+        {
+            told.push(text.to_string());
+        }
+        if r.over {
+            break;
+        }
+    }
+    told
+}
+
+/// Suit un trajet écrit, une ligne par geste. Ce qui n'est pas un geste du robot est un ordre de script.
+fn follow(r: &mut Robot, route: &str) {
+    for line in route.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let number = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok()).unwrap_or(0.0);
+        match words[0] {
+            "étape" => r.until(words[1], words[2], number(3) as i32),
+            "objectif" => r.hear(words[1], &format!("setobjectivecompleted {} {} 1", words[2], words[3]), |r| r.finished(words[2], number(3) as u32)),
+            "affiche" => r.hear(words[1], &format!("setobjectivedisplayed {} {} 1", words[2], words[3]), |r| r.shown(words[2], number(3) as u32)),
+            "apprend" => r.hear(words[1], &format!("set {} to {}", words[2], words[3]), |r| r.global(words[2]) == number(3)),
+            // La variable numéro n du script d'une quête, que presque toutes les répliques consultent.
+            "variable" => {
+                let (quest, value) = (r.id(words[2]), number(4));
+                let test = Condition { compare: Compare::Equal, or: false, operand: Operand::Number(value), function: 79, params: [quest, number(3) as u32], run_on: RunOn::Subject };
+                r.hear(words[1], &format!("set {} to {value}", words[2]), |r| {
+                    let player = r.m.player_form();
+                    r.m.weigh(&test, player, player).1
+                });
+            }
+            "dialogue" => {
+                let said = line.split_once(':').map_or("", |(_, said)| said);
+                r.answer_with(words[1].trim_end_matches(':'), &said.split('/').map(str::trim).collect::<Vec<_>>());
+            }
+            "va" => r.go(words[1]),
+            "entre" => r.enters(words[1]),
+            "reste" => r.stays(words[1], number(2)),
+            // Un personnage aborde le joueur sur un sujet précis, comme le font ses paquets de dialogue.
+            "aborde" => {
+                let (who, replies) = line.trim_start_matches("aborde").split_once(':').unwrap_or((line.trim_start_matches("aborde"), ""));
+                let who: Vec<&str> = who.split_whitespace().collect();
+                r.go(who[0]);
+                r.d.current = None;
+                r.run(&format!("{}.startconversation player {}", who[0], who[1]));
+                r.listen();
+                r.answers(who[0], &replies.split('/').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>());
+            }
+            // Le bouton que presse le joueur aux messages qui s'ouvrent d'eux-mêmes.
+            "répond" => r.answer = number(1) as usize,
+            "lit" => {
+                let known = r.m.quest_variables(r.id(words[1])).into_iter().filter(|v| v.1 != 0.0);
+                println!("   {} : {:?}", words[1], known.map(|(name, value)| format!("{name} {value}")).collect::<Vec<_>>());
+            }
+            "utilise" => r.uses(words[1], number(2) as usize),
+            "attend" => r.wait(number(1)),
+            "tue" => {
+                let who = r.id(words[1]);
+                r.m.slay(who);
+                r.wait(3.0);
+            }
+            "voit" => {
+                for name in &words[1..] {
+                    let form = r.id(name);
+                    match r.m.quests().get(&form).cloned() {
+                        Some(q) => println!("   {name} : étape {}, objectifs {:?}, remplis {:?}", q.stage, q.objectives_displayed, q.objectives_completed),
+                        None => println!("   {name} : {}, {:?}", r.global(name), r.m.whereabouts(form)),
+                    }
+                }
+            }
+            "fin" => {
+                let told = epilogue(r);
+                println!("fin : {} répliques, retour au menu {}, en {:x}", told.len(), r.over, r.here);
+                for line in told {
+                    println!("   {line}");
+                }
+            }
+            _ => r.run(line),
+        }
+    }
+}
+
+/// Une voie de l'histoire principale, du Jeton de platine au retour au menu.
+///
+/// Les ralliements des tribus et la visite de Kimball sont tenus pour faits : ce sont des quêtes à part.
+fn sees_the_end(route: &str, state: f32) {
+    let mut r = with_the_chip();
+    follow(&mut r, route);
+    assert_eq!((r.missed, r.global("vstorystate")), (0, state));
+    let told = epilogue(&mut r);
+    assert!(r.over && told.len() > 15, "{told:#?}");
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_the_republic_holds_the_dam() {
+    sees_the_end(include_str!("story/ncr.txt"), 61.0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_the_legion_takes_the_dam() {
+    sees_the_end(include_str!("story/caesar.txt"), 62.0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_mr_house_keeps_his_city() {
+    sees_the_end(include_str!("story/house.txt"), 63.0);
+}
+
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_yes_man_makes_vegas_free() {
+    sees_the_end(include_str!("story/yes_man.txt"), 65.0);
+}
+
+/// Un trajet à l'essai, lu dans le fichier que nomme `TRAJET`, sans rien recompiler.
+#[test]
+#[ignore = "nécessite les données Steam de Fallout New Vegas"]
+fn installed_a_written_route() {
+    let Ok(route) = std::env::var("TRAJET").map(|path| std::fs::read_to_string(path).unwrap()) else { return };
+    let mut r = if route.starts_with("# jeton") { with_the_chip() } else { capable() };
+    follow(&mut r, &route);
+    println!("manqués : {}", r.missed);
 }

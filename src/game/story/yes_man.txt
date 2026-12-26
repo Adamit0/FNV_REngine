@@ -1,0 +1,42 @@
+# Yes Man, du Jeton de platine à la bataille du barrage Hoover.
+affiche vmqtopsyesmanref vmqyesman01 10
+tue nvcrmrhouse01ref
+objectif vmqtopsyesmanref vmqyesman01 50
+affiche vmqtopsyesmanref vmqyesman01 60
+va lucky38yesmanmarkerref
+attend 10
+étape vmqtopsyesmanref vmqyesman01 70
+attend 10
+étape yesmanmainframeref vmqyesman01 75
+va upgradesecuritronsobjectref
+entre upgradesecuritrontrigger
+attend 240
+étape yesmanmainframeref vmqyesman01 100
+va lucky38yesmanmarkerref
+set vstoryeventboomers to 1
+set vstoryeventbos to 2
+set vstoryeventracket to 1
+set vstoryeventkhans to 1
+set vstoryeventwhitegloves to 1
+aborde yesmanmainframeref greeting
+dialogue yesmanmainframeref: Est-ce que je dois demander / Quelles tribus
+setobjectivecompleted vms18 79 1
+dialogue yesmanmainframeref: Parlons des tribus / Les Boomers ont décidé / J'ai persuadé les Grands Khans / L'Omerta avait l'intention / J'ai détruit le bunker / avait un problème de cannibalisme
+étape yesmanmainframeref vmqyesman02 100
+affiche yesmanmainframeref vmqyesman03 80
+player.additem vhdoverridechip 1
+utilise eldoradowallterminal 1
+set vstoryeventsecuritronsfort to 1
+set vstoryeventkimballassassination to 3
+répond 1
+dialogue yesmanmainframeref: Je suis prêt(e) à aller au barrage
+attend 10
+étape vhdmaincontrolpanel1ref vhdindependentbattle 20
+utilise vhdeastppconsoleref 1
+utilise vhdwestppconsoleref 1
+entre vhdsecuritronvaulttrg
+étape vlegionlegatelaniusref vhdindependentbattle 50
+attend 10
+étape vhdgeneraloliverref2 vhdindependentbattle 90
+attend 20
+étape vmqtopsyesmanref2 vhdindependentbattle 100
