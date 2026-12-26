@@ -198,6 +198,14 @@ impl App {
         })
     }
 
+    /// Le HUD et les scripts partagent le même relevé, sans déclencher de combat.
+    pub(crate) fn refresh_watchers(&mut self) {
+        self.measure_light();
+        let watchers = self.onlookers().into_iter().collect();
+        self.judge_alert(&watchers);
+        self.scene.machine.set_watchers(watchers);
+    }
+
     /// Les combats d'une image : qui repère le joueur, qui le poursuit, qui frappe.
     pub(crate) fn tick_hostiles(&mut self, dt: f32) {
         if !self.world_loaded || dt <= 0.0 {
@@ -212,11 +220,8 @@ impl App {
         self.hostiles.look -= dt;
         if exposed && self.hostiles.look <= 0.0 {
             self.hostiles.look = LOOK_EVERY;
-            self.measure_light();
-            let watchers: HashSet<u32> = self.onlookers().into_iter().collect();
-            self.judge_alert(&watchers);
+            self.refresh_watchers();
             let sneaking = self.stealth.on;
-            self.scene.machine.set_watchers(watchers.clone());
             for &(reference, feet) in &residents {
                 let machine = &self.scene.machine;
                 if self.hidden.contains(&reference)
@@ -225,7 +230,7 @@ impl App {
                     || !machine.hostile_to_player(reference)
                     || distance(feet, chest) > SIGHT
                     || !self.in_sight(raise(feet), chest)
-                    || sneaking && !watchers.contains(&reference)
+                    || sneaking && !machine.spots(reference, player)
                 {
                     continue;
                 }
@@ -839,6 +844,34 @@ mod tests {
         contents.actors.insert(0x20, Actor { creature: true, stats: Some(stats), name: "Gecko".into(), ..Default::default() });
         let attack = attack_of(&contents, 0x10, None, None, |_| false, |_| true);
         assert_eq!((attack.weapon, attack.damage, attack.reach, attack.ranged), (0, 5.0, REACH, false));
+    }
+
+    #[test]
+    fn restoring_the_last_round_lets_the_same_actor_shoot_again() {
+        let mut data = EsmContents::default();
+        data.bases.insert(0x10, 0x20);
+        data.actors.insert(0x20, Actor {
+            inventory: vec![0x31], stock: vec![(0x32, 1)], ..Default::default()
+        });
+        data.weapons.insert(0x31, Weapon {
+            anim_type: 5, ammo: 0x32, clip: 1, ammo_use: 1, spends_ammo: true, ..Default::default()
+        });
+        let mut app = App::new(crate::Options::default());
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        assert_eq!(app.attack_by(0x10).weapon, 0x31);
+        assert!(app.tick_magazine(0x10, 0x31, 0.));
+        let saved = app.scene.machine.snapshot();
+        assert!(app.take_rounds(0x10, 0x31));
+        app.after_shot(0x10, 0x31, 0.);
+        assert_eq!(app.attack_by(0x10).weapon, 0, "l'arme est vide");
+
+        app.begin_restore();
+        app.scene.machine = crate::game::script::Machine::load(&app.scene.contents);
+        app.scene.machine.restore(saved);
+        assert_eq!(app.attack_by(0x10).weapon, 0x31);
+        assert!(app.tick_magazine(0x10, 0x31, 0.));
+        assert!(app.take_rounds(0x10, 0x31));
     }
 
     #[test]

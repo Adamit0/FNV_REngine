@@ -580,3 +580,21 @@ impl Default for Avatar {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_same_outfit_must_be_reassembled_after_loading() {
+        let mut app = crate::App::new(crate::Options::default());
+        let look: crate::third_person::Look = (Default::default(), vec![42]);
+        app.avatar_built = Some(look.clone());
+        app.avatar.owner = Some(7);
+        app.avatar.shown = true;
+        app.avatar.muzzle = Some([3.0, 4.0, 5.0]);
+        app.avatar.shove([1.0; 3], [2.0; 3]);
+        app.begin_restore();
+        assert_ne!(app.avatar_built.as_ref(), Some(&look));
+        assert!(app.avatar.owner().is_none() && app.avatar.muzzle().is_none());
+        assert!(app.avatar.blow.is_none());
+    }
+}

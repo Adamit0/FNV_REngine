@@ -158,8 +158,24 @@ impl App {
         println!("[Discrétion] {}.", if self.stealth.on { "Accroupi" } else { "Debout" });
     }
 
+    /// Reposer la caméra à la bonne hauteur dès la première image, sans bruit de pas.
+    pub(crate) fn resume_sneaking(&mut self, wanted: bool) {
+        self.stealth.on = wanted && self.can_sneak();
+        self.stealth.level = if self.stealth.on { 1.0 } else { 0.0 };
+        self.scene.machine.set_sneaking(self.stealth.on);
+    }
+
     fn can_sneak(&self) -> bool {
         self.player.mode == Mode::FirstPerson && !self.player.swimming && self.seated.is_none() && self.wake.is_none() && self.character.health > 0.0
+    }
+
+    /// Une porte ou une sauvegarde peut afficher le monde avant le premier pas.
+    pub(crate) fn arrival_eye(&self) -> [f32; 3] {
+        let mut movement = self.scene.movement;
+        if self.player.mode == Mode::FirstPerson {
+            movement.eye_height *= self.stature();
+        }
+        self.player.eye(&movement)
     }
 
     /// La part de sa hauteur qu'il reste au joueur : 1 debout, moins accroupi.
@@ -306,6 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn crouching_is_restored_at_once_unless_the_player_cannot_sneak() {
+        let mut app = App::new(crate::Options::default());
+        app.player.mode = Mode::FirstPerson;
+        app.character.health = 100.;
+        app.player.feet = [3., 5., 100.];
+        app.scene.movement.eye_height = 60.;
+        app.resume_sneaking(true);
+        assert!(app.stealth.on);
+        assert_eq!(app.arrival_eye(), [3., 5., 100. + 60. * CROUCHED]);
+        assert_eq!(app.stature(), CROUCHED);
+        app.resume_sneaking(false);
+        assert!(!app.stealth.on);
+        assert_eq!(app.stature(), 1.);
+        app.player.swimming = true;
+        app.resume_sneaking(true);
+        assert!(!app.stealth.on);
+        app.player.swimming = false;
+        app.player.mode = Mode::God;
+        app.resume_sneaking(true);
+        assert!(!app.stealth.on);
+        assert_eq!(app.arrival_eye(), [3., 5., 160.]);
+    }
+
+    #[test]
     fn a_shot_is_heard_from_behind_but_not_steps() {
         let behind = Glimpse { seen: false, ..glimpse(300., 30.) };
         assert!(notice(behind) < 0.);
@@ -319,6 +359,24 @@ mod tests {
         let data = EsmContents::default();
         let steps = |speed| Rules(&data).steps(speed, 115.);
         assert_eq!([0., 60., 200.].map(steps), [0., 12., 18.]);
+    }
+
+    #[test]
+    fn a_search_starts_in_the_restored_scene_without_echoes_from_the_last() {
+        let mut app = App::new(crate::Options::default());
+        app.stealth.on = true;
+        app.player.feet = [44000., 900., 32.];
+        app.make_noise(0);
+        let outside = app.chest();
+        assert_eq!(app.seek(7, 0.1), Ok(Some(outside)));
+
+        app.begin_restore();
+        app.scene.here = 42;
+        app.stealth.on = true;
+        app.player.feet = [-160., 40., 0.];
+        let inside = app.chest();
+        assert_eq!(app.seek(7, 0.1), Ok(Some(inside)));
+        assert_eq!(app.stealth.noise.0, 0.0);
     }
 
     #[test]
