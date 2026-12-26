@@ -174,6 +174,30 @@ fn smart_animations_have_their_own_page_and_default() {
 }
 
 #[test]
+fn gameplay_sets_dismemberment_independently_of_animation_quality() {
+    use crate::game::display::Dismemberment::*;
+    let mut state = Options { has_choices: true, ..Default::default() };
+    assert!(state.open(Gameplay));
+    state.input(Input::Adjust(-1));
+    for _ in 1..Gameplay.rows().len() {
+        state.input(Input::Move(1));
+    }
+    assert_eq!(state.display.current.dismemberment, ByWeapon);
+    state.input(Input::Adjust(-1));
+    assert_eq!(state.display.current.dismemberment, Off);
+    state.input(Input::Adjust(1));
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.dismemberment, AllWeapons);
+    assert!(!state.display.current.lively);
+    assert!(state.open(Display));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current.dismemberment, AllWeapons);
+    assert!(state.open(Gameplay));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current.dismemberment, ByWeapon);
+}
+
+#[test]
 fn grass_has_its_own_page_and_default() {
     let mut state = Options { has_choices: true, ..Default::default() };
     assert_eq!(state.display.current.grass, 2, "dense par défaut");
@@ -624,4 +648,35 @@ fn an_installed_pack_asks_nothing_and_a_running_one_can_be_stopped() {
     assert_eq!(state.question().unwrap().selected, 0);
     state.input(Input::Select);
     assert!(state.question().is_none() && state.editing());
+}
+
+#[test]
+#[ignore = "lit le dossier Data de l'installation"]
+fn installed_dismemberment_arrows_work_in_start_and_pause_menus() {
+    use crate::game::display::Dismemberment::*;
+    let (mut menu, esm, character) = installed();
+    for screen in [Screen::Main, Screen::Pause] {
+        for size in [(1024, 768), (1920, 1080), (3440, 1440)] {
+            let draw = |m: &mut Menu| {
+                m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default())
+            };
+            menu.go_to(screen);
+            menu.options.input(Input::Open);
+            draw(&mut menu);
+            click(&mut menu, Hit::Category(Gameplay as usize));
+            menu.options.display.current = Default::default();
+            let row = Gameplay.rows().len() - 1;
+            for _ in 0..row {
+                menu.options.input(Input::Move(1));
+            }
+            for (arrow, expected) in [(1, AllWeapons), (-1, ByWeapon), (-1, Off)] {
+                draw(&mut menu);
+                assert!(menu.options_fit(), "jouabilité hors cadre en {size:?}");
+                click(&mut menu, Hit::Arrow(row, arrow));
+                assert_eq!(menu.options.display.current.dismemberment, expected);
+            }
+            menu.options.input(Input::Back);
+            menu.options.input(Input::Back);
+        }
+    }
 }

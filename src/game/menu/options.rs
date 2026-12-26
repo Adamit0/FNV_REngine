@@ -17,6 +17,7 @@ const LAYOUTS: [&str; controls::Layout::ALL.len()] = ["New Vegas", "Fallout 4", 
 const UNLIMITED: &str = "Libre";
 const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
 const MOTION: [&str; 4] = ["Aucun", "Léger", "Normal", "Ample"];
+const DISMEMBERMENT: [&str; 3] = ["Jamais", "Par arme", "Toutes armes"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
 
@@ -59,7 +60,7 @@ impl Section {
             Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
             // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
             Distance => &[Grass, Rays, Clouds, Relief],
-            Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet],
+            Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet, Dismemberment],
         }
     }
 }
@@ -95,6 +96,7 @@ enum Field {
     BodyMotion,
     HitMotion,
     Feet,
+    Dismemberment,
 }
 
 impl Field {
@@ -145,6 +147,7 @@ impl Field {
             Self::BodyMotion => ("sBodyMotion", "Élan des corps"),
             Self::HitMotion => ("sHitReaction", "Réaction aux coups"),
             Self::Feet => ("sFootPlacement", "Appui des pieds"),
+            Self::Dismemberment => ("sDismembermentMode", "Démembrement"),
         };
         let row = Row::new(esm.text(key, fallback));
         if self.gauge() { row.with("user3", TICKS) } else { row.with_template("lb_toggle_template") }
@@ -343,6 +346,7 @@ impl Options {
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
             Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
             Some(Field::Feet) => self.display.current.feet = toggle(self.display.current.feet),
+            Some(Field::Dismemberment) => self.display.current.dismemberment.adjust(step),
             Some(field @ (Field::WeaponMotion | Field::BodyMotion | Field::HitMotion)) => {
                 crate::game::display::Display::adjust_motion(field.motion(&mut self.display.current), step);
             }
@@ -616,6 +620,7 @@ impl Panel {
                     Field::Scale => &["100 %", "85 %"],
                     Field::Textures => &TEXTURE_SIZES,
                     Field::Models => &MODEL_QUALITY,
+                    Field::Dismemberment => &DISMEMBERMENT,
                     Field::Grass => &GRASS,
                     Field::Rays => &RAYS,
                     Field::WeaponMotion | Field::BodyMotion | Field::HitMotion => &MOTION,
@@ -719,6 +724,11 @@ impl Panel {
                             3 => 0,
                             _ => 1,
                         }
+                    }
+                    Field::Dismemberment => {
+                        let mode = state.display.current.dismemberment;
+                        tiles.set(row, "user0", DISMEMBERMENT[mode as usize]);
+                        2 - mode as i32
                     }
                     Field::Grass => {
                         let level = state.display.current.grass;

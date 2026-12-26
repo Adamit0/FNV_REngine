@@ -78,6 +78,7 @@ impl App {
             self.audio.set_levels(options.volumes.current);
         }
         if options.display.current != display {
+            self.scene.machine.set_dismemberment(options.display.current.dismemberment);
             // La ligne de commande valait pour le lancement, le menu a le dernier mot.
             if options.display.current.models != display.models {
                 self.opts.models = None;

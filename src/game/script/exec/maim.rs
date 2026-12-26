@@ -12,6 +12,7 @@
 use super::limbs::LIMBS;
 use super::{Machine, point};
 use crate::formats::esm::vats::Part;
+use crate::game::display::Dismemberment;
 
 /// Les membres perdus, un bit par `Part::kind`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -41,6 +42,10 @@ impl Wounds {
 }
 
 impl Machine {
+    pub fn set_dismemberment(&mut self, mode: Dismemberment) {
+        self.combat.dismemberment = mode;
+    }
+
     /// Ce qu'il manque à ce mort.
     pub fn wounds(&self, who: u32) -> Wounds {
         self.ledger.maimed.get(&who).copied().unwrap_or_default()
@@ -84,6 +89,13 @@ impl Machine {
         }
         let bloody = self.player.perks.get(&self.combat.bloody).is_some_and(|&rank| rank > 0);
         let on_hit = self.combat.damage.get(&weapon).map_or(0, |d| d.on_hit);
+        // Une arme qui impose une coupe ou un éclatement garde sa spécialité.
+        // « Toutes armes » lève seulement l'interdiction explicite du mode 3.
+        let on_hit = match (self.combat.dismemberment, on_hit) {
+            (Dismemberment::Off, _) => return false,
+            (Dismemberment::AllWeapons, 3) => 0,
+            _ => on_hit,
+        };
         let bursts = part.gore.explodable && matches!(on_hit, 0 | 2);
         // Un membre déjà à terre peut encore éclater.
         let severs = part.gore.severable && !wounds.has(part.kind) && matches!(on_hit, 0 | 1);
@@ -247,5 +259,78 @@ mod tests {
         // Revenu à la vie, il est entier.
         m.resurrect(VIPER);
         assert_eq!(m.wounds(VIPER), Wounds::default());
+    }
+
+    #[test]
+    fn mode_only_relaxes_the_weapons_explicit_veto() {
+        use crate::formats::esm::{Actor, ActorStats, EsmContents, Weapon, vats::Gore};
+        let (who, gun) = (0xaaa, 0xccc);
+        let mut esm = EsmContents::default();
+        esm.bases.insert(who, 0xbbb);
+        esm.actors.insert(0xbbb, Actor { stats: Some(ActorStats { base_health: 25, ..Default::default() }), ..Default::default() });
+        let head = Part {
+            kind: 1, value: 25, health: 20, gore: Gore { explodable: true, burst: 100, ..Default::default() }, ..Default::default()
+        };
+        for (on_hit, mode, expected) in [
+            (3, Dismemberment::ByWeapon, false),
+            (3, Dismemberment::AllWeapons, true),
+            (0, Dismemberment::Off, false),
+            (0, Dismemberment::ByWeapon, true),
+            (1, Dismemberment::AllWeapons, false), // Pas d'éclatement sur une arme tranchante.
+            (2, Dismemberment::AllWeapons, true),
+        ] {
+            esm.weapons.insert(gun, Weapon { damage: 80.0, on_hit, ..Default::default() });
+            let mut m = Machine::load(&esm);
+            m.set_dismemberment(mode);
+            m.strike(who, 0xddd, gun, 80.);
+            m.maim(who, &[], &head, gun);
+            assert!(m.is_dead(who));
+            assert_eq!(m.wounds(who).lost(1), expected, "{mode:?}, arme {on_hit}");
+            m.set_dismemberment(Dismemberment::Off);
+            assert_eq!(m.wounds(who).lost(1), expected, "aucun effet rétroactif");
+        }
+    }
+
+    #[test]
+    #[ignore = "nécessite les données de Fallout New Vegas"]
+    fn installed_sunnys_rifle_respects_the_mode_across_a_save() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let id = |key: &str| esm.forms_by_name[key];
+        let (quest, rifle) = (id("vcg02"), id("weapnvvarmintrifle"));
+        let first = id("vcg02gecko1ref");
+        let second = id("vcg02gecko2ref");
+        assert_eq!(esm.weapons[&rifle].on_hit, 3);
+        let mut m = Machine::load(&esm);
+        let parts = &esm.body_parts[&esm.resolved_actor(m.base_of(first)).unwrap().body_data];
+        let head = parts.iter().find(|part| part.kind == 1).unwrap();
+        m.set_actor_value(41, 100.);
+        m.set_stage(quest, 25);
+        let shoot = |m: &mut Machine, who| {
+            for _ in 0..2 {
+                let damage = m.hit(who, m.player_form(), rifle);
+                m.wound(who, head, damage, rifle, m.player_form());
+                m.maim(who, parts, head, rifle);
+            }
+            assert!(m.is_dead(who));
+        };
+        shoot(&mut m, first);
+        for _ in 0..12 {
+            m.desecrate(first, parts, head, rifle, 1.);
+        }
+        assert_eq!(m.wounds(first), Wounds::default());
+        assert_eq!(m.quests()[&quest].stage, 45);
+        let save = m.snapshot();
+        let mut m = Machine::load(&esm);
+        m.set_dismemberment(Dismemberment::AllWeapons);
+        m.restore(save);
+        shoot(&mut m, second);
+        for _ in 0..12 {
+            if m.wounds(second).has(1) { break; }
+            m.desecrate(second, parts, head, rifle, 1.);
+        }
+        assert!(m.wounds(second).has(1));
+        assert_eq!(m.wounds(first), Wounds::default());
+        assert_eq!(m.quests()[&quest].stage, 50);
+        assert!(m.quests()[&quest].objectives_completed.contains(&30));
     }
 }
