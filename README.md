@@ -138,8 +138,49 @@ habituelle. Cinq crans à gauche la divisent par deux, cinq à droite la doublen
 La plage va de ×0,25 à ×4. Sur **Inverser Y**, appuyez sur **Entrée** ou cliquez
 sur la valeur pour changer le sens vertical. Le curseur des menus reste inchangé.
 
-**Options → Affichage** ou `cargo run --release -- --menu affichage` permet de
-changer la synchronisation verticale et de limiter les images par seconde.
+### Profils graphiques
+
+Dans **Options → Affichage**, depuis le menu principal ou la pause, choisissez
+un **Profil** avec **← →** ou **Entrée**. Vous pouvez ensuite modifier chaque
+réglage. La mention **Personnalisé** apparaît dès que vos choix de qualité
+s’écartent des cinq profils. Si vous retrouvez les mêmes valeurs, le nom revient.
+
+| Profil | Échelle 3D | Textures au plus | Modèles | Ombres du soleil | Rendu |
+|---|---|---|---|---|---|
+| Original | 100 % | 1K | Origine | Non | Ciel peint et teinte d’origine |
+| Low | 67 % avec FSR 1 | 512 | Origine | 512 | Sans vent ni cartes de normales |
+| Medium | 85 % avec FSR 1 | 1K | Moyenne | 1024 | Ciel atmosphérique, ombres des lampes et occlusion |
+| High | 100 % | 2K | Élevée | 2048 | Nuages, relief, reflets et lumière indirecte |
+| Ultra | 100 % | 4K | Ultra | 4096 | Herbe dense et vue à travers les vitres |
+
+Le jeu garde vos réglages au démarrage. Un changement de profil conserve la
+synchronisation, la cadence, l’exposition, le budget de mémoire vidéo et les
+préférences de jouabilité. Il ne lance aucune installation. Les tailles indiquées
+sont des plafonds pour les fichiers disponibles. Le lancer de rayons et FSR 3
+se choisissent séparément sur les cartes compatibles.
+
+- **Écran** règle la cadence, l’échelle 3D, l’agrandissement et l’anticrénelage.
+- **Détails** règle les textures, les modèles, les normales, les matières,
+  le relief et la peau. Sans les normales, le relief du sable et de la terre
+  reste visible, mais les textures ne montrent plus leurs creux.
+- **Éclairage** règle les ombres, l’occlusion, les rayons de lumière, les rebonds,
+  les reflets et le lancer de rayons.
+- **Image** règle la teinte, l’exposition et le halo des sources lumineuses.
+- **Environnement** règle l’herbe, les nuages, le ciel, le vent et les vitres.
+
+La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette
+session. Elle reste valable en passant une porte ou en chargeant une partie,
+jusqu’au prochain choix d’ombres ou de profil. Dans une pièce sans vue sur
+le dehors, le moteur libère la place des grandes cartes d’ombres.
+
+**Échap** revient à la ligne que vous aviez ouverte. **R** rétablit
+la rubrique affichée ou l’ensemble des réglages graphiques depuis le sommaire.
+Pour ouvrir directement ces pages, utilisez `--menu affichage`, `--menu ecran`,
+`--menu details`, `--menu eclairage`, `--menu image` ou `--menu environnement`.
+
+### Écran
+
+Dans **Écran**, activez la synchronisation verticale ou limitez les images par seconde.
 **← →** parcourt les valeurs proposées. **Entrée** revient à **Libre** après 360.
 Pour une autre limite, par exemple 58, indiquez `iFPSLimit=58` dans la section
 `[Display]` de `Display.ini`. REngine accepte de 15 à 360, ou 0 pour **Libre**.
@@ -195,7 +236,8 @@ une carte de 4 Gio.
 Les gravats au bord des routes, que le jeu étire presque trois fois plus que le bitume,
 reçoivent de près un grain plus fin tiré de leur propre image, quelle que soit la taille.
 
-La première fois que vous montez à **2K** ou **4K**, le jeu propose d’installer des
+En montant manuellement la taille des textures à **2K** ou **4K** dans **Détails**,
+vous pouvez installer des
 **textures haute résolution** : 9,4 Go à télécharger et 14,3 Go sur le disque en
 2K, 17,2 Go et 26,9 Go en 4K. Rien ne part sans votre accord. Le téléchargement se
 fait pendant que vous jouez, son avancement s’affiche sur la ligne de l’option,
@@ -229,7 +271,7 @@ enregistre les changements dans `Audio.ini`, `Controls.ini` ou `Display.ini`, so
 proviennent de l’installation quand ils existent. Les fichiers du jeu restent intacts.
 
 Pour vérifier les cibles avec vos propres XML et polices, lancez
-`cargo test --release -- --ignored installed_audio_menu installed_controls_menu installed_display_menu`.
+`cargo test --release -- --ignored installed_audio_menu installed_controls_menu installed_display_menu installed_graphics_links_and_arrows_fit_start_and_pause`.
 Si nécessaire, indiquez le dossier `Data` dans la variable d’environnement
 `FNV_DATA` avant le test.
 
@@ -245,8 +287,9 @@ plugin n’a pas gardé celles du jeu.
 
 ### Nuages en volume et relief des surfaces
 
-Deux lignes de « Distance de vision », allumées par défaut. Dans la console : `nuages on|off`
-et `relief on|off` ; dans le profil : `bVolumetricClouds` et `bSurfaceRelief`.
+Les nuages se règlent dans **Environnement** et le relief dans **Détails**.
+Les commandes `nuages on|off` et `relief on|off` correspondent aux clés
+`bVolumetricClouds` et `bSurfaceRelief` du profil.
 
 **Nuages en volume** fait flotter de vrais cumulus au-dessus du désert. Ils prennent la
 lumière du soleil, du couchant ou de la lune, et leur ombre glisse sur le sol. La météo du
@@ -269,8 +312,8 @@ en 1920 × 1080 sur une RTX 5070 Ti Laptop. La marche et les ombres suivent touj
 
 ### Qualité des modèles
 
-Une ligne de la page « Affichage », en quatre paliers. Dans la console : `modeles 0` à
-`modeles 3` ; dans le profil : `iModelDetail`. Le changement se fait en jeu, sans recharger.
+La ligne **Qualité des modèles** dans **Détails** propose quatre paliers.
+Les commandes `modeles 0` à `modeles 3` correspondent à la clé `iModelDetail`. Le changement se fait en jeu, sans recharger.
 
 - **Moyenne** et **Élevée** arrondissent ce que le jeu dessine comme rond : fûts, tuyaux,
   pneus, visages.
@@ -285,9 +328,8 @@ qu’Élevée, et environ 120 Mo.
 
 ### Lancer de rayons
 
-La ligne **Lancer de rayons**, dans « Distance de vision », a quatre positions ; la
-console les choisit aussi avec `raytracing 0` à `raytracing 3`, et le profil avec
-`iRayTracing`. Éteint par défaut, il demande une carte qui sait tracer des rayons
+La ligne **Lancer de rayons** dans **Éclairage** propose quatre positions.
+Les commandes `raytracing 0` à `raytracing 3` correspondent à la clé `iRayTracing`. Éteint par défaut, il demande une carte qui sait tracer des rayons
 (RTX, Radeon RX 6000, Arc ou plus récente) et n’a été essayé que sur une RTX. Chaque niveau ajoute au précédent :
 
 | Niveau | Ce que les rayons calculent | Goodsprings | Freeside, la nuit |

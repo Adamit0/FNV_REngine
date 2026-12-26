@@ -203,19 +203,19 @@ struct Options {
     /// Nombre d'images à chronométrer hors écran, au lieu d'afficher la fenêtre.
     bench: Option<u32>,
     /// Force de l'occlusion ambiante au démarrage. La console peut la changer ensuite.
-    ao: f32,
+    ao: Option<f32>,
     /// Afficher l'occlusion seule, en niveaux de gris.
     ao_debug: bool,
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
-    shadows: u32,
+    shadows: Option<u32>,
     models: Option<u8>,
     /// Correction de luminosité, en multiple de l'exposition que l'heure commande.
-    expo: f32,
+    expo: Option<f32>,
     /// Force du bloom. `0` l'éteint.
-    bloom: f32,
-    sky_mode: SkyMode,
+    bloom: Option<f32>,
+    sky_mode: Option<SkyMode>,
     /// Force du vent, en multiple de celle de la météo. `0` fige la végétation.
-    vent: f32,
+    vent: Option<f32>,
     size: (u32, u32),
     /// Position imposée à la caméra après chargement, au lieu du cadrage automatique.
     camera_pos: Option<[f32; 3]>,
@@ -301,14 +301,14 @@ impl Default for Options {
             pose: None,
             cellule: None,
             commands: Vec::new(),
-            ao: 1.0,
+            ao: None,
             ao_debug: false,
-            shadows: render::SHADOW_RESOLUTION,
+            shadows: None,
             models: None,
-            expo: 1.0,
-            sky_mode: SkyMode::default(),
-            bloom: 1.0,
-            vent: 1.0,
+            expo: None,
+            sky_mode: None,
+            bloom: None,
+            vent: None,
             god: false,
             hour: None,
             day: None,
@@ -397,6 +397,11 @@ fn parse_args() -> Result<Options, String> {
                     "commandes" | "controls" => { opts.section = Some(Section::Controls); Screen::Main }
                     "jouabilite" | "jouabilité" | "gameplay" => { opts.section = Some(Section::Gameplay); Screen::Main }
                     "affichage" | "display" => { opts.section = Some(Section::Display); Screen::Main }
+                    "écran" | "ecran" => { opts.section = Some(Section::Screen); Screen::Main }
+                    "détails" | "details" => { opts.section = Some(Section::Detail); Screen::Main }
+                    "éclairage" | "eclairage" => { opts.section = Some(Section::Light); Screen::Main }
+                    "image" => { opts.section = Some(Section::Image); Screen::Main }
+                    "environnement" => { opts.section = Some(Section::Distance); Screen::Main }
                     "charger" | "load" => { opts.show_saves = true; Screen::Main }
                     "chargement" | "loading" => Screen::Loading,
                     "pause" => Screen::Pause,
@@ -440,7 +445,7 @@ fn parse_args() -> Result<Options, String> {
             "--avance" | "--advance" => {
                 opts.advance = parse_f32(next("--avance")?, "--avance")?.clamp(0.0, 3600.0);
             }
-            "--ao" => opts.ao = parse_f32(next("--ao")?, "--ao")?.clamp(0.0, 4.0),
+            "--ao" => opts.ao = Some(parse_f32(next("--ao")?, "--ao")?.clamp(0.0, 4.0)),
             "--ao-debug" => opts.ao_debug = true,
             "--modeles" | "--models" => {
                 opts.models = match next("--modeles")?.parse::<u8>() {
@@ -449,12 +454,12 @@ fn parse_args() -> Result<Options, String> {
                 };
             }
             "--ombres" | "--shadows" => {
-                opts.shadows = parse_i32(next("--ombres")?, "--ombres")?.clamp(0, 8192) as u32;
+                opts.shadows = Some(parse_i32(next("--ombres")?, "--ombres")?.clamp(0, 8192) as u32);
             }
-            "--expo" => opts.expo = parse_f32(next("--expo")?, "--expo")?.clamp(0.05, 8.0),
-            "--ciel" | "--sky" => opts.sky_mode = next("--ciel")?.parse()?,
-            "--bloom" => opts.bloom = parse_f32(next("--bloom")?, "--bloom")?.clamp(0.0, 4.0),
-            "--vent" | "--wind" => opts.vent = parse_f32(next("--vent")?, "--vent")?.clamp(0.0, 8.0),
+            "--expo" => opts.expo = Some(parse_f32(next("--expo")?, "--expo")?.clamp(0.05, 8.0)),
+            "--ciel" | "--sky" => opts.sky_mode = Some(next("--ciel")?.parse()?),
+            "--bloom" => opts.bloom = Some(parse_f32(next("--bloom")?, "--bloom")?.clamp(0.0, 4.0)),
+            "--vent" | "--wind" => opts.vent = Some(parse_f32(next("--vent")?, "--vent")?.clamp(0.0, 8.0)),
             "--film" => {
                 let count = parse_i32(next("--film")?, "--film")?.clamp(1, 999) as u32;
                 opts.film = Some((count, parse_f32(next("--film")?, "--film")?, parse_f32(next("--film")?, "--film")?));
@@ -595,7 +600,8 @@ OPTIONS
   --menu charger           afficher la liste des parties et leurs aperçus
   --menu audio             ouvrir les volumes du menu Options
   --menu commandes         régler la sensibilité et l'inversion verticale de la souris
-  --menu affichage         régler la synchronisation, la cadence et la résolution 3D
+  --menu affichage         choisir un profil graphique et ajuster les options par rubrique
+  --menu ecran | details | eclairage | image | environnement
   --menu jouabilite        régler les animations et le démembrement
   --menu monde            avec --play, ouvrir la carte du monde du Pip-Boy
   --menu locale           avec --play, ouvrir la carte des environs et des portes
@@ -1921,7 +1927,11 @@ impl App {
             renderer.video_memory = u64::from(mib) << 20;
         }
         println!("[Textures] Carte de {} Mio.", renderer.video_memory >> 20);
-        renderer.set_display(self.menu.options.display.current);
+        self.menu.options.no_rays = !renderer.rays_available();
+        self.menu.options.no_fsr3 = !renderer.fsr3_available();
+        let display = self.menu.options.display.current;
+        renderer.set_display(display);
+        self.opts.apply_graphics(renderer, options::GraphicsChange::Start, display.effects);
         self.resume_high_res();
         // Une capture ou une mesure ne se regarde pas en jouant : elle ne fait pas de bruit.
         self.audio = if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
@@ -2092,6 +2102,10 @@ impl App {
             self.menu.moment = (self.scene.machine.date(), self.scene.sky.days());
         }
         let Some(renderer) = self.renderer.as_mut() else { return };
+        // Un pilote peut refuser FSR 3 à la première image, après la création du menu.
+        if self.menu.options.active() {
+            self.menu.options.no_fsr3 = !renderer.fsr3_available();
+        }
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
         // qu'à la prochaine ouverture de la carte, même si le joueur parcourt la liste.
         let view = self.menu.pipboy_view();
@@ -2869,6 +2883,10 @@ impl App {
                 display.smooth = enabled;
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_display(*display);
+                    if renderer.render_scale().upscaler() == game::display::Upscaler::Fsr3 {
+                        let state = if enabled { "actif" } else { "éteint" };
+                        return self.console.print(format!("FSR 3 gère l'anticrénelage. TAA {state} hors FSR 3."));
+                    }
                 }
                 self.console.print(if enabled { "Anticrénelage temporel actif." } else { "Anticrénelage éteint." });
             }
@@ -2883,11 +2901,14 @@ impl App {
                 if let Some(percent) = percent {
                     display.scale.set_percent(percent);
                 }
-                let scale = display.scale;
+                let mut scale = display.scale;
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_display(*display);
+                    scale = renderer.render_scale();
                 }
                 let name = match scale.upscaler() {
+                    Upscaler::Plain if scale != display.scale => "FSR 3 indisponible, rendu natif",
+                    Upscaler::Fsr1 if scale != display.scale => "FSR 3 indisponible, repli sur FSR 1",
                     Upscaler::Plain => "sans FSR",
                     Upscaler::Fsr1 => "FSR 1",
                     Upscaler::Fsr3 => "FSR 3",
@@ -2920,8 +2941,9 @@ impl App {
 
             Cmd::Ombres(side) => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
-                renderer.set_shadows(side);
+                renderer.set_sun_shadows(side);
                 self.console.print(match renderer.shadows() {
+                    0 if side > 0 => format!("Ombres de {side} texels dès que le dehors est visible."),
                     0 => "Ombres portées éteintes.".to_string(),
                     side => format!("Ombres portées : {side} texels par cascade."),
                 });
@@ -3649,7 +3671,6 @@ impl App {
                 self.scene.sky.atmosphere(),
             ),
         };
-        let shadows = self.opts.shadows;
         // Les fenêtres ne montrent que ce qui est chargé, et le dehors l'est toujours.
         let outlook = self.scene.interiors.get(&cell).and_then(|mounted| {
             Some(render::windows::Outlook {
@@ -3661,7 +3682,6 @@ impl App {
             })
             .filter(|outlook| outlook.looks.iter().any(|look| !look.openings.is_empty()))
         });
-        let looks_out = outlook.is_some();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.enter(location, open);
             if let Some(outlook) = outlook {
@@ -3676,11 +3696,8 @@ impl App {
             // trajectoire, que le moteur d'origine emploie pour que les murs ne soient pas
             // parfaitement plats. Lui faire projeter des ombres dessinerait dans le saloon
             // l'ombre franche d'un soleil qui n'existe pas — et paierait trois cascades pour ça.
-            // Une pièce à fenêtres garde les cartes : ce sont celles du dehors qu'elle montre.
-            renderer.set_shadows(match open || looks_out {
-                true => shadows,
-                false => 0,
-            });
+            // Une pièce ne garde ces cartes que si ses fenêtres montrent le dehors.
+            renderer.refresh_sun_shadows();
         }
         // Le décor sonore change de lieu avec le reste : le vent du désert n'a rien à faire dans
         // une cave, et le générateur de la cave rien à faire dehors.
@@ -4692,14 +4709,6 @@ impl ApplicationHandler for App {
 
         let window = Arc::new(event_loop.create_window(attrs).expect("création de la fenêtre impossible"));
         let mut renderer = pollster::block_on(Renderer::new(window.clone()));
-        renderer.sky_mode = self.opts.sky_mode;
-        renderer.set_ambient_occlusion(self.opts.ao, self.opts.ao_debug);
-        renderer.set_shadows(self.opts.shadows);
-        // `--ombres 0` les éteint toutes, celles des lampes comprises.
-        renderer.set_lamp_shadows(self.opts.shadows > 0);
-        renderer.set_tonemap(self.opts.expo, self.opts.bloom);
-        renderer.set_wind(self.opts.vent);
-
         // Une image vide avant tout le reste : la fenêtre apparaît immédiatement, au lieu de
         // rester un rectangle blanc « ne répond pas » pendant le montage des archives.
         if !headless {
@@ -5032,7 +5041,7 @@ impl ApplicationHandler for App {
                     if self.menu.options.active() {
                         if !self.console.open && y != 0.0 {
                             let step = y.signum() as i32;
-                            self.option_input(if self.menu.options.editing() {
+                            self.option_input(if self.menu.options.adjustable() {
                                 OptionInput::Adjust(step)
                             } else {
                                 OptionInput::Move(-step)
