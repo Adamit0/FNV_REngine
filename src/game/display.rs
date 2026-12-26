@@ -6,6 +6,9 @@ use crate::game::poise::Tuning;
 use crate::preferences::Settings;
 use std::time::Duration;
 
+mod graphics;
+pub use graphics::{Effect, Effects, Preset};
+
 const RATES: &[u32] = &[0, 30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240, 360];
 const SCALES: &[u32] = &[50, 59, 67, 77, 85, 100];
 
@@ -146,6 +149,7 @@ pub struct Display {
     pub clouds: bool,
     /// Les creux des surfaces. Voir `render::relief`.
     pub relief: bool,
+    pub effects: Effects,
     /// Ce que les textures peuvent occuper sur la carte, en mébioctets. Zéro : la moitié de sa mémoire.
     pub texture_memory: u32,
 }
@@ -155,7 +159,7 @@ pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, grass: 2, rays: 0, clouds: true, relief: true }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, grass: 2, rays: 0, clouds: true, relief: true, effects: Effects::default() }
     }
 }
 
@@ -195,9 +199,10 @@ impl Display {
         self.grass = step(&[0, 1, 2], u32::from(self.grass), direction) as u8;
     }
 
-    /// Reprend d'un autre jeu de réglages ceux de la page « Distance de vision ».
+    /// Reprend d'un autre jeu de réglages ceux de la page « Environnement ».
     pub fn take_distance(&mut self, from: Self) {
-        (self.grass, self.rays, self.clouds, self.relief) = (from.grass, from.rays, from.clouds, from.relief);
+        (self.grass, self.clouds, self.windows) = (from.grass, from.clouds, from.windows);
+        (self.effects.sky, self.effects.wind) = (from.effects.sky, from.effects.wind);
     }
 
     /// Reprend d'un autre jeu de réglages ceux de la page « Jouabilité ».
@@ -317,11 +322,12 @@ impl Settings for Display {
         // Un profil édité à la main peut demander les deux. 100 % garde
         // toujours le chemin natif, sans intermédiaire ni filtre de netteté.
         value.scale.settle();
+        value.effects.read(ini);
         value
     }
 
     fn fields(self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut fields = vec![
             ("iPresentInterval", u8::from(self.vsync).to_string()),
             ("iFPSLimit", self.limit.to_string()),
             ("iRenderScale", self.scale.percent.to_string()),
@@ -342,7 +348,9 @@ impl Settings for Display {
             ("iRayTracing", self.rays.to_string()),
             ("bVolumetricClouds", u8::from(self.clouds).to_string()),
             ("bSurfaceRelief", u8::from(self.relief).to_string()),
-        ]
+        ];
+        fields.extend(self.effects.fields());
+        fields
     }
 }
 

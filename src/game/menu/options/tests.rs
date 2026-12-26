@@ -87,6 +87,9 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     state.input(Input::Move(2));
     state.input(Input::Select);
     assert!(state.page == Edit(Display));
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    assert!(state.page == Edit(Section::Screen));
     state.input(Input::Adjust(-1));
     state.input(Input::Adjust(-1));
     assert!(!state.display.current.vsync);
@@ -110,13 +113,19 @@ fn display_keeps_custom_limits_and_resets_only_its_own_values() {
     state.input(Input::Select);
     assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
     assert_eq!(state.display.current.scale.percent(), 50);
+    state.input(Input::Back);
     state.input(Input::Move(1));
+    state.input(Input::Select);
+    assert!(state.page == Edit(Detail));
     for (direction, expected) in [(1, 2), (1, 3), (1, 3), (-1, 2), (-1, 1), (-1, 0), (-1, 0), (1, 1)] {
         state.input(Input::Adjust(direction));
         assert_eq!(state.display.current.texture_level(), expected);
         assert_eq!(state.display.current.scale.percent(), 50);
         assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
     }
+    state.input(Input::Back);
+    assert!(state.page == Edit(Display));
+    assert_eq!(state.selected, 2);
     state.input(Input::Defaults);
     assert_eq!(state.display.current, state.display.defaults);
     assert!(state.controls.current.invert_y);
@@ -161,13 +170,183 @@ fn grass_has_its_own_page_and_default() {
         state.input(Input::Adjust(step));
         assert_eq!(state.display.current.grass, expected);
     }
-    // « Affichage » ne remet que ses propres lignes.
-    assert!(state.open(Display));
+    // Le retour aux valeurs d'écran ne change rien au paysage.
+    assert!(state.open(Section::Screen));
     state.input(Input::Defaults);
     assert_eq!(state.display.current.grass, 0);
     assert!(state.open(Distance));
     state.input(Input::Defaults);
     assert_eq!(state.display.current.grass, 2);
+}
+
+#[test]
+fn a_preset_and_a_custom_light_are_saved_together_on_leaving_display() {
+    use crate::game::display::{Display, Preset};
+    use crate::formats::ini::Ini;
+    use std::{fs, time::SystemTime};
+
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("rengine-graphics-{}-{stamp}.ini", std::process::id()));
+    let original = "[Display]\r\niFPSLimit=72\r\niTextureMemoryMiB=1536\r\niExposurePercent=125\r\n; mon écran\r\n";
+    fs::write(&path, original).unwrap();
+    let read = || Profile::<Display>::from_path(&Ini::default(), Some(path.clone()));
+    let mut app = crate::App::new(crate::Options::default());
+    app.menu.options.display = read();
+    app.menu.options.has_choices = true;
+    assert!(app.menu.options.open(Section::Display));
+    app.option_input(Input::Adjust(-1));
+    assert_eq!(app.menu.options.display.current.preset(), Some(Preset::Ultra));
+    app.option_input(Input::Move(3));
+    app.option_input(Input::Select);
+    app.option_input(Input::Adjust(-1));
+    let chosen = app.menu.options.display.current;
+    assert_eq!(chosen.effects.shadows, 2048);
+    assert_eq!(chosen.preset(), None);
+    assert_eq!((chosen.limit, chosen.texture_memory, chosen.effects.exposure), (72, 1536, 125));
+    assert!(app.menu.options.take_order().is_none());
+    app.option_input(Input::Back);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    app.option_input(Input::Back);
+    assert_eq!(read().current, chosen);
+    assert!(fs::read_to_string(&path).unwrap().contains("; mon écran\r\n"));
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn defaults_clear_a_launch_override_even_if_the_file_already_has_the_default() {
+    let mut app = crate::App::new(crate::Options::default());
+    app.menu.options.has_choices = true;
+    for page in [Detail, Display] {
+        app.opts.models = Some(3);
+        assert!(app.menu.options.open(Light));
+        app.option_input(Input::Defaults);
+        assert_eq!(app.opts.models, Some(3));
+        assert!(app.menu.options.open(page));
+        app.menu.options.report("interrompu");
+        app.option_input(Input::Defaults);
+        assert_eq!(app.opts.models, Some(3));
+        app.option_input(Input::Back);
+        app.option_input(Input::Defaults);
+        assert_eq!(app.opts.models, None);
+        assert_eq!(app.menu.options.display.current, app.menu.options.display.defaults);
+    }
+}
+
+#[test]
+fn profiles_can_be_refined_and_reopened_without_installing_packs() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.display.current.limit = 58;
+    state.display.current.texture_memory = 1536;
+    state.display.current.effects.exposure = 125;
+    state.display.current.lively = false;
+    assert!(state.open(Display));
+    assert!(state.choosing_preset() && !state.adjustable());
+    for preset in Preset::ALL {
+        state.input(Input::Select);
+        assert_eq!(state.preset(), Some(preset));
+        assert!(state.question().is_none() && state.take_order().is_none());
+        let d = state.display.current;
+        assert_eq!((d.limit, d.texture_memory, d.effects.exposure, d.lively), (58, 1536, 125, false));
+    }
+    state.input(Input::Adjust(1));
+    assert_eq!(state.preset(), Some(Preset::Ultra));
+    state.input(Input::Move(2));
+    state.input(Input::Adjust(1));
+    assert!(state.page == Edit(Display) && !state.choosing_preset());
+    state.input(Input::Select);
+    assert!(state.page == Edit(Detail) && state.adjustable());
+    state.input(Input::Move(1));
+    state.input(Input::Adjust(-1));
+    assert_eq!(state.preset(), None);
+    state.input(Input::Back);
+    assert!(state.page == Edit(Display) && state.selected == 2);
+    state.input(Input::Move(-2));
+    state.input(Input::Adjust(-1));
+    assert_eq!(state.preset(), Some(Preset::Ultra));
+    state.input(Input::Select);
+    assert_eq!(state.preset(), Some(Preset::Original));
+    state.report("interrompu");
+    assert!(!state.choosing_preset(), "la boîte de dialogue a la main");
+}
+
+#[test]
+fn graphics_defaults_reset_only_the_open_page_and_back_retraces_each_link() {
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.high_res.installed = 3;
+    for (i, &field) in Display.rows().iter().enumerate() {
+        let Field::Link(section) = field else { continue };
+        let d = &mut state.display.current;
+        *d = state.display.defaults;
+        d.lively = false;
+        d.texture_memory = 768;
+        if section == Section::Screen {
+            d.effects.bloom = 50;
+        } else {
+            d.limit = 73;
+        }
+        let saved = *d;
+        assert!(state.open(Display));
+        state.input(Input::Move(i as i32));
+        state.input(Input::Select);
+        assert!(state.page == Edit(section) && state.selected == 0);
+        for _ in section.rows() {
+            let before = state.display.current;
+            state.input(Input::Select);
+            assert_ne!(state.display.current, before, "{section:?} ligne {}", state.selected);
+            state.input(Input::Move(1));
+        }
+        state.input(Input::Defaults);
+        assert_eq!(state.display.current, saved, "{section:?}");
+        state.input(Input::Back);
+        assert!(state.page == Edit(Display) && state.selected == i);
+        state.input(Input::Defaults);
+        let mut all = state.display.defaults;
+        all.lively = false;
+        all.texture_memory = 768;
+        assert_eq!(state.display.current, all);
+        state.input(Input::Back);
+        assert!(state.page == Categories && state.selected == Display as usize);
+    }
+    assert!(state.open(Distance));
+    state.input(Input::Back);
+    assert!(state.page == Categories && state.selected == Distance as usize);
+}
+
+#[test]
+fn unsupported_modes_keep_the_preference_until_an_available_choice_is_made() {
+    let mut state = Options { has_choices: true, no_fsr3: true, no_rays: true, ..Default::default() };
+    state.display.current.rays = 3;
+    state.display.current.scale.set_upscaler(Upscaler::Fsr3);
+    assert!(state.open(Section::Screen));
+    state.input(Input::Move(3));
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr3, "repli sur FSR 1, déjà au maximum");
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    assert!(!state.display.current.smooth, "le repli laisse régler l'anticrénelage");
+    state.input(Input::Move(-1));
+    state.input(Input::Select);
+    assert_eq!(state.display.current.scale.upscaler(), Upscaler::Plain);
+    state.input(Input::Adjust(1));
+    state.input(Input::Adjust(1));
+    assert_eq!(state.display.current.scale.upscaler(), Upscaler::Fsr1);
+    state.no_fsr3 = false;
+    state.input(Input::Adjust(1));
+    state.input(Input::Move(1));
+    state.input(Input::Select);
+    state.input(Input::Adjust(1));
+    assert!(!state.adjustable() && !state.display.current.smooth, "FSR 3 garde le choix antérieur");
+    assert!(state.open(Light));
+    state.input(Input::Move(-1));
+    assert!(!state.adjustable());
+    state.input(Input::Select);
+    state.input(Input::Adjust(-1));
+    state.input(Input::Defaults);
+    assert_eq!(state.display.current.rays, 3);
+    assert!(state.open(Display));
+    state.input(Input::Select);
+    assert_eq!(state.preset(), Some(Preset::Original));
+    assert_eq!(state.display.current.rays, 3);
 }
 
 #[test]
@@ -340,6 +519,59 @@ fn click(m: &mut Menu, hit: Hit) {
 }
 
 #[test]
+#[ignore = "lit le dossier Data de l'installation"]
+fn installed_graphics_links_and_arrows_fit_start_and_pause() {
+    let (mut menu, esm, character) = installed();
+    for screen in [Screen::Main, Screen::Pause] {
+        for size in [(1024, 768), (1280, 800), (1920, 1080), (3440, 1440)] {
+            let draw = |m: &mut Menu| {
+                m.draw(&mut DrawList::default(), size, &esm, &character, None, &Default::default());
+                assert!(m.options_fit(), "hors cadre en {size:?}");
+            };
+            menu.go_to(screen);
+            menu.options.no_rays = false;
+            menu.options.display.current = Default::default();
+            assert!(menu.options.open(Display));
+            for preset in Preset::ALL {
+                draw(&mut menu);
+                click(&mut menu, Hit::Arrow(0, 1));
+                assert_eq!(menu.options.preset(), Some(preset));
+                assert!(menu.options.question().is_none());
+            }
+            let [width, height] = crate::render::ui::canvas_size(size.0, size.1);
+            for (link, &field) in Display.rows().iter().enumerate() {
+                let Field::Link(section) = field else { continue };
+                draw(&mut menu);
+                click(&mut menu, Hit::Row(link));
+                assert!(menu.options.page == Edit(section) && menu.options.hot.is_empty());
+                for i in 0..section.rows().len() {
+                    draw(&mut menu);
+                    let mut arrows = 0;
+                    for &(rect, hit) in &menu.options.hot {
+                        assert!(rect.x >= 0. && rect.y >= 0. && rect.right() <= width + 0.5 && rect.bottom() <= height + 0.5);
+                        if let Hit::Arrow(row, _) = hit {
+                            assert_eq!(row, i);
+                            let point = [rect.x + rect.width / 2., rect.y + rect.height / 2.];
+                            assert_eq!(menu.options.hit(point).unwrap().1, hit);
+                            arrows += 1;
+                        }
+                    }
+                    assert!(arrows > 0, "{section:?} ligne {i}, {size:?}");
+                    menu.options.input(Input::Move(1));
+                }
+                click(&mut menu, Hit::Back);
+                assert!(menu.options.page == Edit(Display) && menu.options.selected == link);
+            }
+            menu.options.no_rays = true;
+            assert!(menu.options.open(Light));
+            menu.options.input(Input::Move(-1));
+            draw(&mut menu);
+            assert!(!menu.options.hot.iter().any(|(_, h)| matches!(h, Hit::Arrow(..))));
+        }
+    }
+}
+
+#[test]
 #[ignore = "lit le dossier Data de l'installation (FNV_DATA ou chemin par défaut)"]
 fn installed_display_menu() {
     let (mut menu, esm, character) = installed();
@@ -355,9 +587,10 @@ fn installed_display_menu() {
             menu.options.display.current = Default::default();
             // La question s'affiche dans la boîte du jeu, et se répond à la souris.
             menu.options.high_res.installed = 0;
-            menu.options.input(Input::Move(4));
             draw(&mut menu);
-            click(&mut menu, Hit::Arrow(4, 1));
+            click(&mut menu, Hit::Row(2));
+            draw(&mut menu);
+            click(&mut menu, Hit::Arrow(0, 1));
             draw(&mut menu);
             assert!(menu.options.question().is_some() && menu.options.hot.is_empty());
             assert_eq!(menu.options.answer_boxes.len(), 2, "Oui, Non");
@@ -367,7 +600,9 @@ fn installed_display_menu() {
             assert!(menu.options.question().is_none() && menu.options.take_order().is_none());
             menu.options.high_res.installed = 3;
             menu.options.display.current = Default::default();
-            menu.options.input(Input::Move(-4));
+            menu.options.input(Input::Back);
+            draw(&mut menu);
+            click(&mut menu, Hit::Row(1));
             draw(&mut menu);
             assert!(menu.options_fit(), "la dernière ligne sort du cadre en {size:?}");
             click(&mut menu, Hit::Arrow(0, -1));
@@ -390,46 +625,54 @@ fn installed_display_menu() {
             assert_eq!(menu.options.display.current.scale.upscaler(), Upscaler::Fsr1);
             assert_eq!(menu.options.display.current.scale.percent(), 85);
             menu.options.input(Input::Move(1));
-            for (step, expected) in [(1, 2048), (1, 4096), (-1, 2048)] {
-                draw(&mut menu);
-                let targets = &menu.options.hot;
-                let row = targets.iter().filter(|(_, h)| *h == Hit::Row(4)).map(|(r, _)| r.right());
-                let right = row.reduce(f32::max).unwrap();
-                for (rect, _) in targets.iter().filter(|(_, h)| *h == Hit::Arrow(4, 1)) {
-                    assert!(rect.right() <= right + 0.5, "{} > {right}", rect.right());
-                }
-                click(&mut menu, Hit::Arrow(4, step));
-                assert_eq!(menu.options.display.current.texture_side(), expected);
-            }
-            draw(&mut menu);
-            click(&mut menu, Hit::Row(4));
-            assert_eq!(menu.options.display.current.texture_side(), 4096);
-            draw(&mut menu);
-            click(&mut menu, Hit::Row(4));
-            assert_eq!(menu.options.display.current.texture_side(), 512);
-            menu.options.input(Input::Move(1));
-            for (target, expected) in [(Hit::Arrow(5, 1), 1), (Hit::Arrow(5, 1), 2), (Hit::Arrow(5, 1), 3), (Hit::Row(5), 0)] {
-                draw(&mut menu);
-                click(&mut menu, target);
-                assert_eq!(menu.options.display.current.models, expected);
-            }
-            draw(&mut menu);
-            click(&mut menu, Hit::Arrow(5, 1));
-            assert!(!menu.options.display.current.windows);
-            menu.options.input(Input::Move(1));
-            for (target, expected) in [(Hit::Arrow(6, 1), true), (Hit::Row(6), false), (Hit::Row(6), true)] {
-                draw(&mut menu);
-                click(&mut menu, target);
-                assert_eq!(menu.options.display.current.windows, expected);
-            }
-            menu.options.input(Input::Move(1));
-            for (target, expected) in [(Hit::Arrow(7, -1), false), (Hit::Row(7), true), (Hit::Row(7), false)] {
+            for (target, expected) in [(Hit::Arrow(4, -1), false), (Hit::Row(4), true), (Hit::Row(4), false)] {
                 draw(&mut menu);
                 click(&mut menu, target);
                 assert_eq!(menu.options.display.current.smooth, expected);
             }
             let bottom = |hit| menu.options.hot.iter().find(|(_, h)| *h == hit).unwrap().0;
-            assert!(bottom(Hit::Row(7)).bottom() <= size.1 as f32, "la dernière ligne sort de l'écran");
+            assert!(bottom(Hit::Row(4)).bottom() <= crate::render::ui::CANVAS_HEIGHT, "la dernière ligne sort de l'écran");
+            click(&mut menu, Hit::Back);
+            draw(&mut menu);
+            click(&mut menu, Hit::Row(2));
+            for (step, expected) in [(1, 2048), (1, 4096), (-1, 2048)] {
+                draw(&mut menu);
+                let targets = &menu.options.hot;
+                let row = targets.iter().filter(|(_, h)| *h == Hit::Row(0)).map(|(r, _)| r.right());
+                let right = row.reduce(f32::max).unwrap();
+                for (rect, _) in targets.iter().filter(|(_, h)| *h == Hit::Arrow(0, 1)) {
+                    assert!(rect.right() <= right + 0.5, "{} > {right}", rect.right());
+                }
+                click(&mut menu, Hit::Arrow(0, step));
+                assert_eq!(menu.options.display.current.texture_side(), expected);
+            }
+            draw(&mut menu);
+            click(&mut menu, Hit::Row(0));
+            assert_eq!(menu.options.display.current.texture_side(), 4096);
+            draw(&mut menu);
+            click(&mut menu, Hit::Row(0));
+            assert_eq!(menu.options.display.current.texture_side(), 512);
+            menu.options.input(Input::Move(1));
+            for (target, expected) in [(Hit::Arrow(1, 1), 1), (Hit::Arrow(1, 1), 2), (Hit::Arrow(1, 1), 3), (Hit::Row(1), 0)] {
+                draw(&mut menu);
+                click(&mut menu, target);
+                assert_eq!(menu.options.display.current.models, expected);
+            }
+            draw(&mut menu);
+            click(&mut menu, Hit::Arrow(1, 1));
+            click(&mut menu, Hit::Back);
+            draw(&mut menu);
+            click(&mut menu, Hit::Row(5));
+            assert!(!menu.options.display.current.windows);
+            menu.options.input(Input::Move(4));
+            for (target, expected) in [(Hit::Arrow(4, 1), true), (Hit::Row(4), false), (Hit::Row(4), true)] {
+                draw(&mut menu);
+                click(&mut menu, target);
+                assert_eq!(menu.options.display.current.windows, expected);
+            }
+            click(&mut menu, Hit::Back);
+            assert!(menu.options.page == Edit(Display) && menu.options.selected == 5);
+            draw(&mut menu);
             click(&mut menu, Hit::Defaults);
             assert!(!menu.options.display.current.windows);
             assert!(menu.options.display.current.smooth);
@@ -521,11 +764,11 @@ fn installed_audio_menu() {
     }
 }
 
-/// À la page « Affichage », sur la ligne des textures, sans rien d'installé.
+/// À la page « Détails », sur la ligne des textures, sans rien d'installé.
 fn choosing_textures() -> Options {
     let mut state = Options { has_choices: true, answers: ["Oui".into(), "Non".into()], ..Default::default() };
-    assert!(state.open(Display));
-    let row = Display.rows().iter().position(|field| matches!(field, Field::Textures)).unwrap();
+    assert!(state.open(Detail));
+    let row = Detail.rows().iter().position(|field| matches!(field, Field::Textures)).unwrap();
     state.input(Input::Move(row as i32));
     state
 }
@@ -559,9 +802,8 @@ fn a_refusal_holds_until_the_page_closes() {
     assert!(state.question().is_none());
     assert_eq!((state.display.current.texture_level(), state.take_order()), (3, None));
     state.input(Input::Back);
-    assert!(state.open(Display));
+    assert!(state.open(Detail));
     state.display.current.set_textures(1);
-    state.input(Input::Move(4));
     state.input(Input::Adjust(1));
     assert!(state.question().is_some());
 }

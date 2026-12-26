@@ -1697,7 +1697,8 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             // La pièce que ses lampes éclairent se reflète elle aussi.
             var around = surroundings(matter, ray, around_here, mix(0.4, 1.0, shade), lamps.diffuse);
             var painted = 1.0;
-            if (RAYS && frame.materials.z >= 2.0 && matter.kind != KIND_HAIR && matter.kind != KIND_CLOTH && any(share > vec3<f32>(0.004))) {
+            if (RAYS && frame.materials.z >= 2.0 && frame.light_count.z > 0.0
+                && matter.kind != KIND_HAIR && matter.kind != KIND_CLOTH && any(share > vec3<f32>(0.004))) {
                 around = polished(in.world_position, geometric, reflect(-eye, n), matter.rough, around);
                 // Le cube du jeu imitait ce que le rayon vient de voir.
                 painted = smoothstep(0.34, 0.6, matter.rough);

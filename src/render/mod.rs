@@ -1712,6 +1712,8 @@ pub struct Renderer {
     /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
     shadows: Shadows,
     shadow_frame: Option<ShadowFrame>,
+    /// Finesse demandée, même quand les vitres masquent le dehors.
+    requested_shadows: u32,
     /// Les lampes qui portent une ombre, dans une pièce. Voir [`lamps`].
     lamps: lamps::Lamps,
     lamp_shadows: bool,
@@ -1727,6 +1729,8 @@ pub struct Renderer {
     /// Les passes d'après-rendu, et les cibles hors écran qu'elles s'échangent.
     post: Post,
     temporal: temporal::Temporal,
+    /// Choix du joueur avant que FSR 3 n'impose son propre anticrénelage.
+    requested_smoothing: bool,
     /// Les cibles d'une suite de captures, qui doivent partager leur historique.
     reel: Option<Targets>,
     // Attendre la première scène. Le profil est lu après la création de la
@@ -2292,6 +2296,7 @@ impl Renderer {
             shadow_scratch: std::array::from_fn(|_| Vec::new()),
             shadows,
             shadow_frame: None,
+            requested_shadows: SHADOW_RESOLUTION,
             lamps: Default::default(),
             lamp_shadows: true,
             open_air: true,
@@ -2299,6 +2304,7 @@ impl Renderer {
             dust,
             bounce,
             post,
+            requested_smoothing: temporal.enabled,
             temporal,
             reel: None,
             targets: Default::default(),
@@ -2474,7 +2480,15 @@ impl Renderer {
     ///
     /// Recrée les cartes, ce qui n'est pas gratuit — cinquante mégaoctets de mémoire vidéo en
     /// 2048 — mais reste un réglage qu'on veut pouvoir comparer en jeu.
-    pub fn set_shadows(&mut self, resolution: u32) {
+    pub(crate) fn set_sun_shadows(&mut self, side: u32) {
+        self.requested_shadows = side;
+        self.refresh_sun_shadows();
+    }
+
+    /// Une porte ou une vitre change la visibilité du soleil, pas la finesse choisie.
+    pub(crate) fn refresh_sun_shadows(&mut self) {
+        let outside = self.open_air || (self.see_through && self.shown() == Some(0));
+        let resolution = if outside { self.requested_shadows } else { 0 };
         if resolution.clamp(1, 8192) == self.shadows.resolution {
             return;
         }
@@ -2621,9 +2635,7 @@ impl Renderer {
         uniform.menu[0] = self.interface.pause_blur;
         self.write_air(&mut uniform);
         uniform.materials[1] = f32::from(self.dust_shows());
-        if self.tracer.ready() {
-            uniform.materials[2] = f32::from(self.tracer.level);
-        }
+        uniform.materials[2] = f32::from(self.active_rays());
         uniform.materials[3] = self.temporal.rank();
         if let Some(outlook) = &self.outlook {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
@@ -2710,7 +2722,12 @@ impl Renderer {
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
-        self.see_through = display.windows;
+        if self.see_through != display.windows {
+            self.see_through = display.windows;
+            if !self.open_air {
+                self.refresh_sun_shadows();
+            }
+        }
         self.tinted = display.tint;
         self.lively = display.lively;
         self.tuning = display.tuning();
@@ -2733,8 +2750,18 @@ impl Renderer {
         self.set_scale(display.scale, display.smooth);
     }
 
+    /// Méthode réellement retenue, y compris en cas de repli du pilote.
+    pub(crate) fn render_scale(&self) -> Scale {
+        self.scale
+    }
+
+    pub(crate) fn fsr3_available(&self) -> bool {
+        fsr3::available(&self.device)
+    }
+
     fn set_scale(&mut self, wanted: Scale, smooth: bool) {
-        let scale = if fsr3::available(&self.device) { wanted } else { wanted.without_memory() };
+        self.requested_smoothing = smooth;
+        let scale = if self.fsr3_available() { wanted } else { wanted.without_memory() };
         let upscaling = scale.upscaler() == Upscaler::Fsr3;
         if scale != self.scale || (smooth || upscaling) != self.temporal.enabled {
             self.scale = scale;
@@ -4416,7 +4443,7 @@ impl Renderer {
             calls += 1;
         }
         let mut turn = 0;
-        if let Some(gathered) = targets.gathered.as_ref().filter(|_| self.tracer.ready()) {
+        if let Some(gathered) = targets.gathered.as_ref().filter(|_| self.active_rays() == trace::MOST) {
             calls += self.encode_gathering(encoder, gathered);
             turn = gathered.last();
         }
@@ -4599,8 +4626,8 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> Result<(), FrameError> {
-        if self.temporal.upscaling && !fsr3::available(&self.device) {
-            self.set_scale(self.scale, true);
+        if self.temporal.upscaling && !self.fsr3_available() {
+            self.set_scale(self.scale, self.requested_smoothing);
         }
         let anew = self.targets.get().is_none();
         self.begin_phase((self.config.width, self.config.height), anew);

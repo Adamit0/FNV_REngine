@@ -4,7 +4,7 @@
 use super::{EsmContents, HotSpot, Rect, TileId, Tiles};
 use crate::audio::settings::{Volume, Volumes};
 use crate::game::controls;
-use crate::game::display::{TEXTURE_SIZES, Upscaler};
+use crate::game::display::{Effect as Fx, Preset, TEXTURE_SIZES, Upscaler};
 use crate::game::pipboy::{List, Row};
 use crate::game::talk::MessageView;
 use crate::preferences::Profile;
@@ -14,13 +14,14 @@ mod tests;
 
 const TICKS: usize = 20;
 const UNLIMITED: &str = "Libre";
+const CUSTOM: &str = "Personnalisé";
 const MODEL_QUALITY: [&str; 4] = ["Origine", "Moyenne", "Élevée", "Ultra"];
 const MOTION: [&str; 4] = ["Aucun", "Léger", "Normal", "Ample"];
 const GRASS: [&str; 3] = ["Origine", "Fournie", "Dense"];
 const RAYS: [&str; 4] = ["Éteint", "Ombres", "Reflets", "Complet"];
 
 use Page::{Categories, Closed, Edit};
-use Section::{Audio, Controls, Display, Distance, Gameplay};
+use Section::{Audio, Controls, Detail, Display, Distance, Gameplay, Image, Light};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -29,18 +30,27 @@ pub enum Section {
     Display,
     Distance,
     Gameplay,
+    Screen,
+    Detail,
+    Light,
+    Image,
 }
 
 impl Section {
-    const ALL: [Self; 5] = [Audio, Controls, Display, Distance, Gameplay];
+    const CATEGORIES: [Self; 5] = [Audio, Controls, Display, Distance, Gameplay];
+    const ALL: [Self; 9] = [Audio, Controls, Display, Distance, Gameplay, Self::Screen, Detail, Light, Image];
 
     fn heading(self) -> (&'static str, &'static str) {
         match self {
             Audio => ("sAudio", "Audio"),
             Controls => ("sControls", "Commandes"),
             Display => ("sDisplay", "Affichage"),
-            Distance => ("sViewDistance", "Distance de vision"),
+            Distance => ("sEnvironmentSettings", "Environnement"),
             Gameplay => ("sGameplay", "Jouabil."),
+            Self::Screen => ("sScreenSettings", "Écran"),
+            Detail => ("sDetailSettings", "Détails"),
+            Light => ("sLightingSettings", "Éclairage"),
+            Image => ("sImageSettings", "Image"),
         }
     }
 
@@ -55,9 +65,15 @@ impl Section {
                 Level(Volume::Footsteps),
             ],
             Controls => &[Sensitivity, InvertY, PadSpeed, DeadZone, Rumble, Adaptive, TestPad],
-            Display => &[Vsync, Limit, Scale, Fsr, Textures, Models, Windows, Smooth, Tint],
-            // Le cadre d'origine tient neuf lignes, et « Affichage » les a toutes.
-            Distance => &[Grass, Rays, Clouds, Relief],
+            Display => &[Quality, Link(Self::Screen), Link(Detail), Link(Light), Link(Image), Link(Distance)],
+            Self::Screen => &[Vsync, Limit, Scale, Fsr, Smooth],
+            Detail => &[Textures, Models, Effect(Fx::Normals), Effect(Fx::Materials), Relief, Effect(Fx::Skin)],
+            Light => &[
+                Effect(Fx::Shadows), Effect(Fx::Lamps), Effect(Fx::Ao), Effect(Fx::Air),
+                Effect(Fx::Bounce), Effect(Fx::Reflections), Rays,
+            ],
+            Image => &[Tint, Effect(Fx::Exposure), Effect(Fx::Bloom)],
+            Distance => &[Grass, Clouds, Effect(Fx::Sky), Effect(Fx::Wind), Windows],
             Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet],
         }
     }
@@ -74,6 +90,9 @@ enum Field {
     Rumble,
     Adaptive,
     TestPad,
+    Quality,
+    Link(Section),
+    Effect(Fx),
     Vsync,
     Limit,
     Scale,
@@ -122,6 +141,15 @@ impl Field {
             Self::Rumble => ("sPadRumble", "Vibrations"),
             Self::Adaptive => ("sPadAdaptiveTriggers", "Gâchettes adaptatives"),
             Self::TestPad => ("sTestPad", "Tester la manette"),
+            Self::Quality => ("sGraphicsPreset", "Profil"),
+            Self::Link(section) => {
+                let (key, label) = section.heading();
+                return Row::new(esm.text(key, label))
+                    .with_template("lb_item_template")
+                    .with("user0", 1)
+                    .with("user1", "Ouvrir");
+            }
+            Self::Effect(effect) => return Row::new(effect.label()).with_template("lb_toggle_template"),
             Self::Vsync => ("sVSync", "Synchro V"),
             Self::Limit => ("sFPSLimit", "Images/s"),
             Self::Scale => ("sRenderScale", "Échelle 3D"),
@@ -197,8 +225,12 @@ pub struct Options {
     pub controls: Profile<controls::Controls>,
     pub pad_name: Option<&'static str>,
     pub display: Profile<crate::game::display::Display>,
+    pub no_rays: bool,
+    pub no_fsr3: bool,
     pub(super) has_choices: bool,
     page: Page,
+    /// La même page Environnement s'ouvre depuis le sommaire ou depuis la liste principale.
+    from_display: Option<usize>,
     selected: usize,
     hot: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
@@ -277,11 +309,44 @@ impl Options {
     }
 
     pub fn testing_pad(&self) -> bool {
-        matches!(self.field(self.selected), Some(Field::TestPad))
+        self.question.is_none() && matches!(self.field(self.selected), Some(Field::TestPad))
     }
 
     pub fn editing(&self) -> bool {
         matches!(self.page, Edit(_))
+    }
+
+    /// La molette parcourt le sommaire sans appliquer un profil au passage.
+    pub fn adjustable(&self) -> bool {
+        self.page != Edit(Display) && self.field(self.selected).is_some_and(|field| !self.locked(field))
+    }
+
+    pub fn choosing_preset(&self) -> bool {
+        self.question.is_none() && matches!(self.field(self.selected), Some(Field::Quality))
+    }
+
+    /// Une remise à zéro vaut aussi pour les réglages temporaires de la console.
+    pub fn graphics_defaults(&self, input: Input) -> Option<Section> {
+        match (input, self.page) {
+            (Input::Defaults, Edit(page @ (Display | Light | Detail | Image | Distance))) if self.question.is_none() => Some(page),
+            _ => None,
+        }
+    }
+
+    fn locked(&self, field: Field) -> bool {
+        match field {
+            Field::Rays => self.no_rays,
+            Field::Smooth => !self.no_fsr3 && self.display.current.scale.upscaler() == Upscaler::Fsr3,
+            _ => false,
+        }
+    }
+
+    fn preset(&self) -> Option<Preset> {
+        let mut display = self.display.current;
+        if self.no_rays {
+            display.rays = 0;
+        }
+        display.preset()
     }
 
     pub fn close(&mut self) {
@@ -293,13 +358,18 @@ impl Options {
             return false;
         }
         self.go(Edit(section));
+        if !Section::CATEGORIES.contains(&section) {
+            self.from_display = Display.rows().iter().position(|f| matches!(f, Field::Link(s) if *s == section));
+        }
         true
     }
 
     fn go(&mut self, page: Page) {
         self.page = page;
+        self.from_display = None;
         self.selected = 0;
         self.question = None;
+        self.answer_boxes.clear();
         self.declined = false;
         self.hot.clear();
         self.release();
@@ -327,6 +397,26 @@ impl Options {
     fn adjust(&mut self, step: Option<i32>) {
         let toggle = |value: bool| step.map_or(!value, |n| n > 0);
         match self.field(self.selected) {
+            Some(field) if self.locked(field) => {}
+            Some(Field::Link(section)) => {
+                if step.is_none() {
+                    let link = self.selected;
+                    self.go(Edit(section));
+                    self.from_display = Some(link);
+                }
+            }
+            Some(Field::Quality) => {
+                let display = &mut self.display.current;
+                let rays = display.rays;
+                if self.no_rays {
+                    display.rays = 0;
+                }
+                display.adjust_preset(step);
+                if self.no_rays {
+                    display.rays = rays;
+                }
+            }
+            Some(Field::Effect(effect)) => effect.adjust(&mut self.display.current.effects, step),
             Some(Field::InvertY) => self.controls.current.invert_y = toggle(self.controls.current.invert_y),
             Some(Field::TestPad) => {}
             Some(Field::Adaptive) => self.controls.current.pad.adaptive = toggle(self.controls.current.pad.adaptive),
@@ -351,6 +441,15 @@ impl Options {
             Some(Field::Models) => self.display.current.adjust_models(step),
             Some(Field::Grass) => self.display.current.adjust_grass(step),
             Some(Field::Rays) => self.display.current.adjust_rays(step),
+            Some(Field::Fsr) if self.no_fsr3 => {
+                // Tant qu'on ne change rien, conserver le choix de la machine d'origine.
+                let mut visible = self.display.current.scale.without_memory();
+                let on = visible.upscaler() == Upscaler::Fsr1;
+                if toggle(on) != on {
+                    visible.set_upscaler(if on { Upscaler::Plain } else { Upscaler::Fsr1 });
+                    self.display.current.scale = visible;
+                }
+            }
             Some(Field::Fsr) => self.display.current.scale.adjust_upscaler(step),
             Some(_) => {
                 if let Some(n) = step {
@@ -362,6 +461,57 @@ impl Options {
         }
     }
 
+    /// Depuis le sommaire, rétablir l'ensemble des graphismes. Ailleurs, ne reprendre
+    /// que les lignes visibles, jamais la limite de mémoire renseignée dans l'INI.
+    fn restore(&mut self, section: Section) {
+        let defaults = self.display.defaults;
+        let d = &mut self.display.current;
+        let old = *d;
+        let fx = defaults.effects;
+        match section {
+            Audio => self.volumes.current = self.volumes.defaults,
+            Controls => self.controls.current = self.controls.defaults,
+            Gameplay => d.take_gameplay(defaults),
+            Distance => d.take_distance(defaults),
+            Display => {
+                *d = defaults;
+                d.take_gameplay(old);
+                d.texture_memory = old.texture_memory;
+            }
+            Section::Screen => {
+                d.vsync = defaults.vsync;
+                d.limit = defaults.limit;
+                d.scale = defaults.scale;
+                d.smooth = defaults.smooth;
+            }
+            Detail => {
+                d.set_textures(defaults.texture_level());
+                d.models = defaults.models;
+                d.relief = defaults.relief;
+                d.effects.normals = fx.normals;
+                d.effects.materials = fx.materials;
+                d.effects.skin = fx.skin;
+            }
+            Light => {
+                d.rays = defaults.rays;
+                d.effects.shadows = fx.shadows;
+                d.effects.lamps = fx.lamps;
+                d.effects.ao = fx.ao;
+                d.effects.air = fx.air;
+                d.effects.bounce = fx.bounce;
+                d.effects.reflections = fx.reflections;
+            }
+            Image => {
+                d.tint = defaults.tint;
+                d.effects.exposure = fx.exposure;
+                d.effects.bloom = fx.bloom;
+            }
+        }
+        if self.no_rays {
+            d.rays = old.rays;
+        }
+    }
+
     pub fn input(&mut self, input: Input) {
         if self.question.is_some() {
             return self.answer(input);
@@ -369,17 +519,22 @@ impl Options {
         match (self.page, input) {
             (Closed, Input::Open) => self.go(Categories),
             (Categories, Input::Select) => {
-                self.open(Section::ALL[self.selected]);
+                self.open(Section::CATEGORIES[self.selected]);
             }
             (Categories, Input::Back) => self.close(),
             (Edit(section), Input::Back) => {
-                self.go(Categories);
-                self.selected = section as usize;
+                if let Some(link) = self.from_display {
+                    self.go(Edit(Display));
+                    self.selected = link;
+                } else {
+                    self.go(Categories);
+                    self.selected = section as usize;
+                }
             }
             (page, Input::Move(n)) => {
                 let count = match page {
                     Closed => return,
-                    Categories if self.has_choices => Section::ALL.len(),
+                    Categories if self.has_choices => Section::CATEGORIES.len(),
                     Categories => 1,
                     Edit(section) => section.rows().len(),
                 };
@@ -399,17 +554,7 @@ impl Options {
                 }
                 self.selected = i;
             }
-            (Edit(Audio), Input::Defaults) => self.volumes.current = self.volumes.defaults,
-            (Edit(Controls), Input::Defaults) => self.controls.current = self.controls.defaults,
-            (Edit(Display), Input::Defaults) => {
-                // Les autres pages gardent leurs réglages.
-                let kept = self.display.current;
-                self.display.current = self.display.defaults;
-                self.display.current.take_gameplay(kept);
-                self.display.current.take_distance(kept);
-            }
-            (Edit(Distance), Input::Defaults) => self.display.current.take_distance(self.display.defaults),
-            (Edit(Gameplay), Input::Defaults) => self.display.current.take_gameplay(self.display.defaults),
+            (Edit(section), Input::Defaults) => self.restore(section),
             _ => {}
         }
     }
@@ -455,7 +600,7 @@ impl Options {
             Hit::Defaults => Some(Input::Defaults),
             Hit::Row(i) => {
                 self.selected = i;
-                self.field(i).filter(|field| !field.gauge()).map(|_| Input::Select)
+                self.field(i).filter(|field| !field.gauge() && !self.locked(*field)).map(|_| Input::Select)
             }
             Hit::Arrow(i, delta) => {
                 self.selected = i;
@@ -477,6 +622,8 @@ impl Options {
 pub(super) struct Panel {
     categories: TileId,
     container: TileId,
+    header: Option<TileId>,
+    headings: [String; Section::ALL.len()],
     labels: Vec<TileId>,
     list: List,
     pages: [Vec<Row>; Section::ALL.len()],
@@ -501,6 +648,11 @@ impl Panel {
     pub(super) fn build(tiles: &mut Tiles, root: TileId, esm: &EsmContents) -> Option<Self> {
         let categories = tiles.find(root, "settings_container")?;
         let container = tiles.find(root, "options_container")?;
+        let header = tiles.find(root, "controls_header");
+        let headings = Section::ALL.map(|s| {
+            let (key, label) = s.heading();
+            esm.text(key, label).to_owned()
+        });
         let back = tiles.find(root, "main_back_button")?;
         let defaults = tiles.find(root, "main_defaults_button")?;
         tiles.set(back, "string", esm.text("sBack", "Retour"));
@@ -535,13 +687,12 @@ impl Panel {
             false
         };
         let mut labels = Vec::new();
-        for section in Section::ALL {
+        for section in Section::CATEGORIES {
             if section != Audio && !has_choices {
                 break;
             }
-            let (key, fallback) = section.heading();
             let id = tiles.instantiate(categories, "lb_item_template")?;
-            tiles.set(id, "string", esm.text(key, fallback).to_string());
+            tiles.set(id, "string", headings[section as usize].as_str());
             if let Some(text) = tiles.find(id, "listitemtext") {
                 tiles.set(text, "y", 5.);
             }
@@ -564,6 +715,8 @@ impl Panel {
         Some(Self {
             categories,
             container,
+            header,
+            headings,
             labels,
             list,
             pages,
@@ -604,12 +757,19 @@ impl Panel {
                 // Garder les flèches au même endroit quand la valeur change.
                 let samples: &[&str] = match field {
                     Field::TestPad => &["DualSense", "DualShock"],
+                    Field::Quality => &[CUSTOM, "Original"],
+                    Field::Effect(Fx::Sky) => &["Atmosphère", "Original"],
+                    Field::Effect(Fx::Skin) => &["Éteinte", "Faible", "Élevée", "Ultra"],
+                    Field::Effect(Fx::Shadows) => &["4096", "Éteintes"],
+                    Field::Effect(Fx::Ao | Fx::Bloom | Fx::Exposure | Fx::Wind) => &["200 %"],
+                    Field::Fsr => &["FSR 1 (repli)", "Natif (repli)"],
+                    Field::Smooth => &["Avec FSR 3"],
                     Field::Limit => &[UNLIMITED, "360"],
                     Field::Scale => &["100 %", "85 %"],
-                    Field::Textures => &TEXTURE_SIZES,
+                    Field::Textures => &["512 max."],
                     Field::Models => &MODEL_QUALITY,
                     Field::Grass => &GRASS,
-                    Field::Rays => &RAYS,
+                    Field::Rays => &["Indisponible", "Complet"],
                     Field::WeaponMotion | Field::BodyMotion | Field::HitMotion => &MOTION,
                     _ => &[self.values[0].as_str(), self.values[1].as_str()],
                 };
@@ -666,7 +826,7 @@ impl Panel {
     }
 
     pub(super) fn update(&mut self, tiles: &mut Tiles, root: TileId, state: &Options) {
-        let categories = state.page == Categories;
+        let categories = state.page == Categories && state.question.is_none();
         // La boîte de message n'a pas de fond : la liste se lirait au travers.
         let listed = state.editing() && state.question.is_none();
         for (id, active) in [(self.categories, categories), (self.container, listed)] {
@@ -677,8 +837,27 @@ impl Panel {
         tiles.set(self.back, "target", state.active());
         tiles.set(self.back, "mouseover", state.hovered == Some(Hit::Back));
         tiles.set(self.defaults, "mouseover", state.hovered == Some(Hit::Defaults));
-        if state.editing() {
+        // Sur un écran étroit, le sommaire de droite empiéterait sur les flèches.
+        if listed && tiles.num(self.container, "x") + tiles.num(self.container, "width") <= tiles.num(self.categories, "x") {
             tiles.set(self.categories, "_alpha", 255.);
+        }
+        if let Some(header) = self.header {
+            let visible = listed && !matches!(state.page, Edit(Audio | Controls | Gameplay));
+            tiles.set(header, "visible", visible);
+            if visible && let Edit(section) = state.page {
+                let name = &self.headings[section as usize];
+                let fx = state.display.current.effects;
+                let title = match state.field(state.selected) {
+                    Some(Field::Relief) if !fx.normals => "Relief du terrain seul".to_owned(),
+                    Some(Field::Clouds) if fx.sky == crate::game::sky::SkyMode::Original => {
+                        "Ciel Atmosphère requis".to_owned()
+                    }
+                    _ if section == Display => name.clone(),
+                    _ => format!("{name}  /  {}", state.preset().map_or(CUSTOM, Preset::label)),
+                };
+                tiles.set(header, "font", 7);
+                tiles.set(header, "string", title);
+            }
         }
         if state.active() {
             let height = tiles.num(root, "_item_height").max(1.0);
@@ -687,8 +866,9 @@ impl Panel {
             tiles.set(self.categories, "_highlight_y", state.selected as f32 * height);
             for (i, &id) in self.labels.iter().enumerate() {
                 tiles.set(id, "_y", i as f32 * height);
+                let parent = if state.from_display.is_some() { Edit(Display) } else { state.page };
                 tiles.set(id, "_selected", (categories && i == state.selected)
-                    || matches!(state.page, Edit(section) if section as usize == i));
+                    || matches!(parent, Edit(section) if section as usize == i));
                 tiles.set(id, "mouseover", categories && i == state.selected);
             }
         }
@@ -696,13 +876,37 @@ impl Panel {
             let axis = match section {
                 Audio => "user3",
                 Controls => "user4",
-                Display | Distance => "user2",
+                Display | Distance | Section::Screen | Detail | Light | Image => "user2",
                 Gameplay => "user1",
             };
             tiles.set(root, "_center_x", tiles.num(root, axis));
             self.show(tiles, section, state.selected);
             for (i, &row) in self.list.items.iter().enumerate() {
-                let arrows = match section.rows()[i] {
+                let field = section.rows()[i];
+                let arrows = match field {
+                    Field::Link(_) => 1,
+                    Field::Quality => {
+                        let profile = state.preset();
+                        tiles.set(row, "user0", profile.map_or(CUSTOM, Preset::label));
+                        match profile {
+                            Some(Preset::Original) => 2,
+                            Some(Preset::Ultra) => 0,
+                            _ => 1,
+                        }
+                    }
+                    Field::Effect(effect) => {
+                        let (value, arrows) = effect.value(state.display.current.effects);
+                        tiles.set(row, "user0", value);
+                        i32::from(arrows)
+                    }
+                    Field::Rays if state.no_rays => {
+                        tiles.set(row, "user0", "Indisponible");
+                        1
+                    }
+                    Field::Smooth if state.locked(field) => {
+                        tiles.set(row, "user0", "Avec FSR 3");
+                        1
+                    }
                     Field::Models => {
                         let level = state.display.current.models;
                         tiles.set(row, "user0", MODEL_QUALITY[level as usize]);
@@ -737,7 +941,7 @@ impl Panel {
                     }
                     Field::Textures => {
                         let level = state.display.current.texture_level();
-                        tiles.set(row, "user0", TEXTURE_SIZES[level as usize]);
+                        tiles.set(row, "user0", format!("{} max.", TEXTURE_SIZES[level as usize]));
                         if let Some(text) = tiles.find(row, "listitemtext") {
                             let label = match state.high_res.progress {
                                 Some(percent) => format!("Textures ({percent} %)"),
@@ -761,9 +965,13 @@ impl Panel {
                         }
                     }
                     Field::Fsr => {
-                        let (text, arrows) = match state.display.current.scale.upscaler() {
+                        let scale = state.display.current.scale;
+                        let (text, arrows) = match scale.upscaler() {
                             Upscaler::Plain => (self.values[0].as_str(), 2),
+                            Upscaler::Fsr1 if state.no_fsr3 => ("FSR 1", 0),
                             Upscaler::Fsr1 => ("FSR 1", 1),
+                            Upscaler::Fsr3 if state.no_fsr3 && scale.percent() == 100 => ("Natif (repli)", 2),
+                            Upscaler::Fsr3 if state.no_fsr3 => ("FSR 1 (repli)", 0),
                             Upscaler::Fsr3 => ("FSR 3", 0),
                         };
                         tiles.set(row, "user0", text);
@@ -819,7 +1027,7 @@ impl Panel {
                 };
                 tiles.set(row, "user2", arrows);
                 tiles.set(row, "_selected", i == state.selected);
-                tiles.set(row, "mouseover", i == state.selected);
+                tiles.set(row, "mouseover", i == state.selected && !state.locked(field));
             }
         }
     }
