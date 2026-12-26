@@ -3254,7 +3254,7 @@ impl App {
         self.relocate(teleport.position);
         // Le `XTEL` donne la position des **pieds**. En vol libre, la prendre telle quelle collait
         // la caméra au plancher, et l'on ressortait de chaque porte le nez dans le parquet.
-        let eye = self.player.eye(&self.scene.movement);
+        let eye = self.arrival_eye();
         if let Some(renderer) = self.renderer.as_mut() {
             // Le `XTEL` porte l'orientation d'arrivée : on ressort face à ce que la porte
             // regarde, et non dans la direction où l'on marchait.

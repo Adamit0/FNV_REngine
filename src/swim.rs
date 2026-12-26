@@ -148,6 +148,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loading_underwater_starts_with_fresh_air_and_a_new_loop() {
+        let mut app = App::new(crate::Options::default());
+        (app.character.health, app.character.max_health) = (100.0, 100.0);
+        for _ in 0..(app.lungs() * 10.0) as usize + 1 {
+            app.hold_breath(true, 0.1);
+        }
+        assert!(app.air().unwrap() < 0.05);
+        app.swim.muffled = Some(7);
+        app.swim.swimming = true;
+        app.swim.holstered = true;
+        app.audio.silence();
+        app.begin_restore();
+        for _ in 0..11 {
+            app.hold_breath(true, 0.1);
+        }
+        assert_eq!(app.character.health, 100.0);
+        assert!(app.swim.muffled.is_none());
+        assert!(!app.swim.holstered && !app.swim.swimming);
+    }
+
+    #[test]
     fn breath_runs_out_then_hurts_and_comes_back() {
         let mut app = App::new(crate::Options::default());
         (app.character.health, app.character.max_health) = (100.0, 100.0);

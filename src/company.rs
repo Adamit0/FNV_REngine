@@ -284,6 +284,16 @@ mod tests {
     }
 
     #[test]
+    fn the_next_door_brings_only_the_restored_party() {
+        let mut app = App::new(crate::Options::default());
+        app.company.set_out(vec![3, 5]);
+        app.begin_restore();
+        app.company.set_out(vec![7]);
+        app.company.set_out(vec![7, 11]);
+        assert_eq!(app.company.arriving, [7, 11]);
+    }
+
+    #[test]
     fn those_who_cross_a_door_together_are_counted_once() {
         let mut company = Company::default();
         company.set_out(vec![5, 3]);

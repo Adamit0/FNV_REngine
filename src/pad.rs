@@ -280,6 +280,18 @@ mod tests {
     }
 
     #[test]
+    fn loading_drops_the_previous_triggers_and_stick_position() {
+        let mut app = App::new(crate::Options::default());
+        app.pad.frame.fire = true;
+        app.pad.frame.aim = true;
+        app.pad.frame.movement = [0., 1.];
+        app.pad.frame.jump = true;
+        app.begin_restore();
+        assert!(!app.pad.firing() && !app.pad.aiming());
+        assert_eq!(app.pad.motion(), ([0., 0.], false, false));
+    }
+
+    #[test]
     fn a_lost_pad_cancels_a_charged_punch_without_releasing_a_keyboard_key() {
         use crate::formats::esm::{EsmContents, Weapon};
         let mut app = App::new(crate::Options::default());

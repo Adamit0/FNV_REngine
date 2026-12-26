@@ -224,6 +224,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_single_gesture_can_play_again_in_the_restored_game() {
+        let mut app = App::new(crate::Options::default());
+        let pastime = Pastime { in_order: true, once: true, ..Default::default() };
+        let gesture = |app: &mut App| {
+            let progress = app.acting.pastimes.entry(11).or_insert(Progress { from: 42, done: 0 });
+            progress.next(&pastime, &[12], |_| unreachable!())
+        };
+        assert_eq!(gesture(&mut app), Some(12));
+        assert_eq!(gesture(&mut app), None);
+        app.begin_restore();
+        assert_eq!(gesture(&mut app), Some(12));
+    }
+
+    #[test]
     fn a_marker_is_followed_in_order_at_random_or_once() {
         let run = |in_order, once| {
             let pastime = Pastime { in_order, once, ..Default::default() };

@@ -397,6 +397,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_projectile_cannot_finish_its_flight_in_another_game() {
+        use crate::formats::esm::{EsmContents, explosion::Explosion};
+        let mut data = EsmContents::default();
+        data.charges.insert(1, Charge { explosion: 2, speed: 100., ..Default::default() });
+        data.explosions.insert(2, Explosion { damage: 20., radius: 100., through: true, ..Default::default() });
+        let mut app = App::new(crate::Options::default());
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.player.mode = Mode::FirstPerson;
+        app.player.feet = [0.; 3];
+        app.character.health = 100.;
+        app.character.max_health = 100.;
+        let fire = |app: &mut App| app.launch(1, 0, 0, [100., 0., 0.], [0.; 3], [0.; 3], 0);
+
+        assert!(fire(&mut app));
+        app.tick_charges(0.25);
+        assert_eq!(app.charges.len(), 1);
+        app.begin_restore();
+        app.tick_charges(1.);
+        assert_eq!(app.character.health, 100., "le tir d'avant le chargement a porté");
+        assert!(fire(&mut app));
+        app.tick_charges(1.);
+        assert!(app.character.health < 100., "le nouveau tir doit encore toucher");
+    }
+
+    #[test]
     fn a_blast_fades_from_its_heart_to_its_edge() {
         assert_eq!(share(0.0, 400.0), 1.0);
         assert_eq!(share(200.0, 400.0), 0.5);

@@ -74,6 +74,8 @@ struct State {
     yaw: f32,
     pitch: f32,
     god: bool,
+    #[serde(default)]
+    sneaking: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     greeted: HashMap<u32, u32>,
     day: u32,
@@ -394,7 +396,11 @@ mod tests {
         app.trigger(true);
         assert!(app.scene.machine.player().weapon_out);
         app.ready_or_reload();
+        app.mouse_fire = true;
+        app.sights.held = true;
+        app.sights.level = 1.0;
         app.begin_restore();
+        assert!(!app.mouse_fire && !app.sights.held && app.sights.level == 0.0);
         app.scene.machine.restore(saved);
         app.tick_weapon(2.);
 
@@ -479,16 +485,14 @@ mod tests {
         assert!(saved().resume(&esm).is_none());
     }
 
-    #[test]
-    fn native_roundtrip_without_installed_game() {
-        let esm = EsmContents::default();
+    fn example_save(esm: &EsmContents) -> State {
         let mut machine = script::MachineSave::default();
         machine.player.inventory.insert(0xf, 42);
         machine.player.notes.push(123);
         machine.quests.entry(80).or_default().stages_done.insert(3);
         machine.globals.insert("timescale".into(), 15.);
         let mut state = State {
-            character: Character::from_stats(&esm, "André".into(), 3, [5; 7]),
+            character: Character::from_stats(esm, "André".into(), 3, [5; 7]),
             machine,
             dialogue: None,
             speaker_seat: None,
@@ -502,6 +506,7 @@ mod tests {
             yaw: 123.,
             pitch: -40.,
             god: false,
+            sneaking: true,
             greeted: HashMap::new(),
             day: 2,
             hour: 13.75,
@@ -528,6 +533,35 @@ mod tests {
             }),
         };
         state.character.health = 12.;
+        state
+    }
+
+    #[test]
+    fn a_crouched_player_is_visible_in_daylight_before_the_first_tick() {
+        let mut app = App::new(crate::Options::default());
+        let mut state = example_save(&app.scene.contents);
+        state.cell = 0;
+        state.seat = None;
+        state.in_bed = false;
+        state.question = None;
+        state.choice = None;
+        state.name_entry = None;
+        state.machine = app.scene.machine.snapshot();
+        let clock = app.scene.machine.clock();
+        app.saves.pending = Some(Loaded { state, base: None });
+        app.begin_restore();
+        assert!(app.restore_save());
+        assert!(app.stealth.on);
+        assert!(app.gives_away(80., true, true), "de face au soleil");
+        assert!(!app.gives_away(80., false, true), "immobile dans son dos");
+        assert_eq!(app.scene.machine.clock(), clock);
+        assert!(app.scene.machine.fighters().is_empty());
+    }
+
+    #[test]
+    fn native_roundtrip_without_installed_game() {
+        let esm = EsmContents::default();
+        let mut state = example_save(&esm);
         let empty = serde_json::to_value(&state).unwrap();
         assert!(empty.get("notices").is_none());
         assert!(serde_json::from_value::<State>(empty).unwrap().notices.is_empty());
@@ -537,9 +571,11 @@ mod tests {
         let mut data = native(&state, &shot, None).unwrap();
         let loaded = decode(data.clone(), &esm).unwrap();
         assert!(loaded.base.is_none());
+        assert!(loaded.state.sneaking);
         assert_eq!(loaded.state.time(), "001.01.01");
         assert_eq!(loaded.state.notices.current().unwrap().alpha, 0.75);
         let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy.as_object_mut().unwrap().remove("sneaking");
         legacy.as_object_mut().unwrap().remove("choice");
         legacy.as_object_mut().unwrap().remove("markers");
         legacy.as_object_mut().unwrap().remove("question");
@@ -554,6 +590,7 @@ mod tests {
             serde_json::to_value(&loaded.state).unwrap()
         );
         assert!(old.choice.is_none());
+        assert!(!old.sneaking);
         data.pop();
         assert!(old.question.is_none());
         assert!(!old.in_bed && old.name_entry.is_none());
@@ -759,6 +796,7 @@ impl App {
         let state = State {
             feet,
             god,
+            sneaking: self.stealth.on,
             greeted: self.greeted.clone(),
             cell: self.scene.here,
             yaw,
@@ -905,16 +943,38 @@ impl App {
         Ok(())
     }
     pub(crate) fn begin_restore(&mut self) {
+        // La même tenue peut maintenant désigner d'autres maillages ou textures.
+        // Libérer les pièces de l'ancienne scène, y compris celles de l'arme.
+        self.avatar = Default::default();
+        (self.avatar_built, self.viewmodel_built) = (None, None);
         // Ni la détente tenue, ni la cadence, ni un rechargement en cours ne
         // doivent agir sur l'arme de la partie qui va commencer.
         self.trigger = crate::arms::Trigger::default();
         self.drop_guard();
+        // Un relâchement pendant la roulette ne sera pas transmis à la partie.
+        self.mouse_fire = false;
+        self.drop_sights();
+        self.suspend_pad();
+        // Le sac et les blessures viennent de la sauvegarde. Une attaque en vol,
+        // un chargeur vide ou une poursuite de l'ancienne scène n'y ont pas leur place.
+        self.charges.clear();
+        self.hostiles = Default::default();
+        self.gore = Default::default();
         // Oublier aussi le geste des bras, même si on reprend avec la même arme.
         self.viewmodel = crate::render::viewmodel::Viewmodel::new();
+        // Les gestes et les compagnons qui attendent de passer une porte sont
+        // ceux de la scène quittée, même si les références portent les mêmes numéros.
+        self.company = Default::default();
+        self.acting = Default::default();
+        // Le son de la plongée est arrêté. Oublier aussi le souffle et l'arme rangée.
+        self.swim = Default::default();
         self.opts.world.center_cell = *self
             .saves
             .initial_center
             .get_or_insert(self.opts.world.center_cell);
+        // Un ennemi de la partie reprise ne cherche pas le joueur au dernier
+        // endroit où il l'avait aperçu dans une autre scène.
+        self.stealth = Default::default();
         self.cancel_creation();
         if let Some(load) = &self.saves.pending {
             let s = &load.state;
@@ -928,6 +988,8 @@ impl App {
             }
         }
         if let Some(r) = &mut self.renderer {
+            // La première pose prendra le teint de la santé restaurée.
+            r.player_skin = crate::render::skin::Complexion::healthy();
             r.enter(0, true);
             r.refresh_sun_shadows();
         }
@@ -1041,14 +1103,21 @@ impl App {
         self.player.vertical_speed = s.vertical;
         self.player.on_ground = s.grounded;
         self.last_feet = s.feet;
+        self.resume_sneaking(s.sneaking && s.seat.is_none() && !s.in_bed);
+        let eye = self.arrival_eye();
         if let Some(r) = &mut self.renderer {
-            r.set_camera_pose(self.player.eye(&self.scene.movement), s.yaw, s.pitch);
+            r.set_camera_pose(eye, s.yaw, s.pitch);
             // Les commandes peuvent viser avant la première image. Un acteur que la
             // sauvegarde a réactivé doit déjà figurer parmi les habitants de la scène.
             self.scene.sync_cast(r, self.dialogue.as_ref());
             if let Some(cast) = self.scene.cast_here() {
                 cast.lay_the_dead();
             }
+        }
+        // La reprise efface les témoins. Avant le premier tir, ceux qui voient
+        // déjà le joueur accroupi doivent pouvoir lui refuser le bonus de surprise.
+        if self.stealth.on {
+            self.refresh_watchers();
         }
         self.restore_seat(s.seat);
         self.last_frame = Instant::now();
