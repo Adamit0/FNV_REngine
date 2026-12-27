@@ -277,8 +277,10 @@ pub struct TextureManager {
     /// Ce que gardent toutes les textures du décor, où qu'elles soient. Au-delà, seules celles qui
     /// entourent le joueur : voir [`stream`].
     base: u32,
-    /// La même chose pour la scène qu'on est en train de lire.
-    planned: Option<u32>,
+    /// Nombre d'images prévues pour la prochaine scène.
+    planned: Option<usize>,
+    /// Estimation initiale du quartier et poids de ses images, pièces comprises.
+    scene: Option<SceneImages>,
     /// Ce que les textures du décor peuvent occuper sur la carte, en octets.
     pub(super) memory: u64,
     /// La taille des fichiers déjà envoyés, et ce qu'on en a gardé.
@@ -399,6 +401,7 @@ impl TextureManager {
             next_side: FULL,
             base: FULL,
             planned: None,
+            scene: None,
             memory: 4 << 30,
             sources: HashMap::new(),
             previous_count: 0,
@@ -421,7 +424,7 @@ impl TextureManager {
     pub(super) fn stale(&self) -> bool {
         self.outdated
             || self.side != self.next_side
-                && (self.base_for(self.scene_count(), self.next_side) != self.base || distant(self.side) != distant(self.next_side))
+                && (self.reload_base() != self.base || distant(self.side) != distant(self.next_side))
     }
 
     // Une relecture vide les sources puis les rapporte peu à peu. Si le joueur
@@ -430,13 +433,29 @@ impl TextureManager {
         self.previous_count.max(self.sources.len())
     }
 
+    // Le tiers restant permet notamment de recharger des détails de près.
+    fn base_budget(&self) -> u64 {
+        self.memory / 3 * 2
+    }
+
+    // Des centaines de petites images des pièces voisines ont pu arriver.
+    // Si même les images entières tiennent dans le budget du décor, garder
+    // le calcul initial. Sinon, compter toutes les sources comme d'habitude.
+    fn reload_base(&self) -> u32 {
+        let count = match &self.scene {
+            Some(scene) if scene.whole <= self.base_budget() => scene.planned,
+            _ => self.scene_count(),
+        };
+        self.base_for(count, self.next_side)
+    }
+
     /// Le plus grand côté que `count` textures peuvent toutes garder.
     ///
     /// La carte entière en a plus de dix mille, relief compris. En 2K elles demandent quinze
     /// gigaoctets : le chargement s'arrêtait, faute de place, sur une carte de douze.
     fn base_for(&self, count: usize, side: u32) -> u32 {
         // Entre une opaque, à deux tiers d'octet par point avec ses niveaux, et une transparente, au double.
-        let fits = |side: u32| count as u64 * u64::from(side).pow(2) <= self.memory / 3 * 2;
+        let fits = |side: u32| count as u64 * u64::from(side).pow(2) <= self.base_budget();
         let mut base = side;
         while base > SMALLEST && !fits(base) {
             base /= 2;
@@ -446,13 +465,14 @@ impl TextureManager {
 
     /// Annonce une scène de `count` textures, et rend ce que chacune en gardera. Vaut dès [`Self::clear`].
     pub(super) fn plan(&mut self, count: usize) -> u32 {
-        let base = self.base_for(count, self.next_side);
-        self.planned = Some(base);
-        base
+        self.planned = Some(count);
+        self.base_for(count, self.next_side)
     }
 
     /// Demande de relire toutes les textures.
     pub fn reread(&mut self) {
+        // Avec un nouveau pack, les anciennes tailles ne garantissent plus rien.
+        self.scene = None;
         self.outdated = true;
     }
 
@@ -460,9 +480,15 @@ impl TextureManager {
     /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
         self.previous_count = self.scene_count();
-        self.planned = Some(self.base_for(self.previous_count, self.next_side));
+        let base = self.reload_base();
+        if let Some(scene) = &mut self.scene {
+            // Certaines vues du tour précédent peuvent être encore en service.
+            for (current, _) in scene.views.values_mut() {
+                *current = 0;
+            }
+        }
         self.retire_whole();
-        self.adopt_quality();
+        self.adopt_quality(base);
         self.cache.iter().filter(|(key, _)| !is_interface(key) && !key.starts_with(WATER_PREFIX)).map(|(key, group)| (key.clone(), group.clone())).collect()
     }
 
@@ -579,6 +605,11 @@ impl TextureManager {
             if which(diffuse) {
                 self.diffuse_views.remove(&(diffuse.to_owned(), threshold));
                 self.sources.remove(diffuse);
+                if let Some(scene) = &mut self.scene
+                    && let Some((_, cost)) = scene.views.remove(diffuse)
+                {
+                    scene.whole -= cost;
+                }
             }
         }
         if self.whole.len() != before {
@@ -991,6 +1022,11 @@ impl TextureManager {
         match prepared {
             PreparedTexture::Dds(img) => {
                 let (whole, bytes) = img.whole();
+                // whole inclut les niveaux retirés et les six faces des reflets.
+                // Compter chaque vue, en RGBA si le DDS est décompressé.
+                if let Some(scene) = &mut self.scene {
+                    scene.add(key, bytes);
+                }
                 // Un relief réduit peut aussi servir de masque en pleine taille. Le
                 // même chemin n'assure la pleine taille que si toutes ses vues l'ont.
                 let held = width.max(height);
@@ -1008,6 +1044,9 @@ impl TextureManager {
             PreparedTexture::Rgba8 { width, height, pixels } => {
                 write_level(queue, &texture, [0; 3], *width, *height, pixels, DdsFormat::Rgba8);
                 self.uploaded_bytes += pixels.len() as u64;
+                if let Some(scene) = &mut self.scene {
+                    scene.add(key, pixels.len());
+                }
             }
         }
 
@@ -1023,10 +1062,12 @@ impl TextureManager {
         self.renewed.clear();
         self.hollow_paths.clear();
         self.previous_count = 0;
-        self.adopt_quality();
+        let count = self.planned.take();
+        self.scene = count.map(|planned| SceneImages { planned, ..Default::default() });
+        self.adopt_quality(self.base_for(count.unwrap_or(0), self.next_side));
     }
 
-    fn adopt_quality(&mut self) {
+    fn adopt_quality(&mut self, base: u32) {
         self.sky_views.clear();
         self.diffuse_views.clear();
         self.cube_views.clear();
@@ -1043,7 +1084,7 @@ impl TextureManager {
         self.sky_bytes = 0;
         self.shipped.0 = 0;
         self.side = self.next_side;
-        self.base = self.planned.take().unwrap_or(self.side).min(self.side);
+        self.base = base;
         self.outdated = false;
         self.near.clear();
     }
@@ -1068,6 +1109,28 @@ const CONVOY: u64 = 128 << 20;
 const SMALLEST: u32 = 256;
 /// Les masques, les lueurs et les reflets, que rien n'affine de près. Ceux du jeu tiennent dedans.
 const ACCESSORY: u32 = 1024;
+
+#[derive(Default)]
+struct SceneImages {
+    planned: usize,
+    whole: u64,
+    /// Par fichier, poids des vues du tour en cours et maximum déjà compté.
+    views: HashMap<String, (u64, u64)>,
+}
+
+impl SceneImages {
+    // Une pièce peut ajouter des fichiers au milieu d'une relecture.
+    // Garder les anciens tant qu'ils manquent, sans compter deux fois
+    // le même mur à chaque changement de qualité.
+    fn add(&mut self, path: &str, bytes: usize) {
+        let (current, counted) = self.views.entry(path.to_owned()).or_default();
+        *current += bytes as u64;
+        if *current > *counted {
+            self.whole += *current - *counted;
+            *counted = *current;
+        }
+    }
+}
 
 /// Un fichier : son plus grand côté, les octets de tous ses niveaux, et le côté gardé.
 #[derive(Clone, Copy)]
@@ -1293,6 +1356,94 @@ fn material_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn little_images_from_nearby_rooms_keep_the_initial_limit_when_there_is_space() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let mut t = TextureManager::new(&gpu.device, &gpu.queue, false, 1);
+        t.memory = 512 << 20;
+        t.next_side = 1024;
+        assert_eq!(t.plan(48), 1024);
+        t.clear();
+        // Les pièces ajoutent de petites images. Les compter toutes comme des
+        // images 2K ferait passer de 2K à 1K au retour du réglage initial.
+        let small = Source { side: 64, bytes: 4096, held: 64 };
+        t.sources.extend((0..120).map(|n| (n.to_string(), small)));
+        t.next_side = 4096;
+        let budget = t.memory / 3 * 2;
+        t.scene.as_mut().unwrap().add("sol", budget as usize);
+        assert!(t.stale());
+        t.restart();
+        assert_eq!(t.base, 2048);
+        // Une relecture à peine commencée ne perd pas le poids de la précédente.
+        t.scene.as_mut().unwrap().add("mur", 1);
+        t.next_side = 1024;
+        t.restart();
+        t.sources.insert("mur".into(), small);
+        t.next_side = 4096;
+        assert!(!t.stale());
+        t.restart();
+        assert_eq!(t.base, 1024);
+        // Un autre quartier, puis un autre pack, ont chacun leur propre estimation.
+        t.plan(48);
+        t.clear();
+        assert_eq!(t.base, 2048);
+        t.sources.extend((0..120).map(|n| (n.to_string(), small)));
+        t.reread();
+        t.restart();
+        assert_eq!(t.base, 1024);
+    }
+
+    #[test]
+    fn a_reduced_image_still_counts_its_missing_levels_and_the_cost_of_unpacking() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut t = TextureManager::new(device, queue, false, 1);
+        t.plan(1);
+        t.clear();
+        let mut image = dds::DdsImage::from_levels(DdsFormat::Bc1,
+            vec![(8, 8, vec![0; 32]), (4, 4, vec![0; 8])], false).for_upload(false).unwrap();
+        image.trim(1);
+        let prepared = PreparedTexture::Dds(image);
+        for views in 1..=2 {
+            t.upload_levels(device, queue, "mur.dds", &prepared, true, 4).unwrap();
+            assert_eq!(t.scene.as_ref().unwrap().whole, views * (8 * 8 + 4 * 4) * 4);
+        }
+        // Les six faces du reflet figurent déjà dans la chaîne du DDS.
+        let mut cube = dxt1(4);
+        cube[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        cube.resize(128 + 6 * 8, 0);
+        let env = prepare_cube(cube, false).unwrap();
+        let before = t.scene.as_ref().unwrap().whole;
+        t.upload_levels(device, queue, "reflet.dds", &env, true, 4).unwrap();
+        assert_eq!(t.scene.as_ref().unwrap().whole - before, 6 * 4 * 4 * 4);
+    }
+
+    #[test]
+    fn a_new_room_during_a_reload_counts_the_wall_that_is_still_pending() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut t = TextureManager::new(device, queue, false, 1);
+        t.memory = 512 * 512 * 3 / 2;
+        t.next_side = 512;
+        t.plan(1);
+        t.clear();
+        let upload = |t: &mut TextureManager, key, w, h| {
+            let level = (w, h, vec![0; (w * h * 4) as usize]);
+            let image = dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![level], false);
+            t.upload_levels(device, queue, key, &PreparedTexture::Dds(image), true, 512).unwrap();
+        };
+        upload(&mut t, "sol.dds", 256, 128);
+        upload(&mut t, "mur.dds", 256, 128);
+        t.next_side = 256;
+        t.restart();
+        upload(&mut t, "sol.dds", 256, 128);
+        t.next_side = 512;
+        assert_eq!(t.reload_base(), 512); // Le sol a été remplacé, pas ajouté.
+        upload(&mut t, "porte.dds", 1, 1);
+        t.restart();
+        assert_eq!(t.base, 256); // Les trois réunies dépassent la limite de quatre octets.
+    }
 
     #[test]
     fn interrupting_a_reload_still_budgets_the_whole_scene() {
@@ -1699,6 +1850,8 @@ mod tests {
         let (device, queue) = (&gpu.device, &gpu.queue);
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         let skin = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
+        textures.plan(1);
+        textures.clear();
         let old = "visage:ff000001:peau.dds|tete_n.dds";
         let next = "visage:ff000002:peau.dds|tete_n.dds";
         let held = textures.insert_whole(&device, &queue, old, skin(3));
@@ -1708,6 +1861,7 @@ mod tests {
         assert!(textures.tint(old).is_none());
         assert_eq!(textures.diffuse_views.len(), 1);
         assert_eq!(textures.sources.len(), 1);
+        assert_eq!(textures.scene.as_ref().unwrap().whole, 4);
         assert!(textures.sources.contains_key(material_paths(next).0));
         assert!(textures.normal_views.contains_key("tete_n.dds"));
         assert!(Arc::ptr_eq(&visible, &textures.get_whole(next).unwrap()));
