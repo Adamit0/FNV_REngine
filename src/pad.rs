@@ -68,7 +68,7 @@ impl Pad {
         self.test_until = Some(Instant::now() + Duration::from_millis(850));
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.test_until = None;
         if let Some(Some(driver)) = self.driver.get_mut() {
             driver.stop();
@@ -350,6 +350,39 @@ mod tests {
         assert!(app.menu.bench.is_some());
         assert!(!app.striking(), "l'établi ne doit pas déclencher le coup");
         assert!(!app.unwind());
+    }
+
+    #[test]
+    fn restoring_feedback_defaults_cancels_the_pad_test_on_its_own_row() {
+        use crate::game::{menu::{Interface, options}, tile::{Library, Tiles}};
+        let mut files = Library::default();
+        files.add_file("start_menu.xml", br#"<menu name="StartMenu">
+            <rect name="settings_container"/><rect name="options_container"/>
+            <rect name="main_back_button"/><rect name="main_defaults_button"/>
+            <template name="lb_item_template"><hotrect name="item"/></template>
+            <template name="lb_meter_template"><hotrect name="meter"/></template>
+            <template name="lb_toggle_template"><hotrect name="toggle"/></template>
+        </menu>"#);
+        let mut app = App::new(crate::Options::default());
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &Default::default()));
+        assert!(app.menu.options.open(options::Section::Controls));
+        app.menu.options.input(options::Input::Move(6));
+        assert!(app.menu.options.testing_pad());
+
+        for (rumble, adaptive) in [(0., true), (1., false)] {
+            let profile = &mut app.menu.options.controls;
+            profile.current.pad.rumble = 1.;
+            profile.current.pad.adaptive = true;
+            profile.defaults = profile.current;
+            profile.defaults.pad.rumble = rumble;
+            profile.defaults.pad.adaptive = adaptive;
+            // Une échéance suffit à représenter l'essai, sans charger SDL.
+            app.pad.test_until = Some(Instant::now() + Duration::from_secs(1));
+            app.option_key(KeyCode::KeyR, false);
+            assert!(app.menu.options.testing_pad());
+            assert_eq!(app.menu.options.controls.current, app.menu.options.controls.defaults);
+            assert!(app.pad.test_until.is_none());
+        }
     }
 
     #[test]

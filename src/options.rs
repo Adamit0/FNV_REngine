@@ -155,6 +155,11 @@ impl App {
         let preset = options.choosing_preset() && matches!(input, Input::Select | Input::Adjust(_));
         let restore = options.graphics_defaults(input);
         options.input(input);
+        // Rétablir les réglages peut couper les gâchettes sans quitter « Test manette ».
+        let pad = options.controls.current.pad;
+        if pad.adaptive != mouse.pad.adaptive || pad.rumble != mouse.pad.rumble {
+            self.pad.stop();
+        }
         if let Some(on) = options.hardcore.filter(|_| options.hardcore != hardcore) {
             self.scene.machine.set_hardcore(on);
             self.audio.play_interface("uimenuprevnext");
