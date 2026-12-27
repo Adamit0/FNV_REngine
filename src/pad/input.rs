@@ -210,10 +210,14 @@ fn in_world(layout: Layout, buttons: u32) -> u32 {
 
 impl Input {
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
+        let mapping = (pad.layout, pad.toggle_aim);
+        let changed = self.context != Some(context) || (context == Context::World && self.mapping != mapping);
         let mut held = sample.buttons;
         for (flag, value) in [(LT, sample.axes[4]), (RT, sample.axes[5])] {
-            // Hystérésis : franchir à nouveau le seuil de tir exige de relâcher.
-            if value > if self.last & flag == 0 { 11500 } else { 6500 } {
+            // À la reprise, une gâchette entre les deux seuils peut être encore tenue.
+            // Comme après un tir, attendre le seuil de relâchement avant de la réarmer.
+            let threshold = if changed || self.last & flag != 0 { 6500 } else { 11500 };
+            if value > threshold {
                 held |= flag;
             }
         }
@@ -221,8 +225,7 @@ impl Input {
             stick(sample.axes[0], sample.axes[1], pad.dead_zone),
             stick(sample.axes[2], sample.axes[3], pad.dead_zone),
         ];
-        let mapping = (pad.layout, pad.toggle_aim);
-        if self.context != Some(context) || (context == Context::World && self.mapping != mapping) {
+        if changed {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
             self.mapping = mapping;
@@ -453,6 +456,27 @@ mod tests {
         assert!(!step(&mut input, World, 0, 32767).fire);
         step(&mut input, World, 0, 0);
         assert!(step(&mut input, World, 0, 32767).fire);
+    }
+
+    #[test]
+    fn partly_held_triggers_must_be_released_after_resuming() {
+        let mut input = Input::default();
+        let mut read = |value| {
+            let sample = Sample { axes: [0, 0, 0, 0, value, value], ..Default::default() };
+            let frame = input.step(sample, World, Gamepad::default(), 0.02);
+            (frame.fire, frame.aim)
+        };
+        for value in [9000, 12000, 6501, 12000, 6500, 11500] {
+            assert_eq!(read(value), (false, false), "{value}");
+        }
+        assert_eq!(read(11501), (true, true));
+        assert_eq!(read(9000), (true, true));
+        assert_eq!(read(6500), (false, false));
+
+        assert_eq!(step(&mut input, Vats, 0, 9000).key, None);
+        assert_eq!(step(&mut input, Vats, 0, 12000).key, None);
+        step(&mut input, Vats, 0, 0);
+        assert_eq!(step(&mut input, Vats, 0, 12000).key, Some(Enter));
     }
 
     #[test]
