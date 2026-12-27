@@ -673,8 +673,17 @@ impl PhysicsWorld {
         }
         self.nearby = close;
 
-        for _ in 0..SOLVER_PASSES {
-            self.each_active(|body| body.solve_contacts(ground));
+        // Sans paire, rien ne peut déplacer un autre corps entre deux passes.
+        // Chacun enchaîne les siennes et s'arrête dès qu'il ne touche plus rien.
+        let (rounds, per_body) = if pairs.is_empty() { (1, SOLVER_PASSES) } else { (SOLVER_PASSES, 1) };
+        for _ in 0..rounds {
+            self.each_active(|body| {
+                for _ in 0..per_body {
+                    if !body.solve_contacts(ground) {
+                        break;
+                    }
+                }
+            });
             for &(i, j) in &pairs {
                 let (left, right) = self.bodies.split_at_mut(j);
                 let (a, b) = (&mut left[i], &mut right[0]);
@@ -846,7 +855,7 @@ impl Solid {
     /// l'un après l'autre donnait toujours le premier coup au même coin et faisait
     /// basculer une pile de boîtes pourtant centrée. Pour le dégagement, garder
     /// l'enfoncement maximal au lieu d'ajouter ceux des quatre coins d'une face.
-    fn solve_contacts(&mut self, ground: Option<&HeightField>) {
+    fn solve_contacts(&mut self, ground: Option<&HeightField>) -> bool {
         thread_local!(static TOUCHES: std::cell::RefCell<Vec<Touch>> = const { std::cell::RefCell::new(Vec::new()) });
         TOUCHES.with_borrow_mut(|touches| {
             self.touches(&self.walls, ground, touches);
@@ -875,7 +884,8 @@ impl Solid {
             if let Some((normal, depth)) = deepest {
                 self.position = add(self.position, scaled(normal, depth * CORRECTION));
             }
-        });
+            !touches.is_empty()
+        })
     }
 
     /// Où palper le décor : les huit coins, ou le tour des deux bouts d'un objet rond.
@@ -1184,6 +1194,17 @@ mod tests {
             assert_eq!(gained > 0.0, grip != 0.0);
             assert!((gained + b[0].velocity[0] - 30.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn an_isolated_box_keeps_every_ground_correction() {
+        let mut world = PhysicsWorld::new(0.0);
+        let id = crate_at(&mut world, 4.0, 1.0);
+        world.rouse(id as usize);
+        let away = walker_at([120.0, 0.0, 0.0], [0.0; 3]);
+        world.step(SUBSTEP, away, &CollisionWorld::default(), &flat_ground());
+        let expected = (0..SOLVER_PASSES).fold(4.0, |z, _| z + (5.0 - z) * CORRECTION);
+        assert_eq!(world.bounding_sphere(id).0[2], expected);
     }
 
     #[test]
