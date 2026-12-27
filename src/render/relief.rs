@@ -233,21 +233,24 @@ fn integrated(slopes: &[[f32; 2]], width: usize, height: usize) -> Vec<f32> {
     let mut grid: Vec<[f32; 2]> = slopes.to_vec();
     transform_2d(&mut grid, width, height, false);
     let mut out = vec![[0.0f32; 2]; grid.len()];
+    let turn = |i: usize, n: usize| {
+        let k = if 2 * i > n { i as f32 - n as f32 } else if 2 * i == n { 0.0 } else { i as f32 };
+        k * side / n as f32
+    };
+    let horizontal: Vec<_> = (0..width).map(|x| turn(x, width)).collect();
     for y in 0..height {
-        for x in 0..width {
-            if x == 0 && y == 0 {
-                continue;
-            }
-            let [re, im] = grid[y * width + x];
-            let [mre, mim] = grid[(height - y) % height * width + (width - x) % width];
-            let u = [0.5 * (re + mre), 0.5 * (im - mim)];
-            let v = [0.5 * (im + mim), 0.5 * (mre - re)];
-            let turn = |i: usize, n: usize| if 2 * i > n { i as f32 - n as f32 } else if 2 * i == n { 0.0 } else { i as f32 };
-            let (kx, ky) = (turn(x, width) * side / width as f32, turn(y, height) * side / height as f32);
+        let ky = turn(y, height);
+        let other = (height - y) % height * width;
+        for (x, &kx) in horizontal.iter().enumerate() {
             let k2 = kx * kx + ky * ky;
             if k2 == 0.0 {
                 continue;
             }
+            let [re, im] = grid[y * width + x];
+            // Les dimensions admises sont des puissances de deux.
+            let [mre, mim] = grid[other + ((width - x) & (width - 1))];
+            let u = [0.5 * (re + mre), 0.5 * (im - mim)];
+            let v = [0.5 * (im + mim), 0.5 * (mre - re)];
             // Une erreur de pente pèse d'autant plus que l'ondulation est longue : les plus longues,
             // que rien ne montre dans la texture, sont retenues.
             // Les plus courtes font des parois plus raides que le regard, où la couleur s'étire.
@@ -266,42 +269,49 @@ pub(super) fn transform_2d(grid: &mut [[f32; 2]], width: usize, height: usize, b
         (0..n / 2).map(|i| { let a = sign * std::f32::consts::TAU * i as f32 / n as f32; [a.cos(), a.sin()] }).collect()
     };
     let turns = twiddles(width);
+    let swap: Vec<_> = exchanges(width).collect();
     for row in grid.chunks_exact_mut(width) {
-        transform(row, &turns);
-    }
-    let turns = twiddles(height);
-    let mut column = vec![[0.0; 2]; height];
-    for x in 0..width {
-        for y in 0..height {
-            column[y] = grid[y * width + x];
+        for &(i, j) in &swap {
+            row.swap(i, j);
         }
-        transform(&mut column, &turns);
-        for y in 0..height {
-            grid[y * width + x] = column[y];
-        }
+        transform(row, &turns, 1);
     }
+    // Toutes les colonnes tournent ensemble. Chaque opération lit deux lignes
+    // contiguës au lieu d'extraire, puis de recopier chaque colonne.
+    for (i, j) in exchanges(height) {
+        let (head, tail) = grid.split_at_mut(j * width);
+        head[i * width..][..width].swap_with_slice(&mut tail[..width]);
+    }
+    transform(grid, &twiddles(height), width);
 }
 
-/// Transformée de Fourier rapide, sur une longueur puissance de deux.
-fn transform(line: &mut [[f32; 2]], turns: &[[f32; 2]]) {
-    let n = line.len();
+fn exchanges(n: usize) -> impl Iterator<Item = (usize, usize)> {
     let shift = usize::BITS - n.trailing_zeros();
-    for i in 0..n {
+    (1..n).filter_map(move |i| {
         let j = i.reverse_bits() >> shift;
-        if i < j {
-            line.swap(i, j);
-        }
-    }
+        (i < j).then_some((i, j))
+    })
+}
+
+/// Transformée de Fourier rapide sur une puissance de deux.
+/// `lanes` valeurs voisines évoluent indépendamment avec le même angle.
+#[inline]
+fn transform(data: &mut [[f32; 2]], turns: &[[f32; 2]], lanes: usize) {
+    let n = data.len() / lanes;
     let mut half = 1;
     while half < n {
-        for start in (0..n).step_by(2 * half) {
-            for i in 0..half {
-                let [c, s] = turns[i * (n / (2 * half))];
-                let [ar, ai] = line[start + i];
-                let [br, bi] = line[start + i + half];
-                let (r, m) = (br * c - bi * s, br * s + bi * c);
-                line[start + i] = [ar + r, ai + m];
-                line[start + i + half] = [ar - r, ai - m];
+        let step = n / (2 * half);
+        for group in data.chunks_exact_mut(2 * half * lanes) {
+            let (left, right) = group.split_at_mut(half * lanes);
+            for (i, (a, b)) in left.chunks_exact_mut(lanes).zip(right.chunks_exact_mut(lanes)).enumerate() {
+                let [c, s] = turns[i * step];
+                for (x, y) in a.iter_mut().zip(b) {
+                    let [ar, ai] = *x;
+                    let [br, bi] = *y;
+                    let (r, m) = (br * c - bi * s, br * s + bi * c);
+                    *x = [ar + r, ai + m];
+                    *y = [ar - r, ai - m];
+                }
             }
         }
         half *= 2;
@@ -335,6 +345,26 @@ mod tests {
             field[0] = -700.;
             field[w * h - 1] = 900.;
             assert_eq!(height_range(&field), (2., 2.));
+        }
+    }
+
+    #[test]
+    fn a_rectangular_transform_keeps_the_two_axes_and_the_sign_of_the_turn() {
+        use std::f32::consts::TAU;
+        for (w, h) in [(4, 8), (8, 4)] {
+            let mut grid = vec![[0.0; 2]; w * h];
+            grid[w + 2] = [1.0, 0.5];
+            let start = grid.clone();
+            transform_2d(&mut grid, w, h, false);
+            for (i, &[real, imag]) in grid.iter().enumerate() {
+                let turn = -TAU * (2.0 * (i % w) as f32 / w as f32 + (i / w) as f32 / h as f32);
+                assert!((real - (turn.cos() - 0.5 * turn.sin())).abs() < 1e-5);
+                assert!((imag - (turn.sin() + 0.5 * turn.cos())).abs() < 1e-5);
+            }
+            transform_2d(&mut grid, w, h, true);
+            for (a, b) in grid.iter().flatten().zip(start.iter().flatten()) {
+                assert!((a / (w * h) as f32 - b).abs() < 1e-5);
+            }
         }
     }
 
