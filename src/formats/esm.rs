@@ -4677,22 +4677,9 @@ fn string_subrecord(body: &[u8], sig: &[u8; 4]) -> Option<String> {
 /// dès qu'on lit du texte destiné au joueur : sur une version française, `from_utf8_lossy`
 /// transforme chaque lettre accentuée en caractère de remplacement.
 fn decode_string(bytes: &[u8]) -> String {
-    // Latin-1 et Windows-1252 ne diffèrent qu'entre 0x80 et 0x9F, où la seconde loge la
-    // ponctuation typographique là où la première a des caractères de contrôle inutilisés.
-    const HIGH: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}',
-        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
-    ];
-
-    // Les chaînes du format sont terminées par un octet nul.
-    let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
-    bytes[..end]
-        .iter()
-        .map(|&b| match b {
-            0x80..=0x9F => HIGH[(b - 0x80) as usize],
-            _ => b as char,
-        })
-        .collect()
+    let bytes = std::ffi::CStr::from_bytes_until_nul(bytes).map_or(bytes, |s| s.to_bytes());
+    // Un préfixe qui ressemble à une signature UTF ne change pas la page de code du plugin.
+    encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned()
 }
 
 fn u32_subrecord(body: &[u8], sig: &[u8; 4]) -> Option<u32> {
@@ -5672,6 +5659,13 @@ mod tests {
         assert_eq!(esm.text("sTitre", ""), "Réputation");
         assert_eq!(esm.text("sOeuvre", ""), "Œuvre");
         assert_eq!(esm.text("sAbsent", "défaut"), "défaut");
+    }
+
+    #[test]
+    fn plugins_keep_windows_bytes_even_after_a_utf8_marker() {
+        assert_eq!(decode_string(b"\xEF\xBB\xBF\xC3\xA9\0suite"), "ï»¿Ã©");
+        assert_eq!(decode_string(b"\xFF\xFE\x80\x81\x9C"), "ÿþ€\u{81}œ");
+        assert_eq!(decode_string(b"\0\xE9"), "");
     }
 
     /// Les écrans de chargement portent leur image et leur texte, déjà traduits.
