@@ -134,6 +134,28 @@ impl Around {
     }
 }
 
+/// Les copies d'un même point gardent leur ordre de rencontre et leur destination.
+struct Moves {
+    pairs: Vec<(u32, u32)>,
+    ranks: Vec<u32>,
+}
+
+impl Moves {
+    fn rank(&self, vertex: u32) -> Option<usize> {
+        // Seule la liste est vidée entre deux essais. Un ancien rang n'est
+        // valable que si le même sommet figure déjà à cette place.
+        let i = self.ranks[vertex as usize] as usize;
+        self.pairs.get(i).filter(|m| m.0 == vertex).map(|_| i)
+    }
+
+    fn add(&mut self, from: u32, to: u32) -> usize {
+        let rank = self.pairs.len();
+        self.ranks[from as usize] = rank as u32;
+        self.pairs.push((from, to));
+        rank
+    }
+}
+
 struct Mesh<'a> {
     vertices: &'a [ModelVertex],
     /// Les sommets d'une même position n'en font qu'un pour la forme : une arête vive et une couture
@@ -221,40 +243,55 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    /// Les arêtes ouvertes, d'un point à l'autre : un seul triangle les borde.
-    fn open_edges(&self) -> (Vec<(u32, u32)>, Vec<bool>, std::collections::HashSet<(u32, u32)>) {
-        let mut edges: Vec<(u32, u32)> = self.triangles.iter().flat_map(|t| {
-            let p = t.map(|v| self.point_of[v as usize]);
-            [edge(p[0], p[1]), edge(p[1], p[2]), edge(p[2], p[0])]
-        }).collect();
-        edges.sort_unstable();
+    /// Les faces sont déjà groupées par point. Compter chaque arête depuis son
+    /// plus petit point et réutiliser les compteurs dès que l'on passe au suivant.
+    fn open_edges(&self, around: &Around) -> (Vec<(u32, u32, bool)>, Vec<bool>) {
+        let mut edges = Vec::with_capacity(self.triangles.len() * 2);
         let mut rim = vec![false; self.places.len()];
-        let mut open = std::collections::HashSet::new();
-        for run in edges.chunk_by(|a, b| a == b) {
-            // Trois faces sur une arête : la forme s'y croise, et rien ne doit l'y défaire.
-            if run.len() != 2 {
-                rim[run[0].0 as usize] = true;
-                rim[run[0].1 as usize] = true;
-                open.insert(run[0]);
+        let mut counts = vec![0u32; self.places.len()];
+        for a in 0..self.places.len() as u32 {
+            let first = edges.len();
+            for &face in around.at(a) {
+                for v in self.triangles[face as usize] {
+                    let b = self.point_of[v as usize];
+                    if b <= a {
+                        continue;
+                    }
+                    let count = &mut counts[b as usize];
+                    if *count == 0 {
+                        edges.push((a, b, false));
+                    }
+                    *count += 1;
+                }
+            }
+            for (_, b, open) in &mut edges[first..] {
+                // Trois faces sur une arête : la forme s'y croise, et rien ne doit l'y défaire.
+                *open = std::mem::take(&mut counts[*b as usize]) != 2;
+                if *open {
+                    rim[a as usize] = true;
+                    rim[*b as usize] = true;
+                }
             }
         }
-        edges.dedup();
-        (edges, rim, open)
+        (edges, rim)
     }
 
     /// Ce qu'il en coûte de ramener le point `from` sur `to`, et où va chacun de ses sommets.
     /// `None` si une face se retourne ou si une couture se déchire.
-    fn collapse(&self, from: u32, to: u32, faces: &[u32], moves: &mut Vec<(u32, u32)>) -> Option<f32> {
-        moves.clear();
+    fn collapse(&self, from: u32, to: u32, faces: &[u32], moves: &mut Moves) -> Option<f32> {
+        moves.pairs.clear();
         let lies = |v: u32, point: u32| self.point_of[v as usize] == point;
         // Les faces qui portent l'arête disent quel sommet d'arrivée prolonge chaque sommet de départ.
         for &face in faces {
             let t = self.triangles[face as usize];
             if let (Some(&u), Some(&v)) = (t.iter().find(|&&v| lies(v, from)), t.iter().find(|&&v| lies(v, to))) {
-                match moves.iter().find(|m| m.0 == u) {
-                    Some(&(_, old)) if old != v && !same(&self.vertices[old as usize], &self.vertices[v as usize]) => return None,
-                    Some(_) => {}
-                    None => moves.push((u, v)),
+                if let Some(rank) = moves.rank(u) {
+                    let old = moves.pairs[rank].1;
+                    if old != v && !same(&self.vertices[old as usize], &self.vertices[v as usize]) {
+                        return None;
+                    }
+                } else {
+                    moves.add(u, v);
                 }
             }
         }
@@ -268,18 +305,16 @@ impl<'a> Mesh<'a> {
             }
             let corner = t.iter().position(|&v| lies(v, from))?;
             let (u, v, w) = (t[corner], t[(corner + 1) % 3], t[(corner + 2) % 3]);
-            let rank = match moves.iter().position(|m| m.0 == u) {
-                Some(rank) => rank,
-                None => {
+            // Seules les copies encore dans une face à projeter ont besoin d'un rang dans best.
+            let rank = match moves.rank(u) {
+                Some(rank) if rank < best.len() => rank,
+                None if moves.pairs.len() < best.len() => {
                     // Deux sommets d'aspect identique, dédoublés sans raison, en valent un seul.
-                    let twin = moves.iter().find(|m| same(&self.vertices[m.0 as usize], &self.vertices[u as usize]))?.1;
-                    moves.push((u, twin));
-                    moves.len() - 1
+                    let twin = moves.pairs.iter().find(|m| same(&self.vertices[m.0 as usize], &self.vertices[u as usize]))?.1;
+                    moves.add(u, twin)
                 }
+                _ => return None,
             };
-            if rank >= best.len() {
-                return None;
-            }
             let (q, r) = (self.vertices[v as usize].position, self.vertices[w as usize].position);
             let old = vec3_cross(minus(q, start), minus(r, start));
             let new = vec3_cross(minus(q, end), minus(r, end));
@@ -290,7 +325,7 @@ impl<'a> Mesh<'a> {
             // D'un petit quart de tour à l'autre, une face finirait à l'envers : les normales des
             // sommets se souviennent de l'endroit.
             let lit = |v: u32, face: Vec3| vec3_dot(self.vertices[v as usize].normal, face);
-            let (rest, end_vertex) = (|face| lit(v, face) + lit(w, face), moves[rank].1);
+            let (rest, end_vertex) = (|face| lit(v, face) + lit(w, face), moves.pairs[rank].1);
             if lit(u, old) + rest(old) > 0.0 && lit(end_vertex, new) + rest(new) <= 0.0 {
                 return None;
             }
@@ -300,7 +335,7 @@ impl<'a> Mesh<'a> {
             let shares = [part(q, r), part(r, end), part(end, q)];
             let outside = -shares.iter().copied().fold(0.0f32, f32::min);
             if outside < best[rank].0 {
-                let ends = [moves[rank].1, v, w].map(|v| &self.vertices[v as usize]);
+                let ends = [moves.pairs[rank].1, v, w].map(|v| &self.vertices[v as usize]);
                 best[rank] = (outside, self.slip(&self.vertices[u as usize], ends, shares, new_size));
             }
         }
@@ -366,11 +401,11 @@ impl<'a> Mesh<'a> {
     /// Rend le nombre de points retirés et l'écart le plus grand consenti.
     fn pass(&mut self, limit: f32, enough: usize) -> (usize, f32) {
         let around = Around::of(self.places.len(), &self.triangles, &self.point_of);
-        let (edges, rim, open) = self.open_edges();
+        let (edges, rim) = self.open_edges(&around);
         let mut wanted: Vec<(f32, u32, u32)> = Vec::new();
-        for &(a, b) in &edges {
+        for &(a, b, open) in &edges {
             let cost = |from: u32, to: u32| {
-                if rim[from as usize] && !open.contains(&(a, b)) {
+                if rim[from as usize] && !open {
                     return f32::MAX;
                 }
                 let mut both = self.quadrics[from as usize];
@@ -387,8 +422,7 @@ impl<'a> Mesh<'a> {
         wanted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
 
         let mut busy = vec![false; self.places.len()];
-        let mut becomes: HashMap<u32, u32> = HashMap::new();
-        let mut moves = Vec::new();
+        let mut moves = Moves { pairs: Vec::new(), ranks: vec![0; self.vertices.len()] };
         let (mut taken, mut worst, mut left) = (0, 0.0f32, self.triangles.len());
         for (cost, from, to) in wanted {
             if left <= enough {
@@ -402,13 +436,20 @@ impl<'a> Mesh<'a> {
             if slipped > limit {
                 continue;
             }
+            // Aucun point de ces faces ne bougera encore dans cette passe.
+            // On peut donc déjà remplacer le sommet de départ, couture par couture.
             for &face in faces {
-                let points = self.triangles[face as usize].map(|v| self.point_of[v as usize]);
+                let triangle = &mut self.triangles[face as usize];
+                let points = triangle.map(|v| self.point_of[v as usize]);
                 left -= usize::from(points.contains(&to));
-                points.iter().for_each(|&p| busy[p as usize] = true);
+                for (p, v) in points.into_iter().zip(triangle) {
+                    busy[p as usize] = true;
+                    if p == from {
+                        *v = moves.pairs[moves.ranks[*v as usize] as usize].1;
+                    }
+                }
             }
             busy[to as usize] = true;
-            becomes.extend(moves.iter().copied());
             let moved = self.quadrics[from as usize];
             self.quadrics[to as usize].add(&moved);
             self.slipped[to as usize] = self.slipped[to as usize].max(slipped);
@@ -416,11 +457,6 @@ impl<'a> Mesh<'a> {
             taken += 1;
         }
         if taken > 0 {
-            for v in self.triangles.iter_mut().flatten() {
-                if let Some(&to) = becomes.get(v) {
-                    *v = to;
-                }
-            }
             let point_of = &self.point_of;
             self.triangles.retain(|t| {
                 let [a, b, c] = t.map(|v| point_of[v as usize]);
@@ -723,6 +759,25 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_counts_faces_across_seams_and_crossings() {
+        // Les deux derniers sommets dédoublent les deux premiers pour une couture d'image.
+        let vertices: Vec<_> = [
+            [0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., -1., 0.],
+            [0., 0., 1.], [0., 0., 0.], [1., 0., 0.],
+        ].into_iter().enumerate().map(|(i, p)| vertex(p, [0., 0., 1.], [i as f32, 0.])).collect();
+        let indices = [0, 1, 2, 6, 5, 3, 0, 2, 3, 5, 1, 4];
+        for (n, crossing) in [(9, false), (12, true)] {
+            let mesh = Mesh::new(&vertices, &indices[..n]).unwrap();
+            let around = Around::of(mesh.places.len(), &mesh.triangles, &mesh.point_of);
+            let (edges, rim) = mesh.open_edges(&around);
+            assert_eq!(edges.len(), if crossing { 8 } else { 6 });
+            assert!(edges.contains(&(0, 1, crossing)));
+            assert!(edges.contains(&(0, 2, false)));
+            assert_eq!(rim, [crossing, true, true, true, crossing]);
+        }
+    }
+
+    #[test]
     fn a_flat_sheet_loses_its_triangles_for_free() {
         let (vertices, indices) = sheet(16, |_, _| 0.0);
         let made = levels(&vertices, &indices);
@@ -743,6 +798,68 @@ mod tests {
         let free = made.iter().filter(|l| l.error < 0.01).map(|l| l.indices.clone()).next_back().unwrap_or(indices);
         let kept: std::collections::HashSet<u32> = free.iter().copied().collect();
         assert!((0..=16u32).filter(|y| kept.contains(&(y * 17 + 8))).count() >= 2, "la rangée étirée a disparu sans rien coûter");
+    }
+
+    #[test]
+    fn a_pass_moves_both_copies_of_a_vertex_on_disjoint_faces() {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for x in [0., 3.] {
+            let base = vertices.len() as u32;
+            // Le coin sud-est porte deux sommets, un par triangle.
+            for [u, v] in [[1., 0.], [0., 0.], [0., 1.], [1., 1.], [1., 0.]] {
+                vertices.push(vertex([x + u, v, 0.], [0., 0., 1.], [0.; 2]));
+            }
+            indices.extend([1, 0, 2, 4, 3, 2].map(|i| base + i));
+        }
+        let mut mesh = Mesh::new(&vertices, &indices).unwrap();
+        // À coût égal, le numéro du point fait tomber les deux coins sud-est vers l'ouest.
+        mesh.quadrics.fill(Quadric::default());
+        assert_eq!(mesh.pass(0., 2), (2, 0.));
+        assert_eq!(mesh.triangles, [[1, 3, 2], [6, 8, 7]]);
+    }
+
+    #[test]
+    fn nine_source_copies_leave_the_other_half_of_the_square() {
+        let corner = |x, y| vertex([x, y, 0.], [0., 0., 1.], [0.; 2]);
+        let mut vertices = vec![corner(1., 0.); 9];
+        vertices.extend([corner(0., 0.), corner(0., 1.), corner(1., 1.)]);
+        let mut faces: Vec<_> = (0..9).flat_map(|u| [9, u, 10]).collect();
+        faces.extend([0, 11, 10]);
+        // Cinquante triangles superposés, sans bord libre. Neuf copies du même coin.
+        let made = levels(&vertices, &faces.repeat(5));
+        assert_eq!(made, [Level { indices: [9, 11, 10].repeat(5), error: 0. }]);
+    }
+
+    #[test]
+    fn a_rejected_collapse_leaves_no_copy_in_the_next_one() {
+        let corner = |x, y| vertex([x, y, 0.], [0., 0., 1.], [0.; 2]);
+        let mut vertices = vec![corner(1., 0.); 9];
+        vertices.extend([corner(0., 0.), corner(0., 1.), corner(1., 1.)]);
+        vertices.push(vertex([0., 0., 0.], [0., 0., 1.], [1., 0.]));
+        let mut faces: Vec<_> = (0..9).flat_map(|u| [9, u, 10]).collect();
+        faces.extend([8, 11, 10, 0, 11, 10, 12, 0, 10]);
+        let mesh = Mesh::new(&vertices, &faces).unwrap();
+        let mut moves = Moves { pairs: Vec::new(), ranks: vec![0; vertices.len()] };
+        // La neuvième copie devrait être projetée. Ensuite, la couture change d'image.
+        assert_eq!(mesh.collapse(0, 1, &(0..10).collect::<Vec<_>>(), &mut moves), None);
+        assert_eq!(mesh.collapse(0, 1, &[1, 11, 0], &mut moves), None);
+        // Le sommet 2 occupe l'ancien rang du sommet 0. Ce dernier doit retrouver son jumeau.
+        assert_eq!(mesh.collapse(0, 1, &[1, 2, 10], &mut moves), Some(0.));
+        assert_eq!(moves.pairs, [(1, 9), (2, 9), (0, 9)]);
+    }
+
+    #[test]
+    fn a_crowded_edge_leaves_one_face_in_one_pass() {
+        let n = 4096;
+        let corner = |x, y| vertex([x, y, 0.], [0., 0., 1.], [0.; 2]);
+        let mut vertices = vec![corner(1., 0.); n as usize];
+        vertices.extend([corner(0., 0.), corner(0., 1.), corner(1., 1.)]);
+        let mut faces: Vec<_> = (0..n).flat_map(|u| [n, u, n + 1]).collect();
+        faces.extend([0, n + 2, n + 1]);
+        let mut mesh = Mesh::new(&vertices, &faces).unwrap();
+        mesh.quadrics.fill(Quadric::default());
+        assert_eq!(mesh.pass(0., 1), (1, 0.));
+        assert_eq!(mesh.triangles, [[n, n + 2, n + 1]]);
     }
 
     #[test]
