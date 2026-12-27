@@ -220,35 +220,6 @@ impl Player {
         self.on_ground = false;
     }
 
-    /// Le vol de qui est projeté, par petits pas : à 700 unités par seconde, une image de trop le ferait passer
-    /// de l'autre côté d'un mur. Ce que le mur lui prend est perdu.
-    fn fly(&mut self, solid: &CollisionWorld, dt: f32, walked: bool) {
-        let far = self.push[0].hypot(self.push[1]) * dt;
-        if far < 1e-3 {
-            return;
-        }
-        // La première poussée et le dernier pas de course pourraient ensemble
-        // traverser un mur, même si chacun est plus court que le rayon.
-        if walked {
-            self.feet = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT).position;
-        }
-        let steps = (far / (BODY_RADIUS * 0.5)).ceil();
-        let from = self.feet;
-        for _ in 0..steps as u32 {
-            for axis in 0..2 {
-                self.feet[axis] += self.push[axis] * dt / steps;
-            }
-            let held = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
-            (self.feet[0], self.feet[1]) = (held.position[0], held.position[1]);
-        }
-        let grip = if self.on_ground { (1.0 - SCRAPE * dt).max(0.0) } else { 1.0 };
-        for axis in 0..2 {
-            let gone = (self.feet[axis] - from[axis]) / dt;
-            // Un mur arrête, il ne renvoie pas.
-            self.push[axis] = if gone * self.push[axis] <= 0.0 { 0.0 } else { gone * grip };
-        }
-    }
-
     /// Avance la simulation d'un pas et renvoie la nouvelle position des yeux.
     ///
     /// `solid` est le décor qui l'arrête — murs, rochers, meubles. Il passe **après** le relief :
@@ -285,65 +256,123 @@ impl Player {
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
         let dx = (cos_yaw * input.forward + sin_yaw * input.right) * speed * dt;
         let dy = (sin_yaw * input.forward - cos_yaw * input.right) * speed * dt;
-        // À 30 images/s le sprint avance de 31 unités, plus que le rayon du corps.
-        // Si l'axe de la capsule passe le mur, le dégagement pousse du mauvais côté.
-        // Le dernier pas reste celui de la gravité et du contact final, plus bas.
+        // Ne pas avancer d'abord à hauteur constante puis à la verticale.
+        // Une diagonale qui franchit une pente ne la touche pas forcément.
+        let standing = self.on_ground;
+        let lift = input.jump && standing;
+        let mut follow = standing && !lift;
+        self.vertical_speed = match ground {
+            Ground::Void => 0.0,
+            _ => (if lift { movement.jump_speed } else { self.vertical_speed }) - movement.gravity * dt,
+        };
+        let mut dz = self.vertical_speed * dt;
         // Une unité de marge pour l'arrondi des coordonnées loin de l'origine.
-        const STRIDE: f32 = BODY_RADIUS - 1.0;
-        let distance2 = dx * dx + dy * dy;
-        if distance2 >= STRIDE * STRIDE && solid.body_count() != 0 {
-            // Borner le travail si un plugin donne une vitesse démesurée.
-            // Le sprint ordinaire prend au plus six pas en 100 ms.
-            let extra = (distance2.sqrt() / STRIDE).min(63.0) as u32;
-            let stride = [dx, dy].map(|d| d / (extra + 1) as f32);
-            for i in 1..=extra {
-                let [x, y, z] = self.feet;
-                let at = [x + stride[0] * i as f32, y + stride[1] * i as f32, z];
-                let held = solid.resolve(at, BODY_RADIUS, BODY_HEIGHT);
-                // Ne cumuler que les corrections. En terrain libre, le pas
-                // entier reste exact, même très loin de l'origine du monde.
-                for axis in 0..3 {
-                    self.feet[axis] += held.position[axis] - at[axis];
+        const STRIDE: f32 = BODY_RADIUS - 1.;
+        // La poussée suit la chute ou le saut. Conserver les arrondis des
+        // anciennes impulsions libres, même aux grandes coordonnées.
+        let far = self.push[0].hypot(self.push[1]) * dt;
+        let from = [self.feet[0] + dx, self.feet[1] + dy];
+        let mut end = from;
+        if far >= 1e-3 {
+            let count = (far / (BODY_RADIUS * 0.5)).ceil().min(64.);
+            for _ in 0..count as u32 {
+                for k in 0..2 {
+                    end[k] += self.push[k] * dt / count;
                 }
             }
         }
-        self.feet[0] += dx;
-        self.feet[1] += dy;
-        self.fly(solid, dt, distance2 > 0.0);
-
-        match ground {
-            Ground::Void => {
-                self.vertical_speed = 0.0;
-                self.on_ground = false;
-            }
-            Ground::Terrain(_) | Ground::Solid => {
-                if input.jump && self.on_ground {
-                    self.vertical_speed = movement.jump_speed;
-                    self.on_ground = false;
-                }
-                self.vertical_speed -= movement.gravity * dt;
-                self.feet[2] += self.vertical_speed * dt;
-
-                // Le plancher du relief, quand il y en a un. Dans une pièce close il n'y en a
-                // aucun : c'est `solid` qui rattrape la chute, un pas plus bas.
-                if let Ground::Terrain(altitude) = ground {
-                    if self.feet[2] <= altitude {
-                        self.feet[2] = altitude;
-                        self.vertical_speed = 0.0;
-                        self.on_ground = true;
+        let recoil = [end[0] - from[0], end[1] - from[1]];
+        let (dx, dy) = (dx + recoil[0], dy + recoil[1]);
+        let distance2 = dx * dx + dy * dy + dz * dz;
+        let steps = if distance2 >= STRIDE * STRIDE && solid.body_count() != 0 {
+            1 + (distance2.sqrt() / STRIDE).min(63.) as u32
+        } else {
+            1
+        };
+        let start = self.feet;
+        let mut origin = start;
+        for i in 1..=steps {
+            // N'ajouter à l'origine que les corrections dues aux contacts.
+            // Le dernier pas reste exact même pour les longues chutes.
+            let t = i as f32 / steps as f32;
+            self.feet = [origin[0] + dx * t, origin[1] + dy * t, origin[2] + dz * t];
+            if i == steps {
+                if far >= 1e-3 {
+                    for k in 0..2 {
+                        self.feet[k] = end[k] + (origin[k] - start[k]);
                     }
                 }
+                self.on_ground = false;
+                if let Ground::Terrain(height) = ground
+                    && self.feet[2] <= height
+                {
+                    self.feet[2] = height;
+                    self.vertical_speed = 0.;
+                    self.on_ground = true;
+                }
+            } else if let Ground::Terrain(height) = ground {
+                // Ne pas heurter un obstacle enfoui pendant la chute. La
+                // hauteur relevée au départ ne doit pas non plus nous soulever.
+                self.feet[2] = self.feet[2].max(height.min(start[2]));
+            }
+            let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
+            for k in 0..3 {
+                origin[k] += contact.position[k] - self.feet[k];
+            }
+            self.feet = contact.position;
+            if self.vertical_speed > 0. && contact.ceiling {
+                // Il reste éventuellement à glisser sous le plafond.
+                self.vertical_speed = 0.;
+                origin[2] = self.feet[2];
+                dz = 0.;
+            } else if i < steps && contact.grounded && self.vertical_speed < -movement.gravity * dt {
+                // S'il quitte le bord avant la fin du pas, le joueur retombe
+                // avec la seule gravité du temps restant après le choc.
+                follow = true;
+                self.vertical_speed = -movement.gravity * dt * (1. - t);
+                dz = self.vertical_speed * dt;
+                origin[2] = self.feet[2] - dz * t;
+            } else if i < steps && standing && follow && self.vertical_speed < 0. && !contact.grounded {
+                // Une rampe peut descendre de plus d'un rayon en une image,
+                // même si chaque pas a toujours un appui à portée des pieds.
+                let [x, y, z] = self.feet;
+                let bottom = z - STRIDE;
+                let floor = if let Ground::Terrain(h) = ground { h.max(bottom) } else { bottom };
+                if floor < z && let Some(h) = solid.support([x, y, bottom], BODY_RADIUS)
+                    && floor < h && h <= z
+                {
+                    origin[2] += h - z;
+                }
+            } else if i == steps && contact.grounded && self.vertical_speed <= 0. {
+                self.on_ground = true;
+                self.vertical_speed = 0.;
             }
         }
 
-        let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
-        self.feet = contact.position;
-        // Se poser sur une caisse, c'est être au sol : on peut y sauter, et surtout la chute
-        // doit s'arrêter là. Sans cette remise à zéro, la vitesse continuerait de croître sous
-        // le plancher jusqu'à dépasser le rayon de la capsule en une image — et à le traverser.
-        if contact.grounded {
-            self.on_ground = true;
-            self.vertical_speed = self.vertical_speed.max(0.0);
+        if far >= 1e-3 {
+            let grip = if standing { (1. - SCRAPE * dt).max(0.) } else { 1. };
+            for k in 0..2 {
+                // Un mur peut freiner la poussée, jamais l'inverser ni la renforcer.
+                let d = recoil[k];
+                let kept = (d + (origin[k] - start[k])).clamp(d.min(0.), d.max(0.));
+                self.push[k] = kept / dt * grip;
+            }
+        }
+
+        // L'appui précédent ne donne pas droit à un saut depuis le vide.
+        // Mais si la pente continue sous les pieds, la suivre en descente.
+        if follow && self.vertical_speed < 0. {
+            let [x, y, z] = self.feet;
+            let bottom = z - STRIDE;
+            let mut height = solid.support([x, y, bottom], BODY_RADIUS).unwrap_or(bottom);
+            if let Ground::Terrain(altitude) = ground {
+                height = height.max(altitude);
+            }
+            if bottom < height && height <= z {
+                self.feet[2] = height;
+                self.vertical_speed = 0.;
+                self.on_ground = true;
+            }
         }
 
         self.eye(movement)
@@ -431,6 +460,19 @@ mod tests {
         )
     }
 
+    #[test]
+    fn falling_onto_terrain_does_not_hit_a_buried_wall() {
+        let (mut player, movement, mut solid) = walker(8.);
+        let wall = [[20., -256., -1.], [20., 256., -1.], [20., 0., -256.]];
+        let id = solid.add_shape(&wall, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        let dt = 0.1;
+        player.vertical_speed = -900. + movement.gravity * dt;
+        player.step(Ground::Terrain(0.), &solid, 0., Input { forward: 1., ..Input::default() }, &movement, dt);
+        assert!(player.on_ground && player.vertical_speed == 0.);
+        assert_eq!(player.feet, [movement.run * dt, 0., 0.]);
+    }
+
     /// Le personnage lâché en l'air doit se poser sur le sol, et y rester.
     #[test]
     fn falls_onto_the_ground_and_stays_there() {
@@ -513,6 +555,190 @@ mod tests {
             player.step(Ground::Terrain(0.0), &solid, 0.0, jump, &movement, DT);
         }
         assert!(player.feet[2] < 1000.0, "altitude {}", player.feet[2]);
+    }
+
+    #[test]
+    fn dropping_off_an_edge_does_not_allow_a_second_takeoff() {
+        let (mut player, movement, solid) = walker(256.);
+        player.step(Ground::Terrain(256.), &solid, 0., Input::default(), &movement, DT);
+        assert!(player.on_ground);
+        for _ in 0..15 {
+            player.step(Ground::Terrain(0.), &solid, 0., Input::default(), &movement, DT);
+        }
+        let falling = player.vertical_speed;
+        assert!(falling < 0.);
+        player.step(Ground::Terrain(0.), &solid, 0., Input { jump: true, ..Input::default() }, &movement, DT);
+        assert!(player.vertical_speed < falling && !player.on_ground, "saut dans le vide");
+    }
+
+    #[test]
+    fn sprinting_down_a_continuous_ramp_keeps_the_next_jump() {
+        let (mut player, movement, mut solid) = walker(BODY_RADIUS * 0.25);
+        let ramp = [[-512., -512., 384.], [512., -512., -384.], [0., 512., 0.]];
+        let id = solid.add_shape(&ramp, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        let dt = 1. / 30.;
+        let run = Input { forward: 1., sprint: true, ..Input::default() };
+        player.step(Ground::Solid, &solid, 0., Input::default(), &movement, dt);
+        assert!(player.on_ground);
+        player.step(Ground::Solid, &solid, 0., run, &movement, dt);
+        // À 30 Hz, deux pas de 15,4 unités descendent chacun de 11,55.
+        let z = BODY_RADIUS * 0.25 - 0.75 * player.feet[0];
+        assert!((player.feet[2] - z).abs() < 0.01 && player.on_ground, "{:?} au lieu de {z}", player.feet);
+        player.step(Ground::Solid, &solid, 0., Input { jump: true, ..run }, &movement, dt);
+        assert!(player.vertical_speed > 0. && !player.on_ground);
+    }
+
+    #[test]
+    fn one_press_jumps_while_running_downhill() {
+        for sprint in [false, true] {
+            for mesh in [false, true] {
+                let (mut player, movement, mut solid) = walker(0.);
+                if mesh {
+                    let ramp = [[-500., -500., 50.], [500., -500., -50.], [0., 500., 0.]];
+                    let id = solid.add_shape(&ramp, &[[0, 1, 2]]).unwrap();
+                    solid.place(id, [0.; 3], IDENTITY, 1.);
+                }
+                let step = |p: &mut Player, forward, jump| {
+                    let g = if mesh { Ground::Solid } else { Ground::Terrain(-0.1 * p.feet[0]) };
+                    p.step(g, &solid, 0., Input { forward, jump, sprint, ..Input::default() }, &movement, DT);
+                };
+                step(&mut player, 0., false);
+                assert!(player.on_ground);
+                step(&mut player, 1., false);
+                step(&mut player, 1., false);
+                step(&mut player, 1., true);
+                assert!(player.vertical_speed > 0., "saut perdu en descente, sprint {sprint} sol maillé {mesh}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slightly_overhanging_wall_does_not_cancel_a_jump() {
+        let (mut player, movement, mut solid) = walker(0.);
+        // X = -Z / 64. La capsule doit glisser le long de la paroi.
+        let wall = [[4., -512., -256.], [4., 512., -256.], [-8., 0., 512.]];
+        let id = solid.add_shape(&wall, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        player.feet[0] = -20.;
+        player.on_ground = true;
+        let dt = 1. / 60.;
+        let input = Input { forward: 1., jump: true, ..Input::default() };
+        player.step(Ground::Terrain(0.), &solid, 0., input, &movement, dt);
+        assert!(player.feet[0] < -BODY_RADIUS, "la paroi a été traversée");
+        assert!(player.vertical_speed > 0. && !player.on_ground, "saut coupé à {:?}", player.feet);
+        for _ in 0..15 {
+            player.step(Ground::Terrain(0.), &solid, 0., Input::default(), &movement, dt);
+        }
+        assert!(player.feet[2] > 45., "hauteur atteinte après le saut {}", player.feet[2]);
+    }
+
+    #[test]
+    fn a_side_panel_cannot_hide_a_support_in_the_same_shape() {
+        for joined in [false, true] {
+            let (mut player, movement, mut solid) = walker(0.);
+            let b = -BODY_RADIUS * (2.0_f32.sqrt() - 1.);
+            // La rampe porte les pieds à z = -x. La tablette latérale
+            // ne touche que la sonde enfoncée, jamais le joueur à l'arrivée.
+            let mesh = [
+                [-256., -256., 256. + b], [256., -256., b - 256.], [0., 256., b],
+                [-256., 5.5, -3.25], [256., 5.5, -3.25], [0., 128., -3.25],
+            ];
+            let faces = [[0, 1, 2], [3, 4, 5]];
+            for part in faces.chunks(if joined { 2 } else { 1 }) {
+                let id = solid.add_shape(&mesh, part).unwrap();
+                solid.place(id, [0.; 3], IDENTITY, 1.);
+            }
+            player.on_ground = true;
+            let dt = 4. / movement.run;
+            player.step(Ground::Solid, &solid, 0., Input { forward: 1., ..Input::default() }, &movement, dt);
+            assert!(player.on_ground && (player.feet[2] + 4.).abs() < 0.01,
+                "même coque={joined}, pieds {:?}, appui {}", player.feet, player.on_ground);
+        }
+    }
+
+    #[test]
+    fn a_clear_diagonal_keeps_its_endpoint_above_a_ramp_and_below_a_roof() {
+        for sign in [1., -1.] {
+            let (mut player, movement, mut solid) = walker(0.);
+            let plane = [[-512., -512., -256. * sign], [512., -512., 256. * sign], [0., 512., 0.]];
+            let id = solid.add_shape(&plane, &[[0, 1, 2]]).unwrap();
+            solid.place(id, [0.; 3], IDENTITY, 1.);
+            // Le joueur commence à une unité de l'appui ou du plafond et
+            // s'en éloigne tout le long de la diagonale, sans jamais le toucher.
+            let dt = 1. / 24.;
+            let gap = BODY_RADIUS * (1.25_f32.sqrt() - 1.) + 1.;
+            let z = if sign > 0. { gap } else { -BODY_HEIGHT - gap };
+            player.feet[2] = z;
+            player.vertical_speed = 12. * sign / dt + movement.gravity * dt;
+            player.step(Ground::Solid, &solid, 0., Input { forward: 1., ..Input::default() }, &movement, dt);
+            assert!((player.feet[0] - movement.run * dt).abs() < 0.01, "déviation en X {:?}", player.feet);
+            assert!((player.feet[2] - z - 12. * sign).abs() < 0.01, "déviation en Z {:?}", player.feet);
+            assert!(!player.on_ground && player.vertical_speed * sign > 0.);
+        }
+    }
+
+    #[test]
+    fn a_falling_push_clears_the_front_and_lands_on_the_crate() {
+        let (mut player, movement, mut solid) = walker(60.);
+        let vertices = [
+            [0., -128., -32.], [0., 128., -32.], [0., 128., 18.],
+            [0., -128., 18.], [128., -128., 18.], [128., 128., 18.],
+        ];
+        let id = solid.add_shape(&vertices, &[[0, 1, 2], [0, 2, 3], [3, 2, 5], [3, 5, 4]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        player.feet[0] = -44.;
+        let dt = 0.1;
+        player.throw([900., 0., 0.]);
+        player.vertical_speed = -600. + movement.gravity * dt;
+        // À l'aplomb du bord, les pieds sont à 30,67. L'arrivée est sur le couvercle.
+        player.step(Ground::Solid, &solid, 0., Input::default(), &movement, dt);
+        let [x, _, z] = player.feet;
+        assert!((x - 46.).abs() < 0.01 && (z - 18.).abs() < 0.01, "{:?}", player.feet);
+        assert!(player.on_ground && player.vertical_speed == 0.);
+    }
+
+    #[test]
+    fn crossing_the_lip_after_landing_does_not_restore_the_fall_speed() {
+        for lower in [false, true] {
+            let (mut player, movement, mut solid) = walker(20.);
+            let deck = [[-256., -256., 0.], [0., -256., 0.], [0., 256., 0.]];
+            let id = solid.add_shape(&deck, &[[0, 1, 2]]).unwrap();
+            solid.place(id, [0.; 3], IDENTITY, 1.);
+            if lower {
+                let slab = [[-256., -256., -20.], [256., -256., -20.], [0., 256., -20.]];
+                let id = solid.add_shape(&slab, &[[0, 1, 2]]).unwrap();
+                solid.place(id, [0.; 3], IDENTITY, 1.);
+            }
+            // La trajectoire touche le plateau à x = -18,33 avant de le quitter.
+            let dt = 0.1;
+            player.feet[0] = -44.;
+            player.vertical_speed = -720. + movement.gravity * dt;
+            let run = Input { forward: 1., sprint: true, ..Input::default() };
+            player.step(Ground::Solid, &solid, 0., run, &movement, dt);
+            assert!(player.feet[0] > BODY_RADIUS && !player.on_ground, "{:?}", player.feet);
+            assert!((-movement.gravity * dt..=0.).contains(&player.vertical_speed), "vz={}", player.vertical_speed);
+            assert!(player.feet[2] >= -movement.gravity * dt * dt, "{:?}", player.feet);
+            player.step(Ground::Solid, &solid, 0., Input { jump: true, ..Input::default() }, &movement, DT);
+            assert!(!player.on_ground && player.vertical_speed < 0.);
+        }
+    }
+
+    #[test]
+    fn a_free_push_keeps_its_endpoint_when_crossing_the_origin() {
+        let (mut player, movement, solid) = walker(0.);
+        let dt = 0.1;
+        let speed = 1800_f32;
+        player.feet[0] = -144.;
+        player.throw([speed, 0., 0.]);
+        let mut target = player.feet[0] + movement.run * SPRINT_MULT * dt;
+        let count = (speed * dt / (BODY_RADIUS * 0.5)).ceil();
+        for _ in 0..count as u32 {
+            target += speed * dt / count;
+        }
+        let run = Input { forward: 1., sprint: true, ..Input::default() };
+        player.step(Ground::Terrain(0.), &solid, 0., run, &movement, dt);
+        assert_eq!(player.feet[0], target);
     }
 
     /// Le déplacement suit le lacet et ignore le regard vertical.
@@ -663,6 +889,47 @@ mod tests {
             player.feet[2]
         );
         assert_eq!(player.vertical_speed, 0.0, "la chute doit s'être arrêtée");
+    }
+
+    #[test]
+    fn a_fall_onto_a_thin_platform_stops_on_either_winding() {
+        for face in [[0, 1, 2], [2, 1, 0]] {
+            let vertices = [[-512., -512., 200.], [512., -512., 200.], [0., 512., 200.]];
+            let mut solid = CollisionWorld::default();
+            let shape = solid.add_shape(&vertices, &[face]).unwrap();
+            solid.place(shape, [0.; 3], IDENTITY, 1.);
+            for dt in [0.1, 1. / 30., DT, 1. / 144.] {
+                for ground in [Ground::Solid, Ground::Terrain(0.)] {
+                    let (mut player, movement, _) = walker(1224.);
+                    for _ in 0..(2. / dt) as usize {
+                        player.step(ground, &solid, 0., Input::default(), &movement, dt);
+                        assert!(player.feet[2] >= 199.99, "plancher traversé à {dt} s, {face:?}");
+                    }
+                    assert!(player.on_ground && (player.feet[2] - 200.).abs() < 0.01);
+                    assert_eq!(player.vertical_speed, 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_ceiling_stops_a_jump_without_holding_the_player_up() {
+        let ceiling = BODY_HEIGHT + 4.;
+        let vertices = [[-512., -512., ceiling], [512., -512., ceiling], [0., 512., ceiling]];
+        for face in [[0, 1, 2], [2, 1, 0]] {
+            let (mut player, movement, mut solid) = walker(0.);
+            let shape = solid.add_shape(&vertices, &[face]).unwrap();
+            solid.place(shape, [0.; 3], IDENTITY, 1.);
+            let step = |p: &mut Player, jump| {
+                p.step(Ground::Terrain(0.), &solid, 0., Input { jump, ..Input::default() }, &movement, 0.1);
+            };
+            step(&mut player, false);
+            step(&mut player, true);
+            assert!((player.feet[2] - 4.).abs() < 0.01, "plafond traversé : {:?}", player.feet);
+            assert_eq!(player.vertical_speed, 0.);
+            step(&mut player, false);
+            assert!(player.on_ground && player.feet[2] == 0.);
+        }
     }
 
     /// Fait nager dix secondes au plus au-dessus d'un fond à zéro, l'eau à `level`.
