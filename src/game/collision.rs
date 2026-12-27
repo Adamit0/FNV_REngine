@@ -59,9 +59,44 @@ pub(super) struct Shape {
     /// Ce qu'elle renvoie de lumière. Voir [`super::rays`].
     pub(super) paint: Paint,
     tree: OnceLock<Tree>,
+    blocks: OnceLock<Box<[FaceBlock]>>,
 }
 
+/// Bornes d'une suite de faces dans le repère du modèle.
+type FaceBlock = [[f32; 3]; 2];
+
 impl Shape {
+    /// Les triangles voisins dans le fichier forment souvent un mur, un escalier
+    /// ou un bout de sol. Garder leur ordre, y compris si deux appuis se valent.
+    fn near_faces(&self, low: [f32; 3], high: [f32; 3]) -> impl Iterator<Item = &[u32; 3]> {
+        const BATCH: usize = 16;
+        let blocks = self.blocks.get_or_init(|| {
+            self.triangles.chunks(BATCH).map(|faces| {
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                for &index in faces.iter().flatten() {
+                    let p = self.vertices[index as usize];
+                    for i in 0..3 {
+                        if p[i].is_finite() {
+                            min[i] = min[i].min(p[i]);
+                            max[i] = max[i].max(p[i]);
+                        } else {
+                            min[i] = f32::NEG_INFINITY;
+                            max[i] = f32::INFINITY;
+                        }
+                    }
+                }
+                [min, max]
+            }).collect()
+        });
+        self.triangles.chunks(BATCH).zip(blocks.iter()).filter_map(move |(faces, [min, max])| {
+            if (0..3).any(|i| max[i] < low[i] || min[i] > high[i]) {
+                return None;
+            }
+            Some(faces)
+        }).flatten()
+    }
+
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| Tree::new(&self.vertices, &self.triangles))
     }
@@ -110,6 +145,7 @@ impl CollisionWorld {
             radius,
             paint: Paint::default(),
             tree: OnceLock::new(),
+            blocks: OnceLock::new(),
         }));
         Some(self.shapes.len() - 1)
     }
@@ -516,7 +552,7 @@ fn penetration(
     let low: [f32; 3] = std::array::from_fn(|i| la[i].min(lb[i]) - local_radius);
     let high: [f32; 3] = std::array::from_fn(|i| la[i].max(lb[i]) + local_radius);
     let mut best: Option<([f32; 3], f32)> = None;
-    for tri in &shape.triangles {
+    for tri in shape.near_faces(low, high) {
         let p = [
             shape.vertices[tri[0] as usize],
             shape.vertices[tri[1] as usize],
@@ -767,6 +803,63 @@ mod tests {
         let id = world.add_shape(&shape.0, &shape.1).expect("coque non vide");
         world.place(id, at, IDENTITY, 1.0);
         world
+    }
+
+    #[test]
+    fn whole_and_partial_blocks_are_built_on_first_contact() {
+        let v = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        for n in [1, 15, 16, 17] {
+            let mut world = CollisionWorld::default();
+            let id = world.add_shape(&v, &vec![[0, 1, 2]; n]).unwrap();
+            let shape = &world.shapes[id];
+            assert!(shape.blocks.get().is_none());
+            assert_eq!(shape.near_faces([2.; 3], [3.; 3]).count(), 0);
+            assert_eq!(shape.blocks.get().unwrap().len(), n.div_ceil(16));
+            assert_eq!(shape.near_faces([0.; 3], [0.; 3]).count(), n);
+        }
+    }
+
+    #[test]
+    fn contact_keeps_the_last_face_and_both_sides_of_a_joint() {
+        let mut world = CollisionWorld::default();
+        let mut points = Vec::new();
+        let mut faces = Vec::new();
+        for n in 0..97 {
+            let x = n as f32 * 128.;
+            let a = points.len() as u32;
+            points.extend([[x, -64., 0.], [x, 64., 0.], [x + 128., 0., 0.]]);
+            faces.push([a, a + 1, a + 2]);
+        }
+        let id = world.add_shape(&points, &faces).unwrap();
+        let shape = &world.shapes[id];
+        let x = 96. * 128.;
+        let seam = [x, 0., 0.];
+        let group: Vec<_> = shape.near_faces(seam, seam).copied().collect();
+        assert!(group.len() < faces.len());
+        assert!(faces.ends_with(&group));
+        assert!(group.ends_with(&faces[95..]));
+        world.place(id, [-x, 0., 0.], IDENTITY, 1.);
+        let (_, depth) = world.sphere_contact([32., 0., 5.], 8.).unwrap();
+        assert_eq!(depth, 3.);
+    }
+
+    #[test]
+    fn equal_contacts_keep_the_first_normal_even_across_blocks() {
+        let v = [
+            [1., -4., -4.], [1., 4., -4.], [1., 0., 4.],
+            [-4., 1., -4.], [4., 1., -4.], [0., 1., 4.], [80.; 3],
+        ];
+        let hit = |a, b| {
+            let mut t = vec![[6; 3]; 65];
+            t[15] = a;
+            t[64] = b;
+            let world = world_with((v.to_vec(), t), [0.; 3]);
+            world.sphere_contact([0.; 3], 2.)
+        };
+        let (x, y) = ([0, 1, 2], [3, 4, 5]);
+        assert_eq!(hit(x, y), Some(([-1., 0., 0.], 1.)));
+        assert_eq!(hit(y, x), Some(([0., -1., 0.], 1.)));
+        assert_eq!(hit([6; 3], y), Some(([0., -1., 0.], 1.)));
     }
 
     /// Un mur posé à x = 500, tourné et grossi : le rayon le rencontre là où il est dans le monde,
