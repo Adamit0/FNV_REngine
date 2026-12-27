@@ -44,6 +44,7 @@ pub(super) enum Context {
     Casino,
     Pipboy,
     Options,
+    DropAmount,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -129,7 +130,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Trade | TradeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
         // Les six boutons que nomment les menus du casino.
         Casino => &[(A, KeyF), (Y, KeyW), (RT, KeyE), (LT, KeyQ), (X, KeyS), (B, KeyR), (START, Escape)],
-        Pipboy => &[
+        Pipboy | DropAmount => &[
             (B | START, Escape),
             (A, Enter),
             (X, KeyR),
@@ -705,6 +706,29 @@ mod tests {
                 assert!(app.exchange_key(key) || app.barter_key(key));
             }
         }
+    }
+
+    #[test]
+    fn holding_down_in_the_bag_does_not_change_the_drop_amount() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | Y, 0).key, Some(Delete));
+        app.menu.dropping = Some(crate::game::container::Dropping::new(1, 30));
+        for buttons in [DOWN; 8] {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.dropping_key(key));
+            }
+        }
+        assert_eq!(app.menu.dropping.as_ref().unwrap().amount, 30);
+        step(&mut input, app.pad_context(), 0, 0);
+        let key = step(&mut input, app.pad_context(), DOWN, 0).key.unwrap();
+        assert!(app.dropping_key(key));
+        assert_eq!(app.menu.dropping.as_ref().unwrap().amount, 20);
     }
 
     #[test]

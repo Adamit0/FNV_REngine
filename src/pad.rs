@@ -138,7 +138,8 @@ impl App {
         } else if self.saves.browsing() {
             Context::Menu
         } else if self.menu.screen == Screen::Pipboy {
-            Context::Pipboy
+            // Le déplacement dans le sac ne doit pas se répéter sur la quantité à jeter.
+            if self.menu.dropping.is_some() { Context::DropAmount } else { Context::Pipboy }
         } else if self.name_entry.is_some() {
             Context::Name
         } else if self.picking.is_some() {
