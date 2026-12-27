@@ -275,7 +275,7 @@ impl App {
             }
         }
         if frame.look != [0.; 2] && (context == Context::World || self.wake.is_some()) {
-            let gain = self.aiming_gain();
+            let gain = if context == Context::World { self.stick_aiming_gain(dt) } else { self.aiming_gain() };
             let dx = frame.look[0] * gain;
             let dy = frame.look[1] * gain * if settings.invert_y { -1. } else { 1. };
             if let Some(wake) = &mut self.wake {

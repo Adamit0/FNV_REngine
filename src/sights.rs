@@ -35,6 +35,35 @@ pub(crate) struct Sights {
     base: Option<f32>,
 }
 
+impl Sights {
+    fn after(&self, goal: f32, dt: f32) -> f32 {
+        self.level + (goal - self.level).clamp(-dt / RAISING, dt / RAISING)
+    }
+
+    fn stick_gain(&self, base: f32, field: f32, goal: f32, dt: f32) -> f32 {
+        let at = |t| {
+            let view = narrowed(base, field, eased(self.after(goal, t))).clamp(5., 120.);
+            gain(base, view.to_radians())
+        };
+        // Si l'arme termine sa course dans cette image, la suite se fait à champ constant.
+        let moving = dt.min((goal - self.level).abs() * RAISING);
+        // Quadrature de Gauss à deux points, exacte pour un polynôme de degré trois.
+        let middle = moving * 0.5;
+        let offset = middle / 3.0_f32.sqrt();
+        let mean = (at(middle - offset) + at(middle + offset)) * 0.5;
+        if moving < dt {
+            let end = at(moving);
+            end + (mean - end) * (moving / dt)
+        } else {
+            mean
+        }
+    }
+}
+
+fn gain(base: f32, view: f32) -> f32 {
+    (view * 0.5).tan() / (base.to_radians() * 0.5).tan()
+}
+
 /// Le champ vertical en visant, en degrés : celui du monde, resserré comme le jeu resserre le sien.
 fn narrowed(base: f32, sight: f32, level: f32) -> f32 {
     let tan = |degrees: f32| (degrees.to_radians() * 0.5).tan();
@@ -176,21 +205,42 @@ impl App {
         (self.sights.level >= SIGHTED).then(|| self.viewmodel.scope()).flatten()
     }
 
-    /// Une image : l'arme monte à l'œil ou redescend, et le champ de vision suit.
-    pub(crate) fn tick_sights(&mut self, dt: f32, controlled: bool) {
+    fn sight_field(&self) -> Option<f32> {
         let machine = &self.scene.machine;
         let weapon = self.scene.contents.weapons.get(&in_hand(machine));
         let gun = weapon.filter(|w| machine.player().weapon_out && (3..=9).contains(&w.anim_type));
-        let Some(field) = gun.filter(|_| controlled && self.seated.is_none()).map(|w| w.sight_field) else {
+        gun.filter(|_| self.seated.is_none()).map(|w| w.sight_field)
+    }
+
+    fn sight_goal(&self) -> f32 {
+        if (self.sights.held || self.pad.aiming()) && !self.reloading() { 1.0 } else { 0.0 }
+    }
+
+    /// Le stick donne une vitesse pendant l'image, avant le tir et avant le zoom.
+    /// Intégrer le gain sur cette durée évite de tourner trop loin à basse cadence en épaulant.
+    pub(crate) fn stick_aiming_gain(&self, dt: f32) -> f32 {
+        let goal = self.sight_goal();
+        if self.sights.level != goal
+            && let Some(field) = self.sight_field().filter(|&v| v > 0.)
+            && let Some(renderer) = &self.renderer
+        {
+            let base = self.sights.base.unwrap_or_else(|| renderer.camera().fovy.to_degrees());
+            return self.sights.stick_gain(base, field, goal, dt);
+        }
+        self.aiming_gain()
+    }
+
+    /// Une image : l'arme monte à l'œil ou redescend, et le champ de vision suit.
+    pub(crate) fn tick_sights(&mut self, dt: f32, controlled: bool) {
+        let Some(field) = self.sight_field().filter(|_| controlled) else {
             // Au corps à corps, le même bouton tient la garde.
             if !(controlled && self.brawling()) {
                 self.sights.held = false;
             }
             return self.lower_sights();
         };
-        let goal = if (self.sights.held || self.pad.aiming()) && !self.reloading() { 1.0 } else { 0.0 };
         let before = self.sights.level;
-        self.sights.level += (goal - before).clamp(-dt / RAISING, dt / RAISING);
+        self.sights.level = self.sights.after(self.sight_goal(), dt);
         let level = self.sights.level;
         let Some(renderer) = self.renderer.as_mut() else { return };
         if level <= 0.0 {
@@ -239,7 +289,7 @@ impl App {
     pub(crate) fn aiming_gain(&self) -> f32 {
         let field = self.renderer.as_ref().map(|renderer| renderer.camera().fovy);
         match (self.sights.base, field) {
-            (Some(base), Some(now)) => (now * 0.5).tan() / (base.to_radians() * 0.5).tan(),
+            (Some(base), Some(now)) => gain(base, now),
             _ => 1.0,
         }
     }
@@ -248,6 +298,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stick_turns_as_far_at_every_frame_rate_while_raising_or_lowering_the_scope() {
+        let turn = |hz: u32, start: f32| {
+            let mut sights = Sights { level: start, ..Default::default() };
+            let (goal, dt) = (1. - start, 1. / hz as f32);
+            let mut angle = 0.;
+            for _ in 0..hz / 2 {
+                angle += dt * sights.stick_gain(70., 25., goal, dt);
+                sights.level = sights.after(goal, dt);
+            }
+            assert_eq!(sights.level, goal);
+            angle
+        };
+        for start in [0., 1.] {
+            let expected = turn(240, start);
+            for hz in [30, 60, 120, 144] {
+                assert!((turn(hz, start) - expected).abs() < 0.0001, "{hz} Hz");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stick_keeps_the_rest_of_a_long_frame_after_reaching_the_scope_limit() {
+        for (start, goal) in [(1. / 3., 0.), (2. / 3., 1.), (0.1, 1.), (0.9, 0.)] {
+            let sights = Sights { level: start, ..Default::default() };
+            // Comparer une image de 100 ms à 120 petites tranches de la même durée totale.
+            let expected = (0..120).map(|i| {
+                let t = (i as f32 + 0.5) * 0.1 / 120.;
+                let view = narrowed(70., 25., eased(sights.after(goal, t)));
+                gain(70., view.to_radians())
+            }).sum::<f32>() / 120.;
+            let actual = sights.stick_gain(70., 25., goal, 0.1);
+            assert!((actual - expected).abs() < 0.0006, "{start} → {goal}");
+        }
+    }
 
     #[test]
     fn the_view_narrows_like_the_game_and_never_widens() {
