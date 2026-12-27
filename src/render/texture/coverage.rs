@@ -60,13 +60,59 @@ pub(super) fn plane(format: DdsFormat, w: usize, h: usize, bytes: &[u8]) -> Vec<
     pixels
 }
 
+// En DXT1, seul l'indice 3 du mode à trois couleurs est transparent.
+// Un bit par trou, dans le bit de poids faible de chaque paire.
+fn holes(b: &[u8]) -> u32 {
+    let code = u64::from_le_bytes(b.try_into().unwrap());
+    if code as u16 > (code >> 16) as u16 {
+        return 0;
+    }
+    let indices = (code >> 32) as u32;
+    indices & (indices >> 1) & 0x5555_5555
+}
+
+// Pour des blocs entiers, compter les pixels visibles et produire directement
+// les quatre moyennes 2 × 2. Même arrondi que reduce, sans déplier le niveau zéro.
+fn half_mask(w: usize, h: usize, bytes: &[u8]) -> (Vec<u8>, usize) {
+    let mut visible = w * h;
+    let mut pixels = vec![255; visible / 4];
+    for (row, out) in bytes.chunks_exact(2 * w).zip(pixels.chunks_exact_mut(w)) {
+        let (top, bottom) = out.split_at_mut(w / 2);
+        for (i, b) in row.chunks_exact(8).enumerate() {
+            let mask = holes(b);
+            if mask == 0 {
+                continue;
+            }
+            visible -= mask.count_ones() as usize;
+            let mean = |part: u32| (((4 - (part & 0x0505).count_ones()) * 255 + 2) / 4) as u8;
+            top[2 * i] = mean(mask);
+            top[2 * i + 1] = mean(mask >> 4);
+            bottom[2 * i] = mean(mask >> 16);
+            bottom[2 * i + 1] = mean(mask >> 20);
+        }
+    }
+    (pixels, visible)
+}
+
+// Blocs entiers de DXT3 ou DXT5. Le seuil et la couverture initiale se
+// déduisent du même histogramme, sans déployer un plan d'alpha intermédiaire.
+fn frequencies(f: DdsFormat, bytes: &[u8]) -> [usize; 256] {
+    let mut hist = [0; 256];
+    for b in bytes.chunks_exact(16) {
+        if f == DdsFormat::Bc3 && b[2..8] == [0; 6] {
+            hist[b[0] as usize] += 16;
+        } else {
+            for a in block_alpha(f, b) {
+                hist[a as usize] += 1;
+            }
+        }
+    }
+    hist
+}
+
 // Un seuil 256 désigne une couverture nulle. À erreur égale on choisit
 // la correction la plus faible, pour ne pas modifier un mip déjà juste.
-fn cutoff(alpha: &[u8], threshold: u8, goal: usize) -> (usize, usize) {
-    let mut hist = [0usize; 256];
-    for &a in alpha {
-        hist[a as usize] += 1;
-    }
+fn cutoff(hist: &[usize; 256], threshold: u8, goal: usize) -> (usize, usize) {
     let mut kept = 0usize;
     let mut best = (usize::MAX, usize::MAX, 0);
     for t in (1..=256usize).rev() {
@@ -184,10 +230,14 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
     // Le DXT1 doit garder sa silhouette. Pour les blocs DXT3 et DXT5 complets,
     // compter directement, sans recopier le grand niveau en mémoire.
     let mut base = Vec::new();
-    let kept = if matches!(f, DdsFormat::Bc2 | DdsFormat::Bc3)
-        && w.is_multiple_of(4)
-        && h.is_multiple_of(4)
-    {
+    let full = w.is_multiple_of(4) && h.is_multiple_of(4);
+    let half = f == DdsFormat::Bc1 && full;
+    let kept = if half {
+        let (reduced, visible) = half_mask(width, h as usize, bytes);
+        base = reduced;
+        width /= 2;
+        visible
+    } else if full && matches!(f, DdsFormat::Bc2 | DdsFormat::Bc3) {
         bytes
             .chunks_exact(16)
             .map(|b| {
@@ -211,20 +261,40 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
     for level in 1..image.mip_count() as usize {
         let (w, h, bytes) = image.mip(level).unwrap();
         let (w, h) = (w as usize, h as usize);
-        let original = plane(f, w, h, bytes);
         let goal = ((kept * (w * h) as u64 + total / 2) / total) as usize;
-        let old = count(&original);
-        let source = if f == DdsFormat::Bc1 {
-            base = reduce(&base, width, w, h);
-            width = w;
-            &base
+        let full = w.is_multiple_of(4) && h.is_multiple_of(4);
+        let (old, hist) = if full && matches!(f, DdsFormat::Bc2 | DdsFormat::Bc3) {
+            let hist = frequencies(f, bytes);
+            (hist[threshold as usize..].iter().sum::<usize>(), hist)
         } else {
-            &original
+            let (old, source) = if f == DdsFormat::Bc1 {
+                let covered = if full {
+                    w * h - bytes.chunks_exact(8).map(|b| holes(b).count_ones() as usize).sum::<usize>()
+                } else {
+                    count(&plane(f, w, h, bytes))
+                };
+                if level != 1 || !half {
+                    base = reduce(&base, width, w, h);
+                    width = w;
+                }
+                (covered, &base)
+            } else {
+                base = plane(f, w, h, bytes);
+                (count(&base), &base)
+            };
+            if old == goal {
+                continue;
+            }
+            let mut hist = [0; 256];
+            for &a in source {
+                hist[a as usize] += 1;
+            }
+            (old, hist)
         };
-        if goal == old {
+        if old == goal {
             continue;
         }
-        let (pivot, error) = cutoff(source, threshold, goal);
+        let (pivot, error) = cutoff(&hist, threshold, goal);
         if error >= old.abs_diff(goal) {
             continue;
         }
@@ -251,9 +321,13 @@ pub(super) fn correct(image: &mut DdsImage, threshold: u8) -> usize {
                     b,
                     std::array::from_fn(|j| {
                         let k = (y + j / 4).min(h - 1) * w + (x + j % 4).min(w - 1);
-                        source[k] as usize >= pivot
+                        base[k] as usize >= pivot
                     }),
                 );
+            } else if f == DdsFormat::Bc3 && b[2..8] == [0; 6] {
+                // Les seize indices restent nuls après la correction du bloc uni.
+                let a = scale(b[0]);
+                b[..2].fill(a);
             } else {
                 let values = block_alpha(f, b).map(scale);
                 if f == DdsFormat::Bc3 {
@@ -296,6 +370,40 @@ mod tests {
             reduce(&[0, 255, 0, 255, 255, 0, 0, 0, 255, 255], 5, 2, 1),
             [64, 170]
         );
+    }
+
+    #[test]
+    fn every_binary_block_halves_like_its_alpha_plane() {
+        // Les 65 536 masques possibles, répartis en lignes et en colonnes.
+        let mut bytes = Vec::new();
+        for mask in 0..=u16::MAX {
+            let mut codes = 0u32;
+            for i in 0..16 {
+                let index = if mask >> i & 1 == 1 { 3 } else { i % 3 };
+                codes |= index << (2 * i);
+            }
+            bytes.extend_from_slice(&[0, 0, 1, 0]);
+            bytes.extend_from_slice(&codes.to_le_bytes());
+        }
+        let fine = plane(DdsFormat::Bc1, 1024, 1024, &bytes);
+        let (half, kept) = half_mask(1024, 1024, &bytes);
+        assert_eq!(kept, fine.iter().filter(|&&a| a != 0).count());
+        assert_eq!(half, reduce(&fine, 1024, 512, 512));
+        assert_eq!(holes(&[1, 0, 0, 0, 255, 255, 255, 255]), 0);
+    }
+
+    #[test]
+    fn full_blocks_give_the_same_counts_as_their_alpha_plane() {
+        let mut bytes: Vec<u8> = (0..256).map(|i| (i * 37 + 13) as u8).collect();
+        bytes[2..8].fill(0);
+        bytes[18..24].fill(255);
+        for f in [DdsFormat::Bc2, DdsFormat::Bc3] {
+            let mut expected = [0; 256];
+            for a in plane(f, 16, 16, &bytes) {
+                expected[a as usize] += 1;
+            }
+            assert_eq!(frequencies(f, &bytes), expected);
+        }
     }
 
     #[test]
