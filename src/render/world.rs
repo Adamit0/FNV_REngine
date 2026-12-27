@@ -5581,10 +5581,19 @@ fn ground_tile_size(settings: &ini::Ini) -> f32 {
 /// Réglages du moteur d'origine. `Fallout_default.ini` vit à la racine de l'installation, donc
 /// un cran au-dessus du `Data\` que le VFS monte.
 pub fn game_settings(vfs: &VirtualFileSystem) -> ini::Ini {
-    vfs.data_path()
-        .parent()
-        .map(|root| ini::Ini::load(root.join("Fallout_default.ini")))
-        .unwrap_or_default()
+    installation_settings(vfs.data_path())
+}
+
+fn installation_settings(data: &std::path::Path) -> ini::Ini {
+    let Some(root) = data.parent() else { return ini::Ini::default() };
+    // Avec --data . ou un chemin terminé par .., retirer le dernier composant
+    // ne remonte pas au-dessus de Data. Pour un lien nommé, garder le côté du lien.
+    let path = if data.file_name().is_none() {
+        data.join("../Fallout_default.ini")
+    } else {
+        root.join("Fallout_default.ini")
+    };
+    ini::Ini::load(path)
 }
 
 /// Le relief d'une cellule, reconstitué une fois et partagé par la couche de base et par
@@ -6017,6 +6026,24 @@ mod tests {
                 assert!(super::super::distance2(v.position, center) <= radius * radius);
             }
         }
+    }
+
+    #[test]
+    fn settings_above_data_survive_a_trailing_parent() -> std::io::Result<()> {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("fnv-repere-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let data = root.join("Data");
+        let inside = data.join("Video");
+        fs::create_dir_all(&inside)?;
+        fs::write(root.join("fALLOUT_default.INI"), "[General]\nsLanguage=FRENCH\n")?;
+        fs::write(inside.join("Fallout_default.ini"), "[General]\nsLanguage=ENGLISH\n")?;
+        let ordinary = installation_settings(&data);
+        let relative = installation_settings(&inside.join(".."));
+        fs::remove_dir_all(root)?;
+        assert_eq!(ordinary.get("General", "sLanguage"), Some("FRENCH"));
+        assert_eq!(relative.get("General", "sLanguage"), Some("FRENCH"));
+        Ok(())
     }
 
     pub(super) fn flat_land(base: f32) -> esm::Land {
