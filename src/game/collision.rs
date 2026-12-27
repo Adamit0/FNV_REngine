@@ -220,6 +220,7 @@ impl CollisionWorld {
     pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
         let mut position = feet;
         let mut contact = Contact::default();
+        let mut vertical = true;
         if self.bodies.is_empty() {
             return Contact { position, ..contact };
         }
@@ -252,6 +253,7 @@ impl CollisionWorld {
                             lift = rise;
                         }
                     } else {
+                        vertical = false;
                         for k in 0..3 {
                             push[k] += normal[k] * depth;
                         }
@@ -260,6 +262,16 @@ impl CollisionWorld {
             });
             if !touched {
                 break;
+            }
+            // Sur une arête, la normale change dès que les pieds remontent.
+            // Garder la distance horizontale au point qui les touche et retrouver
+            // la sphère par Pythagore. Les passes suivantes accompagnent le
+            // glissement du contact sur une pente. Garder la projection ordinaire
+            // si un mur ou un plafond a aussi déplacé le personnage.
+            if vertical && lift > deepest {
+                let z = (radius - deepest) * (deepest / lift);
+                let delta = deepest * (2. * radius - deepest);
+                lift = delta / ((z * z + delta).sqrt() + z);
             }
             push[2] += lift;
             for k in 0..3 {
@@ -871,6 +883,18 @@ mod tests {
             contact.position[2]
         );
         assert!(contact.position[0].abs() < 0.01, "sans dérive latérale");
+    }
+
+    #[test]
+    fn resting_on_the_lip_of_a_step_does_not_bounce() {
+        let world = world_with(floor(400., 0.), [0.; 3]);
+        // Le pied repose sur l'arête à onze unités du bord.
+        let z = (RADIUS * RADIUS - 11. * 11.).sqrt() - RADIUS;
+        let contact = world.resolve([211., 13., z - 4.], RADIUS, HEIGHT);
+        assert!(contact.grounded);
+        assert_eq!(contact.position[..2], [211., 13.]);
+        assert!((contact.position[2] - z).abs() < 0.001, "{contact:?}");
+        assert!(world.resolve([211., 13., contact.position[2] - 0.0625], RADIUS, HEIGHT).grounded);
     }
 
     #[test]
