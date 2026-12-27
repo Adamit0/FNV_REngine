@@ -362,25 +362,41 @@ pub fn parse_or_keep(bytes: &mut Vec<u8>, supports_bc: bool) -> Option<DdsImage>
         if !supports_bc {
             return None;
         }
+        let mut start = 4 + HEADER_SIZE;
         let format = match four_cc {
             b"DXT1" => DdsFormat::Bc1,
             b"DXT2" | b"DXT3" => DdsFormat::Bc2,
             b"DXT4" | b"DXT5" => DdsFormat::Bc3,
             b"ATI1" | b"BC4U" => DdsFormat::Bc4,
             b"ATI2" | b"BC5U" => DdsFormat::Bc5,
-            // DX10 ajoute un en-tête de 20 octets et une énumération DXGI complète. Aucune
-            // texture de FNV vanilla ne l'utilise ; on laisse l'appelant retomber sur `image`.
+            // Les packs DDS récents peuvent ranger les mêmes blocs sous un en-tête DX10.
+            // Le repli RGB perd les trous du BC1 et ne lit que le premier niveau.
+            b"DX10" if caps2 == 0 => {
+                let info = bytes.get(start..start + 20)?;
+                // Une seule image 2D, sans cube, avec alpha inconnu ou direct.
+                if u32_at(info, 4)? != 3 || u32_at(info, 8)? != 0 || u32_at(info, 12)? != 1 || u32_at(info, 16)? > 1 {
+                    return None;
+                }
+                start += 20;
+                // DXGI_FORMAT_BC{1,2,3}_UNORM et leurs variantes sRGB.
+                match u32_at(info, 0)? {
+                    71 | 72 => DdsFormat::Bc1,
+                    74 | 75 => DdsFormat::Bc2,
+                    77 | 78 => DdsFormat::Bc3,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
-        let mut mips = compute_mips(format, width, height, mip_count, 4 + HEADER_SIZE, bytes.len())?;
+        let mut mips = compute_mips(format, width, height, mip_count, start, bytes.len())?;
         if faces == 6 {
             let count = mip_count as usize;
             if mips.len() != count {
                 return None;
             }
             let end = mips.last()?;
-            let stride = end.offset + end.len - (4 + HEADER_SIZE);
-            if stride.checked_mul(6)? > bytes.len() - (4 + HEADER_SIZE) {
+            let stride = end.offset + end.len - start;
+            if stride.checked_mul(6)? > bytes.len() - start {
                 return None;
             }
             for face in 1..6 {
@@ -704,6 +720,20 @@ mod tests {
     }
 
     #[test]
+    fn dx10_keeps_the_cutout_and_the_whole_mip_chain() {
+        let mut bytes = build_dds(b"DX10", 8, 8, 4, 0);
+        for word in [72u32, 3, 0, 1, 1] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(HOLED_BLOCK);
+        bytes.extend(OPAQUE_BLOCK.repeat(6));
+        let image = parse(bytes).expect("BC1 sRGB, une seule image 2D");
+        assert_eq!((image.format, image.mip_count(), image.has_alpha), (DdsFormat::Bc1, 4, true));
+        assert_eq!(&image.mip(0).unwrap().2[..8], &HOLED_BLOCK);
+        assert_eq!(image.mip(3), Some((1, 1, OPAQUE_BLOCK.as_slice())));
+    }
+
+    #[test]
     fn dxt5_blocks_are_16_bytes() {
         let bytes = build_dds(b"DXT5", 4, 4, 1, 16);
         let img = parse(bytes).expect("DXT5 doit être reconnu");
@@ -735,7 +765,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fourcc() {
-        // DX10 et consorts : non gérés, l'appelant doit pouvoir se rabattre ailleurs.
+        // En-tête DX10 inconnu. Conserver les octets pour un autre décodeur.
         let bytes = build_dds(b"DX10", 4, 4, 1, 64);
         let mut input = bytes.clone();
         assert!(parse_or_keep(&mut input, true).is_none());

@@ -29,7 +29,7 @@ pub(super) const UI_PREFIX: &str = "ui:";
 pub enum PreparedTexture {
     /// Cas courant : données par blocs, transmises sans transformation.
     Dds(dds::DdsImage),
-    /// Repli pour les formats que `dds` ne gère pas (DX10) ou les fichiers non-DDS.
+    /// Repli pour les formats que `dds` ne gère pas ou les fichiers non-DDS.
     Rgba8 { width: u32, height: u32, pixels: Vec<u8> },
 }
 

@@ -325,6 +325,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opening_the_workbench_cancels_a_wound_up_blow() {
+        use crate::formats::esm::{EsmContents, Weapon};
+        use crate::game::{menu::Interface, tile::{Library, Tiles}};
+        let mut files = Library::default();
+        files.add_file("recipe_menu.xml", br#"<menu name="RecipeMenu">
+            <rect name="rm_containerrect"><rect name="needs"><id>6</id></rect></rect>
+            <rect name="rm_items_inventorylist"/><rect name="rm_itemstitle"/>
+            <rect name="rm_madeatvariable"/><rect name="rm_skillrequirement"/>
+            <rect name="rm_items_leftfilterarrow"/><rect name="rm_items_rightfilterarrow"/>
+            <rect name="rm_buttonx"/><rect name="rm_buttonb"/>
+        </menu>"#);
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, Weapon { anim_type: 1, ..Default::default() });
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &data));
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        app.pad.frame.fire = true;
+        app.trigger(true);
+        assert!(app.brawling() && !app.striking());
+        app.open_bench(0);
+        assert!(app.menu.bench.is_some());
+        assert!(!app.striking(), "l'établi ne doit pas déclencher le coup");
+        assert!(!app.unwind());
+    }
+
+    #[test]
     fn trigger_packets_change_only_the_two_trigger_blocks() {
         for (mode, right, left) in [
             (TriggerMode::Off, [5, 0, 0], [5, 0, 0]),

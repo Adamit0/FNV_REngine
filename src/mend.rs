@@ -69,7 +69,7 @@ impl App {
         self.refresh_mending();
         self.menu.clear_talk_hits();
         self.pressed.clear();
-        self.trigger(false);
+        self.let_go();
         self.set_mouse_capture(false);
     }
 

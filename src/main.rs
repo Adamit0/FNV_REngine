@@ -335,19 +335,19 @@ impl Default for Options {
     }
 }
 
-fn parse_args() -> Result<Options, String> {
+fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options, String> {
     let mut opts = Options::default();
     let mut data_path = None;
-    let mut args = std::env::args().skip(1).peekable();
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional = Vec::new();
     let mut tour: Option<PathBuf> = None;
 
     // Petit parseur maison : la ligne de commande reste simple, et ça évite d'ajouter `clap`
     // (et ses ~15 dépendances transitives) pour une poignée d'options.
     while let Some(arg) = args.next() {
-        let mut next = |name: &str| -> Result<String, String> {
-            args.next().ok_or_else(|| format!("l'option {name} attend une valeur"))
-        };
+        // Les chemins du disque gardent leur orthographe native, même si le nom
+        // d'un dossier copié sous Linux n'est pas en UTF-8.
+        let mut value = |name: &str| args.next().ok_or_else(|| format!("l'option {name} attend une valeur"));
+        let mut next = |name: &str| value(name)?.into_string().map_err(|_| format!("{name} : texte non Unicode"));
         let parse_i32 = |v: String, name: &str| -> Result<i32, String> {
             v.parse().map_err(|_| format!("{name} : '{v}' n'est pas un entier"))
         };
@@ -355,14 +355,14 @@ fn parse_args() -> Result<Options, String> {
             v.parse().map_err(|_| format!("{name} : '{v}' n'est pas un nombre"))
         };
 
-        match arg.as_str() {
-            "--tour" => tour = Some(PathBuf::from(next("--tour")?)),
-            "--data" => data_path = Some(PathBuf::from(next("--data")?)),
-            "--save-dir" => opts.saves.dir = Some(next("--save-dir")?.into()),
-            "--load" => opts.saves.load = Some(next("--load")?.into()),
-            "--save-as" => opts.saves.save = Some(next("--save-as")?.into()),
-            "--export-fos" => opts.saves.export = Some(next("--export-fos")?.into()),
-            "--fos-template" => opts.saves.template = Some(next("--fos-template")?.into()),
+        match arg.to_str().unwrap_or_default() {
+            "--tour" => tour = Some(PathBuf::from(value("--tour")?)),
+            "--data" => data_path = Some(PathBuf::from(value("--data")?)),
+            "--save-dir" => opts.saves.dir = Some(value("--save-dir")?.into()),
+            "--load" => opts.saves.load = Some(value("--load")?.into()),
+            "--save-as" => opts.saves.save = Some(value("--save-as")?.into()),
+            "--export-fos" => opts.saves.export = Some(value("--export-fos")?.into()),
+            "--fos-template" => opts.saves.template = Some(value("--fos-template")?.into()),
             "--esm" => opts.esm = next("--esm")?,
             "--sans-dlc" => opts.dlc = false,
             "--sans-packs" => opts.with_packs = false,
@@ -453,7 +453,7 @@ fn parse_args() -> Result<Options, String> {
             }
             "--no-terrain" => opts.world.load_terrain = false,
             "--include-disabled" => opts.world.include_disabled = true,
-            "--screenshot" => opts.screenshot = Some(PathBuf::from(next("--screenshot")?)),
+            "--screenshot" => opts.screenshot = Some(PathBuf::from(value("--screenshot")?)),
             "--avance" | "--advance" => {
                 opts.advance = parse_f32(next("--avance")?, "--avance")?.clamp(0.0, 3600.0);
             }
@@ -505,7 +505,7 @@ fn parse_args() -> Result<Options, String> {
                 std::process::exit(0);
             }
             other if other.starts_with("--") => return Err(format!("option inconnue : {other}")),
-            other => positional.push(other.to_string()),
+            _ => positional.push(arg),
         }
     }
 
@@ -515,27 +515,31 @@ fn parse_args() -> Result<Options, String> {
     }
     opts.data_path = data_path.unwrap_or_else(vfs::default_data_path);
 
-    opts.command = match positional.first().map(String::as_str) {
+    let mut positional = positional.into_iter();
+    let mut text = || positional.next().map(|arg| arg.into_string().map_err(|_| "argument non Unicode")).transpose();
+    let command = text()?;
+    let value = text()?;
+    opts.command = match command.as_deref() {
         None => Command::Map,
         Some("map") => Command::Map,
-        Some("demo") => Command::Demo(positional.get(1).cloned()),
+        Some("demo") => Command::Demo(value),
         Some("find") => Command::Find(
-            positional.get(1).cloned().ok_or_else(|| "la commande 'find' attend un motif".to_string())?,
+            value.ok_or_else(|| "la commande 'find' attend un motif".to_string())?,
         ),
         Some("blocks") => Command::Blocks(
-            positional.get(1).cloned().ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
+            value.ok_or_else(|| "la commande 'blocks' attend un motif".to_string())?,
         ),
         Some("extract") => Command::Extract(
-            positional.get(1).cloned().ok_or_else(|| "la commande 'extract' attend un motif".to_string())?,
-            positional.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("extrait")),
+            value.ok_or_else(|| "la commande 'extract' attend un motif".to_string())?,
+            positional.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("extrait")),
         ),
-        Some("sons") => Command::Sounds(positional.get(1).cloned().unwrap_or_default(), tour),
+        Some("sons") => Command::Sounds(value.unwrap_or_default(), tour),
         Some("bink") => Command::Bink(
-            positional.get(1).cloned().unwrap_or_else(|| "0".to_string()),
-            positional.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("bink.png")),
+            value.unwrap_or_else(|| "0".to_string()),
+            positional.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("bink.png")),
         ),
         Some("os") => Command::Bones(
-            positional.get(1).cloned().unwrap_or_else(|| SKINNED_SAMPLE.to_string()),
+            value.unwrap_or_else(|| SKINNED_SAMPLE.to_string()),
         ),
         // Un argument isolé qui ressemble à un chemin de maillage : mode démo.
         Some(other) if other.to_lowercase().ends_with(".nif") => Command::Demo(Some(other.to_string())),
@@ -1636,6 +1640,8 @@ struct App {
     renderer: Option<Renderer>,
 
     pressed: HashSet<KeyCode>,
+    /// Appuis en cours. Seuls ceux reçus dans la fenêtre active peuvent se répéter.
+    local_keys: HashMap<KeyCode, bool>,
     pad: pad::Pad,
     mouse_fire: bool,
     mouse_captured: bool,
@@ -1872,6 +1878,7 @@ impl App {
             window: None,
             renderer: None,
             pressed: HashSet::new(),
+            local_keys: HashMap::new(),
             pad: pad::Pad::default(),
             mouse_fire: false,
             mouse_captured: false,
@@ -2517,6 +2524,25 @@ impl App {
                 self.menu.toggle_reputation();
             }
         }
+    }
+
+    // X11 ne marque pas toujours la première répétition après le retour du
+    // focus. Attendre le relâchement des touches rejouées par winit.
+    fn local_press(&mut self, code: KeyCode, repeat: bool, synthetic: bool) -> bool {
+        if synthetic || self.loading.is_some() {
+            self.local_keys.insert(code, false);
+            return false;
+        }
+        if repeat {
+            return self.local_keys.get(&code) == Some(&true);
+        }
+        // Windows distingue le nouvel appui, mais peut rejouer Entrée pour
+        // Entrée du pavé numérique. Le relâchement porte alors un autre code.
+        if !cfg!(windows) && self.local_keys.get(&code) == Some(&false) {
+            return false;
+        }
+        self.local_keys.insert(code, true);
+        true
     }
 
     /// Ouvre ou ferme la console.
@@ -5025,6 +5051,17 @@ impl ApplicationHandler for App {
             self.drop_sights();
             self.suspend_pad();
             self.pressed.clear();
+            self.local_keys.clear();
+        }
+        // Les touches peuvent aussi être rejouées ou relâchées pendant le chargement.
+        if let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event
+            && let PhysicalKey::Code(code) = event.physical_key
+        {
+            if !event.state.is_pressed() {
+                self.local_keys.remove(&code);
+            } else if !self.local_press(code, event.repeat, *is_synthetic) {
+                return;
+            }
         }
         // Le monde est en construction : la fenêtre se ferme, se déplace et se redessine, mais
         // aucune touche ne doit agir sur la partie qu'on quitte.
@@ -5443,7 +5480,7 @@ fn decode_intro(data: &std::path::Path, what: &str, out: &std::path::Path) -> Re
 }
 
 fn main() {
-    let opts = match parse_args() {
+    let opts = match parse_args(std::env::args_os().skip(1)) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("[Main] {e}\n\n{HELP}");
@@ -5506,6 +5543,24 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn data_path_does_not_require_unicode() {
+        use std::ffi::OsString;
+        #[cfg(unix)]
+        let dir = <OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"Jeux-\xe9/Data".to_vec());
+        #[cfg(windows)]
+        let dir = <OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800, 0x5c, 0x44]);
+        let args = ["--data".into(), dir.clone(), "--menu".into(), "écran".into()];
+        let opts = parse_args(args.into_iter()).unwrap();
+        assert_eq!(opts.data_path.as_os_str(), dir.as_os_str());
+        assert_eq!(opts.section, Some(Section::Screen));
+        let args = ["--data".into(), dir.clone(), "bink".into(), "0".into(), dir.clone()];
+        let Command::Bink(_, path) = parse_args(args.into_iter()).unwrap().command else { panic!() };
+        assert_eq!(path.as_os_str(), dir.as_os_str());
+        assert!(parse_args(["--menu".into(), dir].into_iter()).is_err());
+    }
 
     #[test]
     fn cloud_preview_is_only_for_interactive_play_at_modest_detail() {
@@ -5664,6 +5719,18 @@ mod opening_tests {
         assert_eq!(app.hud_state().message.unwrap().text, "Lire [E]");
         app.frame(4.0);
         assert_eq!(app.hud_state().message, None);
+    }
+
+    #[test]
+    fn only_a_local_press_can_repeat_after_focus() {
+        let mut app = App::new(Options::default());
+        let enter = KeyCode::Enter;
+        assert!(!app.local_press(enter, false, true));
+        assert!(!app.local_press(enter, true, false));
+        assert!(!app.local_press(KeyCode::NumpadEnter, true, false));
+        assert!(app.local_press(KeyCode::Backspace, false, false));
+        assert!(app.local_press(KeyCode::Backspace, true, false));
+        assert_eq!(app.local_press(enter, false, false), cfg!(windows));
     }
 
     #[test]
