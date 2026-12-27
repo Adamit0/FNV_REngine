@@ -6,7 +6,7 @@
 //! décrit le trajet : le jeu le déduit des portes, et nous aussi.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::{EsmContents, Place, Reference, Standing, package};
 
@@ -38,6 +38,34 @@ pub struct Passage {
     pub to: Standing,
 }
 
+/// Les sorties par lieu, préparées une fois avec les portes pour les habitants et la boussole.
+/// Le rang dans la liste, par numéro de porte, départage les trajets de même longueur.
+#[derive(Default)]
+pub struct Passages {
+    list: Vec<Passage>,
+    exits: HashMap<u32, Vec<usize>>,
+}
+
+impl Passages {
+    fn new(mut list: Vec<Passage>) -> Self {
+        list.sort_by_key(|p| p.door);
+        let mut exits: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (rank, way) in list.iter().enumerate() {
+            exits.entry(way.from.place).or_default().push(rank);
+        }
+        Self { list, exits }
+    }
+
+    fn from(&self, place: u32) -> impl Iterator<Item = (usize, &Passage)> {
+        self.exits.get(&place).into_iter().flatten().map(|&rank| (rank, &self.list[rank]))
+    }
+}
+
+impl std::ops::Deref for Passages {
+    type Target = [Passage];
+    fn deref(&self) -> &Self::Target { &self.list }
+}
+
 /// Le paquet se joue quelque part, et l'on s'y rend. Les autres suivent quelqu'un, fuient ou tirent.
 fn settles(kind: u8) -> bool {
     matches!(
@@ -54,27 +82,26 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 impl EsmContents {
     /// Relève les portes et les trajets. `main` est le monde de la Mojave, le lieu 0.
     pub(crate) fn plan_commutes(&mut self, main: u32) {
-        let outside = |list: &'_ [Reference]| -> Vec<(u32, Reference)> {
-            list.iter().filter(|r| r.worldspace == main).map(|r| (0, r.clone())).collect()
-        };
-        let mut placed: HashMap<u32, Standing> = HashMap::new();
-        let mut doors: Vec<(u32, Reference)> = Vec::new();
-        let mut people: Vec<(u32, Reference)> = outside(&self.actor_refs);
+        let objects = self.references.iter().filter(|r| r.worldspace == main).map(|r| (0, r));
+        let objects = objects.chain(self.interiors.iter().flat_map(|(&place, room)| room.references.iter().map(move |r| (place, r))));
+        let actors = self.actor_refs.iter().filter(|r| r.worldspace == main).map(|r| (0, r));
+        let people = actors.chain(self.interiors.iter().flat_map(|(&place, room)| room.actors.iter().map(move |r| (place, r))));
+        let doors: Vec<_> = objects.clone().filter(|(_, r)| r.teleport.is_some() && !r.initially_disabled).collect();
+
+        // Parmi les centaines de milliers de choses posées, seules les destinations
+        // des portes et des paquets servent ici. La cible d'une porte à sens unique
+        // peut être un simple repère, sans téléportation en retour.
+        let mut targets: HashSet<u32> = self.packages.values().filter_map(|pack| match pack.place {
+            Place::Reference(form) => Some(form),
+            _ => None,
+        }).collect();
+        targets.extend(people.clone().map(|(_, r)| r.linked));
+        targets.extend(doors.iter().filter_map(|(_, r)| r.teleport.map(|t| t.door)));
         let standing = |place: u32, r: &Reference| Standing { place, position: r.position, yaw: r.rotation[2] };
-        let mut note = |place: u32, r: &Reference| {
-            placed.insert(r.form_id, standing(place, r));
-            if r.teleport.is_some() && !r.initially_disabled {
-                doors.push((place, r.clone()));
-            }
-        };
-        self.references.iter().filter(|r| r.worldspace == main).for_each(|r| note(0, r));
-        for (&place, room) in &self.interiors {
-            room.references.iter().for_each(|r| note(place, r));
-            people.extend(room.actors.iter().map(|r| (place, r.clone())));
-        }
-        for (place, r) in &people {
-            placed.insert(r.form_id, standing(*place, r));
-        }
+        let placed: HashMap<_, _> = objects.chain(people.clone())
+            .filter(|(_, r)| targets.contains(&r.form_id))
+            .map(|(place, r)| (r.form_id, standing(place, r)))
+            .collect();
 
         // Le seuil devant une porte est là où sa jumelle fait ressortir : le jeu y pose le joueur, il est
         // dégagé, alors que la porte elle-même est prise dans le mur, hors du plan de marche.
@@ -86,7 +113,7 @@ impl EsmContents {
                 Some((way.door, Standing { place, position: way.position, yaw: way.rotation[2] }))
             })
             .collect();
-        let mut passages: Vec<Passage> = doors
+        let passages = doors
             .iter()
             .filter_map(|(place, r)| {
                 let way = r.teleport?;
@@ -95,15 +122,14 @@ impl EsmContents {
                 (from.place == *place && to.place != *place).then_some(Passage { door: r.form_id, twin: way.door, from, to })
             })
             .collect();
-        passages.sort_by_key(|p| p.door);
-        self.passages = passages;
+        self.passages = Passages::new(passages);
 
         let mut commuters = Vec::new();
-        for (place, r) in &people {
+        for (place, r) in people {
             let Some(actor) = self.actors.get(&r.base_id) else { continue };
             let inherited = if actor.template == 0 { None } else { self.resolved_actor(r.base_id) };
             let packages = &inherited.as_ref().unwrap_or(actor).packages;
-            let home = standing(*place, r);
+            let home = standing(place, r);
             let jobs: Vec<(u32, Option<Standing>)> = packages
                 .iter()
                 .filter_map(|id| {
@@ -114,7 +140,7 @@ impl EsmContents {
                         Place::Linked => placed.get(&r.linked).copied(),
                         // Patrouiller, c'est suivre son lien, quel que soit le lieu écrit.
                         Place::Mark => Some(home),
-                        Place::Cell(cell) if cell == *place => Some(home),
+                        Place::Cell(cell) if cell == place => Some(home),
                         // Quelque part dans une pièce : on y commence là où l'on y entre.
                         Place::Cell(cell) => self.way_in(home, cell),
                         Place::Current | Place::Nearest(_) | Place::Anywhere => None,
@@ -122,7 +148,7 @@ impl EsmContents {
                     Some((*id, at))
                 })
                 .collect();
-            if jobs.iter().flat_map(|(_, at)| at).any(|at| at.place != *place) {
+            if jobs.iter().flat_map(|(_, at)| at).any(|at| at.place != place) {
                 commuters.push(Commuter { form: r.form_id, home, jobs });
             }
         }
@@ -161,17 +187,11 @@ impl EsmContents {
         }
         // En unités entières : l'ordre d'un tas ne se fait pas sur des flottants.
         let cost = |a, b| flat(a, b) as u64;
-        // La boussole refait ce calcul en pleine partie : relire toutes les portes à chaque pièce coûterait.
-        let mut exits: HashMap<u32, Vec<usize>> = HashMap::new();
-        for (rank, way) in self.passages.iter().enumerate() {
-            exits.entry(way.from.place).or_default().push(rank);
-        }
-        let exits = |place: u32| exits.get(&place).into_iter().flatten().map(|&rank| (rank, &self.passages[rank]));
-        let mut best: HashMap<usize, (u64, Option<usize>)> = HashMap::new();
+        let mut best = vec![None; self.passages.len()];
         let mut queue = BinaryHeap::new();
-        for (rank, way) in exits(from.place) {
+        for (rank, way) in self.passages.from(from.place) {
             let spent = cost(from.position, way.from.position);
-            best.insert(rank, (spent, None));
+            best[rank] = Some((spent, None));
             queue.push(Reverse((spent, rank, false)));
         }
         let mut end = None;
@@ -180,7 +200,7 @@ impl EsmContents {
                 end = Some(rank);
                 break;
             }
-            if best[&rank].0 < spent {
+            if best[rank]?.0 < spent {
                 continue;
             }
             let here = self.passages[rank].to;
@@ -188,10 +208,10 @@ impl EsmContents {
                 queue.push(Reverse((spent + goal.map_or(0, |goal| cost(here.position, goal)), rank, true)));
                 continue;
             }
-            for (next, way) in exits(here.place) {
+            for (next, way) in self.passages.from(here.place) {
                 let total = spent + cost(here.position, way.from.position);
-                if best.get(&next).is_none_or(|&(known, _)| total < known) {
-                    best.insert(next, (total, Some(rank)));
+                if best[next].is_none_or(|(known, _)| total < known) {
+                    best[next] = Some((total, Some(rank)));
                     queue.push(Reverse((total, next, false)));
                 }
             }
@@ -199,7 +219,7 @@ impl EsmContents {
         let mut legs = Vec::new();
         while let Some(rank) = end {
             legs.push(self.passages[rank]);
-            end = best[&rank].1;
+            end = best[rank]?.1;
         }
         legs.reverse();
         (!legs.is_empty()).then_some(legs)
@@ -271,6 +291,47 @@ mod tests {
         let who = &esm.commuters[0];
         assert_eq!(who.jobs, [(1, Some(at(11, 20.0))), (3, None), (2, Some(at(0, 0.0)))]);
         assert!(who.frequents(11) && who.frequents(0) && !who.frequents(10));
+    }
+
+    #[test]
+    fn a_one_way_door_and_jobs_can_lead_to_unmarked_targets() {
+        let mut esm = town();
+        // La porte débouche sur un repère, sans jumelle pour revenir.
+        esm.interiors.get_mut(&11).unwrap().references[0].teleport = None;
+        let mark = Reference { form_id: 400, position: [16.0, 0.0, 0.0], ..Default::default() };
+        esm.interiors.get_mut(&10).unwrap().references.push(mark);
+        let actor = Reference { form_id: 501, position: [42.0, 0.0, 0.0], ..Default::default() };
+        esm.interiors.get_mut(&11).unwrap().actors.push(actor);
+        esm.actor_refs.push(Reference { form_id: 500, base_id: 20, linked: 400, worldspace: MAIN, ..Default::default() });
+        let job = |place| Package {
+            kind: package::TRAVEL, place, radius: 0.0, hour: None, duration: 0.0, sociable: false,
+            address: None, leader: 0, distance: 0.0,
+        };
+        esm.packages.insert(1, job(Place::Reference(501)));
+        esm.packages.insert(2, job(Place::Linked));
+        esm.packages.insert(3, job(Place::Reference(999)));
+        esm.actors.insert(20, Actor { packages: vec![1, 2, 3], ..Default::default() });
+        esm.plan_commutes(MAIN);
+        let door = esm.passages.iter().find(|p| p.door == 202).unwrap();
+        assert_eq!(door.to, at(11, 20.0));
+        assert!(!esm.passages.iter().any(|p| p.door == 300));
+        assert_eq!(esm.commuters[0].jobs, [(1, Some(at(11, 42.0))), (2, Some(at(10, 16.0))), (3, None)]);
+    }
+
+    #[test]
+    fn equal_routes_keep_the_first_door_and_rebuilding_forgets_old_exits() {
+        let mut esm = town();
+        esm.references.reverse();
+        esm.plan_commutes(MAIN);
+        let start = at(0, 2505.0);
+        let first = |e: &EsmContents| e.route(start, 10, None).map(|path| path[0].door);
+        assert_eq!(first(&esm), Some(100));
+        esm.references.retain(|r| r.form_id != 100);
+        esm.plan_commutes(MAIN);
+        assert_eq!(first(&esm), Some(101));
+        esm.references.clear();
+        esm.plan_commutes(MAIN);
+        assert_eq!(first(&esm), None);
     }
 
     /// Jeannie May dort chez elle, et y va par deux portes.
