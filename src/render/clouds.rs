@@ -438,45 +438,62 @@ impl Lattice {
         self.points[x + size * (y + size * z)]
     }
 
-    /// 1 sur un point du réseau, 0 loin de tous : des boules serrées les unes contre les autres.
-    fn billows(&self, p: [f32; 3]) -> f32 {
-        let q = p.map(|v| v * self.cells as f32);
-        // Dans la grille bordée, le premier voisin commence à l'indice
-        // de la cellule. Chacune des neuf rangées contient trois points.
-        let [x, y, z] = q.map(|v| v as usize);
+    /// Une rangée de volutes. Un point du réseau ne peut rapprocher que
+    /// les texels de sa case et de ses deux voisines sur l'axe x.
+    fn billows(&self, y: f32, z: f32) -> [f32; NOISE] {
+        let scale = self.cells as f32;
+        let y = y * scale;
+        let z = z * scale;
         let size = self.cells + 2;
-        let mut nearest = f32::MAX;
-        for k in z..z + 3 {
-            for j in y..y + 3 {
-                let first = x + size * (j + size * k);
-                for point in &self.points[first..first + 3] {
-                    let d: f32 = (0..3).map(|a| (point[a] - q[a]).powi(2)).sum();
-                    nearest = nearest.min(d);
+        let mut nearest = [1.0f32; NOISE];
+        for k in z as usize..z as usize + 3 {
+            for j in y as usize..y as usize + 3 {
+                let first = size * (j + size * k);
+                for (i, &[px, py, pz]) in self.points[first..first + size].iter().enumerate() {
+                    let dy = (py - y).powi(2);
+                    let dz = (pz - z).powi(2);
+                    if dy + dz >= 1.0 {
+                        continue;
+                    }
+                    // Dans la grille bordée, le point i est dans la case i - 1.
+                    // Arrondir vers l'extérieur. Au-delà d'une unité, le poids est nul.
+                    let start = i.saturating_sub(2) * NOISE / self.cells;
+                    let end = ((i + 1) * NOISE).div_ceil(self.cells).min(NOISE);
+                    for (n, d) in nearest[start..end].iter_mut().enumerate() {
+                        let x = ((start + n) as f32 + 0.5) * (scale / NOISE as f32);
+                        *d = d.min((px - x).powi(2) + dy + dz);
+                    }
                 }
             }
         }
-        1.0 - nearest.sqrt().min(1.0)
+        nearest.map(|d| 1.0 - d.sqrt())
     }
 
-    /// Bruit de Perlin, autour de 0.
-    fn slopes(&self, p: [f32; 3]) -> f32 {
-        let q = p.map(|v| v * self.cells as f32);
-        let cell = q.map(|v| v.floor() as i32);
-        let f: [f32; 3] = std::array::from_fn(|a| q[a] - cell[a] as f32);
-        let s = f.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
-        (0..8)
-            .map(|n| {
-                let step = [n & 1, n >> 1 & 1, n >> 2];
-                let slope = self.at(std::array::from_fn(|a| cell[a] + step[a]));
-                let mut weight = 1.0;
-                let mut value = 0.0;
-                for a in 0..3 {
-                    weight *= if step[a] == 1 { s[a] } else { 1.0 - s[a] };
-                    value += slope[a] * (f[a] - step[a] as f32);
+    /// Bruit de Perlin par rangée, autour de 0. Les texels d'une même
+    /// case partagent les huit pentes et les deux coordonnées transverses.
+    fn slopes(&self, y: f32, z: f32) -> [f32; NOISE] {
+        debug_assert!(NOISE.is_multiple_of(self.cells));
+        let width = NOISE / self.cells;
+        let [y, z] = [y, z].map(|v| v * self.cells as f32);
+        let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        let mut out = [0.0; NOISE];
+        for (i, row) in out.chunks_exact_mut(width).enumerate() {
+            for n in 0..8 {
+                let [a, b, c] = [n & 1, n >> 1 & 1, n >> 2];
+                let [gx, gy, gz] = self.at([i as i32 + a, y as i32 + b, z as i32 + c]);
+                let dy = gy * (y.fract() - b as f32);
+                let dz = gz * (z.fract() - c as f32);
+                let weight = |step, t| if step == 1 { fade(t) } else { 1.0 - fade(t) };
+                let wy = weight(b, y.fract());
+                let wz = weight(c, z.fract());
+                for (j, value) in row.iter_mut().enumerate() {
+                    let x = (j as f32 + 0.5) / width as f32;
+                    let dx = gx * (x - a as f32);
+                    *value += (weight(a, x) * wy * wz) * (dx + dy + dz);
                 }
-                weight * value
-            })
-            .sum()
+            }
+        }
+        out
     }
 }
 
@@ -494,15 +511,18 @@ fn noise_levels() -> Vec<Vec<u8>> {
         Lattice::new(cells, 31 + cells as u32, |origin, p| std::array::from_fn(|a| origin[a] + p[a]))
     });
     let fbm = |values: [f32; 3]| 0.6 * values[0] + 0.28 * values[1] + 0.12 * values[2];
-    let mut texels: Vec<[f32; 2]> = (0..NOISE.pow(3))
-        .into_par_iter()
-        .map(|i| {
-            let p = [i % NOISE, i / NOISE % NOISE, i / NOISE / NOISE].map(|c| (c as f32 + 0.5) / NOISE as f32);
-            let round = fbm(std::array::from_fn(|k| billows[k].billows(p)));
-            let soft = fbm(std::array::from_fn(|k| slopes[k].slopes(p)));
-            [soft + 0.75 * round, round]
-        })
-        .collect();
+    let mut texels = vec![[0.0; 2]; NOISE.pow(3)];
+    texels.par_chunks_exact_mut(NOISE).enumerate().for_each(|(i, row)| {
+        let center = |n: usize| (n as f32 + 0.5) / NOISE as f32;
+        let (y, z) = (center(i % NOISE), center(i / NOISE));
+        let rounds = billows.each_ref().map(|grid| grid.billows(y, z));
+        let softs = slopes.each_ref().map(|grid| grid.slopes(y, z));
+        for (x, t) in row.iter_mut().enumerate() {
+            let round = fbm(std::array::from_fn(|k| rounds[k][x]));
+            let soft = fbm(std::array::from_fn(|k| softs[k][x]));
+            *t = [soft + 0.75 * round, round];
+        }
+    });
     for channel in 0..2 {
         let mut sorted: Vec<f32> = texels.iter().step_by(37).map(|t| t[channel]).collect();
         sorted.sort_unstable_by(f32::total_cmp);
@@ -583,6 +603,48 @@ mod tests {
                         assert_eq!(points.at(cell), std::array::from_fn(|a| cell[a] as f32 + p[a]));
                         assert_eq!(slopes.at(cell), p.map(|v| 2.0 * v - 1.0));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_cloud_row_keeps_the_nearest_point_even_at_the_border() {
+        let center = |i: usize| (i as f32 + 0.5) / NOISE as f32;
+        for cells in [6, 12, 24] {
+            let grid = Lattice::new(cells, 31 + cells as u32, |origin, p| std::array::from_fn(|a| origin[a] + p[a]));
+            for (j, k) in [(0, 0), (0, 127), (21, 64), (85, 106), (127, 127)] {
+                let (y, z) = (center(j), center(k));
+                for (i, b) in grid.billows(y, z).into_iter().enumerate() {
+                    let p = [center(i), y, z].map(|v| v * cells as f32);
+                    let mut nearest = 1.0f32;
+                    for n in 0..27 {
+                        let step = [n % 3, n / 3 % 3, n / 9];
+                        let point = grid.at(std::array::from_fn(|a| p[a] as i32 + step[a] - 1));
+                        nearest = nearest.min((0..3).map(|a| (point[a] - p[a]).powi(2)).sum());
+                    }
+                    assert_eq!(b, 1.0 - nearest.sqrt());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_slopes_reuse_the_same_phase_in_each_cell_of_a_row() {
+        // Avec la même pente à chaque coin, la contribution d'un axe
+        // est sa fraction dans la case, moins sa fraction adoucie.
+        let gradient = [0.25, -0.75, 0.5];
+        for cells in [4, 8, 16] {
+            let grid = Lattice::new(cells, 1, |_, _| gradient);
+            let phase = |v: f32| {
+                let t = (v * cells as f32).fract();
+                t - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+            };
+            for (y, z) in [(0.01, 0.98), (0.25, 0.5), (0.95, 0.13)] {
+                for (i, value) in grid.slopes(y, z).into_iter().enumerate() {
+                    let x = (i as f32 + 0.5) / NOISE as f32;
+                    let want = gradient[0] * phase(x) + gradient[1] * phase(y) + gradient[2] * phase(z);
+                    assert!((value - want).abs() < 1e-6);
                 }
             }
         }
