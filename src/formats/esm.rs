@@ -2045,6 +2045,12 @@ impl EsmContents {
     /// rencontres en attente, n'est pas un endroit où aller. Ceux des DLC le sont tous dès qu'ils
     /// contiennent quelque chose : c'est un script, et non une porte, qui envoie à Dry Wells.
     pub fn open_worlds(&mut self, main: u32) {
+        self.open_worlds_in(main, &|_| true);
+    }
+
+    /// Comme pour la carte entière, mais si un habitant peut venir en plusieurs
+    /// endroits dehors, le préparer de préférence dans la zone que le jeu va monter.
+    pub fn open_worlds_in(&mut self, main: u32, in_region: &dyn Fn(&[f32; 3]) -> bool) {
         // Un GRUP peut survivre au WRLD supprimé par un autre plugin. Sans
         // déclaration du monde, il n'y aura ni lieu ni porte d'arrivée à y ranger.
         let declared: HashSet<_> = self.worldspaces.iter().map(|w| w.form_id).collect();
@@ -2079,7 +2085,7 @@ impl EsmContents {
             }
         }
         self.plan_commutes(main);
-        self.plan_moves(main);
+        self.plan_moves(main, in_region);
         self.plan_summons(main);
         self.plan_wrecks(main);
         self.plan_renewal(main);
@@ -2097,7 +2103,7 @@ impl EsmContents {
     ///
     /// Les destinations tenues dans une variable échappent à ce relevé : ce sont surtout des
     /// rencontres au hasard, qui restent dans leur propre lieu.
-    fn plan_moves(&mut self, main: u32) {
+    fn plan_moves(&mut self, main: u32, in_region: &dyn Fn(&[f32; 3]) -> bool) {
         // Les scripts nomment des références, et les paquets qu'ils imposent en visent d'autres.
         let goals = self.packages.values().filter_map(|pack| match pack.place {
             Place::Reference(form) => Some(form),
@@ -2121,29 +2127,41 @@ impl EsmContents {
                 places.insert(r.form_id, Standing { place, position: r.position, yaw: r.rotation[2] });
             }
         }
+        // Un seul corps par lieu. Dehors, un repère trop loin de la zone chargée
+        // écarterait le corps tout entier, même si un autre repère est tout près.
         let mut venues: HashMap<u32, HashMap<u32, Standing>> = HashMap::new();
+        let mut visit = |who: u32, target: Standing| {
+            let kept = venues.entry(who).or_default().entry(target.place).or_insert(target);
+            if target.place == 0 && !in_region(&kept.position) && in_region(&target.position) {
+                *kept = target;
+            }
+        };
+        // Les deux ensembles de noms n'ont pas d'ordre. À portée égale, garder
+        // les MoveTo avant les paquets imposés, puis le plus petit FormID du repère.
+        let mut commands = Vec::with_capacity(self.moves.len() + self.orders.len());
         for (who, to) in &self.moves {
-            let (Some(who), Some(to)) = (self.forms_by_name.get(who), self.forms_by_name.get(to)) else { continue };
-            if let (Some(home), Some(&target)) = (places.get(who), places.get(to))
-                && home.place != target.place
-            {
-                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            if let (Some(&who), Some(&to)) = (self.forms_by_name.get(who), self.forms_by_name.get(to)) {
+                commands.push((who, false, to));
             }
         }
-        // Ceux qu'un script y envoie à pied.
         for (who, package) in &self.orders {
-            let (Some(who), Some(package)) = (self.forms_by_name.get(who), self.forms_by_name.get(package)) else { continue };
-            let Some(Place::Reference(goal)) = self.packages.get(package).map(|p| p.place) else { continue };
-            if let (Some(home), Some(&target)) = (places.get(who), places.get(&goal))
-                && home.place != target.place
-            {
-                venues.entry(*who).or_default().entry(target.place).or_insert(target);
+            let (Some(&who), Some(package)) = (self.forms_by_name.get(who), self.forms_by_name.get(package)) else { continue };
+            if let Some(Place::Reference(goal)) = self.packages.get(package).map(|p| p.place) {
+                commands.push((who, true, goal));
             }
         }
-        // Et ceux que leurs propres paquets y mènent.
+        commands.sort_unstable();
+        for (who, _, goal) in commands {
+            if let (Some(home), Some(&target)) = (places.get(&who), places.get(&goal))
+                && home.place != target.place
+            {
+                visit(who, target);
+            }
+        }
+        // Les paquets de l'habitant sont déjà dans l'ordre de priorité.
         for commuter in &self.commuters {
             for target in commuter.jobs.iter().flat_map(|(_, at)| at).filter(|at| at.place != commuter.home.place) {
-                venues.entry(commuter.form).or_default().entry(target.place).or_insert(*target);
+                visit(commuter.form, *target);
             }
         }
         let mut travellers: HashMap<u32, Vec<Reference>> = HashMap::new();
@@ -5702,6 +5720,45 @@ mod tests {
         assert_eq!(esm.load_screens.len(), 1);
         assert_eq!(esm.load_screens[0].texture, "interface\\loading\\loading_billboard01.dds");
         assert!(esm.load_screens[0].text.ends_with("indépendance."));
+    }
+
+    #[test]
+    fn visitors_use_a_local_marker_and_keep_the_order_of_their_jobs() {
+        let mut esm = EsmContents::default();
+        let home = esm.interiors.entry(10).or_default();
+        home.actors.push(Reference { form_id: 7, ..Default::default() });
+        esm.forms_by_name.insert("who".into(), 7);
+        for (target, x) in [(90, 2.0), (60, 1.0)] {
+            let name = format!("mark{x}");
+            esm.references.push(Reference {
+                form_id: target, worldspace: 1, position: [x, 0.0, 0.0], ..Default::default()
+            });
+            esm.forms_by_name.insert(name.clone(), target);
+            esm.moves.insert(("who".into(), name));
+        }
+        esm.references.push(Reference {
+            form_id: 20, worldspace: 1, position: [2.5, 0.0, 0.0], ..Default::default()
+        });
+        esm.forms_by_name.insert("order".into(), 80);
+        esm.packages.insert(80, Package { place: Place::Reference(20), ..parse_package(&[]) });
+        esm.orders.insert(("who".into(), "order".into()));
+        let at = |x| Standing { place: 0, position: [x, 0.0, 0.0], yaw: 0.0 };
+        esm.commuters.push(commute::Commuter {
+            form: 7, home: Standing { place: 10, ..at(0.0) },
+            jobs: vec![(8, Some(at(4.0))), (3, Some(at(3.0)))],
+        });
+        let mut visit = |low: f32, high: f32| {
+            esm.plan_moves(1, &|p| (low..=high).contains(&p[0]));
+            let people = &esm.travellers[&0];
+            assert_eq!(people.len(), 1);
+            assert!(people[0].initially_disabled);
+            people[0].position[0]
+        };
+        assert_eq!(visit(0.0, 4.0), 1.0);
+        assert_eq!(visit(2.0, 4.0), 2.0);
+        assert_eq!(visit(2.5, 4.0), 2.5);
+        assert_eq!(visit(3.0, 4.0), 4.0);
+        assert_eq!(visit(5.0, 6.0), 1.0);
     }
 
     #[test]
