@@ -248,12 +248,17 @@ impl App {
     /// Part pour ce repère, avec ceux qui suivent.
     pub(crate) fn travel_to(&mut self, marker: u32) {
         let Some((at, hours)) = self.way_to(marker) else { return };
-        println!("[Voyage] Vers {marker:08X}, {hours:.1} h.");
         if self.scene.here == at.place {
             self.company.set_out(self.retinue());
         }
         let player = self.scene.machine.player_form();
         self.move_to(player, at);
+        // Si le chargement du lieu a échoué, le joueur est resté au départ.
+        // Ne pas avancer le temps ni enregistrer une arrivée fictive.
+        if self.scene.here != at.place {
+            return;
+        }
+        println!("[Voyage] Vers {marker:08X}, {hours:.1} h.");
         self.skip_hours(hours);
         self.scene.machine.elapse(self.scene.sky.seconds_in(hours));
         self.auto_save();
@@ -392,5 +397,45 @@ impl App {
     pub(crate) fn is_bed(&self, form: u32) -> bool {
         let contents = &self.scene.contents;
         contents.bases.get(&form).is_some_and(|base| contents.beds.contains(base))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{App, Options, formats::esm};
+
+    #[test]
+    fn only_a_completed_trip_advances_the_clock() {
+        // En mode mesure, l'arrivée ne touche à aucune sauvegarde.
+        let mut app = App::new(Options { bench: Some(1), ..Default::default() });
+        let mut db = esm::EsmContents::default();
+        for (form, world) in [(61, 71), (62, 0)] {
+            db.markers.push(esm::map::Marker {
+                form, world, position: [36000., 0.], height: 128., arrival: 0,
+                radius: None, visible: true, disabled: false, open: true, kind: 1,
+            });
+        }
+        db.interiors.insert(71, esm::Interior { open: true, ..Default::default() });
+        app.scene.contents = std::sync::Arc::new(db);
+        app.scene.movement.run = 300.;
+        app.player.feet = [0.; 3];
+        app.outdoor_feet = app.player.feet;
+        let start = app.scene.sky.days();
+
+        // Sans moteur graphique le monde 71 ne peut pas être monté.
+        let (away, hours) = app.way_to(61).unwrap();
+        assert_eq!(away.place, 71);
+        assert!(hours > 0.);
+        app.travel_to(61);
+        assert_eq!(app.scene.here, 0);
+        assert_eq!(app.player.feet, [0.; 3]);
+        assert_eq!(app.scene.sky.days(), start);
+
+        let (near, hours) = app.way_to(62).unwrap();
+        assert_eq!(near.place, 0);
+        assert!(hours > 0.);
+        app.travel_to(62);
+        assert_eq!(app.player.feet[..2], near.position[..2]);
+        assert!((app.scene.sky.days() - start - hours / 24.).abs() < 1e-5);
     }
 }
