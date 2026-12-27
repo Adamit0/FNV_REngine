@@ -2570,8 +2570,8 @@ impl App {
             KeyCode::Backspace => self.console.backspace(),
             KeyCode::ArrowUp => self.console.recall(-1),
             KeyCode::ArrowDown => self.console.recall(1),
-            KeyCode::PageUp => self.console.scroll_by(8),
-            KeyCode::PageDown => self.console.scroll_by(-8),
+            KeyCode::PageUp => self.console.scroll_by(8.),
+            KeyCode::PageDown => self.console.scroll_by(-8.),
             // La capture reste accessible : c'est souvent la console elle-même qu'on veut
             // montrer, ou l'effet qu'on vient d'y régler.
             KeyCode::F2 => self.screenshot(),
@@ -5223,20 +5223,23 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.saves.browsing() || self.menu.options.active() {
+                if self.console.open || self.saves.browsing() || self.menu.options.active() {
                     let y = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                     };
-                    if self.menu.options.active() {
-                        if !self.console.open && y != 0.0 {
-                            let step = y.signum() as i32;
-                            self.option_input(if self.menu.options.adjustable() {
-                                OptionInput::Adjust(step)
-                            } else {
-                                OptionInput::Move(-step)
-                            });
-                        }
+                    if !y.is_finite() || y == 0.0 {
+                        return;
+                    }
+                    if self.console.open {
+                        self.console.scroll_by(y);
+                    } else if self.menu.options.active() {
+                        let step = y.signum() as i32;
+                        self.option_input(if self.menu.options.adjustable() {
+                            OptionInput::Adjust(step)
+                        } else {
+                            OptionInput::Move(-step)
+                        });
                     } else {
                         self.saves.navigate(-y.signum() as i32);
                     }
