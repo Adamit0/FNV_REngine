@@ -244,6 +244,12 @@ impl Input {
         }
         self.blocked &= held;
         let pressed = held & !self.last & !self.blocked;
+        // R3 recentre la carte. Neutraliser aussi le léger décalage
+        // au relâchement du bouton, puis attendre le retour du stick.
+        if context == Context::Pipboy && (held | self.last) & R3 != 0 {
+            self.wait[1] = true;
+        }
+        let pan = context == Context::Pipboy && !self.wait[1];
         self.last = held;
         held &= !self.blocked;
         for (wait, axis) in self.wait.iter_mut().zip(&mut axes) {
@@ -314,7 +320,7 @@ impl Input {
                 if context == Context::Casino {
                     frame.bet = i32::from(held & RT != 0) - i32::from(held & LT != 0);
                 }
-                if context == Context::Pipboy {
+                if pan {
                     frame.pan = right.map(|v| -v * 450. * dt);
                 }
                 let dir = arrow(held, left);
@@ -782,6 +788,26 @@ mod tests {
             assert_eq!(app.pipboy_pad_key(key), Some(key));
         }
         assert_eq!(app.menu.pipboy_view().sub, 0);
+    }
+
+    #[test]
+    fn pressing_the_tilted_stick_recenters_without_panning_on_release() {
+        let mut input = Input::default();
+        let mut sample = |buttons, x| {
+            let pad = Sample { buttons, axes: [0, 0, x, 0, 0, 0] };
+            input.step(pad, Pipboy, Gamepad::default(), 1. / 60.)
+        };
+        sample(0, 0);
+        assert_eq!(sample(R3, 8000).pan, [0.; 2]);
+        assert_eq!(sample(0, 8000).pan, [0.; 2], "relâchement de R3");
+        sample(0, 0);
+        let click = sample(R3, i16::MAX);
+        assert_eq!(click.key, Some(Home));
+        assert_eq!(click.pan, [0.; 2]);
+        for x in [i16::MAX, 8000, 0] {
+            assert_eq!(sample(0, x).pan, [0.; 2]);
+        }
+        assert!(sample(0, i16::MAX).pan[0] < 0.);
     }
 
     #[test]
