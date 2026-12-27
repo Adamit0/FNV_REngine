@@ -740,7 +740,7 @@ fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> O
         let (plugin, form) = contents.filed_under(owner);
         let path = format!("textures\\characters\\facemods\\{plugin}\\{form:08x}_0.dds");
         if let Some(image) = vfs.read_texture(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
-            let image = image.to_rgb8();
+            let image = image.into_rgb8();
             let (width, height) = image.dimensions();
             let texels = image.pixels().map(|p| p.0.map(f32::from)).collect();
             return Some(Detail { texels, width, height });
@@ -753,6 +753,59 @@ fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> O
     egt_detail(&bytes, &face.tint)
 }
 
+/// Seules les peaux de race se répètent. Garder les plus demandées, déjà ramenées
+/// à la taille du visage mais sans teinte ni arrondi, le temps de lire la zone.
+#[derive(Default)]
+pub(super) struct Skins<'a> {
+    bases: HashMap<&'a str, OnceLock<Option<Vec<[f32; 3]>>>>,
+}
+
+impl<'a> Skins<'a> {
+    pub(super) fn new(keys: impl Iterator<Item = &'a str>) -> Self {
+        let mut counts = HashMap::new();
+        for key in keys.filter(|key| key.starts_with(TEXTURE_PREFIX)) {
+            if let Some((_, base)) = skin_key(key) {
+                *counts.entry(base).or_insert(0usize) += 1;
+            }
+        }
+        let mut repeated: Vec<_> = counts.into_iter().filter(|&(_, n)| n > 1).collect();
+        repeated.sort_unstable_by_key(|&(path, n)| (std::cmp::Reverse(n), path));
+        // Quatre peaux de 512² à trois flottants par pixel, soit 12 Mio au plus.
+        let bases = repeated.into_iter().take(4).map(|(path, _)| (path, OnceLock::new())).collect();
+        Self { bases }
+    }
+
+    pub(super) fn read(
+        &self,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        key: &str,
+        supports_bc: bool,
+    ) -> Option<PreparedTexture> {
+        let (owner, base) = skin_key(key)?;
+        if let Some(slot) = self.bases.get(base) {
+            let pixels = slot.get_or_init(|| {
+                let skin = image::load_from_memory(&vfs.read_texture(base).ok()?).ok()?.into_rgb8();
+                Some(samples(&skin, FACE_SIZE).collect())
+            });
+            if let Some(pixels) = pixels {
+                let Some(detail) = face_detail(vfs, contents, owner) else {
+                    return texture::prepare(vfs.read_texture(base).ok()?, supports_bc);
+                };
+                let level = compose(pixels.iter().copied(), &detail, FACE_SIZE);
+                return Some(pack(level, FACE_SIZE, supports_bc));
+            }
+        }
+        // Une peau isolée ou un format que le décodeur ne comprend pas.
+        read_texture(vfs, contents, key, supports_bc)
+    }
+}
+
+fn skin_key(key: &str) -> Option<(u32, &str)> {
+    let (owner, base) = texture::material_paths(key).0.strip_prefix(TEXTURE_PREFIX)?.split_once(':')?;
+    Some((u32::from_str_radix(owner, 16).ok()?, base))
+}
+
 /// Lit une texture, qu'elle soit un fichier ou une peau de visage à composer.
 pub fn read_texture(
     vfs: &VirtualFileSystem,
@@ -761,11 +814,10 @@ pub fn read_texture(
     supports_bc: bool,
 ) -> Option<PreparedTexture> {
     let (key, _) = texture::material_paths(key);
-    let Some(rest) = key.strip_prefix(TEXTURE_PREFIX) else {
+    if !key.starts_with(TEXTURE_PREFIX) {
         return texture::prepare(vfs.read_texture(key).ok()?, supports_bc);
-    };
-    let (owner, base) = rest.split_once(':')?;
-    let owner = u32::from_str_radix(owner, 16).ok()?;
+    }
+    let (owner, base) = skin_key(key)?;
     let bytes = vfs.read_texture(base).ok()?;
     // Faute de teinte, ou de pouvoir décoder la peau de race, le visage garde la peau de race
     // telle quelle : la scène animée écarte toute pièce sans texture, et c'est la tête entière
@@ -774,28 +826,33 @@ pub fn read_texture(
         return texture::prepare(bytes, supports_bc);
     };
     let skin = match image::load_from_memory(&bytes) {
-        Ok(skin) => skin.to_rgba8(),
+        Ok(skin) => skin.into_rgb8(),
         Err(e) => {
             eprintln!("[Visage] Peau de race illisible ({e}) : {base}, laissée sans teinte.");
             return texture::prepare(bytes, supports_bc);
         }
     };
-    let level = compose(&skin, &detail, FACE_SIZE);
+    let level = compose(samples(&skin, FACE_SIZE), &detail, FACE_SIZE);
     Some(pack(level, FACE_SIZE, supports_bc))
 }
 
-/// `peau × teinte × 2`, à la taille `size`, en RGBA.
-fn compose(skin: &image::RgbaImage, detail: &Detail, size: u32) -> Vec<u8> {
-    // Tous les pixels d'une colonne ont les mêmes voisins en largeur, et ceux
-    // d'une ligne les mêmes en hauteur. La teinte a souvent une taille différente.
+fn samples(skin: &image::RgbImage, size: u32) -> impl Iterator<Item = [f32; 3]> {
     let (w, h) = skin.dimensions();
-    let columns: Vec<_> = (0..size).map(|x| (span(x, size, w), span(x, size, detail.width))).collect();
+    let xs: Vec<_> = (0..size).map(|i| span(i, size, w)).collect();
+    let ys: Vec<_> = (0..size).map(|i| span(i, size, h)).collect();
+    (0..size * size).map(move |i| {
+        bilinear(xs[(i % size) as usize], ys[(i / size) as usize], |x, y| skin.get_pixel(x, y).0.map(f32::from))
+    })
+}
+
+/// Peau et teinte se lisent sur deux grilles distinctes. Un seul arrondi après multiplication.
+fn compose(mut skin: impl Iterator<Item = [f32; 3]>, detail: &Detail, size: u32) -> Vec<u8> {
+    let columns: Vec<_> = (0..size).map(|x| span(x, size, detail.width)).collect();
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
-        let (base_y, tint_y) = (span(y, size, h), span(y, size, detail.height));
-        for &(base_x, tint_x) in &columns {
-            let base = bilinear(base_x, base_y, |x, y| skin.get_pixel(x, y).0.map(f32::from));
-            let tint = bilinear(tint_x, tint_y, |x, y| detail.texels[(y * detail.width + x) as usize]);
+        let row = span(y, size, detail.height);
+        for (&column, base) in columns.iter().zip(skin.by_ref()) {
+            let tint = bilinear(column, row, |x, y| detail.texels[(y * detail.width + x) as usize]);
             for channel in 0..3 {
                 out.push((base[channel] * tint[channel] * 2.0 / 255.0).round().clamp(0.0, 255.0) as u8);
             }
@@ -968,13 +1025,46 @@ mod tests {
     fn a_face_samples_the_skin_and_tint_on_their_own_grids() {
         let skin = image::RgbaImage::from_raw(2, 1, vec![32, 96, 160, 0, 96, 160, 224, 255]).unwrap();
         let tint = Detail { width: 1, height: 2, texels: vec![[127.5; 3], [63.75; 3]] };
-        let face = compose(&skin, &tint, 4);
+        let rgb = image::DynamicImage::ImageRgba8(skin).into_rgb8();
+        let face = compose(samples(&rgb, 4), &tint, 4);
         let pixel = |x: usize, y: usize| &face[(y * 4 + x) * 4..][..4];
         assert_eq!(pixel(0, 0), [32, 96, 160, 255]);
         assert_eq!(pixel(3, 0), [96, 160, 224, 255]);
         assert_eq!(pixel(1, 1), [42, 98, 154, 255]);
         assert_eq!(pixel(2, 2), [50, 90, 130, 255]);
         assert_eq!(pixel(3, 3), [48, 80, 112, 255]);
+    }
+
+    #[test]
+    fn only_the_most_used_skins_are_prepared_together() {
+        let keys = [
+            "visage:01:a", "visage:02:a|normal", "visage:03:b", "visage:04:b",
+            "visage:05:c", "visage:06:c", "visage:07:d", "visage:08:d",
+            "visage:09:e", "visage:0a:e", "visage:0b:e", "visage:0c:f",
+            "visage:invalide:f", "a", "f",
+        ];
+        for list in [keys, std::array::from_fn(|i| keys[keys.len() - 1 - i])] {
+            let skins = Skins::new(list.into_iter());
+            let mut selected: Vec<_> = skins.bases.keys().copied().collect();
+            selected.sort_unstable();
+            assert_eq!(selected, ["a", "b", "c", "e"]);
+            assert!(skins.bases.values().all(|slot| slot.get().is_none()));
+        }
+    }
+
+    #[test]
+    fn sampled_skins_keep_fractions_and_never_share_the_tint() {
+        let skin = image::RgbImage::from_raw(2, 1, vec![1, 5, 9, 2, 6, 10]).unwrap();
+        let base: Vec<_> = samples(&skin, 4).collect();
+        assert_eq!(base[1], [1.25, 5.25, 9.25]);
+        for level in [255., 0., 127.5] {
+            let detail = Detail { width: 1, height: 1, texels: vec![[level; 3]] };
+            let face = compose(base.iter().copied(), &detail, 4);
+            assert_eq!(face, compose(samples(&skin, 4), &detail, 4));
+            if level == 255. {
+                assert_eq!(&face[4..8], [3, 11, 19, 255]);
+            }
+        }
     }
 
     #[test]

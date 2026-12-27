@@ -3944,6 +3944,7 @@ pub fn load_world(
 
     // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
+    let skins = face::Skins::new(colors.iter().map(|keys| keys[0]));
     let adjusted = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<Result<(Vec<&str>, PreparedTexture), (&str, &'static str)>> = colors
         .into_par_iter()
@@ -3951,7 +3952,7 @@ pub fn load_world(
             let path = keys[0];
             // Une peau de visage se compose : elle n'existe dans aucune archive.
             if path.starts_with(face::TEXTURE_PREFIX) {
-                return match face::read_texture(vfs, &contents, path, supports_bc) {
+                return match skins.read(vfs, &contents, path, supports_bc) {
                     Some(prepared) => Ok((keys, prepared)),
                     None => Err((path, "visage impossible à composer")),
                 };
@@ -3970,6 +3971,7 @@ pub fn load_world(
             }
         })
         .collect();
+    drop(skins);
 
     let mut decoded = Vec::with_capacity(results.len());
     let mut failures = Vec::new();
