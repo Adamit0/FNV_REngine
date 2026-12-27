@@ -99,9 +99,15 @@ impl Bounds {
     fn entry(&self, origin: V3, inverse: V3, range: f32) -> Option<f32> {
         let (mut enter, mut leave) = (0.0f32, range);
         for a in 0..3 {
-            let (t, u) = ((self.low[a] - origin[a]) * inverse[a], (self.high[a] - origin[a]) * inverse[a]);
-            enter = enter.max(t.min(u));
-            leave = leave.min(t.max(u));
+            // Ordonner les faces avant la division. Sur un bord parallèle,
+            // 0 × ∞ donne NaN. max et min gardent alors la borne précédente.
+            let (near, far) = if inverse[a] < 0. {
+                (self.high[a], self.low[a])
+            } else {
+                (self.low[a], self.high[a])
+            };
+            enter = enter.max((near - origin[a]) * inverse[a]);
+            leave = leave.min((far - origin[a]) * inverse[a]);
         }
         (enter <= leave).then_some(enter)
     }
@@ -152,7 +158,7 @@ fn arrange(boxes: &[Bounds]) -> (Vec<Node>, Vec<u32>) {
 /// Parcourt un arbre, l'enfant le plus proche d'abord. `visit` reçoit une feuille et rend la portée
 /// qu'il reste à explorer ; zéro arrête tout.
 fn walk(nodes: &[Node], origin: V3, direction: V3, mut range: f32, mut visit: impl FnMut(std::ops::Range<usize>, f32) -> f32) {
-    let inverse = direction.map(|d| 1.0 / if d.abs() < 1e-9 { 1e-9f32.copysign(d) } else { d });
+    let inverse = direction.map(f32::recip);
     let mut stack = [(0u32, 0.0f32); 64];
     let mut depth = 0;
     if let Some(root) = nodes.first() && let Some(t) = root.bounds.entry(origin, inverse, range) {
@@ -542,6 +548,26 @@ mod tests {
             }
         }
         assert!(met > 1000, "{met} rencontres seulement");
+    }
+
+    #[test]
+    fn a_ray_parallel_to_the_edge_of_a_wall_still_meets_it() {
+        let mut world = CollisionWorld::default();
+        let wall = [[0., -32., -32.], [0., 32., -32.], [0., 32., 32.], [0., -32., 32.]];
+        let shape = world.add_shape(&wall, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        world.place(shape, [128., 0., 0.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], 1.);
+        let stage = Stage::new(world.solids_near([0.; 3], 500.), None, [0.; 3], 500.);
+        for zero in [0., -0.] {
+            let dir = [1., zero, zero];
+            for y in [-33., -31., 0., 31., 33.] {
+                let from = [0., y, 32.];
+                let hit = (-32.0..=32.0).contains(&y).then_some(128.);
+                assert_eq!(world.ray(from, dir, 128.), hit);
+                assert_eq!(stage.first(from, dir, 128.).map(|h| h.distance), hit);
+                assert_eq!(stage.blocked(from, dir, 128.), hit.is_some());
+                assert!(!stage.blocked(from, dir, 128f32.next_down()));
+            }
+        }
     }
 
     #[test]
