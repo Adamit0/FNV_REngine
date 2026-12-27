@@ -129,6 +129,17 @@ impl Proximity {
     }
 }
 
+impl Source {
+    /// Une chaîne courte peut déjà montrer, dans le fond, le niveau demandé ou mieux.
+    fn extra(&self, side: u32) -> usize {
+        let (mut at, mut bytes) = (self.side, self.bytes);
+        while at > side {
+            (at, bytes) = (at / 2, bytes / 4);
+        }
+        if at > self.held { bytes } else { 0 }
+    }
+}
+
 /// Une matière et sa distance, avec la taille de ses fichiers.
 struct Seen {
     distance: f32,
@@ -137,22 +148,14 @@ struct Seen {
 }
 
 impl Seen {
-    /// Une image déjà entière ne coûte plus rien au voisinage.
+    /// Écarter les images déjà entières, quel que soit le choix du joueur.
     fn reduced(&self) -> impl Iterator<Item = &Source> {
         self.files.iter().flatten().filter(|file| file.held < file.side)
     }
 
-    /// Ce que la matière ajoute quand aucun côté ne dépasse `side`.
+    /// Coût estimé des vues à ajouter pour le plafond `side`.
     fn cost(&self, side: u32) -> usize {
-        let one = |file: &Source| {
-            let mut bytes = file.bytes;
-            let mut at = file.side;
-            while at > side {
-                (at, bytes) = (at / 2, bytes / 4);
-            }
-            bytes
-        };
-        self.reduced().map(one).sum()
+        self.reduced().map(|file| file.extra(side)).sum()
     }
 
     /// Le côté utile à cette distance, s'il dépasse celui que la matière garde partout.
@@ -187,6 +190,10 @@ fn share(seen: &[Seen], live: impl Fn(&Variant) -> Option<(u32, usize)>, side: u
             }
             let held = have.filter(|&(at, _)| at == wish);
             let cost = held.map_or_else(|| one.cost(wish), |(_, cost)| cost);
+            if cost == 0 {
+                wish = base;
+                break 0;
+            }
             if cost <= left {
                 left -= cost;
                 break cost;
@@ -617,13 +624,14 @@ impl TextureManager {
     }
 
     fn request(&self, variant: Variant, side: u32) -> Request {
-        let whole = |key: &str| self.sources.get(key).is_some_and(|file| file.held >= file.side);
-        let color = if whole(&variant.color) {
+        // Une image de repli sans chaîne DDS n'a pas d'entrée dans sources. Elle est entière.
+        let ready = |key: &str| self.sources.get(key).is_none_or(|file| file.extra(side) == 0);
+        let color = if ready(&variant.color) {
             self.diffuse_views.get(&(variant.color.clone(), variant.threshold)).cloned()
         } else {
             None
         };
-        let normal = variant.normal.as_deref().filter(|path| whole(path)).and_then(|path| self.normal_views.get(path)?.clone());
+        let normal = variant.normal.as_deref().filter(|path| ready(path)).and_then(|path| self.normal_views.get(path)?.clone());
         Request { variant, side, color, normal }
     }
 
@@ -775,7 +783,10 @@ mod tests {
         assert_eq!(at(0., 1024), Some(1024), "le fichier n'a pas plus");
         assert_eq!((at(0., 512), at(f32::INFINITY, 4096)), (None, None));
         assert_eq!(seen("mur", 0., 4096).ideal(2048, 512), Some(2048), "le choix du joueur borne tout");
-        assert_eq!(seen("mur", 0., 2048).cost(512), 512 * 512);
+        let mut wall = seen("mur", 0., 2048);
+        assert_eq!(wall.cost(512), 0);
+        wall.files[0].as_mut().unwrap().held = 256;
+        assert_eq!(wall.cost(512), 512 * 512);
     }
 
     #[test]
@@ -842,6 +853,21 @@ mod tests {
         assert_eq!(asked, [(variant("sol"), 2048), (variant("mur"), 1024), (variant("toit"), 1024)]);
         let (_, asked) = share(&near, none, 2048, 512, 4 * MIB);
         assert_eq!(asked, [(variant("sol"), 2048)]);
+    }
+
+    #[test]
+    fn a_short_mip_chain_does_not_displace_a_sharper_wall() {
+        // La grille BC3 s'arrête à 1K, déjà en fond. Le mur descend jusqu'à 256.
+        let mut grille = seen("grille", 3. * REACH, 2048);
+        grille.files[0] = Some(Source { side: 2048, held: 1024, bytes: 5 * MIB });
+        let mut wall = seen("mur", 3.5 * REACH, 1024);
+        wall.files[0] = Some(Source { side: 1024, held: 256, bytes: MIB + MIB / 4 + MIB / 16 });
+        let mut scene = [grille, wall];
+        let (_, asked) = share(&scene, |_| None, 2048, 256, MIB / 2);
+        assert_eq!(asked, [(variant("mur"), 512)]);
+        scene[0].distance = 0.;
+        let (_, closer) = share(&scene, |_| None, 2048, 256, 5 * MIB);
+        assert_eq!(closer, [(variant("grille"), 2048)]);
     }
 
     #[test]
@@ -1069,6 +1095,10 @@ mod tests {
         let request = manager.request(leaf.clone(), 2048);
         assert!(request.color.is_some());
         assert!(request.normal.is_none());
+        // La même couleur issue d'un PNG, toujours entière, sans fiche DDS.
+        manager.sources.remove(&leaf.color);
+        let request = manager.request(leaf.clone(), 2048);
+        assert!(request.color.is_some() && request.normal.is_none());
         manager.sources.get_mut("n.dds").unwrap().held = 2048;
         assert!(manager.request(leaf, 2048).normal.is_some());
     }
