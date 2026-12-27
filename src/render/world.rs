@@ -2927,11 +2927,10 @@ fn place_actors(
     stats
 }
 
-/// Recense ce que le plugin apporte de scriptable.
-///
-/// Aucune de ces lignes n'est encore consommée par le moteur : elles servent à vérifier le
-/// lecteur contre le fichier réel, où le nombre exact de chaque chose est connu et vérifiable.
-fn report_scripts(contents: &esm::EsmContents, machine: &script::Machine, reachables: &Reachables) {
+/// Recense les scripts à partir des résultats du chargement de la machine.
+fn report_scripts(
+    contents: &esm::EsmContents, machine: &script::Machine, reachables: &Reachables, analysis: script::Analysis,
+) {
     if contents.scripts.is_empty() {
         return;
     }
@@ -2958,47 +2957,7 @@ fn report_scripts(contents: &esm::EsmContents, machine: &script::Machine, reacha
         contents.object_scripts.len(),
     );
 
-    // L'épreuve du feu : le fichier du jeu est le seul jeu d'essai qui compte, et un script qui
-    // ne s'analyse pas est un morceau de jeu qui ne tournera pas. Le compter, et nommer les
-    // premiers fautifs, est la seule façon de savoir ce qu'on exécute vraiment.
-    let started = Instant::now();
-    let mut failures: Vec<String> = Vec::new();
-    let mut blocks = 0;
-    let mut statements = 0;
-    let mut disagreements = 0;
-    for script in contents.scripts.values() {
-        match script::parse_script(&script.source) {
-            Ok(program) => {
-                blocks += program.blocks.len();
-                statements += program.blocks.iter().map(|b| b.body.len()).sum::<usize>();
-                // Contrôle indépendant : le compilateur d'origine a laissé dans le record la
-                // table des variables qu'il avait trouvées. Nos déclarations doivent tomber sur
-                // les mêmes noms — sinon c'est que le source ne correspond pas au bytecode livré,
-                // ou que l'analyseur lit mal les déclarations.
-                let read: HashSet<String> =
-                    program.variables.iter().map(|v| v.name.to_lowercase()).collect();
-                let compiled: HashSet<String> =
-                    script.variables.iter().map(|v| v.to_lowercase()).collect();
-                if read != compiled {
-                    disagreements += 1;
-                }
-            }
-            Err(e) => failures.push(format!("{} ({e})", script.editor_id)),
-        }
-    }
-    let mut fragments = 0;
-    let mut fragment_failures: Vec<String> = Vec::new();
-    for quest in contents.quests.values() {
-        for stage in &quest.stages {
-            for entry in stage.entries.iter().filter(|e| !e.result.trim().is_empty()) {
-                fragments += 1;
-                if let Err(e) = script::parse_fragment(&entry.result) {
-                    fragment_failures
-                        .push(format!("{} étape {} ({e})", quest.editor_id, stage.index));
-                }
-            }
-        }
-    }
+    let script::Analysis { blocks, statements, disagreements, fragments, failures, fragment_failures, elapsed } = analysis;
     println!(
         "[World] Analyse : {}/{} script(s) et {}/{fragments} script(s) d'étape lus en {:.2?} — \
          {blocks} blocs, {statements} instructions de premier niveau, {disagreements} table(s) de \
@@ -3006,7 +2965,7 @@ fn report_scripts(contents: &esm::EsmContents, machine: &script::Machine, reacha
         contents.scripts.len() - failures.len(),
         contents.scripts.len(),
         fragments - fragment_failures.len(),
-        started.elapsed(),
+        elapsed,
     );
     for bad in failures.iter().chain(&fragment_failures).take(8) {
         eprintln!("[World]   script illisible : {bad}");
@@ -3424,7 +3383,7 @@ pub fn load_world(
     let mut lights = Vec::new();
     let mut mounts = LampMounts::new(vfs, &contents);
     let mut emitters: Vec<Emitter> = Vec::new();
-    let mut machine = script::Machine::load(&contents);
+    let (mut machine, analysis) = script::Machine::load_with_analysis(&contents);
     let mut reachables = Reachables::new(&contents);
 
     for r in &contents.references {
@@ -3569,7 +3528,7 @@ pub fn load_world(
         stats.references_painted_lights
     );
     println!("[World] Types placés : {}.", kind_line.join(", "));
-    report_scripts(&contents, &machine, &reachables);
+    report_scripts(&contents, &machine, &reachables, analysis);
     if grass.clumps > 0 {
         // Nommer les espèces et leur compte : c'est ce qui dit d'un coup d'œil si une texture de
         // sol sème ce qu'elle doit, et si une espèce entière manque à l'appel.
