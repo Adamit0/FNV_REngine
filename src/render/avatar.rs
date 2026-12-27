@@ -40,7 +40,7 @@ pub struct Avatar {
     /// Celles de la nage, de même.
     swimming: Option<animator::Moves>,
     afloat: f32,
-    parts: Vec<Part>,
+    pub(super) parts: Vec<Part>,
     skinned: Vec<Vec<ModelVertex>>,
     animator: Option<Animator>,
     build: Build,

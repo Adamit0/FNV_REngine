@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 
+use super::avatar::Avatar;
 use super::texture::{self, PreparedTexture};
+use super::viewmodel::Viewmodel;
 use super::world::{self, Cast, HEAD_BONE, Rigs, Shape, Sway};
 use super::{DrawGroup, ModelVertex, Renderer, face, rocks};
 use crate::formats::{esm::EsmContents, nif};
@@ -379,9 +381,9 @@ impl Renderer {
         })
     }
 
-    /// Reste-t-il des textures à relire ?
+    /// Reste-t-il des textures à relire ou à remplacer sur les tenues ?
     pub fn prepare_textures(&mut self) -> bool {
-        self.textures.stale() || self.quality.textures.is_some()
+        self.textures.stale() || self.quality.textures.is_some() || self.textures.repaint_pending
     }
 
     /// La qualité vient de changer, et rien n'est encore relu.
@@ -422,12 +424,22 @@ impl Renderer {
         if done {
             println!("[Qualité] {} texture(s) remplacée(s) en {:.1?}.", job.replaced, job.started.elapsed());
             // Les découpes des textures comptent aussi dans l'ombre.
-            self.textures.sweep();
             self.lamps.redraw();
         } else {
             self.quality.textures = Some(job);
         }
         done
+    }
+
+    /// Le dernier lot garde les anciennes textures jusqu'au retour de renew_textures.
+    /// Les tenues les gardent encore, y compris les bras et l'arme hors champ du joueur.
+    pub fn finish_textures<'a>(
+        &mut self, casts: impl Iterator<Item = &'a mut Cast>, avatar: &'a mut Avatar, arms: &'a mut Viewmodel,
+    ) {
+        let parts = casts.flat_map(|cast| &mut cast.parts).chain(&mut avatar.parts).chain(&mut arms.parts);
+        // Même sans relecture, les rayons ont pu conserver une vue de l'ancienne tenue.
+        self.tracer.stale |= self.textures.repaint_pending;
+        self.textures.repaint(parts.map(|part| &mut part.texture));
     }
 
     fn order_textures(&mut self, contents: &Arc<EsmContents>) -> Option<Job<Repainted>> {

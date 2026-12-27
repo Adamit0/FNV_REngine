@@ -57,7 +57,7 @@ const RADIUS: f32 = 90.0;
 /// Les bras du joueur. Voir le module.
 pub struct Viewmodel {
     rig: Option<Rig>,
-    parts: Vec<Part>,
+    pub(super) parts: Vec<Part>,
     skinned: Vec<Vec<ModelVertex>>,
     animator: Option<Animator>,
     handling: Handling,

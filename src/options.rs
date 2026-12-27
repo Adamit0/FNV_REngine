@@ -290,7 +290,7 @@ impl App {
             }
             if done {
                 let rooms = self.scene.interiors.values_mut().filter_map(|room| room.cast.as_mut());
-                self.scene.cast.iter_mut().chain(rooms).for_each(|cast| cast.repaint(renderer));
+                renderer.finish_textures(self.scene.cast.iter_mut().chain(rooms), &mut self.avatar, &mut self.viewmodel);
             }
         }
     }

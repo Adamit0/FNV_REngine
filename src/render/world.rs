@@ -1065,7 +1065,7 @@ pub struct Cast {
     /// Une entrée par référence, même quand deux habitants portent le même modèle.
     complexions: Vec<super::skin::Complexion>,
     /// Tous les morceaux de corps rencontrés, sans doublon.
-    parts: Vec<Part>,
+    pub(super) parts: Vec<Part>,
     /// D'où viennent les morceaux lus au chargement : rang du modèle dans son lieu, sous-maillage,
     /// et rang dans `parts`.
     origins: Vec<(usize, usize, usize)>,
@@ -2246,15 +2246,6 @@ impl Cast {
         }
         self.dirty |= changed;
         changed
-    }
-
-    /// Adopte les textures qui ont remplacé les siennes, et libère ainsi les anciennes.
-    pub fn repaint(&mut self, renderer: &Renderer) {
-        for part in &mut self.parts {
-            if let Some(texture) = renderer.textures.current(&part.texture) {
-                part.texture = texture;
-            }
-        }
     }
 
     /// Réserve dans le renderer les emplacements de cette scène, rattachés au lieu `location`.

@@ -310,6 +310,8 @@ pub struct TextureManager {
     worn: HashMap<(String, Option<u8>), wgpu::TextureView>,
     /// Les fichiers ont changé : un pack vient d'arriver.
     outdated: bool,
+    /// Une tenue entière a quitté le cache sans imposer de relecture du décor.
+    pub(super) repaint_pending: bool,
     pub(super) near: stream::Loader,
     /// Ce qui se calcule à l'écart et attend d'être envoyé.
     pub(super) fills: super::fills::Fills,
@@ -424,6 +426,7 @@ impl TextureManager {
             whole: HashMap::new(),
             worn: HashMap::new(),
             outdated: false,
+            repaint_pending: false,
             near: stream::Loader::default(),
             fills: Default::default(),
             renewed: HashMap::new(),
@@ -541,6 +544,18 @@ impl TextureManager {
     pub(super) fn current(&self, group: &Arc<wgpu::BindGroup>) -> Option<Arc<wgpu::BindGroup>> {
         let (_, key) = self.renewed.get(&(Arc::as_ptr(group) as usize))?;
         self.get(key)
+    }
+
+    /// Adopter les nouveaux matériaux avant de rendre les vues qui ne servent plus.
+    pub(super) fn repaint<'a>(&mut self, parts: impl Iterator<Item = &'a mut Arc<wgpu::BindGroup>>) {
+        for part in parts {
+            if let Some(texture) = self.current(part) {
+                *part = texture;
+            }
+        }
+        self.repaint_pending = false;
+        self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
+        self.sweep();
     }
 
     /// Range une carte de relief, sauf si une texture plus pressée l'a déjà fait lire.
@@ -1088,6 +1103,7 @@ impl TextureManager {
         self.cache.clear();
         self.tints.clear();
         self.renewed.clear();
+        self.repaint_pending = false;
         self.hollow_paths.clear();
         self.previous_count = 0;
         let count = self.planned.take();
