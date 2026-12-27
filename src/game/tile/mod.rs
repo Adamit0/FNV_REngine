@@ -678,6 +678,19 @@ impl Tiles {
         self.set_id(tile, id, value);
     }
 
+    /// Afficher la touche traduite pour un dessin et rendre au menu son expression XML.
+    pub(super) fn with_key<R>(&mut self, tile: TileId, name: &str, key: &str, fallback: &str, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(id) = self.lookup(name) else { return draw(self) };
+        let Some((_, expr)) = self.tiles[tile].traits.iter_mut().find(|(t, _)| *t == id) else { return draw(self) };
+        let text = self.library.string(key).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(fallback);
+        let original = std::mem::replace(expr, Expr::Const(format!("({text})").into()));
+        self.invalidate();
+        let result = draw(self);
+        self.define(tile, id, original);
+        self.invalidate();
+        result
+    }
+
     fn set_id(&mut self, tile: TileId, id: TraitId, value: Value) {
         let traits = &mut self.tiles[tile].traits;
         match traits.iter_mut().find(|(t, _)| *t == id) {

@@ -266,7 +266,16 @@ impl Panel {
 
     /// La question seule, par-dessus un autre écran.
     pub fn ask(&self, tiles: &mut Tiles, list: &mut DrawList, colors: &SystemColors, dropping: &Dropping) -> Vec<(Rect, usize)> {
-        self.quantity.as_ref().map_or_else(Vec::new, |q| q.draw(tiles, list, colors, dropping.amount, dropping.held))
+        let Some(q) = &self.quantity else { return Vec::new() };
+        let mut draw = |t: &mut Tiles| q.draw(t, list, colors, dropping.amount, dropping.held);
+        // Dans le sac, A physique réduit la quantité. Dans un coffre, A et Q la valident.
+        let ok = q.buttons[2].0;
+        let hint = "_PCButtonText";
+        let key = tiles.get(ok, hint).text();
+        match key.trim().trim_matches(['(', ')']) {
+            "A" | "Q" | "sPCMenuHintA" => tiles.with_key(ok, hint, "sKBReturn", "Entrée", draw),
+            _ => draw(tiles),
+        }
     }
 
     pub fn draw(
@@ -410,6 +419,38 @@ mod tests {
             esm.names.insert(form, name.into());
         }
         esm
+    }
+
+    #[test]
+    fn only_dropping_a_stack_needs_a_different_confirmation_key() {
+        let mut data = crate::game::tile::Library::default();
+        data.add_file("container_menu.xml", br#"<menu name="container">
+            <rect name="cm_items_inventorylist"/><rect name="cm_container_inventorylist"/>
+            <rect name="cm_containertitle"/><rect name="cm_takeallbutton"/><rect name="cm_exitbutton"/>
+        </menu>"#);
+        data.add_file("quantity_menu.xml", br#"<menu name="quantity">
+            <rect name="qm_amountmeter"/><rect name="qm_decreasearrow"/><rect name="qm_increasearrow"/>
+            <rect name="qm_cancelbutton"/><hotrect name="qm_okbutton">
+                <_PCButtonText><copy src="parent()" trait="_key"/></_PCButtonText>
+                <target><copy src="me()" trait="_PCButtonText"/><eq src="parent()" trait="_expected"/></target>
+            </hotrect>
+        </menu>"#);
+        let mut t = Tiles::new(data);
+        let panel = Panel::build(&mut t).unwrap();
+        let q = panel.quantity.as_ref().unwrap();
+        let mut draw = DrawList::default();
+        let colors = SystemColors::default();
+        for (key, label, expected) in [
+            ("(Q)", "", "(Entrée)"), ("(A)", "Enter", "(Enter)"),
+            ("(A)", "Eingabe", "(Eingabe)"), ("(Espace)", "Entrée", "(Espace)"),
+        ] {
+            t.library.add_string("sKBReturn", label);
+            t.set(q.root, "_key", key);
+            t.set(q.root, "_expected", expected);
+            assert_eq!(panel.ask(&mut t, &mut draw, &colors, &Dropping::new(1, 30)).first().map(|hit| hit.1), Some(ACCEPT));
+            t.set(q.root, "_expected", key);
+            assert_eq!(q.draw(&mut t, &mut draw, &colors, 30, 30).first().map(|hit| hit.1), Some(ACCEPT));
+        }
     }
 
     #[test]
