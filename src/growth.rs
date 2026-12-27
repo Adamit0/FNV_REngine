@@ -62,6 +62,7 @@ impl App {
     /// Prend un objet du sac : remède, nourriture ou livre. Rend `false` s'il ne se consomme pas.
     pub(crate) fn take(&mut self, item: u32) -> bool {
         let Some(taken) = self.scene.machine.consume(item) else { return false };
+        self.menu.after_removal(self.scene.machine.player(), item);
         let name = self.scene.contents.names.get(&item).cloned().unwrap_or_default();
         match taken {
             Taken::Done { sound: 0 } => self.audio.play_interface("uimenuok"),

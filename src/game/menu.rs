@@ -594,6 +594,13 @@ impl Menu {
         }
     }
 
+    /// Si le dernier exemplaire disparaît, le même rang peut déjà désigner un autre objet.
+    pub fn after_removal(&mut self, player: &super::script::PlayerState, item: u32) {
+        if self.pipboy_tab == 1 && !player.inventory.contains_key(&item) {
+            self.pipboy_hot.retain(|(_, hit)| matches!(hit, pipboy::Hit::Sub(_)));
+        }
+    }
+
     pub fn has_quantity(&self) -> bool {
         self.interface.as_ref().and_then(|ui| ui.container.as_ref()).is_some_and(|panel| panel.has_quantity())
     }
@@ -1216,6 +1223,41 @@ mod tests {
         let mut m = menu(Screen::Main);
         m.selected = 2; // « Charger »
         assert_eq!(m.activate(&esm), Action::None);
+    }
+
+    #[test]
+    fn using_the_last_aid_cannot_click_the_next_item_before_redraw() {
+        use crate::formats::esm::{Item, ItemKind, magic::Magic};
+        use std::sync::Arc;
+        let mut magic = Magic::default();
+        for form in [7, 8] {
+            magic.consumables.insert(form, Default::default());
+        }
+        let mut data = EsmContents { magic: Arc::new(magic), ..Default::default() };
+        for form in [7, 8] {
+            data.items.insert(form, Item { kind: ItemKind::Aid, weight: 1., value: 1 });
+        }
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.scene.machine.give(7, 2);
+        app.scene.machine.give(8, 1);
+        app.menu.go_to(Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(2);
+        app.cursor = [10., 10.];
+        let row = pipboy::Hit::Row(0);
+        app.menu.pipboy_hot.push((Rect::new(0., 0., 20., 20.), row));
+        assert!(app.pipboy_use());
+        assert_eq!(app.menu.pipboy_at(app.cursor), Some(row), "il en reste un");
+        assert!(app.pipboy_use());
+        assert!(!app.scene.machine.player().inventory.contains_key(&7));
+        if app.pipboy_click() == Some(crate::KeyCode::Enter) {
+            assert!(app.pipboy_use());
+        }
+        assert_eq!(app.scene.machine.player().inventory.get(&8), Some(&1));
+        assert_eq!(app.menu.pipboy_at(app.cursor), None, "le clic droit ne doit pas non plus jeter le second soin");
     }
 
     /// Sans image dessinée, aucun cadre n'est connu : un clic ne peut rien atteindre.
