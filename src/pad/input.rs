@@ -69,7 +69,7 @@ pub(super) struct Input {
     pin: bool,
     mapping: (Layout, bool),
     aiming: bool,
-    sprinting: bool,
+    pub(super) sprinting: bool,
 }
 
 // La zone morte est un disque. En sortir lentement doit faire avancer au pas.
@@ -366,6 +366,30 @@ mod tests {
         press(Menu, 0, 0, 0);
         press(World, 0, 0, 0);
         assert!(!press(World, 0, forward, 0).run);
+    }
+
+    #[test]
+    fn mouse_aim_cancels_the_sprint_click_but_preserves_held_buttons() {
+        for (layout, button) in [(Layout::Vegas, LB), (Layout::Fallout4, L3), (Layout::Jumper, Y), (Layout::Southpaw, LB)] {
+            let mut app = crate::App::new(crate::Options::default());
+            app.menu.go_to(crate::Screen::Playing);
+            app.world_loaded = true;
+            let pad = Gamepad { layout, ..Default::default() };
+            app.pad.input.step(Sample::default(), World, pad, 0.02);
+            let mut sample = Sample { buttons: button, ..Default::default() };
+            sample.axes[if layout == Layout::Southpaw { 3 } else { 1 }] = i16::MIN;
+            app.pad.frame = app.pad.input.step(sample, World, pad, 0.02);
+            assert!(app.pad.motion().2);
+            if layout == Layout::Fallout4 {
+                sample.buttons = 0;
+            }
+            app.sights.held = true;
+            app.frame(0.02);
+            assert_eq!(app.pad.motion().2, layout != Layout::Fallout4, "{layout:?}");
+            app.sights.held = false;
+            app.pad.frame = app.pad.input.step(sample, World, pad, 0.02);
+            assert_eq!(app.pad.motion().2, layout != Layout::Fallout4, "{layout:?}");
+        }
     }
 
     #[test]

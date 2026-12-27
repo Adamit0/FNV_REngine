@@ -84,6 +84,13 @@ impl Pad {
         }
     }
 
+    /// Le clic droit arrête la course au clic comme L2. Un bouton tenu reste tenu.
+    pub(super) fn cancel_sprint_click(&mut self) {
+        if std::mem::take(&mut self.input.sprinting) {
+            self.frame.run = false;
+        }
+    }
+
     pub fn motion(&self) -> ([f32; 2], bool, bool) {
         (self.frame.movement, self.frame.jump, self.frame.run)
     }

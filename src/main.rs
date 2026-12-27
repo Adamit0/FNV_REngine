@@ -4421,6 +4421,9 @@ impl App {
         self.menu.advance(real);
         self.tick_rest(real);
         // On lit les entrées avant d'emprunter le renderer en mutable.
+        if self.sights.held {
+            self.pad.cancel_sprint_click();
+        }
         let ([x, y], pad_jump, pad_run) = self.pad.motion();
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS) + y;
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA) + x;
