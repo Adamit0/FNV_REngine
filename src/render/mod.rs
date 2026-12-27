@@ -3639,10 +3639,6 @@ impl Renderer {
 
     /// Les lots des lieux regardés qui ont quelque chose à portée, dans l'ordre du dessin.
     fn visit_groups(&mut self, here: [f32; 3], through: Option<[f32; 3]>) {
-        // Des emplacements de casting ont pu s'ajouter depuis le tri.
-        if self.first_reach.len() != self.groups.len() + 1 {
-            self.lay_reaches();
-        }
         for visit in self.visited.drain(..) {
             self.groups[visit.group as usize].unsee();
         }
@@ -3842,6 +3838,11 @@ impl Renderer {
         self.slim_down(false);
         self.update_textures(false);
         self.trace_scene();
+        // Des lots ont pu s'ajouter depuis le tri. Refaire leurs portées invalide
+        // l'ombre du lointain, donc le faire avant de décider s'il faut la redessiner.
+        if self.first_reach.len() != self.groups.len() + 1 {
+            self.lay_reaches();
+        }
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
         self.shadow_frame = match (self.beyond.last(), &self.outlook) {

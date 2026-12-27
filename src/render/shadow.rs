@@ -663,6 +663,24 @@ mod tests {
         assert!(Cascades::fit(&camera, later, 2048, Some(&far)).far_anew.is_some());
     }
 
+    #[test]
+    fn the_far_map_counts_steps_from_its_last_drawing_on_the_way_back_too() {
+        let mut eye = test_camera();
+        let start = eye.position[0];
+        let mut kept = None;
+        // Une demi-cellule à la fois, puis demi-tour. Seul un vrai dessin
+        // change l'origine depuis laquelle on compte les pas.
+        for (at, redraw) in [(0, true), (1, false), (2, true), (1, false), (0, true), (0, false)] {
+            eye.position[0] = start + at as f32 * FAR_STEP * 0.5;
+            let frame = Cascades::fit(&eye, sun(), 2048, kept.as_ref());
+            assert_eq!(frame.far_anew.is_some(), redraw);
+            if let Some(new) = frame.far_anew {
+                kept = Some(new);
+            }
+            assert_eq!(frame.slices[FAR].texture_matrix, kept.as_ref().unwrap().cascade.texture_matrix);
+        }
+    }
+
     /// L'astre au zénith est le cas dégénéré du repère : la verticale du monde ne peut plus
     /// servir de référence. La base doit rester orthonormée quand même.
     #[test]
