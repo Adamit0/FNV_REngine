@@ -142,6 +142,27 @@ impl Cascade {
                 light_space[a] + radius >= self.min[a] && light_space[a] - radius <= self.max[a]
             })
     }
+
+    /// La sphère commune d'un bloc décide du niveau de détail. Une fois celui-ci
+    /// choisi, ne soumettre que les lots de terrain qui touchent la carte.
+    pub(super) fn overlaps_ground(&self, [lo, hi]: [[f32; 3]; 2]) -> bool {
+        // La projection est orthographique. Sur chacun des deux axes de la carte,
+        // les extrêmes d'une boîte se trouvent aux coins choisis par les signes.
+        (0..2).all(|row| {
+            let origin = self.view_proj[12 + row];
+            let (mut low, mut high, mut scale) = (origin, origin, origin.abs());
+            for a in 0..3 {
+                let w = self.view_proj[4 * a + row];
+                let (x, y) = (w * lo[a], w * hi[a]);
+                low += x.min(y);
+                high += x.max(y);
+                scale += x.abs().max(y.abs());
+            }
+            // Laisser au GPU ses arrondis, même loin de l'origine du monde.
+            let edge = 1.0 + 32.0 * f32::EPSILON * (1.0 + scale);
+            !(high < -edge || low > edge)
+        })
+    }
 }
 
 /// La carte du lointain telle qu'elle a été dessinée la dernière fois.
@@ -637,6 +658,24 @@ mod tests {
         // Une touffe d'herbe d'une vingtaine d'unités de rayon.
         assert!(20.0 > close.min_caster, "elle doit compter dans la première cascade");
         assert!(20.0 < distant.min_caster, "et sortir de la dernière");
+    }
+
+    #[test]
+    fn ground_batches_share_their_lod_but_not_their_shadow_bounds() {
+        let camera = Camera::spawn([0.0; 3], 16.0 / 9.0, 100_000.0);
+        let cascades = Cascades::fit(&camera, [0.0, 0.0, 1.0], 2048, None);
+        let far = &cascades.slices[FAR];
+        // Un bloc de quatre cellules de côté chevauche le bord de la carte.
+        let cell = crate::formats::esm::CELL_SIZE;
+        let center = cascades.to_light([14.0 * cell, 2.0 * cell, 0.0]);
+        assert!(far.accepts(center, 2.0 * cell * 2.0_f32.sqrt()));
+        let tile = |x: f32| [[x * cell, 0.0, 0.0], [(x + 1.0) * cell, cell, 0.0]];
+        assert!(far.overlaps_ground(tile(12.0)));
+        assert!(far.overlaps_ground(tile(13.0)));
+        assert!(!far.overlaps_ground(tile(15.0)));
+        // Les quatre coins hors du cadre ne suffisent pas à écarter un lot.
+        let slab = [[-2.0 * cell, -2.0 * cell, 0.0], [2.0 * cell, 2.0 * cell, 0.0]];
+        assert!(cascades.slices[0].overlaps_ground(slab));
     }
 
     /// La carte du lointain ne se refait ni quand on tourne la tête, ni au fil des pas.

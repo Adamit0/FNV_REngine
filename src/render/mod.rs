@@ -4099,6 +4099,14 @@ impl Renderer {
                             continue;
                         }
                         let mut instance = group.instances[index];
+                        // Les lots de base du terrain sont déjà en coordonnées monde.
+                        if self.culling_enabled
+                            && instance.flags == shaders::MATERIAL_GROUND
+                            && instance.model_matrix == InstanceRaw::default().model_matrix
+                            && !cascade.overlaps_ground(group.bounds)
+                        {
+                            continue;
+                        }
                         // Pas de tramage dans une carte d'ombre : voir `casts_at`.
                         instance.lod_fade = 1.0;
                         if group.grass {
