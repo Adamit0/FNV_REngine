@@ -124,7 +124,7 @@ pub(super) fn view_of(device: &wgpu::Device, fills: &mut Fills, image: &Prepared
     let view = texture.create_view(&Default::default());
     let bytes = bytes.to_vec();
     fills.later(texture, move || {
-        let Some(mut depths) = hollows(&slopes(&bytes, format, width as usize, height as usize), width as usize, height as usize) else { return Vec::new() };
+        let Some(mut depths) = hollows(slopes(&bytes, format, width as usize, height as usize), width as usize, height as usize) else { return Vec::new() };
         let (mut w, mut h) = (width, height);
         (0..levels)
             .map(|level| {
@@ -207,7 +207,7 @@ pub(super) fn colors(block: &[u8], pierced: bool) -> [[f32; 3]; 16] {
 }
 
 /// La profondeur sous le sommet des bosses, ou rien pour une surface plate.
-fn hollows(slopes: &[[f32; 2]], width: usize, height: usize) -> Option<Vec<u8>> {
+fn hollows(slopes: Vec<[f32; 2]>, width: usize, height: usize) -> Option<Vec<u8>> {
     let heights = integrated(slopes, width, height);
     let (low, top) = height_range(&heights);
     let range = top - low;
@@ -227,10 +227,9 @@ fn height_range(heights: &[f32]) -> (f32, f32) {
 }
 
 /// La hauteur, en part du plus grand côté, dont la pente est la plus proche de celle demandée.
-fn integrated(slopes: &[[f32; 2]], width: usize, height: usize) -> Vec<f32> {
+fn integrated(mut grid: Vec<[f32; 2]>, width: usize, height: usize) -> Vec<f32> {
     // Les deux pentes sont réelles : une seule transformée complexe porte leur somme U + iV.
     let side = width.max(height) as f32;
-    let mut grid: Vec<[f32; 2]> = slopes.to_vec();
     transform_2d(&mut grid, width, height, false);
     let mut out = vec![[0.0f32; 2]; grid.len()];
     let turn = |i: usize, n: usize| {
@@ -258,6 +257,7 @@ fn integrated(slopes: &[[f32; 2]], width: usize, height: usize) -> Vec<f32> {
             out[y * width + x] = [(kx * u[1] + ky * v[1]) * kept, -(kx * u[0] + ky * v[0]) * kept];
         }
     }
+    drop(grid);
     transform_2d(&mut out, width, height, true);
     let scale = 1.0 / (width * height) as f32;
     out.iter().map(|c| c[0] * scale).collect()
@@ -380,7 +380,7 @@ mod tests {
             let slopes: Vec<[f32; 2]> = (0..width * height)
                 .map(|i| { let (u, v) = at(i); [a * 9.0 * TAU * (9.0 * TAU * u).cos(), -b * 8.0 * TAU * (8.0 * TAU * v).sin()] })
                 .collect();
-            let found = integrated(&slopes, width, height);
+            let found = integrated(slopes, width, height);
             for (i, h) in found.iter().enumerate() {
                 let (u, v) = at(i);
                 let wanted = a * (9.0 * TAU * u).sin() + b * (8.0 * TAU * v).cos();
@@ -390,13 +390,24 @@ mod tests {
     }
 
     #[test]
+    fn turning_a_row_of_slopes_into_a_column_keeps_the_relief() {
+        let wave = |i: usize| if (4..12).contains(&i) { -0.5 } else { 0.5 };
+        let row = integrated((0..16).map(|i| [wave(i), 0.]).collect(), 16, 1);
+        let column = integrated((0..16).map(|i| [0., wave(i)]).collect(), 1, 16);
+        assert!(row.iter().any(|h| h.abs() > 0.001));
+        for (x, y) in row.iter().zip(column) {
+            assert!((x - y).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn a_flat_surface_has_no_hollows_and_a_groove_is_deeper_than_its_edges() {
-        assert!(hollows(&vec![[0.0; 2]; 64 * 64], 64, 64).is_none());
+        assert!(hollows(vec![[0.0; 2]; 64 * 64], 64, 64).is_none());
         // Un joint vertical : la surface descend vers la colonne 32, puis remonte.
         let slopes: Vec<[f32; 2]> = (0..64 * 64)
             .map(|i| match i % 64 { 28..=31 => [-0.8, 0.0], 33..=36 => [0.8, 0.0], _ => [0.0, 0.0] })
             .collect();
-        let depth = hollows(&slopes, 64, 64).unwrap();
+        let depth = hollows(slopes, 64, 64).unwrap();
         // Les longues ondulations sont retenues : le plat remonte un peu, sans approcher le creux.
         assert!(depth[32] > 200 && depth[32] > 4 * depth[0], "{} et {}", depth[32], depth[0]);
     }
