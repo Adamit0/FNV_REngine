@@ -121,6 +121,8 @@ pub struct VirtualFileSystem {
     packs: RwLock<HashMap<String, PathBuf>>,
     /// Les séquences d'attaque possibles, au premier coup de mêlée qui les demande.
     attacks: OnceLock<Vec<String>>,
+    /// Position des silhouettes lointaines déjà lues dans les archives de ce montage.
+    lod_centers: RwLock<HashMap<String, [f32; 2]>>,
     /// Dossier `Data\` monté. Sert à retrouver les fichiers qui vivent à côté des archives sans
     /// être indexés comme des ressources : les `.ini` de réglages, à la racine de l'installation.
     data_path: PathBuf,
@@ -308,7 +310,7 @@ impl VirtualFileSystem {
         );
 
         let packs = RwLock::new(packs.map(packs::index).unwrap_or_default());
-        Ok(Self { archives, loose_files, packs, data_path, attacks: OnceLock::new() })
+        Ok(Self { archives, loose_files, packs, data_path, attacks: OnceLock::new(), lod_centers: RwLock::default() })
     }
 
     /// Relit les packs de `dir`. Ce qui est déjà chargé ne change pas : c'est à qui l'affiche de le relire.
@@ -357,6 +359,27 @@ impl VirtualFileSystem {
     /// inclus : on essaie donc les deux formes.
     pub fn read_mesh(&self, model_path: &str) -> Result<Vec<u8>, VfsError> {
         self.read_with_prefix(model_path, "meshes")
+    }
+
+    /// Un chemin déjà normalisé par find. Le centre d'un bloc d'archive reste
+    /// valable pour ce montage, même en changeant de quartier. Les fichiers
+    /// libres et les packs sont modifiables, il faut les relire à chaque fois.
+    /// Le booléen demande de retenir le centre après lecture d'un nouveau bloc.
+    pub(crate) fn read_lod(&self, key: &str, visible: impl FnOnce([f32; 2]) -> bool) -> Option<(Vec<u8>, bool)> {
+        if !key.starts_with("meshes\\") || self.loose_files.contains_key(key) || self.packs().contains_key(key) {
+            return Some((self.read_mesh(key).ok()?, false));
+        }
+        let center = self.lod_centers.read().unwrap_or_else(PoisonError::into_inner).get(key).copied();
+        if center.is_some_and(|xy| !visible(xy)) {
+            return None;
+        }
+        // Lire cette archive même si un pack arrive entre la recherche et la décompression.
+        let archive = self.archives.iter().find(|a| a.contains(key))?;
+        Some((archive.extract(key).ok()?, center.is_none()))
+    }
+
+    pub(crate) fn remember_lod(&self, key: &str, center: [f32; 2]) {
+        self.lod_centers.write().unwrap_or_else(PoisonError::into_inner).insert(key.to_owned(), center);
     }
 
     /// Lit une texture. Les chemins stockés dans les NIF incluent en général déjà `textures\`,
@@ -648,6 +671,29 @@ mod tests {
         let bytes = VirtualFileSystem::mount(&dir).and_then(|vfs| vfs.read("Test/Marque.bin"));
         fs::remove_dir_all(dir).unwrap();
         bytes.unwrap()
+    }
+
+    #[test]
+    fn a_replacement_ignores_the_archived_center() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("fnv-lod-{}-{:?}", std::process::id(), std::thread::current().id()));
+        fs::create_dir(&dir)?;
+        let file = dir.join("bloc.nif");
+        let key = r"meshes\bloc.nif";
+        let mut vfs = VirtualFileSystem::default();
+        vfs.remember_lod(key, [8., 3.]);
+        let far = |p: [f32; 2]| p[0] < 0.;
+        assert!(vfs.read_lod(key, far).is_none());
+
+        // Le nouveau modèle peut avoir son centre dans une autre cellule.
+        fs::write(&file, [1])?;
+        vfs.packs.get_mut().unwrap().insert(key.into(), file.clone());
+        assert_eq!(vfs.read_lod(key, far), Some((vec![1], false)));
+        vfs.packs.get_mut().unwrap().clear();
+        fs::write(&file, [2])?;
+        vfs.loose_files.insert(key.into(), file.clone());
+        assert_eq!(vfs.read_lod(key, far), Some((vec![2], false)));
+        fs::remove_file(file)?;
+        fs::remove_dir(dir)
     }
 
     #[test]

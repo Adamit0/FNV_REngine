@@ -4629,7 +4629,7 @@ pub fn load_world(
     // maillage par carré de quatre cellules, avec une unique texture d'atlas. Reconstruire ça
     // à partir des références coûterait cher et donnerait un résultat moins bon — ces blocs
     // sont des silhouettes simplifiées à la main.
-    for block in load_object_lod(vfs, &config.worldspace) {
+    for block in load_object_lod(vfs, &config.worldspace, [min_x, max_x, min_y, max_y]) {
         // Ces atlas ne sont référencés par aucun modèle ordinaire : ils ne figurent pas dans
         // la collecte globale et se chargent donc à la demande, une poignée de fichiers en tout.
         let Some(texture) = block.texture.as_ref().and_then(|path| {
@@ -4642,12 +4642,6 @@ pub fn load_world(
             continue;
         };
 
-        let (center, radius) = mesh_bounding_sphere(&block.vertices);
-        // Un bloc hors de la zone demandée flotterait au-dessus du vide : le terrain qui le
-        // porte n'a pas été chargé.
-        if center[0] < min_x || center[0] > max_x || center[1] < min_y || center[1] > max_y {
-            continue;
-        }
         stats.object_lod_blocks += 1;
         stats.triangles += block.indices.len() / 3;
 
@@ -4659,7 +4653,7 @@ pub fn load_world(
             layer: super::Layer::Solid,
             two_sided: false,
             instances: vec![shaders::identity_instance(0.0, 0)],
-            instance_spheres: vec![(center, radius)],
+            instance_spheres: vec![block.sphere],
             mobile: Vec::new(),
             particles: None,
             animation: SubMeshAnimation::default(),
@@ -5355,6 +5349,7 @@ pub(super) fn transform_point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
 
 /// Un bloc de LOD d'objets, déjà exprimé en coordonnées monde.
 struct ObjectLodBlock {
+    sphere: ([f32; 3], f32),
     vertices: Vec<ModelVertex>,
     indices: Vec<u32>,
     texture: Option<String>,
@@ -5366,7 +5361,7 @@ struct ObjectLodBlock {
 /// coordonnées monde : rien à placer, il suffit de les dessiner. Les variantes `.high.`, qui
 /// doublent quelques blocs en version plus fine, sont écartées — sinon la géométrie est
 /// dessinée deux fois au même endroit.
-fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str) -> Vec<ObjectLodBlock> {
+fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str, bounds: [f32; 4]) -> Vec<ObjectLodBlock> {
     let prefix = format!(r"meshes\landscape\lod\{}\blocks\", worldspace.to_lowercase());
     let paths: Vec<String> = vfs
         .find(&prefix)
@@ -5378,9 +5373,18 @@ fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str) -> Vec<ObjectLodBl
     let blocks: Vec<ObjectLodBlock> = paths
         .par_iter()
         .filter_map(|path| {
-            let bytes = vfs.read_mesh(path).ok()?;
+            let (bytes, remember) = vfs.read_lod(path, |p| lod_inside(p, bounds))?;
             let model = nif::parse(&bytes).ok()?;
-
+            let sphere = lod_sphere(&model.submeshes)?;
+            let [x, y, _] = sphere.0;
+            if remember {
+                vfs.remember_lod(path, [x, y]);
+            }
+            // Au-delà du terrain chargé, le bloc flotterait au-dessus du vide.
+            // L'écarter avant de préparer les sommets et de charger l'atlas.
+            if !lod_inside([x, y], bounds) {
+                return None;
+            }
             // Un bloc est une seule forme segmentée : on recolle ses sous-maillages en un lot,
             // en décalant les indices, plutôt que d'en faire autant d'appels de dessin.
             let mut vertices = Vec::new();
@@ -5394,7 +5398,7 @@ fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str) -> Vec<ObjectLodBl
                     texture.clone_from(&sub.material.diffuse);
                 }
             }
-            (!indices.is_empty()).then_some(ObjectLodBlock { vertices, indices, texture })
+            (!indices.is_empty()).then_some(ObjectLodBlock { sphere, vertices, indices, texture })
         })
         .collect();
 
@@ -5408,21 +5412,27 @@ fn load_object_lod(vfs: &VirtualFileSystem, worldspace: &str) -> Vec<ObjectLodBl
     blocks
 }
 
-/// Sphère englobante d'une liste de sommets déjà en coordonnées monde.
-fn mesh_bounding_sphere(vertices: &[ModelVertex]) -> ([f32; 3], f32) {
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    for v in vertices {
+/// Les positions des pièces sont déjà en coordonnées monde. Le centre du
+/// bloc entier décide, même quand une pièce chevauche la limite de la zone.
+fn lod_sphere(parts: &[NifSubMesh]) -> Option<([f32; 3], f32)> {
+    let mut points = parts.iter().flat_map(|part| &part.positions);
+    let first = *points.next()?;
+    let (mut min, mut max) = (first, first);
+    for p in points {
         for axis in 0..3 {
-            min[axis] = min[axis].min(v.position[axis]);
-            max[axis] = max[axis].max(v.position[axis]);
+            min[axis] = min[axis].min(p[axis]);
+            max[axis] = max[axis].max(p[axis]);
         }
     }
     let center = std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5);
     let radius = (0..3)
         .map(|axis| (max[axis] - min[axis]) * 0.5)
         .fold(0.0f32, f32::hypot);
-    (center, radius)
+    Some((center, radius))
+}
+
+fn lod_inside([x, y]: [f32; 2], [x0, x1, y0, y1]: [f32; 4]) -> bool {
+    !(x < x0 || x > x1 || y < y0 || y > y1)
 }
 
 /// Chemin de l'atlas de LOD paysager qui couvre une cellule donnée.
@@ -6053,6 +6063,21 @@ mod tests {
             assert_eq!(q.indices.len(), (QUADRANT_SIDE - 1) * (QUADRANT_SIDE - 1) * 6);
             assert!(q.indices.iter().all(|&i| (i as usize) < q.vertices.len()));
         }
+    }
+
+    #[test]
+    fn distant_buildings_keep_the_whole_block_on_the_boundary() {
+        let parts = [
+            NifSubMesh { positions: vec![[-9., -4., 3.]], ..Default::default() },
+            NifSubMesh { positions: vec![[-3., 4., 3.]], ..Default::default() },
+        ];
+        assert!(lod_sphere(&[]).is_none());
+        let ([x, y, z], radius) = lod_sphere(&parts).unwrap();
+        assert_eq!(([x, y, z], radius), ([-6., 0., 3.], 5.));
+        assert!(lod_inside([x, y], [-6., -4., -2., 0.]));
+        assert!(lod_inside([x, y], [-7., -6., 0., 2.]));
+        assert!(!lod_inside([x, y], [-5., -1., -5., 5.]));
+        assert!(!lod_inside([x, y], [-9., -2., 1., 5.]));
     }
 
     #[test]
