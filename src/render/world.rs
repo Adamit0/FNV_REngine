@@ -5712,13 +5712,11 @@ impl TerrainGrid {
         let last = (LAND_GRID - 1) as f32;
         let u = ((x - self.origin[0]) / self.spacing).clamp(0.0, last);
         let v = ((y - self.origin[1]) / self.spacing).clamp(0.0, last);
-        let (col, row) = (u.floor(), v.floor());
-        (
-            (col as usize).min(LAND_GRID - 2),
-            (row as usize).min(LAND_GRID - 2),
-            u - col,
-            v - row,
-        )
+        // Au bord nord ou est, on atteint le dernier sommet par le carreau précédent.
+        // La fraction vaut alors 1, même si la dispersion a poussé la touffe au-delà.
+        let col = (u as usize).min(LAND_GRID - 2);
+        let row = (v as usize).min(LAND_GRID - 2);
+        (col, row, u - col as f32, v - row as f32)
     }
 
     /// Altitude interpolée en un point quelconque, et pente du terrain en degrés.
@@ -5728,9 +5726,16 @@ impl TerrainGrid {
     fn height_and_slope(&self, x: f32, y: f32) -> (f32, f32) {
         let (col, row, fx, fy) = self.locate(x, y);
         let h = |r: usize, c: usize| self.heights[r][c];
-        let bottom = h(row, col) + (h(row, col + 1) - h(row, col)) * fx;
-        let top = h(row + 1, col) + (h(row + 1, col + 1) - h(row + 1, col)) * fx;
-        let height = bottom + (top - bottom) * fy;
+        // Comme HeightField::surface_at, suivre la diagonale sud-est / nord-ouest
+        // du maillage. Une moyenne des quatre hauteurs fait flotter les racines.
+        let (se, nw) = (h(row, col + 1), h(row + 1, col));
+        let height = if fx + fy <= 1. {
+            let sw = h(row, col);
+            sw + (se - sw) * fx + (nw - sw) * fy
+        } else {
+            let ne = h(row + 1, col + 1);
+            ne + (nw - ne) * (1. - fx) + (se - ne) * (1. - fy)
+        };
 
         let normal = self.normal_at(row + usize::from(fy > 0.5), col + usize::from(fx > 0.5));
         (height, normal[2].clamp(-1.0, 1.0).acos().to_degrees())
@@ -6198,6 +6203,45 @@ mod tests {
             let left = q[0].vertices[row * QUADRANT_SIDE + (QUADRANT_SIDE - 1)].position;
             let right = q[1].vertices[row * QUADRANT_SIDE].position;
             assert_eq!(left, right, "bord commun ouest/est, rangée {row}");
+        }
+    }
+
+    #[test]
+    fn grass_samples_the_last_vertex_at_the_north_and_east_edges() {
+        let mut land = flat_land(0.);
+        land.grid = (-1, -1);
+        // Une seule pointe de 64 unités, au coin nord-est de la cellule.
+        land.heights[LAND_GRID * LAND_GRID - 1] = 8;
+        let grid = TerrainGrid::new(&land, 256.);
+        let mut mask = [[0.; LAND_GRID]; LAND_GRID];
+        mask[LAND_GRID - 1][LAND_GRID - 1] = 1.;
+        let half = HEIGHTMAP_STEP * 0.5;
+        for (x, y, height, weight) in [
+            (0., 0., 64., 1.), (0., -half, 32., 0.5), (-half, 0., 32., 0.5),
+            (-half, -half, 0., 0.25), (12., 3., 64., 1.), (-CELL_SIZE, 0., 0., 0.),
+        ] {
+            assert_eq!(grid.height_and_slope(x, y).0, height);
+            assert_eq!(grid.sample_alpha(&mask, x, y), weight);
+        }
+    }
+
+    #[test]
+    fn grass_roots_follow_both_triangles_and_their_shared_diagonal() {
+        let mut land = flat_land(0.);
+        land.grid = (-1, -1);
+        let mut grid = TerrainGrid::new(&land, 256.);
+        let last = LAND_GRID - 1;
+        // Dernier carreau, quatre coins non coplanaires, diagonale sud-est / nord-ouest.
+        grid.heights[last - 1][last - 1] = 8.;
+        grid.heights[last - 1][last] = 24.;
+        grid.heights[last][last - 1] = 40.;
+        grid.heights[last][last] = 88.;
+        let at = |f: f32| (f - 1.) * HEIGHTMAP_STEP;
+        for (u, v, expected) in [
+            (0.25, 0.25, 20.), (0.75, 0.75, 60.), (0.5, 0.5, 32.), (0.25, 0.75, 36.),
+            (0.25, 0., 12.), (0., 0.25, 16.), (1., 0.25, 40.), (0.25, 1., 52.), (1., 1., 88.),
+        ] {
+            assert_eq!(grid.height_and_slope(at(u), at(v)).0, expected, "u={u}, v={v}");
         }
     }
 
