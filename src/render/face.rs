@@ -786,13 +786,16 @@ pub fn read_texture(
 
 /// `peau × teinte × 2`, à la taille `size`, en RGBA.
 fn compose(skin: &image::RgbaImage, detail: &Detail, size: u32) -> Vec<u8> {
+    // Tous les pixels d'une colonne ont les mêmes voisins en largeur, et ceux
+    // d'une ligne les mêmes en hauteur. La teinte a souvent une taille différente.
+    let (w, h) = skin.dimensions();
+    let columns: Vec<_> = (0..size).map(|x| (span(x, size, w), span(x, size, detail.width))).collect();
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
-        for x in 0..size {
-            let u = (x as f32 + 0.5) / size as f32;
-            let v = (y as f32 + 0.5) / size as f32;
-            let base = sample_rgba(skin, u, v);
-            let tint = sample_detail(detail, u, v);
+        let (base_y, tint_y) = (span(y, size, h), span(y, size, detail.height));
+        for &(base_x, tint_x) in &columns {
+            let base = bilinear(base_x, base_y, |x, y| skin.get_pixel(x, y).0.map(f32::from));
+            let tint = bilinear(tint_x, tint_y, |x, y| detail.texels[(y * detail.width + x) as usize]);
             for channel in 0..3 {
                 out.push((base[channel] * tint[channel] * 2.0 / 255.0).round().clamp(0.0, 255.0) as u8);
             }
@@ -802,23 +805,19 @@ fn compose(skin: &image::RgbaImage, detail: &Detail, size: u32) -> Vec<u8> {
     out
 }
 
-fn sample_rgba(image: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
-    let (w, h) = image.dimensions();
-    bilinear(w, h, u, v, |x, y| image.get_pixel(x, y).0.map(f32::from))
+/// Les deux voisins du centre d'un texel et la part du second, bords répliqués.
+fn span(i: u32, size: u32, extent: u32) -> (u32, u32, f32) {
+    let uv = (i as f32 + 0.5) / size as f32;
+    let f = (uv * extent as f32 - 0.5).clamp(0.0, (extent - 1) as f32);
+    let start = f.floor() as u32;
+    (start, (start + 1).min(extent - 1), f - start as f32)
 }
 
-fn sample_detail(detail: &Detail, u: f32, v: f32) -> [f32; 3] {
-    bilinear(detail.width, detail.height, u, v, |x, y| detail.texels[(y * detail.width + x) as usize])
-}
-
-/// Échantillonnage bilinéaire, bords répliqués. Réduire de moitié en visant le centre des texels
-/// revient exactement à moyenner chaque carré de quatre.
-fn bilinear<const N: usize>(w: u32, h: u32, u: f32, v: f32, at: impl Fn(u32, u32) -> [f32; N]) -> [f32; N] {
-    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+fn bilinear<const N: usize>(
+    (x0, x1, tx): (u32, u32, f32),
+    (y0, y1, ty): (u32, u32, f32),
+    at: impl Fn(u32, u32) -> [f32; N],
+) -> [f32; N] {
     let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
     std::array::from_fn(|i| {
         let top = a[i] + (b[i] - a[i]) * tx;
@@ -964,6 +963,19 @@ pub(super) fn from_565(c: u16) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_samples_the_skin_and_tint_on_their_own_grids() {
+        let skin = image::RgbaImage::from_raw(2, 1, vec![32, 96, 160, 0, 96, 160, 224, 255]).unwrap();
+        let tint = Detail { width: 1, height: 2, texels: vec![[127.5; 3], [63.75; 3]] };
+        let face = compose(&skin, &tint, 4);
+        let pixel = |x: usize, y: usize| &face[(y * 4 + x) * 4..][..4];
+        assert_eq!(pixel(0, 0), [32, 96, 160, 255]);
+        assert_eq!(pixel(3, 0), [96, 160, 224, 255]);
+        assert_eq!(pixel(1, 1), [42, 98, 154, 255]);
+        assert_eq!(pixel(2, 2), [50, 90, 130, 255]);
+        assert_eq!(pixel(3, 3), [48, 80, 112, 255]);
+    }
 
     #[test]
     fn a_key_says_whose_piece_it_is() {
