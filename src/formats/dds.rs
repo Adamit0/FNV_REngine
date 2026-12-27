@@ -139,11 +139,18 @@ impl DdsImage {
     /// plus petit, déjà dans le `format` voulu.
     pub fn from_levels(format: DdsFormat, levels: Vec<(u32, u32, Vec<u8>)>, has_alpha: bool) -> Self {
         let (width, height) = levels.first().map_or((0, 0), |l| (l.0, l.1));
+        let rest = levels.iter().skip(1).map(|level| level.2.len()).sum();
         let mut data = Vec::new();
         let mut mips = Vec::with_capacity(levels.len());
         for (w, h, bytes) in levels {
             mips.push(MipRange { width: w, height: h, offset: data.len(), len: bytes.len() });
-            data.extend_from_slice(&bytes);
+            if mips.len() == 1 {
+                // Le plus grand niveau est déjà à nous. Réserver la suite sans doubler sa capacité.
+                data = bytes;
+                data.reserve_exact(rest);
+            } else {
+                data.extend_from_slice(&bytes);
+            }
         }
         Self { width, height, format, has_alpha, data, mips, faces: 1, trimmed: None, unpack: false }
     }
@@ -662,6 +669,24 @@ mod tests {
         block[..8].copy_from_slice(&alpha.to_le_bytes());
         let image = DdsImage::from_levels(DdsFormat::Bc3, vec![(4, 4, block)], true);
         assert!(!image.is_pierced());
+    }
+
+    #[test]
+    fn generated_levels_keep_the_first_buffer_when_the_chain_fits() {
+        for tail in [false, true] {
+            let mut first = Vec::with_capacity(40);
+            first.resize(32, 3);
+            let start = first.as_ptr();
+            let mut levels = vec![(8, 8, first)];
+            if tail {
+                levels.push((4, 4, vec![7; 8]));
+            }
+            let image = DdsImage::from_levels(DdsFormat::Bc1, levels, false);
+            let (w, h, large) = image.mip(0).unwrap();
+            assert_eq!(large.as_ptr(), start);
+            assert_eq!((w, h, large), (8, 8, &[3; 32][..]));
+            assert_eq!(image.mip(1), tail.then_some((4, 4, &[7; 8][..])));
+        }
     }
 
     #[test]
