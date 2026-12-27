@@ -296,6 +296,18 @@ impl ParticleSystem {
         (self.origin_rest, emitter_extent + travel + particle_extent + wander)
     }
 
+    /// Dans l'amorce, l'œil ne bouge pas. On garde chaque pas de simulation,
+    /// mais on ne prépare les carrés qu'au dernier tour de ce système avant
+    /// l'image. Une fumée lointaine n'a pas forcément son tour au dernier pas.
+    pub(super) fn advance_for_frame(&mut self, dt: f32, owed: &mut f32, turn: usize, pace: usize, remaining: usize) -> bool {
+        *owed += dt;
+        if !turn.is_multiple_of(pace) {
+            return false;
+        }
+        self.step(std::mem::take(owed));
+        remaining < pace
+    }
+
     /// Fait avancer la simulation de `dt` secondes.
     pub fn step(&mut self, dt: f32) {
         self.elapsed += dt.max(0.0);
@@ -759,6 +771,35 @@ pub(super) mod tests {
             motion: Vec::new(),
             atlas: Vec::new(),
             spin: None,
+        }
+    }
+
+    #[test]
+    fn priming_keeps_each_emitters_last_turn_and_its_pending_time() {
+        let model = sample_system();
+        for pace in [1, 2, 4] {
+            for offset in 0..pace {
+                let run = |prime| {
+                    let mut system = ParticleSystem::instantiate(&model, &identity());
+                    let mut instances = vec![InstanceRaw::default(); system.capacity()];
+                    let mut owed = 0.0;
+                    let mut writes = 0;
+                    for step in 1..=63 {
+                        let left = if prime { 63 - step } else { 0 };
+                        if system.advance_for_frame(1.0 / 30.0, &mut owed, step + offset, pace, left) {
+                            system.write_instances([1., 0., 0.], [0., 0., 1.], &mut instances);
+                            writes += 1;
+                        }
+                    }
+                    (bytemuck::cast_slice::<_, u8>(&instances).to_vec(), owed, writes)
+                };
+                let (all, elapsed, count) = run(false);
+                let (last, pending, writes) = run(true);
+                assert!(count > 1);
+                assert_eq!(writes, 1);
+                assert_eq!(pending, elapsed);
+                assert!(all == last);
+            }
         }
     }
 

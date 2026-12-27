@@ -3419,6 +3419,10 @@ impl Renderer {
     /// Séparé du rendu : la simulation dépend du temps écoulé, le rendu non. Une capture
     /// d'écran peut ainsi rejouer un état sans avancer le temps.
     pub fn advance(&mut self, dt: f32) {
+        self.advance_until_frame(dt, 0);
+    }
+
+    fn advance_until_frame(&mut self, dt: f32, remaining: usize) {
         if dt <= 0.0 {
             return;
         }
@@ -3431,7 +3435,9 @@ impl Renderer {
         self.trail.advance(dt);
         let outdoors = self.outlook.as_ref().filter(|_| !self.open_air).map_or(&self.atmosphere, |outlook| &outlook.atmosphere);
         self.clouds.advance(dt, outdoors);
-        self.write_camera_uniform();
+        if remaining == 0 {
+            self.write_camera_uniform();
+        }
 
         // Chaque lieu se simule autour de l'œil qui le regarde ; un lieu que personne ne regarde
         // attend. Les repères se recouvrent : juger le désert depuis le saloon n'aurait pas de sens.
@@ -3461,11 +3467,11 @@ impl Renderer {
                     d if d < 2.0 * PARTICLES_NEAR => 2,
                     _ => 4,
                 };
-                group.owed += dt;
-                if (self.beat + index) % pace != 0 {
+                // Une piste animée peut se servir de la pose précédente.
+                let left = if remaining == 0 || group.animation.is_empty() { remaining } else { 0 };
+                if !system.advance_for_frame(dt, &mut group.owed, self.beat.wrapping_add(index), pace, left) {
                     continue;
                 }
-                system.step(std::mem::take(&mut group.owed));
                 group.active = system.write_instances(right, up, &mut group.instances);
             }
             if !group.animation.is_empty() {
@@ -3514,8 +3520,8 @@ impl Renderer {
             .fold(0.0f32, f32::max);
 
         let steps = ((longest / STEP).ceil() as usize).min(600);
-        for _ in 0..steps {
-            self.advance(STEP);
+        for remaining in (0..steps).rev() {
+            self.advance_until_frame(STEP, remaining);
         }
     }
 
