@@ -2162,7 +2162,8 @@ impl App {
                 use game::pipboy::maps::local;
                 let marks: Vec<_> = self.guide.goals.iter().filter_map(|goal| goal.mark).collect();
                 let (chart, rgba) = local::survey(
-                    &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
+                    &self.scene.contents, &self.opts.world.worldspace,
+                    self.scene.relief().unwrap_or(&self.scene.heights),
                     self.scene.here,
                     |form| !self.hidden.contains(&form) && self.scene.machine.is_present(form),
                     feet, &marks,
