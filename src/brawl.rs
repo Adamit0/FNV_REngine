@@ -12,7 +12,6 @@
 use crate::App;
 use crate::formats::esm::EsmContents;
 use crate::game::vats::in_hand;
-use winit::keyboard::KeyCode;
 
 /// Le temps à tenir le bouton pour que le coup devienne puissant : `fPowerAttackDelay`, que le plugin
 /// ne donne pas. 0,3 s est la valeur connue des jeux de la même famille.
@@ -38,14 +37,16 @@ pub enum Lunge {
 impl Lunge {
     pub const ALL: [Lunge; 5] = [Lunge::Standing, Lunge::Forward, Lunge::Back, Lunge::Left, Lunge::Right];
 
-    /// D'après les touches : `ahead` vers l'avant, `right` vers la droite. Avancer l'emporte.
+    /// Le stick suit l'axe dominant. À égalité, avancer ou reculer l'emporte comme au clavier.
     fn of(ahead: f32, right: f32) -> Lunge {
-        match (ahead, right) {
-            (a, _) if a > 0.0 => Lunge::Forward,
-            (a, _) if a < 0.0 => Lunge::Back,
-            (_, r) if r > 0.0 => Lunge::Right,
-            (_, r) if r < 0.0 => Lunge::Left,
-            _ => Lunge::Standing,
+        if right.abs() > ahead.abs() {
+            if right > 0.0 { Lunge::Right } else { Lunge::Left }
+        } else if ahead > 0.0 {
+            Lunge::Forward
+        } else if ahead < 0.0 {
+            Lunge::Back
+        } else {
+            Lunge::Standing
         }
     }
 
@@ -122,7 +123,7 @@ impl App {
     }
 
     /// Une image : le bouton tenu mûrit en coup puissant, et la garde se lève ou se baisse.
-    pub(crate) fn tick_brawl(&mut self, dt: f32, controlled: bool) {
+    pub(crate) fn tick_brawl(&mut self, dt: f32, controlled: bool, ahead: f32, right: f32) {
         if !controlled || !self.brawling() || self.seated.is_some() {
             self.brawl.charge = None;
             self.brawl.guard = 0.0;
@@ -133,9 +134,7 @@ impl App {
                 if held + dt >= HOLD && ready {
                     // Le bouton toujours tenu, le suivant mûrit à son tour.
                     self.brawl.charge = Some(0.0);
-                    let ahead = self.axis(KeyCode::KeyW, KeyCode::KeyS);
-                    let lunge = Lunge::of(ahead, self.axis(KeyCode::KeyD, KeyCode::KeyA));
-                    self.power_blow(lunge);
+                    self.power_blow(Lunge::of(ahead, right));
                 }
             }
             // On ne pare pas en frappant.
@@ -197,6 +196,14 @@ mod tests {
         assert_eq!(Lunge::of(1.0, 1.0), Lunge::Forward);
         assert_eq!(Lunge::of(-1.0, 0.0), Lunge::Back);
         assert_eq!(Lunge::of(0.0, -1.0), Lunge::Left);
+    }
+
+    #[test]
+    fn a_slight_tilt_does_not_turn_a_side_blow_into_a_forward_or_back_blow() {
+        assert_eq!(Lunge::of(0.1, -0.8), Lunge::Left);
+        assert_eq!(Lunge::of(-0.1, 0.8), Lunge::Right);
+        assert_eq!(Lunge::of(-0.8, 0.1), Lunge::Back);
+        assert_eq!(Lunge::of(0.5, 0.5), Lunge::Forward);
     }
 
     #[test]

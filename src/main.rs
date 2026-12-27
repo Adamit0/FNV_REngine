@@ -4460,7 +4460,7 @@ impl App {
         let controlled = running && self.in_control();
         let moves = controlled || running && self.playback.is_some();
         self.tick_sights(dt, controlled);
-        self.tick_brawl(dt, controlled);
+        self.tick_brawl(dt, controlled, f, r);
         if controlled {
             self.saves.tick(dt);
         }

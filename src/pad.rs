@@ -302,8 +302,7 @@ mod tests {
         assert_eq!(app.pad.motion(), ([0., 0.], false, false));
     }
 
-    #[test]
-    fn a_lost_pad_cancels_a_charged_punch_without_releasing_a_keyboard_key() {
+    fn melee_player() -> App {
         use crate::formats::esm::{EsmContents, Weapon};
         let mut app = App::new(crate::Options::default());
         let mut data = EsmContents::default();
@@ -311,6 +310,35 @@ mod tests {
         app.scene.machine = crate::game::script::Machine::load(&data);
         app.scene.contents = std::sync::Arc::new(data);
         app.scene.machine.equip_weapon(1);
+        app
+    }
+
+    #[test]
+    fn charged_blows_follow_the_same_stick_and_keys_as_walking() {
+        for (movement, key, damage) in [
+            ([0.0, 0.6], None, 2.0),
+            ([1.0, 0.0], Some(KeyCode::KeyA), 3.0),
+            ([0.0, 0.0], Some(KeyCode::KeyW), 2.0),
+            ([0.0, 0.0], None, 3.0),
+        ] {
+            let mut app = melee_player();
+            app.world_loaded = true;
+            app.menu.go_to(Screen::Playing);
+            app.pressed.extend(key);
+            app.pad.frame.movement = movement;
+            app.pad.frame.fire = true;
+            app.trigger(true);
+            for _ in 0..4 {
+                app.frame(0.08);
+            }
+            assert!(app.striking());
+            assert_eq!(app.spent_force(), damage, "{movement:?} {key:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_pad_cancels_a_charged_punch_without_releasing_a_keyboard_key() {
+        let mut app = melee_player();
         app.pressed.insert(KeyCode::KeyW);
         app.pad.frame.fire = true;
         app.trigger(true);
