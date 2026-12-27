@@ -214,10 +214,9 @@ impl CollisionWorld {
     /// s'accrocher aux arêtes, et dont le bas arrondi franchit une marche basse sans qu'on ait
     /// besoin de la traiter à part.
     ///
-    /// On ne balaie pas le trajet, on **dégage** la position d'arrivée : aux vitesses du jeu, un
-    /// pas de simulation avance de cinq unités en marche et d'une vingtaine en course rapide,
-    /// toujours moins que le rayon de la capsule. Rien ne peut donc traverser un mur entre deux
-    /// images, et le dégagement suffit — pour bien moins de code qu'un balayage continu.
+    /// Le dégagement ne connaît que la position d'arrivée. Pour ne pas passer de l'autre
+    /// côté d'un mur mince entre deux contacts, le joueur découpe les longs déplacements
+    /// horizontaux en pas plus courts que le rayon de la capsule.
     pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
         let mut position = feet;
         let mut contact = Contact::default();

@@ -222,10 +222,15 @@ impl Player {
 
     /// Le vol de qui est projeté, par petits pas : à 700 unités par seconde, une image de trop le ferait passer
     /// de l'autre côté d'un mur. Ce que le mur lui prend est perdu.
-    fn fly(&mut self, solid: &CollisionWorld, dt: f32) {
+    fn fly(&mut self, solid: &CollisionWorld, dt: f32, walked: bool) {
         let far = self.push[0].hypot(self.push[1]) * dt;
         if far < 1e-3 {
             return;
+        }
+        // La première poussée et le dernier pas de course pourraient ensemble
+        // traverser un mur, même si chacun est plus court que le rayon.
+        if walked {
+            self.feet = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT).position;
         }
         let steps = (far / (BODY_RADIUS * 0.5)).ceil();
         let from = self.feet;
@@ -278,9 +283,33 @@ impl Player {
         // Le déplacement suit le lacet seul : lever les yeux vers le ciel ne doit pas faire
         // décoller, contrairement à la caméra libre qui avance dans l'axe du regard.
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
-        self.feet[0] += (cos_yaw * input.forward + sin_yaw * input.right) * speed * dt;
-        self.feet[1] += (sin_yaw * input.forward - cos_yaw * input.right) * speed * dt;
-        self.fly(solid, dt);
+        let dx = (cos_yaw * input.forward + sin_yaw * input.right) * speed * dt;
+        let dy = (sin_yaw * input.forward - cos_yaw * input.right) * speed * dt;
+        // À 30 images/s le sprint avance de 31 unités, plus que le rayon du corps.
+        // Si l'axe de la capsule passe le mur, le dégagement pousse du mauvais côté.
+        // Le dernier pas reste celui de la gravité et du contact final, plus bas.
+        // Une unité de marge pour l'arrondi des coordonnées loin de l'origine.
+        const STRIDE: f32 = BODY_RADIUS - 1.0;
+        let distance2 = dx * dx + dy * dy;
+        if distance2 >= STRIDE * STRIDE && solid.body_count() != 0 {
+            // Borner le travail si un plugin donne une vitesse démesurée.
+            // Le sprint ordinaire prend au plus six pas en 100 ms.
+            let extra = (distance2.sqrt() / STRIDE).min(63.0) as u32;
+            let stride = [dx, dy].map(|d| d / (extra + 1) as f32);
+            for i in 1..=extra {
+                let [x, y, z] = self.feet;
+                let at = [x + stride[0] * i as f32, y + stride[1] * i as f32, z];
+                let held = solid.resolve(at, BODY_RADIUS, BODY_HEIGHT);
+                // Ne cumuler que les corrections. En terrain libre, le pas
+                // entier reste exact, même très loin de l'origine du monde.
+                for axis in 0..3 {
+                    self.feet[axis] += held.position[axis] - at[axis];
+                }
+            }
+        }
+        self.feet[0] += dx;
+        self.feet[1] += dy;
+        self.fly(solid, dt, distance2 > 0.0);
 
         match ground {
             Ground::Void => {
@@ -546,6 +575,68 @@ mod tests {
             player.feet[0]
         );
         assert!(player.feet[0] > 200.0, "et l'arrêt doit se faire contre lui, pas avant");
+    }
+
+    fn door_at(solid: &mut CollisionWorld, x: f32) {
+        let door = [[0., -256., 0.], [0., 256., 0.], [0., 0., 256.]];
+        let shape = solid.add_shape(&door, &[[0, 1, 2]]).unwrap();
+        solid.place(shape, [x, 0., 0.], IDENTITY, 1.);
+    }
+
+    #[test]
+    fn a_long_stride_slides_up_the_ramp_without_crossing_the_door() {
+        let movement = Movement::default();
+        let mut solid = CollisionWorld::default();
+        // Porte à x = 64 et rampe à z = 64 + y/4. Le joueur glisse le long de la porte.
+        door_at(&mut solid, 64.);
+        let ramp = [[-512., -256., 0.], [512., -256., 0.], [0., 512., 192.]];
+        let shape = solid.add_shape(&ramp, &[[0, 1, 2]]).unwrap();
+        solid.place(shape, [0.; 3], IDENTITY, 1.);
+        for sign in [1., -1.] {
+            for (dt, sprint, shove) in [
+                (1. / 30., true, false), (0.1, false, false), (0.1, true, false),
+                (DT, true, false), (DT, true, true),
+            ] {
+                let start = 64. - sign * BODY_RADIUS;
+                let mut player = Player::new([start, 0., 64.], Mode::FirstPerson);
+                player.settle(&solid);
+                if shove {
+                    player.throw([sign * 360., 0., 0.]);
+                }
+                let input = Input { forward: sign * 0.8, right: -0.6, sprint, ..Input::default() };
+                player.step(Ground::Solid, &solid, 0., input, &movement, dt);
+                let [x, y, z] = player.feet;
+                assert!((x - start).abs() < 0.01, "porte franchie de {start} à {x} en {dt} s");
+                let speed = movement.run * if sprint { SPRINT_MULT } else { 1. };
+                assert!((y - 0.6 * speed * dt).abs() < 0.01, "glissement perdu : {y}");
+                assert!(player.on_ground && player.vertical_speed == 0.);
+                assert!((64.0..65.0).contains(&(z - 0.25 * y)), "pieds hors de la pente : {z}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shorter_stride_can_round_to_the_door_plane() {
+        let (mut player, movement, mut solid) = walker(0.);
+        door_at(&mut solid, 250_000.);
+        let start = 250_000. - BODY_RADIUS;
+        player.feet[0] = start;
+        let dt = 0.018935;
+        let distance = movement.run * SPRINT_MULT * dt;
+        assert!(distance < BODY_RADIUS && start + distance == 250_000.);
+        let input = Input { forward: 1., sprint: true, ..Input::default() };
+        player.step(Ground::Terrain(0.), &solid, 0., input, &movement, dt);
+        assert_eq!(player.feet[0], start);
+    }
+
+    #[test]
+    fn distant_scenery_does_not_change_the_end_of_a_sprint() {
+        let (mut player, movement, mut solid) = walker(0.);
+        player.feet[0] = 250_000.;
+        door_at(&mut solid, 0.);
+        let input = Input { forward: 1., sprint: true, ..Input::default() };
+        player.step(Ground::Terrain(0.), &solid, 0., input, &movement, 0.1);
+        assert_eq!(player.feet[0], 250_000. + movement.run * SPRINT_MULT * 0.1);
     }
 
     /// Un plancher au-dessus du terrain porte le personnage : la chute s'y arrête, et il peut y
