@@ -153,6 +153,8 @@ impl App {
             Context::TradeAmount
         } else if self.menu.barter.is_some() || self.menu.exchange.is_some() {
             Context::Trade
+        } else if self.menu.screen == Screen::Playing && self.menu.wheel.is_some() {
+            Context::Companion
         } else if self.menu.screen == Screen::Playing && self.menu.bench.as_ref().is_some_and(|b| b.choosing_quantity()) {
             Context::RecipeAmount
         } else if self.menu.screen != Screen::Playing || self.talk_menu_open() || !self.world_loaded {
@@ -223,6 +225,12 @@ impl App {
         let vigor = context == Context::Creation && self.menu.screen == Screen::Playing
             && self.vigor.is_some() && self.mirror.is_none() && self.levelup.is_none() && self.choice.is_none();
         frame.key = frame.key.or(self.pad.input.vigor_page(vigor, sample));
+        // Désigner avant de valider, y compris si les deux gestes arrivent ensemble.
+        if context == Context::Companion && let Some(wheel) = &mut self.menu.wheel
+            && wheel.point_stick(&mut frame.wheel, self.pad.frame.wheel)
+        {
+            self.audio.play_interface("uimenufocus");
+        }
         let was_firing = self.pad.firing();
         self.pad.frame = frame;
         if context != Context::World {

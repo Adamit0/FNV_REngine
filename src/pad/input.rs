@@ -41,6 +41,7 @@ pub(super) enum Context {
     // La répétition d'une direction dans la liste ne doit pas modifier la quantité.
     TradeAmount,
     RecipeAmount,
+    Companion,
     Casino,
     Pipboy,
     Options,
@@ -52,6 +53,7 @@ pub(super) struct Frame {
     pub movement: [f32; 2],
     pub look: [f32; 2],
     pub pan: [f32; 2],
+    pub wheel: [f32; 2],
     pub jump: bool,
     pub descend: bool,
     pub run: bool,
@@ -141,7 +143,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, Home),
         ],
         Options => &[(B | START, Escape), (A, Enter), (X, KeyR)],
-        Menu | RecipeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
+        Menu | RecipeAmount | Companion => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
     };
     bindings.iter().find_map(|&(mask, key)| (pressed & mask != 0).then_some(key))
 }
@@ -318,6 +320,21 @@ impl Input {
                     frame.pan = right.map(|v| -v * 450. * dt);
                 }
                 let dir = arrow(held, left);
+                if context == Context::Companion {
+                    // Une direction nouvelle déplace le choix sans valider le précédent.
+                    // Après une suspension, attendre aussi le repos du stick droit.
+                    let turning = pressed & (X | UP | DOWN | LEFT | RIGHT) != 0 || dir.is_some() && dir != self.direction;
+                    if frame.key == Some(KeyCode::Enter) && (self.wait[1] || turning) {
+                        frame.key = None;
+                    }
+                    // Les flèches et le stick gauche gardent le défilement d'une part
+                    // à l'autre. Leur laisser la main jusqu'au repos du stick droit.
+                    if dir.is_some() || held & X != 0 {
+                        self.wait[1] = true;
+                    } else if frame.key != Some(KeyCode::Escape) {
+                        frame.wheel = right;
+                    }
+                }
                 self.delay -= dt;
                 if dir != self.direction || self.delay <= 0. {
                     frame.key = frame.key.or(dir);
@@ -820,6 +837,33 @@ mod tests {
         app.menu.ask = None;
         assert!(app.menu.toggle_trials());
         assert_eq!(app.pad_note_key(y), Delete);
+    }
+
+    #[test]
+    fn the_wheel_waits_for_neutral_and_keeps_both_navigation_methods_separate() {
+        let mut input = Input::default();
+        let mut push = |buttons, x| input.step(
+            Sample { buttons, axes: [0, 0, x, 0, 0, 0] }, Companion, Gamepad::default(), 0.05,
+        );
+        let held = push(A, 32767);
+        assert_eq!((held.key, held.wheel), (None, [0.; 2]));
+        push(0, 32767);
+        assert_eq!(push(A, 32767).key, None);
+        assert_eq!(push(0, 0).wheel, [0.; 2]);
+        assert_eq!(push(0, 4000).wheel, [0.; 2]);
+        // La roue reçoit maintenant la position continue jusqu'à la zone morte.
+        let soft = push(0, 8000).wheel;
+        assert!(soft[0] > 0. && soft[0] < 0.15 && soft[1] == 0.);
+        let confirm = push(A, 32767);
+        assert_eq!((confirm.key, confirm.wheel), (Some(Enter), [1., 0.]));
+        let dpad = push(LEFT, 32767);
+        assert_eq!((dpad.key, dpad.wheel), (Some(ArrowLeft), [0.; 2]));
+        assert_eq!(push(0, 32767).wheel, [0.; 2]);
+        assert_eq!(push(A | RIGHT, 32767).key, Some(ArrowRight));
+        push(RIGHT, 0);
+        assert_eq!(push(A | RIGHT, 0).key, Some(Enter));
+        push(0, 0);
+        assert_eq!(push(B, 32767).key, Some(Escape));
     }
 
     #[test]
