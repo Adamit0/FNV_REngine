@@ -2112,21 +2112,32 @@ impl EsmContents {
             Place::Reference(form) => Some(form),
             _ => None,
         });
-        let named: HashSet<u32> = self.forms_by_name.values().copied().chain(goals).collect();
-        let mut linked: HashSet<u32> = HashSet::new();
+        let mut wanted: HashSet<u32> = self.forms_by_name.values().copied().chain(goals).collect();
         let outside = self.references.iter().chain(&self.actor_refs).filter(|r| r.worldspace == main);
         let all = || {
             let inside = self.interiors.iter();
             let inside = inside.flat_map(|(&place, c)| c.references.iter().chain(&c.actors).map(move |r| (place, r)));
             outside.clone().map(|r| (0, r)).chain(inside)
         };
-        linked.extend(all().map(|(_, r)| r.linked));
-        // Où mène chaque lieu de la carte.
-        linked.extend(self.markers.iter().map(|m| m.arrival));
-        let links = all().filter(|(_, r)| r.linked != 0).map(|(_, r)| (r.form_id, r.linked)).collect();
+        // Réunir les cibles au relevé des liens pour ne chercher chaque
+        // placement qu'une fois. Zéro est de loin la valeur la plus courante.
+        let mut links = HashMap::new();
+        let mut unlinked = false;
+        for (_, r) in all() {
+            if r.linked == 0 {
+                unlinked = true;
+            } else {
+                wanted.insert(r.linked);
+                links.insert(r.form_id, r.linked);
+            }
+        }
+        if unlinked {
+            wanted.insert(0);
+        }
+        wanted.extend(self.markers.iter().map(|m| m.arrival));
         let mut places = HashMap::new();
         for (place, r) in all() {
-            if named.contains(&r.form_id) || linked.contains(&r.form_id) {
+            if wanted.contains(&r.form_id) {
                 places.insert(r.form_id, Standing { place, position: r.position, yaw: r.rotation[2] });
             }
         }
@@ -5810,6 +5821,21 @@ mod tests {
         assert_eq!(ids(&esm.actor_refs), [11, 31]);
         assert_eq!(ids(&esm.interiors[&other].references), [20, 40]);
         assert_eq!(ids(&esm.interiors[&other].actors), [21, 41]);
+    }
+
+    #[test]
+    fn positions_keep_all_link_targets_inside_the_open_worlds() {
+        let mut esm = EsmContents::default();
+        let at = |form_id, linked, worldspace| Reference { form_id, linked, worldspace, ..Default::default() };
+        esm.references = vec![at(1, 2, 5), at(1, 3, 5), at(2, 0, 5), at(4, 0, 5), at(7, 4, 8), at(0, 0, 5)];
+        esm.interiors.insert(6, Interior { open: true, references: vec![at(3, 0, 6)], ..Default::default() });
+        esm.plan_moves(5, &|_| true);
+        assert_eq!(esm.links.len(), 1);
+        assert_eq!(esm.links[&1], 3);
+        assert_eq!(esm.places[&2].place, 0);
+        assert_eq!(esm.places[&3].place, 6);
+        assert_eq!(esm.places[&0].place, 0);
+        assert!(!esm.places.contains_key(&4));
     }
 
     #[test]
