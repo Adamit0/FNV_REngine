@@ -146,7 +146,9 @@ impl CollisionWorld {
     pub fn place(&mut self, shape: usize, position: [f32; 3], rotation: [[f32; 3]; 3], scale: f32) -> u32 {
         let Some(source) = self.shapes.get(shape) else { return u32::MAX };
         let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
-        let radius = source.radius * scale.abs();
+        // La racine puis la mise à l'échelle peuvent arrondir le rayon vers
+        // le bas. Garder les coins dans la sphère, seuls les triangles tranchent.
+        let radius = source.radius * scale.abs() * (1.0 + 2.0 * f32::EPSILON);
         let index = self.bodies.len() as u32;
         self.revision += 1;
         self.bodies.push(Body { shape, position, rotation, scale, radius, absent: false });
@@ -851,6 +853,27 @@ mod tests {
     }
 
     /// Une coque vide — la végétation du jeu — ne doit pas même occuper une place.
+    #[test]
+    fn the_bounding_sphere_keeps_the_corners_of_a_square_wall() {
+        let wall = [[0., -32., -32.], [0., 32., -32.], [0., 32., 32.], [0., -32., 32.]];
+        let dir = [1., 0., 0.];
+        for scale in [0.5, 1., 2.] {
+            let mut world = CollisionWorld::default();
+            let shape = world.add_shape(&wall, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+            let body = world.place(shape, [128., 0., 0.], IDENTITY, scale);
+            let edge = 32. * scale;
+            for y in [-edge, edge] {
+                for z in [-edge, edge] {
+                    let from = [0., y, z];
+                    assert_eq!(world.ray_body(body, from, dir, 128.), Some(128.));
+                    assert_eq!(world.ray(from, dir, 128.), Some(128.));
+                    assert_eq!(world.ray(from, dir, 128f32.next_down()), None);
+                    assert_eq!(world.ray([0., y, z * 1.01], dir, 128.), None);
+                }
+            }
+        }
+    }
+
     #[test]
     fn vegetation_registers_no_shape() {
         let mut world = CollisionWorld::default();
