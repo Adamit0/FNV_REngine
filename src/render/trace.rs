@@ -569,7 +569,7 @@ impl Renderer {
             let first = &group.instances[chosen[0] as usize];
             let [vertices, indices] = group.vertex_buffer.pages_with(&group.index_buffer);
             let [diffuse, glow] = self.textures.views_of(&group.texture);
-            let command = group.command(0..1, false);
+            let command = group.command(0..1, super::meshes::Detail::Whole);
             let piece = pieces.len() as u32;
             pieces.push(PieceRaw {
                 sphere: center(group),
@@ -629,7 +629,7 @@ impl Renderer {
                 .map(|(&index, size)| {
                     let group = &self.groups[index];
                     let [vertices, indices] = group.vertex_buffer.pages_with(&group.index_buffer);
-                    let command = group.command(0..1, false);
+                    let command = group.command(0..1, super::meshes::Detail::Whole);
                     build(group.tree.as_ref().expect("créé plus haut"), size, vertices, command.base_vertex as u32, indices, command.first_index)
                 })
                 .collect();

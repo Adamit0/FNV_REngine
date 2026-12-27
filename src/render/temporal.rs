@@ -432,6 +432,7 @@ impl Renderer {
     /// la taille de sortie, avant réduction.
     pub(super) fn begin_phase(&mut self, output: (u32, u32), fresh_start: bool) {
         let size = self.scale.size(output.0, output.1);
+        self.height_drawn = size.1;
         let (here, camera) = (self.here, &self.camera);
         let temporal = &mut self.temporal;
         if !temporal.enabled {

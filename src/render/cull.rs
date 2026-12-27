@@ -19,6 +19,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use super::*;
+use super::meshes::Detail;
 
 /// Une commande de dessin, dans la forme que lit la carte.
 #[repr(C)]
@@ -56,11 +57,15 @@ struct Batch {
     pipeline: usize,
     /// Un lot quelconque du paquet : il en donne la texture et les pages.
     group: usize,
+    detail: Detail,
     commands: Range<u32>,
 }
 
 /// Ce qui distingue deux paquets : le pipeline, la texture si elle compte, les deux pages.
 type Key = (usize, usize, (usize, usize));
+
+/// Une commande, le lot qu'elle dessine et la version qu'elle en prend.
+type Item = (Key, (usize, Detail), Command);
 
 /// Les dessins d'une image, écrits d'avance.
 #[derive(Default)]
@@ -73,7 +78,7 @@ struct Plan {
     laid: Vec<Batch>,
     /// Les cascades entières, puis les mêmes sans ce que les rayons ombrent.
     shadows: [Vec<Batch>; 2 * shadow::CASCADES],
-    loose: Vec<(Key, usize, Command)>,
+    loose: Vec<Item>,
 }
 
 impl Plan {
@@ -88,15 +93,15 @@ impl Plan {
 }
 
 /// Range à la suite les commandes qui partagent la même clé. Leur ordre est celui de l'itérateur.
-fn gather(commands: &mut Vec<Command>, items: impl Iterator<Item = (Key, usize, Command)>) -> Vec<Batch> {
+fn gather(commands: &mut Vec<Command>, items: impl Iterator<Item = Item>) -> Vec<Batch> {
     let mut batches: Vec<Batch> = Vec::new();
     let mut last = None;
-    for (key, group, command) in items {
+    for (key, (group, detail), command) in items {
         let at = commands.len() as u32;
         commands.push(command);
         match batches.last_mut().filter(|_| last == Some(key)) {
             Some(batch) => batch.commands.end = at + 1,
-            None => batches.push(Batch { pipeline: key.0, group, commands: at..at + 1 }),
+            None => batches.push(Batch { pipeline: key.0, group, detail, commands: at..at + 1 }),
         }
         last = Some(key);
     }
@@ -413,8 +418,10 @@ impl Renderer {
                     continue;
                 }
                 let texture = if group.alpha_tested { Arc::as_ptr(&group.texture) as usize } else { 0 };
-                let key = (usize::from(group.alpha_tested), texture, group.pages(false));
-                plan.loose.push((key, index, group.command(group.ranges[1 + slot].clone(), false)));
+                for (detail, span) in group.spans(1 + slot, group.ranges[1 + slot].clone()) {
+                    let key = (usize::from(group.alpha_tested), texture, group.pages(detail));
+                    plan.loose.push((key, (index, detail), group.command(span, detail)));
+                }
             }
             // La profondeur gardée est la plus proche, dans quelque ordre qu'on dessine.
             plan.loose.sort_unstable_by_key(|&(key, ..)| key);
@@ -463,44 +470,49 @@ impl Renderer {
             let texture = Arc::as_ptr(&group.texture) as usize;
             let solid = group.layer == Layer::Solid && group.blend == BlendMode::Opaque && group.particles.is_none();
             let laid = solid && group.leaves.is_some() && self.cull.indirect && self.worth_laying(group, range.clone());
-            let pages = group.pages(laid);
-            if solid && !group.alpha_tested && !self.soil.replaces(group) {
-                let whole = |at: u32| {
-                    let instance = &self.visible_scratch[at as usize];
-                    instance.lod_fade == 1.0 && instance.alpha_threshold <= 0.0 && instance.flags & shaders::MATERIAL_BORDER == 0
-                };
-                let mut start = range.start;
-                for at in range.clone() {
-                    if at + 1 < range.end && whole(at + 1) == whole(at) {
-                        continue;
-                    }
-                    if whole(at) {
-                        plan.loose.push(((usize::from(group.two_sided), 0, pages), index, group.command(start..at + 1, false)));
-                    }
-                    start = at + 1;
-                }
-            }
-
+            let ahead = solid && !group.alpha_tested && !self.soil.replaces(group);
             let pipeline = match laid {
                 true => PIPELINE_COUNT + usize::from(group.two_sided),
                 false => pipeline_index(group.blend, group.two_sided, group.layer.writes_depth()),
             };
             let [low, high] = group.bounds;
             let bounded = group.fabric.is_none() && group.particles.is_none() && low[0] <= high[0];
-            for first in range.clone().step_by(PACK as usize) {
-                let last = (first + PACK).min(range.end);
-                let item = ((pipeline, texture, pages), index, group.command(first..last, laid));
-                let job = Job {
-                    center: std::array::from_fn(|a| (low[a] + high[a]) * 0.5),
-                    first,
-                    half: std::array::from_fn(|a| (high[a] - low[a]) * 0.5),
-                    count: last - first,
-                    command: 0,
-                    always: u32::from(!bounded),
-                    backwards: u32::from(laid),
-                    pad: 0,
-                };
-                if laid { &mut leaves } else { &mut main }.push((item, job));
+            let whole = |at: u32| {
+                let instance = &self.visible_scratch[at as usize];
+                instance.lod_fade == 1.0 && instance.alpha_threshold <= 0.0 && instance.flags & shaders::MATERIAL_BORDER == 0
+            };
+            // Vu d'assez près pour qu'on pose sa profondeur d'avance, un feuillage se montre entier.
+            let close = laid.then(|| (Detail::Backwards, range.clone()));
+            let spans = (!laid).then(|| group.spans(0, range)).into_iter().flatten();
+            for (detail, span) in close.into_iter().chain(spans) {
+                let pages = group.pages(detail);
+                if ahead {
+                    let mut start = span.start;
+                    for at in span.clone() {
+                        if at + 1 < span.end && whole(at + 1) == whole(at) {
+                            continue;
+                        }
+                        if whole(at) {
+                            plan.loose.push(((usize::from(group.two_sided), 0, pages), (index, detail), group.command(start..at + 1, detail)));
+                        }
+                        start = at + 1;
+                    }
+                }
+                for first in span.clone().step_by(PACK as usize) {
+                    let last = (first + PACK).min(span.end);
+                    let item = ((pipeline, texture, pages), (index, detail), group.command(first..last, detail));
+                    let job = Job {
+                        center: std::array::from_fn(|a| (low[a] + high[a]) * 0.5),
+                        first,
+                        half: std::array::from_fn(|a| (high[a] - low[a]) * 0.5),
+                        count: last - first,
+                        command: 0,
+                        always: u32::from(!bounded),
+                        backwards: u32::from(laid),
+                        pad: 0,
+                    };
+                    if laid { &mut leaves } else { &mut main }.push((item, job));
+                }
             }
         }
         plan.loose.sort_unstable_by_key(|&(key, ..)| key);
@@ -546,7 +558,7 @@ impl Renderer {
         }
         let mut pass = self.begin_depth(encoder, &targets.depth, wgpu::LoadOp::Clear(1.0));
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.ahead, false, |which| (&self.cull.ahead[which], None));
+        stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.ahead, |which| (&self.cull.ahead[which], None));
         drop(pass);
 
         if self.sieves() {
@@ -557,7 +569,7 @@ impl Renderer {
         if !self.cull.plan.laid.is_empty() {
             let mut pass = self.begin_depth(encoder, &targets.depth, wgpu::LoadOp::Load);
             pass.set_vertex_buffer(1, self.kept().slice(..));
-            stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.laid, true, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], Some(1)));
+            stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.laid, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], Some(1)));
             drop(pass);
         }
         true
@@ -632,7 +644,7 @@ impl Renderer {
                 pass.set_bind_group(trace::SCENE_SLOT, rays, &[]);
             }
         }
-        stats.draw_calls += self.draw_batches(pass, &self.cull.plan.main, true, pipeline);
+        stats.draw_calls += self.draw_batches(pass, &self.cull.plan.main, pipeline);
         for batch in &self.cull.plan.main {
             let commands = &self.cull.plan.commands[batch.commands.start as usize..batch.commands.end as usize];
             stats.triangles += commands.iter().map(|c| c.indices / 3 * c.instances).sum::<u32>();
@@ -644,7 +656,7 @@ impl Renderer {
     /// reçoit en autant d'appels qu'ils occupent de pages.
     pub(super) fn draw_shadows<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, slot: usize) -> u32 {
         let pipelines = [&self.shadows.opaque, &self.shadows.cutout];
-        self.draw_batches(pass, &self.cull.plan.shadows[slot], false, |which| (pipelines[which], (which == 1).then_some(1)))
+        self.draw_batches(pass, &self.cull.plan.shadows[slot], |which| (pipelines[which], (which == 1).then_some(1)))
     }
 
     /// `pipeline` donne celui d'un paquet, et la place de la texture s'il la lit.
@@ -652,10 +664,8 @@ impl Renderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         batches: &'a [Batch],
-        leaves: bool,
         pipeline: impl Fn(usize) -> (&'a wgpu::RenderPipeline, Option<u32>),
     ) -> u32 {
-        let leaves = |which: usize| leaves && which >= PIPELINE_COUNT;
         let mut bound = meshes::Bound::default();
         let (mut current, mut texture) = (usize::MAX, std::ptr::null());
         let mut calls = 0;
@@ -672,7 +682,7 @@ impl Renderer {
                 pass.set_bind_group(slot, group.texture.as_ref(), &[]);
                 texture = Arc::as_ptr(&group.texture);
             }
-            group.bind(pass, &mut bound, leaves(batch.pipeline));
+            group.bind(pass, &mut bound, batch.detail);
             calls += self.cull.run(pass, &batch.commands);
         }
         calls

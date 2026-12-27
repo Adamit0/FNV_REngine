@@ -167,10 +167,14 @@ impl Highlight {
             }
             pass.set_vertex_buffer(0, group.vertex_buffer.slice());
             pass.set_vertex_buffer(2, buffer.slice(offset..));
-            pass.set_index_buffer(group.index_buffer.slice(), wgpu::IndexFormat::Uint32);
-            stats.draw_calls += 1;
-            stats.triangles += (group.num_indices / 3) * range.len() as u32;
-            pass.draw_indexed(0..group.num_indices, 0, range);
+            // La même version que l'image : le contour se pose à profondeur égale.
+            for (detail, span) in group.spans(0, range) {
+                let (indices, count) = group.indices(detail);
+                pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
+                stats.draw_calls += 1;
+                stats.triangles += (count / 3) * span.len() as u32;
+                pass.draw_indexed(0..count, 0, span);
+            }
         }
     }
 }

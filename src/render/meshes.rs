@@ -145,21 +145,35 @@ pub(super) struct Bound<'a> {
     indices: Option<&'a wgpu::Buffer>,
 }
 
+/// Quelle liste de triangles d'un lot dessiner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Detail {
+    Whole,
+    /// Les mêmes à rebours, pour un feuillage posé d'avance.
+    Backwards,
+    /// Une version allégée, de la plus fidèle à la plus grossière. Voir [`super::coarse`].
+    Slim(usize),
+}
+
 impl DrawGroup {
     pub(super) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, instances: std::ops::Range<u32>) {
-        self.bind(pass, bound, false);
-        let command = self.command(instances.clone(), false);
+        self.bind(pass, bound, Detail::Whole);
+        let command = self.command(instances.clone(), Detail::Whole);
         pass.draw_indexed(command.first_index..command.first_index + command.indices, command.base_vertex, instances);
     }
 
-    /// Les triangles du lot, ou les mêmes à rebours pour un feuillage posé d'avance.
-    fn indices(&self, leaves: bool) -> &Piece {
-        self.leaves.as_ref().filter(|_| leaves).unwrap_or(&self.index_buffer)
+    /// Les triangles à dessiner, et leur nombre d'indices.
+    pub(super) fn indices(&self, detail: Detail) -> (&Piece, u32) {
+        match detail {
+            Detail::Whole => (&self.index_buffer, self.num_indices),
+            Detail::Backwards => (self.leaves.as_ref().unwrap_or(&self.index_buffer), self.num_indices),
+            Detail::Slim(version) => self.coarse.levels.get(version).map_or((&self.index_buffer, self.num_indices), |(piece, count)| (piece, *count)),
+        }
     }
 
     /// Lie les pages du lot, si elles ne le sont pas déjà.
-    pub(super) fn bind<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, leaves: bool) {
-        let (vertices, indices): (&'a wgpu::Buffer, &'a wgpu::Buffer) = (&self.vertex_buffer.page, &self.indices(leaves).page);
+    pub(super) fn bind<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut Bound<'a>, detail: Detail) {
+        let (vertices, indices): (&'a wgpu::Buffer, &'a wgpu::Buffer) = (&self.vertex_buffer.page, &self.indices(detail).0.page);
         if !bound.vertices.is_some_and(|old| std::ptr::eq(old, vertices)) {
             pass.set_vertex_buffer(0, vertices.slice(..));
             bound.vertices = Some(vertices);
@@ -170,18 +184,19 @@ impl DrawGroup {
         }
     }
 
-    pub(super) fn command(&self, instances: std::ops::Range<u32>, leaves: bool) -> Command {
+    pub(super) fn command(&self, instances: std::ops::Range<u32>, detail: Detail) -> Command {
+        let (indices, count) = self.indices(detail);
         Command {
-            indices: self.num_indices,
+            indices: count,
             instances: instances.len() as u32,
-            first_index: (self.indices(leaves).start / 4) as u32,
+            first_index: (indices.start / 4) as u32,
             base_vertex: (self.vertex_buffer.start / STRIDE) as i32,
             first_instance: instances.start,
         }
     }
 
     /// Ce qui dit que deux lots partagent leurs deux pages.
-    pub(super) fn pages(&self, leaves: bool) -> (usize, usize) {
-        (Arc::as_ptr(&self.vertex_buffer.page) as usize, Arc::as_ptr(&self.indices(leaves).page) as usize)
+    pub(super) fn pages(&self, detail: Detail) -> (usize, usize) {
+        (Arc::as_ptr(&self.vertex_buffer.page) as usize, Arc::as_ptr(&self.indices(detail).0.page) as usize)
     }
 }

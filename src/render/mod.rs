@@ -1,6 +1,7 @@
 //! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
 
 pub mod camera;
+mod coarse;
 pub mod effects;
 mod air;
 mod bounce;
@@ -444,6 +445,8 @@ struct DrawGroup {
     bounds: [[f32; 3]; 2],
     /// Les triangles d'un feuillage, à rebours. Voir [`Renderer::plan_draws`].
     leaves: Option<meshes::Piece>,
+    /// Les versions allégées du modèle. Voir [`coarse`].
+    coarse: coarse::Coarse,
     two_sided: bool,
     /// La forme de modèle dont vient la géométrie, pour la relire à une autre finesse.
     origin: Option<quality::Origin>,
@@ -477,6 +480,8 @@ struct DrawGroup {
     /// celle du champ de la caméra en tête, puis une par cascade d'ombre. Elles se suivent, si
     /// bien qu'un unique téléversement les porte toutes.
     ranges: [std::ops::Range<u32>; 1 + shadow::CASCADES],
+    /// Où commencent, dans chaque plage, les instances de chaque version allégée.
+    cuts: [[u32; coarse::LEVELS]; 1 + shadow::CASCADES],
     /// Les triangles d'une vitre de façade, dans le repère du modèle. `None` pour tout le reste.
     glass: Option<Box<[windows::Triangle]>>,
     /// En tête de la première plage, les vitres et panneaux qui montrent un autre lieu.
@@ -695,6 +700,7 @@ impl DrawGroup {
             eye_point: None,
             bounds: [[0.0; 3]; 2],
             leaves: None,
+            coarse: Default::default(),
             origin: None,
             two_sided: false,
             instances: vec![shaders::identity_instance(0.0, 0)],
@@ -706,6 +712,7 @@ impl DrawGroup {
             muted: false,
             cast: None,
             ranges: std::array::from_fn(|_| 0..0),
+            cuts: Default::default(),
             glass: None,
             panes: 0..0,
             particles: None,
@@ -1672,6 +1679,10 @@ pub struct Renderer {
     /// La géométrie de tous les lots qui ne se déforment pas.
     meshes: meshes::Meshes,
     ground_patterns: Vec<indices::Pattern<meshes::Piece>>,
+    /// Qui allège les modèles pendant la partie. Voir [`coarse`].
+    workshop: coarse::Workshop,
+    /// Hauteur de l'image rendue, avant agrandissement.
+    height_drawn: u32,
     /// Le lieu où se tient le joueur : seuls les lots qui en font partie sont dessinés.
     ///
     /// Les 388 cellules closes du jeu partagent un repère et s'y chevauchent — il ne s'agit donc
@@ -1708,6 +1719,9 @@ pub struct Renderer {
     /// Un tampon par cascade, réutilisé d'un lot à l'autre : il permet de ne changer de repère
     /// qu'une fois par instance au lieu d'une fois par cascade. Voir `cull_and_upload_instances`.
     shadow_scratch: [Vec<InstanceRaw>; shadow::CASCADES],
+    /// Les instances du lot en cours qui se dessinent allégées, par version.
+    slim_scratch: [Vec<InstanceRaw>; coarse::LEVELS],
+    slim_shadows: [[Vec<InstanceRaw>; coarse::LEVELS]; shadow::CASCADES],
 
     /// Les cartes d'ombre, et le cadrage de l'image en cours. `None` quand aucun astre n'est
     /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
@@ -2320,6 +2334,8 @@ impl Renderer {
             beat: 0,
             meshes: meshes::Meshes::new(more),
             ground_patterns: Vec::new(),
+            workshop: Default::default(),
+            height_drawn: 0,
             here: 0,
             mobile: Vec::new(),
             cast: Vec::new(),
@@ -2334,6 +2350,8 @@ impl Renderer {
             drawn_groups: std::array::from_fn(|_| Vec::new()),
             animated: Vec::new(),
             shadow_scratch: std::array::from_fn(|_| Vec::new()),
+            slim_scratch: Default::default(),
+            slim_shadows: Default::default(),
             shadows,
             shadow_frame: None,
             requested_shadows: SHADOW_RESOLUTION,
@@ -2866,6 +2884,8 @@ impl Renderer {
         self.first_reach.clear();
         self.visited.clear();
         self.meshes.clear();
+        // Les fils abandonnent ce qui leur restait à alléger.
+        self.workshop = Default::default();
         self.animated.clear();
         self.rocks.clear();
         self.soil.clear();
@@ -2995,10 +3015,13 @@ impl Renderer {
         let leaves = (upload.layer == Layer::Solid && instances[0].alpha_threshold > 0.0)
             .then(|| self.meshes.indices(&self.device, &self.queue, &cull::backwards(&upload.indices)));
         let mut create = |indices: &[u32]| self.meshes.indices(&self.device, &self.queue, indices);
-        let index_buffer = if upload.layer == Layer::Solid && instances[0].flags & shaders::MATERIAL_GROUND != 0 {
-            indices::ground_buffer(&mut self.ground_patterns, upload.indices, create).as_ref().clone()
+        let (index_buffer, coarse) = if upload.layer == Layer::Solid && instances[0].flags & shaders::MATERIAL_GROUND != 0 {
+            (indices::ground_buffer(&mut self.ground_patterns, upload.indices, create).as_ref().clone(), Default::default())
         } else {
-            create(&upload.indices)
+            let index_buffer = create(&upload.indices);
+            let slims = upload.layer == Layer::Solid && upload.blend == BlendMode::Opaque && !has_particles && fabric.is_none();
+            let coarse = if slims { self.workshop.order(vertices, upload.indices) } else { Default::default() };
+            (index_buffer, coarse)
         };
 
         // Après le regroupement, qui réordonne les instances : les matrices d'origine doivent
@@ -3038,6 +3061,7 @@ impl Renderer {
             eye_point: None,
             bounds,
             leaves,
+            coarse,
             origin: None,
             two_sided: upload.two_sided,
             instances,
@@ -3049,6 +3073,7 @@ impl Renderer {
             muted: false,
             cast: None,
             ranges: std::array::from_fn(|_| 0..0),
+            cuts: Default::default(),
             glass: None,
             panes: 0..0,
             particles: upload.particles,
@@ -3767,8 +3792,10 @@ impl Renderer {
         self.groups.len()
     }
 
+    /// Attend ce que des fils préparent encore, pour qu'une capture n'en dépende pas.
     pub fn settle_textures(&mut self) {
         self.update_textures(true);
+        self.slim_down(true);
     }
 
     fn update_textures(&mut self, wait: bool) {
@@ -3799,6 +3826,7 @@ impl Renderer {
     /// temps processeur par image.
     fn cull_and_upload_instances(&mut self, preview: bool) {
         self.meshes.seal();
+        self.slim_down(false);
         self.update_textures(false);
         self.trace_scene();
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
@@ -3831,7 +3859,7 @@ impl Renderer {
 
         let mut drawn = 0u32;
         let (here, shown) = (self.here, self.shown());
-        let lawn = self.lawn;
+        let (lawn, slack) = (self.lawn, self.slack());
         for visit in &self.visited {
             let index = visit.group as usize;
             let at_reach = &self.at_reach[visit.clusters.start as usize..visit.clusters.end as usize];
@@ -3851,6 +3879,7 @@ impl Renderer {
 
             eyes::update(lighting, dt, group.eye_point, &mut group.instances[..group.active], &group.instance_spheres);
 
+            let slims = !group.coarse.levels.is_empty();
             if self.culling_enabled {
                 // Borne supérieure de la distance acceptée : sur la carte entière, la très grande
                 // majorité des instances échouent ici. Ce test est un carré scalaire là où le
@@ -3885,6 +3914,7 @@ impl Renderer {
                     // et il remplace soixante-quatre tests par un `memcpy`.
                     if group.visible_from <= 0.0
                         && !group.grass
+                        && !slims
                         && distance + cluster.radius <= solid_until
                         && frusta.iter().any(|f| f.contains_sphere(cluster.center, cluster.radius))
                     {
@@ -3925,25 +3955,29 @@ impl Renderer {
                         // soustraction passe sous zéro, et la comparaison à `visible_from` écartait
                         // alors la cellule qu'on a sous les pieds. C'est ce qui faisait disparaître
                         // le sol et les gros objets quand on s'en approchait.
-                        if group.pieced {
-                            if let Some(lod_fade) = piece_fade(group.visible_from, squared.sqrt(), radius) {
-                                self.visible_scratch.push(InstanceRaw { lod_fade, ..group.instances[index] });
-                            }
-                            continue;
-                        }
                         let surface = (squared.sqrt() - radius).max(0.0);
-                        if surface < group.visible_from || surface > group.visible_to {
+                        let lod_fade = if group.pieced {
+                            let Some(fade) = piece_fade(group.visible_from, squared.sqrt(), radius) else { continue };
+                            fade
+                        } else if surface < group.visible_from || surface > group.visible_to {
                             continue;
-                        }
+                        } else {
+                            group.lod_fade(surface)
+                        };
 
-                        let mut instance = group.instances[index];
-                        instance.lod_fade = group.lod_fade(surface);
-                        self.visible_scratch.push(instance);
+                        let instance = InstanceRaw { lod_fade, ..group.instances[index] };
+                        let version = if slims { group.coarse.pick(&instance.model_matrix, surface * slack) } else { 0 };
+                        match version.checked_sub(1) {
+                            None => self.visible_scratch.push(instance),
+                            Some(slim) => self.slim_scratch[slim].push(instance),
+                        }
                     }
                 }
             } else {
                 self.visible_scratch.extend_from_slice(&group.instances[..group.active]);
             }
+
+            group.cuts[0] = coarse::append(&mut self.visible_scratch, &mut self.slim_scratch);
 
             // Des vitres d'une pièce, la poussière du dehors ne se voit pas : la passe suit l'œil d'ici.
             if let Some(cloud) = group.cloud {
@@ -4032,15 +4066,22 @@ impl Renderer {
                         if group.grass {
                             self.trail.bend(&mut instance, surface);
                         }
-                        self.shadow_scratch[slot].push(instance);
+                        // Une ombre n'a pas besoin d'être plus fine que sa carte, ni que l'objet à l'écran.
+                        let allowed = (surface * slack).max(cascade.texel * coarse::TEXELS);
+                        let version = if slims { group.coarse.pick(&instance.model_matrix, allowed) } else { 0 };
+                        match version.checked_sub(1) {
+                            None => self.shadow_scratch[slot].push(instance),
+                            Some(slim) => self.slim_shadows[slot][slim].push(instance),
+                        }
                     }
                 }
             }
             for (slot, list) in self.shadow_scratch.iter().enumerate() {
                 let start = self.visible_scratch.len() as u32;
                 self.visible_scratch.extend_from_slice(list);
+                group.cuts[1 + slot] = coarse::append(&mut self.visible_scratch, &mut self.slim_shadows[slot]);
                 group.ranges[1 + slot] = start..self.visible_scratch.len() as u32;
-                if !list.is_empty() {
+                if !group.ranges[1 + slot].is_empty() {
                     self.drawn_groups[1 + slot].push(index);
                 }
             }

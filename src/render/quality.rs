@@ -276,13 +276,14 @@ impl Renderer {
         let mut fresh = HashMap::new();
         let mut changed = false;
         let done = models.job.take(budget, |refined| {
-            for (part, near, vertices, indices) in refined.groups {
-                let (bounds, corners) = (super::lamps::bounds(&vertices), vertices.len() as u32);
-                let vertices = self.meshes.vertices(&self.device, &self.queue, &vertices);
+            for (part, near, shape, indices) in refined.groups {
+                let (bounds, corners) = (super::lamps::bounds(&shape), shape.len() as u32);
+                let vertices = self.meshes.vertices(&self.device, &self.queue, &shape);
                 let count = indices.len() as u32;
                 let leaves = super::cull::backwards(&indices);
-                let indices = self.meshes.indices(&self.device, &self.queue, &indices);
-                fresh.insert((refined.model as u32, part, near), (vertices, indices, count, corners, bounds, leaves));
+                let piece = self.meshes.indices(&self.device, &self.queue, &indices);
+                let coarse = self.workshop.order(shape, indices);
+                fresh.insert((refined.model as u32, part, near), (vertices, piece, count, corners, bounds, leaves, coarse));
             }
             if let Some(cast) = cast.as_deref_mut() {
                 changed |= cast.reshape(refined.model, refined.shapes);
@@ -309,10 +310,11 @@ impl Renderer {
                     }
                 }
                 if let Some(o) = group.origin
-                    && let Some((vertices, indices, count, corners, bounds, leaves)) = fresh.remove(&(o.model, o.part, o.near))
+                    && let Some((vertices, indices, count, corners, bounds, leaves, coarse)) = fresh.remove(&(o.model, o.part, o.near))
                 {
                     (group.vertex_buffer, group.index_buffer, group.num_indices, group.bounds) = (vertices, indices, count, bounds);
                     (group.num_vertices, group.tree) = (corners, None);
+                    group.coarse = coarse;
                     self.tracer.stale = true;
                     if group.leaves.is_some() {
                         group.leaves = Some(self.meshes.indices(&self.device, &self.queue, &leaves));
