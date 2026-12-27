@@ -37,10 +37,13 @@ impl Aura {
         if data[0] & NO_MEMBRANE != 0 {
             return None;
         }
-        let picture = picture.to_ascii_lowercase();
+        let picture = picture.trim_start_matches(['/', '\\']).replace('/', "\\").to_lowercase();
+        let name = picture.strip_prefix("data\\textures\\")
+            .or_else(|| picture.strip_prefix("textures\\"))
+            .unwrap_or(&picture);
         let at = |offset: usize| Some(f32_at(data, offset)).filter(|v| v.is_finite()).unwrap_or(0.0);
         Some(Self {
-            texture: if picture.starts_with("textures\\") { picture } else { format!("textures\\{picture}") },
+            texture: format!("textures\\{name}"),
             color: [data[16], data[17], data[18]],
             fade_in: at(20),
             full: at(24),
@@ -82,8 +85,20 @@ mod tests {
         for (offset, value) in [(20, 0.2f32), (24, 0.1), (28, 1.0), (32, remains), (44, -0.5), (84, 1.0)] {
             data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let picture = [picture.as_bytes(), &[0]].concat();
+        let (picture, _, errors) = encoding_rs::WINDOWS_1252.encode(picture);
+        assert!(!errors);
+        let picture = [&picture[..], &[0]].concat();
         [b"ICON", &(picture.len() as u16).to_le_bytes()[..], &picture, b"DATA", &308u16.to_le_bytes()[..], &data].concat()
+    }
+
+    #[test]
+    fn aura_paths_keep_one_texture_root_with_either_separator() {
+        for icon in [r"Textures/Effets\été.dds", r"Effets\ÉTÉ.DDS", r"\DaTa\TeXtUrEs/EFFETS/Été.DdS", "/TEXTURES/effets/été.dds"] {
+            let aura = Aura::parse(&record(0, icon, 1.0)).unwrap();
+            assert_eq!(aura.texture, r"textures\effets\été.dds", "{icon}");
+        }
+        let other = Aura::parse(&record(0, "Textures2/Sol.dds", 1.0)).unwrap();
+        assert_eq!(other.texture, r"textures\textures2\sol.dds");
     }
 
     #[test]
