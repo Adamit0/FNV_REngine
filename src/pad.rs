@@ -131,7 +131,7 @@ impl App {
     }
 
     fn pad_context(&self) -> Context {
-        if self.menu.options.active() {
+        let panel = if self.menu.options.active() {
             Context::Options
         } else if self.menu.vats.is_some() {
             Context::Vats
@@ -161,6 +161,13 @@ impl App {
             Context::World
         } else {
             Context::Wake
+        };
+        // Une direction tenue sur la carte ou dans une liste ne répond pas à la question.
+        match panel {
+            Context::Options if self.menu.options.question().is_some() => Context::TextureQuestion,
+            Context::Menu | Context::Pipboy if self.menu.ask.is_some() => Context::TravelQuestion,
+            Context::Trade if self.menu.barter.as_ref().is_some_and(|b| b.question().is_some()) => Context::TradeQuestion,
+            _ => panel,
         }
     }
 
@@ -250,7 +257,7 @@ impl App {
                         self.key_pressed(key, event_loop);
                     }
                 }
-                Context::Options => self.option_key(key, false),
+                Context::Options | Context::TextureQuestion => self.option_key(key, false),
                 Context::Casino => {
                     let key = self.table_button(key);
                     self.key_pressed(key, event_loop);

@@ -259,7 +259,7 @@ pub struct Options {
 }
 
 impl Options {
-    pub(super) fn question(&self) -> Option<&MessageView> {
+    pub(crate) fn question(&self) -> Option<&MessageView> {
         self.question.as_ref().map(|(_, view)| view)
     }
 

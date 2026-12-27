@@ -146,6 +146,15 @@ impl App {
             self.pad.test(options.controls.current.pad);
             return;
         }
+        // Une direction tenue dans la question ne doit plus régler la ligne en dessous.
+        if options.question().is_some() {
+            use KeyCode::*;
+            for (code, held) in &mut self.local_keys {
+                if matches!(code, ArrowUp | ArrowDown | ArrowLeft | ArrowRight | KeyW | KeyS | KeyA | KeyD) {
+                    *held = false;
+                }
+            }
+        }
         let previous = options.volumes.current;
         let mouse = options.controls.current;
         let display = options.display.current;
@@ -297,6 +306,7 @@ impl App {
 
     pub(crate) fn option_key(&mut self, code: KeyCode, repeat: bool) {
         let input = match code {
+            _ if repeat && self.menu.options.question().is_some() => return,
             KeyCode::ArrowUp | KeyCode::KeyW => Input::Move(-1),
             KeyCode::ArrowDown | KeyCode::KeyS => Input::Move(1),
             KeyCode::ArrowLeft | KeyCode::KeyA => Input::Adjust(-1),

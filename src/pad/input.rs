@@ -36,6 +36,9 @@ pub(super) enum Context {
     Vats,
     Lock,
     Name,
+    TextureQuestion,
+    TravelQuestion,
+    TradeQuestion,
     Creation,
     Trade,
     // La répétition d'une direction dans la liste ne doit pas modifier la quantité.
@@ -111,6 +114,10 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
     use Context::*;
     use KeyCode::*;
     let bindings: &[(u32, KeyCode)] = match context {
+        TextureQuestion => &[(B | START, Escape), (A, Enter)],
+        TravelQuestion => return action(Menu, pressed),
+        // Les épaules changent aussi de réponse, X valide comme A.
+        TradeQuestion => &[(B | START, Escape), (LB, PageUp), (RB, PageDown), (A, Enter), (X, KeyA)],
         World => &[
             (START, Escape),
             (B, Tab),
@@ -309,6 +316,15 @@ impl Input {
                 }
                 self.pin = left[0] != 0.;
                 frame.turn_lock = held & (A | RT) != 0;
+            }
+            Context::TextureQuestion | Context::TravelQuestion | Context::TradeQuestion => {
+                // Une réponse par appui ou par mouvement du stick depuis le centre.
+                let dir = arrow(pressed, left);
+                self.wait[0] |= dir.is_some();
+                // Si le choix et la validation arrivent ensemble, ne pas valider l'ancienne réponse.
+                if frame.key != Some(KeyCode::Escape) {
+                    frame.key = dir.or(frame.key);
+                }
             }
             _ => {
                 if context == Context::Casino {
@@ -660,6 +676,47 @@ mod tests {
     }
 
     #[test]
+    fn changing_a_texture_answer_and_confirming_together_only_moves_the_selection() {
+        let mut input = Input::default();
+        step(&mut input, TextureQuestion, 0, 0);
+        // « Oui » est sélectionné à l'ouverture. Bas et A ne doivent pas l'accepter.
+        assert_eq!(step(&mut input, TextureQuestion, DOWN | A, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, TextureQuestion, DOWN, 0).key, None);
+        assert_eq!(step(&mut input, TextureQuestion, DOWN | A, 0).key, Some(Enter));
+        step(&mut input, TextureQuestion, 0, 0);
+        assert_eq!(step(&mut input, TextureQuestion, UP | B, 0).key, Some(Escape));
+    }
+
+    #[test]
+    fn a_held_direction_cannot_cross_the_texture_question() {
+        let mut app = crate::App::new(crate::Options::default());
+        assert!(app.menu.options.open(crate::game::menu::options::Section::Audio));
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
+        app.menu.options.report("essai");
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, Some(ArrowLeft));
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, None);
+        }
+        assert_eq!(step(&mut input, app.pad_context(), LEFT | A, 0).key, Some(Enter));
+        app.option_key(Enter, false);
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
+        for _ in 0..7 {
+            assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, None);
+        }
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
+    }
+
+    #[test]
     fn holding_up_on_a_recipe_does_not_make_ten_extra_items() {
         use crate::formats::esm::{EsmContents, recipes::Recipe};
         use crate::game::craft::Bench;
@@ -730,6 +787,66 @@ mod tests {
         select_stack(&mut app);
         assert_eq!(app.menu.barter.as_ref().unwrap().deal.get(&2), Some(&30));
         assert!(!app.scene.machine.player().inventory.contains_key(&2));
+    }
+
+    #[test]
+    fn holding_down_in_a_trade_cannot_answer_the_cancellation_prompt() {
+        use crate::game::barter::{Barter, Rates};
+        let mut app = stack_menu();
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![(1, 2), (2, 1)], String::new(), 0, rates);
+        let stock = app.scene.machine.content(shop.chest, &shop.stock);
+        shop.refresh(&app.scene.contents, &Default::default(), stock, &[], 0xF, &|_, _| None);
+        app.menu.barter = Some(shop);
+        let mut input = Input::default();
+        for buttons in [0, A, 0, DOWN, DOWN | B].into_iter().chain([DOWN; 10]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.barter_key(key));
+            }
+        }
+        let shop = app.menu.barter.as_ref().unwrap();
+        assert_eq!(shop.deal.get(&1), Some(&1));
+        assert_eq!(shop.question().unwrap().selected, 0);
+        // Une nouvelle pression choisit « Non ». Au retour, elle ne déplace pas la liste.
+        for buttons in [0, DOWN, DOWN | A] {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.barter_key(key));
+            }
+        }
+        assert!(app.menu.barter.as_ref().unwrap().question().is_none());
+        for _ in 0..10 {
+            assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+    }
+
+    #[test]
+    fn choosing_no_and_confirming_together_never_accepts_travel_or_drops_a_deal() {
+        use crate::game::barter::{Barter, Rates};
+        use crate::game::talk::MessageView;
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.go_to(crate::Screen::Pipboy);
+        let buttons = vec!["Oui".into(), "Non".into()];
+        app.menu.ask = Some((1, MessageView { buttons, ..Default::default() }));
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | A, 0).key, Some(ArrowDown));
+
+        app.menu.go_to(crate::Screen::Playing);
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![], String::new(), 0, rates);
+        shop.deal.insert(1, 1);
+        shop.back(&app.game_data);
+        app.menu.barter = Some(shop);
+        for button in [A, X] {
+            for (direction, key) in [(DOWN, ArrowDown), (RB, PageDown)] {
+                step(&mut input, app.pad_context(), 0, 0);
+                assert_eq!(step(&mut input, app.pad_context(), direction | button, 0).key, Some(key));
+                assert_eq!(step(&mut input, app.pad_context(), direction | B, 0).key, Some(Escape));
+            }
+        }
     }
 
     #[test]
