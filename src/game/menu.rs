@@ -589,6 +589,8 @@ impl Menu {
     pub fn open_sub_tab(&mut self, sub: usize) {
         if sub < pipboy::sub_tab_count(self.pipboy_tab) {
             self.chart = None;
+            // Un clic peut encore arriver avant le dessin de la nouvelle liste.
+            self.pipboy_hot.clear();
             self.pipboy_sub[self.pipboy_tab] = sub;
             self.pipboy_row = 0;
         }
@@ -617,6 +619,10 @@ impl Menu {
     /// Ne pas appliquer un second clic aux lignes de l'écran précédent.
     pub fn clear_talk_hits(&mut self) {
         self.talk_hot.clear();
+        // Une vente ou une réparation peut aussi avoir décalé les lignes du sac.
+        if self.pipboy_tab == 1 {
+            self.pipboy_hot.clear();
+        }
     }
 
     /// L'onglet, le sous-onglet et la ligne choisis dans le Pip-Boy.
@@ -659,6 +665,7 @@ impl Menu {
 
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.chart = None;
+        self.pipboy_hot.clear();
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
         self.pipboy_row = 0;
     }
@@ -669,10 +676,8 @@ impl Menu {
         if count == 0 {
             return false;
         }
-        let sub = &mut self.pipboy_sub[self.pipboy_tab];
-        self.chart = None;
-        *sub = (*sub as i32 + delta).rem_euclid(count) as usize;
-        self.pipboy_row = 0;
+        let sub = (self.pipboy_sub[self.pipboy_tab] as i32 + delta).rem_euclid(count) as usize;
+        self.open_sub_tab(sub);
         true
     }
 
@@ -1143,6 +1148,18 @@ mod tests {
         assert_eq!(app.character.name, "Éloïse");
     }
 
+    #[test]
+    fn closing_a_transaction_discards_the_old_inventory_targets() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        let hit = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(1));
+        m.pipboy_hot.push(hit);
+        m.talk_hot.push((hit.0, 0));
+        m.clear_talk_hits();
+        assert_eq!(m.talk_at([50., 15.]), None);
+        assert_eq!(m.pipboy_at([50., 15.]), None);
+    }
+
     /// Les couleurs viennent de la configuration du jeu, avec celles de New Vegas en repli.
     #[test]
     fn the_palette_comes_from_the_configuration() {
@@ -1271,6 +1288,25 @@ mod tests {
 
     /// Chaque onglet garde sa rubrique, et la sélection ne dépasse jamais la liste qu'on vient
     /// de dessiner.
+    #[test]
+    fn an_old_inventory_row_cannot_select_an_item_from_another_list() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        m.open_sub_tab(1);
+        let target = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(1));
+        let cursor = [50., 15.];
+        m.pipboy_hot.push(target);
+        assert_eq!(m.pipboy_at(cursor), Some(target.1));
+        assert!(m.next_pipboy_sub_tab(1)); // Vêtements vers Aide, avant le prochain dessin.
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(target);
+        m.open_sub_tab(1);
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(target);
+        m.next_pipboy_tab(-1);
+        assert_eq!(m.pipboy_at(cursor), None);
+    }
+
     #[test]
     fn the_pipboy_remembers_its_sections_and_bounds_its_list() {
         let mut m = menu(Screen::Pipboy);
