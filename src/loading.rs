@@ -59,6 +59,7 @@ impl App {
         // Relâcher la dernière copie de la surface du côté de la fenêtre avant
         // de recréer la chaîne de présentation sur cette même fenêtre.
         let lost = screen.lost;
+        let start = screen.start;
         drop(screen);
         if lost {
             let Some(window) = &self.window else {
@@ -73,6 +74,7 @@ impl App {
         } else if let Some(size) = size {
             renderer.resize(size);
         }
+        renderer.time_next_image("Chargement", start);
         self.renderer = Some(renderer);
         self.enter_world(world, true);
         true

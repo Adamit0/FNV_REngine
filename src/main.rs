@@ -3291,6 +3291,7 @@ impl App {
 
     /// Franchit une porte qui mène ailleurs.
     fn cross(&mut self, teleport: esm::Teleport) {
+        let start = Instant::now();
         // Où mène cette porte : la cellule qui contient la porte d'en face. Le plugin ne le dit
         // pas autrement — une porte nomme sa jumelle, jamais un lieu.
         //
@@ -3317,6 +3318,9 @@ impl App {
 
         self.land_at(teleport);
         self.auto_save();
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.time_next_image("Porte", start);
+        }
     }
 
     /// Une entrée par console et une vraie porte regardent dans la même direction.

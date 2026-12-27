@@ -320,6 +320,15 @@ Les p95 et p99 donnent les plus petites durées couvrant au moins 95 % et
 99 % des images. Ils valent le maximum en dessous de 20 et 100 images
 respectivement. `--bench 0` mesure une image.
 
+Pour mesurer l’arrivée dans une zone ou le passage d’une porte en jeu, lancez
+avec la variable d’environnement `FNV_CHRONO_CHARGEMENT=1`. Les trois temps de
+`[Chrono]` partent du **même instant**, au début de la roulette ou du passage.
+La préparation s’arrête au retour du chargement ou après la sauvegarde de porte.
+Viennent ensuite le retour de la demande de présentation de la première image
+et le rappel du pilote. Le rappel peut arriver tard. Ces durées ne s’additionnent
+pas et ne donnent ni le temps GPU seul ni l’instant d’affichage sur la dalle.
+Un menu opaque avant la première image annule la mesure.
+
 Si le jeu s’arrête sur une erreur, une fenêtre dit laquelle, et le message reste dans
 `Plantage.txt`, à côté des réglages.
 

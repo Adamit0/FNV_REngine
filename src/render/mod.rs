@@ -1608,6 +1608,7 @@ pub struct Renderer {
     pub surface: Arc<wgpu::Surface<'static>>,
     pub device: Arc<wgpu::Device>,
     offscreen: offscreen::Progress,
+    first_image: Option<(&'static str, std::time::Instant, std::time::Duration)>,
     pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
     pub size: winit::dpi::PhysicalSize<u32>,
@@ -2276,6 +2277,7 @@ impl Renderer {
             instance,
             surface: Arc::new(surface),
             offscreen: offscreen::Progress::track(&device),
+            first_image: None,
             device: Arc::new(device),
             queue: Arc::new(queue),
             config,
@@ -4597,12 +4599,21 @@ impl Renderer {
         self.interface.encode(&mut pass)
     }
 
+    /// La roulette peut disparaître bien avant la première vue du monde.
+    pub fn time_next_image(&mut self, event: &'static str, start: std::time::Instant) {
+        self.first_image = std::env::var_os("FNV_CHRONO_CHARGEMENT")
+            .is_some_and(|v| v == "1")
+            .then(|| (event, start, start.elapsed()));
+    }
+
     /// Rend une image ne contenant que le calque 2D, sur fond noir.
     ///
     /// C'est ce qu'affiche l'écran de chargement : la scène est en cours de construction, ses lots
     /// arrivent un à un et le buffer d'instances n'est dimensionné qu'à la fin — la parcourir
     /// avant n'aurait pas de sens, et déborderait.
     pub fn render_interface_only(&mut self) -> Result<(), FrameError> {
+        // Ne pas inclure le temps passé dans un menu qui masque la scène.
+        self.first_image = None;
         let draw_calls = Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)?;
         // Le monde est toujours en mémoire mais aucun de ses triangles n'a été dessiné.
         self.stats = FrameStats { draw_calls, instances_total: self.stats.instances_total, ..Default::default() };
@@ -4701,6 +4712,18 @@ impl Renderer {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(output);
+        if let Some((event, start, ready)) = self.first_image.take() {
+            let sent = start.elapsed();
+            // Le pilote peut livrer ce rappel plus tard. N'attendre ni le rappel ni l'écran.
+            self.queue.on_submitted_work_done(move || {
+                use std::io::Write;
+                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.;
+                let done = start.elapsed();
+                let _ = writeln!(std::io::stdout(),
+                    "[Chrono] {event} (ms), préparation {:.2}, présentation demandée {:.2}, rappel GPU {:.2}.",
+                    ms(ready), ms(sent), ms(done));
+            });
+        }
         self.end_phase();
         if suboptimal { Err(FrameError::Outdated) } else { Ok(()) }
     }
