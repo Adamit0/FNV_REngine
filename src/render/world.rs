@@ -2773,7 +2773,7 @@ pub(super) fn enlist(
     who.female = dressed.female;
     who.complexion = dressed.complexion;
     who.reference = actor_ref.form_id;
-    who.duties = day_of(contents, actor_ref, &dressed.packages, landmarks, Some(room));
+    who.duties = day_of(contents, actor_ref, &dressed.packages, |form| landmarks.get(&form).copied(), Some(room));
     // Désactivé au départ : absent jusqu'à ce qu'un script le fasse paraître.
     if actor_ref.initially_disabled {
         who.presence = people::Presence::Absent;
@@ -2796,6 +2796,13 @@ pub(super) fn enlist(
     true
 }
 
+/// Les paquets et chaque maillon d'une patrouille ont déjà leurs repères
+/// dans l'index des déplacements. Comme pour une pièce, rester dans ce lieu.
+fn outdoor_landmark(contents: &esm::EsmContents, form: u32) -> Option<([f32; 3], u32)> {
+    let spot = contents.places.get(&form)?;
+    (spot.place == 0).then(|| (spot.position, contents.links.get(&form).copied().unwrap_or(0)))
+}
+
 /// Résout les références d'acteurs de la zone en maillages, et les verse dans `by_model`.
 ///
 /// L'assemblage suit la règle du jeu : la race donne un corps complet, puis chaque vêtement porté
@@ -2815,16 +2822,6 @@ fn place_actors(
     by_model: &mut ModelPlacements,
     on_head: &mut HashSet<String>,
 ) -> PeopleStats {
-    // Les marqueurs de patrouille et les cibles de voyage sont des références ordinaires : un
-    // paquet ne les désigne que par leur FormID, et il faut pouvoir les retrouver.
-    let landmarks: HashMap<u32, ([f32; 3], u32)> = contents
-        .references
-        .iter()
-        .chain(&contents.actor_refs)
-        .filter(|reference| reference.worldspace == worldspace_id)
-        .map(|reference| (reference.form_id, (reference.position, reference.linked)))
-        .collect();
-
     let mut stats = PeopleStats::default();
     // Un même figurant est posé des dizaines de fois sur la carte ; sa tenue ne se résout qu'une
     // fois, et le résultat sert à toutes ses copies.
@@ -2879,7 +2876,7 @@ fn place_actors(
         who.female = outfit.female;
         who.complexion = outfit.complexion;
         who.reference = actor_ref.form_id;
-        who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks, None);
+        who.duties = day_of(contents, actor_ref, &outfit.packages, |form| outdoor_landmark(contents, form), None);
         // Absent jusqu'à ce que la machine dise le contraire.
         if actor_ref.initially_disabled {
             who.presence = people::Presence::Absent;
@@ -3106,7 +3103,7 @@ fn day_of(
     contents: &esm::EsmContents,
     actor_ref: &esm::Reference,
     packages: &[u32],
-    landmarks: &HashMap<u32, ([f32; 3], u32)>,
+    landmark: impl Fn(u32) -> Option<([f32; 3], u32)>,
     room: Option<u32>,
 ) -> Vec<people::Duty> {
     use esm::package;
@@ -3116,7 +3113,7 @@ fn day_of(
         true => Errand::Sandbox { home, radius, habit },
         false => Errand::Still,
     };
-    let at = |form_id: u32| landmarks.get(&form_id).map(|&(position, _)| position);
+    let at = |form_id: u32| landmark(form_id).map(|(position, _)| position);
 
     let mut duties = Vec::new();
     for id in packages {
@@ -3135,7 +3132,7 @@ fn day_of(
             // La route n'est pas dans le paquet : le personnage est lié à un premier marqueur,
             // qui est lié au suivant. Le paquet dit seulement « suis ton lien ».
             package::PATROL => {
-                let (markers, loops) = esm::route_from(actor_ref.linked, |form| landmarks.get(&form).copied());
+                let (markers, loops) = esm::route_from(actor_ref.linked, &landmark);
                 match markers.len() >= 2 {
                     true => Errand::Patrol { markers, next: 0, forward: true, loops },
                     // Un marqueur seul, c'est une marque où se tenir — le cas de 629 des 1 164
@@ -5958,6 +5955,33 @@ fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outdoor_patrol_stops_at_the_door_but_can_target_an_actor() {
+        use esm::{Package, Place, Reference, package};
+        use people::Errand;
+
+        let mut contents = esm::EsmContents::default();
+        let mark = |form_id, linked| Reference {
+            form_id, linked, worldspace: 1, position: [form_id as f32, 0., 0.], ..Default::default()
+        };
+        contents.actor_refs = vec![mark(10, 11), mark(20, 0)];
+        contents.references = vec![mark(11, 12), mark(12, 13)];
+        contents.interiors.entry(30).or_default().references.push(Reference { worldspace: 0, cell_form: 30, ..mark(13, 0) });
+        let job = |kind, place| Package {
+            kind, place, radius: 0., hour: None, duration: 0., sociable: false, address: None, leader: 0, distance: 0.,
+        };
+        contents.packages.insert(40, job(package::PATROL, Place::Linked));
+        contents.packages.insert(41, job(package::TRAVEL, Place::Reference(20)));
+        contents.packages.insert(42, job(package::TRAVEL, Place::Reference(13)));
+        contents.open_worlds(1);
+
+        let duties = day_of(&contents, &contents.actor_refs[0], &[40, 41, 42], |form| outdoor_landmark(&contents, form), None);
+        let patrol = |markers| Errand::Patrol { markers, next: 0, forward: true, loops: false };
+        assert_eq!(duties[0].errand, patrol(vec![[11., 0., 0.], [12., 0., 0.]]));
+        assert_eq!(duties[1].errand, patrol(vec![[20., 0., 0.]]));
+        assert_eq!(duties[2].errand, Errand::Still);
+    }
 
     /// Le joueur tourne autour de lui : sa tête le suit, le lâche dans son dos, et ne saute jamais.
     #[test]
