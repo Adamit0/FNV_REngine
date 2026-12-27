@@ -69,6 +69,14 @@ impl Street {
         self.shown = None;
     }
 
+    /// La relecture du cache couvre les images déjà envoyées à la carte.
+    /// Les autres peuvent encore venir d'une pièce lue avec l'ancien pack.
+    /// La rue en redemandera la lecture si elle est toujours à portée.
+    pub(crate) fn pack_changed(&mut self) {
+        self.job = None;
+        self.arriving = None;
+    }
+
     fn give_up(&mut self, cell: u32, reason: &str) {
         eprintln!("[Fenêtres] Cellule 0x{cell:08X} illisible : {reason}");
         self.unreadable.insert(cell);
@@ -346,6 +354,20 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_pack_discards_a_pending_room_without_closing_the_window() {
+        let (send, done) = mpsc::channel();
+        let mut street = Street {
+            job: Some(Job { cell: 2, done }),
+            shown: Some((1, 0.6)),
+            ..Street::default()
+        };
+        street.pack_changed();
+        assert!(send.send(Reading::default()).is_err());
+        assert!(street.job.is_none());
+        assert_eq!(street.shown, Some((1, 0.6)));
+    }
 
     #[test]
     fn the_street_shows_the_nearest_house_in_view_without_wavering() {

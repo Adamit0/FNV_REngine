@@ -218,6 +218,7 @@ impl App {
                     hires::tidy(&dir, level);
                     if let (Some(vfs), Some(packs)) = (&self.vfs, self.opts.packs()) {
                         vfs.mount_packs(&packs);
+                        self.scene.street.pack_changed();
                     }
                     if let Some(renderer) = self.renderer.as_mut() {
                         renderer.textures.reread();
