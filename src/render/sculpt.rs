@@ -127,17 +127,18 @@ fn divide(verts: &mut Vec<ModelVertex>, tris: &mut Vec<u32>, laid: &Laid, limit:
         let sum = normals.entry(key(v.position)).or_default();
         *sum = std::array::from_fn(|k| sum[k] + v.normal[k]);
     }
-    let mut middles: HashMap<(u32, u32), Option<u32>> = HashMap::new();
+    let mut middles = HashMap::new();
     let mut next = Vec::with_capacity(tris.len() * 2);
     let mut cut = |verts: &mut Vec<ModelVertex>, a: u32, b: u32| -> Option<u32> {
         let pair = (a.min(b), a.max(b));
-        *middles.entry(pair).or_insert_with(|| {
-            let (u, v) = (verts[pair.0 as usize], verts[pair.1 as usize]);
-            let edge = sub(v.position, u.position);
-            let long = dot(edge, edge).sqrt();
-            if long <= limit {
-                return None;
-            }
+        let (u, v) = (verts[pair.0 as usize], verts[pair.1 as usize]);
+        let edge = sub(v.position, u.position);
+        let long = dot(edge, edge).sqrt();
+        // Quand toutes les arêtes sont assez courtes, la table reste vide.
+        if long <= limit {
+            return None;
+        }
+        Some(*middles.entry(pair).or_insert_with(|| {
             // Flèche de l'arc que les deux normales dessinent, bornée : la silhouette s'arrondit un
             // peu avant d'être taillée.
             let (nu, nv) = (unit(normals[&key(u.position)]), unit(normals[&key(v.position)]));
@@ -153,8 +154,8 @@ fn divide(verts: &mut Vec<ModelVertex>, tris: &mut Vec<u32>, laid: &Laid, limit:
                 uv: std::array::from_fn(|k| (u.uv[k] + v.uv[k]) * 0.5),
                 color: std::array::from_fn(|k| u.color[k].midpoint(v.color[k])),
             });
-            Some(verts.len() as u32 - 1)
-        })
+            verts.len() as u32 - 1
+        }))
     };
     for &[a, b, c] in tris.as_chunks::<3>().0 {
         let m = [cut(verts, a, b), cut(verts, b, c), cut(verts, c, a)];
@@ -356,6 +357,26 @@ mod tests {
             }
         }
         uses
+    }
+
+    #[test]
+    fn only_a_shared_edge_longer_than_the_limit_gets_a_midpoint() {
+        let limit = 8.0f32;
+        for length in [limit.next_down(), limit, limit.next_up()] {
+            let mut verts: Vec<_> = [[0., 0., 0.], [length, 0., 0.], [4., 3., 0.], [4., -3., 0.]]
+                .into_iter().map(|position| ModelVertex {
+                    position, normal: [0., 0., 1.], uv: [0.; 2], color: shaders::OPAQUE_WHITE,
+                }).collect();
+            let mut tris = vec![0, 1, 2, 1, 0, 3];
+            assert_eq!(divide(&mut verts, &mut tris, &Laid::default(), limit), length > limit);
+            if length > limit {
+                assert_eq!(verts.len(), 5);
+                assert_eq!(tris, [0, 4, 2, 4, 1, 2, 1, 4, 3, 4, 0, 3]);
+            } else {
+                assert_eq!(verts.len(), 4);
+                assert_eq!(tris, [0, 1, 2, 1, 0, 3]);
+            }
+        }
     }
 
     #[test]
