@@ -157,10 +157,13 @@ pub struct Chart {
 }
 
 impl Chart {
+    pub(crate) fn selected_pin(&self, row: usize) -> Option<usize> {
+        self.pointed.or_else(|| row.checked_sub(1).filter(|_| self.center.is_none()))
+    }
+
     /// Le lieu désigné sur la carte, sinon celui de la liste. Une porte locale ne permet pas de voyager.
     pub fn chosen(&self, row: usize) -> Option<(&str, u32)> {
-        let listed = || row.checked_sub(1).filter(|_| self.center.is_none());
-        let spot = self.places.get(self.pointed.or_else(listed)?)?;
+        let spot = self.places.get(self.selected_pin(row)?)?;
         Some((spot.name.as_str(), spot.form)).filter(|&(_, form)| form != 0)
     }
 
@@ -319,8 +322,7 @@ impl Panel {
                 tiles.set(id, "filename", *icon);
                 tiles.set(id, "_markerindex", i);
                 tiles.set(id, "_locationname", name.as_str());
-                let listed = chart.center.is_none() && chart.pointed.is_none() && i + 1 == row;
-                tiles.set(id, "_selected", listed || chart.pointed == Some(i));
+                tiles.set(id, "_selected", chart.selected_pin(row) == Some(i));
                 tiles.set(id, "_x", *u);
                 tiles.set(id, "_y", *v);
             }

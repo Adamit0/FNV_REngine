@@ -578,7 +578,26 @@ impl Menu {
     /// Ce que le Pip-Boy a sous ce point.
     pub fn pipboy_at(&self, position: [f32; 2]) -> Option<pipboy::Hit> {
         let mut under = self.pipboy_hot.iter().rev().filter(|(rect, _)| rect.contains(position));
-        under.next().map(|&(_, hit)| hit)
+        let &(rect, hit) = under.next()?;
+        let pipboy::Hit::Place(mut pin) = hit else { return Some(hit) };
+        // À faible zoom les icônes se chevauchent. Viser le centre visible
+        // le plus proche, et garder le choix courant en cas d'égalité.
+        let distance = |r: Rect| {
+            let dx = r.x + r.width * 0.5 - position[0];
+            let dy = r.y + r.height * 0.5 - position[1];
+            dx * dx + dy * dy
+        };
+        let current = self.chart.as_ref().and_then(|c| c.selected_pin(self.pipboy_row));
+        let mut best = distance(rect);
+        for &(rect, hit) in under {
+            let pipboy::Hit::Place(i) = hit else { break };
+            let d = distance(rect);
+            if d < best || (d == best && current == Some(i)) {
+                best = d;
+                pin = i;
+            }
+        }
+        Some(pipboy::Hit::Place(pin))
     }
 
     /// La souris choisit une ligne. Rend `true` si ce n'était pas déjà elle.
@@ -1258,6 +1277,24 @@ mod tests {
                 assert_eq!(opaque, !screen.world_visible(), "{screen:?} {size:?}");
             }
         }
+    }
+
+    #[test]
+    fn overlapping_map_pins_do_not_steal_each_others_centres() {
+        use pipboy::Hit::{Place, Sub};
+        let mut m = menu(Screen::Pipboy);
+        m.pipboy_hot = vec![
+            (Rect::new(0., 0., 24., 24.), Place(0)),
+            (Rect::new(6., 0., 24., 24.), Place(1)),
+        ];
+        for _ in 0..2 {
+            assert_eq!(m.pipboy_at([12., 12.]), Some(Place(0)));
+            assert_eq!(m.pipboy_at([18., 12.]), Some(Place(1)));
+            assert_eq!(m.pipboy_at([15., 24.]), None);
+            m.pipboy_hot.reverse();
+        }
+        m.pipboy_hot.push((Rect::new(0., 0., 20., 20.), Sub(2)));
+        assert_eq!(m.pipboy_at([12., 12.]), Some(Sub(2)));
     }
 
     #[test]
