@@ -147,6 +147,9 @@ impl Lines<'_> {
                 found.push((c, axis.map(|v| v * 2.0 / (length + other))));
             }
         }
+        // À courbure égale, arc garde la première suite. La choisir dans l'ordre des
+        // sommets du modèle, indépendamment de celui de la table des arêtes.
+        found.sort_unstable_by_key(|&(c, _)| c);
         Some(found)
     }
 
@@ -457,6 +460,25 @@ mod tests {
             lid.indices.extend([0, i + 1, j + 1]);
         }
         [side, lid]
+    }
+
+    #[test]
+    fn equal_arcs_keep_the_same_bend_whichever_neighbor_comes_first() {
+        // Deux arcs symétriques passent par le segment 0 → 1.
+        let points = [
+            [0., 0., 0.], [10., 0., 0.],
+            [-10., 1., 0.], [-10., -1., 0.],
+            [20., 1., 0.], [20., -1., 0.],
+        ];
+        let mut lines = Lines {
+            points: &points,
+            next: vec![vec![1, 2, 3], vec![0, 4, 5], vec![0], vec![0], vec![1], vec![1]],
+        };
+        let shift = lines.arc([0, 1]).unwrap();
+        assert!(shift[1] < -0.1);
+        lines.next[0].reverse();
+        lines.next[1].reverse();
+        assert_eq!(lines.arc([0, 1]), Some(shift));
     }
 
     #[test]
