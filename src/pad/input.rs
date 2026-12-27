@@ -247,7 +247,8 @@ impl Input {
         self.last = held;
         held &= !self.blocked;
         for (wait, axis) in self.wait.iter_mut().zip(&mut axes) {
-            *wait &= axis[0].abs().max(axis[1].abs()) > 0.15;
+            // Même rayon de reprise en diagonale que sur un axe, comme pour la zone morte.
+            *wait = *wait && axis[0].hypot(axis[1]) > 0.15;
             if *wait {
                 *axis = [0.; 2];
             }
@@ -795,6 +796,28 @@ mod tests {
         assert_eq!(action(Pipboy, R3), Some(Home));
         let world = input.step(sample, World, Gamepad::default(), 0.1);
         assert_eq!(world.look, [0.; 2]);
+    }
+
+    #[test]
+    fn the_sticks_wait_for_the_same_radius_in_every_direction_after_resuming() {
+        let pad = Gamepad::default();
+        for (x, y) in [(10000, 0), (6000, 8000), (-8000, 6000)] {
+            let mut input = Input::default();
+            let held = Sample { axes: [x, y, x, y, 0, 0], buttons: 0 };
+            for context in [World, Pipboy] {
+                for _ in 0..2 {
+                    let frame = input.step(held, context, pad, 0.02);
+                    assert_eq!((frame.movement, frame.look, frame.pan), ([0.; 2], [0.; 2], [0.; 2]));
+                }
+                input.step(Sample::default(), context, pad, 0.02);
+                let frame = input.step(held, context, pad, 0.02);
+                if context == World {
+                    assert!(frame.movement != [0.; 2] && frame.look != [0.; 2]);
+                } else {
+                    assert_ne!(frame.pan, [0.; 2]);
+                }
+            }
+        }
     }
 
     #[test]
