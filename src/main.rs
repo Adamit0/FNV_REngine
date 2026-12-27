@@ -4808,6 +4808,8 @@ impl ApplicationHandler for App {
         // Quitter pendant l'attente : ne pas démonter la carte graphique sous le fil qui s'en
         // sert encore. Rien d'autre ne reste à écrire.
         if self.loading.is_some() {
+            // exit saute les destructeurs. Laisser au pilote sa dernière tentative de repos.
+            drop(std::mem::take(&mut self.pad));
             std::process::exit(0);
         }
     }

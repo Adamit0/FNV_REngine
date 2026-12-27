@@ -13,12 +13,44 @@ type State = unsafe extern "C" fn(c_int) -> c_int;
 type Rumble = unsafe extern "C" fn(Handle, u16, u16, u32) -> c_int;
 type Effect = unsafe extern "C" fn(Handle, *const c_void, c_int) -> c_int;
 
+// Une commande refusée ne prouve pas que le pilote a libéré les gâchettes.
+enum Resistance {
+    Disabled,
+    Active(TriggerMode),
+    Releasing(Instant),
+}
+
+impl Resistance {
+    fn apply(&mut self, mode: TriggerMode, now: Instant, mut send: impl FnMut(TriggerMode) -> bool) {
+        match *self {
+            Self::Active(current) if mode != current => {
+                if send(mode) {
+                    *self = Self::Active(mode);
+                    return;
+                }
+                eprintln!("[Manette] Le pilote refuse l'effet des gâchettes.");
+                if current == TriggerMode::Off {
+                    *self = Self::Disabled;
+                    return;
+                }
+            }
+            Self::Releasing(at) if now >= at => {}
+            _ => return,
+        }
+        // Tant que la mise au repos échoue, ne renvoyer que celle-ci, à cadence limitée.
+        *self = if send(TriggerMode::Off) {
+            Self::Disabled
+        } else {
+            Self::Releasing(now + Duration::from_millis(500))
+        };
+    }
+}
+
 pub(super) struct Driver {
     device: Handle,
     next_scan: Instant,
-    adaptive: bool,
     pub name: &'static str,
-    resistance: TriggerMode,
+    resistance: Resistance,
     vibrating: bool,
     update: unsafe extern "C" fn(),
     count: unsafe extern "C" fn() -> c_int,
@@ -77,9 +109,8 @@ impl Driver {
             Some(Self {
                 device: ptr::null_mut(),
                 next_scan: Instant::now(),
-                adaptive: false,
                 name: "Manette",
-                resistance: TriggerMode::Off,
+                resistance: Resistance::Disabled,
                 vibrating: false,
                 update,
                 count,
@@ -117,9 +148,9 @@ impl Driver {
                     if !self.device.is_null() {
                         // SDL_CONTROLLER_TYPE_PS5. Steam Input peut présenter une Xbox.
                         let kind = self.kind.map(|f| f(self.device)).unwrap_or_default();
-                        self.adaptive = self.effect.is_some()
-                            && kind == 7
-                            && self.vendor.is_some_and(|f| f(self.device) == 0x054c); // Sony
+                        if self.effect.is_some() && kind == 7 && self.vendor.is_some_and(|f| f(self.device) == 0x054c) {
+                            self.resistance = Resistance::Active(TriggerMode::Off);
+                        }
                         self.name = match kind {
                             1 | 2 => "Xbox",
                             3 | 4 => "DualShock",
@@ -160,24 +191,15 @@ impl Driver {
     }
 
     pub(super) fn triggers(&mut self, mode: TriggerMode) {
-        if self.device.is_null() || !self.adaptive || mode == self.resistance {
+        if self.device.is_null() || matches!(self.resistance, Resistance::Disabled) {
             return;
         }
         let Some(send) = self.effect else { return };
-        let bytes = mode.packet();
-        // La taille et les deux décalages sont ceux de DS5EffectsState_t dans testgamecontroller.c.
-        if unsafe { send(self.device, bytes.as_ptr().cast(), bytes.len() as c_int) } == 0 {
-            self.resistance = mode;
-        } else {
-            // En cas de refus pendant la visée, effacer la résistance déjà installée.
-            if self.resistance != TriggerMode::Off {
-                let reset = TriggerMode::Off.packet();
-                unsafe { send(self.device, reset.as_ptr().cast(), reset.len() as c_int) };
-                self.resistance = TriggerMode::Off;
-            }
-            self.adaptive = false;
-            eprintln!("[Manette] Le pilote refuse l'effet des gâchettes.");
-        }
+        self.resistance.apply(mode, Instant::now(), |command| {
+            let bytes = command.packet();
+            // La taille et les deux décalages sont ceux de DS5EffectsState_t dans testgamecontroller.c.
+            unsafe { send(self.device, bytes.as_ptr().cast(), bytes.len() as c_int) == 0 }
+        });
     }
 
     pub(super) fn stop(&mut self) {
@@ -190,8 +212,7 @@ impl Driver {
     fn close_device(&mut self) {
         unsafe { (self.close)(self.device) };
         self.device = ptr::null_mut();
-        self.resistance = TriggerMode::Off;
-        self.adaptive = false;
+        self.resistance = Resistance::Disabled;
         self.vibrating = false;
     }
 }
@@ -199,9 +220,41 @@ impl Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         if !self.device.is_null() {
+            // Dernière chance, même si le délai de reprise n'est pas écoulé.
+            if let Resistance::Releasing(at) = &mut self.resistance {
+                *at = Instant::now();
+            }
             self.stop();
             self.close_device();
         }
         unsafe { (self.quit)(GAMECONTROLLER) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_reset_only_retries_release_until_acknowledged() {
+        use TriggerMode::*;
+        let mut state = Resistance::Active(Off);
+        let start = Instant::now();
+        let mut sent = Vec::new();
+        let mut request = |ms, mode| {
+            state.apply(mode, start + Duration::from_millis(ms), |command| {
+                sent.push((ms, command));
+                matches!(sent.len(), 1 | 5)
+            });
+        };
+        request(0, Ready);
+        request(1, Aiming); // refus de la visée et de la remise au repos
+        request(2, Off);
+        request(501, Ready);
+        request(502, Off);
+        request(1001, Aiming);
+        request(2000, Ready);
+        assert!(sent == [(0, Ready), (1, Aiming), (1, Off), (501, Off), (1001, Off)]);
+        assert!(matches!(state, Resistance::Disabled));
     }
 }
