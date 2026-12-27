@@ -3613,8 +3613,26 @@ fn parse_reference(
     cell_form: u32,
     record_flags: u32,
 ) -> Option<Reference> {
-    let base_id = u32_subrecord(body, b"NAME")?;
-    let data = subrecord(body, b"DATA")?;
+    // Les huit champs viennent du même parcours. Garder la première occurrence,
+    // même courte, comme pour une recherche isolée par `subrecord`.
+    let [mut name, mut data, mut scale, mut door, mut radius, mut link, mut count, mut shape] = [None; 8];
+    for (tag, value) in subrecords(body) {
+        let field = match tag {
+            b"NAME" => &mut name,
+            b"DATA" => &mut data,
+            b"XSCL" => &mut scale,
+            b"XTEL" => &mut door,
+            b"XRDS" => &mut radius,
+            b"XLKR" => &mut link,
+            b"XCNT" => &mut count,
+            b"XPRM" => &mut shape,
+            _ => continue,
+        };
+        field.get_or_insert(value);
+    }
+    let word = |bytes: Option<&[u8]>| bytes.filter(|b| b.len() >= 4).map(|b| u32_at(b, 0));
+    let base_id = word(name)?;
+    let data = data?;
     if data.len() < 24 {
         return None;
     }
@@ -3624,22 +3642,22 @@ fn parse_reference(
         base_id,
         position: [f32_at(data, 0), f32_at(data, 4), f32_at(data, 8)],
         rotation: [f32_at(data, 12), f32_at(data, 16), f32_at(data, 20)],
-        scale: f32_subrecord(body, b"XSCL").unwrap_or(1.0),
+        scale: word(scale).map(f32::from_bits).unwrap_or(1.0),
         worldspace,
         cell,
         cell_form,
         // Bit 11 de l'en-tête : « Initially Disabled ». Ces références existent dans le fichier
         // mais ne sont pas visibles au démarrage d'une partie.
         initially_disabled: record_flags & INITIALLY_DISABLED != 0,
-        teleport: subrecord(body, b"XTEL").filter(|d| d.len() >= 28).map(|d| Teleport {
+        teleport: door.filter(|d| d.len() >= 28).map(|d| Teleport {
             door: u32_at(d, 0),
             position: [f32_at(d, 4), f32_at(d, 8), f32_at(d, 12)],
             rotation: [f32_at(d, 16), f32_at(d, 20), f32_at(d, 24)],
         }),
-        radius_delta: f32_subrecord(body, b"XRDS"),
-        linked: u32_subrecord(body, b"XLKR").unwrap_or(0),
-        count: u32_subrecord(body, b"XCNT").map_or(1, |n| (n as i32).max(1)),
-        primitive: subrecord(body, b"XPRM").filter(|d| d.len() >= 32).map(|d| Primitive {
+        radius_delta: word(radius).map(f32::from_bits),
+        linked: word(link).unwrap_or(0),
+        count: word(count).map_or(1, |n| (n as i32).max(1)),
+        primitive: shape.filter(|d| d.len() >= 32).map(|d| Primitive {
             half: [f32_at(d, 0), f32_at(d, 4), f32_at(d, 8)],
             sphere: u32_at(d, 28) == 2,
         }),
@@ -5898,6 +5916,23 @@ mod tests {
         let mut f = Vec::new();
         push_record(&mut f, b"GMST", 0x01, 0, &gmst_body("fMoveRunMult", 3.0f32.to_le_bytes()));
         assert_eq!(parse_groups(&f, None).setting("FMOVERUNMULT", 0.0), 3.0);
+    }
+
+    #[test]
+    fn a_placement_keeps_the_first_occurrence_even_for_a_short_field() {
+        let mut body = refr_body(7, [1.0, 2.0, 3.0], Some(0.5));
+        push_subrecord(&mut body, b"XCNT", &[9]);
+        push_subrecord(&mut body, b"XCNT", &21u32.to_le_bytes());
+        push_subrecord(&mut body, b"XLKR", &83u32.to_le_bytes());
+        push_subrecord(&mut body, b"XRDS", &(-4.5f32).to_le_bytes());
+        body.extend(refr_body(8, [5.0; 3], Some(2.0)));
+        let r = parse_reference(&body, 0x10, 0, None, 0, 0).unwrap();
+        assert_eq!((r.base_id, r.position, r.scale), (7, [1.0, 2.0, 3.0], 0.5));
+        assert_eq!((r.count, r.linked, r.radius_delta), (1, 83, Some(-4.5)));
+        let mut cut = Vec::new();
+        push_subrecord(&mut cut, b"DATA", &[0; 23]);
+        cut.extend(body);
+        assert!(parse_reference(&cut, 0x10, 0, None, 0, 0).is_none());
     }
 
     #[test]
