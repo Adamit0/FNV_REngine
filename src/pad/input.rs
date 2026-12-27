@@ -263,6 +263,13 @@ impl Input {
         }
         let [left, right] = axes;
         let mut frame = Frame { key: action(context, pressed), ..Frame::default() };
+        // Une nouvelle direction et un tir ensemble : désigner d'abord,
+        // sans ajouter à la file un tir sur la cible ou le membre précédent.
+        if context == Context::Vats && frame.key == Some(KeyCode::Enter)
+            && arrow(held, left).is_some_and(|d| Some(d) != self.direction)
+        {
+            frame.key = None;
+        }
         match context {
             Context::World | Context::Wake => {
                 // Vitesse angulaire en radians par seconde, plus fine près du centre.
@@ -517,6 +524,18 @@ mod tests {
         assert!(press(World, Layout::Fallout4, 12000).aim);
         press(Options, Layout::Fallout4, 0);
         assert!(!press(World, Layout::Fallout4, 0).aim);
+    }
+
+    #[test]
+    fn changing_aim_in_vats_requires_a_new_attack_press() {
+        for (dir, button, trigger, arrow) in [(RIGHT, A, 0, ArrowRight), (DOWN, 0, 32767, ArrowDown)] {
+            let mut input = Input::default();
+            step(&mut input, Vats, 0, 0);
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, Some(arrow));
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, None);
+            step(&mut input, Vats, dir, 0);
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, Some(Enter));
+        }
     }
 
     #[test]
