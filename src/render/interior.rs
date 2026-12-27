@@ -315,6 +315,8 @@ pub fn prepare(
             })
         })
         .collect();
+    // Les poses utiles sont dans les modèles. Libérer les originaux avant les textures.
+    drop(tints);
 
     let mut prepared = Vec::with_capacity(read.len());
     let mut unreadable = Vec::new();

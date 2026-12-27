@@ -41,7 +41,8 @@ use crate::render::shaders::{InstanceRaw, MATERIAL_TINTED};
 use crate::render::texture::{self, PreparedTexture};
 use crate::render::world::{HEAD_BONE, SKELETON_MESH};
 use crate::vfs::VirtualFileSystem;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 pub(super) mod motion;
@@ -204,6 +205,10 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 /// limitée au lot de modèles courant, sans conserver les images ni les EGT.
 pub struct SkinTints {
     colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
+    // Le NIF avant toute retouche et les octets du .egm, seulement
+    // pour les chemins demandés plusieurs fois dans ce lot.
+    models: HashMap<String, OnceLock<Result<NifModel, String>>>,
+    shapes: HashMap<String, OnceLock<Option<Vec<u8>>>>,
     pub(super) motion: motion::Library,
     pub(super) detail: u8,
 }
@@ -211,14 +216,38 @@ pub struct SkinTints {
 impl SkinTints {
     pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
         let mut colors = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut models = HashMap::new();
+        let mut shapes = HashMap::new();
         let mut motion = motion::Library::default();
         for key in keys.filter_map(parse_key) {
             colors.entry(key.owner).or_default();
+            if !seen.insert(key.path) {
+                models.entry(key.path.to_owned()).or_default();
+                shapes.entry(sibling(key.path, "", "egm")).or_default();
+            }
             if key.owner & 0xFF00_0000 != PLAYER_FACES {
                 motion.reserve(key);
             }
         }
-        Self { colors, motion, detail: detail() }
+        Self { colors, models, shapes, motion, detail: detail() }
+    }
+
+    /// Chaque habitant déforme et teinte sa propre copie du modèle lu en commun.
+    fn original(&self, path: &str, parse: impl FnOnce() -> Result<NifModel, String>) -> Result<NifModel, String> {
+        match self.models.get(path) {
+            Some(slot) => slot.get_or_init(parse).clone(),
+            None => parse(),
+        }
+    }
+
+    /// Ne retenir que les formes communes, le temps de ce lot. Le chemin complet
+    /// distingue aussi les variantes d'une coiffure avec et sans chapeau.
+    fn shape(&self, path: &str, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<Cow<'_, [u8]>> {
+        match self.shapes.get(path) {
+            Some(slot) => slot.get_or_init(read).as_deref().map(Cow::Borrowed),
+            None => read().map(Cow::Owned),
+        }
     }
 
     fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
@@ -256,7 +285,7 @@ pub fn read_model(
     };
     let model = match parse_key(key) {
         Some(key) => {
-            let mut model = parse(key.path)?;
+            let mut model = tints.original(key.path, || parse(key.path))?;
             if let Some(actor) = actor_of(contents, key.owner) {
                 wear(vfs, contents, &actor, key, &mut model, tints);
             }
@@ -468,7 +497,8 @@ fn wear(
         // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
         let egm = face.and_then(|face| {
             let suffix = if piece == Piece::Hair { sub.name.to_ascii_lowercase() } else { String::new() };
-            Some((face, vfs.read_mesh(&sibling(key.path, &suffix, "egm")).ok()?))
+            let path = sibling(key.path, &suffix, "egm");
+            Some((face, tints.shape(&path, || vfs.read_mesh(&path).ok())?))
         });
         if let Some((face, bytes)) = &egm {
             apply_egm(bytes, face, &mut sub.positions);
@@ -1016,6 +1046,61 @@ mod tests {
         let old = positions;
         assert!(!apply_egm(&egm[..egm.len() - 1], &face, &mut positions));
         assert_eq!(positions, old);
+    }
+
+    #[test]
+    fn shared_models_keep_each_face_and_load_independent() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = [model_key(3, false, "tete.nif"), model_key(4, true, "tete.nif"), model_key(3, false, "oeil.nif")];
+        let batch = || SkinTints::new(keys.iter().map(String::as_str));
+        let tints = batch();
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let mut model = tints.original("tete.nif", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok(NifModel { submeshes: vec![NifSubMesh::default()], ..Default::default() })
+                    }).unwrap();
+                    let sub = &mut model.submeshes[0];
+                    assert!(sub.positions.is_empty() && sub.material.tint.is_none());
+                    sub.positions.push([1., 2., 3.]);
+                    sub.material.tint = Some([4, 5, 6]);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!tints.models.contains_key("oeil.nif"));
+        let next = batch();
+        assert_eq!(next.original("tete.nif", || Err("illisible".into())).unwrap_err(), "illisible");
+        assert_eq!(next.original("tete.nif", || panic!("déjà lu")).unwrap_err(), "illisible");
+    }
+
+    #[test]
+    fn only_repeated_shapes_are_shared_across_faces_in_a_batch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = [model_key(3, false, "tete.NIF"), model_key(4, true, "tete.NIF"), model_key(3, false, "oeil.nif")];
+        let batch = || SkinTints::new(keys.iter().map(String::as_str));
+        let tints = batch();
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let bytes = tints.shape("tete.egm", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Some(vec![1, 2])
+                    });
+                    assert_eq!(bytes.as_deref(), Some(&[1, 2][..]));
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        for path in ["oeil.egm", "tetehat.egm", "tetenohat.egm"] {
+            assert!(matches!(tints.shape(path, || Some(vec![3])), Some(Cow::Owned(_))));
+        }
+        let next = batch();
+        assert!(next.shape("tete.egm", || None).is_none());
+        assert!(next.shape("tete.egm", || panic!("forme absente déjà cherchée")).is_none());
     }
 
     #[test]
