@@ -2156,7 +2156,9 @@ impl App {
                 let marks: Vec<_> = self.guide.goals.iter().filter_map(|goal| goal.mark).collect();
                 let (chart, rgba) = local::survey(
                     &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
-                    self.scene.here, &self.hidden, feet, &marks,
+                    self.scene.here,
+                    |form| !self.hidden.contains(&form) && self.scene.machine.is_present(form),
+                    feet, &marks,
                 );
                 renderer.set_streamed_image(local::KEY, &rgba, local::SIDE, local::SIDE);
                 self.menu.chart = Some(chart);
