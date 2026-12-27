@@ -65,6 +65,13 @@ fn decoder() -> Decompress {
     Decompress::new(true)
 }
 
+// Hors des lots de terrain, les fiches des personnages utilisent la même
+// compression. Ne créer le lecteur qu'au premier besoin, puis le réutiliser.
+// La lecture habituelle accepte aussi les tailles et sommes inexactes du jeu.
+pub(super) fn unpack(reader: &mut Option<Decompress>, raw: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    inflate(reader.get_or_insert_with(decoder), raw, out).or_else(|| super::decompress(raw, out))
+}
+
 // Une seule tentative, sans agrandissement du tampon. Une taille douteuse,
 // un flux court ou une somme fausse repassent par le lecteur habituel.
 fn decode(z: &mut Decompress, raw: &[u8]) -> Option<Vec<u8>> {
