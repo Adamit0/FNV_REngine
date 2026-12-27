@@ -127,6 +127,10 @@ impl Menu {
         };
     }
 
+    pub(crate) fn start_menu_root(&self) -> bool {
+        matches!(self.screen, Screen::Main | Screen::Pause) && self.extras.page == Page::Root
+    }
+
     pub fn back_page(&mut self) -> bool {
         if self.extras.page == Page::Root {
             return false;

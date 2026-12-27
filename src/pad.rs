@@ -143,6 +143,9 @@ impl App {
             Context::Name
         } else if self.picking.is_some() {
             Context::Lock
+        } else if self.menu.start_menu_root() {
+            // Une direction maintenue ne passe pas des menus à leurs sous-pages, ni l'inverse.
+            Context::StartMenu
         } else if self.gambling.is_some() && self.message_box.is_none() {
             Context::Casino
         } else if self.choice.is_some() || self.levelup.is_some() || self.mirror.is_some() || self.vigor.is_some() {

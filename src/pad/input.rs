@@ -33,6 +33,7 @@ pub(super) enum Context {
     World,
     Wake,
     Menu,
+    StartMenu,
     Vats,
     Lock,
     Name,
@@ -122,6 +123,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, KeyF),
         ],
         Wake => &[(START, Escape), (A, Enter)],
+        Context::StartMenu => return action(Menu, pressed),
         Vats => &[(START | RB, KeyV), (B, Backspace), (X | Y, KeyE), (A | RT, Enter)],
         Lock => &[(B | START, Escape), (X, KeyF)],
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
@@ -413,6 +415,64 @@ mod tests {
             press(Pipboy, 0);
             assert_eq!(press(Pipboy, R3).key, Some(Home));
         }
+    }
+
+    #[test]
+    fn returning_to_the_title_with_up_held_does_not_select_quit() {
+        use crate::game::menu::{Action, Page, Screen};
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.has_saves = true;
+        app.menu.go_to(Screen::Pause);
+        app.menu.open_page(Page::Leave);
+        for buttons in [0, UP, 0, UP, UP | A] {
+            match step(&mut input, app.pad_context(), buttons, 0).key {
+                Some(ArrowUp) => app.menu.move_selection(-1, &app.game_data),
+                Some(Enter) => {
+                    assert_eq!(app.menu.activate(&app.game_data), Action::MainMenu);
+                    app.menu.go_to(Screen::Main);
+                }
+                _ => {}
+            }
+        }
+        assert!(app.menu.screen == Screen::Main);
+        for _ in 0..7 {
+            if step(&mut input, app.pad_context(), UP, 0).key == Some(ArrowUp) {
+                app.menu.move_selection(-1, &app.game_data);
+            }
+        }
+        assert_eq!(app.menu.activate(&app.game_data), Action::Continue);
+    }
+
+    #[test]
+    fn opening_the_quit_page_with_up_held_keeps_return_selected() {
+        use crate::game::menu::{Action, Page, Screen};
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.go_to(Screen::Pause);
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), UP, 0).key, Some(ArrowUp));
+        app.menu.move_selection(-1, &app.game_data);
+        assert_eq!(step(&mut input, app.pad_context(), UP | A, 0).key, Some(Enter));
+        assert_eq!(app.menu.activate(&app.game_data), Action::Page(Page::Leave));
+        app.menu.open_page(Page::Leave);
+
+        // Relâcher seulement A. Une seconde validation doit ramener à la pause.
+        for _ in 0..7 {
+            if step(&mut input, app.pad_context(), UP, 0).key == Some(ArrowUp) {
+                app.menu.move_selection(-1, &app.game_data);
+            }
+        }
+        assert_eq!(step(&mut input, app.pad_context(), UP | A, 0).key, Some(Enter));
+        assert_eq!(app.menu.activate(&app.game_data), Action::Page(Page::Root));
+
+        // Un nouvel appui sur Haut atteint bien « Quitter ».
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), UP, 0).key, Some(ArrowUp));
+        app.menu.move_selection(-1, &app.game_data);
+        assert_eq!(app.menu.activate(&app.game_data), Action::Quit);
     }
 
     #[test]
