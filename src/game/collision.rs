@@ -230,6 +230,7 @@ impl CollisionWorld {
         let reach = radius + height;
         for _ in 0..RESOLVE_PASSES {
             let mut push = [0.0f32; 3];
+            let (mut deepest, mut lift) = (0.0, 0.0);
             let mut touched = false;
             self.for_each_nearby(position, reach, |shape, body| {
                 let (a, b) = capsule_core(position, radius, height);
@@ -243,7 +244,14 @@ impl CollisionWorld {
                         // image, et chaque dégagement le décalerait d'autant sur le côté. Mesuré
                         // sur la véranda du saloon de Goodsprings, ce glissement valait un sixième
                         // d'unité par seconde — invisible sur une image, dix unités par minute.
-                        push[2] += depth / normal[2];
+                        // Comme entre les triangles d'une même coque, retenir l'appui
+                        // le plus profond. Au raccord de deux dalles, l'arête voisine
+                        // peut demander plus de hauteur que la dalle sous les pieds.
+                        let rise = depth / normal[2];
+                        if depth > deepest || (depth == deepest && rise > lift) {
+                            deepest = depth;
+                            lift = rise;
+                        }
                     } else {
                         for k in 0..3 {
                             push[k] += normal[k] * depth;
@@ -254,6 +262,7 @@ impl CollisionWorld {
             if !touched {
                 break;
             }
+            push[2] += lift;
             for k in 0..3 {
                 position[k] += push[k];
             }
@@ -839,6 +848,33 @@ mod tests {
             contact.position[2]
         );
         assert!(contact.position[0].abs() < 0.01, "sans dérive latérale");
+    }
+
+    #[test]
+    fn adjoining_slopes_do_not_kick_the_walker_up_at_the_seam() {
+        let mut world = world_with(ramp(400.0, 0.75), [-200.0, 0.0, -150.0]);
+        world.place(0, [200.0, 0.0, 150.0], IDENTITY, 1.0);
+        // À cheval sur le raccord, le bord de droite touche aussi la capsule.
+        // Comme sur une seule rampe, les pieds reposent à 0,75 × (-12) + 5.
+        let contact = world.resolve([-12.0, 0.0, -8.0], RADIUS, HEIGHT);
+        assert!(contact.grounded);
+        assert_eq!(contact.position[..2], [-12.0, 0.0]);
+        assert!((contact.position[2] + 4.0).abs() < 0.001, "{contact:?}");
+    }
+
+    #[test]
+    fn crossing_floors_keep_the_higher_support() {
+        let mut world = world_with(floor(400.0, 4.0), [0.0; 3]);
+        let (vertices, triangles) = ramp(400.0, 0.75);
+        let id = world.add_shape(&vertices, &triangles).unwrap();
+        world.place(id, [0.0; 3], IDENTITY, 1.0);
+        // Le bas arrondi de la capsule repose cinq unités au-dessus de cette rampe.
+        for (x, z) in [(-4.0, 4.0), (0.0, 5.0), (4.0, 8.0)] {
+            let contact = world.resolve([x, 0.0, -1.0], RADIUS, HEIGHT);
+            assert!(contact.grounded);
+            assert_eq!(contact.position[..2], [x, 0.0]);
+            assert!((contact.position[2] - z).abs() < 0.001, "x={x}, {contact:?}");
+        }
     }
 
     /// Le cas qui donne son nom à la tâche : marcher dans un mur ne doit pas le traverser.
