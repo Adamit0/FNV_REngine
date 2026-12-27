@@ -110,6 +110,7 @@ struct Screen {
     act: TileId,
     exit: TileId,
     stats: Option<TileId>,
+    all: Option<TileId>,
 }
 
 impl Screen {
@@ -127,6 +128,7 @@ impl Screen {
             act: find("repairbutton")?,
             exit: find(exit)?,
             stats: find("statsdisplayrect"),
+            all: find("repairallbutton"),
             root,
         })
     }
@@ -173,13 +175,18 @@ impl Screen {
         if let Some(stats) = self.stats {
             tiles.set(stats, "visible", chosen.is_some());
         }
-        tiles.draw(self.root, list, colors, placement)
-            .iter()
+        // Chez le marchand, relever « Tout réparer » sur le même dessin que la liste.
+        let spots = tiles.draw(self.root, list, colors, placement);
+        let all = self.all.filter(|_| mending.merchant != 0)
+            .and_then(|tile| spots.iter().find(|spot| spot.tile == tile))
+            .and_then(|spot| spot.visible_rect());
+        spots.iter()
             .filter_map(|spot| {
                 let row = self.rows.items.iter().position(|&row| row == spot.tile);
                 let button = [(self.act, DO), (self.exit, EXIT)].into_iter().find(|(tile, _)| *tile == spot.tile);
                 Some((spot.rect, row.or(button.map(|(_, code)| code))?))
             })
+            .chain(all.map(|rect| (rect, ALL)))
             .collect()
     }
 }
@@ -215,7 +222,7 @@ impl Panel {
             vendor: tiles.find(service.root, "rsm_vendorskilllabel")?,
             caps: tiles.find(service.root, "rsm_capslabel")?,
             cost: tiles.find(service.root, "rsm_repaircosttext")?,
-            all: tiles.find(service.root, "rsm_repairallbutton")?,
+            all: service.all?,
             own,
             service,
         })
@@ -237,16 +244,10 @@ impl Panel {
         let price = |setting: &str, usual: &str, amount: i32| esm.text(setting, usual).replace("%d", &amount.to_string());
         let cost = mending.chosen().map_or(0, |entry| entry.cost);
         tiles.set(self.cost, "string", price("sRepairCost", "Coût : %d capsules", cost));
-        tiles.set(self.all, "string", price("sRepairAllItems", "Tout réparer (%d)", mending.total()));
-        tiles.set(self.all, "target", !mending.entries.is_empty() && mending.total() <= mending.caps);
-        let mut hits = self.service.draw(tiles, list, colors, esm, mending, placement);
-        // Le bouton « Tout réparer » n'existe que chez le marchand.
-        if let Some(rect) = tiles.draw(self.service.root, &mut DrawList::default(), colors, placement).iter()
-            .find(|spot| spot.tile == self.all).map(|spot| spot.rect)
-        {
-            hits.push((rect, ALL));
-        }
-        hits
+        let total = mending.total();
+        tiles.set(self.all, "string", price("sRepairAllItems", "Tout réparer (%d)", total));
+        tiles.set(self.all, "target", !mending.entries.is_empty() && total <= mending.caps);
+        self.service.draw(tiles, list, colors, esm, mending, placement)
     }
 }
 
@@ -270,6 +271,37 @@ mod tests {
         assert_eq!(cost(100, 1.0, 2.0), 1);
         assert_eq!(cost(100, 0.0, 2.0), 200);
         assert!(cost(100, 0.5, 2.0) > cost(100, 0.8, 2.0));
+    }
+
+    #[test]
+    fn only_the_visible_part_of_repair_all_can_spend_caps() {
+        let mut library = crate::game::tile::Library::default();
+        for (prefix, file, exit) in [("rm", "repair_menu.xml", "cancelbutton"), ("rsm", "repair_services_menu.xml", "donebutton")] {
+            let xml = format!(r#"<menu name="{prefix}">
+                <rect name="{prefix}_repairlist"/><rect name="{prefix}_itemicon"/>
+                <rect name="{prefix}_brokenitemhealth"/><rect name="{prefix}_brokenitemstat"/>
+                <rect name="{prefix}_fixeditemhealth"/><rect name="{prefix}_fixeditemstat"/>
+                <rect name="{prefix}_healthimprovementtext"/><rect name="{prefix}_statimprovementtext"/>
+                <rect name="{prefix}_repairbutton"/><rect name="{prefix}_{exit}"/>
+                <rect name="rm_headline_playerskillinfo"/><rect name="rsm_vendorskilllabel"/>
+                <rect name="rsm_capslabel"/><rect name="rsm_repaircosttext"/>
+                <rect name="clip"><clipwindow>&true;</clipwindow><width>90</width><height>30</height>
+                    <hotrect name="rsm_repairallbutton"><clips>&true;</clips><width>90</width><height>80</height></hotrect>
+                </rect>
+            </menu>"#);
+            library.add_file(file, xml.as_bytes());
+        }
+        let mut tiles = Tiles::new(library);
+        let mut panel = Panel::build(&mut tiles).unwrap();
+        let mut m = Mending::new(1, 0, String::new());
+        m.fill(vec![entry(9, 0.3, 10)]);
+        for caps in [9, 10, 0] {
+            m.caps = caps;
+            let hits = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &EsmContents::default(), &m, Placement::default());
+            let all = |y| hits.iter().any(|(rect, code)| *code == ALL && rect.contains([40., y]));
+            assert_eq!(all(15.), caps >= 10);
+            assert!(!all(45.));
+        }
     }
 
     #[test]
