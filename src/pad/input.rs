@@ -491,6 +491,42 @@ mod tests {
     }
 
     #[test]
+    fn left_shoulder_leaves_radiation_without_taking_radaway() {
+        use crate::game::{controls::Layout, pipboy};
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.go_to(crate::Screen::Pipboy);
+        for layout in Layout::ALL {
+            app.menu.open_sub_tab(0);
+            app.menu.point_row(pipboy::status::RADIATION);
+            let mut input = Input::default();
+            let pad = Gamepad { layout, ..Default::default() };
+            input.step(Sample::default(), Pipboy, pad, 0.02);
+            let frame = input.step(Sample { buttons: LB, ..Default::default() }, Pipboy, pad, 0.02);
+            let key = app.pipboy_pad_key(frame.key.unwrap());
+            assert!(!key.is_some_and(|k| app.pipboy_body_key(k)), "LB ne doit pas prendre de remède");
+            assert_eq!(app.menu.pipboy_view().sub, pipboy::GENERAL);
+        }
+    }
+
+    #[test]
+    fn status_buttons_follow_the_row_and_leave_prompts_alone() {
+        use crate::game::pipboy::status;
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.go_to(crate::Screen::Pipboy);
+        for (row, x, y) in [(status::CONDITION, KeyS, KeyE), (status::RADIATION, KeyA, KeyX)] {
+            app.menu.point_row(row);
+            assert_eq!(app.pipboy_pad_key(action(Pipboy, X).unwrap()), Some(x));
+            assert_eq!(app.pipboy_pad_key(action(Pipboy, Y).unwrap()), Some(y));
+        }
+        app.menu.ask = Some((1, Default::default()));
+        for button in [LB, X, Y] {
+            let key = action(Pipboy, button).unwrap();
+            assert_eq!(app.pipboy_pad_key(key), Some(key));
+        }
+        assert_eq!(app.menu.pipboy_view().sub, 0);
+    }
+
+    #[test]
     fn the_map_uses_the_other_stick_without_moving_the_player() {
         let mut input = Input::default();
         step(&mut input, Pipboy, 0, 0);

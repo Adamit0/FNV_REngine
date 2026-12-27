@@ -144,6 +144,29 @@ impl App {
         self.pad.stop();
     }
 
+    fn pipboy_pad_key(&mut self, key: KeyCode) -> Option<KeyCode> {
+        use crate::game::pipboy::status;
+        let view = self.menu.pipboy_view();
+        if (view.tab, view.sub) != (0, 0) || self.menu.ask.is_some() || self.menu.mending.is_some() || self.menu.dropping.is_some() {
+            return Some(key);
+        }
+        // Sur Radiations, A au clavier prend un RadAway. LB/L1 reste la rubrique
+        // précédente, même ici. Les deux remèdes de chaque ligne sont sur X et Y.
+        match (view.row, key) {
+            (status::RADIATION, KeyCode::KeyA) => {
+                if self.menu.next_pipboy_sub_tab(-1) {
+                    self.audio.play_interface("uipipboytab");
+                }
+                None
+            }
+            (status::RADIATION, KeyCode::KeyR) => Some(KeyCode::KeyA),
+            (status::RADIATION, KeyCode::Delete) => Some(KeyCode::KeyX),
+            (status::CONDITION, KeyCode::KeyR) => Some(KeyCode::KeyS),
+            (status::CONDITION, KeyCode::Delete) => Some(KeyCode::KeyE),
+            _ => Some(key),
+        }
+    }
+
     pub(super) fn poll_pad(&mut self, event_loop: &ActiveEventLoop, dt: f32) {
         if self.opts.headless()
             || self.console.open
@@ -186,21 +209,10 @@ impl App {
                 Context::Creation if self.levelup.is_some() && key == KeyCode::Backspace => {
                     self.key_pressed(KeyCode::KeyE, event_loop);
                 }
-                Context::Pipboy
-                    if self.menu.ask.is_none()
-                        && self.menu.mending.is_none()
-                        && self.menu.dropping.is_none()
-                        && self.menu.pipboy_view().tab == 0
-                        && self.menu.pipboy_view().sub == 0 =>
-                {
-                    self.key_pressed(
-                        match key {
-                            KeyCode::KeyR => KeyCode::KeyS,
-                            KeyCode::Delete => KeyCode::KeyE,
-                            _ => key,
-                        },
-                        event_loop,
-                    );
+                Context::Pipboy => {
+                    if let Some(key) = self.pipboy_pad_key(key) {
+                        self.key_pressed(key, event_loop);
+                    }
                 }
                 Context::Options => self.option_key(key, false),
                 Context::Casino => {
