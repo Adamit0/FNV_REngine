@@ -32,7 +32,7 @@
 
 use super::camera::{Camera, Mat4, mat4_mul};
 use super::shaders::{self, ModelVertex};
-use super::{DrawGroup, Renderer, SCENE_FORMAT, Targets, fsr3};
+use super::{DrawGroup, Renderer, SCENE_FORMAT, Scale, Targets, fsr3};
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -47,6 +47,13 @@ const CUT: f32 = 300.0;
 
 /// Au-delà, le mouvement propre d'un objet couvre trop peu de pixels pour qu'on le redessine.
 const REACH: f32 = 9000.0;
+
+/// Échelle, anticrénelage temporel et FSR 3 pour une image fixe. Les vignettes
+/// se font en une passe : sans autre image à moyenner, viser le centre du pixel.
+pub(super) fn for_still(width: u32, settings: (Scale, bool, bool)) -> (Scale, bool, bool) {
+    let (scale, enabled, _) = settings;
+    if enabled && width >= 640 { settings } else { (scale.without_memory(), false, false) }
+}
 
 /// La suite de Halton : des points bien répartis quel que soit le moment où on l'arrête.
 fn halton(mut index: u32, base: u32) -> f32 {
@@ -462,9 +469,15 @@ impl Renderer {
 
     /// Hors de la partie : une vignette ne doit pas laisser son cadrage à l'image suivante.
     pub(super) fn apart<T>(&mut self, draw: impl FnOnce(&mut Self) -> T) -> T {
-        let past = self.temporal.past.take();
+        // La capture a ses propres cibles. Ses phases ne doivent ni avancer
+        // la suite des décalages du jeu ni oublier les mouvements déjà notés.
+        let t = &mut self.temporal;
+        let (past, bodies) = (t.past.take(), std::mem::take(&mut t.bodies));
+        let phase = (t.frame, t.phases, t.jitter, t.state, t.finer);
         let result = draw(self);
-        self.temporal.past = past;
+        let t = &mut self.temporal;
+        (t.frame, t.phases, t.jitter, t.state, t.finer) = phase;
+        (t.past, t.bodies) = (past, bodies);
         result
     }
 
@@ -606,6 +619,24 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::render::camera::FrameUniform;
+
+    #[test]
+    fn a_thumbnail_needs_neither_jitter_nor_history() {
+        use crate::game::display::Upscaler;
+        let plain = Scale::default();
+        assert_eq!(for_still(384, (plain, true, false)), (plain, false, false));
+        assert_eq!(for_still(640, (plain, true, false)), (plain, true, false));
+        assert_eq!(for_still(1920, (plain, false, false)), (plain, false, false));
+
+        let mut scale = plain;
+        scale.set_upscaler(Upscaler::Fsr3);
+        let (one, smooth, upscale) = for_still(639, (scale, true, true));
+        assert_eq!((one.percent(), one.upscaler()), (scale.percent(), Upscaler::Fsr1));
+        assert!(!smooth && !upscale);
+        assert_eq!(for_still(640, (scale, true, true)), (scale, true, true));
+        scale.set_percent(100);
+        assert_eq!(for_still(384, (scale, true, true)), (plain, false, false));
+    }
 
     #[test]
     fn the_offsets_cover_the_pixel_evenly_and_average_to_its_centre() {
