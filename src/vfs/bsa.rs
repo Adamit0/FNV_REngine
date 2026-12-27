@@ -14,6 +14,7 @@
 //! Le mapping est *paresseux* : mapper "Fallout - Meshes.bsa" (1 Go) ne consomme pas 1 Go de
 //! RAM, seulement de l'espace d'adressage. Seules les pages réellement touchées sont chargées.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -92,19 +93,51 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn read_u64(&mut self) -> io::Result<u64> {
-        let b = self.take(8)?;
-        Ok(u64::from_le_bytes(b.try_into().unwrap()))
+    /// Les enregistrements des dossiers et des fichiers occupent tous 16 octets.
+    fn records(&mut self, count: u32) -> io::Result<&'a [[u8; 16]]> {
+        let len = (count as usize).checked_mul(16).ok_or_else(|| eof("table BSA trop grande"))?;
+        Ok(self.take(len)?.as_chunks::<16>().0)
+    }
+
+    fn index(&mut self, path: &Path, folders: u32, files: u32, name_bytes: u32) -> io::Result<HashMap<String, FileRecord>> {
+        // Les noms de fichiers viennent après tous les dossiers. Garder une vue
+        // par dossier jusque-là, sans recopier son nom pour chaque fichier.
+        let directory = self.records(folders)?;
+        let mut blocks = Vec::with_capacity(directory.len());
+        let mut count = 0;
+        for folder in directory {
+            // Le nombre suit le hash. L'ordre des blocs prime sur les offsets.
+            let size = Reader::new(&folder[8..]).read_u32()?;
+            let name = self.read_bzstring()?;
+            let records = self.records(size)?;
+            count += records.len();
+            blocks.push((name, records));
+        }
+        let names = self.take(name_bytes as usize)?;
+        let mut names = names.split(|&b| b == 0).filter(|c| !c.is_empty());
+        let mut index = HashMap::with_capacity(count);
+        for (folder, records) in blocks {
+            for record in records {
+                let mut fields = Reader::new(&record[8..]);
+                let size = fields.read_u32()?;
+                let offset = fields.read_u32()?;
+                let name = names.next().ok_or_else(|| invalid(format!(
+                    "{} : bloc de noms trop court pour {} fichiers", path.display(), files
+                )))?;
+                index.insert(file_key(&folder, name), FileRecord { size, offset });
+            }
+        }
+        Ok(index)
     }
 
     /// bzstring : un octet de longueur (terminateur nul inclus dans le compte), puis les caractères.
-    fn read_bzstring(&mut self) -> io::Result<String> {
+    fn read_bzstring(&mut self) -> io::Result<Cow<'a, str>> {
         let len = self.take(1)?[0] as usize;
         let mut bytes = self.take(len)?;
         if bytes.last() == Some(&0) {
             bytes = &bytes[..bytes.len() - 1];
         }
-        Ok(String::from_utf8_lossy(bytes).into_owned())
+        Ok(String::from_utf8_lossy(bytes))
     }
 }
 
@@ -119,6 +152,22 @@ fn invalid(msg: String) -> io::Error {
 /// Normalise un chemin pour la table de lookup : minuscules et antislashs, comme dans l'archive.
 pub fn normalize_path(path: &str) -> String {
     path.trim_start_matches(['\\', '/']).replace('/', "\\").to_lowercase()
+}
+
+/// Le cas habituel tient dans l'unique chaîne de la table. Pour les autres
+/// écritures, garder la même normalisation que lors d'une recherche.
+fn file_key(folder: &str, name: &[u8]) -> String {
+    let name = String::from_utf8_lossy(name);
+    let mut path = String::with_capacity(folder.len() + 1 + name.len());
+    path.push_str(folder);
+    path.push('\\');
+    path.push_str(&name);
+    if path.is_ascii() && !path.starts_with('\\') && !path.contains('/') {
+        path.make_ascii_lowercase();
+        path
+    } else {
+        normalize_path(&path)
+    }
 }
 
 impl BsaArchive {
@@ -174,44 +223,7 @@ impl BsaArchive {
             36
         };
 
-        // 1. Enregistrements de dossiers : seul le nombre de fichiers par dossier nous sert,
-        //    l'ordre séquentiel des blocs qui suivent fait foi pour le reste.
-        let mut folder_file_counts = Vec::with_capacity(folder_count as usize);
-        for _ in 0..folder_count {
-            let _hash = r.read_u64()?;
-            let count = r.read_u32()?;
-            let _offset = r.read_u32()?;
-            folder_file_counts.push(count);
-        }
-
-        // 2. Blocs "nom du dossier + enregistrements de ses fichiers".
-        let mut pending: Vec<(String, FileRecord)> = Vec::with_capacity(file_count as usize);
-        for &count in &folder_file_counts {
-            let folder_name = r.read_bzstring()?;
-            for _ in 0..count {
-                let _hash = r.read_u64()?;
-                let size = r.read_u32()?;
-                let offset = r.read_u32()?;
-                pending.push((folder_name.clone(), FileRecord { size, offset }));
-            }
-        }
-
-        // 3. Bloc des noms de fichiers : chaînes terminées par \0, dans le même ordre.
-        let name_block = r.take(total_file_name_len as usize)?;
-        let mut files = HashMap::with_capacity(pending.len());
-        let mut names = name_block.split(|&b| b == 0).filter(|c| !c.is_empty());
-
-        for (folder_name, record) in pending {
-            let Some(name) = names.next() else {
-                return Err(invalid(format!(
-                    "{} : bloc de noms trop court pour {} fichiers",
-                    path.display(),
-                    file_count
-                )));
-            };
-            let full_path = normalize_path(&format!("{}\\{}", folder_name, String::from_utf8_lossy(name)));
-            files.insert(full_path, record);
-        }
+        let files = r.index(&path, folder_count, file_count, total_file_name_len)?;
 
         let name = path
             .file_name()
@@ -276,5 +288,37 @@ impl BsaArchive {
     /// Itère sur tous les chemins indexés (exploration / débogage).
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(|s| s.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_views_keep_name_order_and_the_last_duplicate() {
+        let mut data = Vec::new();
+        let record = |n: u32, offset: u32| [0, 0, n, offset].map(u32::to_le_bytes).concat();
+        for n in [2, 0, 1] {
+            data.extend(record(n, 0));
+        }
+        data.extend(b"\x04AbC\0");
+        data.extend(record(10, 100));
+        data.extend(record(20, 200));
+        data.extend(b"\x01\0\x08/ABc/XY\0");
+        data.extend(record(30, 300));
+        let names = b"XY/A.DDS\0\0B.DDS\0a.dds";
+        data.extend(names);
+
+        let read = |data: &[u8]| Reader::new(data).index(Path::new("test"), 3, 3, names.len() as u32);
+        let files = read(&data).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["abc\\xy\\a.dds"].offset, 300);
+        assert_eq!(files["abc\\b.dds"].size, 20);
+        assert_eq!(file_key("", "/ÉTÉ.nif".as_bytes()), "été.nif");
+        assert_eq!(file_key("D", b"\xff.TXT"), "d\\\u{FFFD}.txt");
+        for len in 0..data.len() {
+            assert_eq!(read(&data[..len]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
     }
 }
