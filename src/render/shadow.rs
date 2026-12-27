@@ -78,11 +78,7 @@ const FAR_CASTER: f32 = 250.0;
 /// grandirait d'autant, et les ombres de près y perdraient. La suite revient à la carte du lointain.
 const DISTANCE: f32 = 4.0 * crate::formats::esm::CELL_SIZE;
 
-/// Distance en deçà de laquelle on ne cherche pas d'ombre.
-///
-/// Le plan proche de la caméra est à huit unités — un dixième de mètre. Faire commencer la
-/// première cascade si près la forcerait à couvrir quatre ordres de grandeur, alors que rien
-/// d'assez petit pour tenir dans les soixante-quatre premières unités ne projette d'ombre visible.
+/// Origine du découpage logarithmique. Le cadrage, lui, commence à l'œil.
 const NEAR: f32 = 64.0;
 
 /// Dosage entre découpage logarithmique et découpage uniforme.
@@ -108,7 +104,7 @@ const CASTER_HEIGHT: f32 = crate::formats::esm::CELL_SIZE;
 /// s'étirent à l'infini et la carte n'a plus la résolution de les décrire.
 const MIN_ELEVATION: f32 = 0.15;
 
-/// Taille minimale d'un projeteur, en texels de sa cascade.
+/// Rayon minimal d'un projeteur, en texels de sa tranche avant recouvrement.
 ///
 /// Un objet plus petit qu'un texel ne peut rien inscrire de fiable dans la carte : selon
 /// l'ancrage, son ombre apparaît ou disparaît d'une image à l'autre. Le rejeter n'est donc pas
@@ -196,22 +192,37 @@ impl Cascades {
         // De combien reculer la boîte pour attraper les projeteurs hors champ.
         let reach = CASTER_HEIGHT / back[2].abs().max(MIN_ELEVATION);
 
+        // Comme dans mapped_shadow, la première carte sert dès l'œil et les suivantes
+        // dès le dernier dixième de la tranche précédente. En visant, le champ resserré
+        // ne laisse plus assez de marge pour ce fondu si on cadre à partir de la coupure.
+        let (mut previous, mut start) = (0.0, 0.0);
         let close: [Cascade; CLOSE] = std::array::from_fn(|index| {
-            let near_i = split_at(index, far);
+            let near_i = 0.9 * start + 0.1 * previous;
             let far_i = split_at(index + 1, far);
 
             // Sphère englobante de la tranche. Son centre est sur l'axe de vue, au point
             // équidistant des deux couronnes de coins ; quand ce point tombe au-delà de la
             // tranche — ce qui arrive dès que le champ est large — c'est la couronne lointaine
             // qui commande, et le centre se rabat sur elle.
-            let center_distance =
-                (((1.0 + spread * spread) * (near_i + far_i) * 0.5).min(far_i)).max(near_i);
-            let radius = corner_distance(near_i, center_distance, spread)
-                .max(corner_distance(far_i, center_distance, spread));
+            let sphere = |near: f32| {
+                let d = (((1.0 + spread * spread) * (near + far_i) * 0.5).min(far_i)).max(near);
+                let r = corner_distance(near, d, spread).max(corner_distance(far_i, d, spread));
+                (d, r)
+            };
+            let (center_distance, radius) = sphere(near_i);
             let center: [f32; 3] =
                 std::array::from_fn(|a| eye[a] + forward[a] * center_distance);
 
-            frame(&rotation, center, radius, far_i, side, reach)
+            let mut cascade = frame(&rotation, center, radius, far_i, side, reach);
+
+            // Le recouvrement élargit la carte, sans devoir éliminer davantage de petits
+            // projeteurs. Garder le seuil de la tranche avant recouvrement, sauf si le
+            // rayon tomberait sous un texel réel sur une vue très courte.
+            let (_, nominal) = sphere(if index == 0 { NEAR } else { start });
+            let threshold = texel_size(nominal, side) * MIN_CASTER_TEXELS;
+            cascade.min_caster = threshold.max(cascade.texel).min(cascade.min_caster);
+            (previous, start) = (start, far_i);
+            cascade
         });
         let light = vec3_normalize(toward_light);
         let (last, far_anew) = match kept.filter(|far| far.holds(eye, light)) {
@@ -255,6 +266,11 @@ pub fn strength(elevation: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// La réserve de deux texels de chaque côté laisse les autres pour la sphère.
+fn texel_size(radius: f32, side: f32) -> f32 {
+    2.0 * radius / (side - 4.0).max(1.0)
+}
+
 /// La carte qui couvre la sphère donnée, dans le repère de la lumière.
 fn frame(rotation: &[[f32; 3]; 3], center: [f32; 3], radius: f32, split: f32, side: f32, reach: f32) -> Cascade {
     // La carte est un peu plus large que la sphère, de deux texels. C'est ce que réclame
@@ -262,7 +278,7 @@ fn frame(rotation: &[[f32; 3]; 3], center: [f32; 3], radius: f32, split: f32, si
     // sans cette marge les coins les plus excentrés de la tranche déborderaient. Le côté
     // de la carte reste `2 x (rayon + 2 texels)`, donc le texel se déduit du rayon seul —
     // il ne dépend toujours que de la géométrie du champ de vue, jamais de l'orientation.
-    let texel = 2.0 * radius / (side - 4.0).max(1.0);
+    let texel = texel_size(radius, side);
     let half = radius + 2.0 * texel;
 
     // Ancrage sur la grille des texels. Seuls les deux axes de l'écran de la lumière
@@ -429,6 +445,43 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// En visant vers l'est, le soleil au sud, la profondeur se lit sur l'axe U des cartes.
+    #[test]
+    fn aiming_keeps_nearby_shadows_and_both_crossfades() {
+        let mut camera = Camera::spawn([0.0; 3], 4.0 / 3.0, 100_000.0);
+        camera.fovy = 23.0_f32.to_radians();
+        let cascades = Cascades::fit(&camera, [0.0, -0.37, 0.93], 2048, None);
+        let first = cascades.slices[0].split;
+        let second = cascades.slices[1].split;
+        // Tout près, puis dans chaque fondu lorsque la carte suivante compte déjà pour 20 %.
+        let depth = [24.0, first * 0.92, second * 0.92 + first * 0.08];
+        let points: [[f32; 3]; CLOSE] = std::array::from_fn(|i| {
+            project(&cascades.slices[i].texture_matrix, [depth[i], 0.0, 0.0])
+        });
+        assert!(points.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{points:?}");
+    }
+
+    #[test]
+    fn aiming_keeps_small_casters_across_the_two_blends() {
+        let mut camera = Camera::spawn([0.0; 3], 4.0 / 3.0, 100_000.0);
+        camera.fovy = 23.0_f32.to_radians();
+        let cascades = Cascades::fit(&camera, [0.0, -0.37, 0.93], 512, None);
+        let first = cascades.slices[0].split;
+        let second = cascades.slices[1].split;
+        // Juste au-dessus des anciens seuils, à l'œil, dans les deux fondus et au-delà.
+        for (i, depth, radius) in [
+            (0, 24.0, 6.25),
+            (1, first * 0.92, 12.5),
+            (2, second * 0.92 + first * 0.08, 42.0),
+            (1, 3500.0, 12.5),
+        ] {
+            let at = cascades.to_light([depth, 0.0, 0.0]);
+            let slice = &cascades.slices[i];
+            assert!(slice.accepts(at, radius));
+            assert!(!slice.accepts(at, radius - 1.0));
         }
     }
 
