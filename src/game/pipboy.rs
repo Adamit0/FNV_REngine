@@ -371,6 +371,7 @@ pub struct DataView<'a> {
     /// La page « Général » de « Stats » montre les réputations.
     pub reputation: bool,
     pub trials: bool,
+    pub hovering_item: bool,
     /// Le jour, le mois compté depuis zéro, l'année, et l'heure.
     pub moment: ([i32; 3], f32),
 }
@@ -498,7 +499,7 @@ impl PipboyScreens {
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             1 => match self.items.as_mut() {
-                Some(page) => (page.root, page.update(tiles, view, esm, character, carried)),
+                Some(page) => (page.root, page.update(tiles, view, esm, character, carried, data.hovering_item)),
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             _ => match self.data.as_mut() {
@@ -617,6 +618,10 @@ impl List {
     /// Montre `rows`, la ligne `selected` mise en évidence. Rend la sélection ramenée dans la
     /// liste.
     pub(super) fn fill(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize) -> usize {
+        self.select(tiles, rows, selected, false)
+    }
+
+    pub(super) fn select(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize, hovering: bool) -> usize {
         if self.shown != rows {
             for item in self.items.drain(..) {
                 tiles.remove(item);
@@ -680,7 +685,15 @@ impl List {
         let delta = tiles.num(self.container, "_scroll_delta").max(1.0);
         let (top, height, shift) = rows.get(selected).copied().unwrap_or((0.0, 0.0, 0.0));
         // Le défilement minimal qui garde la ligne choisie entière à l'écran.
-        let steps = ((top + height + shift - view) / delta).ceil().max(0.0);
+        let mut steps = ((top + height + shift - view) / delta).ceil().max(0.0);
+        // Un survol ne doit pas faire défiler la ligne sous la souris, même à moitié visible.
+        if hovering && let Some(bar) = self.scrollbar {
+            let previous = tiles.num(bar, "_current_value");
+            let y = top - previous * delta;
+            if y < view && y + height > 0.0 {
+                steps = previous;
+            }
+        }
         let offset = steps * delta;
         let visible = rows.iter().filter(|(t, h, _)| *t - offset >= 0.0 && *t + *h - offset <= view).count();
 
@@ -1085,7 +1098,10 @@ impl ItemsPage {
         })
     }
 
-    fn update(&mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, character: &Character, carried: Option<&Carried>) -> usize {
+    fn update(
+        &mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, character: &Character,
+        carried: Option<&Carried>, hovering: bool,
+    ) -> usize {
         let root = self.root;
         let kind = ITEM_KINDS[view.sub.min(ITEM_KINDS.len() - 1)];
 
@@ -1106,7 +1122,7 @@ impl ItemsPage {
             .iter()
             .map(line_row)
             .collect();
-        let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+        let selected = self.list.as_mut().map_or(0, |list| list.select(tiles, &rows, view.row, hovering));
 
         // La petite case pleine devant ce qu'on a en main ou sur soi (`IM_Template_ItemMarker`) : le
         // gabarit la crée cachée, et c'est au code de l'allumer.
@@ -1477,6 +1493,35 @@ fn weight(w: f32) -> String {
 mod tests {
     use super::*;
     use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    #[test]
+    fn hovering_over_a_visible_row_keeps_it_under_the_pointer() {
+        let mut library = crate::game::tile::Library::default();
+        library.add_file("list.xml", br#"<menu name="Test">
+            <rect name="list"><height>468</height><_scroll_delta>26</_scroll_delta>
+                <rect name="lb_scrollbar"><_current_value>0</_current_value></rect>
+            </rect>
+            <template name="slot"><hotrect name="item"><_verticalspacing>20</_verticalspacing></hotrect></template>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let root = tiles.load_menu("list.xml").unwrap();
+        let mut list = List::new(&tiles, tiles.find(root, "list").unwrap(), "slot");
+        let bar = list.scrollbar.unwrap();
+        let rows: Vec<_> = (0..12).map(|i| Row::new(i.to_string())).collect();
+        list.fill(&mut tiles, &rows, 11);
+        let scroll = tiles.num(bar, "_current_value");
+        assert!(scroll > 0.);
+        // Après la douzième, la cinquième est entière et la quatrième dépasse en haut.
+        for row in [4, 3] {
+            list.select(&mut tiles, &rows, row, true);
+            assert_eq!(tiles.num(bar, "_current_value"), scroll);
+        }
+        // Après le transfert du dernier exemplaire, son successeur prend sa place.
+        list.select(&mut tiles, &rows[..11], 3, true);
+        assert_eq!(tiles.num(bar, "_current_value"), scroll);
+        list.select(&mut tiles, &rows[..11], 0, false);
+        assert_eq!(tiles.num(bar, "_current_value"), 0.);
+    }
 
     #[test]
     fn pipboy_hits_follow_the_drawn_clip() {

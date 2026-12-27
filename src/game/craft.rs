@@ -48,6 +48,7 @@ pub struct Bench {
     /// Le rayon regardé ; aucun, toutes les recettes.
     shelf: Option<usize>,
     selected: usize,
+    hovering: bool,
     amount: Option<i32>,
     /// Ce que porte le joueur et ce qu'il sait faire, au dernier compte.
     bag: BTreeMap<u32, i32>,
@@ -72,7 +73,7 @@ impl Bench {
             }
         }
         shelves.sort_by_key(|(_, name)| name.to_lowercase());
-        Self { place, known: entries, shelves, shelf: None, selected: 0, amount: None, bag: BTreeMap::new(), skills: [0; 13] }
+        Self { place, known: entries, shelves, shelf: None, selected: 0, hovering: false, amount: None, bag: BTreeMap::new(), skills: [0; 13] }
     }
 
     /// Recompte ce que l'on peut faire.
@@ -104,6 +105,7 @@ impl Bench {
         if self.amount.is_some() {
             return self.adjust(-delta * 10);
         }
+        self.hovering = false;
         let last = self.rows().count().saturating_sub(1) as i32;
         self.selected = (self.selected as i32 + delta).clamp(0, last) as usize;
     }
@@ -113,6 +115,7 @@ impl Bench {
         if self.amount.is_some() {
             return self.adjust(delta);
         }
+        self.hovering = false;
         let around = self.shelves.len() as i32 + 1;
         let at = (self.shelf.map_or(0, |i| i as i32 + 1) + delta).rem_euclid(around);
         self.shelf = (at > 0).then(|| at as usize - 1);
@@ -153,6 +156,7 @@ impl Bench {
     pub fn hover(&mut self, hit: usize) {
         if self.amount.is_none() && hit < self.rows().count() {
             self.selected = hit;
+            self.hovering = true;
         }
     }
 
@@ -228,7 +232,7 @@ impl Panel {
         }
 
         let rows: Vec<Row> = bench.rows().map(|e| Row::new(pipboy::shorten(&e.name)).with("_value", "")).collect();
-        self.recipes.fill(tiles, &rows, bench.selected);
+        self.recipes.select(tiles, &rows, bench.selected, bench.hovering);
         let able: Vec<bool> = bench.rows().map(|e| e.times > 0).collect();
         shade(tiles, &self.recipes, &able);
 

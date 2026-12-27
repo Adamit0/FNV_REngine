@@ -59,6 +59,7 @@ pub struct Exchange {
     /// Les deux colonnes : le sac, puis le coffre.
     sides: [Vec<Line>; 2],
     selected: [usize; 2],
+    hovering: bool,
     side: usize,
     /// Combien en déplacer, quand la question est posée.
     amount: Option<i32>,
@@ -77,6 +78,7 @@ impl Exchange {
             stolen: BTreeMap::new(),
             sides: Default::default(),
             selected: [0; 2],
+            hovering: false,
             side: 1,
             amount: None,
         }
@@ -125,6 +127,7 @@ impl Exchange {
         if self.amount.is_some() {
             return self.adjust(-delta * 10);
         }
+        self.hovering = false;
         let last = self.sides[self.side].len().saturating_sub(1) as i32;
         let slot = &mut self.selected[self.side];
         *slot = (*slot as i32 + delta).clamp(0, last) as usize;
@@ -135,6 +138,7 @@ impl Exchange {
         if self.amount.is_some() {
             return self.adjust(delta);
         }
+        self.hovering = false;
         let side = usize::from(delta > 0);
         if !self.sides[side].is_empty() {
             self.side = side;
@@ -187,6 +191,7 @@ impl Exchange {
             if row < self.sides[side].len() {
                 self.side = side;
                 self.selected[side] = row;
+                self.hovering = true;
             }
         }
     }
@@ -284,7 +289,7 @@ impl Panel {
         }
         for (side, rows) in self.lists.iter_mut().enumerate() {
             let lines: Vec<Row> = exchange.sides[side].iter().map(pipboy::line_row).collect();
-            rows.fill(tiles, &lines, exchange.selected[side]);
+            rows.select(tiles, &lines, exchange.selected[side], exchange.hovering);
             // Une seule des deux colonnes a la main.
             if side != exchange.side {
                 rows.dim(tiles);

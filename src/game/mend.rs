@@ -49,11 +49,12 @@ pub struct Mending {
     pub weapon: bool,
     entries: Vec<Entry>,
     selected: usize,
+    hovering: bool,
 }
 
 impl Mending {
     pub fn new(merchant: u32, item: u32, name: String) -> Self {
-        Self { merchant, item, name, state: 1.0, skill: 0.0, caps: 0, weapon: false, entries: Vec::new(), selected: 0 }
+        Self { merchant, item, name, state: 1.0, skill: 0.0, caps: 0, weapon: false, entries: Vec::new(), selected: 0, hovering: false }
     }
 
     pub fn fill(&mut self, entries: Vec<Entry>) {
@@ -74,6 +75,7 @@ impl Mending {
     }
 
     pub fn step(&mut self, delta: i32) {
+        self.hovering = false;
         let last = self.entries.len().saturating_sub(1) as i32;
         self.selected = (self.selected as i32 + delta).clamp(0, last) as usize;
     }
@@ -81,6 +83,7 @@ impl Mending {
     pub fn hover(&mut self, hit: usize) {
         if hit < self.entries.len() {
             self.selected = hit;
+            self.hovering = true;
         }
     }
 
@@ -136,7 +139,7 @@ impl Screen {
         placement: Placement,
     ) -> Vec<(Rect, usize)> {
         let rows: Vec<Row> = mending.entries.iter().map(|e| Row::new(pipboy::shorten(&e.name))).collect();
-        self.rows.fill(tiles, &rows, mending.selected);
+        self.rows.select(tiles, &rows, mending.selected, mending.hovering);
         for (&row, entry) in self.rows.items.iter().zip(&mending.entries) {
             if let Some(meter) = tiles.find(row, self.meter) {
                 tiles.set(meter, "width", 60.0 * entry.state);
@@ -304,6 +307,19 @@ mod tests {
             let hits = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &esm, &mending, Placement::default());
             let codes: std::collections::BTreeSet<usize> = hits.into_iter().map(|(_, code)| code).collect();
             assert_eq!(codes, expected.into_iter().collect(), "{merchant}");
+
+            // La souris passe de la dernière à l'avant-dernière ligne avant le clic.
+            mending.fill((1..=30).map(|i| entry(i, 0.5, 1)).collect());
+            mending.step(29);
+            let mut draw = |work: &Mending| panel.draw(
+                &mut tiles, &mut DrawList::default(), &Default::default(), &esm, work, Placement::default(),
+            );
+            let r = draw(&mending).into_iter().find(|&(_, i)| i == 28).unwrap().0;
+            let cursor = [r.x + r.width * 0.5, r.y + r.height * 0.5];
+            mending.hover(28);
+            let (_, hit) = draw(&mending).into_iter().find(|(rect, _)| rect.contains(cursor)).unwrap();
+            assert_eq!(mending.click(hit), Wish::Mend);
+            assert_eq!(mending.chosen().unwrap().form, 29);
         }
     }
 }

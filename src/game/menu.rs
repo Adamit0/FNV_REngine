@@ -270,6 +270,8 @@ pub struct Menu {
     pipboy_sub: [usize; PIPBOY_TABS],
     /// Ligne choisie dans la liste du sous-onglet courant.
     pipboy_row: usize,
+    /// Rubrique du sac où la souris a choisi une ligne.
+    hovered_inventory: Option<usize>,
     /// Longueur de cette liste à la dernière image : de quoi borner la sélection au clavier sans
     /// avoir à reconstruire la liste.
     pipboy_rows: usize,
@@ -336,6 +338,7 @@ impl Menu {
             radio: super::radio::Radio::default(),
             tape: Default::default(),
             pipboy_row: 0,
+            hovered_inventory: None,
             pipboy_rows: 0,
             reputation: false,
             trials: false,
@@ -486,6 +489,7 @@ impl Menu {
         // Le Pip-Boy n'a pas d'entrées mais des listes, et elles ne bouclent pas : arrivé en bas
         // de quarante objets, on ne veut pas se retrouver en haut d'un coup.
         if self.screen == Screen::Pipboy {
+            self.hovered_inventory = None;
             if let Some(chart) = self.chart.as_mut() {
                 chart.follow();
             }
@@ -583,6 +587,7 @@ impl Menu {
 
     /// La souris choisit une ligne. Rend `true` si ce n'était pas déjà elle.
     pub fn point_row(&mut self, row: usize) -> bool {
+        self.hovered_inventory = (self.pipboy_tab == 1).then_some(self.pipboy_sub[1]);
         std::mem::replace(&mut self.pipboy_row, row) != row
     }
 
@@ -702,6 +707,9 @@ impl Menu {
         let selected = self.selected;
         let load_screen = self.load_screen.as_ref();
         let pipboy_view = self.pipboy_view();
+        if screen != Screen::Pipboy || pipboy_view.tab != 1 || self.pipboy_hot.is_empty() || self.hovered_inventory != Some(pipboy_view.sub) {
+            self.hovered_inventory = None;
+        }
 
         let Some(interface) = self.interface.as_mut() else { return };
         interface.tiles.set_screen(ScreenInfo { width, height, crop });
@@ -913,6 +921,7 @@ impl Menu {
                         tape: Some(&self.tape),
                         reputation: self.reputation,
                         trials: self.trials,
+                        hovering_item: self.hovered_inventory.is_some(),
                         moment: (self.moment.0, self.moment.1.fract() * 24.0),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
@@ -1170,6 +1179,52 @@ mod tests {
         assert_eq!(p.pipboy, colors.pipboy);
         assert_eq!(p.wide, [42., 15.]);
         assert_eq!(p.safe_zone, [15., 15.]);
+    }
+
+    #[test]
+    fn hovering_over_a_scrolled_weapon_does_not_equip_another_one() {
+        use crate::formats::esm::{Item, ItemKind};
+        let mut files = crate::game::tile::Library::default();
+        files.add_file("inventory_menu.xml", br#"<menu name="InventoryMenu">
+            <rect name="im_inventorylist"><height>468</height><_scroll_delta>26</_scroll_delta>
+                <rect name="lb_scrollbar"><_current_value>0</_current_value></rect>
+            </rect>
+            <template name="IM_InventoryListTemplate"><hotrect name="item">
+                <target>&true;</target><width>120</width><_verticalspacing>20</_verticalspacing>
+                <y><copy src="sibling(lb_scrollbar)" trait="_current_value"/><mul>-26</mul><add src="me()" trait="_y"/></y>
+            </hotrect></template>
+        </menu>"#);
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        for form in 0x800..0x80c {
+            data.items.insert(form, Item { kind: ItemKind::Weapon, weight: 1., value: 1 });
+            data.names.insert(form, format!("Arme {form}"));
+        }
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        for form in 0x800..0x80c { app.scene.machine.give(form, 1); }
+        app.world_loaded = true;
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &app.game_data));
+        app.menu.go_to(Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        let draw = |a: &mut crate::App| {
+            let bag = Carried {
+                contents: &a.scene.contents, player: a.scene.machine.player(),
+                quests: a.scene.machine.quests(), followed: None,
+            };
+            a.menu.draw(&mut Default::default(), (1024, 768), &a.game_data, &a.character, Some(&bag), &Default::default());
+        };
+        draw(&mut app);
+        app.menu.move_selection(11, &app.game_data);
+        draw(&mut app);
+        let r = app.menu.pipboy_hot.iter().find(|(_, hit)| *hit == pipboy::Hit::Row(4)).unwrap().0;
+        app.cursor = [r.x + r.width * 0.5, r.y + r.height * 0.5];
+        app.pipboy_hover();
+        assert_eq!(app.menu.selection(), 4);
+        draw(&mut app);
+        assert_eq!(app.pipboy_click(), Some(crate::KeyCode::Enter));
+        assert!(app.pipboy_use());
+        assert_eq!(app.scene.machine.player().weapon, 0x804);
     }
 
     /// La navigation saute les entrées éteintes, dans les deux sens, et boucle.
