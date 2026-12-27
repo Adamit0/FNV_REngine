@@ -4556,7 +4556,7 @@ impl Renderer {
     /// purement et simplement — le shader de composition sait alors qu'il ne doit pas lire un
     /// tampon d'occlusion périmé. Bloom éteint, sa pyramide saute de même, et la passe finale
     /// n'ajoutera rien puisque sa force est nulle.
-    fn encode_post(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, output: &wgpu::TextureView) -> u32 {
+    fn encode_post(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, output: Option<&wgpu::TextureView>) -> u32 {
         // (étiquette, pipeline, source, destination, ce qu'on fait de l'existant)
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let mut steps: Vec<(&str, &wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)> =
@@ -4590,6 +4590,12 @@ impl Renderer {
             }
             calls += self.accumulate(encoder, targets, history);
         }
+        // Une phase intermédiaire de capture ne garde que son historique.
+        // Le bloom et le développement seraient écrasés par la phase suivante.
+        let Some(output) = output else {
+            debug_assert!(targets.history.is_some());
+            return calls;
+        };
 
         if self.bloom > 0.0 {
             // Descente : le seuil réduit l'image de moitié, puis chaque étage moyenne le
@@ -4793,7 +4799,7 @@ impl Renderer {
         let targets = self.targets.get_or_init(|| self.make_targets(self.config.width, self.config.height));
         self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&view));
         self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -4876,7 +4882,7 @@ impl Renderer {
             let shadow_calls = renderer.encode_shadows(&mut encoder);
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
-            renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
+            renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, Some(&color_view));
             let commands = encoder.finish();
             let encoded = Instant::now();
             renderer.queue.submit(std::iter::once(commands));
@@ -4957,8 +4963,9 @@ impl Renderer {
         let (width, height) = (width.max(1), height.max(1));
         self.outside_view(width, height, |r| {
             let settings = (r.scale, r.temporal.enabled, r.temporal.upscaling);
-            (r.scale, r.temporal.enabled, r.temporal.upscaling) = temporal::for_still(width, settings);
-            let phases = if r.temporal.enabled { r.temporal.still(r.scale.size(width, height).0, width) } else { 1 };
+            let shot = temporal::for_still(width, settings);
+            (r.scale, r.temporal.enabled, r.temporal.upscaling) = shot;
+            let phases = temporal::still_phases(width, height, shot);
             let targets = r.make_targets(width, height);
             let result = r.capture(width, height, &targets, phases, preview);
             (r.scale, r.temporal.enabled, r.temporal.upscaling) = settings;
@@ -5013,7 +5020,7 @@ impl Renderer {
         // La scène est figée : on la redessine à chaque phase, avec la même sélection.
         for _ in 1..phases {
             self.encode_scene(&mut encoder, targets);
-            self.encode_post(&mut encoder, targets, &color_view);
+            self.encode_post(&mut encoder, targets, None);
             self.queue.submit(std::iter::once(encoder.finish()));
             self.end_phase();
             self.begin_phase(size, false);
@@ -5026,7 +5033,7 @@ impl Renderer {
         }
         self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &color_view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&color_view));
         // Une capture doit montrer ce que le joueur voit, menus compris.
         self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
         encoder.copy_texture_to_buffer(

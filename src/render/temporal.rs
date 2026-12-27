@@ -55,6 +55,15 @@ pub(super) fn for_still(width: u32, settings: (Scale, bool, bool)) -> (Scale, bo
     if enabled && width >= 640 { settings } else { (scale.without_memory(), false, false) }
 }
 
+/// Seule la dernière phase produit une image. Sans historique elle doit aussi être la première.
+pub(super) fn still_phases(width: u32, height: u32, (scale, enabled, upscaling): (Scale, bool, bool)) -> u32 {
+    if !enabled {
+        return 1;
+    }
+    // Un tour de décalages laisse encore les câbles en pointillés dans la grille de FSR 3.
+    if upscaling { 2 * fsr3::phases(scale.size(width, height).0, width) } else { PHASES }
+}
+
 /// La suite de Halton : des points bien répartis quel que soit le moment où on l'arrête.
 fn halton(mut index: u32, base: u32) -> f32 {
     let (mut value, mut part) = (0.0, 1.0);
@@ -351,12 +360,6 @@ impl Temporal {
         }
     }
 
-    /// Images accumulées pour une capture, dont la scène est figée.
-    pub(super) fn still(&self, render: u32, output: u32) -> u32 {
-        // Un tour de décalages laisse encore les câbles en pointillés dans la grille de FSR 3.
-        if self.upscaling { 2 * fsr3::phases(render, output) } else { PHASES }
-    }
-
     fn draws<'a>(&'a self, groups: &'a [DrawGroup]) -> impl Iterator<Item = (&'a Draw, &'a DrawGroup)> {
         self.draws.iter().filter_map(|draw| Some((draw, groups.get(draw.group)?)))
     }
@@ -620,6 +623,31 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::render::camera::FrameUniform;
+
+    #[test]
+    fn only_a_still_with_history_can_skip_intermediate_output() {
+        use crate::game::display::Upscaler;
+        let mut scale = Scale::default();
+        for fsr in [false, true] {
+            if fsr {
+                scale.set_upscaler(Upscaler::Fsr3);
+            }
+            for width in [384, 639, 640, 1920] {
+                for enabled in [false, true] {
+                    let shot = for_still(width, (scale, enabled, fsr));
+                    let phases = still_phases(width, 360, shot);
+                    assert_eq!(phases > 1, shot.1);
+                    if !shot.1 {
+                        assert_eq!(phases, 1);
+                    } else if fsr {
+                        assert_eq!(phases, 2 * fsr3::phases(scale.size(width, 360).0, width));
+                    } else {
+                        assert_eq!(phases, PHASES);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_thumbnail_needs_neither_jitter_nor_history() {
