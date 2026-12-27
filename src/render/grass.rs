@@ -168,10 +168,12 @@ impl Lawn {
 impl Renderer {
     /// Ajoute de l'herbe : le `lod_fade` de chaque instance porte son rang.
     pub(super) fn add_grass(&mut self, upload: GroupUpload) {
+        let hold = upload.vertices.iter().map(|v| v.color[3]).max().unwrap_or(u8::MAX);
         let before = self.groups.len();
         self.add_group(upload);
         for group in &mut self.groups[before..] {
             group.grass = true;
+            group.grass_hold = hold;
         }
     }
 

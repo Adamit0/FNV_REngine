@@ -501,6 +501,8 @@ struct DrawGroup {
     pieced: bool,
     /// De l'herbe : chaque touffe a sa portée. Voir [`world::grass::Lawn`].
     grass: bool,
+    /// Prise au vent maximale de cette herbe. Marge entière pour les autres lots.
+    grass_hold: u8,
     /// Un sol redessiné en plus fin autour de l'œil : ce qu'il couvre. Voir [`soil`].
     fine: Option<Box<soil::Cover>>,
     /// Les trois niveaux de feuillage suivent la taille de chaque arbre.
@@ -726,6 +728,7 @@ impl DrawGroup {
             fade_band: LOD_FADE_BAND,
             pieced: false,
             grass: false,
+            grass_hold: u8::MAX,
             fine: None,
             foliage: None,
             active: 0,
@@ -3101,6 +3104,7 @@ impl Renderer {
             fade_band: upload.fade_band,
             pieced: false,
             grass: false,
+            grass_hold: u8::MAX,
             fine: None,
             foliage: None,
             location: upload.location,

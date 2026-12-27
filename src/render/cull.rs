@@ -45,7 +45,7 @@ struct Job {
     command: u32,
     always: u32,
     backwards: u32,
-    pad: u32,
+    hold: f32,
 }
 
 /// Autant d'instances qu'un groupe de calcul a de voies.
@@ -515,7 +515,7 @@ impl Renderer {
                         command: 0,
                         always: u32::from(!bounded),
                         backwards: u32::from(laid),
-                        pad: 0,
+                        hold: f32::from(group.grass_hold) / 255.0,
                     };
                     if laid { &mut leaves } else { &mut main }.push((item, job));
                 }
@@ -717,6 +717,66 @@ mod tests {
         }
         assert_eq!(COMMAND, 20, "la forme que Vulkan impose");
         assert_eq!(std::mem::size_of::<InstanceRaw>() % 4, 0, "le tri recopie des mots entiers");
+    }
+
+    /// Tester les deux expressions WGSL réellement employées par le vent et le tri.
+    #[test]
+    fn swaying_grass_stays_inside_the_box_seen_by_the_sieve() {
+        let Some(gpu) = Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let progress = offscreen::Progress::track(device);
+        let check = r#"
+            @group(0) @binding(1) var<storage, read_write> errors: array<u32, 256>;
+            @compute @workgroup_size(64) fn check(@builtin(global_invocation_id) id: vec3<u32>) {
+                let peak = f32(id.x) / 255.0;
+                var bad = 0u;
+                for (var k = 0u; k < 64u; k++) {
+                    let t = f32(k) * 0.41;
+                    let force = array<f32, 6>(0.0, 5.0, 29.0, 80.0, 125.0, 1000.0)[k % 6u];
+                    let wind = vec4<f32>(cos(t), sin(t), force, 0.0);
+                    let p = vec3<f32>(-71000.0 + 13.0 * f32(id.x), t * 730.0, 8100.0);
+                    let margin = wind_margin(peak, force);
+                    let bend = wind_sway(p, peak, wind, t);
+                    let mid = wind_sway(p, 0.5 * peak, wind, t);
+                    bad += u32(any(max(abs(bend), abs(mid)) > margin) || any(margin > vec3<f32>(force + 10.0)));
+                }
+                // À (250000, 250000), lacet 0,6, la boîte serrée passe de peu derrière
+                // la dalle. Le bord du brin passe devant. Ne pas le supprimer sur ce seul test.
+                let m = mat4x4<f32>(vec4<f32>(0.0, 0.0, 0.8254017, 0.8253356),
+                    vec4<f32>(0.0, 0.0, 0.5646877, 0.5646425), vec4<f32>(0.0),
+                    vec4<f32>(0.0, 0.0, -347530.34, -347494.53));
+                let top = vec3<f32>(251018.0, 250689.0, 35.0);
+                bad += u32(depth_test(m, top, 1198.6, 0.99340373, 0.9934, true));
+                bad += u32(depth_test(m, top, 1184.7, 0.99330008, 0.9934, false));
+                bad += u32(!depth_test(m, top, 1198.6, 0.99340373, 0.99, true));
+                errors[id.x] = bad;
+            }
+        "#;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None, source: wgpu::ShaderSource::Wgsl(format!("{}{}{}", shader(), shaders::WIND_SWAY, check).into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check"), compilation_options: Default::default(), cache: None,
+        });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 256 * 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(4, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(device, queue, &output.slice(..), move |r| { let _ = tx.send(r); });
+        let bytes = progress.wait(device, &rx).unwrap().unwrap();
+        assert!(bytes.iter().all(|&b| b == 0));
     }
 
     /// Chaque étage couvre l'image entière, et le dernier assez large pour qu'un rectangle grand
