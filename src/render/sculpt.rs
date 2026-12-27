@@ -296,23 +296,30 @@ fn hash(cell: [i32; 3], salt: u32) -> f32 {
 fn facet(p: Point, wave: f32) -> f32 {
     let q = p.map(|v| v / wave);
     let base = q.map(|v| v.floor() as i32);
-    let mut near = [(f32::MAX, 0.0f32); 2];
+    let mut near = [(f32::MAX, [0; 3], [0.; 3]); 2];
     for i in 0..27 {
         let cell = [base[0] + i % 3 - 1, base[1] + i / 3 % 3 - 1, base[2] + i / 9 - 1];
         let away: Point = std::array::from_fn(|k| q[k] - cell[k] as f32 - hash(cell, k as u32));
-        let tilt: Point = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
-        let height = dot(away, tilt) + 0.7 * (hash(cell, 6) - 0.5);
         let far = dot(away, away);
         if far < near[0].0 {
-            near = [(far, height), near[0]];
+            near = [(far, cell, away), near[0]];
         } else if far < near[1].0 {
-            near[1] = (far, height);
+            near[1] = (far, cell, away);
         }
     }
+    // La pente et la hauteur ne servent pas à départager les distances.
+    // Les calculer seulement pour les deux plans qui donnent la surface.
+    let height = |(far, cell, away): (f32, [i32; 3], Point)| {
+        if far == f32::MAX {
+            return 0.0;
+        }
+        let tilt: Point = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
+        dot(away, tilt) + 0.7 * (hash(cell, 6) - 0.5)
+    };
     // Fondre les deux plans autour de leur frontière : la maille ne sait pas dessiner une marche.
     let border = (near[1].0.sqrt() - near[0].0.sqrt()).clamp(0.0, 0.35) / 0.35;
     let mix = 0.5 + 0.5 * border;
-    near[0].1 * mix + near[1].1 * (1.0 - mix)
+    height(near[0]) * mix + height(near[1]) * (1.0 - mix)
 }
 
 fn noise(p: Point) -> f32 {
@@ -387,6 +394,24 @@ mod tests {
         };
         assert!(gap(&Laid::default()) > 1.0);
         assert!(gap(&Laid::new([&sheet].into_iter())) < 0.01);
+    }
+
+    #[test]
+    fn facets_follow_the_two_closest_seeds_across_cell_edges() {
+        for p in [[0., 0., 0.], [-1., 0.5, 2.], [0.99999, -0.5, -0.125], [1.00001, -0.5, -0.125]] {
+            let base = p.map(|x: f32| x.floor() as i32);
+            let mut planes = std::array::from_fn::<_, 27, _>(|i| {
+                let i = i as i32;
+                let cell = [base[0] + i % 3 - 1, base[1] + i / 3 % 3 - 1, base[2] + i / 9 - 1];
+                let d = std::array::from_fn(|k| p[k] - cell[k] as f32 - hash(cell, k as u32));
+                let tilt = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
+                (dot(d, d), dot(d, tilt) + 0.7 * (hash(cell, 6) - 0.5))
+            });
+            planes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let [(a, u), (b, v)] = [planes[0], planes[1]];
+            let mix = 0.5 + 0.5 * ((b.sqrt() - a.sqrt()).clamp(0.0, 0.35) / 0.35);
+            assert_eq!(facet(p, 1.).to_bits(), (u * mix + v * (1.0 - mix)).to_bits());
+        }
     }
 
     #[test]
