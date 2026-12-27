@@ -37,6 +37,6 @@ pub use exec::feats::stat;
 pub use exec::gambling;
 pub use exec::felt;
 pub use exec::{mended, protection, vigour, worth};
-pub use parse::{parse_fragment, parse_script};
+pub(crate) use exec::Analysis;
 #[cfg(test)]
 pub(crate) use parse::Event;

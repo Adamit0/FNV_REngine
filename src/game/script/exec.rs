@@ -621,15 +621,61 @@ impl Default for Machine {
     }
 }
 
+/// Le bilan demandé à l'ouverture d'une zone. Il vit le temps d'annoncer
+/// les résultats, sans garder les arbres ni relire toutes les sources.
+#[derive(Default)]
+pub(crate) struct Analysis {
+    pub blocks: usize,
+    pub statements: usize,
+    pub disagreements: usize,
+    pub failures: Vec<String>,
+    pub fragments: usize,
+    pub fragment_failures: Vec<String>,
+    pub elapsed: std::time::Duration,
+}
+
+impl Analysis {
+    fn script(&mut self, script: &esm::Script, program: &Result<parse::Program, parse::ParseError>) {
+        match program {
+            Ok(program) => {
+                self.blocks += program.blocks.len();
+                self.statements += program.blocks.iter().map(|b| b.body.len()).sum::<usize>();
+                // Le compilateur d'origine a gardé les noms des variables. Une
+                // différence peut signaler un source distinct du code livré.
+                let read: HashSet<_> = program.variables.iter().map(|v| v.name.to_lowercase()).collect();
+                let compiled: HashSet<_> = script.variables.iter().map(|v| v.to_lowercase()).collect();
+                self.disagreements += usize::from(read != compiled);
+            }
+            Err(e) => self.failures.push(format!("{} ({e})", script.editor_id)),
+        }
+    }
+}
+
 impl Machine {
     /// Lie tous les scripts du plugin et place leurs instances.
     pub fn load(esm: &EsmContents) -> Machine {
+        Self::build(esm, None)
+    }
+
+    pub(crate) fn load_with_analysis(esm: &EsmContents) -> (Machine, Analysis) {
+        let mut analysis = Analysis::default();
+        let machine = Self::build(esm, Some(&mut analysis));
+        (machine, analysis)
+    }
+
+    fn build(esm: &EsmContents, mut analysis: Option<&mut Analysis>) -> Machine {
         let mut linker = Linker::new(esm);
         let mut routines = HashMap::new();
         let mut stage_results = HashMap::new();
 
         for (&form, script) in &esm.scripts {
-            let Ok(program) = parse::parse_script(&script.source) else { continue };
+            let started = std::time::Instant::now();
+            let result = parse::parse_script(&script.source);
+            if let Some(read) = analysis.as_deref_mut() {
+                read.script(script, &result);
+                read.elapsed += started.elapsed();
+            }
+            let Ok(program) = result else { continue };
             linker.asker = form;
             routines.insert(form, Arc::new(linker.link(&program)));
         }
@@ -650,13 +696,22 @@ impl Machine {
                 })
                 .unwrap_or_default();
             for stage in &quest.stages {
-                let entries = stage.entries.iter().map(|entry| StageEntry {
-                    conditions: entry.conditions.clone(),
-                    completes: entry.completes,
-                    fails: entry.fails,
-                    steps: parse::parse_fragment(&entry.result)
-                        .map(|body| linker.link_fragment(&body, &variables))
-                        .unwrap_or_default(),
+                let entries = stage.entries.iter().map(|entry| {
+                    let started = std::time::Instant::now();
+                    let result = parse::parse_fragment(&entry.result);
+                    if let Some(read) = analysis.as_deref_mut().filter(|_| !entry.result.trim().is_empty()) {
+                        read.fragments += 1;
+                        if let Err(e) = &result {
+                            read.fragment_failures.push(format!("{} étape {} ({e})", quest.editor_id, stage.index));
+                        }
+                        read.elapsed += started.elapsed();
+                    }
+                    StageEntry {
+                        conditions: entry.conditions.clone(),
+                        completes: entry.completes,
+                        fails: entry.fails,
+                        steps: result.map(|body| linker.link_fragment(&body, &variables)).unwrap_or_default(),
+                    }
                 });
                 stage_results.insert((quest_form, stage.index), Arc::new(entries.collect()));
             }
@@ -2069,6 +2124,26 @@ mod tests {
                 conditions: Vec::new(),
             }],
         }
+    }
+
+    #[test]
+    fn reporting_a_load_keeps_bad_scripts_and_empty_stages_distinct() {
+        let mut esm = plugin("scn S\nshort x\nbegin GameMode\nDisable\nend\n", &["y"]);
+        let mut broken = esm.scripts[&SCRIPT].clone();
+        broken.editor_id = "Coupe".into();
+        broken.source = "scn S\nbegin GameMode\nDisable\n".into();
+        esm.scripts.insert(SCRIPT + 1, broken);
+        let stages = vec![stage(1, " \n"), stage(2, "set to 1\n"), stage(3, "Disable\n")];
+        let esm = with_quest(esm, quest(stages));
+        let (machine, read) = Machine::load_with_analysis(&esm);
+        assert_eq!((read.blocks, read.statements, read.disagreements), (1, 1, 1));
+        assert_eq!((read.failures.len(), read.fragments, read.fragment_failures.len()), (1, 2, 1));
+        assert!(read.failures[0].starts_with("Coupe ("));
+        assert!(read.fragment_failures[0].starts_with("MaQuete étape 2 ("));
+        assert_eq!(machine.routines, Machine::load(&esm).routines);
+        assert_eq!(machine.routine_count(), 1);
+        assert!(machine.stage_results[&(QUEST, 2)][0].steps.is_empty());
+        assert_eq!(machine.stage_results[&(QUEST, 3)][0].steps.len(), 1);
     }
 
     fn reference(form: u32, position: [f32; 3]) -> Reference {
