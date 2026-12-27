@@ -50,6 +50,7 @@ pub(super) struct Frame {
     pub look: [f32; 2],
     pub pan: [f32; 2],
     pub jump: bool,
+    pub descend: bool,
     pub run: bool,
     pub fire: bool,
     pub aim: bool,
@@ -263,6 +264,7 @@ impl Input {
                 if context == Context::World {
                     frame.movement = [left[0], -left[1]];
                     frame.jump = held & Y != 0;
+                    frame.descend = held & L3 != 0;
                     frame.fire = held & RT != 0;
                     if pad.toggle_aim {
                         self.aiming ^= pressed & LT != 0;
@@ -340,6 +342,39 @@ mod tests {
             assert_eq!(press(Menu, B).key, Some(Escape));
             press(Pipboy, 0);
             assert_eq!(press(Pipboy, R3).key, Some(Home));
+        }
+    }
+
+    #[test]
+    fn holding_sneak_descends_without_toggling_it_twice() {
+        for (layout, stick, jump) in [
+            (Layout::Vegas, L3, Y), (Layout::Jumper, L3, LB),
+            (Layout::Southpaw, R3, Y), (Layout::Fallout4, R3, Y),
+        ] {
+            let settings = Gamepad { layout, ..Default::default() };
+            let mut pad = crate::pad::Pad::default();
+            let mut input = Input::default();
+            let mut read = |context, buttons| input.step(Sample { buttons, ..Default::default() }, context, settings, 0.02);
+            read(World, 0);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.frame.key, Some(ControlLeft));
+            assert_eq!(pad.rise(false, false), -1.);
+            assert_eq!(pad.rise(false, true), -1.);
+            assert_eq!(pad.rise(true, false), 0.);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.frame.key, None);
+            assert_eq!(pad.rise(false, false), -1.);
+            pad.frame = read(World, stick | jump);
+            assert_eq!(pad.rise(false, false), 0.);
+            assert_eq!(pad.rise(false, true), 0.);
+            assert_eq!(pad.rise(true, true), 1.);
+            pad.frame = read(World, jump);
+            assert_eq!(pad.rise(false, false), 1.);
+            assert_eq!(pad.rise(true, false), 1.);
+            read(Menu, stick);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.rise(false, false), 0.);
+            assert_eq!(pad.frame.key, None);
         }
     }
 

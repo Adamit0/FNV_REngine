@@ -88,6 +88,12 @@ impl Pad {
         (self.frame.movement, self.frame.jump, self.frame.run)
     }
 
+    /// Nage et vol libre. Ctrl et le clic maintenu ne comptent que pour une descente.
+    pub fn rise(&self, space: bool, ctrl: bool) -> f32 {
+        let down = ctrl || self.frame.descend;
+        (f32::from(space) - f32::from(down) + f32::from(self.frame.jump)).min(1.)
+    }
+
     pub fn lock(&self) -> (Option<f32>, bool) {
         (self.frame.pin, self.frame.turn_lock)
     }

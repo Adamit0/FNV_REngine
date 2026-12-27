@@ -4424,9 +4424,10 @@ impl App {
         let ([x, y], pad_jump, pad_run) = self.pad.motion();
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS) + y;
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA) + x;
-        let up = (self.axis(KeyCode::Space, KeyCode::ControlLeft) + f32::from(pad_jump)).min(1.);
+        let space = self.pressed.contains(&KeyCode::Space);
+        let up = self.pad.rise(space, self.pressed.contains(&KeyCode::ControlLeft));
         let sprint = self.pressed.contains(&KeyCode::ShiftLeft) || pad_run;
-        let jump = self.pressed.contains(&KeyCode::Space) || pad_jump;
+        let jump = space || pad_jump;
         // On ne court pas l'arme à l'œil, ni la garde levée.
         let busy = self.sights.level.max(self.brawl.guard) > 0.5;
         let walk = self.strolling || busy;
