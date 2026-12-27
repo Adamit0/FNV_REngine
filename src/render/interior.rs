@@ -130,6 +130,7 @@ pub struct Room {
     on_head: HashSet<String>,
     detail: u8,
     textures: Vec<(String, PreparedTexture, Opacity)>,
+    normals: HashMap<String, Vec<u8>>,
     openables: HashMap<(String, usize), u32>,
     staged: props::Slots,
     /// Ce qu'on peut ramasser, par modèle et par rang, et ce que le plugin pose comme décor.
@@ -154,10 +155,40 @@ impl Room {
         let started = Instant::now();
         while started.elapsed() < budget {
             let Some((path, image, opacity)) = self.textures.pop() else { return true };
+            if let Some(normal) = super::texture::material_paths(&path).1
+                && let Some(data) = self.normals.remove(normal)
+            {
+                renderer.textures.room_normal(&renderer.device, &renderer.queue, &path, normal, data);
+            }
             renderer.textures.insert_scenery(&renderer.device, &renderer.queue, &path, image, opacity);
         }
         self.textures.is_empty()
     }
+}
+
+/// Avancer la lecture des normales de la pièce, une fois par fichier.
+/// Une fois le budget de stockage épuisé, le montage lit les suivantes
+/// à la demande comme avant. Les packs peuvent fournir des images 4K.
+fn room_normals<'a>(
+    keys: impl Iterator<Item = &'a str>, known: &HashSet<String>, budget: usize,
+    read: impl Fn(&str) -> Option<Vec<u8>> + Sync,
+) -> HashMap<String, Vec<u8>> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let mut paths: HashSet<_> = keys.filter_map(|key| super::texture::material_paths(key).1).collect();
+    for key in known {
+        if paths.is_empty() { break; }
+        if let Some(path) = super::texture::material_paths(key).1 {
+            paths.remove(path);
+        }
+    }
+    let left = AtomicUsize::new(budget);
+    paths.into_par_iter().filter_map(|path| {
+        if left.load(Relaxed) == 0 { return None; }
+        let data = read(path)?;
+        let size = data.capacity();
+        let before = left.update(Relaxed, Relaxed, |n| n.saturating_sub(size));
+        (before >= size).then(|| (path.to_owned(), data))
+    }).collect()
 }
 
 /// Lit une cellule close, sans rien installer.
@@ -325,7 +356,7 @@ pub fn prepare(
     stats.textures_new = wanted.len();
 
     // Examiner les blocs sur le fil de lecture, une seule fois par matière.
-    let textures = wanted
+    let textures: Vec<_> = wanted
         .into_par_iter()
         .filter_map(|path| {
             let image = super::face::read_texture(vfs, contents, &path, supports_bc)?;
@@ -333,6 +364,9 @@ pub fn prepare(
             Some((path, image, opacity))
         })
         .collect();
+
+    let keys = textures.iter().map(|(key, ..)| key.as_str());
+    let normals = room_normals(keys, known, 64 << 20, |path| vfs.read_texture(path).ok());
 
     // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
@@ -344,6 +378,7 @@ pub fn prepare(
         on_head,
         detail: super::face::detail(),
         textures,
+        normals,
         openables,
         staged,
         portables,
@@ -845,6 +880,27 @@ fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_reads_new_normals_once_within_its_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let known = HashSet::from(["bleu|toile".to_string()]);
+        let keys = ["mur|pierre", "porte|pierre", "jaune|toile", "chaux", "bois||cube"];
+        let reads = AtomicUsize::new(0);
+        let read = |path: &str| {
+            assert_eq!(path, "pierre");
+            reads.fetch_add(1, Relaxed);
+            Some(vec![1; 12])
+        };
+        assert!(room_normals(keys.into_iter(), &known, 0, read).is_empty());
+        assert_eq!(reads.load(Relaxed), 0);
+        let found = room_normals(keys.into_iter(), &known, 12, read);
+        assert_eq!(reads.load(Relaxed), 1);
+        assert_eq!(found["pierre"], vec![1; 12]);
+        assert!(room_normals(keys.into_iter(), &known, 11, read).is_empty());
+        let many = ["a|un", "b|deux", "c|trois"];
+        assert_eq!(room_normals(many.into_iter(), &known, 20, |_| Some(vec![0; 9])).len(), 2);
+    }
 
     #[test]
     fn reused_diffuses_keep_their_opacity_only_when_known() {
