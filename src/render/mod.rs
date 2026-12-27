@@ -3837,7 +3837,7 @@ impl Renderer {
     /// de chaque cascade d'ombre. Les faire séparément coûterait quatre parcours de toutes les
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
-    fn cull_and_upload_instances(&mut self, preview: bool) {
+    fn cull_and_upload_instances(&mut self, preview: bool, phase_margin: f32) {
         self.meshes.seal();
         self.slim_down(false);
         self.update_textures(false);
@@ -3924,6 +3924,16 @@ impl Renderer {
                     // Une maison vue par plusieurs fenêtres a un champ par passage : on garde
                     // ce que l'un d'eux voit.
                     if !frusta.iter().any(|f| f.intersects_sphere(cluster.center, cluster.radius)) {
+                        continue;
+                    }
+                    // La sphère reste celle du bloc pour le LOD. Cette boîte ne sert
+                    // qu'à la vue directe, jamais aux fenêtres ni aux ombres.
+                    if group.location == here
+                        && let [tile] = group.instances.as_slice()
+                        && tile.flags & !shaders::MATERIAL_BORDER == shaders::MATERIAL_GROUND
+                        && tile.model_matrix == InstanceRaw::default().model_matrix
+                        && !camera::ground_in_view(&lighting.view_proj, group.bounds, phase_margin)
+                    {
                         continue;
                     }
                     let distance = distance2(cluster.center, eye).sqrt();
@@ -4777,7 +4787,7 @@ impl Renderer {
         }
         let anew = self.targets.get().is_none();
         self.begin_phase((self.config.width, self.config.height), anew);
-        self.cull_and_upload_instances(preview);
+        self.cull_and_upload_instances(preview, 0.0);
 
         let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| {
             self.lamps.not_drawn();
@@ -4867,7 +4877,7 @@ impl Renderer {
         let run = |renderer: &mut Self| {
             let start = Instant::now();
             renderer.begin_phase((width, height), false);
-            renderer.cull_and_upload_instances(false);
+            renderer.cull_and_upload_instances(false, 0.0);
             let selected = Instant::now();
             let mut encoder = renderer
                 .device
@@ -4992,7 +5002,11 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let size = (width, height);
         self.begin_phase(size, false);
-        self.cull_and_upload_instances(preview);
+        // La sélection sert à toutes les phases de la capture. D'une phase à
+        // l'autre la projection peut glisser d'un pixel sur la cible interne.
+        let (w, h) = self.scale.size(width, height);
+        let margin = if phases > 1 { 2.0 / w.min(h) as f32 } else { 0.0 };
+        self.cull_and_upload_instances(preview, margin);
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
         // `write_texture` : on rembourre puis on retire le padding à la lecture.
