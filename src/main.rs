@@ -2534,7 +2534,7 @@ impl App {
             return false;
         }
         if repeat {
-            return self.local_keys.get(&code) == Some(&true);
+            return code != CONSOLE_KEY && self.local_keys.get(&code) == Some(&true);
         }
         // Windows distingue le nouvel appui, mais peut rejouer Entrée pour
         // Entrée du pavé numérique. Le relâchement porte alors un autre code.
@@ -2548,11 +2548,19 @@ impl App {
     /// Ouvre ou ferme la console.
     fn toggle_console(&mut self) {
         if self.console.toggle() {
-            // Les touches encore enfoncées appartiennent au jeu, pas à la console : sans ce
-            // nettoyage, le personnage continuerait d'avancer pendant qu'on tape.
+            // Le relâchement peut arriver avant l'image suivante. Annuler le coup
+            // et les gestes commencés derrière le bandeau dès son ouverture.
             self.pressed.clear();
+            self.suspend_pad();
+            self.let_go();
+            self.drop_sights();
+            self.menu.options.release();
+            self.reflectron_release();
+            if let Some(chart) = &mut self.menu.chart {
+                chart.dragging = false;
+            }
             self.set_mouse_capture(false);
-        } else if self.menu.screen == Screen::Playing {
+        } else if self.menu.screen == Screen::Playing && !self.talk_menu_open() {
             self.set_mouse_capture(true);
         }
     }
@@ -5098,6 +5106,7 @@ impl ApplicationHandler for App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let before = self.cursor;
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.console.open { return; }
                 if let Some(view) = self.menu.vats.as_mut() {
                     view.hover(self.cursor);
                     return;
@@ -5168,6 +5177,7 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if self.console.open { return; }
                 if self.menu.screen == Screen::Pipboy && state == ElementState::Pressed && !self.console.open
                     && (self.menu.mending.is_some() || self.menu.dropping.is_some() || self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
                 {
@@ -5189,9 +5199,6 @@ impl ApplicationHandler for App {
                     if !self.pad.firing() {
                         self.trigger(false);
                     }
-                    return;
-                }
-                if self.console.open {
                     return;
                 }
                 if self.menu.options.active() {
@@ -5731,6 +5738,36 @@ mod opening_tests {
         assert!(app.local_press(KeyCode::Backspace, false, false));
         assert!(app.local_press(KeyCode::Backspace, true, false));
         assert_eq!(app.local_press(enter, false, false), cfg!(windows));
+    }
+
+    #[test]
+    fn opening_the_console_cancels_the_blow_before_mouse_release() {
+        let mut app = App::new(Options::default());
+        let mut data = esm::EsmContents::default();
+        data.weapons.insert(1, esm::Weapon { anim_type: 1, ..Default::default() });
+        app.scene.machine = game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        app.mouse_fire = true;
+        app.trigger(true);
+        assert!(app.brawling() && !app.striking());
+        app.toggle_console();
+        app.trigger(false);
+        assert!(!app.mouse_fire && !app.striking());
+        assert!(!app.unwind());
+    }
+
+    #[test]
+    fn holding_the_console_key_neither_closes_nor_reopens_it() {
+        let mut app = App::new(Options::default());
+        for _ in 0..2 {
+            assert!(app.local_press(CONSOLE_KEY, false, false));
+            app.toggle_console();
+            assert!(!app.local_press(CONSOLE_KEY, true, false));
+            app.local_keys.remove(&CONSOLE_KEY);
+        }
+        assert!(app.local_press(KeyCode::Backspace, false, false));
+        assert!(app.local_press(KeyCode::Backspace, true, false));
     }
 
     #[test]
