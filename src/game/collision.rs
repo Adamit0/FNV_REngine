@@ -571,7 +571,14 @@ fn capsule_triangle(
     };
 
     let on_triangle = closest_on_triangle(reference, tri, ab, ac, normal, area);
-    let on_axis = closest_on_segment(a, b, on_triangle);
+    // Sur un axe vertical, la hauteur du point se reporte directement.
+    // La retrouver par une division puis une multiplication donnait une
+    // petite poussée verticale contre un mur parfaitement droit.
+    let on_axis = if axis[0] == 0. && axis[1] == 0. {
+        [a[0], a[1], on_triangle[2].max(a[2].min(b[2])).min(a[2].max(b[2]))]
+    } else {
+        closest_on_segment(a, b, on_triangle)
+    };
 
     let away = sub(on_axis, on_triangle);
     let distance = dot(away, away).sqrt();
@@ -675,6 +682,23 @@ mod tests {
             vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
             vec![[0, 1, 2], [0, 2, 3]],
         )
+    }
+
+    #[test]
+    fn pressing_against_a_vertical_panel_cannot_move_the_feet_up_or_down() {
+        let mut scene = CollisionWorld::default();
+        let panel = [[0., -1024., -64.], [0., 1024., -64.], [0., 0., 448.]];
+        let id = scene.add_shape(&panel, &[[0, 1, 2]]).unwrap();
+        scene.place(id, [0.; 3], IDENTITY, 1.);
+        let radius = crate::game::player::BODY_RADIUS;
+        let height = crate::game::player::BODY_HEIGHT;
+        for x in [-12., -4., 4., 12.] {
+            for z in [0., 0.125, 32.] {
+                let contact = scene.resolve([x, 0., z], radius, height);
+                assert_eq!(contact.position, [x.signum() * radius, 0., z]);
+                assert!(!contact.grounded);
+            }
+        }
     }
 
     /// Un mur vertical dans le plan x = 0, face à -X.
