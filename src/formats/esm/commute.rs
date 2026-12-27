@@ -172,13 +172,18 @@ impl EsmContents {
 
     /// Par où l'on entre dans ce lieu quand on vient de `home`.
     fn way_in(&self, home: Standing, place: u32) -> Option<Standing> {
-        // Toutes les pièces ne se rejoignent pas : `FreesideNPCDump` n'a pas de porte, et ses dix Kings
-        // vivent à l'école. À défaut de chemin, la première porte venue.
+        // Une seule arrivée possible ? Aucun calcul de trajet ne changera le seuil.
+        // Même sans chemin, on retient la première porte : les Kings partis de
+        // FreesideNPCDump, sans sortie, vivent à l'école.
+        let mut entries = self.passages.iter().filter(|p| p.to.place == place);
+        let first = entries.next()?.to;
+        if entries.next().is_none() {
+            return Some(first);
+        }
         self.route(home, place, None)
             .and_then(|legs| legs.last().map(|leg| leg.to))
-            .or_else(|| self.passages.iter().find(|p| p.to.place == place).map(|p| p.to))
+            .or(Some(first))
     }
-
     /// Les portes à franchir pour aller de `from` jusqu'à ce lieu, au plus court. `goal` départage les
     /// entrées d'un même lieu par ce qui reste à marcher.
     pub fn route(&self, from: Standing, place: u32, goal: Option<[f32; 3]>) -> Option<Vec<Passage>> {
@@ -254,6 +259,18 @@ mod tests {
         rooms[1].1.references = vec![door(300, 0.0, 202, 510.0, 0)];
         esm.interiors.extend(rooms);
         esm
+    }
+
+    #[test]
+    fn finding_an_entrance_keeps_the_nearest_choice_and_the_first_fallback() {
+        let mut esm = town();
+        esm.plan_commutes(MAIN);
+        let absent = at(12, 0.);
+        assert_eq!(esm.way_in(at(0, 0.), 12), None);
+        assert_eq!(esm.way_in(at(0, 0.), 11), Some(at(11, 20.)));
+        assert_eq!(esm.way_in(absent, 11), Some(at(11, 20.)));
+        assert_eq!(esm.way_in(absent, 10), Some(at(10, 10.)));
+        assert_eq!(esm.way_in(at(0, 5000.), 10), Some(at(10, 900.)));
     }
 
     #[test]
