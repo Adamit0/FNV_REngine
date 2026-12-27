@@ -4232,8 +4232,9 @@ impl App {
                 KeyCode::PageUp | KeyCode::PageDown => {
                     let up = code == KeyCode::PageUp;
                     if self.menu.scroll_page(if up { -600. } else { 600. }) { return; }
+                    let row = self.menu.selection();
                     if let Some(chart) = &mut self.menu.chart {
-                        chart.zoom(if up { 1.0 } else { -1.0 });
+                        chart.zoom(row, if up { 1.0 } else { -1.0 });
                     } else {
                         self.menu.scroll_note(if up { -1. } else { 1. }, true);
                     }
@@ -5262,8 +5263,11 @@ impl ApplicationHandler for App {
                     _ = self.level_key(code) || self.talk_key(code);
                     return;
                 }
+                let row = self.menu.selection();
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {
-                    chart.zoom(amount);
+                    if self.menu.ask.is_none() {
+                        chart.zoom(row, amount);
+                    }
                     return;
                 }
                 if !self.console.open {

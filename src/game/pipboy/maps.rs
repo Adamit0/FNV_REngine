@@ -199,13 +199,18 @@ impl Chart {
         }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     }
 
-    pub fn zoom(&mut self, amount: f32) {
+    pub fn zoom(&mut self, row: usize, amount: f32) {
         if amount.is_finite() {
             let zoom = (self.zoom * 1.25_f32.powf(amount)).clamp(0.25, 4.0);
             if self.zoom != zoom {
                 self.zoom = zoom;
                 // Ne pas valider un lieu sorti du centre ni en désigner un autre sans mouvement.
                 if self.pointed.is_some() && self.pointed != self.central_pin() {
+                    // En quittant le repère survolé, garder le cadre sans
+                    // réactiver une autre destination choisie à la liste.
+                    if self.center.is_none() && row > 0 && self.pointed != Some(row - 1) {
+                        self.center = Some(self.focus(row).1);
+                    }
                     self.pointed = None;
                 }
             }
@@ -416,7 +421,7 @@ mod tests {
         // A est à 16 unités, B à 12 malgré son plus grand écart dans l'image normalisée.
         assert_eq!(chart.heading(0), "B");
         assert_eq!(chart.chosen(0), Some(("B", 8)));
-        chart.zoom(1.);
+        chart.zoom(0, 1.);
         assert_eq!(chart.chosen(1), None, "B est maintenant à 15 unités");
         chart.pan(1, [0., -15.]);
         assert_eq!(chart.chosen(1), Some(("B", 8)));
@@ -447,8 +452,20 @@ mod tests {
         let mut chart = chart_for_the_stick();
         chart.pointed = Some(0);
         assert_eq!(chart.chosen(0), Some(("A", 7)));
-        chart.zoom(1.);
+        chart.zoom(0, 1.);
         assert_eq!(chart.chosen(0), None);
+    }
+
+    #[test]
+    fn zooming_over_a_different_pin_never_falls_back_to_the_list() {
+        let mut chart = chart_for_the_stick();
+        chart.pointed = Some(1);
+        assert_eq!(chart.chosen(1), Some(("B", 8)));
+        chart.zoom(1, 1.);
+        assert_eq!(chart.focus(1).1, chart.places[0].at);
+        assert_eq!(chart.chosen(1), None);
+        chart.follow();
+        assert_eq!(chart.chosen(1), Some(("A", 7)));
     }
 
     #[test]
@@ -468,7 +485,7 @@ mod tests {
         };
         assert_eq!(chart.chosen(1), Some(("A", 7)));
         chart.drag(1, [200., -100.]);
-        chart.zoom(100.);
+        chart.zoom(1, 100.);
         assert_eq!(chart.zoom, 4.);
         assert_eq!(chart.focus(1).1, [0.25, 0.75]);
         assert_eq!(chart.chosen(1), None, "une carte déplacée ne désigne plus la liste");
