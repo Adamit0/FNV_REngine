@@ -68,6 +68,31 @@ pub(super) struct Driver {
     _library: Library,
 }
 
+fn refresh(
+    connected: bool,
+    next_scan: &mut Instant,
+    now: impl Fn() -> Instant,
+    mut update: impl FnMut(),
+    scan: impl FnOnce() -> bool,
+) -> bool {
+    if !connected && now() < *next_scan {
+        return false;
+    }
+    update();
+    if connected {
+        return true;
+    }
+    if !scan() {
+        // Attendre après un échec, même si le pilote a mis du temps à répondre.
+        *next_scan = now() + Duration::from_millis(500);
+        return false;
+    }
+    // SDL remet les gâchettes à zéro à l'ouverture du profil. Relire leur
+    // état avant que le jeu ne filtre les appuis déjà tenus.
+    update();
+    true
+}
+
 impl Driver {
     pub(super) fn load() -> Option<Self> {
         // Sous Windows, ne jamais chercher la DLL dans le répertoire du jeu ou le PATH.
@@ -131,15 +156,11 @@ impl Driver {
     }
 
     pub(super) fn read(&mut self) -> Option<Sample> {
-        if self.device.is_null() && Instant::now() < self.next_scan {
-            return None;
-        }
         // Toutes les lectures s'effectuent sur le fil de la fenêtre, entre
         // l'ouverture et la fermeture de la même manette.
         unsafe {
-            (self.update)();
-            if self.device.is_null() {
-                self.next_scan = Instant::now() + Duration::from_millis(500);
+            let connected = !self.device.is_null();
+            let scan = || {
                 for i in 0..(self.count)() {
                     if (self.mapped)(i) == 0 {
                         continue;
@@ -158,11 +179,12 @@ impl Driver {
                             _ => "Manette",
                         };
                         println!("[Manette] {} connectée.", self.name);
-                        break;
+                        return true;
                     }
                 }
-            }
-            if self.device.is_null() {
+                false
+            };
+            if !refresh(connected, &mut self.next_scan, Instant::now, || (self.update)(), scan) {
                 return None;
             }
             if (self.attached)(self.device) == 0 {
@@ -234,6 +256,34 @@ impl Drop for Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_refreshes_held_triggers_and_only_failed_scans_wait() {
+        use std::cell::Cell;
+        let now = Cell::new(Instant::now());
+        let held = Cell::new(false);
+        let mut next = now.get();
+        let mut scans = 0;
+        let mut read = |connected: bool, found: bool| {
+            refresh(connected, &mut next, || now.get(), || held.set(true), || {
+                scans += 1;
+                assert!(held.replace(false)); // SDL ouvre le profil après le premier relevé
+                if !found {
+                    now.set(now.get() + Duration::from_secs(1));
+                }
+                found
+            })
+        };
+        assert!(read(false, true) && held.replace(false));
+        assert!(read(true, false) && held.replace(false)); // aucune recherche
+        assert!(read(false, true) && held.replace(false)); // relève immédiate
+        assert!(!read(false, false)); // retrait sans manette de réserve
+        now.set(now.get() + Duration::from_millis(499));
+        assert!(!read(false, true) && !held.get());
+        now.set(now.get() + Duration::from_millis(1));
+        assert!(read(false, true) && held.get());
+        assert_eq!(scans, 4);
+    }
 
     #[test]
     fn a_refused_reset_only_retries_release_until_acknowledged() {
