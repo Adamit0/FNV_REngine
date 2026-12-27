@@ -641,6 +641,36 @@ mod tests {
     }
 
     #[test]
+    fn holding_down_on_the_map_does_not_answer_the_travel_prompt() {
+        use crate::game::talk::MessageView;
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | A, 0).key, Some(Enter));
+        let buttons = vec!["Oui".into(), "Non".into()];
+        app.menu.ask = Some((1, MessageView { buttons, ..Default::default() }));
+        for _ in 0..15 {
+            if let Some(key) = step(&mut input, app.pad_context(), DOWN, 0).key {
+                assert!(app.voyage_key(key));
+            }
+        }
+        assert_eq!(app.menu.ask.as_ref().unwrap().1.selected, 0);
+        step(&mut input, app.pad_context(), 0, 0);
+        let key = step(&mut input, app.pad_context(), DOWN, 0).key.unwrap();
+        assert!(app.voyage_key(key));
+        assert_eq!(app.menu.ask.as_ref().unwrap().1.selected, 1);
+        app.menu.ask = None;
+        for _ in 0..15 {
+            assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+    }
+
+    #[test]
     fn only_directions_repeat_and_menu_entries_do_not_leak() {
         let mut input = Input::default();
         step(&mut input, Menu, 0, 0);

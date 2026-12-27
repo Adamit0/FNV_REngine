@@ -133,6 +133,9 @@ impl App {
     fn pad_context(&self) -> Context {
         if self.menu.options.active() {
             Context::Options
+        } else if self.menu.screen == Screen::Pipboy && self.menu.ask.is_some() {
+            // Le défilement de la carte ne doit pas changer la réponse au voyage, ni l'inverse.
+            Context::Menu
         } else if self.menu.vats.is_some() {
             Context::Vats
         } else if self.saves.browsing() {
