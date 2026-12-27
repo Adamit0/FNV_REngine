@@ -319,6 +319,14 @@ impl Input {
                 }
                 let dir = arrow(held, left);
                 self.delay -= dt;
+                // Modifier d'abord la quantité si la validation tombe sur le même relevé.
+                if matches!(context, Context::TradeAmount | Context::RecipeAmount)
+                    && pressed & (A | X) != 0
+                    && (dir.is_some() && dir != self.direction || pressed & (LB | RB) != 0
+                        || context == Context::RecipeAmount && pressed & (LT | RT) != 0)
+                {
+                    frame.key = action(context, pressed & !(A | X));
+                }
                 if dir != self.direction || self.delay <= 0. {
                     frame.key = frame.key.or(dir);
                     self.delay = if dir == self.direction { 0.095 } else { 0.36 };
@@ -716,6 +724,25 @@ mod tests {
         app.menu.exchange = Some(chest);
         select_stack(&mut app);
         assert_eq!(app.scene.machine.player().inventory.get(&2), Some(&30));
+    }
+
+    #[test]
+    fn choosing_a_quantity_and_confirming_together_only_adjusts_it() {
+        for (page, button, direction, expected) in [
+            (TradeAmount, A, DOWN, ArrowDown),
+            (TradeAmount, X, LEFT, ArrowLeft),
+            (RecipeAmount, A, UP, ArrowUp),
+            (TradeAmount, A, RB, PageDown),
+            (RecipeAmount, X, LT, PageUp),
+        ] {
+            let mut input = Input::default();
+            step(&mut input, page, 0, 0);
+            assert_eq!(step(&mut input, page, direction | button, 0).key, Some(expected));
+            assert_eq!(step(&mut input, page, direction, 0).key, None);
+            let confirm = if button == A { Enter } else { KeyA };
+            assert_eq!(step(&mut input, page, direction | button, 0).key, Some(confirm));
+            assert_eq!(step(&mut input, page, direction | B, 0).key, Some(Escape));
+        }
     }
 
     #[test]
