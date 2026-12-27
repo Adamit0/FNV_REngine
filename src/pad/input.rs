@@ -321,7 +321,9 @@ impl Input {
                 self.delay -= dt;
                 if dir != self.direction || self.delay <= 0. {
                     frame.key = frame.key.or(dir);
-                    self.delay = if dir == self.direction { 0.095 } else { 0.36 };
+                    // Conserver la fraction d'image déjà écoulée après l'échéance.
+                    // Une direction nouvelle garde son délai et un à-coup ne cumule pas de retard.
+                    self.delay = if dir == self.direction { (self.delay + 0.095).max(0.) } else { 0.36 };
                     self.direction = dir;
                 }
             }
@@ -586,6 +588,27 @@ mod tests {
                     assert_eq!(read(World, DOWN), None, "une seule bascule par appui");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn list_repeat_keeps_the_time_left_between_frames() {
+        for fps in [30, 32, 60, 120, 144, 240] {
+            let mut input = Input::default();
+            step(&mut input, Menu, 0, 0);
+            let held = Sample { buttons: DOWN, ..Default::default() };
+            // Appui à t=0, puis 49 répétitions de 360 ms à 4 920 ms incluses.
+            let mut moves = 0;
+            for _ in 0..=5 * fps {
+                let frame = input.step(held, Menu, Gamepad::default(), 1. / fps as f32);
+                moves += usize::from(frame.key == Some(ArrowDown));
+            }
+            assert_eq!(moves, 50, "{fps} Hz");
+            assert_eq!(step(&mut input, Menu, UP, 0).key, Some(ArrowUp));
+            for _ in 0..7 {
+                assert_eq!(step(&mut input, Menu, UP, 0).key, None);
+            }
+            assert_eq!(step(&mut input, Menu, UP, 0).key, Some(ArrowUp));
         }
     }
 
