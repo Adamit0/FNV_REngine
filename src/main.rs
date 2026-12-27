@@ -1636,6 +1636,8 @@ struct App {
     renderer: Option<Renderer>,
 
     pressed: HashSet<KeyCode>,
+    /// Appuis en cours. Seuls ceux reçus dans la fenêtre active peuvent se répéter.
+    local_keys: HashMap<KeyCode, bool>,
     pad: pad::Pad,
     mouse_fire: bool,
     mouse_captured: bool,
@@ -1872,6 +1874,7 @@ impl App {
             window: None,
             renderer: None,
             pressed: HashSet::new(),
+            local_keys: HashMap::new(),
             pad: pad::Pad::default(),
             mouse_fire: false,
             mouse_captured: false,
@@ -2515,6 +2518,25 @@ impl App {
                 self.menu.toggle_reputation();
             }
         }
+    }
+
+    // X11 ne marque pas toujours la première répétition après le retour du
+    // focus. Attendre le relâchement des touches rejouées par winit.
+    fn local_press(&mut self, code: KeyCode, repeat: bool, synthetic: bool) -> bool {
+        if synthetic || self.loading.is_some() {
+            self.local_keys.insert(code, false);
+            return false;
+        }
+        if repeat {
+            return self.local_keys.get(&code) == Some(&true);
+        }
+        // Windows distingue le nouvel appui, mais peut rejouer Entrée pour
+        // Entrée du pavé numérique. Le relâchement porte alors un autre code.
+        if !cfg!(windows) && self.local_keys.get(&code) == Some(&false) {
+            return false;
+        }
+        self.local_keys.insert(code, true);
+        true
     }
 
     /// Ouvre ou ferme la console.
@@ -4991,6 +5013,17 @@ impl ApplicationHandler for App {
             self.drop_sights();
             self.suspend_pad();
             self.pressed.clear();
+            self.local_keys.clear();
+        }
+        // Les touches peuvent aussi être rejouées ou relâchées pendant le chargement.
+        if let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event
+            && let PhysicalKey::Code(code) = event.physical_key
+        {
+            if !event.state.is_pressed() {
+                self.local_keys.remove(&code);
+            } else if !self.local_press(code, event.repeat, *is_synthetic) {
+                return;
+            }
         }
         // Le monde est en construction : la fenêtre se ferme, se déplace et se redessine, mais
         // aucune touche ne doit agir sur la partie qu'on quitte.
@@ -5572,6 +5605,18 @@ mod opening_tests {
         assert_eq!(app.hud_state().message.unwrap().text, "Lire [E]");
         app.frame(4.0);
         assert_eq!(app.hud_state().message, None);
+    }
+
+    #[test]
+    fn only_a_local_press_can_repeat_after_focus() {
+        let mut app = App::new(Options::default());
+        let enter = KeyCode::Enter;
+        assert!(!app.local_press(enter, false, true));
+        assert!(!app.local_press(enter, true, false));
+        assert!(!app.local_press(KeyCode::NumpadEnter, true, false));
+        assert!(app.local_press(KeyCode::Backspace, false, false));
+        assert!(app.local_press(KeyCode::Backspace, true, false));
+        assert_eq!(app.local_press(enter, false, false), cfg!(windows));
     }
 
     #[test]
