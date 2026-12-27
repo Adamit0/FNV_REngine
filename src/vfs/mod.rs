@@ -358,7 +358,12 @@ impl VirtualFileSystem {
     /// (ex: `architecture\porte.nif`) alors que les archives les indexent avec ce dossier
     /// inclus : on essaie donc les deux formes.
     pub fn read_mesh(&self, model_path: &str) -> Result<Vec<u8>, VfsError> {
-        self.read_with_prefix(model_path, "meshes")
+        self.read(&self.asset_key(model_path, "meshes"))
+    }
+
+    /// Même recherche que `read_mesh`, sans lire ni décompresser le modèle.
+    pub(crate) fn mesh_exists(&self, model_path: &str) -> bool {
+        self.exists(&self.asset_key(model_path, "meshes"))
     }
 
     /// Un chemin déjà normalisé par find. Le centre d'un bloc d'archive reste
@@ -385,10 +390,10 @@ impl VirtualFileSystem {
     /// Lit une texture. Les chemins stockés dans les NIF incluent en général déjà `textures\`,
     /// mais pas toujours (certains meshes de mods, et les chemins qu'on fabrique nous-mêmes).
     pub fn read_texture(&self, texture_path: &str) -> Result<Vec<u8>, VfsError> {
-        self.read_with_prefix(texture_path, "textures")
+        self.read(&self.asset_key(texture_path, "textures"))
     }
 
-    fn read_with_prefix(&self, path: &str, prefix: &str) -> Result<Vec<u8>, VfsError> {
+    fn asset_key(&self, path: &str, prefix: &str) -> String {
         let mut key = normalize_path(path);
         // Quelques NIF stockent un chemin absolu depuis la racine du jeu (`Data\Textures\...`)
         // au lieu d'un chemin relatif au dossier `Data\`. Les archives, elles, n'indexent
@@ -397,15 +402,12 @@ impl VirtualFileSystem {
             key = stripped.to_string();
         }
         if key.starts_with(&format!("{prefix}\\")) {
-            return self.read(&key);
+            return key;
         }
         // Chemin sans son dossier racine : on tente d'abord la forme préfixée (le cas courant),
         // puis la forme brute, au cas où l'archive stockerait vraiment le fichier à la racine.
         let prefixed = format!("{prefix}\\{key}");
-        if self.exists(&prefixed) {
-            return self.read(&prefixed);
-        }
-        self.read(&key)
+        if self.exists(&prefixed) { prefixed } else { key }
     }
 
     /// Range par dossier tous les fichiers situés sous l'un des `prefixes`.

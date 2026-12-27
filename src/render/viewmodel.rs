@@ -568,7 +568,7 @@ fn close_up(vfs: &VirtualFileSystem, key: &str) -> String {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with("hand.nif") || lower.ends_with("glove.nif") {
         let near = format!("{}1st.nif", &path[..path.len() - 4]);
-        if vfs.exists(&format!(r"meshes\{near}")) || vfs.exists(&near) {
+        if vfs.mesh_exists(&near) {
             return format!("{}{near}", &key[..key.len() - path.len()]);
         }
     }
@@ -598,6 +598,29 @@ fn near_model(contents: &EsmContents, weapon: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_person_hands_use_the_same_mesh_root_as_loading() -> std::io::Result<()> {
+        use std::fs;
+        let temp = std::env::temp_dir().join(format!("fnv-hands-{}-{:?}", std::process::id(), std::thread::current().id()));
+        fs::create_dir(&temp)?;
+        let folder = temp.join("Pack/Meshes/Héros");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("LeftHand1st.NIF"), [1])?;
+        let vfs = VirtualFileSystem::default();
+        vfs.mount_packs(&temp);
+
+        let key = face::model_key(3, false, r"DaTa/Meshes\HÉROS/LeftHand.NIF");
+        let expected = face::model_key(3, false, r"DaTa/Meshes\HÉROS/LeftHand1st.nif");
+        let near = close_up(&vfs, &key);
+        let bytes = vfs.read_mesh(face::mesh_path(&expected));
+        let other = close_up(&vfs, "Héros/RightGlove.NIF");
+        fs::remove_dir_all(temp)?;
+        assert_eq!(bytes.unwrap(), [1]);
+        assert_eq!(near, expected);
+        assert_eq!(other, "Héros/RightGlove.NIF");
+        Ok(())
+    }
 
     #[test]
     fn the_eye_bone_lands_on_the_camera_and_the_skeleton_looks_ahead() {
