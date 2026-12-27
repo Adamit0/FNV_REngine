@@ -503,6 +503,8 @@ struct DrawGroup {
     grass: bool,
     /// Un sol redessiné en plus fin autour de l'œil : ce qu'il couvre. Voir [`soil`].
     fine: Option<Box<soil::Cover>>,
+    /// Les trois niveaux de feuillage suivent la taille de chaque arbre.
+    foliage: Option<trees::Detail>,
     /// Nombre d'instances réellement porteuses de géométrie, en tête du tableau.
     ///
     /// Vaut `instances.len()` pour la géométrie statique. Pour un système de particules, le lot
@@ -725,6 +727,7 @@ impl DrawGroup {
             pieced: false,
             grass: false,
             fine: None,
+            foliage: None,
             active: 0,
             location,
         }
@@ -796,7 +799,10 @@ impl DrawGroup {
     /// de pixels à se partager : les deux géométries se disputeraient la profondeur, et la plus
     /// haute des deux ombrerait l'autre en travers de toute la bande. On tranche donc net au
     /// milieu, là où les deux versions se relaient exactement.
-    fn casts_at(&self, distance: f32) -> bool {
+    fn casts_at(&self, distance: f32, index: usize, eye: [f32; 3]) -> bool {
+        if self.foliage.is_some_and(|detail| !detail.casts(&self.instances[index], eye, distance)) {
+            return false;
+        }
         let half = self.fade_band * 0.5;
         let from = match self.visible_from > 0.0 {
             true => self.visible_from + self.entry_band() * 0.5,
@@ -1727,6 +1733,8 @@ pub struct Renderer {
     /// assez haut pour projeter quoi que ce soit — ou quand les ombres sont éteintes.
     shadows: Shadows,
     shadow_frame: Option<ShadowFrame>,
+    /// La carte d'ombre du lointain, tant que ce qu'elle montre vaut encore.
+    far_shadow: Option<shadow::Far>,
     /// Finesse demandée, même quand les vitres masquent le dehors.
     requested_shadows: u32,
     /// Les lampes qui portent une ombre, dans une pièce. Voir [`lamps`].
@@ -2354,6 +2362,7 @@ impl Renderer {
             slim_shadows: Default::default(),
             shadows,
             shadow_frame: None,
+            far_shadow: None,
             requested_shadows: SHADOW_RESOLUTION,
             lamps: Default::default(),
             lamp_shadows: true,
@@ -2551,6 +2560,7 @@ impl Renderer {
             return;
         }
         self.shadows.allocate(&self.device, resolution);
+        self.far_shadow = None;
         // Éteintes, les cartes gardent la dernière image dessinée : on efface le cadrage pour que
         // le shader d'éclairage cesse tout de suite de les lire.
         if !self.shadows.enabled() {
@@ -3092,6 +3102,7 @@ impl Renderer {
             pieced: false,
             grass: false,
             fine: None,
+            foliage: None,
             location: upload.location,
         });
         if let Some(cover) = cover {
@@ -3609,6 +3620,7 @@ impl Renderer {
     }
 
     fn lay_reaches(&mut self) {
+        self.far_shadow = None;
         self.reaches.clear();
         self.first_reach.clear();
         self.visited.clear();
@@ -3661,6 +3673,7 @@ impl Renderer {
     ///
     /// `open` dit qu'on y est à ciel ouvert : le soleil y porte ses ombres.
     pub fn enter(&mut self, location: u16, open: bool) {
+        self.far_shadow = None;
         if location != self.here {
             self.trail = Default::default();
             self.effects.bursts.clear();
@@ -3836,6 +3849,9 @@ impl Renderer {
             (Some(view), Some(outlook)) => self.fit_shadows(&view.camera, &outlook.atmosphere),
             _ => None,
         };
+        if let Some(far) = self.shadow_frame.as_ref().and_then(|frame| frame.cascades.far_anew.clone()) {
+            self.far_shadow = Some(far);
+        }
         self.prepare_lamps();
         self.prepare_clouds(preview);
         self.lay_soil(self.camera.position);
@@ -3915,6 +3931,7 @@ impl Renderer {
                     if group.visible_from <= 0.0
                         && !group.grass
                         && !slims
+                        && group.foliage.is_none()
                         && distance + cluster.radius <= solid_until
                         && frusta.iter().any(|f| f.contains_sphere(cluster.center, cluster.radius))
                     {
@@ -3965,7 +3982,11 @@ impl Renderer {
                             group.lod_fade(surface)
                         };
 
-                        let instance = InstanceRaw { lod_fade, ..group.instances[index] };
+                        let mut instance = InstanceRaw { lod_fade, ..group.instances[index] };
+                        if let Some(detail) = group.foliage {
+                            let Some(fade) = detail.fade(&instance, eye, surface, lod_fade) else { continue };
+                            instance.lod_fade = fade;
+                        }
                         let version = if slims { group.coarse.pick(&instance.model_matrix, surface * slack) } else { 0 };
                         match version.checked_sub(1) {
                             None => self.visible_scratch.push(instance),
@@ -3973,7 +3994,7 @@ impl Renderer {
                         }
                     }
                 }
-            } else {
+            } else if !matches!(group.foliage, Some(trees::Detail::Panels(_))) {
                 self.visible_scratch.extend_from_slice(&group.instances[..group.active]);
             }
 
@@ -4039,6 +4060,7 @@ impl Renderer {
                 let mut wanted = 0u32;
                 for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
                     let useful = cluster.max_radius >= cascade.min_caster
+                        && (slot != shadow::FAR || frame.cascades.far_anew.is_some() && !group.grass)
                         && cascade.accepts(at, cluster.radius);
                     wanted |= u32::from(useful) << slot;
                 }
@@ -4052,7 +4074,7 @@ impl Renderer {
                     // version qu'on voit qui doit projeter, sans quoi l'ombre et l'objet
                     // cesseraient de coïncider.
                     let surface = (distance2(center, eye).sqrt() - radius).max(0.0);
-                    if !group.casts_at(surface) || group.grass && !lawn.casts(group.instances[index].lod_fade, surface) {
+                    if !group.casts_at(surface, index, eye) || group.grass && !lawn.casts(group.instances[index].lod_fade, surface) {
                         continue;
                     }
                     let at = frame.cascades.to_light(center);
@@ -4164,7 +4186,7 @@ impl Renderer {
             return None;
         }
         Some(ShadowFrame {
-            cascades: shadow::Cascades::fit(camera, light, self.shadows.resolution),
+            cascades: shadow::Cascades::fit(camera, light, self.shadows.resolution, self.far_shadow.as_ref()),
             light,
             strength,
         })
@@ -4182,7 +4204,11 @@ impl Renderer {
             return calls;
         }
 
+        let kept = self.shadow_frame.as_ref().is_some_and(|frame| frame.cascades.far_anew.is_none());
         for slot in 0..self.shadows.slices.len() {
+            if kept && slot % shadow::CASCADES == shadow::FAR {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Carte d'ombre"),
                 // Aucune couleur : seule la profondeur est écrite, et c'est tout ce qu'on lira.
@@ -4737,7 +4763,10 @@ impl Renderer {
         self.begin_phase((self.config.width, self.config.height), anew);
         self.cull_and_upload_instances(preview);
 
-        let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| self.lamps.not_drawn())?;
+        let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| {
+            self.lamps.not_drawn();
+            self.far_shadow = None;
+        })?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device

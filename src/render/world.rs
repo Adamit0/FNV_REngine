@@ -68,7 +68,7 @@ use crate::vfs::VirtualFileSystem;
 
 use super::fixtures::{self, Fixtures};
 use super::props::{self, Props};
-use super::{face, rocks};
+use super::{face, rocks, trees};
 use super::shaders::{self, ModelVertex};
 use super::{GroupUpload, Renderer};
 
@@ -3172,6 +3172,14 @@ fn reach(from: [f32; 3], to: [f32; 3]) -> f32 {
     ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt()
 }
 
+/// Le relais entre les derniers rameaux d'un SpeedTree et sa silhouette.
+#[derive(Clone, Copy)]
+struct TreeRelay<'a> {
+    panel: &'a NifSubMesh,
+    end: f32,
+    sphere: ([f32; 3], f32),
+}
+
 /// Résultat de la préparation parallèle d'un modèle.
 struct PreparedModel {
     submeshes: Vec<NifSubMesh>,
@@ -3841,9 +3849,15 @@ pub fn load_world(
     // --- 4. Préparation parallèle des textures, dédupliquées ---
     progress(renderer, 0.58, "Décodage des textures");
     let t_tex = Instant::now();
+    // Ne pas mêler les silhouettes aux maillages qui déterminent les collisions et la prise au vent.
+    let panels: HashMap<_, _> = prepared.iter().enumerate().filter_map(|(i, model)| {
+        let tree = contents.trees.get(&model.path)?;
+        Some((i, trees::distant(&model.path, tree, &model.submeshes)?))
+    }).collect();
     let mut wanted: HashSet<String> = prepared
         .iter()
         .flat_map(|p| p.submeshes.iter())
+        .chain(panels.values())
         .filter_map(|s| s.material.diffuse.clone())
         .chain(
             prepared
@@ -3910,6 +3924,7 @@ pub fn load_world(
     // conservent leurs chemins simples. Une normale peut servir à plusieurs peaux.
     let materials: HashSet<&str> = prepared.iter()
         .flat_map(|p| &p.submeshes)
+        .chain(panels.values())
         .filter(|s| !s.dismember_cap)
         .filter_map(|s| s.material.diffuse.as_deref())
         .collect();
@@ -4005,9 +4020,17 @@ pub fn load_world(
     // qui décide si le mélange alpha d'un matériau a un sens ou non.
     let mut textures_without_alpha: HashSet<String> = HashSet::new();
     let mut pierced: HashSet<String> = HashSet::new();
+    let masks: HashSet<_> = panels.values()
+        .filter(|s| s.material.alpha_threshold.is_some())
+        .filter_map(|s| s.material.diffuse.as_deref())
+        .collect();
+    let mut invalid = HashSet::new();
     for (keys, prepared) in decoded {
         let opacity = prepared.opacity();
         for key in keys {
+            if masks.contains(key) && !texture::silhouette(key, &prepared) {
+                invalid.insert(key.to_owned());
+            }
             match opacity {
                 texture::Opacity::Pierced => { pierced.insert(key.to_owned()); }
                 texture::Opacity::Solid => { textures_without_alpha.insert(key.to_owned()); }
@@ -4110,10 +4133,40 @@ pub fn load_world(
             .then(|| model.bounds())
             .flatten()
             .map(|(min, max)| (min[2], max[2]));
+        let scale = model.placements.iter().map(|&(_, _, s)| s.abs()).fold(1.0f32, f32::max);
+        let range = if model.visible_when_distant {
+            (fine_until, super::LOD_FADE_BAND)
+        } else {
+            object_fade.range(model.radius * scale, fine_until)
+        };
+        // Un arbre tout modelé n'a pas de silhouette : il va lui-même aussi loin qu'elles.
+        let range = match !model.visible_when_distant && plant_height.is_some() && trees::is_modelled(&model.path) {
+            true => trees::horizon(range, fine_until),
+            false => range,
+        };
+        let relay = panels.get(&number).and_then(|panel| {
+            if model.visible_when_distant || fixture_base.contains_key(&number) || bodies.is_some() {
+                return None;
+            }
+            for sub in std::iter::once(panel).chain(&model.submeshes) {
+                let key = sub.material.diffuse.as_ref()?;
+                if !texture_groups.contains_key(key) || invalid.contains(key) {
+                    return None;
+                }
+            }
+            let end = trees::handoff(plant_height?.1, scale, range.0 - range.1)?;
+            // Toutes les parties des deux versions doivent juger de leur distance à la même sphère.
+            let (center, mut radius) = submesh_bounding_sphere(&model.submeshes[0]);
+            for &point in &panel.positions {
+                radius = radius.max(super::distance2(center, point).sqrt());
+            }
+            Some(TreeRelay { panel, end, sphere: (center, radius) })
+        });
 
         // Toutes les instances partagent les mêmes transformations ; on les recalcule par
         // sous-maillage car chacun a sa propre sphère englobante et son propre seuil alpha.
-        for (part, sub) in model.submeshes.iter().enumerate() {
+        let meshes = model.submeshes.iter().chain(relay.map(|r| r.panel));
+        for (part, sub) in meshes.enumerate() {
             // Chair de démembrement : elle ne se montre qu'une fois le membre arraché, ce que le
             // moteur ne simule pas encore. La dessiner met à chaque personnage un anneau sanglant
             // au cou et aux poignets.
@@ -4130,7 +4183,10 @@ pub fn load_world(
                 continue;
             };
 
-            let (local_center, local_radius) = submesh_bounding_sphere(sub);
+            let panel = part >= model.submeshes.len();
+            let crown = relay.filter(|_| panel || part == 0);
+            let (local_center, local_radius) = crown.map(|r| r.sphere)
+                .unwrap_or_else(|| submesh_bounding_sphere(sub));
             // La distance de disparition se calcule sur le **modèle entier**, pas sur ce
             // sous-maillage : sinon la poignée d'une porte s'effacerait avant la porte, et un
             // bâtiment se démonterait pièce par pièce en s'éloignant. L'échelle retenue est la
@@ -4141,17 +4197,25 @@ pub fn load_world(
             // plus petite que le seuil du fondu par taille, qui l'effacerait à quelques centaines
             // d'unités — le sol serait alors nu partout sauf sous les pieds du joueur.
             let grass_tint = grass.models.get(&model.path).copied();
+            let mut foliage = None;
             let (fade_to, fade_band) = if grass_tint.is_some() {
                 (grass_fade.0, grass_fade.1)
-            } else if model.visible_when_distant {
-                (fine_until, super::LOD_FADE_BAND)
-            } else {
-                let scale = model.placements.iter().map(|&(_, _, s)| s.abs()).fold(1.0f32, f32::max);
-                let (to, band) = object_fade.range(model.radius * scale, fine_until);
-                match super::trees::reach(sub).map(|reach| reach * scale).filter(|&reach| reach < to) {
-                    Some(reach) => (reach, reach * 0.4),
-                    None => (to, band),
+            } else if let Some(TreeRelay { end, .. }) = crown {
+                match panel {
+                    true => {
+                        foliage = Some(trees::Detail::Panels(end));
+                        trees::horizon(range, fine_until)
+                    }
+                    false => {
+                        foliage = Some(trees::Detail::Crown(end));
+                        range
+                    }
                 }
+            } else if let Some(end) = trees::reach(sub).filter(|&end| !model.visible_when_distant && end * scale < range.0) {
+                foliage = Some(trees::Detail::Branches(end));
+                (end * scale, 0.)
+            } else {
+                range
             };
             // Un matériau qui demande un mélange alpha mais dont rien n'est transparent — ni la
             // texture, ni l'opacité du matériau — donne exactement le même pixel que s'il était
@@ -4233,10 +4297,7 @@ pub fn load_world(
                     // Une plante ployée sort de la sphère de sa pose de repos, et disparaîtrait
                     // en bord d'écran juste au moment où la rafale la couche. La rallonge est
                     // celle de la plus forte bourrasque possible, donc toujours suffisante.
-                    + match matches!(sway, Sway::None) {
-                        true => 0.0,
-                        false => wind_range.1,
-                    };
+                    + if crown.is_some() || !matches!(sway, Sway::None) { wind_range.1 } else { 0. };
 
                 for i in 0..3 {
                     world_min[i] = world_min[i].min(center[i] - radius);
@@ -4285,7 +4346,12 @@ pub fn load_world(
                 (None, None) if grass_tint.is_some() => renderer.add_grass(group),
                 (None, None) => renderer.add_group(group),
             }
-            renderer.trace_groups(from, number, part, sway);
+            for group in &mut renderer.groups[from..] {
+                group.foliage = foliage;
+            }
+            if !panel {
+                renderer.trace_groups(from, number, part, sway);
+            }
         }
 
         // Systèmes de particules : un lot par système et par référence. Contrairement à la

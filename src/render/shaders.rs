@@ -521,9 +521,9 @@ struct Frame {
     shadow_matrix: array<mat4x4<f32>, CASCADES>,
     // xyz = direction vers l'astre qui projette les ombres, w = leur force (0 = éteintes)
     shadow_light: vec4<f32>,
-    // Portée de chaque cascade, puis la distance où les ombres ont fini de s'éteindre
+    // Portée de chaque cascade. La dernière est celle où les ombres ont fini de s'éteindre
     shadow_splits: vec4<f32>,
-    // Côté monde d'un texel de chaque cascade, puis le début de l'extinction
+    // Côté monde d'un texel de chaque cascade
     shadow_texels: vec4<f32>,
     // Une par couche de nuages : rgb = teinte du moment, w = vitesse de défilement
     cloud_layers: array<vec4<f32>, 4>,
@@ -1230,9 +1230,11 @@ fn mapped_shadow(world_position: vec3<f32>, n: vec3<f32>, layer: i32) -> f32 {
 
     // Extinction au loin : sans elle, la dernière cascade s'arrêterait sur une frontière nette
     // en travers du paysage, et la frontière avancerait avec le joueur.
-    let fade_from = frame.shadow_texels.w;
-    let fade_to = frame.shadow_splits.w;
-    let fade = clamp((fade_to - depth) / max(fade_to - fade_from, 1.0), 0.0, 1.0);
+    // La carte du lointain est centrée sur le joueur : sa portée se compte de l'œil, pas le long du
+    // regard, qui irait chercher les coins de l'image hors de la carte.
+    let fade_to = frame.shadow_splits[CASCADES - 1];
+    let away = distance(world_position, frame.camera_pos.xyz);
+    let fade = clamp((fade_to - away) / (fade_to * 0.2), 0.0, 1.0);
     if (fade <= 0.0) {
         return 1.0;
     }

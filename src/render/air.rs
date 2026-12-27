@@ -109,7 +109,7 @@ impl Renderer {
 
     pub(super) fn write_air(&self, uniform: &mut FrameUniform) {
         uniform.phase[1] = f32::from(self.air_shows());
-        uniform.phase[3] = if self.open_air { uniform.shadow_splits[3].max(3000.0) } else { ROOM };
+        uniform.phase[3] = if self.open_air { uniform.shadow_splits[super::shadow::CLOSE - 1].max(3000.0) } else { ROOM };
     }
 
     pub(super) fn encode_air(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, bind: &wgpu::BindGroup) {

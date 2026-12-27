@@ -27,8 +27,9 @@ use std::ops::Range;
 pub(super) const LEVELS: usize = 4;
 
 /// L'écart toléré à l'écran, en pixels rendus. L'erreur est une moyenne quadratique autour de
-/// chaque sommet : l'écart le plus grand la dépasse un peu, d'où la marge sous le pixel.
-pub(super) const PIXELS: f32 = 0.6;
+/// chaque sommet : l'écart le plus grand la dépasse, d'où la marge sous le pixel. À 0,6, les branches
+/// d'un arbre de Josué, larges d'un pixel, disparaissaient et ses touffes flottaient.
+pub(super) const PIXELS: f32 = 0.25;
 
 /// L'écart toléré dans une carte d'ombre, en texels. Son bord est déjà lissé sur plus d'un texel.
 pub(super) const TEXELS: f32 = 0.5;
@@ -145,9 +146,12 @@ struct Mesh<'a> {
     slipped: Vec<f32>,
 }
 
-/// Combien pèse, dans l'écart, une normale ou une couleur qui tourne d'un tout. L'arête entière
-/// changerait alors d'éclairage : elle n'est pas déplacée pour autant.
-const SHADING: f32 = 0.15;
+/// Combien pèse, dans l'écart, une normale ou une couleur qui change du tout au tout, rapporté à la
+/// taille de la face qui en change.
+///
+/// Rapporté à l'arête retirée, le faîte d'un toit, fait d'un biseau de quelques unités, ne coûtait
+/// rien : un pan entier prenait la lumière de l'autre versant, et un coin noirci s'étalait en tache.
+const SHADING: f32 = 0.3;
 
 impl<'a> Mesh<'a> {
     fn new(vertices: &'a [ModelVertex], indices: &[u32]) -> Option<Self> {
@@ -255,7 +259,6 @@ impl<'a> Mesh<'a> {
             }
         }
         let (start, end) = (self.places[from as usize], self.places[to as usize]);
-        let step = length(minus(end, start));
         // Où tombe l'ancien point dans les nouvelles faces : le plus près de l'intérieur l'emporte.
         let mut best: [(f32, f32); 8] = [(f32::MAX, 0.0); 8];
         for &face in faces {
@@ -284,6 +287,13 @@ impl<'a> Mesh<'a> {
             if vec3_dot(old, new) <= 0.25 * old_size * new_size {
                 return None;
             }
+            // D'un petit quart de tour à l'autre, une face finirait à l'envers : les normales des
+            // sommets se souviennent de l'endroit.
+            let lit = |v: u32, face: Vec3| vec3_dot(self.vertices[v as usize].normal, face);
+            let (rest, end_vertex) = (|face| lit(v, face) + lit(w, face), moves[rank].1);
+            if lit(u, old) + rest(old) > 0.0 && lit(end_vertex, new) + rest(new) <= 0.0 {
+                return None;
+            }
             // Les coordonnées barycentriques de l'ancien point, projeté sur la nouvelle face.
             let square = new_size * new_size;
             let part = |a: Vec3, b: Vec3| vec3_dot(vec3_cross(minus(a, start), minus(b, start)), new) / square;
@@ -291,7 +301,7 @@ impl<'a> Mesh<'a> {
             let outside = -shares.iter().copied().fold(0.0f32, f32::min);
             if outside < best[rank].0 {
                 let ends = [moves[rank].1, v, w].map(|v| &self.vertices[v as usize]);
-                best[rank] = (outside, self.slip(&self.vertices[u as usize], ends, shares, new_size, step));
+                best[rank] = (outside, self.slip(&self.vertices[u as usize], ends, shares, new_size));
             }
         }
         // Un point de bord tombe à côté de ses nouvelles faces : c'est l'arête qui l'a remplacé, et
@@ -301,7 +311,7 @@ impl<'a> Mesh<'a> {
     }
 
     /// De combien l'image, la lumière et la couleur changent à la place d'un sommet retiré.
-    fn slip(&self, was: &ModelVertex, ends: [&ModelVertex; 3], shares: [f32; 3], area: f32, step: f32) -> f32 {
+    fn slip(&self, was: &ModelVertex, ends: [&ModelVertex; 3], shares: [f32; 3], area: f32) -> f32 {
         // Hors de la face, la suite de l'image ne se lit plus : on s'en tient au bord.
         let shares = shares.map(|s| s.clamp(0.0, 1.0));
         let sum = shares.iter().sum::<f32>().max(1e-6);
@@ -313,7 +323,7 @@ impl<'a> Mesh<'a> {
         let per_uv = if spread > 1e-9 { (area / spread).sqrt() } else { 0.0 };
         let turn = (0..3).map(|i| (mix(&|v| v.normal[i]) - was.normal[i]).powi(2)).sum::<f32>().sqrt();
         let shade = (0..4).map(|i| (mix(&|v| f32::from(v.color[i])) - f32::from(was.color[i])).abs()).fold(0.0f32, f32::max) / 255.0;
-        (drift * per_uv).max(turn * step * SHADING).max(shade * step * SHADING)
+        (drift * per_uv).max(turn.max(shade) * area.sqrt() * SHADING)
     }
 
     /// Retire les morceaux détachés trop menus pour se voir : boulons, éclats, brins.
@@ -676,6 +686,40 @@ mod tests {
             let [a, b, c] = t.map(|v| vertices[v as usize].position);
             length(vec3_cross(minus(b, a), minus(c, a))) * 0.5
         }).sum()
+    }
+
+    /// Deux versants joints par un biseau d'une demi-unité : l'un ne prend pas la lumière de l'autre.
+    #[test]
+    fn a_slope_never_borrows_the_light_of_the_other() {
+        let n = 8u32;
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for side in [-1.0f32, 1.0] {
+            let base = vertices.len() as u32;
+            for (x, y) in (0..=n).flat_map(|y| (0..=n).map(move |x| (x as f32 * 12.5, y as f32 * 12.5))) {
+                let normal = [side * std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+                vertices.push(vertex([side * (0.25 + x), y, -x], normal, [x / 100.0, y / 100.0]));
+            }
+            for (x, y) in (0..n).flat_map(|y| (0..n).map(move |x| (x, y))) {
+                let a = base + y * (n + 1) + x;
+                let quad = [a, a + 1, a + n + 2, a, a + n + 2, a + n + 1];
+                indices.extend(if side > 0.0 { quad } else { [quad[0], quad[2], quad[1], quad[3], quad[5], quad[4]] });
+            }
+        }
+        let other = (n + 1) * (n + 1);
+        for y in 0..n {
+            let (a, b) = (y * (n + 1), (y + 1) * (n + 1));
+            indices.extend([a, a + other, b + other, a, b + other, b]);
+        }
+        let found = levels(&vertices, &indices);
+        assert!(!found.is_empty());
+        for level in found.iter().filter(|level| level.error < 5.0) {
+            for t in level.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|v| vertices[v as usize]);
+                let area = length(vec3_cross(minus(b.position, a.position), minus(c.position, a.position)));
+                let bent = vec3_dot(a.normal, b.normal).min(vec3_dot(a.normal, c.normal)) < 0.9;
+                assert!(!bent || area < 200.0, "une face de {area} à cheval, écart {}", level.error);
+            }
+        }
     }
 
     #[test]

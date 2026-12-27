@@ -740,7 +740,8 @@ mod tests {
     fn neighbours_share_a_call_and_the_order_stays() {
         let command = |n| Command { indices: 3, instances: 1, first_index: n, base_vertex: 0, first_instance: n };
         let key = |texture| (0, texture, (1, 1));
-        let items = [(key(1), 0, command(0)), (key(1), 1, command(1)), (key(2), 2, command(2)), (key(1), 3, command(3))];
+        let item = |texture, n| (key(texture), (n as usize, Detail::Whole), command(n));
+        let items = [item(1, 0), item(1, 1), item(2, 2), item(1, 3)];
         let mut commands = vec![command(9)];
         let batches = gather(&mut commands, items.into_iter());
         assert_eq!(batches.iter().map(|b| (b.group, b.commands.clone())).collect::<Vec<_>>(), [(0, 1..3), (2, 3..4), (3, 4..5)]);

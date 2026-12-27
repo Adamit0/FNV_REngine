@@ -197,7 +197,9 @@ se choisissent séparément sur les cartes compatibles.
 - **Écran** règle la cadence, l’échelle 3D, l’agrandissement et l’anticrénelage.
 - **Détails** règle les textures, les modèles, les normales, les matières,
   le relief et la peau. Sans les normales, le relief du sable et de la terre
-  reste visible, mais les textures ne montrent plus leurs creux.
+  reste visible, mais les textures ne montrent plus leurs creux. Quel que soit
+  ce réglage, un modèle s’allège de lui-même en s’éloignant, d’un quart de pixel
+  au plus. Les buissons et les arbres vont jusqu’à trois fois plus loin que dans le jeu.
 - **Éclairage** règle les ombres, l’occlusion, les rayons de lumière, les rebonds,
   les reflets et le lancer de rayons.
 - **Image** règle la teinte, l’exposition et le halo des sources lumineuses.
@@ -205,7 +207,8 @@ se choisissent séparément sur les cartes compatibles.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette
 session. Elle reste valable en passant une porte ou en chargeant une partie,
-jusqu’au prochain choix d’ombres ou de profil. Dans une pièce sans vue sur
+jusqu’au prochain choix d’ombres ou de profil. Les ombres du soleil portent à
+douze cellules : la carte la plus lointaine se garde d’une image à l’autre. Dans une pièce sans vue sur
 le dehors, le moteur libère la place des grandes cartes d’ombres.
 
 **Échap** revient à la ligne que vous aviez ouverte. **R** rétablit

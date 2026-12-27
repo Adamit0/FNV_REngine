@@ -179,12 +179,11 @@ pub struct FrameUniform {
     pub shadow_matrix: [Mat4; super::shadow::CASCADES],
     /// xyz = direction **vers** l'astre qui projette les ombres, w = leur force (0 = éteintes).
     pub shadow_light: [f32; 4],
-    /// Distance de vue jusqu'où chaque cascade règne, dans l'ordre. La dernière composante est
-    /// la distance à laquelle les ombres ont fini de s'éteindre.
-    pub shadow_splits: [f32; 4],
+    /// Distance de vue jusqu'où chaque cascade règne, dans l'ordre. À la dernière, les ombres ont
+    /// fini de s'éteindre.
+    pub shadow_splits: [f32; super::shadow::CASCADES],
     /// Côté monde d'un texel de chaque cascade — ce qui dimensionne le décalage de normale.
-    /// w = distance à laquelle l'extinction commence.
-    pub shadow_texels: [f32; 4],
+    pub shadow_texels: [f32; super::shadow::CASCADES],
     /// Une entrée par couche de nuages : rgb = teinte, w = vitesse de défilement.
     pub cloud_layers: [[f32; 4]; esm::cloud_layer::COUNT],
     /// xyz = direction **vers** la lune, w = sa visibilité (0 le jour).
