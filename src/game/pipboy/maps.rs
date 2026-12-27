@@ -38,6 +38,7 @@ impl Discoveries {
         world: &str,
         hidden: &HashSet<u32>,
         [x, y, _]: [f32; 3],
+        mut discovered: impl FnMut(u32),
     ) -> Option<u32> {
         let world = esm.worldspace_by_editor_id(world)?.form_id;
         let mut closest = None;
@@ -54,9 +55,12 @@ impl Discoveries {
             }
             // Signalé d'avance ou non, un lieu n'est découvert qu'une fois sur place.
             self.known.insert(m.form);
-            if self.visited.insert(m.form) && d < best {
-                closest = Some(m.form);
-                best = d;
+            if self.visited.insert(m.form) {
+                discovered(m.form);
+                if d < best {
+                    closest = Some(m.form);
+                    best = d;
+                }
             }
         }
         closest
@@ -350,11 +354,13 @@ mod tests {
         let mut found = Discoveries::default();
         let mut hidden = HashSet::new();
         found.start(&esm, &mut hidden);
-        assert_eq!(found.visit(&esm, "TEST", &hidden, [0.; 3]), Some(14));
+        let mut credited = Vec::new();
+        assert_eq!(found.visit(&esm, "TEST", &hidden, [0.; 3], |id| credited.push(id)), Some(14));
         assert_eq!(found.known, HashSet::from([10, 14]));
-        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), None);
+        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3], |id| credited.push(id)), None);
         hidden.remove(&12);
-        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), Some(12));
+        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3], |id| credited.push(id)), Some(12));
+        assert_eq!(credited, [10, 14, 12]);
         found.reveal(&esm, 13, false);
         found.reveal(&esm, 99, true);
         assert_eq!(found.known, HashSet::from([10, 12, 13, 14]));

@@ -4398,6 +4398,22 @@ impl App {
         matches!(self.scene.contents.notes.get(&id), Some(esm::Note::Recording { .. })).then_some(id)
     }
 
+    /// Toutes les découvertes comptent. Seule la plus proche a son annonce à l'écran.
+    fn discover_places(&mut self, world: &str, player: [f32; 3]) {
+        let contents = &self.scene.contents;
+        let machine = &mut self.scene.machine;
+        let nearest = self.discoveries.visit(contents, world, &self.hidden, player, |form| {
+            if contents.names.contains_key(&form) {
+                machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
+                machine.found(form);
+            }
+        });
+        if let Some(name) = nearest.and_then(|id| contents.names.get(&id)) {
+            self.hud_events.discover(name.clone());
+            self.audio.play_interface("UIPopUpMapMarkerAdded");
+        }
+    }
+
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
     fn frame(&mut self, dt: f32) {
         // Le choix des cibles reste sur la pose relevée à l'ouverture : seule la vue bouge.
@@ -4643,13 +4659,8 @@ impl App {
             let outdoors = frame.here == 0 || self.scene.relief().is_some();
             if outdoors && !matches!(self.player.mode, Mode::God)
                 && let Some(world) = self.scene.contents.world_named(frame.here, &self.opts.world.worldspace)
-                && let Some(form) = self.discoveries.visit(&self.scene.contents, &world, &self.hidden, frame.player)
-                && let Some(name) = self.scene.contents.names.get(&form)
             {
-                self.hud_events.discover(name.clone());
-                self.audio.play_interface("UIPopUpMapMarkerAdded");
-                self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
-                self.scene.machine.found(form);
+                self.discover_places(&world, frame.player);
             }
             let residents = self.residents();
             self.scene.machine.follow(residents);
@@ -5522,6 +5533,31 @@ mod opening_tests {
         assert!(app.seated.is_none());
         assert_eq!(app.player.vertical_speed, 0.);
         assert_eq!(app.last_feet, [4., 5., 6.]);
+    }
+
+    #[test]
+    fn overlapping_locations_each_count_once_but_only_the_nearest_is_announced() {
+        use esm::{Worldspace, map::Marker};
+        let mut app = App::new(Options::default());
+        let mut data = EsmContents::default();
+        data.worldspaces.push(Worldspace { form_id: 1, editor_id: "Test".into(), climate: 0, look: 0, map: None });
+        let marker = Marker {
+            form: 10, world: 1, position: [3., 4.], radius: Some(5.), visible: false,
+            disabled: false, open: false, kind: 2, arrival: 0, height: 0.,
+        };
+        data.markers = vec![marker, Marker { form: 11, position: [1., 0.], ..marker }];
+        data.names.extend([(10, "Gare".into()), (11, "Quai".into())]);
+        app.scene.machine = game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.discoveries.reveal(&app.scene.contents, 10, false);
+        app.discover_places("Test", [0.; 3]);
+        assert_eq!(app.hud_events.location().unwrap().text, "Quai");
+        assert_eq!(app.discoveries.visited.len(), 2);
+        assert_eq!(app.scene.machine.player().xp, 20);
+        assert_eq!(app.scene.machine.player().feats.stats[&game::script::stat::PLACES], 2.);
+        app.discover_places("Test", [0.; 3]);
+        assert_eq!(app.scene.machine.player().xp, 20);
+        assert_eq!(app.scene.machine.player().feats.stats[&game::script::stat::PLACES], 2.);
     }
 
     #[test]
