@@ -56,8 +56,8 @@ impl Batch {
     }
 }
 
-// En release, intégrer le constructeur de miniz à la division récursive de Rayon
-// réservait 53 Kio par niveau sur x86-64, même avant de décompresser. Plusieurs
+// En release, intégrer le constructeur du décompresseur à la division récursive de Rayon
+// réservait, avec miniz, 53 Kio par niveau sur x86-64, même avant de décompresser. Plusieurs
 // lectures simultanées suffisaient à épuiser une pile de 1 Mio. Le temporaire
 // ne doit exister qu'à la feuille, le temps de construire le décompresseur.
 #[inline(never)]

@@ -241,7 +241,9 @@ fn block(out: &mut Vec<u8>, b: &[u8]) {
     out.extend(b);
 }
 fn compress(data: &[u8]) -> Result<Vec<u8>> {
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+    // Sur huit vraies parties, le niveau 1 de zlib-rs pèse 22 % de plus que celui de miniz, qui
+    // écrivait les anciennes. Le niveau 2 pèse 7 % de moins, pour le même temps.
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::new(2));
     z.write_all(data).map_err(err)?;
     z.finish().map_err(err)
 }
@@ -407,6 +409,15 @@ pub(crate) struct Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le bloc vient de miniz, comme dans toutes les parties écrites avant zlib-rs.
+    #[test]
+    fn a_block_written_by_the_former_library_is_still_read() {
+        let old = b"\x78\x01\x65\xc9\x31\x0a\x80\x40\x0c\x05\xd1\xbb\xfc\x3a\x08\x29\x6c\x72\x01\x0f\x21\x22\x82\x41\x03\xb2\xab\x9b\x8d\x8d\x78\x77\xc1\xc2\x46\xa6\x9b\x77\x61\x33\x0d\x08\xba\x9c\x67\xdf\x8b\xa5\xc5\x41\xef\x1c\x3d\xec\x9c\x52\xfd\xe1\xaa\x51\x14\xc2\xdc\xb4\x84\x23\xb4\xaa\x43\x7a\xa6\xaf\xe1\x7e\x00\x27\x1b\x1c\x11";
+        let text = br#"{"lieu":"Goodsprings","lieu_suivant":"Goodsprings","heure":11.5,"quetes":[1,1,1,1,1,1]}"#;
+        assert_eq!(decompress(old, 1024).unwrap(), text);
+        assert_eq!(decompress(&compress(text).unwrap(), 1024).unwrap(), text);
+    }
 
     #[test]
     fn loading_cancels_a_reload_and_releases_the_trigger() {
