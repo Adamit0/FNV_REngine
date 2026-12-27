@@ -164,7 +164,10 @@ impl App {
         self.menu.options.pad_name = Some(name);
         let context = self.pad_context();
         let settings = self.menu.options.controls.current;
-        let frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let mut frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let vigor = context == Context::Creation && self.menu.screen == Screen::Playing
+            && self.vigor.is_some() && self.mirror.is_none() && self.levelup.is_none() && self.choice.is_none();
+        frame.key = frame.key.or(self.pad.input.vigor_page(vigor, sample));
         let was_firing = self.pad.firing();
         self.pad.frame = frame;
         if context != Context::World {

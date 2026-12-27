@@ -63,6 +63,7 @@ pub(super) struct Input {
     pub context: Option<Context>,
     last: u32,
     blocked: u32,
+    vigor_ready: bool,
     wait: [bool; 2],
     direction: Option<KeyCode>,
     delay: f32,
@@ -306,6 +307,25 @@ impl Input {
         }
         frame
     }
+
+    /// À la revue, « suivant » valide le personnage. Le geste doit donc commencer
+    /// sur le testeur, après le retour des deux gâchettes au seuil de repos.
+    pub(super) fn vigor_page(&mut self, active: bool, sample: Sample) -> Option<KeyCode> {
+        let triggers = self.last & (LT | RT);
+        let left_idle = sample.axes[4] <= 6500;
+        let right_idle = sample.axes[5] <= 6500;
+        if !active || (left_idle && right_idle) {
+            self.vigor_ready = active;
+        } else if triggers != 0 && self.vigor_ready {
+            self.vigor_ready = false;
+            return match triggers {
+                LT if right_idle => Some(KeyCode::PageUp),
+                RT if left_idle => Some(KeyCode::PageDown),
+                _ => None,
+            };
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +336,37 @@ mod tests {
 
     fn step(input: &mut Input, context: Context, buttons: u32, rt: i16) -> Frame {
         input.step(Sample { buttons, axes: [0, 0, 0, 0, 0, rt] }, context, Gamepad::default(), 0.05)
+    }
+
+    #[test]
+    fn vigor_triggers_must_start_on_the_tester() {
+        let mut input = Input::default();
+        let mut read = |active, buttons, lt, rt| {
+            let sample = Sample { buttons, axes: [0, 0, 0, 0, lt, rt] };
+            let frame = input.step(sample, Creation, Gamepad::default(), 0.05);
+            frame.key.or(input.vigor_page(active, sample))
+        };
+        read(false, 0, 0, 0);
+        for rt in [9000, 12000, 6501, 12000, 6500, 11500] {
+            assert_eq!(read(true, 0, 0, rt), None);
+        }
+        assert_eq!(read(true, 0, 0, 11501), Some(PageDown));
+        for _ in 0..15 {
+            assert_eq!(read(true, 0, 0, 22000), None);
+        }
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 9000, 22000), None);
+        assert_eq!(read(true, 0, 0, 22000), None);
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 22000, 22000), None);
+        assert_eq!(read(true, 0, 22000, 0), None);
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 22000, 0), Some(PageUp));
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, A, 0, 22000), Some(Enter));
+        assert_eq!(read(true, 0, 0, 22000), None);
+        read(false, 0, 0, 0);
+        assert_eq!(read(false, 0, 0, 22000), None);
     }
 
     #[test]

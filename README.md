@@ -69,6 +69,7 @@ ou en visant. Les menus gardent les mêmes boutons pour tous les profils.
 | Changer de vue | Clic du stick droit | R3 |
 | Attendre | Affichage | Partage ou clic du pavé tactile si reconnu |
 | Mettre en pause | Menu | Options |
+| Testeur de VIGUEUR, page précédente / suivante (valide sur la revue) | LT / RT | L2 / R2 |
 
 Dans les menus, utilisez la croix directionnelle ou le stick gauche.
 Pour le nom, **→** ajoute une lettre, **↑ ↓** la changent, **←** efface,
