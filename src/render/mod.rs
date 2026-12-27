@@ -833,6 +833,36 @@ struct CascadeUniform {
     wind: [f32; 4],
 }
 
+/// Chaque vue garde le vent de son lieu. Le décor et les cartes d'ombre
+/// utilisent la même horloge, même depuis l'autre côté d'une vitre.
+fn view_wind(sky: &Atmosphere, scale: f32, elapsed: f32) -> [f32; 4] {
+    let [x, y, amplitude] = sky.wind;
+    [x, y, (amplitude * scale).max(0.0), elapsed]
+}
+
+fn shadow_wind(open_air: bool, here: &FrameUniform, beyond: Option<&FrameUniform>) -> [f32; 4] {
+    match beyond {
+        Some(view) if !open_air => view.wind,
+        _ => here.wind,
+    }
+}
+
+#[test]
+fn the_wind_outside_a_window_also_moves_the_shadows() {
+    let sky = Atmosphere { wind: [1., 0., 29.], ..Default::default() };
+    let room = Atmosphere::indoors(&Default::default());
+    let mut outside = FrameUniform::new();
+    let mut inside = FrameUniform::new();
+    outside.wind = view_wind(&sky, 2., 4.);
+    inside.wind = view_wind(&room, 2., 4.);
+    assert_eq!(inside.wind, [0., 0., 0., 4.]);
+    assert_eq!(outside.wind, [1., 0., 58., 4.]);
+    assert_eq!(shadow_wind(false, &inside, Some(&outside)), outside.wind);
+    assert_eq!(shadow_wind(true, &outside, Some(&inside)), outside.wind);
+    assert_eq!(shadow_wind(true, &outside, None), outside.wind);
+    assert_eq!(view_wind(&sky, 0., 5.), [1., 0., 0., 5.]);
+}
+
 /// Les cartes d'ombre, leurs pipelines de remplissage, et de quoi les relire.
 ///
 /// Les dispositions de ressources et les pipelines sont construits une fois pour toutes ; seules
@@ -2679,16 +2709,6 @@ impl Renderer {
         self.write_camera_uniform();
     }
 
-    /// Le vent tel que les deux passes le lisent : direction, amplitude, et l'horloge.
-    ///
-    /// La même valeur part dans l'uniforme d'image et dans celui de chaque cascade. C'est une
-    /// duplication, mais elle est la seule façon de garantir que l'ombre d'un buisson est bien
-    /// celle du buisson ployé — les deux passes n'ont aucun autre uniforme en commun.
-    fn wind_uniform(&self) -> [f32; 4] {
-        let [x, y, amplitude] = self.atmosphere.wind;
-        [x, y, (amplitude * self.wind_scale).max(0.0), self.elapsed]
-    }
-
     /// Exagère ou coupe le vent que la météo commande. `1` la laisse dire.
     pub fn set_wind(&mut self, scale: f32) {
         self.wind_scale = scale.clamp(0.0, 8.0);
@@ -2773,7 +2793,7 @@ impl Renderer {
         let exposure = self.exposure(sky, light);
         uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
         uniform.set_grade(&self.grade, sky.look.as_ref().filter(|_| self.tinted));
-        uniform.wind = self.wind_uniform();
+        uniform.wind = view_wind(sky, self.wind_scale, self.elapsed);
         self.temporal.write(&mut uniform, camera);
         let [tint, medium] = self.water.uniform(place, camera.position);
         let rings = if place == self.here { self.ripples.uniform() } else { [0.0; 4] };
@@ -4143,7 +4163,7 @@ impl Renderer {
 
         // Les cascades recadrées pour cette image ont déjà alimenté l’uniforme de la scène.
         if let Some(frame) = shadows.as_ref() {
-            let wind = self.wind_uniform();
+            let wind = shadow_wind(self.open_air, &inside.2, through.as_ref().map(|view| &view.2));
             for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
                 let uniform = CascadeUniform { view_proj: cascade.view_proj, wind };
                 self.queue.write_buffer(
