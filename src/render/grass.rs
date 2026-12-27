@@ -23,6 +23,8 @@ struct Step {
 }
 
 impl Trail {
+    pub(in crate::render) const REACH: f32 = 1200.0;
+
     /// Une trace sur vingt unités parcourues (28 cm), quel que soit le débit d'images.
     /// Ne pas relier deux positions éloignées : ce peut être une téléportation ou une porte.
     fn touch(&mut self, at: [f32; 3], [vx, vy, _]: [f32; 3]) {
@@ -54,7 +56,7 @@ impl Trail {
     /// Incliner l'axe vertical dans le sens du pas et de part et d'autre de la jambe.
     /// L'herbe est semée debout, à un lacet près : à hauteur zéro, rien ne se déplace.
     pub(in crate::render) fn bend(&self, blade: &mut shaders::InstanceRaw, distance: f32) {
-        if self.steps.is_empty() || distance > 1200. {
+        if self.steps.is_empty() || distance > Self::REACH {
             return;
         }
         let matrix = &mut blade.model_matrix;

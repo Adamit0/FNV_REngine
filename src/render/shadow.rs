@@ -232,6 +232,33 @@ impl Cascades {
         rotate(&self.rotation, point)
     }
 
+    /// La part de chaque carte que l'image peut lire. Une touffe hors champ peut
+    /// ombrer le chemin devant nous : c'est dans le plan de la lumière qu'on coupe.
+    pub(super) fn grass_slices(&self, camera: &Camera, height: u32, trail: f32) -> [Cascade; CASCADES] {
+        let eye = self.to_light(camera.position);
+        let forward = self.to_light(camera.forward());
+        let (right, up) = camera.screen_axes();
+        let (right, up) = (self.to_light(right), self.to_light(up));
+        let tan = (camera.fovy * 0.5).tan();
+        let mut slices = self.slices.clone();
+        for slice in &mut slices[..CLOSE] {
+            // Une rafale forcée peut dépasser le vent du fichier de réglages. Garder la
+            // course d'un brin (128 unités), le relief, six texels pour la normale et le
+            // filtre, et un pixel de l'image pour l'anticrénelage temporel.
+            let extra = 128.0 + 16.0 + 6.0 * slice.texel + 2.0 * tan * slice.split / height.max(1) as f32;
+            for a in 0..2 {
+                let edge = tan * (camera.aspect.max(0.01) * right[a].abs() + up[a].abs());
+                // De l'œil au fond de la tranche, fondu entre cartes compris. Garder l'herbe
+                // qui peut ployer sous les pas, et toute la profondeur vers le soleil.
+                let first = ((forward[a] - edge) * slice.split).min(-trail);
+                let last = ((forward[a] + edge) * slice.split).max(trail);
+                slice.min[a] = slice.min[a].max(eye[a] + first - extra);
+                slice.max[a] = slice.max[a].min(eye[a] + last + extra);
+            }
+        }
+        slices
+    }
+
     /// Recopie les cascades dans l'uniforme de l'image.
     pub fn write(&self, uniform: &mut super::camera::FrameUniform, light: [f32; 3], strength: f32) {
         for (slot, cascade) in self.slices.iter().enumerate() {
@@ -376,6 +403,46 @@ mod tests {
         std::array::from_fn(|row| {
             m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2] + m[12 + row]
         })
+    }
+
+    #[test]
+    fn grass_outside_the_view_can_still_shadow_the_road() {
+        let camera = Camera::spawn([0.0; 3], 16.0 / 9.0, 100_000.0);
+        let cascades = Cascades::fit(&camera, [0.0, 1.0, 0.3], 2048, None);
+        let clipped = cascades.grass_slices(&camera, 1080, 1200.0);
+        let far = CLOSE - 1;
+        // La caméra regarde vers +X, l'astre est côté +Y. La touffe derrière nous ne peut
+        // rien ombrer à l'écran. Celle vers l'astre, hors champ elle aussi, le peut.
+        let behind = cascades.to_light([-4000.0, 0.0, 0.0]);
+        let aside = cascades.to_light([1000.0, 5000.0, 1500.0]);
+        assert!(cascades.slices[far].accepts(behind, 100.0));
+        assert!(!clipped[far].accepts(behind, 100.0));
+        assert!(clipped[far].accepts(aside, 100.0));
+        assert_eq!(clipped[FAR].min, cascades.slices[FAR].min);
+        assert_eq!(clipped[FAR].max, cascades.slices[FAR].max);
+    }
+
+    #[test]
+    fn grass_shadow_boxes_keep_the_screen_edges_and_filter() {
+        let camera = test_camera();
+        let cascades = Cascades::fit(&camera, sun(), 2048, None);
+        let clipped = cascades.grass_slices(&camera, 1080, 1200.0);
+        let (right, up) = camera.screen_axes();
+        let forward = camera.forward();
+        for (old, cut) in cascades.slices.iter().zip(&clipped).take(CLOSE) {
+            for sx in [-1.0, 1.0] {
+                for sy in [-1.0, 1.0] {
+                    let h = old.split * (camera.fovy * 0.5).tan();
+                    let corner = std::array::from_fn(|a| camera.position[a] + forward[a] * old.split
+                        + h * (sx * camera.aspect * right[a] + sy * up[a]));
+                    let at = cascades.to_light(corner);
+                    for a in 0..2 {
+                        assert!(cut.min[a] <= (at[a] - 5.0 * old.texel).max(old.min[a]));
+                        assert!(cut.max[a] >= (at[a] + 5.0 * old.texel).min(old.max[a]));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
