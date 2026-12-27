@@ -556,7 +556,16 @@ fn index_loose_files(data_path: &Path) -> HashMap<String, PathBuf> {
                     ["bsa", "esm", "esp", "nam", "txt", "ini"].iter().any(|k| ext.eq_ignore_ascii_case(k))
                 });
                 if !skip {
-                    out.insert(normalize_path(&child_rel), entry.path());
+                    // Une même clé peut exister sous plusieurs casses sur disque.
+                    // Comme pour les archives, départager les variantes par ordre lexical.
+                    let path = entry.path();
+                    out.entry(normalize_path(&child_rel))
+                        .and_modify(|old: &mut PathBuf| {
+                            if path < *old {
+                                old.clone_from(&path);
+                            }
+                        })
+                        .or_insert(path);
                 }
             }
         }
