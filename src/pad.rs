@@ -84,8 +84,21 @@ impl Pad {
         }
     }
 
+    /// Le clic droit arrête la course au clic comme L2. Un bouton tenu reste tenu.
+    pub(super) fn cancel_sprint_click(&mut self) {
+        if std::mem::take(&mut self.input.sprinting) {
+            self.frame.run = false;
+        }
+    }
+
     pub fn motion(&self) -> ([f32; 2], bool, bool) {
         (self.frame.movement, self.frame.jump, self.frame.run)
+    }
+
+    /// Nage et vol libre. Ctrl et le clic maintenu ne comptent que pour une descente.
+    pub fn rise(&self, space: bool, ctrl: bool) -> f32 {
+        let down = ctrl || self.frame.descend;
+        (f32::from(space) - f32::from(down) + f32::from(self.frame.jump)).min(1.)
     }
 
     pub fn lock(&self) -> (Option<f32>, bool) {
@@ -107,6 +120,16 @@ impl Pad {
 }
 
 impl App {
+    fn pad_note_key(&self, key: KeyCode) -> KeyCode {
+        // Y ou triangle affiche la transcription. Ne jamais valider une boîte par Espace.
+        if key == KeyCode::Delete && self.menu.ask.is_none() && self.menu.mending.is_none()
+            && self.menu.dropping.is_none() && self.selected_note().is_some()
+        {
+            return KeyCode::Space;
+        }
+        key
+    }
+
     fn pad_context(&self) -> Context {
         if self.menu.options.active() {
             Context::Options
@@ -124,8 +147,14 @@ impl App {
             Context::Casino
         } else if self.choice.is_some() || self.levelup.is_some() || self.mirror.is_some() || self.vigor.is_some() {
             Context::Creation
+        } else if self.menu.barter.as_ref().is_some_and(|b| b.choosing_quantity())
+            || self.menu.exchange.as_ref().is_some_and(|e| e.choosing_quantity())
+        {
+            Context::TradeAmount
         } else if self.menu.barter.is_some() || self.menu.exchange.is_some() {
             Context::Trade
+        } else if self.menu.screen == Screen::Playing && self.menu.bench.as_ref().is_some_and(|b| b.choosing_quantity()) {
+            Context::RecipeAmount
         } else if self.menu.screen != Screen::Playing || self.talk_menu_open() || !self.world_loaded {
             Context::Menu
         } else if self.in_control() {
@@ -144,6 +173,29 @@ impl App {
         self.pad.stop();
     }
 
+    fn pipboy_pad_key(&mut self, key: KeyCode) -> Option<KeyCode> {
+        use crate::game::pipboy::status;
+        let view = self.menu.pipboy_view();
+        if (view.tab, view.sub) != (0, 0) || self.menu.ask.is_some() || self.menu.mending.is_some() || self.menu.dropping.is_some() {
+            return Some(key);
+        }
+        // Sur Radiations, A au clavier prend un RadAway. LB/L1 reste la rubrique
+        // précédente, même ici. Les deux remèdes de chaque ligne sont sur X et Y.
+        match (view.row, key) {
+            (status::RADIATION, KeyCode::KeyA) => {
+                if self.menu.next_pipboy_sub_tab(-1) {
+                    self.audio.play_interface("uipipboytab");
+                }
+                None
+            }
+            (status::RADIATION, KeyCode::KeyR) => Some(KeyCode::KeyA),
+            (status::RADIATION, KeyCode::Delete) => Some(KeyCode::KeyX),
+            (status::CONDITION, KeyCode::KeyR) => Some(KeyCode::KeyS),
+            (status::CONDITION, KeyCode::Delete) => Some(KeyCode::KeyE),
+            _ => Some(key),
+        }
+    }
+
     pub(super) fn poll_pad(&mut self, event_loop: &ActiveEventLoop, dt: f32) {
         if self.opts.headless()
             || self.console.open
@@ -154,6 +206,9 @@ impl App {
             return;
         }
         let Some((sample, name)) = self.pad.read() else {
+            if let Some(view) = self.menu.vats.as_mut() {
+                view.button_hints(None);
+            }
             self.menu.options.pad_name = match self.pad.driver.get() {
                 Some(None) => Some("Sans SDL2"),
                 _ => None,
@@ -164,7 +219,10 @@ impl App {
         self.menu.options.pad_name = Some(name);
         let context = self.pad_context();
         let settings = self.menu.options.controls.current;
-        let frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let mut frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let vigor = context == Context::Creation && self.menu.screen == Screen::Playing
+            && self.vigor.is_some() && self.mirror.is_none() && self.levelup.is_none() && self.choice.is_none();
+        frame.key = frame.key.or(self.pad.input.vigor_page(vigor, sample));
         let was_firing = self.pad.firing();
         self.pad.frame = frame;
         if context != Context::World {
@@ -176,6 +234,7 @@ impl App {
             }
         }
         if let Some(key) = frame.key {
+            let key = self.pad_note_key(key);
             match context {
                 Context::Name if key == KeyCode::Enter => self.name_key(key, None, false),
                 Context::Name => {
@@ -186,21 +245,10 @@ impl App {
                 Context::Creation if self.levelup.is_some() && key == KeyCode::Backspace => {
                     self.key_pressed(KeyCode::KeyE, event_loop);
                 }
-                Context::Pipboy
-                    if self.menu.ask.is_none()
-                        && self.menu.mending.is_none()
-                        && self.menu.dropping.is_none()
-                        && self.menu.pipboy_view().tab == 0
-                        && self.menu.pipboy_view().sub == 0 =>
-                {
-                    self.key_pressed(
-                        match key {
-                            KeyCode::KeyR => KeyCode::KeyS,
-                            KeyCode::Delete => KeyCode::KeyE,
-                            _ => key,
-                        },
-                        event_loop,
-                    );
+                Context::Pipboy => {
+                    if let Some(key) = self.pipboy_pad_key(key) {
+                        self.key_pressed(key, event_loop);
+                    }
                 }
                 Context::Options => self.option_key(key, false),
                 Context::Casino => {
@@ -208,6 +256,10 @@ impl App {
                     self.key_pressed(key, event_loop);
                 }
                 _ => self.key_pressed(key, event_loop),
+            }
+            // Le bouton qui ouvre le V.A.T.S. vient de créer la vue.
+            if let Some(view) = self.menu.vats.as_mut() {
+                view.button_hints(Some(name));
             }
             if self.loading.is_some() || event_loop.exiting() || self.pad_context() != context {
                 if was_firing && !self.mouse_fire {
@@ -302,8 +354,7 @@ mod tests {
         assert_eq!(app.pad.motion(), ([0., 0.], false, false));
     }
 
-    #[test]
-    fn a_lost_pad_cancels_a_charged_punch_without_releasing_a_keyboard_key() {
+    fn melee_player() -> App {
         use crate::formats::esm::{EsmContents, Weapon};
         let mut app = App::new(crate::Options::default());
         let mut data = EsmContents::default();
@@ -311,6 +362,35 @@ mod tests {
         app.scene.machine = crate::game::script::Machine::load(&data);
         app.scene.contents = std::sync::Arc::new(data);
         app.scene.machine.equip_weapon(1);
+        app
+    }
+
+    #[test]
+    fn charged_blows_follow_the_same_stick_and_keys_as_walking() {
+        for (movement, key, damage) in [
+            ([0.0, 0.6], None, 2.0),
+            ([1.0, 0.0], Some(KeyCode::KeyA), 3.0),
+            ([0.0, 0.0], Some(KeyCode::KeyW), 2.0),
+            ([0.0, 0.0], None, 3.0),
+        ] {
+            let mut app = melee_player();
+            app.world_loaded = true;
+            app.menu.go_to(Screen::Playing);
+            app.pressed.extend(key);
+            app.pad.frame.movement = movement;
+            app.pad.frame.fire = true;
+            app.trigger(true);
+            for _ in 0..4 {
+                app.frame(0.08);
+            }
+            assert!(app.striking());
+            assert_eq!(app.spent_force(), damage, "{movement:?} {key:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_pad_cancels_a_charged_punch_without_releasing_a_keyboard_key() {
+        let mut app = melee_player();
         app.pressed.insert(KeyCode::KeyW);
         app.pad.frame.fire = true;
         app.trigger(true);

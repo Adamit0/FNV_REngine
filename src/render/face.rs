@@ -41,7 +41,8 @@ use crate::render::shaders::{InstanceRaw, MATERIAL_TINTED};
 use crate::render::texture::{self, PreparedTexture};
 use crate::render::world::{HEAD_BONE, SKELETON_MESH};
 use crate::vfs::VirtualFileSystem;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 pub(super) mod motion;
@@ -204,6 +205,10 @@ pub fn face_owner(actor: &Actor, base_id: u32) -> u32 {
 /// limitée au lot de modèles courant, sans conserver les images ni les EGT.
 pub struct SkinTints {
     colors: HashMap<u32, OnceLock<Option<[u8; 3]>>>,
+    // Le NIF avant toute retouche et les octets du .egm, seulement
+    // pour les chemins demandés plusieurs fois dans ce lot.
+    models: HashMap<String, OnceLock<Result<NifModel, String>>>,
+    shapes: HashMap<String, OnceLock<Option<Vec<u8>>>>,
     pub(super) motion: motion::Library,
     pub(super) detail: u8,
 }
@@ -211,14 +216,38 @@ pub struct SkinTints {
 impl SkinTints {
     pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
         let mut colors = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut models = HashMap::new();
+        let mut shapes = HashMap::new();
         let mut motion = motion::Library::default();
         for key in keys.filter_map(parse_key) {
             colors.entry(key.owner).or_default();
+            if !seen.insert(key.path) {
+                models.entry(key.path.to_owned()).or_default();
+                shapes.entry(sibling(key.path, "", "egm")).or_default();
+            }
             if key.owner & 0xFF00_0000 != PLAYER_FACES {
                 motion.reserve(key);
             }
         }
-        Self { colors, motion, detail: detail() }
+        Self { colors, models, shapes, motion, detail: detail() }
+    }
+
+    /// Chaque habitant déforme et teinte sa propre copie du modèle lu en commun.
+    fn original(&self, path: &str, parse: impl FnOnce() -> Result<NifModel, String>) -> Result<NifModel, String> {
+        match self.models.get(path) {
+            Some(slot) => slot.get_or_init(parse).clone(),
+            None => parse(),
+        }
+    }
+
+    /// Ne retenir que les formes communes, le temps de ce lot. Le chemin complet
+    /// distingue aussi les variantes d'une coiffure avec et sans chapeau.
+    fn shape(&self, path: &str, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<Cow<'_, [u8]>> {
+        match self.shapes.get(path) {
+            Some(slot) => slot.get_or_init(read).as_deref().map(Cow::Borrowed),
+            None => read().map(Cow::Owned),
+        }
     }
 
     fn get(&self, owner: u32, compute: impl FnOnce() -> Option<[u8; 3]>) -> Option<[u8; 3]> {
@@ -256,7 +285,7 @@ pub fn read_model(
     };
     let model = match parse_key(key) {
         Some(key) => {
-            let mut model = parse(key.path)?;
+            let mut model = tints.original(key.path, || parse(key.path))?;
             if let Some(actor) = actor_of(contents, key.owner) {
                 wear(vfs, contents, &actor, key, &mut model, tints);
             }
@@ -468,7 +497,8 @@ fn wear(
         // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
         let egm = face.and_then(|face| {
             let suffix = if piece == Piece::Hair { sub.name.to_ascii_lowercase() } else { String::new() };
-            Some((face, vfs.read_mesh(&sibling(key.path, &suffix, "egm")).ok()?))
+            let path = sibling(key.path, &suffix, "egm");
+            Some((face, tints.shape(&path, || vfs.read_mesh(&path).ok())?))
         });
         if let Some((face, bytes)) = &egm {
             apply_egm(bytes, face, &mut sub.positions);
@@ -740,7 +770,7 @@ fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> O
         let (plugin, form) = contents.filed_under(owner);
         let path = format!("textures\\characters\\facemods\\{plugin}\\{form:08x}_0.dds");
         if let Some(image) = vfs.read_texture(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
-            let image = image.to_rgb8();
+            let image = image.into_rgb8();
             let (width, height) = image.dimensions();
             let texels = image.pixels().map(|p| p.0.map(f32::from)).collect();
             return Some(Detail { texels, width, height });
@@ -753,6 +783,59 @@ fn face_detail(vfs: &VirtualFileSystem, contents: &EsmContents, owner: u32) -> O
     egt_detail(&bytes, &face.tint)
 }
 
+/// Seules les peaux de race se répètent. Garder les plus demandées, déjà ramenées
+/// à la taille du visage mais sans teinte ni arrondi, le temps de lire la zone.
+#[derive(Default)]
+pub(super) struct Skins<'a> {
+    bases: HashMap<&'a str, OnceLock<Option<Vec<[f32; 3]>>>>,
+}
+
+impl<'a> Skins<'a> {
+    pub(super) fn new(keys: impl Iterator<Item = &'a str>) -> Self {
+        let mut counts = HashMap::new();
+        for key in keys.filter(|key| key.starts_with(TEXTURE_PREFIX)) {
+            if let Some((_, base)) = skin_key(key) {
+                *counts.entry(base).or_insert(0usize) += 1;
+            }
+        }
+        let mut repeated: Vec<_> = counts.into_iter().filter(|&(_, n)| n > 1).collect();
+        repeated.sort_unstable_by_key(|&(path, n)| (std::cmp::Reverse(n), path));
+        // Quatre peaux de 512² à trois flottants par pixel, soit 12 Mio au plus.
+        let bases = repeated.into_iter().take(4).map(|(path, _)| (path, OnceLock::new())).collect();
+        Self { bases }
+    }
+
+    pub(super) fn read(
+        &self,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        key: &str,
+        supports_bc: bool,
+    ) -> Option<PreparedTexture> {
+        let (owner, base) = skin_key(key)?;
+        if let Some(slot) = self.bases.get(base) {
+            let pixels = slot.get_or_init(|| {
+                let skin = image::load_from_memory(&vfs.read_texture(base).ok()?).ok()?.into_rgb8();
+                Some(samples(&skin, FACE_SIZE).collect())
+            });
+            if let Some(pixels) = pixels {
+                let Some(detail) = face_detail(vfs, contents, owner) else {
+                    return texture::prepare(vfs.read_texture(base).ok()?, supports_bc);
+                };
+                let level = compose(pixels.iter().copied(), &detail, FACE_SIZE);
+                return Some(pack(level, FACE_SIZE, supports_bc));
+            }
+        }
+        // Une peau isolée ou un format que le décodeur ne comprend pas.
+        read_texture(vfs, contents, key, supports_bc)
+    }
+}
+
+fn skin_key(key: &str) -> Option<(u32, &str)> {
+    let (owner, base) = texture::material_paths(key).0.strip_prefix(TEXTURE_PREFIX)?.split_once(':')?;
+    Some((u32::from_str_radix(owner, 16).ok()?, base))
+}
+
 /// Lit une texture, qu'elle soit un fichier ou une peau de visage à composer.
 pub fn read_texture(
     vfs: &VirtualFileSystem,
@@ -761,11 +844,10 @@ pub fn read_texture(
     supports_bc: bool,
 ) -> Option<PreparedTexture> {
     let (key, _) = texture::material_paths(key);
-    let Some(rest) = key.strip_prefix(TEXTURE_PREFIX) else {
+    if !key.starts_with(TEXTURE_PREFIX) {
         return texture::prepare(vfs.read_texture(key).ok()?, supports_bc);
-    };
-    let (owner, base) = rest.split_once(':')?;
-    let owner = u32::from_str_radix(owner, 16).ok()?;
+    }
+    let (owner, base) = skin_key(key)?;
     let bytes = vfs.read_texture(base).ok()?;
     // Faute de teinte, ou de pouvoir décoder la peau de race, le visage garde la peau de race
     // telle quelle : la scène animée écarte toute pièce sans texture, et c'est la tête entière
@@ -774,28 +856,33 @@ pub fn read_texture(
         return texture::prepare(bytes, supports_bc);
     };
     let skin = match image::load_from_memory(&bytes) {
-        Ok(skin) => skin.to_rgba8(),
+        Ok(skin) => skin.into_rgb8(),
         Err(e) => {
             eprintln!("[Visage] Peau de race illisible ({e}) : {base}, laissée sans teinte.");
             return texture::prepare(bytes, supports_bc);
         }
     };
-    let level = compose(&skin, &detail, FACE_SIZE);
+    let level = compose(samples(&skin, FACE_SIZE), &detail, FACE_SIZE);
     Some(pack(level, FACE_SIZE, supports_bc))
 }
 
-/// `peau × teinte × 2`, à la taille `size`, en RGBA.
-fn compose(skin: &image::RgbaImage, detail: &Detail, size: u32) -> Vec<u8> {
-    // Tous les pixels d'une colonne ont les mêmes voisins en largeur, et ceux
-    // d'une ligne les mêmes en hauteur. La teinte a souvent une taille différente.
+fn samples(skin: &image::RgbImage, size: u32) -> impl Iterator<Item = [f32; 3]> {
     let (w, h) = skin.dimensions();
-    let columns: Vec<_> = (0..size).map(|x| (span(x, size, w), span(x, size, detail.width))).collect();
+    let xs: Vec<_> = (0..size).map(|i| span(i, size, w)).collect();
+    let ys: Vec<_> = (0..size).map(|i| span(i, size, h)).collect();
+    (0..size * size).map(move |i| {
+        bilinear(xs[(i % size) as usize], ys[(i / size) as usize], |x, y| skin.get_pixel(x, y).0.map(f32::from))
+    })
+}
+
+/// Peau et teinte se lisent sur deux grilles distinctes. Un seul arrondi après multiplication.
+fn compose(mut skin: impl Iterator<Item = [f32; 3]>, detail: &Detail, size: u32) -> Vec<u8> {
+    let columns: Vec<_> = (0..size).map(|x| span(x, size, detail.width)).collect();
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
-        let (base_y, tint_y) = (span(y, size, h), span(y, size, detail.height));
-        for &(base_x, tint_x) in &columns {
-            let base = bilinear(base_x, base_y, |x, y| skin.get_pixel(x, y).0.map(f32::from));
-            let tint = bilinear(tint_x, tint_y, |x, y| detail.texels[(y * detail.width + x) as usize]);
+        let row = span(y, size, detail.height);
+        for (&column, base) in columns.iter().zip(skin.by_ref()) {
+            let tint = bilinear(column, row, |x, y| detail.texels[(y * detail.width + x) as usize]);
             for channel in 0..3 {
                 out.push((base[channel] * tint[channel] * 2.0 / 255.0).round().clamp(0.0, 255.0) as u8);
             }
@@ -968,13 +1055,46 @@ mod tests {
     fn a_face_samples_the_skin_and_tint_on_their_own_grids() {
         let skin = image::RgbaImage::from_raw(2, 1, vec![32, 96, 160, 0, 96, 160, 224, 255]).unwrap();
         let tint = Detail { width: 1, height: 2, texels: vec![[127.5; 3], [63.75; 3]] };
-        let face = compose(&skin, &tint, 4);
+        let rgb = image::DynamicImage::ImageRgba8(skin).into_rgb8();
+        let face = compose(samples(&rgb, 4), &tint, 4);
         let pixel = |x: usize, y: usize| &face[(y * 4 + x) * 4..][..4];
         assert_eq!(pixel(0, 0), [32, 96, 160, 255]);
         assert_eq!(pixel(3, 0), [96, 160, 224, 255]);
         assert_eq!(pixel(1, 1), [42, 98, 154, 255]);
         assert_eq!(pixel(2, 2), [50, 90, 130, 255]);
         assert_eq!(pixel(3, 3), [48, 80, 112, 255]);
+    }
+
+    #[test]
+    fn only_the_most_used_skins_are_prepared_together() {
+        let keys = [
+            "visage:01:a", "visage:02:a|normal", "visage:03:b", "visage:04:b",
+            "visage:05:c", "visage:06:c", "visage:07:d", "visage:08:d",
+            "visage:09:e", "visage:0a:e", "visage:0b:e", "visage:0c:f",
+            "visage:invalide:f", "a", "f",
+        ];
+        for list in [keys, std::array::from_fn(|i| keys[keys.len() - 1 - i])] {
+            let skins = Skins::new(list.into_iter());
+            let mut selected: Vec<_> = skins.bases.keys().copied().collect();
+            selected.sort_unstable();
+            assert_eq!(selected, ["a", "b", "c", "e"]);
+            assert!(skins.bases.values().all(|slot| slot.get().is_none()));
+        }
+    }
+
+    #[test]
+    fn sampled_skins_keep_fractions_and_never_share_the_tint() {
+        let skin = image::RgbImage::from_raw(2, 1, vec![1, 5, 9, 2, 6, 10]).unwrap();
+        let base: Vec<_> = samples(&skin, 4).collect();
+        assert_eq!(base[1], [1.25, 5.25, 9.25]);
+        for level in [255., 0., 127.5] {
+            let detail = Detail { width: 1, height: 1, texels: vec![[level; 3]] };
+            let face = compose(base.iter().copied(), &detail, 4);
+            assert_eq!(face, compose(samples(&skin, 4), &detail, 4));
+            if level == 255. {
+                assert_eq!(&face[4..8], [3, 11, 19, 255]);
+            }
+        }
     }
 
     #[test]
@@ -1016,6 +1136,61 @@ mod tests {
         let old = positions;
         assert!(!apply_egm(&egm[..egm.len() - 1], &face, &mut positions));
         assert_eq!(positions, old);
+    }
+
+    #[test]
+    fn shared_models_keep_each_face_and_load_independent() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = [model_key(3, false, "tete.nif"), model_key(4, true, "tete.nif"), model_key(3, false, "oeil.nif")];
+        let batch = || SkinTints::new(keys.iter().map(String::as_str));
+        let tints = batch();
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let mut model = tints.original("tete.nif", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok(NifModel { submeshes: vec![NifSubMesh::default()], ..Default::default() })
+                    }).unwrap();
+                    let sub = &mut model.submeshes[0];
+                    assert!(sub.positions.is_empty() && sub.material.tint.is_none());
+                    sub.positions.push([1., 2., 3.]);
+                    sub.material.tint = Some([4, 5, 6]);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!tints.models.contains_key("oeil.nif"));
+        let next = batch();
+        assert_eq!(next.original("tete.nif", || Err("illisible".into())).unwrap_err(), "illisible");
+        assert_eq!(next.original("tete.nif", || panic!("déjà lu")).unwrap_err(), "illisible");
+    }
+
+    #[test]
+    fn only_repeated_shapes_are_shared_across_faces_in_a_batch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = [model_key(3, false, "tete.NIF"), model_key(4, true, "tete.NIF"), model_key(3, false, "oeil.nif")];
+        let batch = || SkinTints::new(keys.iter().map(String::as_str));
+        let tints = batch();
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let bytes = tints.shape("tete.egm", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Some(vec![1, 2])
+                    });
+                    assert_eq!(bytes.as_deref(), Some(&[1, 2][..]));
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        for path in ["oeil.egm", "tetehat.egm", "tetenohat.egm"] {
+            assert!(matches!(tints.shape(path, || Some(vec![3])), Some(Cow::Owned(_))));
+        }
+        let next = batch();
+        assert!(next.shape("tete.egm", || None).is_none());
+        assert!(next.shape("tete.egm", || panic!("forme absente déjà cherchée")).is_none());
     }
 
     #[test]

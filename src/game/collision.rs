@@ -214,10 +214,9 @@ impl CollisionWorld {
     /// s'accrocher aux arêtes, et dont le bas arrondi franchit une marche basse sans qu'on ait
     /// besoin de la traiter à part.
     ///
-    /// On ne balaie pas le trajet, on **dégage** la position d'arrivée : aux vitesses du jeu, un
-    /// pas de simulation avance de cinq unités en marche et d'une vingtaine en course rapide,
-    /// toujours moins que le rayon de la capsule. Rien ne peut donc traverser un mur entre deux
-    /// images, et le dégagement suffit — pour bien moins de code qu'un balayage continu.
+    /// Le dégagement ne connaît que la position d'arrivée. Pour ne pas passer de l'autre
+    /// côté d'un mur mince entre deux contacts, le joueur découpe les longs déplacements
+    /// horizontaux en pas plus courts que le rayon de la capsule.
     pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
         let mut position = feet;
         let mut contact = Contact::default();
@@ -230,6 +229,7 @@ impl CollisionWorld {
         let reach = radius + height;
         for _ in 0..RESOLVE_PASSES {
             let mut push = [0.0f32; 3];
+            let (mut deepest, mut lift) = (0.0, 0.0);
             let mut touched = false;
             self.for_each_nearby(position, reach, |shape, body| {
                 let (a, b) = capsule_core(position, radius, height);
@@ -243,7 +243,14 @@ impl CollisionWorld {
                         // image, et chaque dégagement le décalerait d'autant sur le côté. Mesuré
                         // sur la véranda du saloon de Goodsprings, ce glissement valait un sixième
                         // d'unité par seconde — invisible sur une image, dix unités par minute.
-                        push[2] += depth / normal[2];
+                        // Comme entre les triangles d'une même coque, retenir l'appui
+                        // le plus profond. Au raccord de deux dalles, l'arête voisine
+                        // peut demander plus de hauteur que la dalle sous les pieds.
+                        let rise = depth / normal[2];
+                        if depth > deepest || (depth == deepest && rise > lift) {
+                            deepest = depth;
+                            lift = rise;
+                        }
                     } else {
                         for k in 0..3 {
                             push[k] += normal[k] * depth;
@@ -254,6 +261,7 @@ impl CollisionWorld {
             if !touched {
                 break;
             }
+            push[2] += lift;
             for k in 0..3 {
                 position[k] += push[k];
             }
@@ -571,7 +579,14 @@ fn capsule_triangle(
     };
 
     let on_triangle = closest_on_triangle(reference, tri, ab, ac, normal, area);
-    let on_axis = closest_on_segment(a, b, on_triangle);
+    // Sur un axe vertical, la hauteur du point se reporte directement.
+    // La retrouver par une division puis une multiplication donnait une
+    // petite poussée verticale contre un mur parfaitement droit.
+    let on_axis = if axis[0] == 0. && axis[1] == 0. {
+        [a[0], a[1], on_triangle[2].max(a[2].min(b[2])).min(a[2].max(b[2]))]
+    } else {
+        closest_on_segment(a, b, on_triangle)
+    };
 
     let away = sub(on_axis, on_triangle);
     let distance = dot(away, away).sqrt();
@@ -675,6 +690,23 @@ mod tests {
             vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
             vec![[0, 1, 2], [0, 2, 3]],
         )
+    }
+
+    #[test]
+    fn pressing_against_a_vertical_panel_cannot_move_the_feet_up_or_down() {
+        let mut scene = CollisionWorld::default();
+        let panel = [[0., -1024., -64.], [0., 1024., -64.], [0., 0., 448.]];
+        let id = scene.add_shape(&panel, &[[0, 1, 2]]).unwrap();
+        scene.place(id, [0.; 3], IDENTITY, 1.);
+        let radius = crate::game::player::BODY_RADIUS;
+        let height = crate::game::player::BODY_HEIGHT;
+        for x in [-12., -4., 4., 12.] {
+            for z in [0., 0.125, 32.] {
+                let contact = scene.resolve([x, 0., z], radius, height);
+                assert_eq!(contact.position, [x.signum() * radius, 0., z]);
+                assert!(!contact.grounded);
+            }
+        }
     }
 
     /// Un mur vertical dans le plan x = 0, face à -X.
@@ -839,6 +871,33 @@ mod tests {
             contact.position[2]
         );
         assert!(contact.position[0].abs() < 0.01, "sans dérive latérale");
+    }
+
+    #[test]
+    fn adjoining_slopes_do_not_kick_the_walker_up_at_the_seam() {
+        let mut world = world_with(ramp(400.0, 0.75), [-200.0, 0.0, -150.0]);
+        world.place(0, [200.0, 0.0, 150.0], IDENTITY, 1.0);
+        // À cheval sur le raccord, le bord de droite touche aussi la capsule.
+        // Comme sur une seule rampe, les pieds reposent à 0,75 × (-12) + 5.
+        let contact = world.resolve([-12.0, 0.0, -8.0], RADIUS, HEIGHT);
+        assert!(contact.grounded);
+        assert_eq!(contact.position[..2], [-12.0, 0.0]);
+        assert!((contact.position[2] + 4.0).abs() < 0.001, "{contact:?}");
+    }
+
+    #[test]
+    fn crossing_floors_keep_the_higher_support() {
+        let mut world = world_with(floor(400.0, 4.0), [0.0; 3]);
+        let (vertices, triangles) = ramp(400.0, 0.75);
+        let id = world.add_shape(&vertices, &triangles).unwrap();
+        world.place(id, [0.0; 3], IDENTITY, 1.0);
+        // Le bas arrondi de la capsule repose cinq unités au-dessus de cette rampe.
+        for (x, z) in [(-4.0, 4.0), (0.0, 5.0), (4.0, 8.0)] {
+            let contact = world.resolve([x, 0.0, -1.0], RADIUS, HEIGHT);
+            assert!(contact.grounded);
+            assert_eq!(contact.position[..2], [x, 0.0]);
+            assert!((contact.position[2] - z).abs() < 0.001, "x={x}, {contact:?}");
+        }
     }
 
     /// Le cas qui donne son nom à la tâche : marcher dans un mur ne doit pas le traverser.

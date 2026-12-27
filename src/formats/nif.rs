@@ -3138,7 +3138,7 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
         // communs des `BSShaderProperty` ; seul l'éclairage les sépare.
         "BSShaderNoLightingProperty" | "TallGrassShaderProperty" => {
             let (flags, _) = read_bsshader_common(c, header, type_name != "TallGrassShaderProperty").ok()?;
-            let file_name = c.read_sized_string().ok()?;
+            let file_name = texture_reference(c.read_sized_string().ok()?);
             if file_name.is_empty() {
                 return None;
             }
@@ -4213,6 +4213,24 @@ fn read_bsshader_common(c: &mut Cursor, header: &NifHeader, lighting: bool) -> R
 /// `BSShaderFlags` bit 18 : le shader de cheveux.
 const SHADER_FLAG_HAIR: u32 = 1 << 18;
 
+/// Un export Windows peut avoir conservé le disque et le dossier de fabrication.
+/// Retirer cette partie avant de construire la clé de matériau. Le moteur réserve
+/// les clés avec « : » aux images virtuelles, hors du chargement de proximité.
+fn texture_reference(path: String) -> String {
+    if let [drive, b':', b'/' | b'\\', ..] = path.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        let key = path.replace('/', "\\").to_lowercase();
+        if let Some((_, name)) = key.split_once("\\data\\textures\\")
+            && !name.contains([':', '|'])
+            && name.split('\\').all(|part| !matches!(part, "" | "." | ".."))
+        {
+            return format!("textures\\{name}");
+        }
+    }
+    path
+}
+
 fn parse_texture_set(c: &mut Cursor) -> Result<Vec<String>, NifError> {
     let count = c.read_u32()? as usize;
     if count > 32 {
@@ -4220,7 +4238,7 @@ fn parse_texture_set(c: &mut Cursor) -> Result<Vec<String>, NifError> {
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        out.push(c.read_sized_string()?);
+        out.push(texture_reference(c.read_sized_string()?));
     }
     Ok(out)
 }
@@ -4232,7 +4250,7 @@ fn parse_source_texture(c: &mut Cursor, header: &NifHeader) -> Result<Option<Str
     }
     // Depuis la 20.1.0.3 le nom de fichier est un index dans la table de chaînes de l'en-tête.
     let string_index = c.read_u32()? as usize;
-    Ok(header.strings.get(string_index).cloned().filter(|s| !s.is_empty()))
+    Ok(header.strings.get(string_index).filter(|s| !s.is_empty()).cloned().map(texture_reference))
 }
 
 // --- Géométrie -----------------------------------------------------------------------------
@@ -6007,6 +6025,32 @@ mod tests {
         assert_eq!(model.triangle_count(), 1);
         assert_eq!(model.submeshes[0].indices, vec![0, 1, 2]);
         assert_eq!(model.submeshes[0].positions[1], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn windows_texture_references_are_relative_before_material_keys() {
+        let paths = [r"D:\Mes jeux\DATA/Textures\Été/Mur.DDS", r"c:/data/textures/été/mur_N.dds"];
+        let nif = build_nif(
+            &[
+                ("NiTriShape", build_trishape(1, &[2])),
+                ("NiTriShapeData", build_trishape_data()),
+                ("BSShaderPPLightingProperty", build_shader_property(3)),
+                ("BSShaderTextureSet", build_texture_set(&paths)),
+            ],
+            &[],
+        );
+        let model = parse(&nif).unwrap();
+        let material = &model.submeshes[0].material;
+        assert_eq!(material.diffuse.as_deref(), Some(r"textures\été\mur.dds"));
+        assert_eq!(material.normal.as_deref(), Some(r"textures\été\mur_n.dds"));
+
+        let others = [
+            r"Mod\Data\Textures\a.dds", r"Textures/Été/Mur.DDS", r"Data/Textures/Été/Mur.DDS",
+            r"D:\Metadata\textures\a.dds", r"D:\Data\Meshes\a.dds",
+            r"D:\Data\Textures2\a.dds", r"D:\Data\Textures\..\a.dds", r"visage:01234567:x.dds",
+        ];
+        let bytes = build_texture_set(&others);
+        assert_eq!(parse_texture_set(&mut Cursor::new(&bytes)).unwrap(), others);
     }
 
     /// Le cœur du correctif : deux formes, deux textures distinctes. L'ancien parseur

@@ -1,7 +1,7 @@
 //! Fond de la carte locale, calculé à son ouverture. Le XML garde la charge du cadrage,
 //! du curseur, de la légende et des repères. Ici on ne dessine que le sol.
 
-use super::{CELL_SIZE, Chart, EsmContents, HashSet, Spot};
+use super::{CELL_SIZE, Chart, EsmContents, Spot};
 use crate::formats::esm::NavMesh;
 use crate::game::terrain::HeightField;
 
@@ -48,7 +48,7 @@ pub fn survey(
     world: &str,
     heights: &HeightField,
     here: u32,
-    hidden: &HashSet<u32>,
+    visible: impl Fn(u32) -> bool,
     feet: [f32; 3],
     goals: &[[f32; 3]],
 ) -> (Chart, Vec<u8>) {
@@ -81,8 +81,7 @@ pub fn survey(
         .iter()
         .filter_map(|r| {
             let exit = r.teleport?;
-            if r.initially_disabled || hidden.contains(&r.form_id) || !r.position.iter().all(|v| v.is_finite())
-            {
+            if !r.position.iter().all(|v| v.is_finite()) {
                 return None;
             }
             if outside {
@@ -92,6 +91,10 @@ pub fn survey(
                     return None;
                 }
             } else if room.is_none() {
+                return None;
+            }
+            // Le parent d'une porte ou un script peut avoir changé son état.
+            if !visible(r.form_id) {
                 return None;
             }
             let id = *esm.door_cells.get(&exit.door)?;
@@ -250,12 +253,43 @@ mod tests {
             triangles: vec![NavTriangle { corners: [0, 1, 2], ..Default::default() }],
             ..Default::default()
         });
-        let room = |cell| survey(&esm, "", &HeightField::default(), cell, &HashSet::new(), [0.; 3], &[[0.; 3]]);
+        let room = |cell| survey(&esm, "", &HeightField::default(), cell, |_| true, [0.; 3], &[[0.; 3]]);
         let (chart, floor) = room(1);
         assert_eq!([chart.player, chart.goals[0]], [[0.5, 0.5]; 2]);
         assert_eq!(chart.center, Some([0.5, 0.5]));
         assert!(floor[(N * N / 2 + N / 2) * 4] > 0);
         assert!(room(2).1.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 0));
+    }
+
+    #[test]
+    fn local_doors_follow_their_current_state() {
+        let mut esm = EsmContents::default();
+        esm.interiors.insert(1, Interior::default());
+        esm.interiors.insert(2, Interior { name: "Cour".into(), ..Default::default() });
+        esm.door_cells.insert(3, 2);
+        let gate = esm::Reference {
+            form_id: 4,
+            initially_disabled: true,
+            teleport: Some(esm::Teleport { door: 3, position: [0.; 3], rotation: [0.; 3] }),
+            ..Default::default()
+        };
+        esm.interiors.get_mut(&1).unwrap().references.push(gate);
+        // Le parent commande la porte, même avant le montage de sa cellule.
+        use crate::game::script::Machine;
+        esm.stage = std::sync::Arc::new(esm::stage::Stage::sample(&[4, 5], &[(5, 4, false)]));
+        let mut machine = Machine::load(&esm);
+        let heights = HeightField::default();
+        let visible = |m: &Machine| {
+            let (chart, _) = survey(&esm, "", &heights, 1, |id| m.is_present(id), [0.; 3], &[]);
+            chart.places.len()
+        };
+        assert_eq!(visible(&machine), 0);
+        machine.show(5, true);
+        assert_eq!(visible(&machine), 1);
+        machine.register_object(4, false);
+        assert_eq!(visible(&machine), 1, "la cellule chargée tardivement garde cet état");
+        machine.show(5, false);
+        assert_eq!(visible(&machine), 0);
     }
 
     #[test]
@@ -268,13 +302,15 @@ mod tests {
         let (&cell, room) =
             esm.interiors.iter().find(|(_, r)| r.editor_id.eq_ignore_ascii_case("GSDocMitchellHouse")).unwrap();
         let door = room.references.iter().find(|r| r.teleport.is_some()).unwrap();
-        let draw = |hidden| survey(&esm, "WastelandNV", &HeightField::default(), cell, &hidden, door.position, &[]);
-        let (chart, pixels) = draw(HashSet::new());
+        let draw = |hidden| {
+            survey(&esm, "WastelandNV", &HeightField::default(), cell, |id| Some(id) != hidden, door.position, &[])
+        };
+        let (chart, pixels) = draw(None);
         assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
         assert!(chart.places.iter().any(|spot| spot.at == chart.player));
         assert_eq!(chart.center, Some([0.5, 0.5]));
         assert_ne!(chart.player, [0.5, 0.5]);
-        let (without, _) = draw(HashSet::from([door.form_id]));
+        let (without, _) = draw(Some(door.form_id));
         assert_eq!(chart.places.len(), without.places.len() + 1);
     }
 }

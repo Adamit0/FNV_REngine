@@ -98,15 +98,33 @@ impl Cover {
 }
 
 fn read_tiles(vertices: &[ModelVertex], indices: &[u32], border: bool, runs: &mut Vec<Run>) {
-    for triangle in indices.chunks_exact(3) {
+    let mut triangles = indices.chunks_exact(3).peekable();
+    while let Some(triangle) = triangles.next() {
         let corners = [0, 1, 2].map(|i| &vertices[triangle[i] as usize]);
-        let low: [f32; 2] = std::array::from_fn(|a| corners.iter().map(|v| v.position[a]).fold(f32::MAX, f32::min));
+        // TerrainGrid::patch écrit SO, SE, NO puis SE, NE, NO. Les deux indices de la diagonale
+        // permettent de reconnaître un carreau entier, même entre deux triangles isolés.
+        let other = triangles.next_if(|next| next[0] == triangle[1] && next[2] == triangle[2]);
+        let low = match other {
+            Some(_) => [corners[0].position[0], corners[0].position[1]],
+            None => std::array::from_fn(|a| corners.iter().map(|v| v.position[a]).fold(f32::MAX, f32::min)),
+        };
         let [x, y] = low.map(|v| (v / TILE).round() as i16);
         if !runs.last().is_some_and(|run| run.len == 1 && (run.x, run.y) == (x, y)) {
             merge(runs);
             runs.push(Run { x, y, len: 1, paint: [0; 4] });
         }
         let paint = &mut runs.last_mut().unwrap().paint;
+        if let Some(next) = other {
+            let [sw, se, nw] = corners;
+            debug_assert!(se.position[0] > sw.position[0] && se.position[1] == sw.position[1]);
+            debug_assert!(nw.position[1] > sw.position[1] && nw.position[0] == sw.position[0]);
+            *paint = if border {
+                nw.color
+            } else {
+                [sw.color[3], se.color[3], nw.color[3], vertices[next[1] as usize].color[3]]
+            };
+            continue;
+        }
         for corner in corners {
             let side = |a: usize| usize::from(corner.position[a] - low[a] > TILE * 0.5);
             match border {
@@ -670,6 +688,21 @@ mod tests {
         // Le chargement retire les triangles tout à fait transparents.
         indices.truncate(3);
         assert_eq!(cover((vertices, indices, flags)), [(-5, 2, 1, [200, 0, 200, 0])]);
+    }
+
+    #[test]
+    fn ground_pairs_keep_their_paint_between_two_half_tiles() {
+        let (mut vertices, indices, flags) = upload(shaders::MATERIAL_GROUND, |col, row| (10 * col + row + 1) as u8);
+        // Il reste la moitié NE du premier carreau, le deuxième entier puis la moitié SO du dernier.
+        // Les numéros des sommets peuvent changer sans déplacer les coins du carreau.
+        vertices.reverse();
+        let last = vertices.len() as u32 - 1;
+        let indices = indices[3..15].iter().map(|&i| last - i).collect();
+        assert_eq!(cover((vertices, indices, flags)), [
+            (-5, 2, 1, [0, 11, 2, 12]),
+            (-4, 2, 1, [11, 21, 12, 22]),
+            (-3, 2, 1, [21, 31, 22, 0]),
+        ]);
     }
 
     #[test]

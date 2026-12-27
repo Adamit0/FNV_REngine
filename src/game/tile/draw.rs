@@ -122,7 +122,21 @@ impl Placement {
 pub struct HotSpot {
     pub tile: TileId,
     pub rect: Rect,
+    clip: Option<Rect>,
     depth: f32,
+}
+
+impl HotSpot {
+    /// La part cliquable après découpage, dans le même repère que le dessin.
+    /// Garder le cadre entier pour le placement des lettres et des jauges.
+    pub(crate) fn visible_rect(&self) -> Option<Rect> {
+        let Some(clip) = self.clip else { return Some(self.rect) };
+        let left = self.rect.x.max(clip.x);
+        let top = self.rect.y.max(clip.y);
+        let right = self.rect.right().min(clip.right());
+        let bottom = self.rect.bottom().min(clip.bottom());
+        (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+    }
 }
 
 /// Ce que l'on sait d'une tuile en descendant l'arbre.
@@ -229,7 +243,7 @@ impl Tiles {
         let frame = Rect::new(position[0], position[1], width, height);
         // Les flèches des jauges de StartMenu sont des images ciblables.
         if matches!(tile.kind, Kind::HotRect | Kind::Image) && self.value(id, k.target).truthy() {
-            hot.push(HotSpot { tile: id, rect: placement.rect(frame), depth });
+            hot.push(HotSpot { tile: id, rect: placement.rect(frame), clip: clip.map(|c| placement.rect(c)), depth });
         }
         let child = Context {
             origin: if locus { position } else { context.origin },

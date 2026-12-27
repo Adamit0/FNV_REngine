@@ -469,6 +469,7 @@ impl TextureManager {
             if Arc::strong_count(&old) > 1 {
                 self.near.offer(&key);
                 self.renewed.insert(address(&old), (Arc::downgrade(&old), key));
+                self.repaint_pending = true;
             }
         }
     }
@@ -1235,6 +1236,38 @@ mod tests {
         assert_eq!(manager.cache_bytes().0, 2 * 4096 + 20480);
         manager.retire_whole();
         assert_eq!(manager.cache_bytes().0, 2 * 4096);
+    }
+
+    #[test]
+    fn releasing_the_last_copy_of_an_outfit_also_releases_its_views() {
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        manager.base = 1024;
+        manager.side = 4096;
+        manager.next_side = 1024;
+        let key = "veste.dds";
+        let base = manager.insert_ready(&device, &queue, key, &fabric(255), super::super::Opacity::Solid);
+        let worn = manager.insert_whole(&device, &queue, key, fabric(255));
+        manager.retire_whole();
+        // La veste est encore dans les pièces d'origine, même après le changement à l'écran.
+        assert!(manager.repaint_pending);
+        let mut stored = worn;
+        let old = Arc::downgrade(&stored);
+        let id = address(&stored);
+        // Le même test fonctionne sur les cartes sans rayons.
+        let views = [manager.white.clone(), manager.black.clone()];
+        manager.painted.get_mut().unwrap().insert(id, (old.clone(), views));
+        let mut late = stored.clone();
+        manager.repaint(std::iter::once(&mut stored));
+        assert!(Arc::ptr_eq(&base, &stored));
+        assert!(Arc::ptr_eq(&base, &manager.current(&late).unwrap()));
+        assert!(manager.painted.get_mut().unwrap().contains_key(&id));
+
+        manager.repaint(std::iter::once(&mut late));
+        assert!(Arc::ptr_eq(&base, &late));
+        assert!(!manager.repaint_pending && old.upgrade().is_none());
+        assert!(!manager.renewed.contains_key(&id));
+        assert!(!manager.painted.get_mut().unwrap().contains_key(&id));
     }
 
     #[test]

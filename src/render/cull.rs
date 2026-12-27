@@ -74,27 +74,34 @@ struct Plan {
     jobs: Vec<Job>,
     ahead: Vec<Batch>,
     main: Vec<Batch>,
-    /// Parmi eux, les feuillages dont la profondeur se pose avant la lumière.
-    laid: Vec<Batch>,
     /// Les cascades entières, puis les mêmes sans ce que les rayons ombrent.
     shadows: [Vec<Batch>; 2 * shadow::CASCADES],
     loose: Vec<Item>,
 }
 
 impl Plan {
+    /// La prépasse reprend les premiers paquets de la passe principale.
+    /// Dans `plan_place`, tous les feuillages à poser viennent avant le reste.
+    fn laid(&self) -> &[Batch] {
+        let n = self.main.partition_point(|batch| batch.pipeline >= PIPELINE_COUNT);
+        debug_assert!(self.main[..n].iter().all(|batch| batch.pipeline >= PIPELINE_COUNT));
+        debug_assert!(self.main[n..].iter().all(|batch| batch.pipeline < PIPELINE_COUNT));
+        &self.main[..n]
+    }
+
     fn clear(&mut self) {
         self.commands.clear();
         self.jobs.clear();
         self.ahead.clear();
         self.main.clear();
-        self.laid.clear();
         self.shadows.iter_mut().for_each(Vec::clear);
     }
 }
 
 /// Range à la suite les commandes qui partagent la même clé. Leur ordre est celui de l'itérateur.
-fn gather(commands: &mut Vec<Command>, items: impl Iterator<Item = Item>) -> Vec<Batch> {
-    let mut batches: Vec<Batch> = Vec::new();
+fn gather(commands: &mut Vec<Command>, batches: &mut Vec<Batch>, items: impl Iterator<Item = Item>) {
+    // Plan::clear a vidé la liste en gardant la mémoire de l'image précédente.
+    debug_assert!(batches.is_empty());
     let mut last = None;
     for (key, (group, detail), command) in items {
         let at = commands.len() as u32;
@@ -105,7 +112,6 @@ fn gather(commands: &mut Vec<Command>, items: impl Iterator<Item = Item>) -> Vec
         }
         last = Some(key);
     }
-    batches
 }
 
 pub(super) struct Cull {
@@ -425,7 +431,7 @@ impl Renderer {
             }
             // La profondeur gardée est la plus proche, dans quelque ordre qu'on dessine.
             plan.loose.sort_unstable_by_key(|&(key, ..)| key);
-            *batches = gather(&mut plan.commands, plan.loose.drain(..));
+            gather(&mut plan.commands, batches, plan.loose.drain(..));
         }
         if self.culling_enabled {
             self.plan_place(&mut plan);
@@ -516,7 +522,7 @@ impl Renderer {
             }
         }
         plan.loose.sort_unstable_by_key(|&(key, ..)| key);
-        plan.ahead = gather(&mut plan.commands, plan.loose.drain(..));
+        gather(&mut plan.commands, &mut plan.ahead, plan.loose.drain(..));
         // Les feuillages d'abord, du dernier au premier. Leur lumière se pose à profondeur égale, donc
         // le dernier dessiné l'emporte ; ailleurs c'est le premier. Et des feuilles à la même
         // profondeur ne sont pas rares : à 10 000 unités, un pas du tampon en vaut presque une.
@@ -525,8 +531,8 @@ impl Renderer {
             job.command = base + rank as u32;
             plan.jobs.push(job);
         }
-        plan.main = gather(&mut plan.commands, leaves.into_iter().rev().chain(main).map(|(item, _)| item));
-        plan.laid.extend(plan.main.iter().filter(|batch| batch.pipeline >= PIPELINE_COUNT).cloned());
+        let items = leaves.into_iter().rev().chain(main).map(|(item, _)| item);
+        gather(&mut plan.commands, &mut plan.main, items);
     }
 
     /// Poser d'abord la profondeur d'un feuillage double ses triangles, et n'en vaut la peine que
@@ -566,10 +572,11 @@ impl Renderer {
             let pyramid = targets.pyramid.get_or_init(|| self.cull.pyramid(&self.device, &targets.depth, [size.width, size.height]));
             self.encode_sieve(encoder, pyramid);
         }
-        if !self.cull.plan.laid.is_empty() {
+        let laid = self.cull.plan.laid();
+        if !laid.is_empty() {
             let mut pass = self.begin_depth(encoder, &targets.depth, wgpu::LoadOp::Load);
             pass.set_vertex_buffer(1, self.kept().slice(..));
-            stats.draw_calls += self.draw_batches(&mut pass, &self.cull.plan.laid, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], Some(1)));
+            stats.draw_calls += self.draw_batches(&mut pass, laid, |which| (&self.cull.ahead[2 + which - PIPELINE_COUNT], Some(1)));
             drop(pass);
         }
         true
@@ -743,8 +750,30 @@ mod tests {
         let item = |texture, n| (key(texture), (n as usize, Detail::Whole), command(n));
         let items = [item(1, 0), item(1, 1), item(2, 2), item(1, 3)];
         let mut commands = vec![command(9)];
-        let batches = gather(&mut commands, items.into_iter());
+        let mut batches = Vec::new();
+        gather(&mut commands, &mut batches, items.into_iter());
         assert_eq!(batches.iter().map(|b| (b.group, b.commands.clone())).collect::<Vec<_>>(), [(0, 1..3), (2, 3..4), (3, 4..5)]);
         assert_eq!(commands.iter().map(|c| c.first_index).collect::<Vec<_>>(), [9, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn clear_keeps_the_storage_and_forgets_the_previous_leaves() {
+        let mut plan = Plan::default();
+        let item = |pipeline| {
+            let command = Command { indices: 3, instances: 1, first_index: 0, base_vertex: 0, first_instance: 0 };
+            ((pipeline, 0, (0, 0)), (0, Detail::Whole), command)
+        };
+        let items = [item(PIPELINE_COUNT + 1), item(PIPELINE_COUNT), item(PIPELINE_COUNT), item(0)];
+        gather(&mut plan.commands, &mut plan.main, items.into_iter());
+        assert_eq!(plan.laid(), &plan.main[..2]);
+        assert_eq!(plan.laid()[1].commands, 1..3);
+        let storage = plan.main.as_ptr();
+
+        plan.clear();
+        assert!(plan.laid().is_empty());
+        gather(&mut plan.commands, &mut plan.main, std::iter::once(item(0)));
+        assert_eq!(plan.main.as_ptr(), storage);
+        assert!(plan.laid().is_empty());
+        assert_eq!(plan.main[0].commands, 0..1);
     }
 }

@@ -57,6 +57,7 @@ ou en visant. Les menus gardent les mêmes boutons pour tous les profils.
 | Action | Xbox | PlayStation |
 | --- | --- | --- |
 | Marcher et regarder | Sticks gauche et droit | Sticks gauche et droit |
+| Activer ou quitter la marche lente (Verr. Maj) | Maintenir Bas seul 0,5 s sur la croix | Maintenir Bas seul 0,5 s sur la croix |
 | Interagir ou valider | A | Croix |
 | Pip-Boy ou retour | B | Rond |
 | Dégainer ou recharger | X | Carré |
@@ -69,6 +70,7 @@ ou en visant. Les menus gardent les mêmes boutons pour tous les profils.
 | Changer de vue | Clic du stick droit | R3 |
 | Attendre | Affichage | Partage ou clic du pavé tactile si reconnu |
 | Mettre en pause | Menu | Options |
+| Testeur de VIGUEUR, page précédente / suivante (valide sur la revue) | LT / RT | L2 / R2 |
 
 Dans les menus, utilisez la croix directionnelle ou le stick gauche.
 Pour le nom, **→** ajoute une lettre, **↑ ↓** la changent, **←** efface,

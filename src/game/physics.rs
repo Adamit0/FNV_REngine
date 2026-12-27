@@ -972,16 +972,16 @@ fn orthonormalise(r: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
 }
 
-/// Normale du relief sous un point, par différences finies.
-///
-/// Le pas est celui de la grille de hauteurs du jeu : plus fin, on lirait deux fois le même sommet
-/// et la normale serait toujours verticale.
-fn ground_normal(ground: &HeightField, at: [f32; 3]) -> [f32; 3] {
+/// Normale du relief sur une demi-maille. Au bord, la pente du côté chargé
+/// reste connue grâce à la hauteur du sol déjà calculée pour le contact.
+fn ground_normal(ground: &HeightField, at: [f32; 3], height: f32) -> [f32; 3] {
     const STEP: f32 = 64.0;
     let sample = |dx: f32, dy: f32| ground.height_at(at[0] + dx, at[1] + dy);
     let slope = |lo: Option<f32>, hi: Option<f32>| match (lo, hi) {
         (Some(lo), Some(hi)) => (hi - lo) / (2.0 * STEP),
-        _ => 0.0,
+        (Some(lo), None) => (height - lo) / STEP,
+        (None, Some(hi)) => (hi - height) / STEP,
+        (None, None) => 0.0,
     };
     normalise([
         -slope(sample(-STEP, 0.0), sample(STEP, 0.0)),
@@ -1064,6 +1064,25 @@ mod tests {
         }
         ground
     }
+
+    #[test]
+    fn a_sloping_ground_keeps_its_normal_near_all_four_edges() {
+        use crate::formats::esm::CELL_SIZE;
+        let heights = std::array::from_fn(|r| {
+            std::array::from_fn(|c| 64. * c as f32 - 32. * r as f32)
+        });
+        let mut field = HeightField::default();
+        field.insert((-1, -1), &heights);
+        let expected = normalise([-0.5, 0.25, 1.]);
+        for x in [-CELL_SIZE + 32., -CELL_SIZE / 2., -32.] {
+            for y in [-CELL_SIZE + 32., -CELL_SIZE / 2., -32.] {
+                let h = field.height_at(x, y).unwrap();
+                // Le coin de la caisse a déjà pénétré le sol.
+                assert_eq!(ground_normal(&field, [x, y, h - 5.], h), expected);
+            }
+        }
+    }
+
     /// Une caisse qu'un script fait paraître se pose où le plugin la met, et n'arrête rien avant.
     #[test]
     fn a_body_comes_on_stage_where_it_was_placed() {

@@ -168,6 +168,10 @@ impl Barter {
         self.question.as_ref().map(|q| &q.view)
     }
 
+    pub(crate) fn choosing_quantity(&self) -> bool {
+        self.amount.is_some()
+    }
+
     /// Haut et bas : la ligne, la réponse, ou la quantité par dizaines.
     pub fn step(&mut self, delta: i32) {
         if let Some(question) = &mut self.question {

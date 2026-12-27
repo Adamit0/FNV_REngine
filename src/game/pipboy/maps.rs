@@ -38,6 +38,7 @@ impl Discoveries {
         world: &str,
         hidden: &HashSet<u32>,
         [x, y, _]: [f32; 3],
+        mut discovered: impl FnMut(u32),
     ) -> Option<u32> {
         let world = esm.worldspace_by_editor_id(world)?.form_id;
         let mut closest = None;
@@ -54,9 +55,12 @@ impl Discoveries {
             }
             // Signalé d'avance ou non, un lieu n'est découvert qu'une fois sur place.
             self.known.insert(m.form);
-            if self.visited.insert(m.form) && d < best {
-                closest = Some(m.form);
-                best = d;
+            if self.visited.insert(m.form) {
+                discovered(m.form);
+                if d < best {
+                    closest = Some(m.form);
+                    best = d;
+                }
             }
         }
         closest
@@ -148,12 +152,12 @@ pub struct Chart {
     zoom: f32,
     center: Option<[f32; 2]>,
     pub dragging: bool,
-    /// Le lieu sous la souris.
+    /// Le repère sous la souris ou visé au centre avec le stick droit.
     pub pointed: Option<usize>,
 }
 
 impl Chart {
-    /// Le lieu que l'on désigne : celui de la souris, sinon celui de la liste. Son nom, et où voyager.
+    /// Le lieu désigné sur la carte, sinon celui de la liste. Une porte locale ne permet pas de voyager.
     pub fn chosen(&self, row: usize) -> Option<(&str, u32)> {
         let listed = || row.checked_sub(1).filter(|_| self.center.is_none());
         let spot = self.places.get(self.pointed.or_else(listed)?)?;
@@ -183,9 +187,28 @@ impl Chart {
         }
     }
 
+    /// Le repère le plus proche du centre, dans un rayon de douze unités du menu.
+    /// Mesurer après mise à l'échelle, même sur une carte rectangulaire.
+    fn central_pin(&self) -> Option<usize> {
+        let [x, y] = self.center?;
+        self.places.iter().enumerate().filter_map(|(i, spot)| {
+            let dx = (spot.at[0] - x) * self.size[0] * self.zoom;
+            let dy = (spot.at[1] - y) * self.size[1] * self.zoom;
+            let d2 = dx * dx + dy * dy;
+            (d2 <= 12. * 12.).then_some((i, d2))
+        }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
     pub fn zoom(&mut self, amount: f32) {
         if amount.is_finite() {
-            self.zoom = (self.zoom * 1.25_f32.powf(amount)).clamp(0.25, 4.0);
+            let zoom = (self.zoom * 1.25_f32.powf(amount)).clamp(0.25, 4.0);
+            if self.zoom != zoom {
+                self.zoom = zoom;
+                // Ne pas valider un lieu sorti du centre ni en désigner un autre sans mouvement.
+                if self.pointed.is_some() && self.pointed != self.central_pin() {
+                    self.pointed = None;
+                }
+            }
         }
     }
 
@@ -209,6 +232,8 @@ impl Chart {
                 let next = pos[i] - delta[i] / (self.size[i] * self.zoom);
                 next.clamp(0.0_f32.min(pos[i]), 1.0_f32.max(pos[i]))
             }));
+            // Le déplacement annule le dernier survol. Seul le stick vise le centre.
+            self.pointed = if self.dragging { None } else { self.central_pin() };
         }
     }
 }
@@ -350,17 +375,80 @@ mod tests {
         let mut found = Discoveries::default();
         let mut hidden = HashSet::new();
         found.start(&esm, &mut hidden);
-        assert_eq!(found.visit(&esm, "TEST", &hidden, [0.; 3]), Some(14));
+        let mut credited = Vec::new();
+        assert_eq!(found.visit(&esm, "TEST", &hidden, [0.; 3], |id| credited.push(id)), Some(14));
         assert_eq!(found.known, HashSet::from([10, 14]));
-        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), None);
+        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3], |id| credited.push(id)), None);
         hidden.remove(&12);
-        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3]), Some(12));
+        assert_eq!(found.visit(&esm, "test", &hidden, [0.; 3], |id| credited.push(id)), Some(12));
+        assert_eq!(credited, [10, 14, 12]);
         found.reveal(&esm, 13, false);
         found.reveal(&esm, 99, true);
         assert_eq!(found.known, HashSet::from([10, 12, 13, 14]));
         assert_eq!(found.visited, HashSet::from([10, 12, 14]), "signalé n'est pas découvert");
         found.start(&esm, &mut hidden);
         assert!(found.known.is_empty() && hidden.contains(&12));
+    }
+
+    fn chart_for_the_stick() -> Chart {
+        Chart {
+            title: "Carte".into(),
+            image: String::new(),
+            size: [1024., 512.],
+            zoom: 1.,
+            player: [0.25, 0.5],
+            angle: 0.,
+            places: vec![
+                Spot { name: "A".into(), at: [0.515625, 0.5], form: 7, icon: "" },
+                Spot { name: "B".into(), at: [0.5, 0.5234375], form: 8, icon: "" },
+            ],
+            goals: Vec::new(),
+            center: None,
+            dragging: false,
+            pointed: None,
+        }
+    }
+
+    #[test]
+    fn the_right_stick_selects_the_closest_pin_in_menu_units() {
+        let mut chart = chart_for_the_stick();
+        chart.pan(0, [-256., 0.]);
+        // A est à 16 unités, B à 12 malgré son plus grand écart dans l'image normalisée.
+        assert_eq!(chart.heading(0), "B");
+        assert_eq!(chart.chosen(0), Some(("B", 8)));
+        chart.zoom(1.);
+        assert_eq!(chart.chosen(1), None, "B est maintenant à 15 unités");
+        chart.pan(1, [0., -15.]);
+        assert_eq!(chart.chosen(1), Some(("B", 8)));
+        chart.follow();
+        assert_eq!(chart.chosen(1), Some(("A", 7)));
+        assert_eq!(chart.chosen(0), None);
+    }
+
+    #[test]
+    fn a_stick_pan_cancels_the_old_hover_and_never_travels_to_a_local_door() {
+        let mut chart = chart_for_the_stick();
+        chart.pointed = Some(0);
+        chart.pan(0, [-768., 0.]);
+        assert_eq!(chart.chosen(1), None, "le dernier lieu survolé est hors du cadre");
+        assert_eq!(chart.heading(1), "Carte");
+        chart.dragging = true;
+        chart.drag(1, [512., 0.]);
+        assert_eq!(chart.chosen(1), None, "la souris ne vise pas le centre");
+        chart.follow();
+        chart.places[1].form = 0;
+        chart.pan(0, [-256., 0.]);
+        assert_eq!(chart.heading(0), "B");
+        assert_eq!(chart.chosen(1), None);
+    }
+
+    #[test]
+    fn a_zoom_before_the_first_pan_does_not_confirm_a_stale_hover() {
+        let mut chart = chart_for_the_stick();
+        chart.pointed = Some(0);
+        assert_eq!(chart.chosen(0), Some(("A", 7)));
+        chart.zoom(1.);
+        assert_eq!(chart.chosen(0), None);
     }
 
     #[test]

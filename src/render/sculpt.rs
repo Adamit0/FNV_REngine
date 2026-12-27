@@ -127,17 +127,18 @@ fn divide(verts: &mut Vec<ModelVertex>, tris: &mut Vec<u32>, laid: &Laid, limit:
         let sum = normals.entry(key(v.position)).or_default();
         *sum = std::array::from_fn(|k| sum[k] + v.normal[k]);
     }
-    let mut middles: HashMap<(u32, u32), Option<u32>> = HashMap::new();
+    let mut middles = HashMap::new();
     let mut next = Vec::with_capacity(tris.len() * 2);
     let mut cut = |verts: &mut Vec<ModelVertex>, a: u32, b: u32| -> Option<u32> {
         let pair = (a.min(b), a.max(b));
-        *middles.entry(pair).or_insert_with(|| {
-            let (u, v) = (verts[pair.0 as usize], verts[pair.1 as usize]);
-            let edge = sub(v.position, u.position);
-            let long = dot(edge, edge).sqrt();
-            if long <= limit {
-                return None;
-            }
+        let (u, v) = (verts[pair.0 as usize], verts[pair.1 as usize]);
+        let edge = sub(v.position, u.position);
+        let long = dot(edge, edge).sqrt();
+        // Quand toutes les arêtes sont assez courtes, la table reste vide.
+        if long <= limit {
+            return None;
+        }
+        Some(*middles.entry(pair).or_insert_with(|| {
             // Flèche de l'arc que les deux normales dessinent, bornée : la silhouette s'arrondit un
             // peu avant d'être taillée.
             let (nu, nv) = (unit(normals[&key(u.position)]), unit(normals[&key(v.position)]));
@@ -153,8 +154,8 @@ fn divide(verts: &mut Vec<ModelVertex>, tris: &mut Vec<u32>, laid: &Laid, limit:
                 uv: std::array::from_fn(|k| (u.uv[k] + v.uv[k]) * 0.5),
                 color: std::array::from_fn(|k| u.color[k].midpoint(v.color[k])),
             });
-            Some(verts.len() as u32 - 1)
-        })
+            verts.len() as u32 - 1
+        }))
     };
     for &[a, b, c] in tris.as_chunks::<3>().0 {
         let m = [cut(verts, a, b), cut(verts, b, c), cut(verts, c, a)];
@@ -296,23 +297,30 @@ fn hash(cell: [i32; 3], salt: u32) -> f32 {
 fn facet(p: Point, wave: f32) -> f32 {
     let q = p.map(|v| v / wave);
     let base = q.map(|v| v.floor() as i32);
-    let mut near = [(f32::MAX, 0.0f32); 2];
+    let mut near = [(f32::MAX, [0; 3], [0.; 3]); 2];
     for i in 0..27 {
         let cell = [base[0] + i % 3 - 1, base[1] + i / 3 % 3 - 1, base[2] + i / 9 - 1];
         let away: Point = std::array::from_fn(|k| q[k] - cell[k] as f32 - hash(cell, k as u32));
-        let tilt: Point = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
-        let height = dot(away, tilt) + 0.7 * (hash(cell, 6) - 0.5);
         let far = dot(away, away);
         if far < near[0].0 {
-            near = [(far, height), near[0]];
+            near = [(far, cell, away), near[0]];
         } else if far < near[1].0 {
-            near[1] = (far, height);
+            near[1] = (far, cell, away);
         }
     }
+    // La pente et la hauteur ne servent pas à départager les distances.
+    // Les calculer seulement pour les deux plans qui donnent la surface.
+    let height = |(far, cell, away): (f32, [i32; 3], Point)| {
+        if far == f32::MAX {
+            return 0.0;
+        }
+        let tilt: Point = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
+        dot(away, tilt) + 0.7 * (hash(cell, 6) - 0.5)
+    };
     // Fondre les deux plans autour de leur frontière : la maille ne sait pas dessiner une marche.
     let border = (near[1].0.sqrt() - near[0].0.sqrt()).clamp(0.0, 0.35) / 0.35;
     let mix = 0.5 + 0.5 * border;
-    near[0].1 * mix + near[1].1 * (1.0 - mix)
+    height(near[0]) * mix + height(near[1]) * (1.0 - mix)
 }
 
 fn noise(p: Point) -> f32 {
@@ -359,6 +367,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_shared_edge_longer_than_the_limit_gets_a_midpoint() {
+        let limit = 8.0f32;
+        for length in [limit.next_down(), limit, limit.next_up()] {
+            let mut verts: Vec<_> = [[0., 0., 0.], [length, 0., 0.], [4., 3., 0.], [4., -3., 0.]]
+                .into_iter().map(|position| ModelVertex {
+                    position, normal: [0., 0., 1.], uv: [0.; 2], color: shaders::OPAQUE_WHITE,
+                }).collect();
+            let mut tris = vec![0, 1, 2, 1, 0, 3];
+            assert_eq!(divide(&mut verts, &mut tris, &Laid::default(), limit), length > limit);
+            if length > limit {
+                assert_eq!(verts.len(), 5);
+                assert_eq!(tris, [0, 4, 2, 4, 1, 2, 1, 4, 3, 4, 0, 3]);
+            } else {
+                assert_eq!(verts.len(), 4);
+                assert_eq!(tris, [0, 1, 2, 1, 0, 3]);
+            }
+        }
+    }
+
+    #[test]
     fn a_carved_block_is_closed_fine_and_close_to_the_original() {
         let (vertices, indices) = block(150.0);
         let (fine, tris) = carve(&vertices, &indices, &Laid::default()).unwrap();
@@ -387,6 +415,24 @@ mod tests {
         };
         assert!(gap(&Laid::default()) > 1.0);
         assert!(gap(&Laid::new([&sheet].into_iter())) < 0.01);
+    }
+
+    #[test]
+    fn facets_follow_the_two_closest_seeds_across_cell_edges() {
+        for p in [[0., 0., 0.], [-1., 0.5, 2.], [0.99999, -0.5, -0.125], [1.00001, -0.5, -0.125]] {
+            let base = p.map(|x: f32| x.floor() as i32);
+            let mut planes = std::array::from_fn::<_, 27, _>(|i| {
+                let i = i as i32;
+                let cell = [base[0] + i % 3 - 1, base[1] + i / 3 % 3 - 1, base[2] + i / 9 - 1];
+                let d = std::array::from_fn(|k| p[k] - cell[k] as f32 - hash(cell, k as u32));
+                let tilt = std::array::from_fn(|k| hash(cell, 3 + k as u32) * 2.0 - 1.0);
+                (dot(d, d), dot(d, tilt) + 0.7 * (hash(cell, 6) - 0.5))
+            });
+            planes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let [(a, u), (b, v)] = [planes[0], planes[1]];
+            let mix = 0.5 + 0.5 * ((b.sqrt() - a.sqrt()).clamp(0.0, 0.35) / 0.35);
+            assert_eq!(facet(p, 1.).to_bits(), (u * mix + v * (1.0 - mix)).to_bits());
+        }
     }
 
     #[test]

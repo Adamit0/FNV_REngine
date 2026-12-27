@@ -566,23 +566,27 @@ fn erode(vertices: &[ModelVertex], indices: &[u32]) -> (Vec<ModelVertex>, Vec<u3
     let passes = if indices.len() <= 1200 { 2 } else { 1 };
     for _ in 0..passes {
         let key = |v: Vec3| v.map(|c| if c == 0. { 0 } else { c.to_bits() });
-        let mut normals = HashMap::new();
+        let mut normals = HashMap::with_capacity(verts.len());
         for v in &verts {
             let sum = normals.entry(key(v.position)).or_insert([0.; 3]);
             for (s, n) in sum.iter_mut().zip(v.normal) {
                 *s += n
             }
         }
-        let mut mid = HashMap::new();
+        // Les arêtes qui partent d'un même sommet prennent la même normale
+        // lissée. La seconde passe en refait la somme avec les nouveaux points.
+        let smooth: Vec<_> = verts.iter()
+            .map(|v| super::camera::vec3_normalize(normals[&key(v.position)]))
+            .collect();
+        drop(normals);
+        let mut mid = HashMap::with_capacity(tris.len() / 2);
         let mut split = |a: u32, b: u32| {
             let pair = (a.min(b), a.max(b));
             *mid.entry(pair).or_insert_with(|| {
                 let u = verts[pair.0 as usize];
                 let v = verts[pair.1 as usize];
                 let mut p: Vec3 = std::array::from_fn(|i| (u.position[i] + v.position[i]) * 0.5);
-                let smooth =
-                    |v: ModelVertex| super::camera::vec3_normalize(normals[&key(v.position)]);
-                let (nu, nv) = (smooth(u), smooth(v));
+                let (nu, nv) = (smooth[pair.0 as usize], smooth[pair.1 as usize]);
                 let n = super::camera::vec3_normalize(std::array::from_fn(|i| nu[i] + nv[i]));
                 let edge: Vec3 = std::array::from_fn(|i| v.position[i] - u.position[i]);
                 let len = super::camera::vec3_dot(edge, edge).sqrt();
@@ -727,6 +731,22 @@ mod tests {
         assert!(edges.values().all(|&n| n == 2), "l'érosion a ouvert une fente");
         // La marge des sphères de `load_world` est de 3,4 unités.
         assert!(fine.iter().all(|v| v.position.iter().all(|c| c.abs() <= 40. + 3.4)));
+    }
+
+    #[test]
+    fn a_rock_seam_shares_its_curve_and_keeps_each_sides_uvs() {
+        let point = |position, normal, uv| ModelVertex { position, normal, uv, color: shaders::OPAQUE_WHITE };
+        let a = |p| point(p, [0., 0., 1.], [0.; 2]);
+        let b = |p| point(p, [0., 1., 0.], [1.; 2]);
+        let vertices = [
+            a([0., 0., 0.]), a([10., 0., 0.]), a([0., 10., 0.]),
+            b([10., 0., 0.]), b([-0., 0., 0.]), b([0., 0., 10.]),
+        ];
+        let (fine, _) = erode(&vertices, &[0, 1, 2, 3, 4, 5]);
+        // Milieux des deux copies de la première arête, parcourue en sens inverse.
+        assert_eq!(fine[6].position, fine[9].position);
+        assert!(fine[6].position[1] > 0. && fine[6].position[2] > 0.);
+        assert_eq!((fine[6].uv, fine[9].uv), ([0.; 2], [1.; 2]));
     }
 
     #[test]

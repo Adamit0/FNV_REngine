@@ -66,7 +66,7 @@ impl Cast {
         who.female = dressed.female;
         who.complexion = dressed.complexion;
         who.reference = reference.form_id;
-        who.duties = day_of(contents, reference, &dressed.packages, &HashMap::new(), None);
+        who.duties = day_of(contents, reference, &dressed.packages, |_| None, None);
         who.presence = people::Presence::Absent;
         let rig = &self.rigs.list[self.outfits[body].rig];
         let build = if rig.human { build_of(&who) } else { animator::Build::Male };

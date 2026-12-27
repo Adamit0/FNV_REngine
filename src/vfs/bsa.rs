@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-use flate2::read::ZlibDecoder;
+use flate2::bufread::ZlibDecoder;
 use memmap2::Mmap;
 
 /// Les noms de dossiers sont stockés dans l'archive (toujours vrai pour FO3/FNV).
@@ -257,7 +257,11 @@ impl BsaArchive {
         if start > self.mmap.len() {
             return Err(invalid(format!("{} : offset {} hors archive", self.name, start)));
         }
-        let mut r = Reader::new(&self.mmap[start..]);
+        // La taille inclut le nom embarqué et le mot de taille décompressée.
+        // Aucun des deux ne doit emprunter des octets à l'entrée suivante.
+        let size = (record.size & !SIZE_COMPRESSION_TOGGLE) as usize;
+        let block = self.mmap[start..].get(..size).ok_or_else(|| eof("bloc hors archive"))?;
+        let mut r = Reader::new(block);
 
         // Certaines archives préfixent chaque bloc de données par le nom complet du fichier.
         if self.archive_flags & FLAG_EMBED_FILE_NAMES != 0 {
@@ -268,21 +272,16 @@ impl BsaArchive {
         let default_compressed = self.archive_flags & FLAG_COMPRESSED != 0;
         let toggled = record.size & SIZE_COMPRESSION_TOGGLE != 0;
         let is_compressed = default_compressed ^ toggled;
-        let stored_size = (record.size & !SIZE_COMPRESSION_TOGGLE) as usize;
-        // `size` couvre le bloc tel qu'écrit sur disque, préfixe de nom embarqué inclus.
-        let payload_size = stored_size.saturating_sub(r.pos);
 
         if !is_compressed {
-            return Ok(r.take(payload_size)?.to_vec());
+            return Ok(block[r.pos..].to_vec());
         }
 
         // Bloc compressé : 4 octets de taille décompressée, puis un flux zlib.
         let original_size = r.read_u32()? as usize;
-        let compressed = r.take(payload_size.saturating_sub(4))?;
+        let compressed = &block[r.pos..];
 
-        let mut out = Vec::with_capacity(original_size);
-        ZlibDecoder::new(compressed).read_to_end(&mut out)?;
-        Ok(out)
+        inflate(compressed, original_size)
     }
 
     /// Itère sur tous les chemins indexés (exploration / débogage).
@@ -291,9 +290,70 @@ impl BsaArchive {
     }
 }
 
+/// Le bloc est déjà en mémoire. Le donner tel quel au décodeur, sans
+/// second tampon. Une taille erronée ne doit pas faire réserver des gigaoctets
+/// avant la première lecture, ni tronquer une image plus grande que prévu.
+fn inflate(compressed: &[u8], original_size: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(original_size.min(16 << 20));
+    ZlibDecoder::new(compressed).read_to_end(&mut out)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_names_and_size_words_stop_at_the_end_of_each_record() {
+        // Les octets de l'entrée suivante existent bien dans l'archive.
+        let mut bytes = memmap2::MmapMut::map_anon(8).unwrap();
+        bytes.copy_from_slice(b"\x03nom\x01\0\0\0");
+        let mut archive = BsaArchive {
+            name: "test".into(), file_count: 1, folder_count: 1,
+            archive_flags: FLAG_EMBED_FILE_NAMES,
+            files: HashMap::new(), mmap: bytes.make_read_only().unwrap(),
+        };
+        let mut read = |size| {
+            archive.files.insert("a".into(), FileRecord { size, offset: 0 });
+            archive.extract("a")
+        };
+        assert_eq!(read(5).unwrap(), b"\x01");
+        assert!(read(4).unwrap().is_empty());
+        for size in 0..4 {
+            assert_eq!(read(size).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            assert_eq!(read((4 + size) | SIZE_COMPRESSION_TOGGLE).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    #[test]
+    fn compressed_entries_keep_the_first_stream_even_with_an_inexact_size() {
+        use std::io::Write;
+        let mut zip = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        zip.write_all(b"le premier bloc").unwrap();
+        let data = zip.finish().unwrap();
+        // Nom dans le bloc, taille et flux, entre deux autres entrées.
+        let mut bytes = memmap2::MmapMut::map_anon(4 + 8 + data.len() + 4).unwrap();
+        bytes[..12].copy_from_slice(b"prev\x03nom\x0f\0\0\0");
+        bytes[12..12 + data.len()].copy_from_slice(&data);
+        bytes[12 + data.len()..].copy_from_slice(b"next");
+        let archive = BsaArchive {
+            name: "test".into(), file_count: 2, folder_count: 1,
+            archive_flags: FLAG_EMBED_FILE_NAMES | FLAG_COMPRESSED,
+            files: HashMap::from([
+                ("a".into(), FileRecord { size: 8 + data.len() as u32, offset: 4 }),
+                ("b".into(), FileRecord { size: 13 + data.len() as u32, offset: 4 }),
+            ]),
+            mmap: bytes.make_read_only().unwrap(),
+        };
+        assert_eq!(archive.extract("a").unwrap(), b"le premier bloc");
+        assert_eq!(archive.extract("b").unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+
+        let joined = [data.as_slice(), data.as_slice()].concat();
+        for size in [0, 3, 15, 20, u32::MAX as usize] {
+            assert_eq!(inflate(&joined, size).unwrap(), b"le premier bloc");
+        }
+        assert!(inflate(b"pas un flux", 16).is_err());
+    }
 
     #[test]
     fn folder_views_keep_name_order_and_the_last_duplicate() {

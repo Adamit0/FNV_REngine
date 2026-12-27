@@ -23,6 +23,8 @@ struct Step {
 }
 
 impl Trail {
+    pub(in crate::render) const REACH: f32 = 1200.0;
+
     /// Une trace sur vingt unités parcourues (28 cm), quel que soit le débit d'images.
     /// Ne pas relier deux positions éloignées : ce peut être une téléportation ou une porte.
     fn touch(&mut self, at: [f32; 3], [vx, vy, _]: [f32; 3]) {
@@ -54,7 +56,7 @@ impl Trail {
     /// Incliner l'axe vertical dans le sens du pas et de part et d'autre de la jambe.
     /// L'herbe est semée debout, à un lacet près : à hauteur zéro, rien ne se déplace.
     pub(in crate::render) fn bend(&self, blade: &mut shaders::InstanceRaw, distance: f32) {
-        if self.steps.is_empty() || distance > 1200. {
+        if self.steps.is_empty() || distance > Self::REACH {
             return;
         }
         let matrix = &mut blade.model_matrix;
@@ -256,7 +258,15 @@ pub(super) fn sow_grass(
         .map(|land| {
             let coverage = grass_coverage(land, contents);
             let mut field = Vec::new();
-            if coverage.is_empty() {
+            // Le second tirage de chaque case décide si l'espèce y pousse. Au-delà de la
+            // densité maximale de la cellule, aucune ne pousse, quelle que soit la texture.
+            let densest = coverage.keys()
+                .flat_map(|texture| contents.land_grass[texture].iter().take(max_types))
+                .filter_map(|id| contents.grasses.get(id))
+                .map(|grass| grass.density)
+                .max()
+                .unwrap_or(0);
+            if densest == 0 {
                 return field;
             }
             let grid = TerrainGrid::new(land, tile_size);
@@ -266,6 +276,11 @@ pub(super) fn sow_grass(
                         // Graine dérivée de la cellule et de la case : deux exécutions sèment le même
                         // champ, et deux cases voisines ne se ressemblent pas.
                         let mut rng = GrassRng::new(land.grid, row + layer * steps, col);
+                        let species = rng.unit();
+                        let density = rng.unit() * 255.0;
+                        if density >= f32::from(densest) {
+                            continue;
+                        }
                         let x = grid.origin[0] + (col as f32 + 0.5 + shift[0]) * step;
                         let y = grid.origin[1] + (row as f32 + 0.5 + shift[1]) * step;
 
@@ -284,12 +299,12 @@ pub(super) fn sow_grass(
 
                         let candidates = &contents.land_grass[&texture];
                         let candidates = &candidates[..candidates.len().min(max_types)];
-                        let pick = (rng.unit() * candidates.len() as f32) as usize;
+                        let pick = (species * candidates.len() as f32) as usize;
                         let Some(grass) = contents.grasses.get(&candidates[pick.min(candidates.len() - 1)]) else {
                             continue;
                         };
 
-                        if rng.unit() * 255.0 >= f32::from(grass.density) {
+                        if density >= f32::from(grass.density) {
                             continue;
                         }
 
@@ -517,6 +532,25 @@ mod tests {
         let (contents, land) = grass_plugin(0, (0.0, 90.0));
         let mut placements: ModelPlacements = HashMap::new();
         assert_eq!(sow_grass(&contents, &[&land], &ini::Ini::default(), 256.0, &mut placements).clumps, 0);
+    }
+
+    #[test]
+    fn a_rare_grass_keeps_its_draws_beside_a_denser_species() {
+        let (mut contents, land) = grass_plugin(12, (0., 90.));
+        let rare = contents.grasses[&42].model.clone();
+        let other = "other.nif".to_string();
+        contents.land_grass.get_mut(&7).unwrap().push(43);
+        contents.grasses.insert(43, esm::Grass { model: other.clone(), ..contents.grasses[&42].clone() });
+        let field = |contents: &esm::EsmContents| {
+            let mut placed = ModelPlacements::new();
+            sow_grass(contents, &[&land], &ini::Ini::default(), 256., &mut placed);
+            placed
+        };
+        let sparse = field(&contents);
+        contents.grasses.get_mut(&43).unwrap().density = 255;
+        let dense = field(&contents);
+        assert!(dense[&other].len() > sparse[&other].len() * 10);
+        assert_eq!(dense[&rare], sparse[&rare]);
     }
 
     /// Une plante refuse les pentes que son record n'accepte pas — un terrain plat n'est donc

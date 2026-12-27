@@ -2156,7 +2156,9 @@ impl App {
                 let marks: Vec<_> = self.guide.goals.iter().filter_map(|goal| goal.mark).collect();
                 let (chart, rgba) = local::survey(
                     &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
-                    self.scene.here, &self.hidden, feet, &marks,
+                    self.scene.here,
+                    |form| !self.hidden.contains(&form) && self.scene.machine.is_present(form),
+                    feet, &marks,
                 );
                 renderer.set_streamed_image(local::KEY, &rgba, local::SIDE, local::SIDE);
                 self.menu.chart = Some(chart);
@@ -4125,6 +4127,21 @@ impl App {
         }
     }
 
+    fn toggle_stroll(&mut self) {
+        const ON: &str = "Marche lente activée.";
+        const OFF: &str = "Marche lente désactivée.";
+        self.strolling = !self.strolling;
+        // Éviter de masquer une annonce en cours, même si on change deux fois d'allure.
+        if self.notice.as_ref().is_some_and(|(text, since)| {
+            since.elapsed().as_secs() < 4 && text != ON && text != OFF
+        }) {
+            return;
+        }
+        let text = if self.strolling { ON } else { OFF };
+        self.notice_mood = game::hud::Mood::Neutral;
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
         if self.menu.vats.is_some() {
@@ -4291,7 +4308,7 @@ impl App {
             KeyCode::ControlLeft if self.in_control() => self.toggle_sneaking(),
             // T comme dans le jeu : laisser passer des heures.
             KeyCode::KeyT if self.in_control() => self.open_rest(0, false),
-            KeyCode::CapsLock => self.strolling = !self.strolling,
+            KeyCode::CapsLock => self.toggle_stroll(),
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -4398,6 +4415,22 @@ impl App {
         matches!(self.scene.contents.notes.get(&id), Some(esm::Note::Recording { .. })).then_some(id)
     }
 
+    /// Toutes les découvertes comptent. Seule la plus proche a son annonce à l'écran.
+    fn discover_places(&mut self, world: &str, player: [f32; 3]) {
+        let contents = &self.scene.contents;
+        let machine = &mut self.scene.machine;
+        let nearest = self.discoveries.visit(contents, world, &self.hidden, player, |form| {
+            if contents.names.contains_key(&form) {
+                machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
+                machine.found(form);
+            }
+        });
+        if let Some(name) = nearest.and_then(|id| contents.names.get(&id)) {
+            self.hud_events.discover(name.clone());
+            self.audio.play_interface("UIPopUpMapMarkerAdded");
+        }
+    }
+
     /// Une image de jeu : entrées, déplacement, scripts, parole, son.
     fn frame(&mut self, dt: f32) {
         // Le choix des cibles reste sur la pose relevée à l'ouverture : seule la vue bouge.
@@ -4421,12 +4454,16 @@ impl App {
         self.menu.advance(real);
         self.tick_rest(real);
         // On lit les entrées avant d'emprunter le renderer en mutable.
+        if self.sights.held {
+            self.pad.cancel_sprint_click();
+        }
         let ([x, y], pad_jump, pad_run) = self.pad.motion();
         let forward = self.axis(KeyCode::KeyW, KeyCode::KeyS) + y;
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA) + x;
-        let up = (self.axis(KeyCode::Space, KeyCode::ControlLeft) + f32::from(pad_jump)).min(1.);
+        let space = self.pressed.contains(&KeyCode::Space);
+        let up = self.pad.rise(space, self.pressed.contains(&KeyCode::ControlLeft));
         let sprint = self.pressed.contains(&KeyCode::ShiftLeft) || pad_run;
-        let jump = self.pressed.contains(&KeyCode::Space) || pad_jump;
+        let jump = space || pad_jump;
         // On ne court pas l'arme à l'œil, ni la garde levée.
         let busy = self.sights.level.max(self.brawl.guard) > 0.5;
         let walk = self.strolling || busy;
@@ -4460,7 +4497,7 @@ impl App {
         let controlled = running && self.in_control();
         let moves = controlled || running && self.playback.is_some();
         self.tick_sights(dt, controlled);
-        self.tick_brawl(dt, controlled);
+        self.tick_brawl(dt, controlled, f, r);
         if controlled {
             self.saves.tick(dt);
         }
@@ -4643,13 +4680,8 @@ impl App {
             let outdoors = frame.here == 0 || self.scene.relief().is_some();
             if outdoors && !matches!(self.player.mode, Mode::God)
                 && let Some(world) = self.scene.contents.world_named(frame.here, &self.opts.world.worldspace)
-                && let Some(form) = self.discoveries.visit(&self.scene.contents, &world, &self.hidden, frame.player)
-                && let Some(name) = self.scene.contents.names.get(&form)
             {
-                self.hud_events.discover(name.clone());
-                self.audio.play_interface("UIPopUpMapMarkerAdded");
-                self.scene.machine.reward_xp("iXPRewardDiscoverMapMarker", 10.0);
-                self.scene.machine.found(form);
+                self.discover_places(&world, frame.player);
             }
             let residents = self.residents();
             self.scene.machine.follow(residents);
@@ -4808,6 +4840,8 @@ impl ApplicationHandler for App {
         // Quitter pendant l'attente : ne pas démonter la carte graphique sous le fil qui s'en
         // sert encore. Rien d'autre ne reste à écrire.
         if self.loading.is_some() {
+            // exit saute les destructeurs. Laisser au pilote sa dernière tentative de repos.
+            drop(std::mem::take(&mut self.pad));
             std::process::exit(0);
         }
     }
@@ -5072,7 +5106,10 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } if self.menu.vats.is_some() => {
                 if state != ElementState::Pressed { return; }
                 match button {
-                    MouseButton::Right => self.vats_action(game::vats::Action::Back),
+                    MouseButton::Right => {
+                        self.vats_keyboard_hints();
+                        self.vats_action(game::vats::Action::Back);
+                    }
                     MouseButton::Left => self.vats_click(),
                     _ => {}
                 }
@@ -5173,7 +5210,10 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
                 if self.menu.vats.is_some() {
-                    if amount != 0. { self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 })); }
+                    if amount != 0. {
+                        if amount.is_finite() { self.vats_keyboard_hints(); }
+                        self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 }));
+                    }
                     return;
                 }
                 if !self.console.open && self.message_box.is_none() && self.reflectron_wheel(amount) {
@@ -5199,14 +5239,14 @@ impl ApplicationHandler for App {
                 renderer.adjust_move_speed(amount);
             }
 
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 match event.state {
                     ElementState::Pressed => {
                         // La saisie du nom possède le clavier, caractères compris. Ailleurs, la
                         // console a priorité sur les menus et le déplacement.
                         if self.menu.vats.is_some() {
-                            if !event.repeat { self.vats_key(code); }
+                            if !event.repeat { self.vats_key_from(code, !is_synthetic); }
                         } else if self.name_entry.is_some() && !self.console.open {
                             self.name_key(code, event.text.as_deref(), event.repeat);
                         } else if self.console.open {
@@ -5234,7 +5274,17 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured || self.menu.vats.is_some() || self.playback.is_some() {
+        if self.menu.vats.is_some() {
+            // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
+            if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+                && self.cursor_inside && self.loading.is_none()
+                && x.is_finite() && y.is_finite() && (x != 0. || y != 0.)
+            {
+                self.vats_keyboard_hints();
+            }
+            return;
+        }
+        if !self.mouse_captured || self.playback.is_some() {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
@@ -5525,6 +5575,31 @@ mod opening_tests {
     }
 
     #[test]
+    fn overlapping_locations_each_count_once_but_only_the_nearest_is_announced() {
+        use esm::{Worldspace, map::Marker};
+        let mut app = App::new(Options::default());
+        let mut data = EsmContents::default();
+        data.worldspaces.push(Worldspace { form_id: 1, editor_id: "Test".into(), climate: 0, look: 0, map: None });
+        let marker = Marker {
+            form: 10, world: 1, position: [3., 4.], radius: Some(5.), visible: false,
+            disabled: false, open: false, kind: 2, arrival: 0, height: 0.,
+        };
+        data.markers = vec![marker, Marker { form: 11, position: [1., 0.], ..marker }];
+        data.names.extend([(10, "Gare".into()), (11, "Quai".into())]);
+        app.scene.machine = game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.discoveries.reveal(&app.scene.contents, 10, false);
+        app.discover_places("Test", [0.; 3]);
+        assert_eq!(app.hud_events.location().unwrap().text, "Quai");
+        assert_eq!(app.discoveries.visited.len(), 2);
+        assert_eq!(app.scene.machine.player().xp, 20);
+        assert_eq!(app.scene.machine.player().feats.stats[&game::script::stat::PLACES], 2.);
+        app.discover_places("Test", [0.; 3]);
+        assert_eq!(app.scene.machine.player().xp, 20);
+        assert_eq!(app.scene.machine.player().feats.stats[&game::script::stat::PLACES], 2.);
+    }
+
+    #[test]
     fn a_script_can_stop_the_station_and_restore_its_signal() {
         let mut app = App::new(Options::default());
         let mut data = esm::EsmContents::default();
@@ -5552,6 +5627,23 @@ mod opening_tests {
         app.scan_stations();
         assert_eq!(app.menu.stations, [42]);
         assert!(app.menu.radio.tuned.is_none(), "ne pas rallumer le poste à la place du joueur");
+    }
+
+    #[test]
+    fn changing_pace_preserves_a_recent_message_and_its_mood() {
+        let mut app = App::new(Options::default());
+        app.notice = Some(("Ramassé".into(), Instant::now()));
+        app.notice_mood = game::hud::Mood::Happy;
+        app.toggle_stroll();
+        assert!(app.strolling);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Ramassé");
+        assert_eq!(app.notice_mood, game::hud::Mood::Happy);
+        app.notice = None;
+        app.toggle_stroll();
+        assert_eq!(app.notice.as_ref().unwrap().0, "Marche lente désactivée.");
+        app.toggle_stroll();
+        assert_eq!(app.notice.as_ref().unwrap().0, "Marche lente activée.");
+        assert_eq!(app.notice_mood, game::hud::Mood::Neutral);
     }
 
     #[test]

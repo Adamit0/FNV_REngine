@@ -212,7 +212,15 @@ pub enum Outcome {
     Closed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Buttons {
+    Keyboard,
+    Xbox,
+    PlayStation,
+}
+
 pub struct Selection {
+    buttons: Buttons,
     targets: Vec<Target>,
     target: usize,
     limb: usize,
@@ -224,6 +232,15 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Se fier à la famille que SDL indique au jeu, y compris via Steam Input.
+    pub(crate) fn button_hints(&mut self, pad: Option<&str>) {
+        self.buttons = match pad {
+            Some("Xbox") => Buttons::Xbox,
+            Some("DualShock" | "DualSense") => Buttons::PlayStation,
+            _ => Buttons::Keyboard,
+        };
+    }
+
     pub fn new(mut targets: Vec<Target>) -> Option<Self> {
         targets.retain(|t| !t.limbs.is_empty());
         targets.sort_by(|a, b| a.point()[0].total_cmp(&b.point()[0]).then(a.form.cmp(&b.form)));
@@ -233,7 +250,7 @@ impl Selection {
         };
         let target = targets.iter().enumerate().min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))?.0;
         let limb = targets[target].center();
-        Some(Self { targets, target, limb, hot: Vec::new(), bones: Vec::new(), hover: None, budget: None, queue: Vec::new() })
+        Some(Self { buttons: Buttons::Keyboard, targets, target, limb, hot: Vec::new(), bones: Vec::new(), hover: None, budget: None, queue: Vec::new() })
     }
 
     pub fn price(&mut self, data: &EsmContents, machine: &mut Machine, ap: f32) {

@@ -360,9 +360,18 @@ impl App {
         self.playback = Some(Playback::new(view.take_queue(), weapon, yaw, pause));
     }
 
+    pub(crate) fn vats_keyboard_hints(&mut self) {
+        if let Some(view) = self.menu.vats.as_mut()
+            && self.window.as_ref().is_some_and(|w| w.has_focus())
+        {
+            view.button_hints(None);
+        }
+    }
+
     /// Le clic gauche attaque le membre visé, comme la gâchette de la manette.
     pub(crate) fn vats_click(&mut self) {
         let Some(action) = self.menu.vats.as_ref().and_then(|view| view.at(self.cursor)) else { return };
+        self.vats_keyboard_hints();
         if let (Action::Pick(_), Some(view)) = (action, self.menu.vats.as_mut()) {
             view.apply(action);
             return self.vats_action(Action::Attack);
@@ -371,6 +380,10 @@ impl App {
     }
 
     pub(crate) fn vats_key(&mut self, key: KeyCode) {
+        self.vats_key_from(key, false);
+    }
+
+    pub(crate) fn vats_key_from(&mut self, key: KeyCode, keyboard: bool) {
         use KeyCode::*;
         let action = match key {
             Escape | KeyV | Tab => Action::Exit,
@@ -384,6 +397,9 @@ impl App {
             F2 => return self.screenshot(),
             _ => return,
         };
+        if keyboard {
+            self.vats_keyboard_hints();
+        }
         self.vats_action(action);
     }
 }

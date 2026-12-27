@@ -433,47 +433,86 @@ fn hash(cell: [i32; 3], period: i32, salt: u32) -> [f32; 3] {
     })
 }
 
-/// Un bruit de pentes, qui se répète après `period` cases.
-fn gradient(p: [f32; 3], period: i32, salt: u32) -> f32 {
-    let base = p.map(f32::floor);
-    let f: [f32; 3] = std::array::from_fn(|i| p[i] - base[i]);
-    let w = f.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
-    (0..8)
-        .map(|k| {
-            let step = [k & 1, k >> 1 & 1, k >> 2];
-            let slope = hash(std::array::from_fn(|i| base[i] as i32 + step[i]), period, salt);
-            let near: f32 = (0..3).map(|i| (slope[i] * 2.0 - 1.0) * (f[i] - step[i] as f32)).sum();
-            near * (0..3).map(|i| if step[i] == 1 { w[i] } else { 1.0 - w[i] }).product::<f32>()
-        })
-        .sum()
+/// Les trois échelles utilisent 4, 8 et 16 cases. Les points voisins
+/// réutilisent les mêmes pentes et les mêmes centres, y compris au bord.
+fn grains(period: i32, salt: u32) -> impl Fn([i32; 3]) -> [f32; 3] {
+    let n = period as usize;
+    let table: Vec<_> = (0..period.pow(3))
+        .map(|i| hash([i % period, i / period % period, i / period / period], period, salt))
+        .collect();
+    move |cell| {
+        let [x, y, z] = cell.map(|v| {
+            if n.is_power_of_two() { v as usize & (n - 1) } else { v.rem_euclid(period) as usize }
+        });
+        table[x + n * (y + n * z)]
+    }
 }
 
-/// Des bosses rondes, pleines au milieu de chaque cellule : c'est ce qui donne le chou-fleur.
-fn puffs(p: [f32; 3], period: i32, salt: u32) -> f32 {
-    let base = p.map(|v| v.floor() as i32);
-    let mut best = f32::MAX;
+/// Les points de la même case partagent les huit pentes de ses sommets.
+fn gradient<const N: usize>(points: [[f32; 3]; N], sample: &impl Fn([i32; 3]) -> [f32; 3]) -> [f32; N] {
+    let base = points[0].map(f32::floor);
+    let f = points.map(|p| std::array::from_fn::<_, 3, _>(|i| p[i] - base[i]));
+    let w = f.map(|q| q.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0)));
+    // Comme sum::<f32>(), partir de -0, y compris aux nœuds de la grille.
+    let mut out = [-0.0; N];
+    for k in 0..8 {
+        let step = [k & 1, k >> 1 & 1, k >> 2];
+        let slope = sample(std::array::from_fn(|i| base[i] as i32 + step[i]));
+        for j in 0..N {
+            let near: f32 = (0..3).map(|i| (slope[i] * 2.0 - 1.0) * (f[j][i] - step[i] as f32)).sum();
+            out[j] += near * (0..3).map(|i| if step[i] == 1 { w[j][i] } else { 1.0 - w[j][i] }).product::<f32>();
+        }
+    }
+    out
+}
+
+/// Des bosses rondes, pleines au milieu de chaque cellule.
+fn puffs<const N: usize>(points: [[f32; 3]; N], sample: &impl Fn([i32; 3]) -> [f32; 3]) -> [f32; N] {
+    let base = points[0].map(|v| v.floor() as i32);
+    let mut best = [f32::MAX; N];
     for k in 0..27 {
         let cell: [i32; 3] = [base[0] + k % 3 - 1, base[1] + k / 3 % 3 - 1, base[2] + k / 9 - 1];
-        let seed = hash(cell, period, salt);
-        best = best.min((0..3).map(|i| (cell[i] as f32 + seed[i] - p[i]).powi(2)).sum());
+        let seed = sample(cell);
+        for j in 0..N {
+            let d: f32 = (0..3).map(|i| (cell[i] as f32 + seed[i] - points[j][i]).powi(2)).sum();
+            best[j] = best[j].min(d);
+        }
     }
-    1.0 - best.sqrt()
+    best.map(|d| 1.0 - d.sqrt())
+}
+
+/// N points de gauche à droite, dans une seule case à chacune des trois échelles.
+fn field<const N: usize>(cells: i32, puff: f32, salt: u32) -> Vec<f32> {
+    let slopes = [0, 1, 2].map(|i| grains(cells << i, salt + i));
+    let centers = [0, 1, 2].map(|i| grains(cells << i, salt + 3 + i));
+    let mut values = vec![0.0; NOISE.pow(3)];
+    values.par_chunks_exact_mut(N).enumerate().for_each(|(block, row)| {
+        let i = block * N;
+        let at = std::array::from_fn::<_, N, _>(|j| [i % NOISE + j, i / NOISE % NOISE, i / NOISE / NOISE]);
+        let octave = |k: usize| at.map(|p| p.map(|v| v as f32 / NOISE as f32 * (cells << k) as f32));
+        let g = [0, 1, 2].map(|k| gradient(octave(k), &slopes[k]));
+        let h = [0, 1, 2].map(|k| puffs(octave(k), &centers[k]));
+        for j in 0..N {
+            let smooth = g[0][j] + 0.5 * g[1][j] + 0.25 * g[2][j];
+            let round = h[0][j] + 0.5 * h[1][j] + 0.25 * h[2][j];
+            row[j] = smooth + puff * round;
+        }
+    });
+    values
 }
 
 /// x = grandes volutes, y = petites, chacune remise à plat : toutes les valeurs y sont aussi
 /// fréquentes, et un seuil se lit donc comme une part de place occupée.
 fn noise() -> Vec<u8> {
     let layer = |cells: i32, puff: f32, salt: u32| -> Vec<u8> {
-        let values: Vec<f32> = (0..NOISE.pow(3))
-            .into_par_iter()
-            .map(|i| {
-                let at = [i % NOISE, i / NOISE % NOISE, i / NOISE / NOISE].map(|v| v as f32 / NOISE as f32);
-                let octave = |k: i32| at.map(|v| v * (cells * k) as f32);
-                let smooth = gradient(octave(1), cells, salt) + 0.5 * gradient(octave(2), cells * 2, salt + 1) + 0.25 * gradient(octave(4), cells * 4, salt + 2);
-                let round = puffs(octave(1), cells, salt + 3) + 0.5 * puffs(octave(2), cells * 2, salt + 4) + 0.25 * puffs(octave(4), cells * 4, salt + 5);
-                smooth + puff * round
-            })
-            .collect();
+        // Même à l'échelle la plus fine, quatre points de suite tiennent dans
+        // une case. Revenir au point par point si les dimensions changent.
+        let finest = 4 * cells as usize;
+        let values = if NOISE.is_power_of_two() && NOISE.is_multiple_of(4 * finest) {
+            field::<4>(cells, puff, salt)
+        } else {
+            field::<1>(cells, puff, salt)
+        };
         let mut order: Vec<u32> = (0..values.len() as u32).collect();
         order.par_sort_unstable_by(|&a, &b| values[a as usize].total_cmp(&values[b as usize]));
         let mut flat = vec![0; values.len()];
@@ -580,9 +619,41 @@ mod tests {
     }
 
     #[test]
+    fn dust_cells_keep_their_seeds_on_both_sides_of_the_seams() {
+        for n in [3, 4, 8, 16] {
+            let sample = grains(n, 11);
+            for x in -1..=n {
+                for y in -1..=n {
+                    for z in -1..=n {
+                        let cell = [x, y, z];
+                        assert_eq!(sample(cell), hash(cell, n, 11));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_dust_samples_match_the_individual_points() {
+        let sample = grains(16, 11);
+        for x in 0..16 {
+            let row = [0.0, 0.25, 0.5, 0.75].map(|t| [x as f32 + t, 3.5, 15.75]);
+            let slopes = gradient(row, &sample);
+            let centers = puffs(row, &sample);
+            for (j, point) in row.into_iter().enumerate() {
+                assert_eq!(slopes[j].to_bits(), gradient([point], &sample)[0].to_bits());
+                assert_eq!(centers[j].to_bits(), puffs([point], &sample)[0].to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn the_noise_repeats_and_fills_its_range_evenly() {
-        assert!((gradient([0.25, 1.5, 3.7], 4, 1) - gradient([4.25, 5.5, -0.3], 4, 1)).abs() < 1e-4);
-        assert!((puffs([0.25, 1.5, 3.7], 4, 1) - puffs([4.25, 5.5, -0.3], 4, 1)).abs() < 1e-4);
+        let sample = grains(4, 1);
+        let a = [[0.25, 1.5, 3.7]];
+        let b = [[4.25, 5.5, -0.3]];
+        assert!((gradient(a, &sample)[0] - gradient(b, &sample)[0]).abs() < 1e-4);
+        assert!((puffs(a, &sample)[0] - puffs(b, &sample)[0]).abs() < 1e-4);
         let noise = noise();
         assert_eq!(noise.len(), NOISE.pow(3) * 2);
         for channel in 0..2 {

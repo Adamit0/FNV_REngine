@@ -38,6 +38,9 @@ pub(super) enum Context {
     Name,
     Creation,
     Trade,
+    // La répétition d'une direction dans la liste ne doit pas modifier la quantité.
+    TradeAmount,
+    RecipeAmount,
     Casino,
     Pipboy,
     Options,
@@ -50,6 +53,7 @@ pub(super) struct Frame {
     pub look: [f32; 2],
     pub pan: [f32; 2],
     pub jump: bool,
+    pub descend: bool,
     pub run: bool,
     pub fire: bool,
     pub aim: bool,
@@ -63,13 +67,15 @@ pub(super) struct Input {
     pub context: Option<Context>,
     last: u32,
     blocked: u32,
+    vigor_ready: bool,
     wait: [bool; 2],
     direction: Option<KeyCode>,
     delay: f32,
+    walk_hold: f32,
     pin: bool,
     mapping: (Layout, bool),
     aiming: bool,
-    sprinting: bool,
+    pub(super) sprinting: bool,
 }
 
 // La zone morte est un disque. En sortir lentement doit faire avancer au pas.
@@ -120,7 +126,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Lock => &[(B | START, Escape), (X, KeyF)],
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
         Creation => &[(START | RB, Tab), (B, Escape), (A, Enter), (X, KeyR), (LB, Backspace)],
-        Trade => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
+        Trade | TradeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
         // Les six boutons que nomment les menus du casino.
         Casino => &[(A, KeyF), (Y, KeyW), (RT, KeyE), (LT, KeyQ), (X, KeyS), (B, KeyR), (START, Escape)],
         Pipboy => &[
@@ -135,7 +141,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, Home),
         ],
         Options => &[(B | START, Escape), (A, Enter), (X, KeyR)],
-        Menu => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
+        Menu | RecipeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
     };
     bindings.iter().find_map(|&(mask, key)| (pressed & mask != 0).then_some(key))
 }
@@ -210,10 +216,14 @@ fn in_world(layout: Layout, buttons: u32) -> u32 {
 
 impl Input {
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
+        let mapping = (pad.layout, pad.toggle_aim);
+        let changed = self.context != Some(context) || (context == Context::World && self.mapping != mapping);
         let mut held = sample.buttons;
         for (flag, value) in [(LT, sample.axes[4]), (RT, sample.axes[5])] {
-            // Hystérésis : franchir à nouveau le seuil de tir exige de relâcher.
-            if value > if self.last & flag == 0 { 11500 } else { 6500 } {
+            // À la reprise, une gâchette entre les deux seuils peut être encore tenue.
+            // Comme après un tir, attendre le seuil de relâchement avant de la réarmer.
+            let threshold = if changed || self.last & flag != 0 { 6500 } else { 11500 };
+            if value > threshold {
                 held |= flag;
             }
         }
@@ -221,8 +231,7 @@ impl Input {
             stick(sample.axes[0], sample.axes[1], pad.dead_zone),
             stick(sample.axes[2], sample.axes[3], pad.dead_zone),
         ];
-        let mapping = (pad.layout, pad.toggle_aim);
-        if self.context != Some(context) || (context == Context::World && self.mapping != mapping) {
+        if changed {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
             self.mapping = mapping;
@@ -263,12 +272,25 @@ impl Input {
                 if context == Context::World {
                     frame.movement = [left[0], -left[1]];
                     frame.jump = held & Y != 0;
+                    frame.descend = held & L3 != 0;
                     frame.fire = held & RT != 0;
                     if pad.toggle_aim {
                         self.aiming ^= pressed & LT != 0;
                         frame.aim = self.aiming;
                     } else {
                         frame.aim = held & LT != 0;
+                    }
+                    // Bas seul pendant une demi-seconde. Une diagonale annule
+                    // le geste jusqu'au prochain appui, comme un changement de menu.
+                    if held != DOWN || self.blocked != 0 {
+                        self.walk_hold = 0.;
+                    } else if pressed == DOWN {
+                        self.walk_hold = 0.5;
+                    } else if self.walk_hold > 0. {
+                        self.walk_hold -= dt;
+                        if self.walk_hold <= 0. {
+                            frame.key = Some(KeyCode::CapsLock);
+                        }
                     }
                     if pad.layout == Layout::Fallout4 {
                         // Un clic lance la course. Lâcher le stick ou viser l'arrête.
@@ -306,6 +328,25 @@ impl Input {
         }
         frame
     }
+
+    /// À la revue, « suivant » valide le personnage. Le geste doit donc commencer
+    /// sur le testeur, après le retour des deux gâchettes au seuil de repos.
+    pub(super) fn vigor_page(&mut self, active: bool, sample: Sample) -> Option<KeyCode> {
+        let triggers = self.last & (LT | RT);
+        let left_idle = sample.axes[4] <= 6500;
+        let right_idle = sample.axes[5] <= 6500;
+        if !active || (left_idle && right_idle) {
+            self.vigor_ready = active;
+        } else if triggers != 0 && self.vigor_ready {
+            self.vigor_ready = false;
+            return match triggers {
+                LT if right_idle => Some(KeyCode::PageUp),
+                RT if left_idle => Some(KeyCode::PageDown),
+                _ => None,
+            };
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +357,37 @@ mod tests {
 
     fn step(input: &mut Input, context: Context, buttons: u32, rt: i16) -> Frame {
         input.step(Sample { buttons, axes: [0, 0, 0, 0, 0, rt] }, context, Gamepad::default(), 0.05)
+    }
+
+    #[test]
+    fn vigor_triggers_must_start_on_the_tester() {
+        let mut input = Input::default();
+        let mut read = |active, buttons, lt, rt| {
+            let sample = Sample { buttons, axes: [0, 0, 0, 0, lt, rt] };
+            let frame = input.step(sample, Creation, Gamepad::default(), 0.05);
+            frame.key.or(input.vigor_page(active, sample))
+        };
+        read(false, 0, 0, 0);
+        for rt in [9000, 12000, 6501, 12000, 6500, 11500] {
+            assert_eq!(read(true, 0, 0, rt), None);
+        }
+        assert_eq!(read(true, 0, 0, 11501), Some(PageDown));
+        for _ in 0..15 {
+            assert_eq!(read(true, 0, 0, 22000), None);
+        }
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 9000, 22000), None);
+        assert_eq!(read(true, 0, 0, 22000), None);
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 22000, 22000), None);
+        assert_eq!(read(true, 0, 22000, 0), None);
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, 0, 22000, 0), Some(PageUp));
+        read(true, 0, 0, 0);
+        assert_eq!(read(true, A, 0, 22000), Some(Enter));
+        assert_eq!(read(true, 0, 0, 22000), None);
+        read(false, 0, 0, 0);
+        assert_eq!(read(false, 0, 0, 22000), None);
     }
 
     #[test]
@@ -344,6 +416,39 @@ mod tests {
     }
 
     #[test]
+    fn holding_sneak_descends_without_toggling_it_twice() {
+        for (layout, stick, jump) in [
+            (Layout::Vegas, L3, Y), (Layout::Jumper, L3, LB),
+            (Layout::Southpaw, R3, Y), (Layout::Fallout4, R3, Y),
+        ] {
+            let settings = Gamepad { layout, ..Default::default() };
+            let mut pad = crate::pad::Pad::default();
+            let mut input = Input::default();
+            let mut read = |context, buttons| input.step(Sample { buttons, ..Default::default() }, context, settings, 0.02);
+            read(World, 0);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.frame.key, Some(ControlLeft));
+            assert_eq!(pad.rise(false, false), -1.);
+            assert_eq!(pad.rise(false, true), -1.);
+            assert_eq!(pad.rise(true, false), 0.);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.frame.key, None);
+            assert_eq!(pad.rise(false, false), -1.);
+            pad.frame = read(World, stick | jump);
+            assert_eq!(pad.rise(false, false), 0.);
+            assert_eq!(pad.rise(false, true), 0.);
+            assert_eq!(pad.rise(true, true), 1.);
+            pad.frame = read(World, jump);
+            assert_eq!(pad.rise(false, false), 1.);
+            assert_eq!(pad.rise(true, false), 1.);
+            read(Menu, stick);
+            pad.frame = read(World, stick);
+            assert_eq!(pad.rise(false, false), 0.);
+            assert_eq!(pad.frame.key, None);
+        }
+    }
+
+    #[test]
     fn sprint_click_ends_on_another_click_a_stop_aiming_or_a_menu() {
         let pad = Gamepad { layout: Layout::Fallout4, ..Default::default() };
         let mut input = Input::default();
@@ -366,6 +471,30 @@ mod tests {
         press(Menu, 0, 0, 0);
         press(World, 0, 0, 0);
         assert!(!press(World, 0, forward, 0).run);
+    }
+
+    #[test]
+    fn mouse_aim_cancels_the_sprint_click_but_preserves_held_buttons() {
+        for (layout, button) in [(Layout::Vegas, LB), (Layout::Fallout4, L3), (Layout::Jumper, Y), (Layout::Southpaw, LB)] {
+            let mut app = crate::App::new(crate::Options::default());
+            app.menu.go_to(crate::Screen::Playing);
+            app.world_loaded = true;
+            let pad = Gamepad { layout, ..Default::default() };
+            app.pad.input.step(Sample::default(), World, pad, 0.02);
+            let mut sample = Sample { buttons: button, ..Default::default() };
+            sample.axes[if layout == Layout::Southpaw { 3 } else { 1 }] = i16::MIN;
+            app.pad.frame = app.pad.input.step(sample, World, pad, 0.02);
+            assert!(app.pad.motion().2);
+            if layout == Layout::Fallout4 {
+                sample.buttons = 0;
+            }
+            app.sights.held = true;
+            app.frame(0.02);
+            assert_eq!(app.pad.motion().2, layout != Layout::Fallout4, "{layout:?}");
+            app.sights.held = false;
+            app.pad.frame = app.pad.input.step(sample, World, pad, 0.02);
+            assert_eq!(app.pad.motion().2, layout != Layout::Fallout4, "{layout:?}");
+        }
     }
 
     #[test]
@@ -426,6 +555,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_deliberate_hold_of_dpad_down_toggles_slow_walking() {
+        for layout in Layout::ALL {
+            let pad = Gamepad { layout, ..Default::default() };
+            let mut input = Input::default();
+            let mut read = |context, buttons| input.step(Sample { buttons, ..Default::default() }, context, pad, 1. / 16.).key;
+
+            read(Menu, 0);
+            assert_eq!(read(Menu, DOWN), Some(ArrowDown));
+            for _ in 0..16 {
+                assert_eq!(read(World, DOWN), None, "Bas déjà tenu à la reprise");
+            }
+            for other in [LEFT, RIGHT, UP, A] {
+                read(World, 0);
+                for _ in 0..4 {
+                    assert_eq!(read(World, DOWN), None);
+                }
+                assert_eq!(read(World, DOWN | other), (other == A).then_some(KeyE));
+                for _ in 0..16 {
+                    assert_eq!(read(World, DOWN), None, "maintien interrompu");
+                }
+            }
+            for _ in 0..2 {
+                read(World, 0);
+                for _ in 0..8 {
+                    assert_eq!(read(World, DOWN), None);
+                }
+                assert_eq!(read(World, DOWN), Some(CapsLock));
+                for _ in 0..16 {
+                    assert_eq!(read(World, DOWN), None, "une seule bascule par appui");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_right_stick_turns_at_the_same_speed_at_30_and_144_fps() {
         let turn = |fps| {
             let mut input = Input::default();
@@ -456,6 +620,27 @@ mod tests {
     }
 
     #[test]
+    fn partly_held_triggers_must_be_released_after_resuming() {
+        let mut input = Input::default();
+        let mut read = |value| {
+            let sample = Sample { axes: [0, 0, 0, 0, value, value], ..Default::default() };
+            let frame = input.step(sample, World, Gamepad::default(), 0.02);
+            (frame.fire, frame.aim)
+        };
+        for value in [9000, 12000, 6501, 12000, 6500, 11500] {
+            assert_eq!(read(value), (false, false), "{value}");
+        }
+        assert_eq!(read(11501), (true, true));
+        assert_eq!(read(9000), (true, true));
+        assert_eq!(read(6500), (false, false));
+
+        assert_eq!(step(&mut input, Vats, 0, 9000).key, None);
+        assert_eq!(step(&mut input, Vats, 0, 12000).key, None);
+        step(&mut input, Vats, 0, 0);
+        assert_eq!(step(&mut input, Vats, 0, 12000).key, Some(Enter));
+    }
+
+    #[test]
     fn only_directions_repeat_and_menu_entries_do_not_leak() {
         let mut input = Input::default();
         step(&mut input, Menu, 0, 0);
@@ -475,6 +660,79 @@ mod tests {
     }
 
     #[test]
+    fn holding_up_on_a_recipe_does_not_make_ten_extra_items() {
+        use crate::formats::esm::{EsmContents, recipes::Recipe};
+        use crate::game::craft::Bench;
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.recipes.insert(100, Recipe { needs: vec![(1, 1)], yields: vec![(2, 1)], ..Default::default() });
+        data.recipes.insert(101, Recipe::default());
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.give(1, 30);
+        app.menu.go_to(crate::Screen::Playing);
+        app.world_loaded = true;
+        let mut bench = Bench::new(&app.scene.contents, 0, &[100, 101]);
+        bench.refresh(&app.scene.contents, [(1, 30)].into(), [0; 13]);
+        app.menu.bench = Some(bench);
+        // Revenir à la première recette et garder Haut pendant que la quantité s'ouvre.
+        let mut input = Input::default();
+        for buttons in [0, DOWN, UP, UP | A].into_iter().chain([UP; 8]).chain([0, A]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.bench_key(key));
+            }
+        }
+        let bag = &app.scene.machine.player().inventory;
+        assert_eq!(bag.get(&1), Some(&29));
+        assert_eq!(bag.get(&2), Some(&1));
+    }
+
+    fn stack_menu() -> crate::App {
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = crate::formats::esm::EsmContents::default();
+        data.names.insert(1, "Assiette".into());
+        data.names.insert(2, "Cartouche".into());
+        app.scene.contents = std::sync::Arc::new(data);
+        app.menu.go_to(crate::Screen::Playing);
+        app.world_loaded = true;
+        app
+    }
+
+    fn select_stack(app: &mut crate::App) {
+        // Descendre sur la pile et garder Bas pendant que le choix de quantité s'ouvre.
+        let mut input = Input::default();
+        for buttons in [0, DOWN, DOWN | A].into_iter().chain([DOWN; 8]).chain([0, A]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.exchange_key(key) || app.barter_key(key));
+            }
+        }
+    }
+
+    #[test]
+    fn holding_down_in_a_container_does_not_leave_ten_items_behind() {
+        let mut app = stack_menu();
+        let mut chest = crate::game::container::Exchange::new(9, String::new(), vec![(1, 1), (2, 30)], None);
+        let stock = app.scene.machine.content(chest.form, &chest.stock);
+        chest.refresh(&app.scene.contents, std::iter::empty(), stock, &|_, _| None);
+        app.menu.exchange = Some(chest);
+        select_stack(&mut app);
+        assert_eq!(app.scene.machine.player().inventory.get(&2), Some(&30));
+    }
+
+    #[test]
+    fn holding_down_at_a_merchant_does_not_reduce_the_offer() {
+        use crate::game::barter::{Barter, Rates};
+        let mut app = stack_menu();
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![(1, 1), (2, 30)], String::new(), 0, rates);
+        let stock = app.scene.machine.content(shop.chest, &shop.stock);
+        shop.refresh(&app.scene.contents, &Default::default(), stock, &[], 0xF, &|_, _| None);
+        app.menu.barter = Some(shop);
+        select_stack(&mut app);
+        assert_eq!(app.menu.barter.as_ref().unwrap().deal.get(&2), Some(&30));
+        assert!(!app.scene.machine.player().inventory.contains_key(&2));
+    }
+
+    #[test]
     fn letters_use_the_games_name_limit_and_can_be_erased_with_the_pad() {
         let mut name = String::new();
         for key in [ArrowRight, ArrowUp, ArrowRight, ArrowUp, ShiftLeft, Space, ArrowDown] {
@@ -491,6 +749,42 @@ mod tests {
     }
 
     #[test]
+    fn left_shoulder_leaves_radiation_without_taking_radaway() {
+        use crate::game::{controls::Layout, pipboy};
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.go_to(crate::Screen::Pipboy);
+        for layout in Layout::ALL {
+            app.menu.open_sub_tab(0);
+            app.menu.point_row(pipboy::status::RADIATION);
+            let mut input = Input::default();
+            let pad = Gamepad { layout, ..Default::default() };
+            input.step(Sample::default(), Pipboy, pad, 0.02);
+            let frame = input.step(Sample { buttons: LB, ..Default::default() }, Pipboy, pad, 0.02);
+            let key = app.pipboy_pad_key(frame.key.unwrap());
+            assert!(!key.is_some_and(|k| app.pipboy_body_key(k)), "LB ne doit pas prendre de remède");
+            assert_eq!(app.menu.pipboy_view().sub, pipboy::GENERAL);
+        }
+    }
+
+    #[test]
+    fn status_buttons_follow_the_row_and_leave_prompts_alone() {
+        use crate::game::pipboy::status;
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.go_to(crate::Screen::Pipboy);
+        for (row, x, y) in [(status::CONDITION, KeyS, KeyE), (status::RADIATION, KeyA, KeyX)] {
+            app.menu.point_row(row);
+            assert_eq!(app.pipboy_pad_key(action(Pipboy, X).unwrap()), Some(x));
+            assert_eq!(app.pipboy_pad_key(action(Pipboy, Y).unwrap()), Some(y));
+        }
+        app.menu.ask = Some((1, Default::default()));
+        for button in [LB, X, Y] {
+            let key = action(Pipboy, button).unwrap();
+            assert_eq!(app.pipboy_pad_key(key), Some(key));
+        }
+        assert_eq!(app.menu.pipboy_view().sub, 0);
+    }
+
+    #[test]
     fn the_map_uses_the_other_stick_without_moving_the_player() {
         let mut input = Input::default();
         step(&mut input, Pipboy, 0, 0);
@@ -501,6 +795,31 @@ mod tests {
         assert_eq!(action(Pipboy, R3), Some(Home));
         let world = input.step(sample, World, Gamepad::default(), 0.1);
         assert_eq!(world.look, [0.; 2]);
+    }
+
+    #[test]
+    fn top_button_reads_a_recording_but_keeps_drop_and_trials() {
+        use crate::formats::esm::{EsmContents, Note};
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.notes.insert(1, Note::Recording { topic: 2, speaker: 3 });
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.learn_note(1);
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        let y = action(Pipboy, Y).unwrap();
+        app.menu.next_pipboy_tab(1);
+        assert_eq!(app.pad_note_key(y), Delete);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(crate::game::pipboy::NOTES);
+        assert_eq!(app.pad_note_key(y), Space);
+        assert_eq!(app.pad_note_key(action(Pipboy, A).unwrap()), Enter);
+        assert_eq!(app.pad_note_key(action(Pipboy, X).unwrap()), KeyR);
+        app.menu.ask = Some((1, Default::default()));
+        assert_eq!(app.pad_note_key(y), Delete);
+        app.menu.ask = None;
+        assert!(app.menu.toggle_trials());
+        assert_eq!(app.pad_note_key(y), Delete);
     }
 
     #[test]

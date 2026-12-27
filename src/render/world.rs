@@ -1065,7 +1065,7 @@ pub struct Cast {
     /// Une entrée par référence, même quand deux habitants portent le même modèle.
     complexions: Vec<super::skin::Complexion>,
     /// Tous les morceaux de corps rencontrés, sans doublon.
-    parts: Vec<Part>,
+    pub(super) parts: Vec<Part>,
     /// D'où viennent les morceaux lus au chargement : rang du modèle dans son lieu, sous-maillage,
     /// et rang dans `parts`.
     origins: Vec<(usize, usize, usize)>,
@@ -2248,15 +2248,6 @@ impl Cast {
         changed
     }
 
-    /// Adopte les textures qui ont remplacé les siennes, et libère ainsi les anciennes.
-    pub fn repaint(&mut self, renderer: &Renderer) {
-        for part in &mut self.parts {
-            if let Some(texture) = renderer.textures.current(&part.texture) {
-                part.texture = texture;
-            }
-        }
-    }
-
     /// Réserve dans le renderer les emplacements de cette scène, rattachés au lieu `location`.
     ///
     /// À appeler avant `finalize_scene`, qui construit l'index des emplacements.
@@ -2773,7 +2764,7 @@ pub(super) fn enlist(
     who.female = dressed.female;
     who.complexion = dressed.complexion;
     who.reference = actor_ref.form_id;
-    who.duties = day_of(contents, actor_ref, &dressed.packages, landmarks, Some(room));
+    who.duties = day_of(contents, actor_ref, &dressed.packages, |form| landmarks.get(&form).copied(), Some(room));
     // Désactivé au départ : absent jusqu'à ce qu'un script le fasse paraître.
     if actor_ref.initially_disabled {
         who.presence = people::Presence::Absent;
@@ -2796,6 +2787,13 @@ pub(super) fn enlist(
     true
 }
 
+/// Les paquets et chaque maillon d'une patrouille ont déjà leurs repères
+/// dans l'index des déplacements. Comme pour une pièce, rester dans ce lieu.
+fn outdoor_landmark(contents: &esm::EsmContents, form: u32) -> Option<([f32; 3], u32)> {
+    let spot = contents.places.get(&form)?;
+    (spot.place == 0).then(|| (spot.position, contents.links.get(&form).copied().unwrap_or(0)))
+}
+
 /// Résout les références d'acteurs de la zone en maillages, et les verse dans `by_model`.
 ///
 /// L'assemblage suit la règle du jeu : la race donne un corps complet, puis chaque vêtement porté
@@ -2815,16 +2813,6 @@ fn place_actors(
     by_model: &mut ModelPlacements,
     on_head: &mut HashSet<String>,
 ) -> PeopleStats {
-    // Les marqueurs de patrouille et les cibles de voyage sont des références ordinaires : un
-    // paquet ne les désigne que par leur FormID, et il faut pouvoir les retrouver.
-    let landmarks: HashMap<u32, ([f32; 3], u32)> = contents
-        .references
-        .iter()
-        .chain(&contents.actor_refs)
-        .filter(|reference| reference.worldspace == worldspace_id)
-        .map(|reference| (reference.form_id, (reference.position, reference.linked)))
-        .collect();
-
     let mut stats = PeopleStats::default();
     // Un même figurant est posé des dizaines de fois sur la carte ; sa tenue ne se résout qu'une
     // fois, et le résultat sert à toutes ses copies.
@@ -2879,7 +2867,7 @@ fn place_actors(
         who.female = outfit.female;
         who.complexion = outfit.complexion;
         who.reference = actor_ref.form_id;
-        who.duties = day_of(contents, actor_ref, &outfit.packages, &landmarks, None);
+        who.duties = day_of(contents, actor_ref, &outfit.packages, |form| outdoor_landmark(contents, form), None);
         // Absent jusqu'à ce que la machine dise le contraire.
         if actor_ref.initially_disabled {
             who.presence = people::Presence::Absent;
@@ -3106,7 +3094,7 @@ fn day_of(
     contents: &esm::EsmContents,
     actor_ref: &esm::Reference,
     packages: &[u32],
-    landmarks: &HashMap<u32, ([f32; 3], u32)>,
+    landmark: impl Fn(u32) -> Option<([f32; 3], u32)>,
     room: Option<u32>,
 ) -> Vec<people::Duty> {
     use esm::package;
@@ -3116,7 +3104,7 @@ fn day_of(
         true => Errand::Sandbox { home, radius, habit },
         false => Errand::Still,
     };
-    let at = |form_id: u32| landmarks.get(&form_id).map(|&(position, _)| position);
+    let at = |form_id: u32| landmark(form_id).map(|(position, _)| position);
 
     let mut duties = Vec::new();
     for id in packages {
@@ -3135,7 +3123,7 @@ fn day_of(
             // La route n'est pas dans le paquet : le personnage est lié à un premier marqueur,
             // qui est lié au suivant. Le paquet dit seulement « suis ton lien ».
             package::PATROL => {
-                let (markers, loops) = esm::route_from(actor_ref.linked, |form| landmarks.get(&form).copied());
+                let (markers, loops) = esm::route_from(actor_ref.linked, &landmark);
                 match markers.len() >= 2 {
                     true => Errand::Patrol { markers, next: 0, forward: true, loops },
                     // Un marqueur seul, c'est une marque où se tenir — le cas de 629 des 1 164
@@ -3635,6 +3623,8 @@ pub fn load_world(
             })
         })
         .collect();
+    // Les poses utiles sont dans les modèles. Libérer les originaux avant les textures.
+    drop(tints);
 
     let mut prepared = Vec::with_capacity(outcomes.len());
     let mut unreadable = Vec::new();
@@ -3944,6 +3934,7 @@ pub fn load_world(
 
     // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
+    let skins = face::Skins::new(colors.iter().map(|keys| keys[0]));
     let adjusted = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<Result<(Vec<&str>, PreparedTexture), (&str, &'static str)>> = colors
         .into_par_iter()
@@ -3951,7 +3942,7 @@ pub fn load_world(
             let path = keys[0];
             // Une peau de visage se compose : elle n'existe dans aucune archive.
             if path.starts_with(face::TEXTURE_PREFIX) {
-                return match face::read_texture(vfs, &contents, path, supports_bc) {
+                return match skins.read(vfs, &contents, path, supports_bc) {
                     Some(prepared) => Ok((keys, prepared)),
                     None => Err((path, "visage impossible à composer")),
                 };
@@ -3970,6 +3961,7 @@ pub fn load_world(
             }
         })
         .collect();
+    drop(skins);
 
     let mut decoded = Vec::with_capacity(results.len());
     let mut failures = Vec::new();
@@ -5581,10 +5573,19 @@ fn ground_tile_size(settings: &ini::Ini) -> f32 {
 /// Réglages du moteur d'origine. `Fallout_default.ini` vit à la racine de l'installation, donc
 /// un cran au-dessus du `Data\` que le VFS monte.
 pub fn game_settings(vfs: &VirtualFileSystem) -> ini::Ini {
-    vfs.data_path()
-        .parent()
-        .map(|root| ini::Ini::load(root.join("Fallout_default.ini")))
-        .unwrap_or_default()
+    installation_settings(vfs.data_path())
+}
+
+fn installation_settings(data: &std::path::Path) -> ini::Ini {
+    let Some(root) = data.parent() else { return ini::Ini::default() };
+    // Avec --data . ou un chemin terminé par .., retirer le dernier composant
+    // ne remonte pas au-dessus de Data. Pour un lien nommé, garder le côté du lien.
+    let path = if data.file_name().is_none() {
+        data.join("../Fallout_default.ini")
+    } else {
+        root.join("Fallout_default.ini")
+    };
+    ini::Ini::load(path)
 }
 
 /// Le relief d'une cellule, reconstitué une fois et partagé par la couche de base et par
@@ -5712,13 +5713,11 @@ impl TerrainGrid {
         let last = (LAND_GRID - 1) as f32;
         let u = ((x - self.origin[0]) / self.spacing).clamp(0.0, last);
         let v = ((y - self.origin[1]) / self.spacing).clamp(0.0, last);
-        let (col, row) = (u.floor(), v.floor());
-        (
-            (col as usize).min(LAND_GRID - 2),
-            (row as usize).min(LAND_GRID - 2),
-            u - col,
-            v - row,
-        )
+        // Au bord nord ou est, on atteint le dernier sommet par le carreau précédent.
+        // La fraction vaut alors 1, même si la dispersion a poussé la touffe au-delà.
+        let col = (u as usize).min(LAND_GRID - 2);
+        let row = (v as usize).min(LAND_GRID - 2);
+        (col, row, u - col as f32, v - row as f32)
     }
 
     /// Altitude interpolée en un point quelconque, et pente du terrain en degrés.
@@ -5728,9 +5727,16 @@ impl TerrainGrid {
     fn height_and_slope(&self, x: f32, y: f32) -> (f32, f32) {
         let (col, row, fx, fy) = self.locate(x, y);
         let h = |r: usize, c: usize| self.heights[r][c];
-        let bottom = h(row, col) + (h(row, col + 1) - h(row, col)) * fx;
-        let top = h(row + 1, col) + (h(row + 1, col + 1) - h(row + 1, col)) * fx;
-        let height = bottom + (top - bottom) * fy;
+        // Comme HeightField::surface_at, suivre la diagonale sud-est / nord-ouest
+        // du maillage. Une moyenne des quatre hauteurs fait flotter les racines.
+        let (se, nw) = (h(row, col + 1), h(row + 1, col));
+        let height = if fx + fy <= 1. {
+            let sw = h(row, col);
+            sw + (se - sw) * fx + (nw - sw) * fy
+        } else {
+            let ne = h(row + 1, col + 1);
+            ne + (nw - ne) * (1. - fx) + (se - ne) * (1. - fy)
+        };
 
         let normal = self.normal_at(row + usize::from(fy > 0.5), col + usize::from(fx > 0.5));
         (height, normal[2].clamp(-1.0, 1.0).acos().to_degrees())
@@ -5959,6 +5965,33 @@ fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec
 mod tests {
     use super::*;
 
+    #[test]
+    fn outdoor_patrol_stops_at_the_door_but_can_target_an_actor() {
+        use esm::{Package, Place, Reference, package};
+        use people::Errand;
+
+        let mut contents = esm::EsmContents::default();
+        let mark = |form_id, linked| Reference {
+            form_id, linked, worldspace: 1, position: [form_id as f32, 0., 0.], ..Default::default()
+        };
+        contents.actor_refs = vec![mark(10, 11), mark(20, 0)];
+        contents.references = vec![mark(11, 12), mark(12, 13)];
+        contents.interiors.entry(30).or_default().references.push(Reference { worldspace: 0, cell_form: 30, ..mark(13, 0) });
+        let job = |kind, place| Package {
+            kind, place, radius: 0., hour: None, duration: 0., sociable: false, address: None, leader: 0, distance: 0.,
+        };
+        contents.packages.insert(40, job(package::PATROL, Place::Linked));
+        contents.packages.insert(41, job(package::TRAVEL, Place::Reference(20)));
+        contents.packages.insert(42, job(package::TRAVEL, Place::Reference(13)));
+        contents.open_worlds(1);
+
+        let duties = day_of(&contents, &contents.actor_refs[0], &[40, 41, 42], |form| outdoor_landmark(&contents, form), None);
+        let patrol = |markers| Errand::Patrol { markers, next: 0, forward: true, loops: false };
+        assert_eq!(duties[0].errand, patrol(vec![[11., 0., 0.], [12., 0., 0.]]));
+        assert_eq!(duties[1].errand, patrol(vec![[20., 0., 0.]]));
+        assert_eq!(duties[2].errand, Errand::Still);
+    }
+
     /// Le joueur tourne autour de lui : sa tête le suit, le lâche dans son dos, et ne saute jamais.
     #[test]
     fn a_gaze_lets_go_behind_the_shoulder_and_never_snaps() {
@@ -6017,6 +6050,24 @@ mod tests {
                 assert!(super::super::distance2(v.position, center) <= radius * radius);
             }
         }
+    }
+
+    #[test]
+    fn settings_above_data_survive_a_trailing_parent() -> std::io::Result<()> {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("fnv-repere-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let data = root.join("Data");
+        let inside = data.join("Video");
+        fs::create_dir_all(&inside)?;
+        fs::write(root.join("fALLOUT_default.INI"), "[General]\nsLanguage=FRENCH\n")?;
+        fs::write(inside.join("Fallout_default.ini"), "[General]\nsLanguage=ENGLISH\n")?;
+        let ordinary = installation_settings(&data);
+        let relative = installation_settings(&inside.join(".."));
+        fs::remove_dir_all(root)?;
+        assert_eq!(ordinary.get("General", "sLanguage"), Some("FRENCH"));
+        assert_eq!(relative.get("General", "sLanguage"), Some("FRENCH"));
+        Ok(())
     }
 
     pub(super) fn flat_land(base: f32) -> esm::Land {
@@ -6198,6 +6249,45 @@ mod tests {
             let left = q[0].vertices[row * QUADRANT_SIDE + (QUADRANT_SIDE - 1)].position;
             let right = q[1].vertices[row * QUADRANT_SIDE].position;
             assert_eq!(left, right, "bord commun ouest/est, rangée {row}");
+        }
+    }
+
+    #[test]
+    fn grass_samples_the_last_vertex_at_the_north_and_east_edges() {
+        let mut land = flat_land(0.);
+        land.grid = (-1, -1);
+        // Une seule pointe de 64 unités, au coin nord-est de la cellule.
+        land.heights[LAND_GRID * LAND_GRID - 1] = 8;
+        let grid = TerrainGrid::new(&land, 256.);
+        let mut mask = [[0.; LAND_GRID]; LAND_GRID];
+        mask[LAND_GRID - 1][LAND_GRID - 1] = 1.;
+        let half = HEIGHTMAP_STEP * 0.5;
+        for (x, y, height, weight) in [
+            (0., 0., 64., 1.), (0., -half, 32., 0.5), (-half, 0., 32., 0.5),
+            (-half, -half, 0., 0.25), (12., 3., 64., 1.), (-CELL_SIZE, 0., 0., 0.),
+        ] {
+            assert_eq!(grid.height_and_slope(x, y).0, height);
+            assert_eq!(grid.sample_alpha(&mask, x, y), weight);
+        }
+    }
+
+    #[test]
+    fn grass_roots_follow_both_triangles_and_their_shared_diagonal() {
+        let mut land = flat_land(0.);
+        land.grid = (-1, -1);
+        let mut grid = TerrainGrid::new(&land, 256.);
+        let last = LAND_GRID - 1;
+        // Dernier carreau, quatre coins non coplanaires, diagonale sud-est / nord-ouest.
+        grid.heights[last - 1][last - 1] = 8.;
+        grid.heights[last - 1][last] = 24.;
+        grid.heights[last][last - 1] = 40.;
+        grid.heights[last][last] = 88.;
+        let at = |f: f32| (f - 1.) * HEIGHTMAP_STEP;
+        for (u, v, expected) in [
+            (0.25, 0.25, 20.), (0.75, 0.75, 60.), (0.5, 0.5, 32.), (0.25, 0.75, 36.),
+            (0.25, 0., 12.), (0., 0.25, 16.), (1., 0.25, 40.), (0.25, 1., 52.), (1., 1., 88.),
+        ] {
+            assert_eq!(grid.height_and_slope(at(u), at(v)).0, expected, "u={u}, v={v}");
         }
     }
 

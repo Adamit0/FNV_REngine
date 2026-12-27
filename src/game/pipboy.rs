@@ -548,7 +548,7 @@ impl PipboyScreens {
                 }
             }
         };
-        hot.iter().filter_map(|spot| Some((spot.rect, find(spot.tile)?))).collect()
+        hot.iter().filter_map(|spot| Some((spot.visible_rect()?, find(spot.tile)?))).collect()
     }
 }
 
@@ -1477,6 +1477,38 @@ fn weight(w: f32) -> String {
 mod tests {
     use super::*;
     use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    #[test]
+    fn pipboy_hits_follow_the_drawn_clip() {
+        use crate::{game::tile::Library, render::ui::DrawList};
+        let mut library = Library::default();
+        library.add_file("map_menu.xml", br#"<menu name="Plan">
+            <rect name="frame">
+                <x>10</x><y>20</y><width>60</width><height>30</height>
+                <locus>&true;</locus><clipwindow>&true;</clipwindow>
+                <hotrect name="mm_buttony">
+                    <target>&true;</target><clips>&true;</clips>
+                    <x>50</x><y>-5</y><width>20</width><height>15</height>
+                </hotrect>
+            </rect>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let screens = PipboyScreens { stats: None, items: None, data: DataPage::build(&mut tiles) };
+        let page = screens.data.as_ref().unwrap();
+        let button = page.swap.unwrap();
+        let view = View { tab: 2, sub: NOTES, row: 0 };
+        let hits = |tiles: &Tiles| {
+            let at = Placement { origin: [8., 4.], scale: 2., alpha: 1. };
+            let hot = tiles.draw(page.root, &mut DrawList::default(), &Default::default(), at);
+            screens.hits(tiles, view, &hot)
+        };
+        assert_eq!(hits(&tiles), [(Rect::new(128., 44., 20., 20.), Hit::Key('R'))]);
+        tiles.set(button, "x", 60.);
+        assert!(hits(&tiles).is_empty());
+        // Un bouton sans image peut déborder du parent s'il ne demande aucun découpage.
+        tiles.set(button, "clips", false);
+        assert_eq!(hits(&tiles), [(Rect::new(148., 34., 40., 30.), Hit::Key('R'))]);
+    }
 
     #[test]
     #[ignore = "nécessite le plugin et les menus de Fallout New Vegas"]

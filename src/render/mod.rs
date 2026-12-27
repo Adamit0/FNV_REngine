@@ -3865,6 +3865,10 @@ impl Renderer {
         }
         self.visit_groups(inside.1, through.as_ref().map(|t| t.1));
         let shadows = &self.shadow_frame;
+        // Depuis une pièce, plusieurs fenêtres peuvent montrer le dehors.
+        let grass_shadow = shadows.as_ref()
+            .filter(|_| self.culling_enabled && self.open_air && self.beyond.is_empty())
+            .map(|frame| frame.cascades.grass_slices(&self.camera, self.height_drawn, world::grass::Trail::REACH));
         self.effects.prepare(&self.camera, &self.queue);
         let dt = self.eyes.elapsed(self.elapsed);
         self.visible_scratch.clear();
@@ -4044,6 +4048,10 @@ impl Renderer {
                 group.ranges[1..].fill(0..0);
                 continue;
             };
+            let slices = match &grass_shadow {
+                Some(slices) if group.grass => slices,
+                _ => &frame.cascades.slices,
+            };
             for list in &mut self.shadow_scratch {
                 list.clear();
             }
@@ -4052,13 +4060,21 @@ impl Renderer {
                 if cluster.range.start >= last {
                     continue;
                 }
+                // Une touffe cesse de projeter à mi-fondu, au plus tard. La sphère contient
+                // celles de toute la grappe. Laisser une unité de marge pour les arrondis.
+                if group.grass {
+                    let limit = group.visible_to - group.fade_band * 0.5 + cluster.radius + 1.0;
+                    if distance2(cluster.center, eye) > limit * limit {
+                        continue;
+                    }
+                }
                 // Quelles cascades cette grappe peut-elle intéresser ? Une grappe dont même
                 // la plus grosse instance ne couvrirait pas un texel n'en intéresse aucune —
                 // et sur le semis d'herbe et les cailloux, qui font l'essentiel des instances
                 // de la carte, ce seul test écarte tout.
                 let at = frame.cascades.to_light(cluster.center);
                 let mut wanted = 0u32;
-                for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                for (slot, cascade) in slices.iter().enumerate() {
                     let useful = cluster.max_radius >= cascade.min_caster
                         && (slot != shadow::FAR || frame.cascades.far_anew.is_some() && !group.grass)
                         && cascade.accepts(at, cluster.radius);
@@ -4078,7 +4094,7 @@ impl Renderer {
                         continue;
                     }
                     let at = frame.cascades.to_light(center);
-                    for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
+                    for (slot, cascade) in slices.iter().enumerate() {
                         if wanted & (1 << slot) == 0 || !cascade.accepts(at, radius) {
                             continue;
                         }
