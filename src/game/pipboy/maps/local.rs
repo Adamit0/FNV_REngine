@@ -134,6 +134,7 @@ pub fn survey(
         angle: 0.,
         places,
         goals: goals.iter().map(|&at| area.project(at)).collect(),
+        destination: None,
         zoom: 1.,
         center: overview.then_some([0.5, 0.5]),
         dragging: false,

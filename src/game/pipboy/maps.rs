@@ -97,6 +97,7 @@ impl Discoveries {
             angle: 0.,
             places,
             goals: goals.iter().filter_map(|&at| map.project(at)).collect(),
+            destination: None,
             zoom: 1.0,
             center: None,
             dragging: false,
@@ -149,6 +150,8 @@ pub struct Chart {
     places: Vec<Spot>,
     /// Les repères de la quête suivie, dans le plan de l'image.
     goals: Vec<[f32; 2]>,
+    /// Indice et titre du repère personnel sur la carte du monde.
+    destination: Option<(usize, String)>,
     zoom: f32,
     center: Option<[f32; 2]>,
     pub dragging: bool,
@@ -169,7 +172,20 @@ impl Chart {
         self.angle = std::f32::consts::FRAC_PI_2 - yaw;
     }
 
+    pub(crate) fn guide_to(&mut self, form: Option<u32>, reachable: bool) {
+        self.destination = form.and_then(|form| {
+            let i = self.places.iter().position(|p| p.form != 0 && p.form == form)?;
+            let prefix = if reachable { "À pied" } else { "Sans chemin" };
+            Some((i, format!("{prefix} · {}", self.places[i].name)))
+        });
+    }
+
     pub(super) fn heading(&self, row: usize) -> &str {
+        if let Some((i, label)) = &self.destination
+            && self.chosen(row).is_none_or(|(_, form)| form == self.places[*i].form)
+        {
+            return label;
+        }
         if let Some(spot) = self.pointed.and_then(|i| self.places.get(i)) {
             return &spot.name;
         }
@@ -246,6 +262,7 @@ const GOAL: f32 = 45.0;
 pub(super) struct Panel {
     pins: Vec<TileId>,
     goals: Vec<TileId>,
+    destination: Option<TileId>,
     local: bool,
 }
 
@@ -340,6 +357,24 @@ impl Panel {
                 tiles.set(id, "_y", v);
             }
         }
+        // Conserver l'icône du lieu en dessous, même pour un repère non visité.
+        if self.destination.is_none() && chart.destination.is_some() {
+            self.destination = tiles.instantiate(parent, "WorldMapQuestMarkerTemplate");
+            if let Some(id) = self.destination {
+                tiles.set(id, "filename", r"Interface\HUD\glow_hud_compass_pc_marker.dds");
+                // Garder le centre du lieu et dépasser la flèche d'une quête au même endroit.
+                tiles.set(id, "width", 60.);
+                tiles.set(id, "target", false);
+            }
+        }
+        if let Some(id) = self.destination {
+            tiles.set(id, "visible", chart.destination.is_some());
+            if let Some((i, _)) = &chart.destination {
+                let [u, v] = chart.places[*i].at;
+                tiles.set(id, "_x", u);
+                tiles.set(id, "_y", v);
+            }
+        }
         chart.places.len() + 1
     }
 }
@@ -348,6 +383,41 @@ impl Panel {
 mod tests {
     use super::*;
     use crate::formats::esm::{Worldspace, map::Marker};
+
+    #[test]
+    fn choosing_to_walk_keeps_the_quest_and_the_fast_travel_target_separate() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        chart.goals.push([0.3, 0.6]);
+        chart.pointed = Some(1);
+        app.menu.chart = Some(chart);
+        let before = app.scene.sky.days();
+        let followed = app.followed_quest();
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8));
+        assert!(app.menu.ask.is_none());
+        let chart = app.menu.chart.as_ref().unwrap();
+        assert_eq!(chart.heading(0), "Sans chemin · B");
+        assert_eq!(chart.chosen(0), Some(("B", 8)));
+        assert_eq!(chart.goals, [[0.3, 0.6]]);
+        app.menu.chart.as_mut().unwrap().follow();
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8), "rien de visé");
+        app.menu.chart.as_mut().unwrap().pointed = Some(1);
+        app.menu.ask = Some((8, Default::default()));
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8));
+        app.menu.ask = None;
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, None);
+        assert_eq!(app.menu.chart.as_ref().unwrap().heading(0), "B");
+        assert_eq!(app.scene.sky.days(), before);
+        assert_eq!(app.followed_quest(), followed);
+    }
 
     #[test]
     fn discovery_respects_radius_world_and_enable_state() {
@@ -403,6 +473,7 @@ mod tests {
                 Spot { name: "B".into(), at: [0.5, 0.5234375], form: 8, icon: "" },
             ],
             goals: Vec::new(),
+            destination: None,
             center: None,
             dragging: false,
             pointed: None,
@@ -462,6 +533,7 @@ mod tests {
             angle: 0.,
             places: vec![Spot { name: "A".into(), at: [0.5, 0.5], form: 7, icon: "" }],
             goals: Vec::new(),
+            destination: None,
             center: None,
             dragging: true,
             pointed: None,

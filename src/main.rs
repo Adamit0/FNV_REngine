@@ -2022,10 +2022,7 @@ impl App {
             .then(|| self.scene.contents.world_named(self.scene.here, &self.opts.world.worldspace))
             .flatten();
         let mut landmarks = if let Some(world) = world {
-            let at = match (self.player.mode, &self.renderer) {
-                (Mode::God, Some(r)) => r.camera().position,
-                _ => self.player.feet,
-            };
+            let at = self.map_origin();
             game::hud::Landmarks::nearby(
                 &self.scene.contents, &world, at, &self.hidden, &self.discoveries.visited,
             )
@@ -2033,6 +2030,9 @@ impl App {
             Default::default()
         };
         let mut enemy = self.hud_combat(&mut landmarks);
+        if let Some(at) = self.guide.waypoint {
+            landmarks.walk_from(self.map_origin(), at);
+        }
         if let Some(order) = self.playback.as_ref().and_then(|play| play.victim()) {
             let health = self.scene.machine.health_fraction(order.form);
             enemy = Some(game::hud::Enemy { name: order.name.clone(), health, aimed: true, alpha: 1. });
@@ -2141,6 +2141,9 @@ impl App {
         let mapping = self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.chart.is_none();
         let mapped = (mapping && self.menu.pipboy_view().map()).then(|| self.mapped_world());
         let goals = mapped.as_ref().map_or(Vec::new(), |&(_, world, feet)| self.goals_outside(world, feet));
+        if mapped.is_some() && self.guide.destination.is_some() {
+            self.guide.waypoint = self.walking_target();
+        }
         if self.world_loaded {
             self.menu.moment = (self.scene.machine.date(), self.scene.sky.days());
         }
@@ -2172,6 +2175,9 @@ impl App {
             } else if let Some((world, _, at)) = &mapped {
                 let feet = if self.scene.here == 0 { feet } else { *at };
                 self.menu.chart = self.discoveries.world_map(&self.scene.contents, world, &self.hidden, feet, &goals);
+                if let Some(chart) = &mut self.menu.chart {
+                    chart.guide_to(self.guide.destination, self.guide.waypoint.is_some());
+                }
             }
             if let Some(chart) = self.menu.chart.as_mut() {
                 chart.face(renderer.camera().yaw);
@@ -2354,6 +2360,7 @@ impl App {
     /// Le monde est prêt et le renderer revenu : la partie commence, ou reprend.
     fn enter_world(&mut self, loaded: (Player, Scene), visible: bool) {
         (self.player, self.scene) = loaded;
+        self.guide = Default::default();
         self.scene.machine.set_dismemberment(self.menu.options.display.current.dismemberment);
         self.script_notices = game::hud::Notices::default();
         self.world_loaded = true;

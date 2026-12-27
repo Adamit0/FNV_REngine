@@ -25,6 +25,7 @@ pub struct Landmarks {
     places: [Option<Place>; LIMIT],
     threats: [Option<f32>; LIMIT],
     goals: [Option<f32>; LIMIT],
+    destination: Option<f32>,
 }
 
 impl Landmarks {
@@ -37,6 +38,14 @@ impl Landmarks {
         if let Some(slot) = self.threats.iter_mut().find(|x| x.is_none()) {
             *slot = Some(bearing);
         }
+    }
+
+    /// Le repère personnel garde sa place même en suivant huit objectifs.
+    /// Sur le seuil lui-même, il n'y a pas de direction à indiquer.
+    pub fn walk_from(&mut self, from: [f32; 3], to: [f32; 3]) {
+        let (x, y) = (to[0] - from[0], to[1] - from[1]);
+        self.destination = (x.is_finite() && y.is_finite() && (x != 0. || y != 0.))
+            .then(|| x.atan2(y).to_degrees());
     }
 
     pub fn objective(&mut self, bearing: f32) {
@@ -85,6 +94,7 @@ pub(super) struct Compass {
     unknown: String,
     threats: Vec<TileId>,
     goals: Vec<TileId>,
+    destination: Option<TileId>,
 }
 
 impl Compass {
@@ -116,15 +126,18 @@ impl Compass {
             tiles.set(id, "clips", true);
             Some(id)
         }).collect();
-        let goals = (0..LIMIT).filter_map(|_| {
-            let id = tiles.instantiate(window, "template_compass_icon_quest")?;
-            tiles.set(id, "width", 36.);
+        let mut arrow = |template: &str, width: f32, y: f32| {
+            let id = tiles.instantiate(window, template)?;
+            tiles.set(id, "width", width);
             tiles.set(id, "height", 44.);
-            tiles.set(id, "y", 38.);
+            tiles.set(id, "y", y);
             tiles.set(id, "clips", false);
             Some(id)
-        }).collect();
-        Some(Self { window, icons, unknown, threats, goals })
+        };
+        let goals = (0..LIMIT).filter_map(|_| arrow("template_compass_icon_quest", 36., 38.)).collect();
+        // La flèche de quête recouvre celle du joueur. Élargir la seconde sous la jauge de vie.
+        let destination = arrow("template_compass_icon_player", 64., 30.);
+        Some(Self { window, icons, unknown, threats, goals, destination })
     }
 
     pub(super) fn update(&self, tiles: &mut Tiles, heading: f32, places: &Landmarks) {
@@ -140,13 +153,20 @@ impl Compass {
                 tiles.set(id, "_Heading", x - 9.);
             }
         }
-        for (&id, &goal) in self.goals.iter().zip(&places.goals) {
+        let mut arrow = |id, goal: Option<f32>, tip: f32| {
             tiles.set(id, "visible", goal.is_some());
             if let Some(b) = goal {
                 let delta = (b - heading + 180.).rem_euclid(360.) - 180.;
                 let x = (anchor + delta * strip / 360.).clamp(16., (window - 55.).max(16.));
-                tiles.set(id, "_Heading", x - 11.);
+                tiles.set(id, "_Heading", x - tip);
             }
+        };
+        for (&id, &goal) in self.goals.iter().zip(&places.goals) {
+            arrow(id, goal, 11.);
+        }
+        if let Some(id) = self.destination {
+            // Les deux pointes doivent rester au même cap, même au bord de la bande.
+            arrow(id, places.destination, 11. + (64. - 36.) * (19. / 64.));
         }
         for (&icon, place) in self.icons.iter().zip(&places.places) {
             let x = place.and_then(|p| offset(p.bearing, heading, strip, window, anchor));
@@ -198,6 +218,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_personal_marker_does_not_replace_a_quest_or_point_north_on_arrival() {
+        let mut marks = Landmarks::default();
+        for i in 0..LIMIT {
+            marks.objective(i as f32);
+        }
+        let goals = marks.goals;
+        assert!(goals.iter().all(Option::is_some));
+        marks.walk_from([23., 80., 2.], [45000., 80., 18.]);
+        assert_eq!(marks.destination, Some(90.));
+        assert_eq!(marks.goals, goals);
+        marks.walk_from([3., 2., 1.], [3., 2., 7.]);
+        assert_eq!(marks.destination, None);
+        marks.walk_from([3., 2., 1.], [f32::NAN, 4., 7.]);
+        assert_eq!(marks.destination, None);
     }
 
     #[test]

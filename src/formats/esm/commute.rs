@@ -39,31 +39,31 @@ pub struct Passage {
 }
 
 /// Les sorties par lieu, préparées une fois avec les portes pour les habitants et la boussole.
-/// Le rang dans la liste, par numéro de porte, départage les trajets de même longueur.
+/// Les portes éteintes au départ suivent les autres. Dans chaque groupe, le numéro de
+/// porte départage les trajets de même longueur.
 #[derive(Default)]
 pub struct Passages {
     list: Vec<Passage>,
+    initial: usize,
     exits: HashMap<u32, Vec<usize>>,
 }
 
 impl Passages {
-    fn new(mut list: Vec<Passage>) -> Self {
-        list.sort_by_key(|p| p.door);
+    fn new(mut doors: Vec<(bool, Passage)>) -> Self {
+        doors.sort_by_key(|(disabled, p)| (*disabled, p.door));
+        let initial = doors.partition_point(|(disabled, _)| !*disabled);
+        let list: Vec<_> = doors.into_iter().map(|(_, p)| p).collect();
         let mut exits: HashMap<u32, Vec<usize>> = HashMap::new();
         for (rank, way) in list.iter().enumerate() {
             exits.entry(way.from.place).or_default().push(rank);
         }
-        Self { list, exits }
-    }
-
-    fn from(&self, place: u32) -> impl Iterator<Item = (usize, &Passage)> {
-        self.exits.get(&place).into_iter().flatten().map(|&rank| (rank, &self.list[rank]))
+        Self { list, initial, exits }
     }
 }
 
 impl std::ops::Deref for Passages {
     type Target = [Passage];
-    fn deref(&self) -> &Self::Target { &self.list }
+    fn deref(&self) -> &Self::Target { &self.list[..self.initial] }
 }
 
 /// Le paquet se joue quelque part, et l'on s'y rend. Les autres suivent quelqu'un, fuient ou tirent.
@@ -86,7 +86,7 @@ impl EsmContents {
         let objects = objects.chain(self.interiors.iter().flat_map(|(&place, room)| room.references.iter().map(move |r| (place, r))));
         let actors = self.actor_refs.iter().filter(|r| r.worldspace == main).map(|r| (0, r));
         let people = actors.chain(self.interiors.iter().flat_map(|(&place, room)| room.actors.iter().map(move |r| (place, r))));
-        let doors: Vec<_> = objects.clone().filter(|(_, r)| r.teleport.is_some() && !r.initially_disabled).collect();
+        let doors: Vec<_> = objects.clone().filter(|(_, r)| r.teleport.is_some()).collect();
 
         // Parmi les centaines de milliers de choses posées, seules les destinations
         // des portes et des paquets servent ici. La cible d'une porte à sens unique
@@ -107,6 +107,7 @@ impl EsmContents {
         // dégagé, alors que la porte elle-même est prise dans le mur, hors du plan de marche.
         let landings: HashMap<u32, Standing> = doors
             .iter()
+            .filter(|(_, r)| !r.initially_disabled)
             .filter_map(|(_, r)| {
                 let way = r.teleport?;
                 let place = placed.get(&way.door)?.place;
@@ -119,7 +120,8 @@ impl EsmContents {
                 let way = r.teleport?;
                 let to = Standing { place: placed.get(&way.door)?.place, position: way.position, yaw: way.rotation[2] };
                 let from = landings.get(&r.form_id).copied().unwrap_or(standing(*place, r));
-                (from.place == *place && to.place != *place).then_some(Passage { door: r.form_id, twin: way.door, from, to })
+                let way = Passage { door: r.form_id, twin: way.door, from, to };
+                (from.place == *place && to.place != *place).then_some((r.initially_disabled, way))
             })
             .collect();
         self.passages = Passages::new(passages);
@@ -182,14 +184,34 @@ impl EsmContents {
     /// Les portes à franchir pour aller de `from` jusqu'à ce lieu, au plus court. `goal` départage les
     /// entrées d'un même lieu par ce qui reste à marcher.
     pub fn route(&self, from: Standing, place: u32, goal: Option<[f32; 3]>) -> Option<Vec<Passage>> {
+        self.route_in(&self.passages, from, place, goal, |_| true)
+    }
+
+    /// Une porte peut disparaître en cours de partie. L'écarter avant de
+    /// choisir le trajet permet encore de passer par une autre sortie.
+    pub(crate) fn route_if(
+        &self, from: Standing, place: u32, goal: Option<[f32; 3]>, open: impl Fn(u32) -> bool,
+    ) -> Option<Vec<Passage>> {
+        // Seul le guidage du joueur connaît aussi les portes rallumées en cours de partie.
+        self.route_in(&self.passages.list, from, place, goal, open)
+    }
+
+    fn route_in(
+        &self, ways: &[Passage], from: Standing, place: u32, goal: Option<[f32; 3]>, open: impl Fn(u32) -> bool,
+    ) -> Option<Vec<Passage>> {
         if from.place == place {
             return Some(Vec::new());
         }
         // En unités entières : l'ordre d'un tas ne se fait pas sur des flottants.
         let cost = |a, b| flat(a, b) as u64;
-        let mut best = vec![None; self.passages.len()];
+        let exits = |cell| self.passages.exits.get(&cell).into_iter().flatten()
+            .map_while(|&rank| Some((rank, ways.get(rank)?)));
+        let mut best = vec![None; ways.len()];
         let mut queue = BinaryHeap::new();
-        for (rank, way) in self.passages.from(from.place) {
+        for (rank, way) in exits(from.place) {
+            if !open(way.door) {
+                continue;
+            }
             let spent = cost(from.position, way.from.position);
             best[rank] = Some((spent, None));
             queue.push(Reverse((spent, rank, false)));
@@ -203,14 +225,14 @@ impl EsmContents {
             if best[rank]?.0 < spent {
                 continue;
             }
-            let here = self.passages[rank].to;
+            let here = ways[rank].to;
             if here.place == place {
                 queue.push(Reverse((spent + goal.map_or(0, |goal| cost(here.position, goal)), rank, true)));
                 continue;
             }
-            for (next, way) in self.passages.from(here.place) {
+            for (next, way) in exits(here.place) {
                 let total = spent + cost(here.position, way.from.position);
-                if best[next].is_none_or(|(known, _)| total < known) {
+                if best[next].is_none_or(|(known, _)| total < known) && open(way.door) {
                     best[next] = Some((total, Some(rank)));
                     queue.push(Reverse((total, next, false)));
                 }
@@ -218,7 +240,7 @@ impl EsmContents {
         }
         let mut legs = Vec::new();
         while let Some(rank) = end {
-            legs.push(self.passages[rank]);
+            legs.push(ways[rank]);
             end = best[rank]?.1;
         }
         legs.reverse();
@@ -273,6 +295,36 @@ mod tests {
         assert_eq!(doors(at(0, 0.0), 99, None), None);
         // On se tient sur le seuil, pas dans le mur.
         assert_eq!(esm.passages[0].from, at(0, 5.0));
+    }
+
+    #[test]
+    fn a_hidden_door_changes_the_route_even_beyond_the_first_threshold() {
+        let mut esm = town();
+        esm.plan_commutes(MAIN);
+        let doors = |blocked: u32| {
+            esm.route_if(at(11, 0.), 0, Some([0.; 3]), |door| door != blocked)
+                .map(|legs| legs.iter().map(|l| l.door).collect::<Vec<_>>())
+        };
+        assert_eq!(doors(0), Some(vec![300, 200]));
+        assert_eq!(doors(200), Some(vec![300, 201]));
+        assert_eq!(doors(300), None);
+        // Une arrivée n'a pas besoin d'être une sortie praticable.
+        assert_eq!(doors(100), Some(vec![300, 200]));
+    }
+
+    #[test]
+    fn the_player_can_use_a_reopened_door_without_rerouting_residents() {
+        let mut esm = town();
+        esm.interiors.get_mut(&10).unwrap().references[0].initially_disabled = true;
+        esm.plan_commutes(MAIN);
+        let from = at(11, 0.);
+        let goal = Some([0.; 3]);
+        let exit = |enabled| esm.route_if(from, 0, goal, |id| id != 200 || enabled).unwrap()[1].door;
+        assert_eq!(exit(false), 201);
+        assert_eq!(exit(true), 200);
+        assert_eq!(exit(false), 201);
+        assert_eq!(esm.route(from, 0, goal).unwrap()[1].door, 201);
+        assert!(!esm.passages.iter().any(|p| p.door == 200));
     }
 
     #[test]

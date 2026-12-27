@@ -132,6 +132,19 @@ impl App {
     /// La touche va à la question posée sur la carte, ou choisit un lieu.
     pub(crate) fn voyage_key(&mut self, code: KeyCode) -> bool {
         let Some((_, view)) = self.menu.ask.as_mut() else {
+            let view = self.menu.pipboy_view();
+            if code == KeyCode::KeyR && self.world_loaded && view.map() && view.sub == 1
+                && let Some(chart) = self.menu.chart.as_ref()
+            {
+                let Some((_, form)) = chart.chosen(view.row) else { return true };
+                self.guide.destination = (Some(form) != self.guide.destination).then_some(form);
+                self.guide.waypoint = self.walking_target();
+                if let Some(chart) = &mut self.menu.chart {
+                    chart.guide_to(self.guide.destination, self.guide.waypoint.is_some());
+                }
+                self.audio.play_interface(if self.guide.destination.is_some() { "uimenuok" } else { "uimenucancel" });
+                return true;
+            }
             let confirm = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space);
             return confirm && self.world_loaded && self.menu.chart.is_some() && self.consider_travel();
         };

@@ -30,6 +30,10 @@ pub(crate) struct Goal {
 #[derive(Default)]
 pub(crate) struct Guide {
     pub goals: Vec<Goal>,
+    /// Le lieu choisi sur la carte et la prochaine porte à viser pour s'y rendre.
+    /// Ce choix de la partie en cours ne remplace jamais la quête suivie.
+    pub(crate) destination: Option<u32>,
+    pub(crate) waypoint: Option<[f32; 3]>,
     turn: u8,
     /// Pour quel lieu et quelle quête le calcul a été fait.
     for_: (u32, u32),
@@ -83,8 +87,44 @@ impl App {
         }
         self.scene.machine.chart(&self.discoveries.known);
         self.guide.goals = self.goals_of(quest, residents);
+        self.guide.waypoint = self.walking_target();
         self.guide.for_ = (here, quest);
         self.guide.turn = EVERY;
+    }
+
+    pub(crate) fn map_origin(&self) -> [f32; 3] {
+        match (self.player.mode, &self.renderer) {
+            (crate::game::player::Mode::God, Some(r)) => r.camera().position,
+            _ => self.player.feet,
+        }
+    }
+
+    /// À pied, suivre l'icône du lieu. Son point d'arrivée de voyage rapide
+    /// peut se trouver bien plus loin ou appartenir à un autre lieu.
+    pub(crate) fn walking_target(&self) -> Option<[f32; 3]> {
+        let form = self.guide.destination?;
+        let esm = &self.scene.contents;
+        let marker = esm.markers.iter().find(|m| m.form == form)?;
+        if self.hidden.contains(&form) || !(marker.visible || self.discoveries.known.contains(&form)) {
+            return None;
+        }
+        let place = if esm.interiors.get(&marker.world).is_some_and(|room| room.open) {
+            marker.world
+        } else if esm.worldspace_by_editor_id(&self.opts.world.worldspace)?.form_id == marker.world {
+            0
+        } else {
+            return None;
+        };
+        let [x, y] = marker.position;
+        let goal = [x, y, marker.height];
+        let here = Standing { place: self.scene.here, position: self.map_origin(), yaw: 0. };
+        if place == here.place {
+            return Some(goal);
+        }
+        let legs = esm.route_if(here, place, Some(goal), |door| {
+            !self.hidden.contains(&door) && self.scene.machine.is_present(door)
+        })?;
+        Some(legs.first()?.from.position)
     }
 
     fn goals_of(&mut self, quest: u32, residents: &[(u32, [f32; 3])]) -> Vec<Goal> {
@@ -142,6 +182,82 @@ impl App {
 mod tests {
     use super::*;
     use crate::formats::esm::{Quest, QuestObjective, QuestTarget};
+
+    #[test]
+    fn walking_to_a_revealed_landmark_neither_visits_it_nor_uses_its_arrival() {
+        use crate::formats::esm::{Interior, Worldspace, map::Marker};
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.worldspaces.push(Worldspace {
+            form_id: 1, editor_id: app.opts.world.worldspace.clone(), climate: 0, look: 0, map: None,
+        });
+        let place = Marker {
+            form: 10, world: 1, position: [30000., 20.], height: 7., radius: None, visible: false,
+            open: false, disabled: false, kind: 1, arrival: 50,
+        };
+        data.markers = vec![place, Marker { form: 11, world: 2, visible: true, ..place },
+            Marker { form: 12, world: 3, visible: true, ..place }];
+        data.interiors.insert(2, Interior { open: true, ..Default::default() });
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.post(50, Standing { place: 2, position: [1., 2., 3.], yaw: 0. });
+        app.guide.destination = Some(10);
+        assert!(app.walking_target().is_none());
+        app.discoveries.reveal(&app.scene.contents, 10, false);
+        assert_eq!(app.walking_target(), Some([30000., 20., 7.]));
+        assert!(app.discoveries.visited.is_empty());
+        app.hidden.insert(10);
+        assert!(app.walking_target().is_none());
+        app.guide.destination = Some(12);
+        assert!(app.walking_target().is_none(), "monde absent");
+        app.guide.destination = Some(11);
+        assert!(app.walking_target().is_none(), "aucun passage");
+        app.scene.here = 2;
+        assert_eq!(app.walking_target(), Some([30000., 20., 7.]));
+    }
+
+    #[test]
+    fn walking_out_updates_the_bearing_as_soon_as_each_door_is_crossed() {
+        use crate::formats::esm::{Interior, Reference, Teleport, Worldspace, map::Marker};
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.worldspaces.push(Worldspace {
+            form_id: 1, editor_id: app.opts.world.worldspace.clone(), climate: 0, look: 0, map: None,
+        });
+        // Deux sorties à sens unique. Leur point d'arrivée n'est pas une porte.
+        for (place, form, twin, x) in [(30, 101, 102, 300.), (20, 103, 104, 200.)] {
+            let door = Reference {
+                form_id: form, position: [x, 0., 0.],
+                teleport: Some(Teleport { door: twin, position: [0.; 3], rotation: [0.; 3] }),
+                ..Default::default()
+            };
+            data.interiors.insert(place, Interior { references: vec![door], ..Default::default() });
+        }
+        data.interiors.get_mut(&20).unwrap().references.push(Reference { form_id: 102, ..Default::default() });
+        data.references.push(Reference { form_id: 104, worldspace: 1, ..Default::default() });
+        data.markers.push(Marker {
+            form: 80, world: 1, position: [700., 50.], height: 5., radius: None, visible: true,
+            open: false, disabled: false, kind: 1, arrival: 0,
+        });
+        data.plan_commutes(1);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.guide.destination = Some(80);
+        app.scene.here = 30;
+        app.hidden.insert(103);
+        assert_eq!(app.walking_target(), None);
+        app.hidden.clear();
+        app.update_guide(&[]);
+        assert_eq!(app.guide.waypoint, Some([300., 0., 0.]));
+        app.scene.here = 20;
+        app.update_guide(&[]);
+        assert_eq!(app.guide.waypoint, Some([200., 0., 0.]));
+        app.scene.here = 0;
+        app.update_guide(&[]);
+        assert_eq!(app.guide.waypoint, Some([700., 50., 5.]));
+        app.scene.machine.register_object(103, false);
+        app.scene.here = 30;
+        app.update_guide(&[]);
+        assert_eq!(app.guide.waypoint, None);
+    }
 
     #[test]
     fn the_chosen_quest_wins_until_it_has_nothing_left_to_do() {

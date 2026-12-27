@@ -115,7 +115,16 @@ les sols proches de la hauteur du joueur. Les pièces sans plan de marche garden
 La carte utilise les limites et l'image du monde courant. Les lieux sont révélés par
 les quêtes (`ShowMap`) ou à proximité (rayon `XRDS`, à défaut une demi-cellule). Les parties
 `.reng` conservent les découvertes. Une ancienne partie ou un import `.fos` commence avec
-les lieux visibles du plugin. Pas encore de voyage rapide ni de gain d'XP à la découverte.
+les lieux visibles du plugin. Une découverte peut rapporter de l’expérience.
+
+**À pied.** Sur la carte du monde, désignez un lieu connu et appuyez sur **R**,
+**X** sur Xbox ou **Carré** sur PlayStation. La boussole indique le lieu ou la
+première porte pour le rejoindre. Ce repère reste distinct des objectifs de quête.
+Appuyez à nouveau sur le même lieu pour le retirer. Le chargement d’une partie
+l’efface. Le trajet ne tient pas compte des serrures.
+
+**Voyage rapide.** Validez un lieu avec **Entrée**, **A** ou **Croix**, ou cliquez
+sur son icône. Le jeu demande confirmation ou indique ce qui empêche le départ.
 
 ## Survie
 
