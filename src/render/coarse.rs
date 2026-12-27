@@ -576,6 +576,20 @@ impl Workshop {
         Coarse { ticket, ..Default::default() }
     }
 
+    /// Si le quota n'a pas interrompu le parcours, tous les tickets restants
+    /// sont périmés, quel que soit leur nombre après un changement de qualité.
+    fn finish(&mut self, scanned: bool) {
+        if scanned {
+            self.ready.clear();
+        }
+        // La dernière réponse peut n'avoir fourni aucun niveau plus léger.
+        if self.waiting == 0 && self.ready.is_empty() && let Some(since) = self.since.take() {
+            let [full, light] = std::mem::take(&mut self.tally);
+            let took = since.elapsed().as_secs_f32();
+            println!("[LOD] Modèles allégés en {took:.1} s : {} k triangles, {} k au plus loin.", full / 1000, light / 1000);
+        }
+    }
+
     fn collect(&mut self, wait: bool) {
         let Some((_, inbox)) = &self.line else { return };
         while self.waiting > 0 {
@@ -619,10 +633,10 @@ impl Renderer {
     pub(super) fn slim_down(&mut self, all: bool) {
         self.workshop.collect(all);
         if self.workshop.ready.is_empty() {
+            self.workshop.finish(false);
             return;
         }
         let mut left = if all { usize::MAX } else { PER_FRAME };
-        let whole = self.workshop.ready.len() <= left;
         for group in &mut self.groups {
             if left == 0 {
                 break;
@@ -643,15 +657,7 @@ impl Renderer {
             self.workshop.tally[1] += levels.last().map_or(0, |l| l.indices.len() / 3);
         }
         self.meshes.seal();
-        if whole {
-            // Ce qui reste appartient à des lots partis entre-temps.
-            self.workshop.ready.clear();
-        }
-        if self.workshop.waiting == 0 && self.workshop.ready.is_empty() {
-            let [full, light] = std::mem::take(&mut self.workshop.tally);
-            let took = self.workshop.since.take().map_or(0.0, |since| since.elapsed().as_secs_f32());
-            println!("[LOD] Modèles allégés en {took:.1} s : {} k triangles, {} k au plus loin.", full / 1000, light / 1000);
-        }
+        self.workshop.finish(left > 0);
     }
 
     /// Ce qu'un pixel rendu couvre à une unité de l'œil, à la tolérance [`PIXELS`] près.
@@ -759,6 +765,23 @@ mod tests {
             let [a, b, c] = t.map(|v| vertices[v as usize].position);
             assert!(vec3_cross(minus(b, a), minus(c, a))[2] > 0.0);
         }
+    }
+
+    #[test]
+    fn old_tickets_wait_only_for_a_complete_scan() {
+        let mut shop = Workshop { waiting: 1, tally: [1000, 100], since: Some(Instant::now()), ..Default::default() };
+        for ticket in 1..=PER_FRAME as u32 + 1 {
+            shop.ready.insert(ticket, vec![Level { indices: vec![0, 1, 2], error: 0. }]);
+        }
+        shop.finish(false);
+        assert_eq!(shop.ready.len(), PER_FRAME + 1);
+        shop.finish(true);
+        assert!(shop.ready.is_empty() && shop.since.is_some());
+        // La dernière réponse est vide.
+        shop.waiting = 0;
+        shop.finish(false);
+        assert!(shop.since.is_none());
+        assert_eq!(shop.tally, [0; 2]);
     }
 
     /// Un cube aux arêtes vives : chaque coin y a trois sommets, et l'alléger ne doit pas l'ouvrir.
