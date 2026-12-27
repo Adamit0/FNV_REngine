@@ -394,8 +394,30 @@ impl Player {
             self.feet[2] = altitude;
             footing = true;
         }
+        // Une chute garde une partie de sa vitesse sous l'eau. Comme à pied,
+        // intercaler des contacts avant de passer de l'autre côté d'une dalle.
+        let goal = self.feet;
+        let mut delta = [0, 1, 2].map(|k| goal[k] - before[k]);
+        // Le rattrapage d'un sol plus haut ne traverse pas le décor enfoui.
+        if footing && delta[2] > 0. {
+            delta[2] = 0.;
+        }
+        const STRIDE: f32 = BODY_RADIUS - 1.;
+        let distance2 = delta.iter().map(|d| d * d).sum::<f32>();
+        if distance2 >= STRIDE * STRIDE && solid.body_count() != 0 {
+            let steps = 1 + (distance2.sqrt() / STRIDE).min(63.) as u32;
+            for left in (1..steps).rev() {
+                // Seule la correction déplace la destination, sans cumuler les arrondis.
+                let t = left as f32 / steps as f32;
+                let at = [0, 1, 2].map(|k| self.feet[k] - delta[k] * t);
+                let held = solid.resolve(at, BODY_RADIUS, BODY_HEIGHT);
+                for k in 0..3 {
+                    self.feet[k] += held.position[k] - at[k];
+                }
+            }
+        }
         let contact = solid.resolve(self.feet, BODY_RADIUS, BODY_HEIGHT);
-        let pushed = (contact.position[0] - self.feet[0]).hypot(contact.position[1] - self.feet[1]);
+        let pushed = (contact.position[0] - goal[0]).hypot(contact.position[1] - goal[1]);
         self.feet = contact.position;
         footing |= contact.grounded;
         if footing {
@@ -671,6 +693,35 @@ mod tests {
         for _ in 0..(seconds / DT) as usize {
             player.step(Ground::Terrain(0.0), &CollisionWorld::default(), 0.0, input, movement, DT);
         }
+    }
+
+    #[test]
+    fn diving_onto_a_thin_floor_stops_above_either_side() {
+        for face in [[0, 1, 2], [0, 2, 1]] {
+            let (mut player, movement, mut solid) = walker(3.);
+            let v = [[-128., -128., 0.], [0., 128., 0.], [128., -128., 0.]];
+            let shape = solid.add_shape(&v, &[face]).unwrap();
+            solid.place(shape, [0.; 3], IDENTITY, 1.);
+            player.vertical_speed = -1200.;
+            let input = Input { water: Some(128.), ..Input::default() };
+            player.step(Ground::Solid, &solid, 0., input, &movement, 0.1);
+            assert!(player.swimming && player.feet[2].abs() < 0.01);
+            assert_eq!(player.drift[2], 0.);
+        }
+    }
+
+    #[test]
+    fn swimming_up_a_bank_ignores_a_buried_wall() {
+        let (mut player, movement, mut solid) = walker(0.);
+        let wall = [[20., -256., 23.75], [20., 256., 23.75], [20., 0., -256.]];
+        let id = solid.add_shape(&wall, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        player.swimming = true;
+        let speed = movement.run * SWIM_PACE * SWIM_HASTE;
+        player.drift[0] = speed;
+        let input = Input { water: Some(300.), forward: 1., sprint: true, ..Input::default() };
+        player.step(Ground::Terrain(24.), &solid, 0., input, &movement, 0.1);
+        assert_eq!(player.feet, [speed * 0.1, 0., 24.]);
     }
 
     #[test]
