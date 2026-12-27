@@ -293,7 +293,7 @@ impl NameScreen {
 pub(super) fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize)> {
     let Some(list) = list else { return Vec::new() };
     hot.iter()
-        .filter_map(|spot| Some((spot.rect, list.items.iter().position(|&item| item == spot.tile)?)))
+        .filter_map(|spot| Some((spot.visible_rect()?, list.items.iter().position(|&item| item == spot.tile)?)))
         .collect()
 }
 
@@ -301,6 +301,30 @@ pub(super) fn hot_rows(list: Option<&List>, hot: &[HotSpot]) -> Vec<(Rect, usize
 mod tests {
     use super::*;
     use crate::formats::esm::{self, EsmContents, MessageBox};
+
+    #[test]
+    fn only_the_drawn_part_of_a_list_row_can_be_chosen() {
+        use crate::{game::tile::{Library, Placement}, render::ui::DrawList};
+        let mut library = Library::default();
+        library.add_file("list.xml", br#"<menu name="items">
+            <rect name="box"><width>80</width><height>42</height><clipwindow>&true;</clipwindow></rect>
+            <template name="line"><hotrect name="slot">
+                <target>&true;</target><clips>&true;</clips><width>80</width>
+                <y><copy src="me()" trait="_y"/></y>
+            </hotrect></template>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let root = tiles.load_menu("list.xml").unwrap();
+        let mut list = List::new(&tiles, tiles.find(root, "box").unwrap(), "line");
+        list.fill(&mut tiles, &[Row::new("A"), Row::new("B"), Row::new("C")], 0);
+        let hot = tiles.draw(root, &mut DrawList::default(), &Default::default(), Placement::default());
+        let hits = hot_rows(Some(&list), &hot);
+        let hit = |y| hits.iter().find(|(r, _)| r.contains([5., y])).map(|&(_, i)| i);
+        assert_eq!(hit(15.), Some(0));
+        assert_eq!(hit(35.), Some(1));
+        assert_eq!(hit(50.), None); // partie masquée de la deuxième ligne
+        assert_eq!(hit(75.), None); // troisième ligne masquée
+    }
 
     #[test]
     fn controls_use_local_key_names_even_when_adjacent() {
