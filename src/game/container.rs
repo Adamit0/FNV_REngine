@@ -392,7 +392,12 @@ impl Quantity {
     ) -> Vec<(Rect, usize)> {
         tiles.set(self.meter, "user0", held.max(1));
         tiles.set(self.meter, "user2", amount);
-        let hot = tiles.draw(self.root, list, colors, Placement::default());
+        // Le XML centre la boîte mais garde ses marges fixes. En portrait, réduire
+        // le dessin et les zones cliquables ensemble, autour du centre de la fenêtre.
+        let screen = tiles.screen();
+        let scale = (screen.width / screen.height).min(1.0);
+        let origin = [screen.width, screen.height].map(|size| size * (1.0 - scale) * 0.5);
+        let hot = tiles.draw(self.root, list, colors, Placement { origin, scale, alpha: 1.0 });
         let code = |tile| self.buttons.iter().find(|&&(button, _)| button == tile).map(|&(_, code)| code);
         hot.iter().filter_map(|spot| Some((spot.rect, code(spot.tile)?))).collect()
     }
@@ -430,6 +435,26 @@ mod tests {
         x.confirm();
         assert_eq!(x.click(ACCEPT), Wish::Take { item: 2, count: 30 });
         assert_eq!(x.back(), Wish::Close);
+    }
+
+    #[test]
+    fn quantity_buttons_stay_reachable_in_portrait() {
+        use crate::game::tile::{Library, ScreenInfo};
+        let mut data = Library::default();
+        data.add_file("quantity_menu.xml", br#"<menu name="quantity">
+            <rect name="qm_amountmeter"/><rect name="qm_decreasearrow"/><rect name="qm_increasearrow"/>
+            <rect name="qm_cancelbutton"/><hotrect name="qm_okbutton">
+                <x><copy src="screen()" trait="width"/><div>2</div><add>256</add></x>
+                <y>500</y><width>50</width><height>50</height><target>&true;</target>
+            </hotrect>
+        </menu>"#);
+        let mut t = Tiles::new(data);
+        let q = Quantity::build(&mut t).unwrap();
+        for (width, expected) in [(480., Rect::new(368., 490., 25., 25.)), (1280., Rect::new(896., 500., 50., 50.))] {
+            t.set_screen(ScreenInfo { width, ..Default::default() });
+            let hits = q.draw(&mut t, &mut DrawList::default(), &Default::default(), 5, 5);
+            assert_eq!(hits, [(expected, ACCEPT)]);
+        }
     }
 
     #[test]
