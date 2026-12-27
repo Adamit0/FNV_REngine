@@ -178,7 +178,7 @@ impl Screen {
             .filter_map(|spot| {
                 let row = self.rows.items.iter().position(|&row| row == spot.tile);
                 let button = [(self.act, DO), (self.exit, EXIT)].into_iter().find(|(tile, _)| *tile == spot.tile);
-                Some((spot.rect, row.or(button.map(|(_, code)| code))?))
+                Some((spot.visible_rect()?, row.or(button.map(|(_, code)| code))?))
             })
             .collect()
     }
@@ -263,6 +263,40 @@ mod tests {
 
     fn entry(form: u32, state: f32, cost: i32) -> Entry {
         Entry { form, name: format!("Objet {form}"), state, fixed: 1.0, figure: [8.0, 12.0], worn: form == 1, cost }
+    }
+
+    #[test]
+    fn clipped_repair_rows_cannot_consume_a_spare_or_caps() {
+        let mut library = crate::game::tile::Library::default();
+        library.add_file("repair_menu.xml", br#"<menu name="Test">
+            <template name="part"><hotrect name="piece">
+                <target>&true;</target><clips>&true;</clips><width>100</width>
+                <_verticalspacing>9</_verticalspacing><y><copy src="me()" trait="_y"/></y>
+            </hotrect></template>
+            <rect name="r_repairlist"><clipwindow>&true;</clipwindow><width>100</width><height>60</height></rect>
+            <rect name="r_itemicon"/><rect name="r_repairbutton"/>
+            <rect name="r_brokenitemhealth"/><rect name="r_brokenitemstat"/>
+            <rect name="r_fixeditemhealth"/><rect name="r_fixeditemstat"/>
+            <rect name="r_healthimprovementtext"/><rect name="r_statimprovementtext"/>
+            <hotrect name="r_exit"><target>&true;</target><x>70</x><y>60</y><width>30</width><height>20</height></hotrect>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let mut screen = Screen::build(&mut tiles, "repair_menu.xml", "r", "part", ["meter", "marker"], "exit").unwrap();
+        for merchant in [0, 7] {
+            let mut m = Mending::new(merchant, 9, String::new());
+            m.caps = 100;
+            m.fill(vec![entry(1, 0.3, 10), entry(2, 0.4, 20), entry(3, 0.5, 30)]);
+            let mut list = DrawList::default();
+            let hits = screen.draw(&mut tiles, &mut list, &Default::default(), &EsmContents::default(), &m, Placement::default());
+            let hit = |x, y| hits.iter().find(|(rect, _)| rect.contains([x, y])).map(|(_, i)| *i);
+            assert_eq!(hit(50., 20.), Some(0));
+            assert_eq!(hit(50., 70.), None);
+            assert_eq!(hit(50., 90.), None);
+            assert_eq!(m.click(hit(80., 70.).unwrap()), Wish::Close);
+            assert_eq!(m.chosen().unwrap().form, 1);
+            assert_eq!(m.click(hit(50., 50.).unwrap()), Wish::Mend);
+            assert_eq!(m.chosen().unwrap().form, 2);
+        }
     }
 
     #[test]
