@@ -102,9 +102,8 @@ impl Notes {
         }
     }
 
-    pub(super) fn script(&mut self, form: u32, source: &str) {
-        for line in source.lines() {
-            let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+    pub(super) fn script(&mut self, form: u32, lines: &[&str]) {
+        for &line in lines {
             for word in line.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | '(' | ')')) {
                 let (on, verb) = word.rsplit_once('.').unwrap_or(("", word));
                 if !matches!(verb, "enable" | "disable" | "markfordelete" | "moveto" | "setpos" | "setangle" | "rotate") {
@@ -176,12 +175,15 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::esm::script_lines;
 
     #[test]
     fn a_script_says_whom_it_shows_and_hides() {
         let mut notes = Notes::default();
-        notes.script(1, "begin onactivate\n  if (GateRef.Disable) ; Autre.Enable\n  disable\nend");
-        notes.script(2, "set enabled to 1\nMarkerREF.enable\nCampREF.MarkForDelete");
+        let mut text = "begin onactivate\n  if (GateRef.Disable) ; Autre.Enable\n  disable\nend".to_owned();
+        notes.script(1, &script_lines(&mut text));
+        let mut text = "set enabled to 1\nMarkerREF.enable\nCampREF.MarkForDelete".to_owned();
+        notes.script(2, &script_lines(&mut text));
         assert_eq!(notes.named, ["gateref", "markerref", "campref"].map(String::from).into());
         assert_eq!((notes.own, notes.relays), ([1].into(), [1, 2].into()));
     }

@@ -34,9 +34,8 @@ pub(crate) struct Call {
 }
 
 /// Relève les `PlaceAtMe` d'une source.
-pub(super) fn note(owner: u32, source: &str, calls: &mut Vec<Call>) {
-    for line in source.lines() {
-        let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+pub(super) fn note(owner: u32, lines: &[&str], calls: &mut Vec<Call>) {
+    for &line in lines {
         if !line.contains("atme") {
             continue;
         }
@@ -216,11 +215,13 @@ impl EsmContents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::esm::script_lines;
 
     #[test]
     fn the_calls_of_a_script_are_read_whoever_makes_them() {
         let mut calls = Vec::new();
-        note(7, "set Trooper to (LinkedRef.PlaceAtMe VHDTrooper) ; X.PlaceAtMe Y\nPlaceAtMe Nymph 3, 1 0\nif x\nM1.placeleveledactoratme Lvl 2", &mut calls);
+        let mut text = "set Trooper to (LinkedRef.PlaceAtMe VHDTrooper) ; X.PlaceAtMe Y\nPlaceAtMe Nymph 3, 1 0\nif x\nM1.placeleveledactoratme Lvl 2".to_owned();
+        note(7, &script_lines(&mut text), &mut calls);
         let call = |marker: &str, base: &str, count| Call { owner: 7, marker: marker.into(), base: base.into(), count };
         assert_eq!(calls, [call("linkedref", "vhdtrooper", 1), call("", "nymph", 3), call("m1", "lvl", 2)]);
     }
