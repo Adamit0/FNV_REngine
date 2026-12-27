@@ -124,8 +124,14 @@ impl App {
             Context::Casino
         } else if self.choice.is_some() || self.levelup.is_some() || self.mirror.is_some() || self.vigor.is_some() {
             Context::Creation
+        } else if self.menu.barter.as_ref().is_some_and(|b| b.choosing_quantity())
+            || self.menu.exchange.as_ref().is_some_and(|e| e.choosing_quantity())
+        {
+            Context::TradeAmount
         } else if self.menu.barter.is_some() || self.menu.exchange.is_some() {
             Context::Trade
+        } else if self.menu.screen == Screen::Playing && self.menu.bench.as_ref().is_some_and(|b| b.choosing_quantity()) {
+            Context::RecipeAmount
         } else if self.menu.screen != Screen::Playing || self.talk_menu_open() || !self.world_loaded {
             Context::Menu
         } else if self.in_control() {

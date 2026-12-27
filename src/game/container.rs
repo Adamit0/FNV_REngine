@@ -116,6 +116,10 @@ impl Exchange {
         self.sides[1].is_empty()
     }
 
+    pub(crate) fn choosing_quantity(&self) -> bool {
+        self.amount.is_some()
+    }
+
     /// Haut et bas : la ligne, ou la quantité par dizaines.
     pub fn step(&mut self, delta: i32) {
         if self.amount.is_some() {

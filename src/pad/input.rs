@@ -38,6 +38,9 @@ pub(super) enum Context {
     Name,
     Creation,
     Trade,
+    // La répétition d'une direction dans la liste ne doit pas modifier la quantité.
+    TradeAmount,
+    RecipeAmount,
     Casino,
     Pipboy,
     Options,
@@ -120,7 +123,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Lock => &[(B | START, Escape), (X, KeyF)],
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
         Creation => &[(START | RB, Tab), (B, Escape), (A, Enter), (X, KeyR), (LB, Backspace)],
-        Trade => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
+        Trade | TradeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
         // Les six boutons que nomment les menus du casino.
         Casino => &[(A, KeyF), (Y, KeyW), (RT, KeyE), (LT, KeyQ), (X, KeyS), (B, KeyR), (START, Escape)],
         Pipboy => &[
@@ -135,7 +138,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, Home),
         ],
         Options => &[(B | START, Escape), (A, Enter), (X, KeyR)],
-        Menu => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
+        Menu | RecipeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
     };
     bindings.iter().find_map(|&(mask, key)| (pressed & mask != 0).then_some(key))
 }
@@ -472,6 +475,79 @@ mod tests {
         assert_eq!(step(&mut input, World, RIGHT | A, 0).key, None);
         assert_eq!(step(&mut input, World, B, 0).key, Some(Tab));
         assert_eq!(step(&mut input, Pipboy, B, 0).key, None);
+    }
+
+    #[test]
+    fn holding_up_on_a_recipe_does_not_make_ten_extra_items() {
+        use crate::formats::esm::{EsmContents, recipes::Recipe};
+        use crate::game::craft::Bench;
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.recipes.insert(100, Recipe { needs: vec![(1, 1)], yields: vec![(2, 1)], ..Default::default() });
+        data.recipes.insert(101, Recipe::default());
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.give(1, 30);
+        app.menu.go_to(crate::Screen::Playing);
+        app.world_loaded = true;
+        let mut bench = Bench::new(&app.scene.contents, 0, &[100, 101]);
+        bench.refresh(&app.scene.contents, [(1, 30)].into(), [0; 13]);
+        app.menu.bench = Some(bench);
+        // Revenir à la première recette et garder Haut pendant que la quantité s'ouvre.
+        let mut input = Input::default();
+        for buttons in [0, DOWN, UP, UP | A].into_iter().chain([UP; 8]).chain([0, A]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.bench_key(key));
+            }
+        }
+        let bag = &app.scene.machine.player().inventory;
+        assert_eq!(bag.get(&1), Some(&29));
+        assert_eq!(bag.get(&2), Some(&1));
+    }
+
+    fn stack_menu() -> crate::App {
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = crate::formats::esm::EsmContents::default();
+        data.names.insert(1, "Assiette".into());
+        data.names.insert(2, "Cartouche".into());
+        app.scene.contents = std::sync::Arc::new(data);
+        app.menu.go_to(crate::Screen::Playing);
+        app.world_loaded = true;
+        app
+    }
+
+    fn select_stack(app: &mut crate::App) {
+        // Descendre sur la pile et garder Bas pendant que le choix de quantité s'ouvre.
+        let mut input = Input::default();
+        for buttons in [0, DOWN, DOWN | A].into_iter().chain([DOWN; 8]).chain([0, A]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.exchange_key(key) || app.barter_key(key));
+            }
+        }
+    }
+
+    #[test]
+    fn holding_down_in_a_container_does_not_leave_ten_items_behind() {
+        let mut app = stack_menu();
+        let mut chest = crate::game::container::Exchange::new(9, String::new(), vec![(1, 1), (2, 30)], None);
+        let stock = app.scene.machine.content(chest.form, &chest.stock);
+        chest.refresh(&app.scene.contents, std::iter::empty(), stock, &|_, _| None);
+        app.menu.exchange = Some(chest);
+        select_stack(&mut app);
+        assert_eq!(app.scene.machine.player().inventory.get(&2), Some(&30));
+    }
+
+    #[test]
+    fn holding_down_at_a_merchant_does_not_reduce_the_offer() {
+        use crate::game::barter::{Barter, Rates};
+        let mut app = stack_menu();
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![(1, 1), (2, 30)], String::new(), 0, rates);
+        let stock = app.scene.machine.content(shop.chest, &shop.stock);
+        shop.refresh(&app.scene.contents, &Default::default(), stock, &[], 0xF, &|_, _| None);
+        app.menu.barter = Some(shop);
+        select_stack(&mut app);
+        assert_eq!(app.menu.barter.as_ref().unwrap().deal.get(&2), Some(&30));
+        assert!(!app.scene.machine.player().inventory.contains_key(&2));
     }
 
     #[test]
