@@ -120,7 +120,7 @@ impl Solid {
                 && let Some(height) = ground.height_at(point[0], point[1])
                 && point[2] < height
             {
-                out.push(Touch { point, normal: ground_normal(ground, point), depth: height - point[2] });
+                out.push(Touch { point, normal: ground_normal(ground, point, height), depth: height - point[2] });
             }
             // Puis le décor solide : planchers, tables, rochers — tout ce qui passe au-dessus.
             let mut best: Option<Touch> = None;
