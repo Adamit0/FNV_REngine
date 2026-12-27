@@ -4125,6 +4125,21 @@ impl App {
         }
     }
 
+    fn toggle_stroll(&mut self) {
+        const ON: &str = "Marche lente activée.";
+        const OFF: &str = "Marche lente désactivée.";
+        self.strolling = !self.strolling;
+        // Éviter de masquer une annonce en cours, même si on change deux fois d'allure.
+        if self.notice.as_ref().is_some_and(|(text, since)| {
+            since.elapsed().as_secs() < 4 && text != ON && text != OFF
+        }) {
+            return;
+        }
+        let text = if self.strolling { ON } else { OFF };
+        self.notice_mood = game::hud::Mood::Neutral;
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
         if self.menu.vats.is_some() {
@@ -4291,7 +4306,7 @@ impl App {
             KeyCode::ControlLeft if self.in_control() => self.toggle_sneaking(),
             // T comme dans le jeu : laisser passer des heures.
             KeyCode::KeyT if self.in_control() => self.open_rest(0, false),
-            KeyCode::CapsLock => self.strolling = !self.strolling,
+            KeyCode::CapsLock => self.toggle_stroll(),
             KeyCode::F2 => self.screenshot(),
             _ => {}
         }
@@ -5552,6 +5567,23 @@ mod opening_tests {
         app.scan_stations();
         assert_eq!(app.menu.stations, [42]);
         assert!(app.menu.radio.tuned.is_none(), "ne pas rallumer le poste à la place du joueur");
+    }
+
+    #[test]
+    fn changing_pace_preserves_a_recent_message_and_its_mood() {
+        let mut app = App::new(Options::default());
+        app.notice = Some(("Ramassé".into(), Instant::now()));
+        app.notice_mood = game::hud::Mood::Happy;
+        app.toggle_stroll();
+        assert!(app.strolling);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Ramassé");
+        assert_eq!(app.notice_mood, game::hud::Mood::Happy);
+        app.notice = None;
+        app.toggle_stroll();
+        assert_eq!(app.notice.as_ref().unwrap().0, "Marche lente désactivée.");
+        app.toggle_stroll();
+        assert_eq!(app.notice.as_ref().unwrap().0, "Marche lente activée.");
+        assert_eq!(app.notice_mood, game::hud::Mood::Neutral);
     }
 
     #[test]

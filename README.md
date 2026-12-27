@@ -57,6 +57,7 @@ ou en visant. Les menus gardent les mêmes boutons pour tous les profils.
 | Action | Xbox | PlayStation |
 | --- | --- | --- |
 | Marcher et regarder | Sticks gauche et droit | Sticks gauche et droit |
+| Activer ou quitter la marche lente (Verr. Maj) | Maintenir Bas seul 0,5 s sur la croix | Maintenir Bas seul 0,5 s sur la croix |
 | Interagir ou valider | A | Croix |
 | Pip-Boy ou retour | B | Rond |
 | Dégainer ou recharger | X | Carré |

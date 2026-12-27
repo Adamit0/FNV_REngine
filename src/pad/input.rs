@@ -66,6 +66,7 @@ pub(super) struct Input {
     wait: [bool; 2],
     direction: Option<KeyCode>,
     delay: f32,
+    walk_hold: f32,
     pin: bool,
     mapping: (Layout, bool),
     aiming: bool,
@@ -270,6 +271,18 @@ impl Input {
                     } else {
                         frame.aim = held & LT != 0;
                     }
+                    // Bas seul pendant une demi-seconde. Une diagonale annule
+                    // le geste jusqu'au prochain appui, comme un changement de menu.
+                    if held != DOWN || self.blocked != 0 {
+                        self.walk_hold = 0.;
+                    } else if pressed == DOWN {
+                        self.walk_hold = 0.5;
+                    } else if self.walk_hold > 0. {
+                        self.walk_hold -= dt;
+                        if self.walk_hold <= 0. {
+                            frame.key = Some(KeyCode::CapsLock);
+                        }
+                    }
                     if pad.layout == Layout::Fallout4 {
                         // Un clic lance la course. Lâcher le stick ou viser l'arrête.
                         self.sprinting ^= pressed & LB != 0;
@@ -423,6 +436,41 @@ mod tests {
         assert!(stick(5000, 0, 0.15)[0] < 0.005);
         let [x, y] = stick(32767, -32767, 0.15);
         assert!((x - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && x == -y);
+    }
+
+    #[test]
+    fn only_a_deliberate_hold_of_dpad_down_toggles_slow_walking() {
+        for layout in Layout::ALL {
+            let pad = Gamepad { layout, ..Default::default() };
+            let mut input = Input::default();
+            let mut read = |context, buttons| input.step(Sample { buttons, ..Default::default() }, context, pad, 1. / 16.).key;
+
+            read(Menu, 0);
+            assert_eq!(read(Menu, DOWN), Some(ArrowDown));
+            for _ in 0..16 {
+                assert_eq!(read(World, DOWN), None, "Bas déjà tenu à la reprise");
+            }
+            for other in [LEFT, RIGHT, UP, A] {
+                read(World, 0);
+                for _ in 0..4 {
+                    assert_eq!(read(World, DOWN), None);
+                }
+                assert_eq!(read(World, DOWN | other), (other == A).then_some(KeyE));
+                for _ in 0..16 {
+                    assert_eq!(read(World, DOWN), None, "maintien interrompu");
+                }
+            }
+            for _ in 0..2 {
+                read(World, 0);
+                for _ in 0..8 {
+                    assert_eq!(read(World, DOWN), None);
+                }
+                assert_eq!(read(World, DOWN), Some(CapsLock));
+                for _ in 0..16 {
+                    assert_eq!(read(World, DOWN), None, "une seule bascule par appui");
+                }
+            }
+        }
     }
 
     #[test]
