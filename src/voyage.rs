@@ -366,6 +366,7 @@ impl App {
     /// Referme l'écran : le temps demandé est passé, ou le joueur y renonce.
     fn wake_up(&mut self) {
         let Some(rest) = self.menu.rest.take() else { return };
+        self.release_movement();
         if rest.spent > 0 {
             if rest.asleep {
                 self.scene.machine.rested();

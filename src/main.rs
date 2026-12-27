@@ -2308,8 +2308,16 @@ impl App {
         self.start_loading();
     }
 
+    /// Espace et les touches de direction servent aussi dans les menus.
+    /// Attendre un nouvel appui avant de déplacer le joueur.
+    fn release_movement(&mut self) {
+        use KeyCode::*;
+        self.pressed.retain(|key| !matches!(key, Space | KeyW | KeyS | KeyA | KeyD | ShiftLeft | ControlLeft));
+    }
+
     /// Revient au jeu : plus de menu, et la souris repart à la visée.
     fn enter_game(&mut self) {
+        self.release_movement();
         self.menu.go_to(Screen::Playing);
         self.set_mouse_capture(true);
     }
@@ -5612,6 +5620,40 @@ mod opening_tests {
         data.references.push(door(40, 81, 4.));
         assert_eq!(arrival_inside(&data, 1).map(|t| t.position), Some([4., 2., 3.]));
         assert!(arrival_inside(&data, 9).is_none());
+    }
+
+    #[test]
+    fn menu_keys_cannot_jump_or_walk_on_returning_to_the_world() {
+        let mut app = App::new(Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(Screen::Pause);
+        app.pressed.extend([KeyCode::Space, KeyCode::KeyF]);
+        assert_eq!(app.menu.activate(&app.game_data), game::menu::Action::Resume);
+        app.enter_game();
+        assert!(!app.pressed.contains(&KeyCode::Space));
+        assert!(app.pressed.contains(&KeyCode::KeyF));
+
+        app.menu.go_to(Screen::Pipboy);
+        app.pressed.extend([KeyCode::KeyW, KeyCode::KeyD, KeyCode::ShiftLeft, KeyCode::ControlLeft]);
+        app.enter_game();
+        assert_eq!(app.axis(KeyCode::KeyW, KeyCode::KeyS), 0.);
+        assert_eq!(app.axis(KeyCode::KeyD, KeyCode::KeyA), 0.);
+        assert_eq!(app.pressed.len(), 1);
+        assert!(app.pressed.contains(&KeyCode::KeyF));
+    }
+
+    #[test]
+    fn cancelling_the_wait_panel_does_not_strafe() {
+        let mut app = App::new(Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(Screen::Playing);
+        app.menu.rest = Some(game::rest::Rest::new(0, false));
+        app.pressed.insert(KeyCode::KeyD);
+        assert!(app.rest_key(KeyCode::KeyD));
+        assert_eq!(app.menu.rest.as_ref().unwrap().hours, 2);
+        assert!(app.rest_key(KeyCode::Escape));
+        assert!(app.menu.rest.is_none());
+        assert_eq!(app.axis(KeyCode::KeyD, KeyCode::KeyA), 0.);
     }
 
     #[test]
