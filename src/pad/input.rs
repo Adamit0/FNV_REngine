@@ -504,6 +504,31 @@ mod tests {
     }
 
     #[test]
+    fn top_button_reads_a_recording_but_keeps_drop_and_trials() {
+        use crate::formats::esm::{EsmContents, Note};
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.notes.insert(1, Note::Recording { topic: 2, speaker: 3 });
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.learn_note(1);
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        let y = action(Pipboy, Y).unwrap();
+        app.menu.next_pipboy_tab(1);
+        assert_eq!(app.pad_note_key(y), Delete);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(crate::game::pipboy::NOTES);
+        assert_eq!(app.pad_note_key(y), Space);
+        assert_eq!(app.pad_note_key(action(Pipboy, A).unwrap()), Enter);
+        assert_eq!(app.pad_note_key(action(Pipboy, X).unwrap()), KeyR);
+        app.menu.ask = Some((1, Default::default()));
+        assert_eq!(app.pad_note_key(y), Delete);
+        app.menu.ask = None;
+        assert!(app.menu.toggle_trials());
+        assert_eq!(app.pad_note_key(y), Delete);
+    }
+
+    #[test]
     fn the_same_buttons_reach_existing_actions_in_each_menu() {
         for (context, button, key) in [
             (World, A, KeyE),

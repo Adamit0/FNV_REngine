@@ -107,6 +107,16 @@ impl Pad {
 }
 
 impl App {
+    fn pad_note_key(&self, key: KeyCode) -> KeyCode {
+        // Y ou triangle affiche la transcription. Ne jamais valider une boîte par Espace.
+        if key == KeyCode::Delete && self.menu.ask.is_none() && self.menu.mending.is_none()
+            && self.menu.dropping.is_none() && self.selected_note().is_some()
+        {
+            return KeyCode::Space;
+        }
+        key
+    }
+
     fn pad_context(&self) -> Context {
         if self.menu.options.active() {
             Context::Options
@@ -176,6 +186,7 @@ impl App {
             }
         }
         if let Some(key) = frame.key {
+            let key = self.pad_note_key(key);
             match context {
                 Context::Name if key == KeyCode::Enter => self.name_key(key, None, false),
                 Context::Name => {
