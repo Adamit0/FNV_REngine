@@ -154,6 +154,9 @@ impl App {
             return;
         }
         let Some((sample, name)) = self.pad.read() else {
+            if let Some(view) = self.menu.vats.as_mut() {
+                view.button_hints(None);
+            }
             self.menu.options.pad_name = match self.pad.driver.get() {
                 Some(None) => Some("Sans SDL2"),
                 _ => None,
@@ -208,6 +211,10 @@ impl App {
                     self.key_pressed(key, event_loop);
                 }
                 _ => self.key_pressed(key, event_loop),
+            }
+            // Le bouton qui ouvre le V.A.T.S. vient de créer la vue.
+            if let Some(view) = self.menu.vats.as_mut() {
+                view.button_hints(Some(name));
             }
             if self.loading.is_some() || event_loop.exiting() || self.pad_context() != context {
                 if was_firing && !self.mouse_fire {

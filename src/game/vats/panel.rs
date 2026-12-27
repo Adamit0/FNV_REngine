@@ -1,13 +1,14 @@
 //! Le menu fourni par l'installation. Les traits du modèle body_part_percent
 //! choisissent eux-mêmes les textures, les polices et la géométrie des repères.
 
-use super::{Action, Rect, Selection, Target};
+use super::{Action, Buttons, Rect, Selection, Target};
 use crate::formats::esm::EsmContents;
 use crate::game::hud::{Enemy, Hud, HudState};
 use crate::game::tile::{Placement, ScreenInfo, SystemColors, TileId, Tiles};
 use crate::render::ui::DrawList;
 
 pub struct Panel {
+    hints: Hints,
     hud: Hud,
     branch: TileId,
     controls: [(TileId, Action); 4],
@@ -30,6 +31,45 @@ fn shortcut(label: &str) -> String {
     }
 }
 
+// Les raccourcis du clavier viennent des fichiers installés. Les garder
+// par écran pour retrouver aussi les libellés localisés ou modifiés.
+struct Hints {
+    pc: [Option<(TileId, String)>; 2],
+    shown: Buttons,
+}
+
+impl Hints {
+    fn new(t: &mut Tiles, back: TileId, accept: TileId) -> Self {
+        let pc = [back, accept].map(|button| {
+            let crate::game::tile::Value::Str(raw) = t.get(button, "_PCButtonText") else { return None };
+            if raw.trim().is_empty() {
+                return None;
+            }
+            let label = shortcut(&raw);
+            t.set(button, "_PCButtonText", label.as_str());
+            Some((button, label))
+        });
+        Self { pc, shown: Buttons::Keyboard }
+    }
+
+    fn show(&mut self, t: &mut Tiles, buttons: Buttons) {
+        if self.shown == buttons {
+            return;
+        }
+        let labels = match buttons {
+            Buttons::Keyboard => None,
+            Buttons::Xbox => Some(["(B)", "(X)"]),
+            Buttons::PlayStation => Some(["(Rond)", "(Carré)"]),
+        };
+        for (i, hint) in self.pc.iter().enumerate() {
+            if let Some((id, pc)) = hint {
+                t.set(*id, "_PCButtonText", labels.map_or(pc.as_str(), |pair| pair[i]));
+            }
+        }
+        self.shown = buttons;
+    }
+}
+
 impl Panel {
     pub fn build(t: &mut Tiles, data: &EsmContents) -> Option<Self> {
         let root = t.load_menu("vats_menu.xml")?;
@@ -43,11 +83,7 @@ impl Panel {
         }
         let back = t.find(root, "return_button")?;
         let accept = t.find(root, "accept_button")?;
-        for button in [back, accept] {
-            if let crate::game::tile::Value::Str(hint) = t.get(button, "_PCButtonText") {
-                t.set(button, "_PCButtonText", shortcut(&hint));
-            }
-        }
+        let hints = Hints::new(t, back, accept);
         let controls = [
             (t.find(root, "left_arrow")?, Action::NextTarget(-1)),
             (t.find(root, "right_arrow")?, Action::NextTarget(1)),
@@ -65,7 +101,7 @@ impl Panel {
             // place ainsi, et `list_box.xml` les couperait.
             t.set(orders, "clipwindow", false);
         }
-        Some(Self { hud, branch, controls, labels: vec![label], orders, lines: Vec::new(), shown: Vec::new() })
+        Some(Self { hints, hud, branch, controls, labels: vec![label], orders, lines: Vec::new(), shown: Vec::new() })
     }
 
     /// Une ligne du gabarit `queued_action` par attaque : le fichier les empile vers le haut
@@ -99,6 +135,7 @@ impl Panel {
     }
 
     pub fn draw(&mut self, t: &mut Tiles, list: &mut DrawList, colors: &SystemColors, state: &HudState, view: &mut Selection) {
+        self.hints.show(t, view.buttons);
         self.list(t, view);
         let target = &view.targets[view.target];
         let enemy = Enemy { name: target.name.clone(), health: target.health, aimed: true, alpha: 1. };
@@ -257,6 +294,34 @@ mod tests {
                     assert!((x - ox).abs() > 130. || (y - oy).abs() > 95.);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn button_hints_follow_the_device_and_restore_both_installed_names() {
+        let mut library = Library::default();
+        library.add_file("buttons.xml", br#"<menu name="Test">
+            <rect name="back"><_PCButtonText>BDS)</_PCButtonText></rect>
+            <rect name="accept"><_PCButtonText>(GO)</_PCButtonText></rect>
+        </menu>"#);
+        let mut t = Tiles::new(library);
+        let root = t.load_menu("buttons.xml").unwrap();
+        let back = t.find(root, "back").unwrap();
+        let accept = t.find(root, "accept").unwrap();
+        let mut hints = Hints::new(&mut t, back, accept);
+        let mut view = Selection::new(vec![person(1, 0.5)]).unwrap();
+        for (source, expected) in [
+            (None, ["(BDS)", "(GO)"]),
+            (Some("Xbox"), ["(B)", "(X)"]),
+            (Some("DualSense"), ["(Rond)", "(Carré)"]),
+            (Some("DualShock"), ["(Rond)", "(Carré)"]),
+            (Some("Manette"), ["(BDS)", "(GO)"]),
+            (Some("Xbox"), ["(B)", "(X)"]),
+            (None, ["(BDS)", "(GO)"]),
+        ] {
+            view.button_hints(source);
+            hints.show(&mut t, view.buttons);
+            assert_eq!([back, accept].map(|id| t.get(id, "_PCButtonText").text()), expected);
         }
     }
 

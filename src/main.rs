@@ -5072,7 +5072,10 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } if self.menu.vats.is_some() => {
                 if state != ElementState::Pressed { return; }
                 match button {
-                    MouseButton::Right => self.vats_action(game::vats::Action::Back),
+                    MouseButton::Right => {
+                        self.vats_keyboard_hints();
+                        self.vats_action(game::vats::Action::Back);
+                    }
                     MouseButton::Left => self.vats_click(),
                     _ => {}
                 }
@@ -5173,7 +5176,10 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
                 if self.menu.vats.is_some() {
-                    if amount != 0. { self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 })); }
+                    if amount != 0. {
+                        if amount.is_finite() { self.vats_keyboard_hints(); }
+                        self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 }));
+                    }
                     return;
                 }
                 if !self.console.open && self.message_box.is_none() && self.reflectron_wheel(amount) {
@@ -5199,14 +5205,14 @@ impl ApplicationHandler for App {
                 renderer.adjust_move_speed(amount);
             }
 
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 match event.state {
                     ElementState::Pressed => {
                         // La saisie du nom possède le clavier, caractères compris. Ailleurs, la
                         // console a priorité sur les menus et le déplacement.
                         if self.menu.vats.is_some() {
-                            if !event.repeat { self.vats_key(code); }
+                            if !event.repeat { self.vats_key_from(code, !is_synthetic); }
                         } else if self.name_entry.is_some() && !self.console.open {
                             self.name_key(code, event.text.as_deref(), event.repeat);
                         } else if self.console.open {
@@ -5234,7 +5240,17 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if !self.mouse_captured || self.menu.vats.is_some() || self.playback.is_some() {
+        if self.menu.vats.is_some() {
+            // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
+            if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+                && self.cursor_inside && self.loading.is_none()
+                && x.is_finite() && y.is_finite() && (x != 0. || y != 0.)
+            {
+                self.vats_keyboard_hints();
+            }
+            return;
+        }
+        if !self.mouse_captured || self.playback.is_some() {
             return;
         }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
