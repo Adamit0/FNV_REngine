@@ -420,26 +420,40 @@ struct Lattice {
 }
 
 impl Lattice {
-    fn new(cells: usize, salt: u32) -> Self {
-        let points = (0..cells.pow(3)).map(|i| hash([i % cells, i / cells % cells, i / cells / cells], salt)).collect();
+    fn new(cells: usize, salt: u32, value: impl Fn([f32; 3], [f32; 3]) -> [f32; 3]) -> Self {
+        // Pour les voisins immédiats, recopier la face opposée sur une case
+        // de chaque côté. On ne reboucle qu'ici, au lieu de le faire à chaque lecture.
+        let size = cells + 2;
+        let points = (0..size.pow(3)).map(|i| {
+            let cell = [i % size, i / size % size, i / size / size].map(|c| c as i32 - 1);
+            let offset = hash(cell.map(|c| c.rem_euclid(cells as i32) as usize), salt);
+            value(cell.map(|c| c as f32), offset)
+        }).collect();
         Self { cells, points }
     }
 
     fn at(&self, cell: [i32; 3]) -> [f32; 3] {
-        let [x, y, z] = cell.map(|c| c.rem_euclid(self.cells as i32) as usize);
-        self.points[x + self.cells * (y + self.cells * z)]
+        let size = self.cells + 2;
+        let [x, y, z] = cell.map(|c| (c + 1) as usize);
+        self.points[x + size * (y + size * z)]
     }
 
     /// 1 sur un point du réseau, 0 loin de tous : des boules serrées les unes contre les autres.
     fn billows(&self, p: [f32; 3]) -> f32 {
         let q = p.map(|v| v * self.cells as f32);
-        let cell = q.map(|v| v.floor() as i32);
+        // Dans la grille bordée, le premier voisin commence à l'indice
+        // de la cellule. Chacune des neuf rangées contient trois points.
+        let [x, y, z] = q.map(|v| v as usize);
+        let size = self.cells + 2;
         let mut nearest = f32::MAX;
-        for n in 0..27 {
-            let c = [cell[0] + n % 3 - 1, cell[1] + n / 3 % 3 - 1, cell[2] + n / 9 - 1];
-            let point = self.at(c);
-            let d: f32 = (0..3).map(|a| (c[a] as f32 + point[a] - q[a]).powi(2)).sum();
-            nearest = nearest.min(d);
+        for k in z..z + 3 {
+            for j in y..y + 3 {
+                let first = x + size * (j + size * k);
+                for point in &self.points[first..first + 3] {
+                    let d: f32 = (0..3).map(|a| (point[a] - q[a]).powi(2)).sum();
+                    nearest = nearest.min(d);
+                }
+            }
         }
         1.0 - nearest.sqrt().min(1.0)
     }
@@ -458,7 +472,7 @@ impl Lattice {
                 let mut value = 0.0;
                 for a in 0..3 {
                     weight *= if step[a] == 1 { s[a] } else { 1.0 - s[a] };
-                    value += (2.0 * slope[a] - 1.0) * (f[a] - step[a] as f32);
+                    value += slope[a] * (f[a] - step[a] as f32);
                 }
                 weight * value
             })
@@ -471,8 +485,14 @@ impl Lattice {
 /// Le rouge est remis à parts égales entre 0 et 1, chaque valeur aussi fréquente que les autres. Un
 /// seuil y découpe alors exactement la part de ciel que la météo demande.
 fn noise_levels() -> Vec<Vec<u8>> {
-    let slopes = [4, 8, 16].map(|cells| Lattice::new(cells, 7 + cells as u32));
-    let billows = [6, 12, 24].map(|cells| Lattice::new(cells, 31 + cells as u32));
+    // Une pente ou la position d'un point est la même pour tous les
+    // échantillons voisins. La calculer une seule fois, bord compris.
+    let slopes = [4, 8, 16].map(|cells| {
+        Lattice::new(cells, 7 + cells as u32, |_, p| p.map(|v| 2.0 * v - 1.0))
+    });
+    let billows = [6, 12, 24].map(|cells| {
+        Lattice::new(cells, 31 + cells as u32, |origin, p| std::array::from_fn(|a| origin[a] + p[a]))
+    });
     let fbm = |values: [f32; 3]| 0.6 * values[0] + 0.28 * values[1] + 0.12 * values[2];
     let mut texels: Vec<[f32; 2]> = (0..NOISE.pow(3))
         .into_par_iter()
@@ -546,6 +566,26 @@ mod tests {
         let source = shader();
         let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module).unwrap();
+    }
+
+    #[test]
+    fn the_neighbors_of_a_cloud_wrap_in_all_three_directions() {
+        for cells in [4, 6, 8, 12, 16, 24] {
+            let salt = cells as u32 + 31;
+            let points = Lattice::new(cells, salt, |origin, offset| std::array::from_fn(|a| origin[a] + offset[a]));
+            let slopes = Lattice::new(cells, salt, |_, p| p.map(|v| 2.0 * v - 1.0));
+            let n = cells as i32;
+            for z in -1..=n {
+                for y in -1..=n {
+                    for x in -1..=n {
+                        let cell = [x, y, z];
+                        let p = hash(cell.map(|c| c.rem_euclid(n) as usize), salt);
+                        assert_eq!(points.at(cell), std::array::from_fn(|a| cell[a] as f32 + p[a]));
+                        assert_eq!(slopes.at(cell), p.map(|v| 2.0 * v - 1.0));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
