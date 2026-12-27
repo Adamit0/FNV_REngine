@@ -2804,11 +2804,12 @@ fn parse_sources(
         // Les déplacements que les scripts commandent, quel que soit le record qui les porte.
         if groups_wanted.is_none() && matches!(sig, b"SCPT" | b"INFO" | b"PACK" | b"QUST" | b"TERM") {
             for (_, source) in subrecords(body).filter(|(kind, _)| *kind == b"SCTX") {
-                let source = decode_string(source);
-                note_moves(&source, &mut out.moves);
-                note_orders(&source, &mut out.orders);
-                summon::note(form_id, &source, &mut out.calls);
-                staged.script(form_id, &source);
+                let mut text = decode_string(source);
+                let lines = script_lines(&mut text);
+                note_moves(&lines, &mut out.moves);
+                note_orders(&lines, &mut out.orders);
+                summon::note(form_id, &lines, &mut out.calls);
+                staged.script(form_id, &lines);
             }
         }
 
@@ -4554,10 +4555,20 @@ fn subrecords(body: &[u8]) -> Subrecords<'_> {
     Subrecords { body, pos: 0, override_size: None }
 }
 
+/// Les quatre relevés partagent ces lignes en minuscules, sans commentaires.
+/// Seule la copie de travail change, le script conserve son texte original.
+fn script_lines(source: &mut str) -> Vec<&str> {
+    source.make_ascii_lowercase();
+    source
+        .lines()
+        .map(|line| line.split(';').next().unwrap_or_default())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
 /// Relève les `Untel.AddScriptPackage Paquet` d'un source de script.
-fn note_orders(source: &str, orders: &mut HashSet<(String, String)>) {
-    for line in source.lines() {
-        let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+fn note_orders(lines: &[&str], orders: &mut HashSet<(String, String)>) {
+    for &line in lines {
         let Some((who, package)) = line.split_once(".addscriptpackage") else { continue };
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let who = who.rsplit(|c| !word(c)).next().unwrap_or_default();
@@ -4569,9 +4580,8 @@ fn note_orders(source: &str, orders: &mut HashSet<(String, String)>) {
 }
 
 /// Relève les `Untel.MoveTo Repère` d'un source de script.
-fn note_moves(source: &str, moves: &mut HashSet<(String, String)>) {
-    for line in source.lines() {
-        let line = line.split(';').next().unwrap_or_default().to_ascii_lowercase();
+fn note_moves(lines: &[&str], moves: &mut HashSet<(String, String)>) {
+    for &line in lines {
         if !line.contains("moveto") {
             continue;
         }
@@ -5682,7 +5692,8 @@ mod tests {
     #[test]
     fn a_script_names_who_moves_and_where() {
         let mut moves = HashSet::new();
-        note_moves("Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64", &mut moves);
+        let mut text = "Benny.MoveTo TopsMarker ; Autre.MoveTo Rien\nif x\n  player.movetofade Fort 64".to_owned();
+        note_moves(&script_lines(&mut text), &mut moves);
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(moves, [pair("benny", "topsmarker"), pair("player", "fort")].into());
     }
@@ -6344,6 +6355,21 @@ mod tests {
         d.extend_from_slice(&kind.to_le_bytes());
         d.extend_from_slice(&1u16.to_le_bytes());
         d
+    }
+
+    #[test]
+    fn preparing_the_scene_preserves_the_original_script() {
+        let text = "Bob.MoveTo Porte ; Bob.MoveTo Ailleurs\r\n;PlaceAtMe Nul\r\nBob.AddScriptPackage Garde\nPlaceAtMe Chat";
+        let mut body = Vec::new();
+        push_subrecord(&mut body, b"SCTX", text.as_bytes());
+        let mut file = Vec::new();
+        push_record(&mut file, b"SCPT", 7, 0, &body);
+
+        let esm = parse_groups(&file, None);
+        assert_eq!(esm.scripts[&7].source, text);
+        assert_eq!(esm.moves, [("bob".into(), "porte".into())].into());
+        assert_eq!(esm.orders, [("bob".into(), "garde".into())].into());
+        assert_eq!(esm.calls.len(), 1);
     }
 
     #[test]
