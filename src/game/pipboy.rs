@@ -438,11 +438,14 @@ pub struct Shown {
 ///
 /// Ses trois menus sont mis en page dans un écran de 1024 × 768 (`_pipboy_width` et
 /// `_pipboy_height` dans `globals.xml`), celui de l'appareil au bras du personnage. Sans le
-/// modèle 3D du Pip-Boy, on pose cet écran à plat, à la hauteur du nôtre — 960 / 768, soit
-/// 1,25 — et centré : les côtés d'un écran large restent noirs.
+/// modèle 3D du Pip-Boy, on centre cet écran à plat, à la hauteur du nôtre, ou
+/// à sa largeur si la fenêtre est étroite.
 pub fn placement(width: f32, height: f32) -> Placement {
-    let scale = height / 768.0;
-    Placement { origin: [(width - 1024.0 * scale) / 2.0, 0.0], scale, alpha: 1.0 }
+    // Les raccourcis des soins dépassent un peu du cadre à droite, notamment
+    // « (Triangle) ». Garder huit unités de chaque côté quel que soit le périphérique.
+    let scale = (height / 768.0).min(width / 1040.0);
+    let origin = [(width - 1024.0 * scale) / 2.0, (height - 768.0 * scale) / 2.0];
+    Placement { origin, scale, alpha: 1.0 }
 }
 
 /// Les trois pages, une fois chargées.
@@ -1895,6 +1898,19 @@ mod tests {
         assert_eq!(sub_tab_count(2), 5);
         assert!(View { tab: 2, sub: 4, row: 0 }.radio());
         assert!(!View { tab: 1, sub: 4, row: 0 }.radio());
+    }
+
+    #[test]
+    fn narrow_screens_leave_room_for_the_last_pipboy_shortcut() {
+        for width in [1200., 1280.] {
+            let at = placement(width, 960.);
+            let [x, y] = at.origin;
+            assert!(x >= 0. && y >= 0.);
+            // La dernière parenthèse de « (Triangle) » finit à 1028 dans le menu.
+            assert!(x + 1028. * at.scale <= width);
+            assert!((x + 512. * at.scale - width / 2.).abs() < 0.001);
+            assert!((y + 384. * at.scale - 480.).abs() < 0.001);
+        }
     }
 
     /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.
