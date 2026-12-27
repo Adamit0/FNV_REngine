@@ -918,7 +918,8 @@ impl Menu {
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);
                     let hot = tiles.draw(shown.root, list, &colors, placement);
-                    self.pipboy_hot = pipboy.hits(tiles, pipboy_view, &hot);
+                    // En fermant la question, un autre clic peut arriver avant le dessin suivant.
+                    self.pipboy_hot = if self.ask.is_some() { Vec::new() } else { pipboy.hits(tiles, pipboy_view, &hot) };
                     // La liste a pu rétrécir depuis l'image précédente — un objet consommé, une
                     // quête achevée.
                     self.pipboy_row = shown.row;

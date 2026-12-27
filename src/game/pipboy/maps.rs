@@ -426,6 +426,40 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_travel_question_cannot_click_the_pin_behind_it() {
+        use crate::game::{menu::Interface, pipboy::Hit, tile::Library};
+        let mut files = Library::default();
+        files.add_file("map_menu.xml", br#"<menu name="MapMenu">
+            <rect name="mm_worldmap_clipwindow"><width>1024</width><height>768</height>
+                <image name="mm_worldmap_parentimage"><locus>1</locus></image>
+            </rect>
+            <template name="MapMarkerTemplate"><image name="pin">
+                <x>244</x><y>244</y><width>24</width><height>24</height>
+            </image></template>
+        </menu>"#);
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &app.game_data));
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        chart.places.truncate(1);
+        app.menu.chart = Some(chart);
+        let draw = |a: &mut crate::App| {
+            a.menu.draw(&mut Default::default(), (1024, 768), &a.game_data, &a.character, None, &Default::default());
+        };
+        let centre = [640., 480.];
+        draw(&mut app);
+        assert_eq!(app.menu.pipboy_at(centre), Some(Hit::Place(0)));
+        app.menu.ask = Some((7, Default::default()));
+        draw(&mut app);
+        assert!(app.voyage_key(crate::KeyCode::Escape));
+        assert_eq!(app.menu.pipboy_at(centre), None);
+        draw(&mut app);
+        assert_eq!(app.menu.pipboy_at(centre), Some(Hit::Place(0)));
+    }
+
+    #[test]
     fn a_stick_pan_cancels_the_old_hover_and_never_travels_to_a_local_door() {
         let mut chart = chart_for_the_stick();
         chart.pointed = Some(0);
