@@ -381,6 +381,7 @@ impl Menu {
             self.pipboy_row = 0;
         }
         self.chart = None;
+        self.pipboy_hot.clear();
         self.loading_time = 0.;
         self.screen = screen;
         // La sélection part de la première entrée active.
@@ -1225,6 +1226,21 @@ mod tests {
         let mut m = menu(Screen::Main);
         assert_eq!(m.click([500.0, 500.0], &esm), Action::None);
         assert_eq!(m.selected, 1);
+    }
+
+    #[test]
+    fn reopening_the_pipboy_ignores_rows_from_the_previous_visit() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        let hit = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(0));
+        m.pipboy_hot.push(hit);
+        let cursor = [50., 15.];
+        assert_eq!(m.pipboy_at(cursor), Some(hit.1));
+        m.go_to(Screen::Playing);
+        m.go_to(Screen::Pipboy); // Le sac a pu changer entre les deux ouvertures.
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(hit);
+        assert_eq!(m.pipboy_at(cursor), Some(hit.1));
     }
 
     /// Le jeu ne tourne que sans menu, et la souris n'est libérée que quand il y en a un.
