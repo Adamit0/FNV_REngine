@@ -78,10 +78,13 @@ impl EsmContents {
         renewal.sites.clear();
         let waits = |script: &u32| self.scripts.get(script).is_some_and(|s| s.source.to_ascii_lowercase().contains("onreset"));
         let waiting: HashSet<u32> = self.object_scripts.iter().filter(|(_, script)| waits(script)).map(|(&base, _)| base).collect();
+        // Seules ces bases ont quelque chose à renouveler. Écarter le décor
+        // avant de chercher les zones et garder tous les rôles d'une même base.
+        let bases: HashSet<_> = self.trade.restocking.iter().chain(&renewal.returning).chain(&waiting).copied().collect();
         let outside = self.references.iter().chain(&self.actor_refs).filter(|r| r.worldspace == main).map(|r| (0, true, r));
         let inside = self.interiors.iter().flat_map(|(&place, c)| c.references.iter().chain(&c.actors).map(move |r| (place, c.open, r)));
         for (place, open, r) in outside.chain(inside) {
-            if renewal.lasts(r.cell_form) || open && renewal.lasts(r.worldspace) {
+            if !bases.contains(&r.base_id) || renewal.lasts(r.cell_form) || open && renewal.lasts(r.worldspace) {
                 continue;
             }
             let plot = if open { plot_at(place, r.position) } else { (place, 0, 0) };
@@ -107,6 +110,35 @@ mod tests {
     #[test]
     fn an_outdoor_plot_is_one_cell_wide() {
         assert_eq!(plot_at(0, [-1.0, 4096.0, 0.0]), (0, -1, 1));
+    }
+
+    #[test]
+    fn renewal_keeps_each_role_in_order_and_skips_lasting_cells() {
+        use crate::formats::esm::{Reference, Script, ScriptKind};
+
+        let mut esm = EsmContents::default();
+        esm.trade.restocking.insert(10);
+        let renewal = Arc::make_mut(&mut esm.renewal);
+        renewal.returning.insert(20);
+        renewal.zones.insert(5, 6);
+        renewal.lasting.insert(6);
+        esm.scripts.insert(7, Script {
+            editor_id: String::new(), kind: ScriptKind::Object, source: "OnReset".into(),
+            variables: Vec::new(), indices: Vec::new(),
+        });
+        esm.object_scripts.extend([(10, 7), (30, 7)]);
+        let at = |form_id, base_id, cell_form| Reference {
+            form_id, base_id, worldspace: 1, cell_form, ..Default::default()
+        };
+        esm.references = vec![at(11, 10, 4), at(12, 10, 5), at(31, 30, 4), at(41, 40, 4)];
+        esm.actor_refs.push(at(21, 20, 4));
+        esm.plan_renewal(1);
+
+        let home = Standing { place: 0, position: [0.; 3], yaw: 0. };
+        assert_eq!(esm.renewal.sites.len(), 1);
+        assert_eq!(esm.renewal.sites[&(0, 0, 0)], [
+            Site::Chest(11), Site::Scripted(11), Site::Scripted(31), Site::Resident(21, home),
+        ]);
     }
 
     #[test]
