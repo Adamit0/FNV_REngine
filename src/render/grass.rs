@@ -252,6 +252,13 @@ pub(super) fn sow_grass(
     let steps = (CELL_SIZE / size).round().max(1.0) as usize;
     let step = CELL_SIZE / steps as f32;
 
+    if lands.is_empty() {
+        return GrassSown::default();
+    }
+    // Une touffe peut franchir le bord du semis, même si la cellule voisine
+    // ne porte pas d'herbe. N'indexer que les références aux reliefs chargés.
+    let terrain: HashMap<_, _> = contents.lands.iter().map(|l| ((l.worldspace, l.grid), l)).collect();
+
     // Les cellules se sèment à part et se versent dans l'ordre : le champ ne dépend pas des fils.
     let fields: Vec<Vec<(&esm::Grass, Tuft)>> = lands
         .par_iter()
@@ -270,6 +277,7 @@ pub(super) fn sow_grass(
                 return field;
             }
             let grid = TerrainGrid::new(land, tile_size);
+            let mut adjacent = HashMap::new();
             for (layer, shift) in LAYERS.into_iter().enumerate() {
                 for row in 0..steps {
                     for col in 0..steps {
@@ -312,7 +320,16 @@ pub(super) fn sow_grass(
                         // dessinerait un damier régulier parfaitement visible au sol.
                         let spread = grass.position_range.clamp(0.0, size);
                         let (px, py) = (x + rng.signed() * spread, y + rng.signed() * spread);
-                        let (z, slope) = grid.height_and_slope(px, py);
+                        // Ne décoder que les voisins atteints, au plus huit par cellule.
+                        let at = ((px / CELL_SIZE).floor() as i32, (py / CELL_SIZE).floor() as i32);
+                        let soil: &TerrainGrid = if at == land.grid {
+                            &grid
+                        } else if let Some(next) = terrain.get(&(land.worldspace, at)) {
+                            adjacent.entry(at).or_insert_with(|| Box::new(TerrainGrid::new(next, tile_size)))
+                        } else {
+                            &grid
+                        };
+                        let (z, slope) = soil.height_and_slope(px, py);
                         if slope < grass.slope.0 || slope > grass.slope.1 {
                             continue;
                         }
@@ -585,6 +602,45 @@ mod tests {
         let spread = offsets.iter().cloned().fold(0.0f32, f32::max)
             - offsets.iter().cloned().fold(1.0f32, f32::min);
         assert!(spread > 0.3, "les touffes restent alignées sur la grille : {spread}");
+    }
+
+    #[test]
+    fn scattered_grass_uses_the_height_and_slope_where_it_lands() {
+        let (mut contents, mut land) = grass_plugin(255, (0., 90.));
+        land.base_height = 0.;
+        land.grid = (-2, 1);
+        let seed = |contents: &esm::EsmContents| {
+            let mut field = ModelPlacements::new();
+            sow_grass(contents, &[&land], &ini::Ini::default(), 256., &mut field);
+            field.remove(&contents.grasses[&42].model).unwrap()
+        };
+        // Sans voisin chargé, on garde la hauteur du bord.
+        let flat = seed(&contents);
+        assert!(flat.iter().all(|(p, _, _)| p[2] == 0.));
+        for (east, north) in [(1, 0), (0, 1), (1, 1)] {
+            let mut next = flat_land(0.);
+            next.grid = (-2 + east, 1 + north);
+            for (i, dz) in next.heights.iter_mut().enumerate() {
+                *dz = if i % LAND_GRID != 0 { 8 * east as i8 } else if i > 0 { 4 * north as i8 } else { 0 };
+            }
+            contents.lands.push(next.clone());
+            // La même case du deuxième monde ne doit pas prendre sa place.
+            contents.lands.push(esm::Land { worldspace: 2, base_height: 900., ..next });
+        }
+        let growing = seed(&contents);
+        assert_eq!(growing.len(), flat.len());
+        let mut sides = [0usize; 4];
+        for ((p, yaw, size), (prev, turn, scale)) in growing.iter().zip(&flat) {
+            assert_eq!((&p[..2], yaw, size), (&prev[..2], turn, scale));
+            let x = p[0] + CELL_SIZE;
+            let y = p[1] - 2. * CELL_SIZE;
+            let height = 0.5 * x.max(0.) + 0.25 * y.max(0.);
+            assert!((p[2] - height).abs() < 0.001);
+            sides[usize::from(x >= 0.) + 2 * usize::from(y >= 0.)] += 1;
+        }
+        assert!(sides.iter().all(|&count| count > 0));
+        contents.grasses.get_mut(&42).unwrap().slope = (0., 1.);
+        assert_eq!(seed(&contents).len(), sides[0]);
     }
 
     /// Au niveau « Origine », rien ne change : les touffes du jeu, à la portée du jeu. Plus haut, elles
