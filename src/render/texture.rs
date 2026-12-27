@@ -642,6 +642,18 @@ impl TextureManager {
         bind_group
     }
 
+    /// La pièce a pu lire la normale sur son fil. Ne pas remplacer une carte
+    /// déjà installée pendant ce temps, ni perdre ses creux si elle en demande.
+    pub(super) fn room_normal(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, path: &str, data: Vec<u8>,
+    ) {
+        if self.source.is_some() && !self.cache.contains_key(key) && !self.normal_views.contains_key(path) {
+            self.plan_hollows(std::iter::once(key));
+            let image = prepare(data, self.supports_bc);
+            self.insert_normal(device, queue, path, image.as_ref(), true);
+        }
+    }
+
     /// Comme [`Self::insert`], pour une texture du décor : elle garde la taille commune, et reprend la
     /// sienne quand le joueur s'approche.
     pub(super) fn insert_scenery(
