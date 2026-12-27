@@ -43,10 +43,16 @@ impl Tiles {
             return Value::Num(t.children.len() as f32);
         }
 
-        match t.traits.iter().find(|(trait_id, _)| *trait_id == id) {
+        let value = match t.traits.iter().find(|(trait_id, _)| *trait_id == id) {
             Some((_, Expr::Const(value))) => value.clone(),
             Some((_, Expr::Ops(ops))) => self.run(tile, ops),
             None => self.default_value(tile, id),
+        };
+        // Laisser vivre l'expression du menu, y compris si un mod change le libellé.
+        if id == k.pc_button && let Some(key) = t.button {
+            self.buttons.hint(key, value)
+        } else {
+            value
         }
     }
 

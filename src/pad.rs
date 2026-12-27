@@ -120,6 +120,12 @@ impl Pad {
 }
 
 impl App {
+    pub(super) fn keyboard_hints(&mut self) {
+        if !self.console.open && self.window.as_ref().is_some_and(|w| w.has_focus()) {
+            self.menu.button_hints(None);
+        }
+    }
+
     fn pad_note_key(&self, key: KeyCode) -> KeyCode {
         // Y ou triangle affiche la transcription. Ne jamais valider une boîte par Espace.
         if key == KeyCode::Delete && self.menu.ask.is_none() && self.menu.mending.is_none()
@@ -206,9 +212,7 @@ impl App {
             return;
         }
         let Some((sample, name)) = self.pad.read() else {
-            if let Some(view) = self.menu.vats.as_mut() {
-                view.button_hints(None);
-            }
+            self.menu.button_hints(None);
             self.menu.options.pad_name = match self.pad.driver.get() {
                 Some(None) => Some("Sans SDL2"),
                 _ => None,
@@ -257,10 +261,8 @@ impl App {
                 }
                 _ => self.key_pressed(key, event_loop),
             }
-            // Le bouton qui ouvre le V.A.T.S. vient de créer la vue.
-            if let Some(view) = self.menu.vats.as_mut() {
-                view.button_hints(Some(name));
-            }
+            // Un appui réel, y compris celui qui vient d'ouvrir le menu.
+            self.menu.button_hints(Some(name));
             if self.loading.is_some() || event_loop.exiting() || self.pad_context() != context {
                 if was_firing && !self.mouse_fire {
                     self.let_go();
@@ -272,6 +274,7 @@ impl App {
             let row = self.menu.selection();
             if let Some(chart) = self.menu.chart.as_mut().filter(|c| !c.dragging) {
                 chart.pan(row, frame.pan);
+                self.menu.button_hints(Some(name));
             }
         }
         if frame.look != [0.; 2] && (context == Context::World || self.wake.is_some()) {

@@ -40,6 +40,7 @@
 //!   la boîte pour centrer un libellé) ;
 //! - les positions sont relatives au plus proche ancêtre qui a `<locus>&true;</locus>`.
 
+mod buttons;
 mod eval;
 mod load;
 pub mod draw;
@@ -54,6 +55,7 @@ use crate::formats::ini::Ini;
 use crate::formats::xml::{self, Element, Node};
 use crate::vfs::VirtualFileSystem;
 
+pub(super) use buttons::Button;
 pub use draw::{Placement, SystemColors};
 
 pub type TileId = usize;
@@ -272,6 +274,7 @@ pub struct Tile {
     pub menu: TileId,
     traits: Vec<(TraitId, Expr)>,
     alive: bool,
+    button: Option<Button>,
 }
 
 /// Les identifiants des traits que l'interpréteur lui-même consulte.
@@ -288,6 +291,7 @@ pub(crate) struct Known {
     pub locus: TraitId,
     pub filename: TraitId,
     pub string: TraitId,
+    pub pc_button: TraitId,
     pub font: TraitId,
     pub justify: TraitId,
     pub wrapwidth: TraitId,
@@ -479,6 +483,7 @@ impl Library {
 
 /// L'arbre de tous les écrans chargés.
 pub struct Tiles {
+    buttons: buttons::Buttons,
     tiles: Vec<Tile>,
     free: Vec<TileId>,
     names: HashMap<String, TraitId>,
@@ -517,6 +522,7 @@ impl Tiles {
             locus: intern("locus"),
             filename: intern("filename"),
             string: intern("string"),
+            pc_button: intern("_pcbuttontext"),
             font: intern("font"),
             justify: intern("justify"),
             wrapwidth: intern("wrapwidth"),
@@ -540,6 +546,7 @@ impl Tiles {
             childcount: intern("childcount"),
         };
         let mut tiles = Self {
+            buttons: Default::default(),
             tiles: Vec::new(),
             free: Vec::new(),
             names,
@@ -589,6 +596,7 @@ impl Tiles {
             menu: 0,
             traits: Vec::new(),
             alive: true,
+            button: None,
         };
         let id = match self.free.pop() {
             Some(id) => {

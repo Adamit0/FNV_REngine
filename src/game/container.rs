@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::pipboy::{self, Line, List, Row};
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
@@ -253,8 +253,8 @@ impl Panel {
             arrow: tiles.find(root, "cm_arrowicon"),
             data: tiles.find(root, "cm_itemdata"),
             icon: tiles.find(root, "cm_itemicon"),
-            take_all: tiles.find(root, "cm_takeallbutton")?,
-            exit: tiles.find(root, "cm_exitbutton")?,
+            take_all: tiles.button(root, "cm_takeallbutton", Button::X)?,
+            exit: tiles.button(root, "cm_exitbutton", Button::B)?,
             quantity: Quantity::build(tiles),
             root,
         })
@@ -375,8 +375,8 @@ impl Quantity {
             buttons: [
                 (find("qm_decreasearrow")?, LESS),
                 (find("qm_increasearrow")?, MORE),
-                (find("qm_okbutton")?, ACCEPT),
-                (find("qm_cancelbutton")?, CANCEL),
+                (tiles.button(root, "qm_okbutton", Button::A)?, ACCEPT),
+                (tiles.button(root, "qm_cancelbutton", Button::B)?, CANCEL),
             ],
             root,
         })

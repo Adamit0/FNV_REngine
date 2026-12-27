@@ -17,7 +17,7 @@ use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note, challenges::{
 use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState, alignment, standing_in, standing_title, xp_for};
 use super::tile::draw::HotSpot;
-use super::tile::{Placement, TileId, Tiles, Value};
+use super::tile::{Button, Placement, TileId, Tiles, Value};
 use crate::render::ui::Rect;
 
 pub mod maps;
@@ -810,16 +810,15 @@ const BODY: [(&str, &str); 7] = [
 impl StatsPage {
     fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("stats_menu.xml")?;
-        // Le modèle montre le libellé PC seul. Dans le jeu français, les
-        // raccourcis des soins ne fournissent que la parenthèse fermante.
-        for button in ["stats_stimpak_button", "stats_drbag_button", "stats_radaway_button", "stats_radx_button"] {
-            if let Some(tile) = tiles.find(root, button)
-                && let crate::game::tile::Value::Str(label) = tiles.get(tile, "_PCButtonText")
-                && label.ends_with(')') && !label.contains('(')
-            {
-                tiles.set(tile, "_PCButtonText", format!("({label}"));
-            }
+        // Les deux remèdes de chaque ligne sont sur X et Y, quel que soit
+        // le nom de la touche équivalente du clavier.
+        for (name, key) in [
+            ("stats_stimpak_button", Button::X), ("stats_drbag_button", Button::Y),
+            ("stats_radaway_button", Button::X), ("stats_radx_button", Button::Y),
+        ] {
+            let _ = tiles.button(root, name, key);
         }
+        let _ = tiles.button(root, "stats_genrep_button", Button::X);
         let template = "stats_list_template";
         Some(Self {
             root,
@@ -1081,7 +1080,7 @@ impl ItemsPage {
             tabs: Tabline::find(tiles, root, "im_tabline"),
             info: tiles.find(root, "im_iteminforect"),
             icon: tiles.find(root, "im_itemicon"),
-            repair: tiles.find(root, "im_repairbutton"),
+            repair: tiles.button(root, "im_repairbutton", Button::X),
         })
     }
 
@@ -1186,7 +1185,8 @@ impl DataPage {
             objectives,
             trials: List::find(tiles, root, "mm_challengelist", "MM_ListTemplate"),
             shared: ["mm_noteslist", "mm_challengelist"].map(|name| tiles.find(root, name)),
-            swap: tiles.find(root, "mm_buttony"),
+            // Le nom vient du XML. Le moteur bascule les défis par R, donc X.
+            swap: tiles.button(root, "mm_buttony", Button::X),
             data: tiles.find(root, "mm_datarect"),
             text: tiles.find(root, "mm_datatext"),
             image: tiles.find(root, "mm_dataimage"),

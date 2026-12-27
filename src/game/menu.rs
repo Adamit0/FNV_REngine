@@ -363,6 +363,12 @@ impl Menu {
 
     // --- État -------------------------------------------------------------------------------
 
+    pub(crate) fn button_hints(&mut self, pad: Option<&str>) {
+        if let Some(ui) = self.interface.as_mut() {
+            ui.tiles.button_hints(pad);
+        }
+    }
+
     pub fn vats_color(&self) -> Color {
         self.interface.as_ref().map_or(self.palette.pipboy, |ui| ui.colors.hud_main)
     }

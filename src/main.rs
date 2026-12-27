@@ -5074,6 +5074,11 @@ impl ApplicationHandler for App {
             }
             return;
         }
+        if self.menu.vats.is_none()
+            && matches!(&event, WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left | MouseButton::Right, .. })
+        {
+            self.keyboard_hints();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
@@ -5144,7 +5149,7 @@ impl ApplicationHandler for App {
                 if state != ElementState::Pressed { return; }
                 match button {
                     MouseButton::Right => {
-                        self.vats_keyboard_hints();
+                        self.keyboard_hints();
                         self.vats_action(game::vats::Action::Back);
                     }
                     MouseButton::Left => self.vats_click(),
@@ -5246,9 +5251,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if amount != 0. && amount.is_finite() {
+                    self.keyboard_hints();
+                }
                 if self.menu.vats.is_some() {
                     if amount != 0. {
-                        if amount.is_finite() { self.vats_keyboard_hints(); }
                         self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 }));
                     }
                     return;
@@ -5293,6 +5300,7 @@ impl ApplicationHandler for App {
                         } else if self.menu.options.active() {
                             self.option_key(code, event.repeat);
                         } else if !event.repeat {
+                            if !is_synthetic { self.keyboard_hints(); }
                             self.pressed.insert(code);
                             self.key_pressed(code, event_loop);
                         }
@@ -5311,14 +5319,14 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = &event
+            && self.cursor_inside && self.loading.is_none()
+            && x.is_finite() && y.is_finite() && (*x != 0. || *y != 0.)
+        {
+            self.keyboard_hints();
+        }
         if self.menu.vats.is_some() {
-            // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
-            if let DeviceEvent::MouseMotion { delta: (x, y) } = event
-                && self.cursor_inside && self.loading.is_none()
-                && x.is_finite() && y.is_finite() && (x != 0. || y != 0.)
-            {
-                self.vats_keyboard_hints();
-            }
             return;
         }
         if !self.mouse_captured || self.playback.is_some() {

@@ -194,3 +194,72 @@ fn a_cycle_does_not_hang() {
     let r = tiles.find(menu, "r").unwrap();
     assert!(tiles.num(r, "x").is_finite());
 }
+
+#[test]
+fn pad_hints_follow_the_live_xml_without_changing_the_action_or_the_target() {
+    let mut t = tiles_with(&[("test.xml", r#"<menu name="Test">
+        <_local>Retour (K)</_local>
+        <hotrect name="ok"><target>&true;</target><width>99</width><height>28</height>
+            <string>&-sStatsXP;</string>
+            <_PCButtonText><copy src="parent()" trait="_local"/></_PCButtonText>
+            <rect name="echo"><string><copy src="parent()" trait="_PCButtonText"/></string></rect>
+        </hotrect>
+        <rect name="no"><_PCButtonText>E)</_PCButtonText></rect>
+        <rect name="missing"/>
+        <rect name="empty"><_PCButtonText> </_PCButtonText></rect>
+    </menu>"#)]);
+    let root = t.load_menu("test.xml").unwrap();
+    let ok = t.button(root, "ok", Button::A).unwrap();
+    let cancel = t.button(root, "no", Button::B).unwrap();
+    let echo = t.find(root, "echo").unwrap();
+    let blanks = ["missing", "empty"].map(|name| t.button(root, name, Button::X).unwrap());
+    let original = blanks.map(|id| t.get(id, "_PCButtonText"));
+    for (device, key, back) in [
+        (None, "Retour (K)", "(E)"),
+        (Some("Xbox"), "Retour (A)", "(B)"),
+        (Some("DualSense"), "Retour (Croix)", "(Rond)"),
+        (Some("Manette"), "Retour (K)", "(E)"),
+    ] {
+        t.button_hints(device);
+        assert_eq!(t.get(echo, "string").text(), key);
+        assert_eq!(t.get(cancel, "_PCButtonText").text(), back);
+        assert_eq!(t.get(ok, "string").text(), "PX");
+        assert_eq!(original, blanks.map(|id| t.get(id, "_PCButtonText")));
+        let hot = t.draw(root, &mut DrawList::default(), &Default::default(), Placement::default());
+        assert_eq!(hot.len(), 1);
+        assert_eq!((hot[0].tile, hot[0].rect.width), (ok, 99.));
+    }
+    t.button_hints(Some("DualShock"));
+    t.set(root, "_local", "Volver (L)");
+    assert_eq!(t.get(echo, "string").text(), "Volver (Croix)");
+    t.button_hints(None);
+    assert_eq!(t.get(echo, "string").text(), "Volver (L)");
+}
+
+#[test]
+fn shortcuts_drawn_alone_keep_both_parentheses_when_the_device_changes() {
+    let mut t = tiles_with(&[
+        ("inventory_menu.xml", r#"<menu name="inventory">
+            <rect name="im_repairbutton"><_PCButtonText>&-sPCMenuHintR;</_PCButtonText></rect>
+        </menu>"#),
+        ("quantity_menu.xml", r#"<menu name="quantity">
+            <rect name="qm_amountmeter"/><rect name="qm_decreasearrow"/><rect name="qm_increasearrow"/>
+            <rect name="qm_okbutton"><_PCButtonText>&-sPCMenuHintA;</_PCButtonText></rect>
+            <rect name="qm_cancelbutton"><_PCButtonText>&-sPCMenuHintE;</_PCButtonText></rect>
+        </menu>"#),
+    ]);
+    crate::game::pipboy::PipboyScreens::build(&mut t).unwrap();
+    crate::game::container::Quantity::build(&mut t).unwrap();
+    let repair = t.find(t.menu("inventory").unwrap(), "im_repairbutton").unwrap();
+    let ok = t.find(t.menu("quantity").unwrap(), "qm_okbutton").unwrap();
+    let cancel = t.find(t.menu("quantity").unwrap(), "qm_cancelbutton").unwrap();
+    for (device, expected) in [
+        (None, ["(R)", "(A)", "(E)"]),
+        (Some("Xbox"), ["(X)", "(A)", "(B)"]),
+        (Some("DualSense"), ["(Carré)", "(Croix)", "(Rond)"]),
+        (None, ["(R)", "(A)", "(E)"]),
+    ] {
+        t.button_hints(device);
+        assert_eq!([repair, ok, cancel].map(|id| t.get(id, "_PCButtonText").text()), expected);
+    }
+}

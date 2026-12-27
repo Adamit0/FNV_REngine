@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::character::SKILLS;
 use super::container::{ASK_ABOVE, Quantity, QuantityHit};
 use super::pipboy::{self, List, Row};
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::growth::skill_rank;
 use crate::render::ui::{DrawList, Rect};
@@ -210,8 +210,8 @@ impl Panel {
             place: tiles.find(root, "rm_madeatvariable")?,
             skill: tiles.find(root, "rm_skillrequirement")?,
             arrows: [tiles.find(root, "rm_items_leftfilterarrow")?, tiles.find(root, "rm_items_rightfilterarrow")?],
-            make: tiles.find(root, "rm_buttonx")?,
-            exit: tiles.find(root, "rm_buttonb")?,
+            make: tiles.button(root, "rm_buttonx", Button::X)?,
+            exit: tiles.button(root, "rm_buttonb", Button::B)?,
             data: tiles.find(root, "rm_itemdata"),
             icon: tiles.find(root, "rm_itemicon"),
             quantity: Quantity::build(tiles),

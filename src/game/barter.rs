@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use super::container::{ASK_ABOVE, Quantity, QuantityHit};
 use super::pipboy::{self, Line, List, Row};
 use super::talk::MessageView;
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
@@ -328,8 +328,8 @@ impl Panel {
             title: tiles.find(root, "bm_containertitle")?,
             halves: [tiles.find(root, "bm_items_focusrect")?, tiles.find(root, "bm_container_focusrect")?],
             flow: tiles.find(root, "bm_capsflow")?,
-            accept: tiles.find(root, "bm_buttonx")?,
-            exit: tiles.find(root, "bm_buttonb")?,
+            accept: tiles.button(root, "bm_buttonx", Button::X)?,
+            exit: tiles.button(root, "bm_buttonb", Button::B)?,
             data: tiles.find(root, "bm_itemdata"),
             icon: tiles.find(root, "bm_itemicon"),
             quantity: Quantity::build(tiles),
