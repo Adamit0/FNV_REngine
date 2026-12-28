@@ -114,7 +114,7 @@ une demi-seconde reste réservé à la marche lente.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Croix | ↖ | ↗ | ← | → | ↙ | ↓ | ↘ |
 
-Les associations restent en mémoire jusqu’au chargement d’une partie.
+Les raccourcis sont enregistrés avec la partie.
 
 ## DLC
 
