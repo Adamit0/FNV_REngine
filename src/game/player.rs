@@ -384,6 +384,8 @@ impl Player {
     fn stroke(
         &mut self, level: f32, ground: Ground, solid: &CollisionWorld, yaw: f32, input: Input, movement: &Movement, dt: f32,
     ) -> [f32; 3] {
+        // La nage a pris le relais. Ne pas rejouer le choc en reprenant pied.
+        self.push = [0.; 2];
         let highest = level - (movement.eye_height - AFLOAT);
         let surfaced = self.feet[2] > highest - 4.0;
         let (sin_yaw, cos_yaw) = yaw.sin_cos();
@@ -1057,6 +1059,21 @@ mod tests {
         assert!(player.feet[2].abs() < 1.0 && player.swimming, "il touche le fond sans marcher");
         swim(&mut player, &movement, 600.0, 6.0, Input { rise: 1.0, ..Input::default() });
         assert!((player.feet[2] - top).abs() < 2.0, "il remonte sans sortir de l'eau : {}", player.feet[2]);
+    }
+
+    #[test]
+    fn a_push_in_deep_water_does_not_wait_for_the_bank() {
+        let (mut player, movement, solid) = walker(0.);
+        swim(&mut player, &movement, 300., 1., Input::default());
+        assert!(player.swimming);
+        player.throw([900., 0., 315.]);
+        swim(&mut player, &movement, 300., 2., Input::default());
+        let x = player.feet[0];
+        let water = Input { water: Some(300.), ..Input::default() };
+        player.step(Ground::Terrain(250.), &solid, 0., water, &movement, DT);
+        assert!(player.on_ground && !player.swimming);
+        player.step(Ground::Terrain(250.), &solid, 0., water, &movement, DT);
+        assert_eq!(player.feet[0], x);
     }
 
     #[test]
