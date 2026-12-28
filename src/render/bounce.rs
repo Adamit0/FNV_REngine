@@ -290,6 +290,17 @@ impl Lattice {
     }
 }
 
+// Les directions et leur portée sont fixes dans chaque niveau. Garder les
+// premiers impacts dans l'ordre des rayons, en sautant les directions libres.
+// Une sonde conserve au plus 32 impacts, partagés entre les passes.
+const KEPT: usize = 32;
+
+#[derive(Default, Clone)]
+struct Paths {
+    clear: u128,
+    hits: Option<Arc<[Hit]>>,
+}
+
 /// Ce que mesurent les sondes d'un lieu.
 struct Field {
     place: u16,
@@ -297,20 +308,19 @@ struct Field {
     probes: [Vec<Probe>; LEVELS],
     // Une porte qui bouge remplace la photo. Ne pas retenir ses anciennes coques.
     stage: Weak<Stage>,
-    misses: [Vec<u128>; LEVELS],
+    paths: [Vec<Paths>; LEVELS],
     /// Les fenêtres au soleil, et jusqu'où il va derrière chacune.
     panes: Vec<Pane>,
     beams: Vec<Vec<f32>>,
 }
 
 impl Field {
-    /// Pour une même photo et une même position, la géométrie seule décide des
-    /// rayons sans impact. Directions et portée sont fixes dans chaque niveau.
-    fn known(&self, stage: &Weak<Stage>, level: usize, grid: &Lattice, index: usize) -> u128 {
+    /// Seule la même sonde de la même photo peut reprendre les impacts d'une passe à l'autre.
+    fn known(&self, stage: &Weak<Stage>, level: usize, grid: &Lattice, index: usize) -> Paths {
         if !self.stage.ptr_eq(stage) {
-            return 0;
+            return Paths::default();
         }
-        grid.same(index, &self.lattices[level]).map_or(0, |i| self.misses[level][i])
+        grid.same(index, &self.lattices[level]).map(|i| self.paths[level][i].clone()).unwrap_or_default()
     }
 
     /// L'éclairement d'une surface, lu dans la grille la plus fine qui la contient.
@@ -357,19 +367,25 @@ fn directions(count: usize) -> Vec<V3> {
 #[allow(clippy::too_many_arguments)]
 fn look(
     stage: &Stage, light: &Light, beams: &[Vec<f32>], before: Option<&Field>, at: V3,
-    ways: &[(V3, V3)], reach: f32, step: f32, mut misses: u128,
-) -> (Option<Probe>, u128) {
-    if misses == BURIED || stage.buried(at) {
-        return (None, BURIED);
+    ways: &[(V3, V3)], reach: f32, step: f32, mut paths: Paths, found: &mut Vec<Hit>,
+) -> (Option<Probe>, Paths) {
+    if paths.clear == BURIED || stage.buried(at) {
+        return (None, Paths { clear: BURIED, hits: None });
     }
     let mut probe = [[0.0f32; 4]; 4];
+    let mut previous = paths.hits.as_deref().unwrap_or_default().iter();
+    found.clear();
     let (mut behind, mut cramped) = (0, 0);
     for (i, &(way, beyond)) in ways.iter().enumerate() {
         let bit = 1u128 << i;
-        let hit = if misses & bit != 0 { None } else { stage.first(at, way, reach) };
+        let hit = if paths.clear & bit != 0 {
+            None
+        } else {
+            previous.next().copied().or_else(|| stage.first(at, way, reach))
+        };
         let radiance = match hit {
             None => {
-                misses |= bit;
+                paths.clear |= bit;
                 probe[0][3] += 1.0;
                 beyond
             }
@@ -377,7 +393,10 @@ fn look(
                 behind += usize::from(hit.back);
                 cramped += usize::from(hit.distance < 0.25 * step);
                 if behind * 3 > ways.len() || cramped * 2 > ways.len() {
-                    return (None, BURIED);
+                    return (None, Paths { clear: BURIED, hits: None });
+                }
+                if paths.hits.is_none() && found.len() < KEPT {
+                    found.push(hit);
                 }
                 let spot = add(add(at, way, hit.distance), hit.normal, 2.0);
                 light.leaving(stage, beams, &hit, spot, before)
@@ -390,7 +409,10 @@ fn look(
             }
         }
     }
-    (Some(probe.map(|row| row.map(|v| v / ways.len() as f32))), misses)
+    if !found.is_empty() {
+        paths.hits = Some(Arc::from(found.as_slice()));
+    }
+    (Some(probe.map(|row| row.map(|v| v / ways.len() as f32))), paths)
 }
 
 /// Une sonde enfouie prend la moyenne de ses voisines : une surface la lit encore à moitié.
@@ -444,20 +466,20 @@ fn run(job: &Job) -> Field {
     }
     let beams: Vec<Vec<f32>> = job.light.panes.iter().map(|pane| pane.reach(&job.stage, job.light.star)).collect();
     let stage = Arc::downgrade(&job.stage);
-    let mut misses = std::array::from_fn(|_| Vec::new());
+    let mut paths = std::array::from_fn(|_| Vec::new());
     let probes = std::array::from_fn(|level| {
         let lattice = &job.lattices[level];
         // Le ciel change d'une passe à l'autre mais reste le même pour toutes les sondes.
         let ways: Vec<_> = directions(RAYS[level]).into_iter().map(|d| (d, job.light.beyond(d))).collect();
-        let (seen, clear) = (0..COUNT)
+        let (seen, traced) = (0..COUNT)
             .into_par_iter()
             .with_min_len(32)
-            .map(|index| {
-                let known = before.map_or(0, |field| field.known(&stage, level, lattice, index));
-                look(&job.stage, &job.light, &beams, before, lattice.place(index), &ways, REACH[level], lattice.step, known)
+            .map_init(Vec::new, |found, index| {
+                let known = before.map(|field| field.known(&stage, level, lattice, index)).unwrap_or_default();
+                look(&job.stage, &job.light, &beams, before, lattice.place(index), &ways, REACH[level], lattice.step, known, found)
             })
             .unzip();
-        misses[level] = clear;
+        paths[level] = traced;
         let mut fresh = fill(seen, plain);
         if let Some(before) = before {
             let old = &before.probes[level];
@@ -472,7 +494,7 @@ fn run(job: &Job) -> Field {
         }
         fresh
     });
-    Field { place: job.place, lattices: job.lattices, probes, stage, misses, panes: job.light.panes.clone(), beams }
+    Field { place: job.place, lattices: job.lattices, probes, stage, paths, panes: job.light.panes.clone(), beams }
 }
 
 /// Un nombre à virgule de seize bits, pour la texture.
@@ -1010,27 +1032,56 @@ mod tests {
         shifted.corner[0] -= 1;
         let mut field = Field {
             place: 1, lattices: [grid; LEVELS], probes: Default::default(), panes: Vec::new(), beams: Vec::new(),
-            stage: Arc::downgrade(&stage), misses: Default::default(),
+            stage: Arc::downgrade(&stage), paths: Default::default(),
         };
         let light = noon();
         let ways: Vec<_> = directions(RAYS[0]).into_iter().map(|d| (d, light.beyond(d))).collect();
-        let (original, sky) = look(&stage, &light, &[], None, grid.place(0), &ways, REACH[0], grid.step, 0);
-        assert_eq!(sky, (1u128 << RAYS[0]) - 1);
-        field.misses[0].push(sky);
+        let (original, sky) = look(&stage, &light, &[], None, grid.place(0), &ways, REACH[0], grid.step, Paths::default(), &mut Vec::new());
+        assert_eq!(sky.clear, (1u128 << RAYS[0]) - 1);
+        assert!(sky.hits.is_none());
+        field.paths[0].push(sky.clone());
         let same = Arc::downgrade(&stage);
-        assert_eq!(field.known(&same, 0, &shifted, 0), 0);
+        assert_eq!(field.known(&same, 0, &shifted, 0).clear, 0);
         let known = field.known(&same, 0, &shifted, 1);
-        assert_eq!(known, sky);
+        assert_eq!(known.clear, sky.clear);
         let mut dusk = light;
         dusk.sky = [0.1; 3];
         let ways: Vec<_> = directions(RAYS[0]).into_iter().map(|d| (d, dusk.beyond(d))).collect();
-        let scan = |mask| look(&stage, &dusk, &[], None, shifted.place(1), &ways, REACH[0], shifted.step, mask);
-        assert_eq!(scan(known), scan(0));
-        assert_ne!(scan(known).0, original);
+        let scan = |mask| look(&stage, &dusk, &[], None, shifted.place(1), &ways, REACH[0], shifted.step, mask, &mut Vec::new());
+        let (lit, used) = scan(known);
+        let (again, fresh) = scan(Paths::default());
+        assert_eq!(lit, again);
+        assert_eq!(used.clear, fresh.clear);
+        assert_ne!(lit, original);
         drop(stage);
         assert!(field.stage.upgrade().is_none());
         let next = Arc::new(Stage::new(Vec::new(), None, EYE, STAGE));
-        assert_eq!(field.known(&Arc::downgrade(&next), 0, &shifted, 1), 0);
+        assert_eq!(field.known(&Arc::downgrade(&next), 0, &shifted, 1).clear, 0);
+    }
+
+    #[test]
+    fn reused_surfaces_keep_their_order_and_are_lit_again() {
+        let mut world = CollisionWorld::default();
+        slab(&mut world, [-9000., -9000., -400.], [9000., 9000., 0.]);
+        let stage = Arc::new(Stage::new(world.solids_near(EYE, STAGE), None, EYE, STAGE));
+        let scan = |light: &Light, paths| {
+            let ways: Vec<_> = directions(RAYS[0]).into_iter().map(|d| (d, light.beyond(d))).collect();
+            look(&stage, light, &[], None, EYE, &ways, REACH[0], FINE[0], paths, &mut Vec::new())
+        };
+        let (day, paths) = scan(&noon(), Paths::default());
+        let kept = paths.hits.as_ref().unwrap();
+        assert_eq!(kept.len(), KEPT);
+        let mut dusk = noon();
+        dusk.sky = [0.1; 3];
+        dusk.sunlight = [0.; 3];
+        // Chaque direction doit reprendre son propre point, même sur une surface unie.
+        dusk.lamps.push(([140., 50., 500., 3000.], [1., 0.3, 0.6, 1.]));
+        let (direct, fresh) = scan(&dusk, Paths::default());
+        let (reused, shared) = scan(&dusk, paths.clone());
+        assert_eq!(direct, reused);
+        assert_ne!(reused, day);
+        assert_eq!(shared.clear, fresh.clear);
+        assert!(Arc::ptr_eq(kept, shared.hits.as_ref().unwrap()));
     }
 
     #[test]
