@@ -4,7 +4,7 @@
 //! tout entière à chaque passe de chaque sous-pas : 256 recherches et 64 rayons par objet et par
 //! image. Six caisses contre un bâtiment suffisaient à faire tomber le jeu sous trente images par
 //! seconde. L'objet garde maintenant les triangles à sa portée, et ne les relève que quand il s'en est
-//! éloigné.
+//! éloigné, ou qu'une porte voisine a tourné.
 
 use super::*;
 
@@ -25,6 +25,9 @@ pub(super) struct Facet {
 pub(super) struct Walls {
     facets: Vec<Facet>,
     around: Option<([f32; 3], f32)>,
+    /// L'état du monde au relevé, puis celui des seuls voisins.
+    revision: u64,
+    outline: u64,
 }
 
 /// Un appui : la normale sort du décor.
@@ -73,10 +76,17 @@ impl Walls {
         *self = Self::default();
     }
 
-    /// Relève les triangles, si ceux qu'on a ne couvrent plus ce que l'objet atteindra d'ici `travel`.
+    /// Relève les triangles, si ceux qu'on a ne couvrent plus ce que l'objet atteindra d'ici `travel`,
+    /// ou si le décor a changé autour de lui. Une porte qui tourne à l'autre bout du monde ne coûte
+    /// que la comparaison des voisins, pas la relecture de leurs triangles.
     pub(super) fn gather(&mut self, solid: &CollisionWorld, at: [f32; 3], radius: f32, travel: f32) {
         let needed = radius + travel + CONTACT_RADIUS;
-        if self.around.is_some_and(|(from, reach)| distance2(from, at).sqrt() + needed <= reach) {
+        let revision = solid.revision();
+        if let Some((from, reach)) = self.around
+            && distance2(from, at).sqrt() + needed <= reach
+            && (self.revision == revision || self.outline == solid.outline_near(from, reach))
+        {
+            self.revision = revision;
             return;
         }
         let reach = needed + MARGIN;
@@ -85,6 +95,7 @@ impl Walls {
         self.facets.clear();
         self.facets.extend(found.into_iter().filter_map(Facet::new));
         self.around = Some((at, reach));
+        (self.revision, self.outline) = (revision, solid.outline_near(at, reach));
     }
 
     /// La part du chemin de `from` à `to` libre de tout obstacle.

@@ -475,6 +475,20 @@ impl CollisionWorld {
         });
     }
 
+    /// Résume quelles coques entourent un point et dans quelle pose. Deux résumés égaux : les
+    /// triangles relevés là valent toujours.
+    pub(super) fn outline_near(&self, at: [f32; 3], reach: f32) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut state = DefaultHasher::new();
+        self.for_each_nearby(at, reach, |_, body| {
+            body.shape.hash(&mut state);
+            body.scale.to_bits().hash(&mut state);
+            body.position.map(f32::to_bits).hash(&mut state);
+            body.rotation.map(|row| row.map(f32::to_bits)).hash(&mut state);
+        });
+        state.finish()
+    }
+
     /// Appelle `visit` pour chaque objet dont la sphère englobante touche celle de la requête.
     fn for_each_nearby(&self, at: [f32; 3], reach: f32, mut visit: impl FnMut(&Shape, &Body)) {
         let (lo, hi) = cell_range(at, reach);

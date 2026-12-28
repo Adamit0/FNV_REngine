@@ -1093,6 +1093,36 @@ mod tests {
         }
     }
 
+    /// Une porte qui s'ouvre, se ferme ou disparaît doit libérer le passage aussitôt, sans attendre
+    /// que l'objet s'éloigne. Ce qui bouge ailleurs ne provoque aucun relevé.
+    #[test]
+    fn a_door_that_moves_is_seen_by_the_objects_around_it() {
+        let mut solid = CollisionWorld::default();
+        let panel = [[0.0, -50.0, -50.0], [0.0, 50.0, -50.0], [0.0, 0.0, 50.0]];
+        let shape = solid.add_shape(&panel, &[[0, 1, 2]]).unwrap();
+        let turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let door = solid.place(shape, [20.0, 0.0, 0.0], turn, 1.0);
+        let far = solid.place(shape, [9000.0, 0.0, 0.0], turn, 1.0);
+        let mut walls = walls::Walls::default();
+        let mut way = |solid: &CollisionWorld| {
+            walls.gather(solid, [0.0; 3], 5.0, 1.0);
+            walls.clear_way([0.0; 3], [40.0, 0.0, 0.0])
+        };
+        assert_eq!(way(&solid), Some(0.5));
+        solid.shift(far, [9100.0, 0.0, 0.0], turn);
+        assert_eq!(way(&solid), Some(0.5));
+        solid.shift(door, [10.0, 0.0, 0.0], turn);
+        assert_eq!(way(&solid), Some(0.25));
+        solid.set_present(door, false);
+        assert_eq!(way(&solid), None);
+        solid.set_present(door, true);
+        assert_eq!(way(&solid), Some(0.25));
+        solid.shift(door, [500.0, 0.0, 0.0], turn);
+        assert_eq!(way(&solid), None);
+        solid.shift(door, [20.0, 0.0, 0.0], turn);
+        assert_eq!(way(&solid), Some(0.5));
+    }
+
     /// Une caisse qu'un script fait paraître se pose où le plugin la met, et n'arrête rien avant.
     #[test]
     fn a_body_comes_on_stage_where_it_was_placed() {
