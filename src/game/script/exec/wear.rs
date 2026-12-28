@@ -94,10 +94,12 @@ impl Machine {
 
     /// L'état de celui que l'on vendrait d'abord ; voir [`Machine::part_with`].
     pub fn spare_state(&self, item: u32) -> Option<f32> {
-        let all = self.conditions(item);
-        let used = self.player.weapon == item || self.player.worn.contains(&item);
-        let from = usize::from(used && all.len() > 1);
-        self.wears_out(item).then(|| all[from.min(all.len())..].iter().copied().fold(1.0, f32::min))
+        self.wears_out(item).then(|| {
+            let all = self.conditions(item);
+            let used = self.player.weapon == item || self.player.worn.contains(&item);
+            let from = usize::from(used && all.len() > 1);
+            all[from..].iter().copied().fold(1.0, f32::min)
+        })
     }
 
     fn set_conditions(&mut self, item: u32, mut states: Vec<f32>) {
@@ -260,11 +262,13 @@ impl Machine {
         self.set_condition(item, 1.0);
     }
 
-    /// L'état d'un exemplaire pris dans ce coffre ou sur ce corps : celui où le joueur l'y a laissé, sinon
-    /// celui que le plugin lui donne.
-    pub(super) fn state_in(&mut self, holder: u32, item: u32, rank: u32) -> f32 {
-        let left = self.gear.stowed.get_mut(&holder).and_then(|bag| bag.get_mut(&item)).and_then(Vec::pop);
-        left.unwrap_or_else(|| self.gear.made.found(holder, item, rank))
+    /// Reprend les derniers états déposés, puis ceux du plugin s'il en manque.
+    pub(super) fn receive_from(&mut self, holder: u32, item: u32, count: i32) {
+        let made = self.gear.made.clone();
+        let stored = self.gear.stowed.get_mut(&holder).and_then(|bag| bag.get_mut(&item));
+        // Retirer aussi les états qu'un script a pu laisser pour un objet qui ne s'use pas.
+        let mut left = stored.map(|v| v.split_off(v.len().saturating_sub(count as usize))).unwrap_or_default();
+        self.receive(item, count, |rank| left.pop().unwrap_or_else(|| made.found(holder, item, rank)));
     }
 
     /// Le même, sans y toucher : pour l'afficher.
@@ -323,6 +327,28 @@ mod tests {
         let mut m = Machine::load(&esm);
         m.player_form = 0x14;
         m
+    }
+
+    #[test]
+    fn taking_a_stack_consumes_its_stored_states_even_if_it_never_wears_out() {
+        let mut m = armed();
+        let (chest, ammo) = (100, 8);
+        assert!(m.content(chest, &[]).is_empty());
+        m.stow(chest, ammo, 200);
+        m.leave_in(chest, ammo, vec![0.4, 0.6, 0.8]);
+        assert_eq!(m.take_from(chest, ammo, 2), 2);
+        assert_eq!(m.gear.stowed[&chest][&ammo], [0.4]);
+        assert_eq!(m.take_from(chest, ammo, 300), 198);
+        assert!(m.gear.stowed[&chest][&ammo].is_empty());
+        assert_eq!(m.spare_state(ammo), None);
+        assert!(!m.player.wear.contains_key(&ammo));
+
+        m.stow(chest, GUN, 2);
+        m.leave_in(chest, GUN, vec![0.25, 0.75]);
+        assert_eq!(m.take_from(chest, GUN, 2), 2);
+        m.equip_weapon(GUN);
+        assert_eq!(m.conditions(GUN), [0.75, 0.25]);
+        assert_eq!(m.spare_state(GUN), Some(0.25));
     }
 
     #[test]

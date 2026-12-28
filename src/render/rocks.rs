@@ -478,12 +478,31 @@ fn tuft(map: &mut [u8], origin: [f32; 2], [lo, hi]: [Vec3; 2], raw: &InstanceRaw
 
 // Prendre le maximum pour que deux facettes voisines ne noircissent pas deux fois le sol.
 fn imprint(map: &mut [u8], x: i32, y: i32) {
-    for j in (y - 5).max(0)..=(y + 5).min(SIDE as i32 - 1) {
-        for i in (x - 5).max(0)..=(x + 5).min(SIDE as i32 - 1) {
-            let d2 = (i - x).pow(2) + (j - y).pow(2);
+    // À cinq texels, (1 - 25/27)³ × 255 tombe sous 1. Les neuf lignes
+    // qui restent se répètent au pied de chaque rocher.
+    static STAMP: std::sync::LazyLock<[[u8; 9]; 9]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|j| std::array::from_fn(|i| {
+            let d2 = (i as i32 - 4).pow(2) + (j as i32 - 4).pow(2);
             let weight = (1. - d2 as f32 / 27.).max(0.).powi(3);
+            (weight * 255.) as u8
+        }))
+    });
+    let stamp = &*STAMP;
+    if (4..SIDE as i32 - 4).contains(&x) && (4..SIDE as i32 - 4).contains(&y) {
+        let start = (y as usize - 4) * SIDE + x as usize - 4;
+        for (row, weights) in map[start..].chunks_mut(SIDE).zip(stamp) {
+            let target = &mut row[..9];
+            for i in 0..9 {
+                target[i] = target[i].max(weights[i]);
+            }
+        }
+        return;
+    }
+    for j in (y - 4).max(0)..=(y + 4).min(SIDE as i32 - 1) {
+        let weights = &stamp[(j - y + 4) as usize];
+        for i in (x - 4).max(0)..=(x + 4).min(SIDE as i32 - 1) {
             let a = &mut map[j as usize * SIDE + i as usize];
-            *a = (*a).max((weight * 255.) as u8);
+            *a = (*a).max(weights[(i - x + 4) as usize]);
         }
     }
 }
@@ -640,6 +659,22 @@ mod tests {
         let mut ground = HeightField::default();
         ground.insert((0, 0), &[[height; LAND_GRID]; LAND_GRID]);
         ground
+    }
+
+    #[test]
+    fn stone_contacts_keep_the_strongest_shade_even_at_the_edges() {
+        let end = SIDE as i32 - 1;
+        let points = [(5, 5), (8, 8), (-3, end), (end, -2), (end + 4, end - 3)];
+        let mut map = vec![0; SIDE * SIDE];
+        for (x, y) in points {
+            imprint(&mut map, x, y);
+        }
+        for (i, &shade) in map.iter().enumerate() {
+            let (x, y) = ((i % SIDE) as i32, (i / SIDE) as i32);
+            let d2 = points.iter().map(|&(u, v)| (x - u).pow(2) + (y - v).pow(2)).min().unwrap();
+            let weight = (1. - d2 as f32 / 27.).max(0.).powi(3);
+            assert_eq!(shade, (weight * 255.) as u8, "contact en ({x}, {y})");
+        }
     }
 
     #[test]

@@ -336,6 +336,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             let (_, code) = [
                 ("e", KeyE), ("f", KeyF), ("q", KeyA), ("a", KeyA), ("z", KeyW), ("w", KeyW), ("s", KeyS), ("d", KeyD),
                 ("haut", ArrowUp), ("bas", ArrowDown), ("gauche", ArrowLeft), ("droite", ArrowRight),
+                ("0", Digit0), ("1", Digit1), ("2", Digit2), ("3", Digit3), ("4", Digit4),
+                ("5", Digit5), ("6", Digit6), ("7", Digit7), ("8", Digit8), ("9", Digit9),
                 ("entree", Enter), ("espace", Space), ("tab", Tab), ("echap", Escape),
                 ("suppr", Delete), ("f5", F5), ("f9", F9), ("r", KeyR), ("t", KeyT), ("v", KeyV), ("x", KeyX), ("ctrl", ControlLeft), ("verrmaj", CapsLock),
             ]

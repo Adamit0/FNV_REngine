@@ -332,8 +332,11 @@ fn frame(rotation: &[[f32; 3]; 3], center: [f32; 3], radius: f32, split: f32, si
     // Ancrage sur la grille des texels. Seuls les deux axes de l'écran de la lumière
     // comptent : le troisième est la profondeur, qui n'est pas échantillonnée.
     let mut anchored = rotate(rotation, center);
-    anchored[0] = (anchored[0] / texel).floor() * texel;
-    anchored[1] = (anchored[1] / texel).floor() * texel;
+    // Un saut impair inverse le damier qui ajoure les ombres de l'herbe.
+    // Au multiple de deux texels le plus proche, la marge reste d'un texel.
+    let step = 2.0 * texel;
+    anchored[0] = (anchored[0] / step).round() * step;
+    anchored[1] = (anchored[1] / step).round() * step;
 
     // L'œil de la lumière, reculé jusqu'au bord de la boîte : la profondeur part alors de
     // zéro et occupe toute la plage utile.
@@ -610,6 +613,25 @@ mod tests {
                 remainder < 1e-3 || (1.0 - remainder) < 1e-3,
                 "le décalage {offset} n'est pas un multiple du texel {texel}"
             );
+        }
+    }
+
+    #[test]
+    fn moving_the_eye_keeps_the_grass_shadow_checkerboard() {
+        let fit = |y| {
+            let camera = Camera::spawn([0.0, y, 0.0], 16.0 / 9.0, 100_000.0);
+            Cascades::fit(&camera, [0.6, 0.0, 0.8], 1024, None)
+        };
+        // Franchir une ligne de la grille sans bouger la touffe ni le soleil.
+        let (before, after) = (fit(-0.1), fit(0.1));
+        for i in 0..CLOSE {
+            let slice = &before.slices[i];
+            let blade = [0.9 * slice.split, 0.4 * slice.texel, 0.0];
+            let square = |map: &Cascade| {
+                let [u, v, _] = project(&map.texture_matrix, blade);
+                ((u * 1024.0) as u32 + (v * 1024.0) as u32) & 1
+            };
+            assert_eq!(square(slice), square(&after.slices[i]), "cascade {i}");
         }
     }
 

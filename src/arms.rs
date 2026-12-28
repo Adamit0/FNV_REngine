@@ -49,9 +49,50 @@ pub(crate) struct Trigger {
     held: bool,
     /// Temps avant le prochain tir possible.
     cooldown: f32,
+    /// Arme automatique et retard du dernier tir de la rafale, en secondes.
+    burst: Option<Burst>,
+    shot_on_press: bool,
     reload: Option<reload::Reload>,
     /// Temps avant que le coup parti ne porte.
     blow: Option<f32>,
+}
+
+#[derive(Debug)]
+struct Burst {
+    weapon: u32,
+    interval: f32,
+    late: f32,
+}
+
+impl Trigger {
+    // Le premier coup part dès l'appui. Si le pas de cette même image suffit
+    // déjà à en tirer un deuxième, repartir avec le délai complet.
+    fn elapse(&mut self, dt: f32, weapon: Option<u32>) -> Option<f32> {
+        if std::mem::take(&mut self.shot_on_press) && dt >= self.cooldown {
+            return None;
+        }
+        let left = self.cooldown - dt;
+        self.cooldown = left.max(0.);
+        let burst = self.burst.as_ref()?;
+        if !self.held || self.reload.is_some() || weapon != Some(burst.weapon) {
+            self.burst = None;
+            return None;
+        }
+        if left > burst.late {
+            return None;
+        }
+        // Un seul coup par image. Après une image plus longue que l'intervalle
+        // lui-même, reprendre à partir de maintenant sans dette.
+        let late = if dt >= burst.interval { 0. } else { burst.late - left };
+        self.burst = None;
+        Some(late)
+    }
+
+    fn after_shot(&mut self, interval: f32, automatic: Option<u32>, late: Option<f32>) {
+        self.cooldown = interval;
+        let late = late.filter(|&time| time < interval).unwrap_or(0.);
+        self.burst = automatic.map(|weapon| Burst { weapon, interval, late });
+    }
 }
 
 /// Ce qu'une balle a touché.
@@ -96,6 +137,9 @@ impl App {
     /// Entrée sur une ligne de l'onglet « Objets » du Pip-Boy : une arme s'équipe, ou se range
     /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
+        if self.interrupt_binding() {
+            return true;
+        }
         let view = self.menu.pipboy_view();
         if !self.world_loaded {
             return false;
@@ -111,6 +155,10 @@ impl App {
             return false;
         }
         let Some(line) = self.bag_item(kind, view.row) else { return false };
+        self.use_line(kind, line)
+    }
+
+    pub(crate) fn use_line(&mut self, kind: ItemKind, line: crate::game::pipboy::Line) -> bool {
         if kind == ItemKind::Aid {
             return self.take(line.form);
         }
@@ -245,19 +293,24 @@ impl App {
         }
         let was = self.trigger.held;
         self.trigger.held = pressed;
+        if !pressed {
+            self.trigger.burst = None;
+        }
         if pressed && !was && self.reloading() {
             return self.stop_reload();
         }
         // Au corps à corps, un coup part quand on relâche : tenu, il devient puissant.
         if pressed && !was && !self.wind_up() || !pressed && self.unwind() {
-            self.fire();
+            self.fire(None);
+            self.trigger.shot_on_press = self.trigger.burst.is_some();
         }
     }
 
     /// Le temps passe pour la détente : cadence, rechargement, et le feu continu d'une arme
     /// automatique.
     pub(crate) fn tick_weapon(&mut self, dt: f32) {
-        self.trigger.cooldown = (self.trigger.cooldown - dt).max(0.0);
+        let player = self.scene.machine.player();
+        let late = self.trigger.elapse(dt, player.weapon_out.then_some(player.weapon));
         if let Some(left) = self.trigger.blow {
             self.trigger.blow = Some(left - dt).filter(|&left| left > 0.0);
             if self.trigger.blow.is_none() {
@@ -266,12 +319,12 @@ impl App {
         }
         self.tick_reload(dt);
         if self.trigger.held && self.weapon().is_some_and(|(_, w)| w.automatic && !w.is_thrown()) {
-            self.fire();
+            self.fire(late);
         }
     }
 
     /// Un coup de détente.
-    fn fire(&mut self) {
+    fn fire(&mut self, late: Option<f32>) {
         if self.player.swimming {
             return;
         }
@@ -282,7 +335,7 @@ impl App {
             self.audio.play_at(weapon.sound_equip, self.player.feet);
             return;
         }
-        if self.trigger.cooldown > 0.0 || self.reloading() {
+        if (self.trigger.cooldown > 0.0 && late.is_none()) || self.reloading() {
             return;
         }
         if weapon.anim_type <= 2 {
@@ -307,10 +360,11 @@ impl App {
         if !thrown {
             self.scene.machine.wear_weapon();
         }
-        self.trigger.cooldown = match weapon.shots_per_second > 0.0 {
+        let interval = match weapon.shots_per_second > 0.0 {
             true => 1.0 / weapon.shots_per_second,
             false => DEFAULT_INTERVAL,
         } / (cadence * self.scene.machine.through_perks(point::ATTACK_SPEED, 1.0, form, 0)).max(0.1);
+        self.trigger.after_shot(interval, (weapon.automatic && !thrown).then_some(form), late);
         let spread = self.wavering(&weapon, form);
         let spread = self.scene.machine.through_perks(point::SPREAD, spread, form, 0);
         let sound = if weapon.sound_2d != 0 { weapon.sound_2d } else { weapon.sound_3d };
@@ -772,6 +826,49 @@ mod tests {
         assert!(app.pipboy_use(), "on peut reprendre le même soin");
         assert!(!app.pipboy_use());
         assert_eq!(app.scene.machine.player().inventory.get(&8), Some(&1));
+    }
+
+    #[test]
+    fn continuous_fire_keeps_the_fraction_of_a_frame_until_the_next_round() {
+        for hz in [30, 60, 120, 144, 240] {
+            let mut trigger = Trigger { held: true, ..Default::default() };
+            trigger.after_shot(0.1, Some(1), None);
+            let mut shots = 0;
+            // Une demi-période de marge pour ne pas tester l'arrondi du dernier instant.
+            for _ in 0..10 * hz + hz / 20 {
+                if let Some(late) = trigger.elapse(1. / hz as f32, Some(1)) {
+                    trigger.after_shot(0.1, Some(1), Some(late));
+                    shots += 1;
+                }
+            }
+            assert_eq!(shots, 100, "{hz} Hz");
+        }
+    }
+
+    #[test]
+    fn interrupted_fire_cannot_borrow_time_from_the_previous_burst() {
+        for (held, weapon) in [(false, Some(1)), (true, Some(2)), (true, None)] {
+            let mut trigger = Trigger { held, ..Default::default() };
+            trigger.after_shot(0.1, Some(1), Some(0.03));
+            assert_eq!(trigger.elapse(0.08, weapon), None);
+            assert!(trigger.cooldown > 0. && trigger.burst.is_none());
+        }
+        let mut trigger = Trigger { held: true, ..Default::default() };
+        trigger.after_shot(0.04, Some(1), Some(0.06));
+        assert_eq!(trigger.elapse(0.02, Some(1)), None);
+    }
+
+    #[test]
+    fn an_automatic_press_and_a_stall_do_not_grant_an_extra_shot() {
+        let mut trigger = Trigger { held: true, ..Default::default() };
+        trigger.after_shot(0.0625, Some(1), None);
+        trigger.shot_on_press = true;
+        assert_eq!(trigger.elapse(0.1, Some(1)), None);
+        assert_eq!(trigger.cooldown, 0.0625);
+        let late = trigger.elapse(0.09375, Some(1));
+        assert_eq!(late, Some(0.0));
+        trigger.after_shot(0.0625, Some(1), late);
+        assert_eq!(trigger.elapse(0.03125, Some(1)), None);
     }
 
     #[test]

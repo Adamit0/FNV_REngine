@@ -103,6 +103,21 @@ pub(super) struct Quality {
     shelves: HashMap<u16, Shelf>,
     models: Option<Models>,
     pub(super) textures: Option<Job<Repainted>>,
+    recast_far: bool,
+}
+
+impl Quality {
+    /// Garder la demande même si une autre relecture interrompt celle-ci.
+    /// Une seule reprise du lointain, quand le dernier lot est en place.
+    fn finish_batch(&mut self, next: Option<Job<Repainted>>, masks: bool, far: &mut Option<super::shadow::Far>) -> bool {
+        self.textures = next;
+        self.recast_far |= masks;
+        let done = self.textures.is_none();
+        if done && std::mem::take(&mut self.recast_far) {
+            *far = None;
+        }
+        done
+    }
 }
 
 /// Un travail en arrière-plan. Le lâcher suffit à l'arrêter.
@@ -401,7 +416,10 @@ impl Renderer {
             let job = self.order_textures(contents);
             self.quality.textures = job;
         }
-        let Some(mut job) = self.quality.textures.take() else { return true };
+        let Some(mut job) = self.quality.textures.take() else {
+            return self.quality.finish_batch(None, false, &mut self.far_shadow);
+        };
+        let mut masks = false;
         let mut fresh = HashMap::new();
         if starting && let Some(vfs) = self.textures.source.clone() {
             let water = self.textures.renew_water(&self.device, &self.queue, &vfs);
@@ -419,6 +437,7 @@ impl Renderer {
             self.tracer.stale = true;
             for group in &mut self.groups {
                 if let Some((_, new)) = fresh.get(&Arc::as_ptr(&group.texture)) {
+                    masks |= group.alpha_tested && !group.grass && group.casts_shadow();
                     group.texture = new.clone();
                 }
             }
@@ -427,10 +446,8 @@ impl Renderer {
             println!("[Qualité] {} texture(s) remplacée(s) en {:.1?}.", job.replaced, job.started.elapsed());
             // Les découpes des textures comptent aussi dans l'ombre.
             self.lamps.redraw();
-        } else {
-            self.quality.textures = Some(job);
         }
-        done
+        self.quality.finish_batch((!done).then_some(job), masks, &mut self.far_shadow)
     }
 
     /// Le dernier lot garde les anciennes textures jusqu'au retour de renew_textures.
@@ -484,6 +501,28 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_texture_job_recasts_changed_masks_only_once() {
+        use crate::render::{camera::Camera, shadow::Cascades};
+
+        let eye = Camera::spawn([0.; 3], 1., 100_000.);
+        let drawn = || Cascades::fit(&eye, [0., 0., 1.], 512, None).far_anew;
+        let pending = || Some(Job { inbox: sync_channel(AHEAD).1, _alive: Arc::new(()), started: Instant::now(), replaced: 0 });
+        for changed in [false, true] {
+            let mut quality = Quality::default();
+            let mut far = drawn();
+            assert!(!quality.finish_batch(pending(), changed, &mut far));
+            // La seconde commande interrompt la première, puis ne livre rien.
+            assert!(!quality.finish_batch(pending(), false, &mut far));
+            assert!(far.is_some());
+            assert!(quality.finish_batch(None, false, &mut far));
+            assert_eq!(far.is_none(), changed);
+            far = drawn();
+            assert!(quality.finish_batch(None, false, &mut far));
+            assert!(far.is_some());
+        }
+    }
 
     #[test]
     fn a_reloaded_rock_can_lose_a_piece_when_switching_to_or_from_ultra() {

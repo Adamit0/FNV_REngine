@@ -457,6 +457,10 @@ pub struct PipboyScreens {
 }
 
 impl PipboyScreens {
+    pub(super) fn quick_item(&self) -> Option<u32> {
+        self.items.as_ref()?.current
+    }
+
     pub(super) fn scroll_note(&mut self, tiles: &mut Tiles, delta: f32, page: bool) {
         let Some(data) = self.data.as_mut().filter(|p| p.reading.is_some()) else { return };
         let Some(bar) = data.scrollbar else { return };
@@ -1074,6 +1078,7 @@ fn general_header(tiles: &mut Tiles, root: TileId, esm: &EsmContents, character:
 
 /// « Objets » (`inventory_menu.xml`).
 struct ItemsPage {
+    current: Option<u32>,
     root: TileId,
     list: Option<List>,
     tabs: Option<Tabline>,
@@ -1092,6 +1097,7 @@ impl ItemsPage {
         show(tiles, root, "im_headline_playerdrinfo", false);
         Some(Self {
             root,
+            current: None,
             list: List::find(tiles, root, "im_inventorylist", "IM_InventoryListTemplate"),
             tabs: Tabline::find(tiles, root, "im_tabline"),
             info: tiles.find(root, "im_iteminforect"),
@@ -1141,6 +1147,7 @@ impl ItemsPage {
 
         // La fiche de l'objet choisi : son poids et sa valeur, dans les cartouches du bas.
         let chosen = lines.get(selected);
+        self.current = chosen.filter(|_| matches!(kind, ItemKind::Weapon | ItemKind::Aid)).map(|l| l.form);
         if let Some(info) = self.info {
             item_card(tiles, info, carried.map_or(esm, |c| c.contents), chosen);
             // Ce qu'il reste de ses munitions dans le sac.
