@@ -543,13 +543,10 @@ fn penetration(
 
 /// Enfoncement d'une capsule dans un triangle : direction de sortie et profondeur.
 ///
-/// Le principe : trouver le point du triangle le plus proche de l'axe de la capsule, puis le
-/// point de l'axe le plus proche de celui-là. Si les deux sont plus près que le rayon, la capsule
-/// mord le triangle, et le vecteur qui les sépare dit par où sortir.
-///
-/// Ce n'est pas la distance exacte entre un segment et un triangle — l'exacte demande de traiter
-/// séparément les trois arêtes — mais l'écart ne se manifeste que sur des configurations très
-/// obliques, et la boucle de dégagement de `resolve` le rattrape à la passe suivante.
+/// Sur une paroi, la pointe d'un triangle peut toucher la cheville ou
+/// l'épaule sans atteindre la hauteur centrale du corps. Comparer alors
+/// les arêtes à l'axe entier. Garder la projection habituelle pour les
+/// sphères, les sols praticables et les plafonds.
 fn capsule_triangle(
     a: [f32; 3],
     b: [f32; 3],
@@ -564,29 +561,89 @@ fn capsule_triangle(
         return None; // triangle dégénéré : le fichier en contient quelques-uns
     }
 
-    // Où l'axe de la capsule croise le plan du triangle, borné au segment. C'est le point de
-    // référence : pour un mur vertical et une capsule debout, il tombe à la bonne hauteur.
+    // Point de l'axe le plus proche du plan de la face.
     let axis = sub(b, a);
     let denominator = dot(normal, axis);
+    let plane = dot(normal, sub(tri[0], a));
+    // Si l'axe entier est hors de portée du plan, aucune arête
+    // ne peut le toucher. Tenir compte de l'arrondi sur les faces fines.
+    let end = plane - denominator;
+    let near = plane.abs().min(end.abs());
+    if plane * end > 0. && near * near > area * radius * radius {
+        let separation = near - dot(normal, ab).abs().max(dot(normal, ac).abs());
+        let scale = dot(a, a) + dot(b, b) + dot(ab, ab) + dot(ac, ac) + radius * radius;
+        if separation > 0. && separation * separation > area * (radius * radius + 16. * f32::EPSILON * scale) {
+            return None;
+        }
+    }
     let reference = match denominator.abs() < 1e-6 {
-        // Axe parallèle au plan : n'importe quel point de l'axe est à la même distance, on prend
-        // celui du milieu.
+        // À distance constante du plan, partir du milieu.
         true => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5],
         false => {
-            let t = (dot(normal, sub(tri[0], a)) / denominator).clamp(0.0, 1.0);
+            let t = (plane / denominator).clamp(0.0, 1.0);
             [a[0] + axis[0] * t, a[1] + axis[1] * t, a[2] + axis[2] * t]
         }
     };
 
-    let on_triangle = closest_on_triangle(reference, tri, ab, ac, normal, area);
     // Sur un axe vertical, la hauteur du point se reporte directement.
     // La retrouver par une division puis une multiplication donnait une
     // petite poussée verticale contre un mur parfaitement droit.
-    let on_axis = if axis[0] == 0. && axis[1] == 0. {
-        [a[0], a[1], on_triangle[2].max(a[2].min(b[2])).min(a[2].max(b[2]))]
-    } else {
-        closest_on_segment(a, b, on_triangle)
+    let project = |p: [f32; 3]| {
+        if axis[0] == 0. && axis[1] == 0. {
+            [a[0], a[1], p[2].max(a[2].min(b[2])).min(a[2].max(b[2]))]
+        } else {
+            closest_on_segment(a, b, p)
+        }
     };
+
+    let mut on_triangle = closest_on_triangle(reference, tri, ab, ac, normal, area);
+    let mut on_axis = project(on_triangle);
+    let length2 = dot(axis, axis);
+
+    // Tenir compte de l'arrondi des extrémités en repère local.
+    // Si la pente peut être praticable, garder son contact habituel.
+    let steep = || {
+        let uncertainty = 16. * f32::EPSILON * (dot(a, a) + dot(b, b)).sqrt();
+        let limit = WALKABLE_NORMAL_Z * length2.sqrt() - uncertainty;
+        denominator.abs() < area.sqrt() * limit
+    };
+    if on_axis != reference && steep() {
+        let gap = sub(on_axis, on_triangle);
+        let mut best = dot(gap, gap);
+        // Une arête ne peut réduire l'écart que si l'un de ses sommets
+        // avance vers l'axe par rapport au point déjà trouvé.
+        let gain = tri.map(|v| dot(sub(v, on_triangle), gap));
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            if gain[i] <= 0. && gain[j] <= 0. {
+                continue;
+            }
+            let (from, to) = (tri[i], tri[j]);
+            // Chercher le point le plus proche de la droite portant
+            // l'axe. Au-delà de la capsule, repartir du bout concerné.
+            let line = sub(to, from);
+            let side = cross(axis, line);
+            let d = dot(side, side);
+            let t = if d > 0. {
+                (dot(cross(axis, sub(a, from)), side) / d).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let mut q = std::array::from_fn(|k| from[k] + t * line[k]);
+            let along = dot(axis, sub(q, a));
+            if along < 0. || along > length2 {
+                let at = if along < 0. { a } else { b };
+                q = closest_on_segment(from, to, at);
+            }
+            let at = project(q);
+            let dist = distance2(q, at);
+            if dist < best {
+                best = dist;
+                on_axis = at;
+                on_triangle = q;
+            }
+        }
+    }
 
     let away = sub(on_axis, on_triangle);
     let distance = dot(away, away).sqrt();
@@ -690,6 +747,43 @@ mod tests {
             vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]],
             vec![[0, 1, 2], [0, 2, 3]],
         )
+    }
+
+    #[test]
+    fn a_vertical_panel_can_touch_only_the_ankles_or_shoulders() {
+        use crate::game::player::{BODY_HEIGHT, BODY_RADIUS};
+        for high in [false, true] {
+            // En y = 0, cette pointe ne couvre que huit unités de l'axe du corps.
+            let z = |h| if high { BODY_HEIGHT - h } else { h };
+            let panel = [[0., -8., z(18.)], [0., 120., z(18.)], [0., 120., z(146.)]];
+            for face in [[0, 1, 2], [2, 1, 0]] {
+                let wall = world_with((panel.to_vec(), vec![face]), [0.; 3]);
+                for x in [-6., 6.] {
+                    assert!(wall.sphere_contact([x, 0., z(22.)], BODY_RADIUS).is_some());
+                    let hit = wall.resolve([x, 0., 0.], BODY_RADIUS, BODY_HEIGHT);
+                    assert!((hit.position[0] - x.signum() * BODY_RADIUS).abs() < 0.001);
+                    assert!(hit.position[1].abs() < 0.001 && hit.position[2].abs() < 0.001);
+                    let clear = [x, -32., 0.];
+                    assert_eq!(wall.resolve(clear, BODY_RADIUS, BODY_HEIGHT).position, clear);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_inclined_panel_meets_the_side_of_the_capsule_at_its_edge() {
+        for sign in [-1., 1.] {
+            // Le bord oblique suit x = ±(1 + y/4) et z = 26 + y.
+            let tri = [[-sign, -8., 18.], [-sign, 120., 18.], [31. * sign, 120., 146.]];
+            let a = [6. * sign, 0., 20.];
+            let b = [6. * sign, 0., 100.];
+            let (n, depth) = capsule_triangle(a, b, RADIUS, &tri).unwrap();
+            let length = (1.0f32 + 0.25 * 0.25).sqrt();
+            assert!((depth - (RADIUS - 5. / length)).abs() < 0.001);
+            assert!((n[0] - sign / length).abs() < 0.001);
+            assert!((n[1] + 0.25 / length).abs() < 0.001);
+            assert!(n[2].abs() < 0.001);
+        }
     }
 
     #[test]
