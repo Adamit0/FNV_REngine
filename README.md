@@ -87,8 +87,13 @@ permet. Les **gâchettes adaptatives** (« Gâch. adapt. ») sont facultatives e
 désactivées au départ. Pour les essayer sur DualSense, privilégiez l’USB et la reconnaissance
 directe par SDL2. Si Steam Input présente une Xbox, la résistance est indisponible.
 L’essai dure moins d’une seconde. En jeu, la résistance augmente à la visée
-avec une arme à feu. Elle se relâche dans les menus et en quittant la
-fenêtre. Les vibrations utilisent le mode standard de SDL2.
+avec une arme à feu. L’effet de l’arme s’arrête dans les menus et en quittant la fenêtre.
+Les vibrations utilisent le mode standard de SDL2.
+
+Au crochetage, une brève vibration indique la butée, la casse ou l’ouverture.
+Avec les gâchettes adaptatives activées sur DualSense, **R2** résiste lorsque
+l’épingle tremble contre la butée. Relâcher R2 enlève cette résistance.
+Tourner avec **A / Croix** laisse les deux gâchettes libres.
 
 ## DLC
 

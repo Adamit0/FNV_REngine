@@ -215,6 +215,11 @@ fn in_world(layout: Layout, buttons: u32) -> u32 {
 }
 
 impl Input {
+    // A peut aussi tourner la serrure. Seul un appui réarmé sur R2 lui donne du poids.
+    pub(super) fn turning_with_trigger(&self) -> bool {
+        self.context == Some(Context::Lock) && self.last & !self.blocked & RT != 0
+    }
+
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
         let mapping = (pad.layout, pad.toggle_aim);
         let changed = self.context != Some(context) || (context == Context::World && self.mapping != mapping);

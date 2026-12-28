@@ -80,6 +80,7 @@ impl App {
     /// Referme l'écran sans rien décider.
     pub(crate) fn close_picking(&mut self) {
         let Some(mut picking) = self.picking.take() else { return };
+        self.suspend_pad();
         self.menu.lockpick = None;
         self.menu.clear_talk_hits();
         if let Some(renderer) = self.renderer.as_mut() {
@@ -122,6 +123,7 @@ impl App {
             Event::Finished => "",
         };
         self.audio.play_interface(sound);
+        self.pad.pick_event(event, self.menu.options.controls.current.pad.rumble);
         match event {
             Event::PinBroke => {
                 let pin = self.pin_form();

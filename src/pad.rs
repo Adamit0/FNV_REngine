@@ -4,7 +4,7 @@
 mod input;
 mod sdl;
 
-use crate::game::controls::Gamepad;
+use crate::game::{controls::Gamepad, lockpick::Event as Pick};
 use crate::{ActiveEventLoop, App, KeyCode, Screen, game::vats::in_hand, render::camera::MOUSE_SENSITIVITY};
 use input::{Context, Frame, Input, Sample};
 use std::cell::OnceCell;
@@ -16,6 +16,7 @@ enum TriggerMode {
     Off,
     Ready,
     Aiming,
+    Jammed,
 }
 
 impl TriggerMode {
@@ -26,6 +27,7 @@ impl TriggerMode {
         packet[0] = 0x04 | 0x08;
         let (right, left) = match self {
             Self::Off => ([5, 0, 0], [5, 0, 0]),
+            Self::Jammed => ([1, 90, 64], [5, 0, 0]),
             Self::Ready => ([1, 48, 72], [1, 28, 36]),
             Self::Aiming => ([1, 48, 96], [1, 28, 36]),
         };
@@ -81,6 +83,37 @@ impl Pad {
             && let Some(Some(driver)) = self.driver.get_mut()
         {
             driver.pulse((low as f32 * strength) as u16, (high as f32 * strength) as u16, ms);
+        }
+    }
+
+    // Suivre les trois événements déjà entendus. Déplacer l'épingle ne révèle rien.
+    fn pick_pulse(&self, event: Pick, level: f32) -> Option<(u16, u16, u32)> {
+        if self.input.context != Some(Context::Lock) || !self.frame.turn_lock || !level.is_finite() || level <= 0. {
+            return None;
+        }
+        let (low, high, ms) = match event {
+            Pick::Stopped => (16000., 0., 55),
+            Pick::PinBroke => (18000., 42000., 90),
+            Pick::Unlocked => (30000., 11000., 75),
+            _ => return None,
+        };
+        let level = level.min(1.);
+        Some(((low * level) as u16, (high * level) as u16, ms))
+    }
+
+    pub(super) fn pick_event(&mut self, event: Pick, level: f32) {
+        if let Some((low, high, ms)) = self.pick_pulse(event, level)
+            && let Some(Some(driver)) = self.driver.get_mut()
+        {
+            driver.pulse(low, high, ms);
+        }
+    }
+
+    fn pick_trigger(&self, adaptive: bool, strain: f32) -> TriggerMode {
+        if adaptive && self.input.turning_with_trigger() && strain > 0. {
+            TriggerMode::Jammed
+        } else {
+            TriggerMode::Off
         }
     }
 
@@ -226,7 +259,10 @@ impl App {
         let was_firing = self.pad.firing();
         self.pad.frame = frame;
         if context != Context::World {
-            if !self.menu.options.testing_pad() || self.pad.test_until.is_none_or(|end| Instant::now() >= end) {
+            // Laisser finir la brève impulsion du barillet tant que le joueur force.
+            if !frame.turn_lock
+                && (!self.menu.options.testing_pad() || self.pad.test_until.is_none_or(|end| Instant::now() >= end))
+            {
                 self.pad.stop();
             }
             if was_firing && !self.mouse_fire {
@@ -293,13 +329,19 @@ impl App {
         if self.pad.test_until.is_some() && !self.menu.options.testing_pad() {
             self.pad.stop();
         }
-        if self.pad.input.context != Some(Context::World) {
-            return;
-        }
-        if self.pad_context() != Context::World || self.loading.is_some() || self.console.open {
+        let Some(context @ (Context::World | Context::Lock)) = self.pad.input.context else { return };
+        if self.pad_context() != context || self.loading.is_some() || self.console.open {
             return self.suspend_pad();
         }
         let settings = self.menu.options.controls.current.pad;
+        if context == Context::Lock {
+            let strain = self.picking.as_ref().map_or(0., |p| p.state.strain());
+            let mode = self.pad.pick_trigger(settings.adaptive, strain);
+            if let Some(Some(driver)) = self.pad.driver.get_mut() {
+                driver.triggers(mode);
+            }
+            return;
+        }
         if self.character.health < before {
             self.pad.pulse(settings.rumble, 52000, 18000, 155);
         }
@@ -323,6 +365,53 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_turning_pad_feels_the_cylinder_stop_break_or_open() {
+        let mut pad = Pad::default();
+        let press = |pad: &mut Pad, buttons| {
+            pad.frame = pad.input.step(Sample { buttons, ..Sample::default() }, Context::Lock, Gamepad::default(), 0.05);
+        };
+        press(&mut pad, 0);
+        assert!(pad.pick_pulse(Pick::Stopped, 1.).is_none());
+        press(&mut pad, 1); // A ou Croix
+        assert!(pad.pick_trigger(true, 1.) == TriggerMode::Off);
+        assert!(pad.pick_pulse(Pick::PinMoved, 1.).is_none());
+        assert!(pad.pick_pulse(Pick::Turning, 1.).is_none());
+        assert!(pad.pick_pulse(Pick::Stopped, 0.).is_none());
+        assert_eq!(pad.pick_pulse(Pick::Stopped, 0.5), Some((8000, 0, 55)));
+        assert_eq!(pad.pick_pulse(Pick::PinBroke, 0.5), Some((9000, 21000, 90)));
+        assert_eq!(pad.pick_pulse(Pick::Unlocked, 0.5), Some((15000, 5500, 75)));
+        press(&mut pad, 0);
+        assert!(pad.pick_pulse(Pick::Unlocked, 1.).is_none());
+    }
+
+    #[test]
+    fn the_right_trigger_only_resists_after_the_pin_starts_to_shake() {
+        use crate::{formats::esm::Lock, game::lockpick::{ENTER, Lockpick}};
+        let mut pick = Lockpick::new(1, Lock { level: 50, key: 0 }, 50, 0.5);
+        pick.advance(ENTER, false);
+        pick.lean(-80.);
+        let mut app = App::new(crate::Options::default());
+        let press = |app: &mut App, rt| {
+            let mut s = Sample::default();
+            s.axes[5] = rt;
+            app.pad.frame = app.pad.input.step(s, Context::Lock, Gamepad::default(), 0.05);
+        };
+        press(&mut app, 32767); // R2 tenue à l'arrivée
+        assert!(app.pad.pick_trigger(true, 0.5) == TriggerMode::Off);
+        press(&mut app, 0);
+        press(&mut app, 32767);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+        assert_eq!(pick.advance(0.1, true), Some(Pick::Stopped));
+        assert!(app.pad.pick_trigger(false, pick.strain()) == TriggerMode::Off);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Jammed);
+        press(&mut app, 0);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+        press(&mut app, 32767);
+        app.suspend_pad();
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+    }
 
     #[test]
     fn opening_the_workbench_cancels_a_wound_up_blow() {
@@ -356,6 +445,7 @@ mod tests {
     fn trigger_packets_change_only_the_two_trigger_blocks() {
         for (mode, right, left) in [
             (TriggerMode::Off, [5, 0, 0], [5, 0, 0]),
+            (TriggerMode::Jammed, [1, 90, 64], [5, 0, 0]),
             (TriggerMode::Ready, [1, 48, 72], [1, 28, 36]),
             (TriggerMode::Aiming, [1, 48, 96], [1, 28, 36]),
         ] {
