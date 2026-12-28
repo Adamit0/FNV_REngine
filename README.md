@@ -351,6 +351,9 @@ attendent la mise en place des détails, jusqu’à 60 secondes.
 
 `--play --bench 200` mesure d’abord le jeu et la préparation de l’interface,
 puis le rendu hors écran du dernier état après une image d’échauffement.
+La ligne `[Mesure] Scène` indique la taille du rendu 3D, l’échelle et la
+taille de sortie. Comparez les trois avant de rapprocher deux mesures.
+À 67 %, une sortie de 2560 × 1600 utilise une scène de 1715 × 1072.
 Les deux séries sont chronométrées séparément côté processeur. Les durées
 du rendu vont de la sélection à la soumission, qui peut bloquer dans le pilote.
 À partir de la troisième image, une autre ligne mesure les intervalles entre

@@ -5041,6 +5041,11 @@ impl Renderer {
         let elapsed = start.elapsed();
         let average = |cost: Duration| cost.as_secs_f64() * 1000.0 / f64::from(frames);
         let [selection, encoding, submit] = costs.map(average);
+        let scene = targets.layers.depth.texture().size();
+        println!(
+            "[Mesure] Scène {} × {} ({} %), sortie {width} × {height}.",
+            scene.width, scene.height, self.scale.percent(),
+        );
         println!(
             "[Mesure] Temps en ms/image, sélection et envoi {selection:.3}, encodage {encoding:.3}, \
              soumission {submit:.3}, attente explicite {:.3}. Pic hors attente explicite de {:.3} ms à l'image {}.",
