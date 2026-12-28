@@ -218,6 +218,7 @@ impl Machine {
         let since = *self.things.stocked.entry(chest).or_insert(today);
         if today - since >= hours / 24.0 {
             self.things.contents.remove(&chest);
+            self.gear.stowed.remove(&chest);
             self.things.stocked.insert(chest, today);
         }
     }
@@ -665,6 +666,29 @@ mod tests {
         assert_eq!(*m.content(2, &[]), BTreeMap::from([(7, 3)]));
         m.call_things(Func::ShowBarterMenu, 5, &[Value::Number(-50.0)], &[]);
         assert_eq!(m.drain_effects(), [Effect::Barter { merchant: 5, favour: -50 }]);
+    }
+
+    #[test]
+    fn a_new_delivery_does_not_inherit_the_condition_of_goods_sold() {
+        let (chest, item) = (2, 7);
+        let mut esm = EsmContents::default();
+        esm.durability.health.insert(item, 100.0);
+        let mut m = Machine::load(&esm);
+        let stock = &[(item, 2)];
+        m.restock(chest);
+        m.content(chest, stock);
+        m.give(item, 2);
+        m.receive(item, 2, |i| [0.25, 0.5][i as usize]);
+        m.trade(chest, &BTreeMap::from([(item, -2)]), 15, 0);
+        m.now.days += 2.0;
+        m.restock(chest);
+        assert_eq!(m.state_held(chest, item), Some(0.5));
+        m.now.days += 1.0;
+        m.restock(chest);
+        assert_eq!(m.content(chest, stock)[&item], 2);
+        assert_eq!(m.state_held(chest, item), Some(1.0));
+        m.trade(chest, &BTreeMap::from([(item, 2)]), 15, 0);
+        assert_eq!(m.conditions(item), [1.0, 1.0]);
     }
 
     #[test]
