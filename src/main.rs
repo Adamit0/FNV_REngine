@@ -3587,9 +3587,8 @@ impl App {
     fn relocate(&mut self, feet: [f32; 3]) {
         self.cancel_blow();
         self.stand_up();
-        self.player.feet = feet;
-        self.player.vertical_speed = 0.0;
-        self.player.on_ground = false;
+        // Une poussée ou un élan de nage appartient au lieu qu'on quitte.
+        self.player = Player::new(feet, self.player.mode);
         if self.player.mode == Mode::FirstPerson {
             self.player.settle(self.scene.solid());
         }
@@ -5688,6 +5687,41 @@ mod opening_tests {
         assert!(app.rest_key(KeyCode::Escape));
         assert!(app.menu.rest.is_none());
         assert_eq!(app.axis(KeyCode::KeyD, KeyCode::KeyA), 0.);
+    }
+
+    #[test]
+    fn a_door_leaves_the_push_behind_without_changing_modes() {
+        let mut app = App::new(Options::default());
+        let door = esm::Teleport { door: 2, position: [4096., 0., 0.], rotation: [0.; 3] };
+        let m = Movement::default();
+        for mode in [Mode::FirstPerson, Mode::God] {
+            app.player = Player::new([0.; 3], mode);
+            app.player.throw([900., 0., 315.]);
+            app.land_at(door);
+            assert_eq!(app.player.mode, mode);
+            let eye = app.player.eye(&m);
+            app.player.set_mode(Mode::FirstPerson, eye, &m);
+            app.player.step(player::Ground::Terrain(0.), app.scene.solid(), 0., player::Input::default(), &m, 1. / 60.);
+            assert_eq!(app.player.feet, door.position);
+        }
+    }
+
+    #[test]
+    fn a_door_checks_the_water_again_on_arrival() {
+        let mut app = App::new(Options::default());
+        let door = esm::Teleport { door: 2, position: [4096., 0., 0.], rotation: [0.; 3] };
+        let m = Movement::default();
+        let water = |h| player::Input { water: Some(h * m.eye_height), ..Default::default() };
+        let ground = player::Ground::Terrain(0.);
+        app.player = Player::new([0.; 3], Mode::FirstPerson);
+        app.player.step(ground, app.scene.solid(), 0., water(1.), &m, 1. / 60.);
+        assert!(app.player.swimming);
+        app.land_at(door);
+        // À cette profondeur le nageur continue, le marcheur a pied.
+        app.player.step(ground, app.scene.solid(), 0., water(0.78), &m, 1. / 60.);
+        assert!(app.player.on_ground && !app.player.swimming);
+        app.player.step(ground, app.scene.solid(), 0., water(1.), &m, 1. / 60.);
+        assert!(app.player.swimming);
     }
 
     #[test]
