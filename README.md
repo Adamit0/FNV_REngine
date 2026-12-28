@@ -80,7 +80,9 @@ d’onglet, **LB / RB** ou **L1 / R1** de rubrique. Sur la carte, le stick
 droit déplace la vue, son clic la recentre et les gâchettes règlent le zoom.
 Dans le V.A.T.S., sélectionnez avec les directions, ajoutez avec **A / Croix**,
 annulez avec **B / Rond**, validez avec **X / Carré**. Pour crocheter,
-inclinez le stick gauche et tenez **RT / R2**.
+inclinez le stick gauche et tenez **RT / R2**. Les flèches **← →** de la croix
+ajustent l’épingle par crans de 3° (**Page précédente / suivante** au clavier).
+Vous pouvez relâcher le stick après cet ajustement sans perdre l’angle choisi.
 
 Les tirs et dégâts commandent les moteurs de vibration quand le pilote le
 permet. Les **gâchettes adaptatives** (« Gâch. adapt. ») sont facultatives et

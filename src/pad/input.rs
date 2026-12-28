@@ -73,6 +73,7 @@ pub(super) struct Input {
     delay: f32,
     walk_hold: f32,
     pin: bool,
+    wait_pin: bool,
     mapping: (Layout, bool),
     aiming: bool,
     pub(super) sprinting: bool,
@@ -241,6 +242,7 @@ impl Input {
             self.wait = [true; 2];
             self.direction = None;
             self.pin = false;
+            self.wait_pin = axes[0][0] != 0.;
         }
         self.blocked &= held;
         let pressed = held & !self.last & !self.blocked;
@@ -303,11 +305,33 @@ impl Input {
                 }
             }
             Context::Lock => {
-                // À l'arrêt, laisser la souris placer l'épingle.
-                if self.pin || left[0] != 0. {
-                    frame.pin = Some(left[0]);
+                let notch = match held & (LEFT | RIGHT) {
+                    LEFT => Some(KeyCode::PageUp),
+                    RIGHT => Some(KeyCode::PageDown),
+                    _ => None,
+                };
+                if notch.is_some() {
+                    self.delay -= dt;
+                    if notch != self.direction || self.delay <= 0. {
+                        frame.key = frame.key.or(notch);
+                        self.delay = if notch == self.direction { (self.delay + 0.095).max(0.) } else { 0.36 };
+                    }
                 }
-                self.pin = left[0] != 0.;
+                self.direction = notch;
+                // Après un cran, attendre le retour du stick puis un nouveau geste.
+                // Comme à l'ouverture, le repos du stick n'exige pas un zéro exact.
+                let tilted = left[0].abs() > 0.15;
+                if notch.is_some() {
+                    self.wait[0] |= tilted;
+                    self.wait_pin = true;
+                    self.pin = false;
+                } else if !self.wait_pin || tilted {
+                    self.wait_pin = false;
+                    if self.pin || left[0] != 0. {
+                        frame.pin = Some(left[0]);
+                    }
+                    self.pin = left[0] != 0.;
+                }
                 frame.turn_lock = held & (A | RT) != 0;
             }
             _ => {
@@ -357,6 +381,32 @@ mod tests {
 
     fn step(input: &mut Input, context: Context, buttons: u32, rt: i16) -> Frame {
         input.step(Sample { buttons, axes: [0, 0, 0, 0, 0, rt] }, context, Gamepad::default(), 0.05)
+    }
+
+    #[test]
+    fn the_dpad_adjusts_the_pick_without_recentering_it() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.start_picking(1, crate::formats::esm::Lock { level: 100, key: 0 }, 100);
+        app.tick_picking(crate::game::lockpick::ENTER);
+        let pad = Gamepad { dead_zone: 0., ..Gamepad::default() };
+        let mut read = |buttons, x| {
+            let sample = Sample { buttons, axes: [x, 0, 0, 0, 0, 0] };
+            app.pad.frame = app.pad.input.step(sample, Lock, pad, 0.05);
+            if let Some(key) = app.pad.frame.key {
+                assert!(app.picking_key(key));
+            }
+            app.tick_picking(0.05);
+            app.picking.as_ref().unwrap().state.pin
+        };
+        assert_eq!(read(RIGHT, 0), 0.);
+        assert_eq!(read(0, 0), 0.);
+        assert_eq!(read(0, i16::MAX), 90.);
+        assert_eq!(read(LEFT, i16::MAX), 87.);
+        assert_eq!(read(0, 8000), 87.);
+        assert_eq!(read(0, 1), 87.);
+        assert_eq!(read(RIGHT, 1), 90.);
+        assert_eq!(read(0, 1), 90.);
+        assert_eq!(read(0, -i16::MAX), -90.);
     }
 
     #[test]

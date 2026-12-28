@@ -220,10 +220,14 @@ impl App {
 
     /// Une touche pendant le crochetage. Rend `true` s'il est ouvert.
     pub(crate) fn picking_key(&mut self, code: KeyCode) -> bool {
-        if self.picking.is_none() {
-            return false;
-        }
+        let Some(picking) = &mut self.picking else { return false };
         match code {
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let step = if code == KeyCode::PageUp { -3.0 } else { 3.0 };
+                if let Some(event) = picking.state.lean(picking.state.pin + step) {
+                    self.picking_event(event);
+                }
+            }
             KeyCode::KeyF => self.force_lock(),
             KeyCode::KeyE | KeyCode::Escape | KeyCode::Tab => {
                 self.audio.play_interface("uimenucancel");
