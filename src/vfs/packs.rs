@@ -51,13 +51,44 @@ fn roots(pack: &Path) -> Vec<PathBuf> {
 fn folders(dir: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut found: Vec<_> = entries.map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
-    found.sort_by_key(|path| path.file_name().map(|name| name.to_string_lossy().to_lowercase()));
+    // À casse près, deux noms peuvent coïncider. Le nom réel les départage.
+    found.sort_by_cached_key(|path| {
+        let name = path.file_name().unwrap_or_default();
+        (name.to_string_lossy().to_lowercase(), name.to_owned())
+    });
     found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_and_file_variants_have_a_stable_order() -> std::io::Result<()> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("fnv-pack-case-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let mut files = [
+            ("bois", "Pin.dds", 1u8), ("bois", "pin.dds", 2),
+            ("Bois", "pin.dds", 3), ("Arbres", "pin.dds", 4),
+            ("Arbres", "mur.dds", 5),
+        ];
+        for order in ["direct", "inverse"] {
+            let root = dir.join(order);
+            for (pack, name, value) in files {
+                let folder = root.join(pack).join("Textures");
+                fs::create_dir_all(&folder)?;
+                fs::write(folder.join(name), [value])?;
+            }
+            files.reverse();
+            let found = index(&root);
+            assert_eq!(found.len(), 2);
+            // « bois » passe après « Bois ». Si le disque les confond, on lit le même fichier.
+            assert_eq!(fs::read(&found["textures\\pin.dds"])?, fs::read(root.join("bois/Textures/Pin.dds"))?);
+            assert_eq!(fs::read(&found["textures\\mur.dds"])?, [5]);
+        }
+        fs::remove_dir_all(dir)
+    }
 
     #[test]
     fn the_last_pack_wins_and_the_interface_stays() {

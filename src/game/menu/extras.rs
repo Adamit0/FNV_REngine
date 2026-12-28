@@ -49,8 +49,18 @@ impl Menu {
             ..Default::default()
         };
         // Les .esm et les textes libres de Data ne sont pas indexés comme textures.
+        let mut text = data.join("credits.txt");
+        let missing = matches!(text.try_exists(), Ok(false));
         for file in std::fs::read_dir(data).into_iter().flatten().flatten() {
             let path = file.path();
+            // Le nom exact d'abord, sinon la première variante régulière dans
+            // l'ordre lexical. Les majuscules ASCII précèdent les minuscules.
+            if missing && file.file_name().eq_ignore_ascii_case("credits.txt")
+                && file.file_type().is_ok_and(|t| t.is_file()) && path < text
+            {
+                text = path;
+                continue;
+            }
             if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("esm"))
@@ -63,9 +73,7 @@ impl Menu {
             }
         }
         extras.plugins.sort_unstable();
-        if let Ok(bytes) =
-            std::fs::read(data.join("credits.txt")).or_else(|_| vfs.read("credits.txt"))
-        {
+        if let Ok(bytes) = std::fs::read(text).or_else(|_| vfs.read("credits.txt")) {
             let (text, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
             extras.credits = credits(&text);
         }
@@ -125,6 +133,10 @@ impl Menu {
             (Page::Root, Page::Downloads | Page::Leave) => 5,
             _ => 0,
         };
+    }
+
+    pub(crate) fn start_menu_root(&self) -> bool {
+        matches!(self.screen, Screen::Main | Screen::Pause) && self.extras.page == Page::Root
     }
 
     pub fn back_page(&mut self) -> bool {
@@ -395,6 +407,25 @@ fn credits(source: &str) -> Vec<Credit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credits_survive_a_mixed_case_file_name() -> std::io::Result<()> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("fnv-credits-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        // Une archive 104 vide suffit au montage du dossier.
+        let mut bsa = b"BSA\0".to_vec();
+        bsa.extend([104u32, 36, 3, 0, 0, 0, 0, 0].map(u32::to_le_bytes).concat());
+        fs::write(dir.join("Update.bsa"), bsa)?;
+        fs::write(dir.join("Credits.TXT"), b"<C:255,182,066,255>\xc9quipe")?;
+        let mut menu = Menu::new(Default::default());
+        let vfs = VirtualFileSystem::mount(&dir).unwrap();
+        menu.load_extras(&vfs, &Ini::default(), &EsmContents::default());
+        drop(vfs);
+        fs::remove_dir_all(dir)?;
+        assert_eq!(menu.extras.credits.first().map(|line| line.text.as_str()), Some("Équipe"));
+        Ok(())
+    }
 
     #[test]
     fn credits_follow_the_ui_clock_and_keep_the_return_target() {

@@ -317,6 +317,8 @@ impl Renderer {
                     (group.vertex_buffer, group.index_buffer, group.num_indices, group.bounds) = (vertices, indices, count, bounds);
                     (group.num_vertices, group.tree) = (corners, None);
                     group.coarse = coarse;
+                    // Une autre géométrie peut avoir une autre prise au vent.
+                    group.grass_hold = u8::MAX;
                     self.tracer.stale = true;
                     if group.leaves.is_some() {
                         group.leaves = Some(self.meshes.indices(&self.device, &self.queue, &leaves));

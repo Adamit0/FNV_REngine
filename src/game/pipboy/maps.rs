@@ -97,10 +97,12 @@ impl Discoveries {
             angle: 0.,
             places,
             goals: goals.iter().filter_map(|&at| map.project(at)).collect(),
+            destination: None,
             zoom: 1.0,
             center: None,
             dragging: false,
             pointed: None,
+            goal: None,
         })
     }
 }
@@ -149,18 +151,24 @@ pub struct Chart {
     places: Vec<Spot>,
     /// Les repères de la quête suivie, dans le plan de l'image.
     goals: Vec<[f32; 2]>,
+    /// Indice et titre du repère personnel sur la carte du monde.
+    destination: Option<(usize, String)>,
     zoom: f32,
     center: Option<[f32; 2]>,
     pub dragging: bool,
     /// Le repère sous la souris ou visé au centre avec le stick droit.
     pub pointed: Option<usize>,
+    goal: Option<usize>,
 }
 
 impl Chart {
+    pub(crate) fn selected_pin(&self, row: usize) -> Option<usize> {
+        self.pointed.or_else(|| row.checked_sub(1).filter(|_| self.center.is_none()))
+    }
+
     /// Le lieu désigné sur la carte, sinon celui de la liste. Une porte locale ne permet pas de voyager.
     pub fn chosen(&self, row: usize) -> Option<(&str, u32)> {
-        let listed = || row.checked_sub(1).filter(|_| self.center.is_none());
-        let spot = self.places.get(self.pointed.or_else(listed)?)?;
+        let spot = self.places.get(self.selected_pin(row)?)?;
         Some((spot.name.as_str(), spot.form)).filter(|&(_, form)| form != 0)
     }
 
@@ -169,12 +177,60 @@ impl Chart {
         self.angle = std::f32::consts::FRAC_PI_2 - yaw;
     }
 
+    pub(crate) fn guide_to(&mut self, form: Option<u32>, reachable: bool) {
+        self.destination = form.and_then(|form| {
+            let i = self.places.iter().position(|p| p.form != 0 && p.form == form)?;
+            let prefix = if reachable { "À pied" } else { "Sans chemin" };
+            Some((i, format!("{prefix} · {}", self.places[i].name)))
+        });
+    }
+
     pub(super) fn heading(&self, row: usize) -> &str {
+        if let Some((i, label)) = &self.destination
+            && self.chosen(row).is_none_or(|(_, form)| form == self.places[*i].form)
+        {
+            return label;
+        }
         if let Some(spot) = self.pointed.and_then(|i| self.places.get(i)) {
             return &spot.name;
         }
         let (title, _) = self.focus(row);
         if title.is_empty() { &self.title } else { title }
+    }
+
+    pub(super) fn caption<'a>(&'a self, row: usize, esm: &'a EsmContents) -> &'a str {
+        if self.goal.is_some() && self.pointed.is_none() {
+            esm.text("sCurrentObjective", "Objectif de quête")
+        } else {
+            self.heading(row)
+        }
+    }
+
+    /// Un événement au retour du focus peut répéter la position de la souris.
+    /// Ne pas désigner un lieu qui vient de passer dessous en cadrant un objectif.
+    pub fn allows_hover(&self, moved: bool) -> bool {
+        !self.dragging && (moved || self.goal.is_none())
+    }
+
+    /// Certains objectifs passent par la même porte. Ne la cadrer qu'une fois par tour.
+    pub fn next_goal(&mut self) -> bool {
+        if self.dragging {
+            return false;
+        }
+        let n = self.goals.len();
+        let start = self.goal.take().filter(|&i| i < n && self.center == Some(self.goals[i])).map_or(0, |i| i + 1);
+        let Some(i) = (start..n).chain(0..start).find(|&i| {
+            let at = self.goals[i];
+            // Le plan local est limité au relevé. Sur la carte du monde, des repères
+            // valides peuvent dépasser le fond (voir WorldMap::project).
+            (self.image != local::KEY || at.iter().all(|v| (0.0..=1.0).contains(v)))
+                && (0..2).all(|a| (at[a] * self.size[a] * 4.).is_finite())
+                && !self.goals[..i].contains(&at)
+        }) else { return false };
+        self.follow();
+        self.center = Some(self.goals[i]);
+        self.goal = Some(i);
+        true
     }
 
     fn focus(&self, row: usize) -> (&str, [f32; 2]) {
@@ -199,13 +255,18 @@ impl Chart {
         }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     }
 
-    pub fn zoom(&mut self, amount: f32) {
+    pub fn zoom(&mut self, row: usize, amount: f32) {
         if amount.is_finite() {
             let zoom = (self.zoom * 1.25_f32.powf(amount)).clamp(0.25, 4.0);
             if self.zoom != zoom {
                 self.zoom = zoom;
                 // Ne pas valider un lieu sorti du centre ni en désigner un autre sans mouvement.
                 if self.pointed.is_some() && self.pointed != self.central_pin() {
+                    // En quittant le repère survolé, garder le cadre sans
+                    // réactiver une autre destination choisie à la liste.
+                    if self.center.is_none() && row > 0 && self.pointed != Some(row - 1) {
+                        self.center = Some(self.focus(row).1);
+                    }
                     self.pointed = None;
                 }
             }
@@ -215,6 +276,7 @@ impl Chart {
     pub fn follow(&mut self) {
         self.dragging = false;
         self.pointed = None;
+        self.goal = None;
         self.center = None;
     }
 
@@ -227,6 +289,7 @@ impl Chart {
     /// Décaler la carte, au clic maintenu ou au stick droit.
     pub fn pan(&mut self, row: usize, delta: [f32; 2]) {
         if delta.iter().all(|d| d.is_finite()) {
+            self.goal = None;
             let (_, pos) = self.focus(row);
             self.center = Some(std::array::from_fn(|i| {
                 let next = pos[i] - delta[i] / (self.size[i] * self.zoom);
@@ -246,6 +309,7 @@ const GOAL: f32 = 45.0;
 pub(super) struct Panel {
     pins: Vec<TileId>,
     goals: Vec<TileId>,
+    destination: Option<TileId>,
     local: bool,
 }
 
@@ -319,8 +383,7 @@ impl Panel {
                 tiles.set(id, "filename", *icon);
                 tiles.set(id, "_markerindex", i);
                 tiles.set(id, "_locationname", name.as_str());
-                let listed = chart.center.is_none() && chart.pointed.is_none() && i + 1 == row;
-                tiles.set(id, "_selected", listed || chart.pointed == Some(i));
+                tiles.set(id, "_selected", chart.selected_pin(row) == Some(i));
                 tiles.set(id, "_x", *u);
                 tiles.set(id, "_y", *v);
             }
@@ -340,6 +403,24 @@ impl Panel {
                 tiles.set(id, "_y", v);
             }
         }
+        // Conserver l'icône du lieu en dessous, même pour un repère non visité.
+        if self.destination.is_none() && chart.destination.is_some() {
+            self.destination = tiles.instantiate(parent, "WorldMapQuestMarkerTemplate");
+            if let Some(id) = self.destination {
+                tiles.set(id, "filename", r"Interface\HUD\glow_hud_compass_pc_marker.dds");
+                // Garder le centre du lieu et dépasser la flèche d'une quête au même endroit.
+                tiles.set(id, "width", 60.);
+                tiles.set(id, "target", false);
+            }
+        }
+        if let Some(id) = self.destination {
+            tiles.set(id, "visible", chart.destination.is_some());
+            if let Some((i, _)) = &chart.destination {
+                let [u, v] = chart.places[*i].at;
+                tiles.set(id, "_x", u);
+                tiles.set(id, "_y", v);
+            }
+        }
         chart.places.len() + 1
     }
 }
@@ -348,6 +429,41 @@ impl Panel {
 mod tests {
     use super::*;
     use crate::formats::esm::{Worldspace, map::Marker};
+
+    #[test]
+    fn choosing_to_walk_keeps_the_quest_and_the_fast_travel_target_separate() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        chart.goals.push([0.3, 0.6]);
+        chart.pointed = Some(1);
+        app.menu.chart = Some(chart);
+        let before = app.scene.sky.days();
+        let followed = app.followed_quest();
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8));
+        assert!(app.menu.ask.is_none());
+        let chart = app.menu.chart.as_ref().unwrap();
+        assert_eq!(chart.heading(0), "Sans chemin · B");
+        assert_eq!(chart.chosen(0), Some(("B", 8)));
+        assert_eq!(chart.goals, [[0.3, 0.6]]);
+        app.menu.chart.as_mut().unwrap().follow();
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8), "rien de visé");
+        app.menu.chart.as_mut().unwrap().pointed = Some(1);
+        app.menu.ask = Some((8, Default::default()));
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, Some(8));
+        app.menu.ask = None;
+        assert!(app.voyage_key(crate::KeyCode::KeyR));
+        assert_eq!(app.guide.destination, None);
+        assert_eq!(app.menu.chart.as_ref().unwrap().heading(0), "B");
+        assert_eq!(app.scene.sky.days(), before);
+        assert_eq!(app.followed_quest(), followed);
+    }
 
     #[test]
     fn discovery_respects_radius_world_and_enable_state() {
@@ -390,6 +506,37 @@ mod tests {
         assert!(found.known.is_empty() && hidden.contains(&12));
     }
 
+    #[test]
+    fn cycling_goals_keeps_the_zoom_and_never_targets_a_place() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        let door = chart.places[0].at;
+        let other = [0.8, 0.15];
+        chart.goals = vec![door, other, door];
+        chart.zoom = 2.;
+        chart.pointed = Some(1);
+        app.menu.chart = Some(chart);
+        for at in [door, other, door, other] {
+            assert!(app.voyage_key(crate::KeyCode::End));
+            let chart = app.menu.chart.as_ref().unwrap();
+            assert_eq!(chart.focus(1).1, at);
+            assert!(!chart.allows_hover(false));
+            assert!(chart.allows_hover(true));
+            assert_eq!(chart.zoom, 2.);
+            assert_eq!(chart.chosen(1), None);
+            assert!(!app.consider_travel());
+        }
+        let chart = app.menu.chart.as_mut().unwrap();
+        chart.image = local::KEY.into();
+        chart.goals = vec![[1.5, 0.2]];
+        app.voyage_key(crate::KeyCode::End);
+        assert_eq!(app.menu.chart.as_ref().unwrap().focus(1).1, other);
+    }
+
     fn chart_for_the_stick() -> Chart {
         Chart {
             title: "Carte".into(),
@@ -403,9 +550,11 @@ mod tests {
                 Spot { name: "B".into(), at: [0.5, 0.5234375], form: 8, icon: "" },
             ],
             goals: Vec::new(),
+            destination: None,
             center: None,
             dragging: false,
             pointed: None,
+            goal: None,
         }
     }
 
@@ -416,13 +565,47 @@ mod tests {
         // A est à 16 unités, B à 12 malgré son plus grand écart dans l'image normalisée.
         assert_eq!(chart.heading(0), "B");
         assert_eq!(chart.chosen(0), Some(("B", 8)));
-        chart.zoom(1.);
+        chart.zoom(0, 1.);
         assert_eq!(chart.chosen(1), None, "B est maintenant à 15 unités");
         chart.pan(1, [0., -15.]);
         assert_eq!(chart.chosen(1), Some(("B", 8)));
         chart.follow();
         assert_eq!(chart.chosen(1), Some(("A", 7)));
         assert_eq!(chart.chosen(0), None);
+    }
+
+    #[test]
+    fn closing_a_travel_question_cannot_click_the_pin_behind_it() {
+        use crate::game::{menu::Interface, pipboy::Hit, tile::Library};
+        let mut files = Library::default();
+        files.add_file("map_menu.xml", br#"<menu name="MapMenu">
+            <rect name="mm_worldmap_clipwindow"><width>1024</width><height>768</height>
+                <image name="mm_worldmap_parentimage"><locus>1</locus></image>
+            </rect>
+            <template name="MapMarkerTemplate"><image name="pin">
+                <x>244</x><y>244</y><width>24</width><height>24</height>
+            </image></template>
+        </menu>"#);
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &app.game_data));
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        chart.places.truncate(1);
+        app.menu.chart = Some(chart);
+        let draw = |a: &mut crate::App| {
+            a.menu.draw(&mut Default::default(), (1024, 768), &a.game_data, &a.character, None, &Default::default());
+        };
+        let centre = [640., 480.];
+        draw(&mut app);
+        assert_eq!(app.menu.pipboy_at(centre), Some(Hit::Place(0)));
+        app.menu.ask = Some((7, Default::default()));
+        draw(&mut app);
+        assert!(app.voyage_key(crate::KeyCode::Escape));
+        assert_eq!(app.menu.pipboy_at(centre), None);
+        draw(&mut app);
+        assert_eq!(app.menu.pipboy_at(centre), Some(Hit::Place(0)));
     }
 
     #[test]
@@ -447,8 +630,20 @@ mod tests {
         let mut chart = chart_for_the_stick();
         chart.pointed = Some(0);
         assert_eq!(chart.chosen(0), Some(("A", 7)));
-        chart.zoom(1.);
+        chart.zoom(0, 1.);
         assert_eq!(chart.chosen(0), None);
+    }
+
+    #[test]
+    fn zooming_over_a_different_pin_never_falls_back_to_the_list() {
+        let mut chart = chart_for_the_stick();
+        chart.pointed = Some(1);
+        assert_eq!(chart.chosen(1), Some(("B", 8)));
+        chart.zoom(1, 1.);
+        assert_eq!(chart.focus(1).1, chart.places[0].at);
+        assert_eq!(chart.chosen(1), None);
+        chart.follow();
+        assert_eq!(chart.chosen(1), Some(("A", 7)));
     }
 
     #[test]
@@ -462,13 +657,15 @@ mod tests {
             angle: 0.,
             places: vec![Spot { name: "A".into(), at: [0.5, 0.5], form: 7, icon: "" }],
             goals: Vec::new(),
+            destination: None,
             center: None,
             dragging: true,
             pointed: None,
+            goal: None,
         };
         assert_eq!(chart.chosen(1), Some(("A", 7)));
         chart.drag(1, [200., -100.]);
-        chart.zoom(100.);
+        chart.zoom(1, 100.);
         assert_eq!(chart.zoom, 4.);
         assert_eq!(chart.focus(1).1, [0.25, 0.75]);
         assert_eq!(chart.chosen(1), None, "une carte déplacée ne désigne plus la liste");

@@ -28,13 +28,7 @@ impl App {
         if self.menu.screen != Screen::Pipboy || view.tab != 1 || !matches!(kind, Some(ItemKind::Weapon | ItemKind::Apparel)) {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind.unwrap_or(ItemKind::Weapon)).get(view.row).cloned() else { return true };
+        let Some(line) = self.bag_item(kind.unwrap_or(ItemKind::Weapon), view.row) else { return true };
         // Le jeu l'interdit en pleine bagarre.
         let refusal = match self.hindrance() {
             Some(crate::voyage::Hindrance::Fighting) => Some(("sNoRepairInCombat", "Impossible de réparer des objets au combat.")),
@@ -151,6 +145,10 @@ impl App {
 
     fn settle_mending(&mut self, wish: Wish) {
         let Some(mending) = self.menu.mending.as_ref() else { return };
+        // La même ligne peut déjà désigner une autre pièce ou un autre prix.
+        if self.menu.repair_pending && matches!(wish, Wish::Mend | Wish::MendAll) {
+            return;
+        }
         let (merchant, item) = (mending.merchant, mending.item);
         let work: Vec<Entry> = match wish {
             Wish::Nothing => Vec::new(),
@@ -178,6 +176,7 @@ impl App {
                 }
             };
             println!("[Réparation] {} objet(s), {bill} capsule(s) : {}.", work.len(), if done { "fait" } else { "refusé" });
+            self.menu.repair_pending = done;
             self.audio.play_interface(if done { "uirepairweapon" } else { "uimenucancel" });
         }
         self.menu.clear_talk_hits();
@@ -186,5 +185,41 @@ impl App {
         if merchant == 0 && self.menu.mending.as_ref().is_some_and(|m| m.entries().is_empty()) {
             self.menu.mending = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_repair_waits_for_the_new_bill() {
+        use crate::formats::esm::{EsmContents, Item};
+        let mut data = EsmContents::default();
+        for form in [7, 8] {
+            data.items.insert(form, Item { kind: ItemKind::Weapon, weight: 1., value: 10 });
+            data.durability.health.insert(form, 100.);
+        }
+        let mut app = App::new(crate::Options::default());
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        let caps = app.money();
+        app.scene.machine.give(caps, 500);
+        for form in [7, 8] {
+            app.scene.machine.give(form, 1);
+            app.scene.machine.equip_weapon(form);
+            app.scene.machine.wear_weapon();
+        }
+        app.scene.machine.equip_weapon(0);
+        app.menu.mending = Some(Mending::new(1, 0, String::new()));
+        app.refresh_mending();
+        assert_eq!(app.menu.mending.as_ref().unwrap().entries().len(), 2);
+        app.mending_key(KeyCode::Enter);
+        let balance = app.scene.machine.player().inventory[&caps];
+        assert!(balance < 500);
+        app.mending_key(KeyCode::Enter);
+        app.mending_key(KeyCode::KeyA);
+        assert_eq!(app.scene.machine.player().inventory[&caps], balance);
+        assert_eq!(app.menu.mending.as_ref().unwrap().entries().len(), 1);
     }
 }

@@ -128,8 +128,46 @@ impl Wheel {
             self.chosen = None;
             return;
         }
+        self.chosen = self.aimed([x, y]);
+    }
+
+    fn aimed(&self, [x, y]: [f32; 2]) -> Option<usize> {
         let angle = x.atan2(-y).rem_euclid(std::f32::consts::TAU);
-        self.chosen = slice_at(&arcs(), angle).filter(|&i| self.slices[i].open);
+        slice_at(&arcs(), angle).filter(|&i| self.slices[i].open)
+    }
+
+    /// Relâcher le stick garde le choix. S'il reste sur la même part, la souris
+    /// peut reprendre la main. Signaler une nouvelle part pour le son de survol.
+    pub(crate) fn point_stick(&mut self, stick: &mut [f32; 2], previous: [f32; 2]) -> bool {
+        if *stick == [0.; 2] || *stick == previous {
+            return false;
+        }
+        // Viser à mi-course. Sur le retour, attendre 35 % pour réarmer : autour
+        // de 50 %, un tremblement ne doit pas reprendre le choix du clavier.
+        let [x, y] = *stick;
+        let length = x.hypot(y);
+        if length < 0.5 {
+            *stick = if length < 0.35 { [0.; 2] } else { previous };
+            return false;
+        }
+        let next = self.aimed(*stick);
+        if previous != [0.; 2] {
+            let last = self.aimed(previous);
+            if next.is_some() && next == last {
+                return false;
+            }
+            // À la frontière de deux ordres, attendre deux degrés de mouvement.
+            // Garder le dernier axe accepté pour qu'un geste lent finisse par passer.
+            // Une part fermée ou un vide annule le choix immédiatement.
+            let [a, b] = previous;
+            if next.is_some() == last.is_some() && (x * b - y * a).abs() < (x * a + y * b) * 2_f32.to_radians().tan() {
+                *stick = previous;
+                return false;
+            }
+        }
+        let changed = next != self.chosen;
+        self.chosen = next;
+        changed && next.is_some()
     }
 
     /// Tourne d'une part, en sautant celles qui sont fermées.
@@ -229,6 +267,52 @@ mod tests {
         assert_eq!(wheel.order(), None, "au centre, rien");
         wheel.point([500.0, 100.0]);
         assert_eq!(wheel.order(), None, "en haut, le titre");
+    }
+
+    #[test]
+    fn the_right_stick_selects_a_slice_without_taking_it_back_from_the_mouse() {
+        let mut wheel = open();
+        for (i, (from, to)) in arcs().into_iter().enumerate() {
+            let mid = (from + to) * 0.5;
+            let mut stick = [mid.sin(), -mid.cos()];
+            assert!(wheel.point_stick(&mut stick, [0.; 2]));
+            assert_eq!(wheel.order(), Some((ORDERS[i], true)));
+            assert!(!wheel.point_stick(&mut [0.; 2], stick));
+            assert_eq!(wheel.order(), Some((ORDERS[i], true)));
+        }
+        let mut talk = [0.7, 0.7];
+        assert!(wheel.point_stick(&mut talk, [0.; 2]));
+        wheel.point([800., 330.]);
+        let mut soft = [0.35, 0.35];
+        assert!(!wheel.point_stick(&mut soft, talk));
+        assert_eq!(soft, talk);
+        assert!(!wheel.point_stick(&mut [0.71, 0.69], soft));
+        assert_eq!(wheel.order(), Some((Order::Stimpak, true)));
+        let mut release = [0.11, 0.];
+        assert!(!wheel.point_stick(&mut release, soft));
+        assert_eq!(release, [0.; 2]);
+        wheel.slices[3].open = false;
+        assert!(!wheel.point_stick(&mut talk, release));
+        assert_eq!(wheel.order(), None);
+        wheel.turn(1);
+        assert!(!wheel.point_stick(&mut [0., 1.], [0.; 2]));
+        assert_eq!(wheel.order(), None);
+    }
+
+    #[test]
+    fn a_trembling_stick_keeps_the_order_until_it_crosses_the_boundary() {
+        let mut wheel = open();
+        let mut last = [1., -0.001];
+        assert!(wheel.point_stick(&mut last, [0.; 2]));
+        let mut near = [1., 0.001];
+        assert!(!wheel.point_stick(&mut near, last));
+        assert_eq!(wheel.order(), Some((Order::Stimpak, true)));
+        let mut past = [1., 0.1];
+        assert!(wheel.point_stick(&mut past, near));
+        assert_eq!(wheel.order(), Some((Order::Wait, true)));
+        wheel.slices[1].open = false;
+        assert!(!wheel.point_stick(&mut [1., -0.001], [1., 0.001]));
+        assert_eq!(wheel.order(), None);
     }
 
     #[test]

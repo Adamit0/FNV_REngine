@@ -41,7 +41,7 @@ struct Job {
     always: u32,
     // 1 : les instances se rangent de la dernière à la première.
     backwards: u32,
-    pad: u32,
+    hold: f32,
 };
 
 struct Image {
@@ -63,18 +63,33 @@ fn column(at: u32) -> vec4<f32> {
     return vec4<f32>(number(at), number(at + 1u), number(at + 2u), number(at + 3u));
 }
 
+// wind_sway incline une tige de 80 unités. Une poussée f la décale au
+// plus de f sur le côté et de f² / (2 * 80) vers le bas. Le frémissement
+// de leaf_stir ajoute au plus 10 unités en largeur et 5 en hauteur.
+fn wind_margin(hold: f32, wind: f32) -> vec3<f32> {
+    let force = max(wind, 0.0);
+    if (hold >= 1.0) { return vec3<f32>(force + 10.0); }
+    let push = min(vec2<f32>(force, force * force / 160.0), vec2<f32>(80.0));
+    let stir = hold * (1.5 - 0.5 * hold);
+    return (hold * push + stir * vec2<f32>(10.0, 5.0)).xxy;
+}
+
 // Au doute, l'instance est montrée. Ne renvoyer vrai que si aucun de ses pixels ne peut passer.
-fn hidden(at: u32, center: vec3<f32>, half: vec3<f32>) -> bool {
+fn hidden(at: u32, center: vec3<f32>, half: vec3<f32>, hold: f32) -> bool {
     let model = mat4x4<f32>(column(at), column(at + 4u), column(at + 8u), column(at + 12u));
     // Une unité et un cinq-centième de marge, et ce que le vent déplace.
     var margin = vec3<f32>(1.0);
-    if ((instances[at + FLAGS_WORD] & FLAG_SWAY) != 0u) {
-        // La rafale, puis les quelques unités dont `leaf_stir` secoue la feuille.
-        margin += vec3<f32>(max(frame.wind.z, 0.0) + 10.0);
+    let swaying = (instances[at + FLAGS_WORD] & FLAG_SWAY) != 0u;
+    if (swaying) {
+        margin += wind_margin(hold, frame.wind.z);
     }
     let extent = abs(model[0].xyz) * half.x + abs(model[1].xyz) * half.y + abs(model[2].xyz) * half.z;
     let reach = extent * 1.002 + margin;
     let middle = (model * vec4<f32>(center, 1.0)).xyz;
+    let tight = swaying && hold < 1.0;
+    // Sur une carte immense, une unité ne suffit plus aux arrondis en monde.
+    if (tight && any(abs(middle) + reach >= vec3<f32>(1048576.0))) { return false; }
+    var closest = 1e9;
     var low = vec2<f32>(1e9);
     var high = vec2<f32>(-1e9);
     var near = 1e9;
@@ -83,6 +98,7 @@ fn hidden(at: u32, center: vec3<f32>, half: vec3<f32>) -> bool {
         let clip = frame.view_proj * vec4<f32>(middle + side * reach, 1.0);
         // Un coin derrière l'œil ou devant le plan proche : la projection ne borne plus rien.
         if (clip.w <= 0.0 || clip.z <= 0.0) { return false; }
+        closest = min(closest, clip.w);
         let point = clip.xyz / clip.w;
         low = min(low, point.xy);
         high = max(high, point.xy);
@@ -108,7 +124,20 @@ fn hidden(at: u32, center: vec3<f32>, half: vec3<f32>) -> bool {
         let place = min(a + vec2<u32>(k & 3u, k >> 2u), b);
         far = max(far, textureLoad(t_pyramid, vec2<i32>(place), i32(level)).r);
     }
-    return near > far + 1e-6;
+    return depth_test(frame.view_proj, abs(middle) + reach, closest, near, far, tight);
+}
+
+fn depth_test(m: mat4x4<f32>, top: vec3<f32>, closest: f32, near: f32, far: f32, tight: bool) -> bool {
+    let threshold = far + 1e-6;
+    if (!(near > threshold)) { return false; }
+    if (tight) {
+        // La translation de la caméra peut presque annuler les autres termes.
+        // Borner les produits scalaires Z et W au sommet et au coin de boîte
+        // (deux fois gamma(4), arrondi vers le haut). Pas de division de plus.
+        let bound = abs(m[0].zw) * top.x + abs(m[1].zw) * top.y + abs(m[2].zw) * top.z + abs(m[3].zw);
+        if ((near - threshold) * closest <= 4.8e-7 * (bound.x + bound.y)) { return false; }
+    }
+    return true;
 }
 
 var<workgroup> seen: array<u32, 64>;
@@ -119,7 +148,7 @@ var<workgroup> seen: array<u32, 64>;
 fn cs_sieve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let job = jobs[group.x];
     let source = (job.first + lane) * STRIDE;
-    let mine = lane < min(job.count, 64u) && (job.always != 0u || !hidden(source, job.center, job.half));
+    let mine = lane < min(job.count, 64u) && (job.always != 0u || !hidden(source, job.center, job.half, job.hold));
     seen[lane] = u32(mine);
     workgroupBarrier();
     var rank = 0u;

@@ -90,15 +90,26 @@ impl EsmContents {
         let wrecks = self.wrecks.clone();
         let outside = self.references.iter().filter(|r| r.worldspace == main).map(|r| (0, r));
         let inside = self.interiors.iter().flat_map(|(&place, c)| c.references.iter().map(move |r| (place, r)));
-        let mut found: Vec<(u32, Reference)> =
-            outside.chain(inside).filter(|(_, r)| wrecks.contains_key(&r.base_id)).map(|(place, r)| (place, r.clone())).collect();
+        // Peu de modèles se détruisent. Écarter le décor courant par les
+        // douze derniers bits puis vérifier le numéro entier, plugin compris.
+        let suffix = |base: u32| (base & 0xFFF) as usize;
+        let mut possible = [false; 4096];
+        for &base in wrecks.keys() {
+            possible[suffix(base)] = true;
+        }
+        let mut found: Vec<(u32, Reference)> = outside.chain(inside)
+            .filter(|(_, r)| possible[suffix(r.base_id)] && wrecks.contains_key(&r.base_id))
+            .map(|(place, r)| (place, r.clone()))
+            .collect();
         found.sort_unstable_by_key(|(_, r)| r.form_id);
 
         // Un numéro à part, le même à chaque lancement : une sauvegarde s'en souvient.
-        let mut taken: HashSet<u32> = self.bases.keys().copied().filter(|&form| form >= BORN).collect();
-        let mut number = |seed: u32| {
+        // Les numéros existants sont déjà dans bases. Réserver aussi les
+        // nouveaux modèles, qui ne sont pas eux-mêmes des références.
+        let mut taken = HashSet::new();
+        let mut number = |seed: u32, bases: &HashMap<u32, u32>| {
             let mut form = BORN | (shuffle(seed) & 0x00FF_FFFF);
-            while form == BORN || !taken.insert(form) {
+            while form == BORN || bases.contains_key(&form) || !taken.insert(form) {
                 form = BORN | (form.wrapping_add(1) & 0x00FF_FFFF);
             }
             form
@@ -110,12 +121,12 @@ impl EsmContents {
             let mut hulks = Vec::new();
             for (rank, tier) in wrecks[&r.base_id].tiers.iter().enumerate().filter(|(_, t)| !t.model.is_empty()) {
                 let base = *models.entry(tier.model.to_lowercase()).or_insert_with(|| {
-                    let base = number(r.base_id ^ 0x00DE_5700 ^ rank as u32);
+                    let base = number(r.base_id ^ 0x00DE_5700 ^ rank as u32, &self.bases);
                     let hulk = BaseObject { kind: *b"STAT", model: tier.model.clone(), visible_when_distant: false };
                     self.base_objects.insert(base, hulk);
                     base
                 });
-                let form = number(r.form_id.wrapping_add(rank as u32 + 1).wrapping_mul(0x9E37_79B9));
+                let form = number(r.form_id.wrapping_add(rank as u32 + 1).wrapping_mul(0x9E37_79B9), &self.bases);
                 self.bases.insert(form, base);
                 let hulk = Reference {
                     form_id: form, base_id: base, initially_disabled: true, linked: 0, teleport: None,
@@ -162,6 +173,27 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wreck_numbers_skip_both_existing_references_and_new_models() {
+        let mut esm = EsmContents::default();
+        // Le modèle et l'épave essaient d'abord le même numéro, déjà pris.
+        let seed = 2u32.wrapping_mul(0x9E37_79B9);
+        let base = seed ^ 0x00DE_5700;
+        let taken = BORN | (shuffle(seed) & 0x00FF_FFFF);
+        esm.bases.insert(taken, 42);
+        let tier = Tier { model: "test.nif".into(), ..Default::default() };
+        Arc::make_mut(&mut esm.wrecks).insert(base, Wreck { tiers: vec![tier], ..Default::default() });
+        let at = |form_id, base_id, worldspace| Reference { form_id, base_id, worldspace, ..Default::default() };
+        esm.references = vec![at(1, base, 3), at(2, base, 4), at(3, base ^ 0x1000, 3)];
+
+        esm.plan_wrecks(3);
+        assert_eq!(esm.wreck_sites.len(), 1);
+        assert_eq!(esm.wreck_sites[&1].hulks, [(0, taken + 2)]);
+        assert_eq!(esm.bases[&taken], 42);
+        assert_eq!(esm.bases[&(taken + 2)], taken + 1);
+        assert_eq!(esm.base_objects[&(taken + 1)].model, "test.nif");
+    }
 
     #[test]
     fn a_point_is_measured_to_a_turned_box() {

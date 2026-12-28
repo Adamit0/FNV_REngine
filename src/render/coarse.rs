@@ -378,9 +378,16 @@ impl<'a> Mesh<'a> {
                 parent[x as usize] = y;
             }
         }
+        // Dès que la diagonale dépasse la limite, agrandir encore la
+        // boîte ne changera rien. L'indice de la racine suffit aux autres faces.
+        let mut keep = vec![false; self.places.len()];
         let mut boxes: HashMap<u32, (Vec3, Vec3)> = HashMap::new();
-        let roots: Vec<u32> = self.triangles.iter().map(|t| root(&mut parent, self.point_of[t[0] as usize])).collect();
-        for (t, &r) in self.triangles.iter().zip(&roots) {
+        let mut retained = 0;
+        for t in &self.triangles {
+            let r = root(&mut parent, self.point_of[t[0] as usize]);
+            if keep[r as usize] {
+                continue;
+            }
             let (low, high) = boxes.entry(r).or_insert(([f32::MAX; 3], [f32::MIN; 3]));
             for p in t.map(|v| self.vertices[v as usize].position) {
                 for a in 0..3 {
@@ -388,13 +395,15 @@ impl<'a> Mesh<'a> {
                     high[a] = high[a].max(p[a]);
                 }
             }
+            if length(minus(*high, *low)) > limit {
+                keep[r as usize] = true;
+                retained += 1;
+            }
         }
-        let mut rank = 0;
-        self.triangles.retain(|_| {
-            let (low, high) = boxes[&roots[rank]];
-            rank += 1;
-            length(minus(high, low)) > limit
-        });
+        if retained != boxes.len() {
+            let point_of = &self.point_of;
+            self.triangles.retain(|t| keep[root(&mut parent, point_of[t[0] as usize]) as usize]);
+        }
     }
 
     /// Une passe : chaque point bouge au plus une fois, et ses voisins attendent la suivante.
@@ -866,6 +875,17 @@ mod tests {
         mesh.quadrics.fill(Quadric::default());
         assert_eq!(mesh.pass(0., 1), (1, 0.));
         assert_eq!(mesh.triangles, [[n, n + 2, n + 1]]);
+    }
+
+    #[test]
+    fn small_islands_leave_together_exactly_at_their_diameter() {
+        let v = [[0., 0.], [3., 0.], [0., 4.], [3., 4.], [7., 0.], [8., 0.], [7., 8.]]
+            .map(|[x, y]| vertex([x, y, 0.], [0., 0., 1.], [0.; 2]));
+        let mut mesh = Mesh::new(&v, &[0, 1, 2, 4, 5, 6, 2, 1, 3]).unwrap();
+        mesh.drop_crumbs(5f32.next_down());
+        assert_eq!(mesh.triangles.len(), 3);
+        mesh.drop_crumbs(5.);
+        assert_eq!(mesh.triangles, [[4, 5, 6]]);
     }
 
     #[test]

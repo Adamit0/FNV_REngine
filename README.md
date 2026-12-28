@@ -80,15 +80,22 @@ d’onglet, **LB / RB** ou **L1 / R1** de rubrique. Sur la carte, le stick
 droit déplace la vue, son clic la recentre et les gâchettes règlent le zoom.
 Dans le V.A.T.S., sélectionnez avec les directions, ajoutez avec **A / Croix**,
 annulez avec **B / Rond**, validez avec **X / Carré**. Pour crocheter,
-inclinez le stick gauche et tenez **RT / R2**.
+inclinez le stick gauche et tenez **RT / R2**. Les flèches **← →** de la croix
+ajustent l’épingle par crans de 3° (**Page précédente / suivante** au clavier).
+Vous pouvez relâcher le stick après cet ajustement sans perdre l’angle choisi.
 
 Les tirs et dégâts commandent les moteurs de vibration quand le pilote le
 permet. Les **gâchettes adaptatives** (« Gâch. adapt. ») sont facultatives et
 désactivées au départ. Pour les essayer sur DualSense, privilégiez l’USB et la reconnaissance
 directe par SDL2. Si Steam Input présente une Xbox, la résistance est indisponible.
 L’essai dure moins d’une seconde. En jeu, la résistance augmente à la visée
-avec une arme à feu. Elle se relâche dans les menus et en quittant la
-fenêtre. Les vibrations utilisent le mode standard de SDL2.
+avec une arme à feu. L’effet de l’arme s’arrête dans les menus et en quittant la fenêtre.
+Les vibrations utilisent le mode standard de SDL2.
+
+Au crochetage, une brève vibration indique la butée, la casse ou l’ouverture.
+Avec les gâchettes adaptatives activées sur DualSense, **R2** résiste lorsque
+l’épingle tremble contre la butée. Relâcher R2 enlève cette résistance.
+Tourner avec **A / Croix** laisse les deux gâchettes libres.
 
 ## DLC
 
@@ -107,6 +114,10 @@ zoomez avec la molette ou **Page précédente / suivante**. Pour l'ouvrir au lan
 utilisez `--play --menu monde` ou `--play --menu locale`. Le nord est en haut des deux cartes
 et la flèche suit la direction du regard.
 
+Sur les deux cartes, appuyez sur **Fin**, **Affichage** (Xbox) ou **Partage / Création**
+(PlayStation) pour parcourir les objectifs de la quête suivie, sans changer de destination ni de zoom.
+Le plan local ne cadre que ceux qui se trouvent dans la zone dessinée.
+
 La **carte locale** montre le relief chargé, les surfaces praticables et les portes qui
 changent de zone. **↑/↓** parcourent ces portes. À l'extérieur, elle couvre la cellule
 du joueur et ses huit voisines. Dans un bâtiment, elle superpose les étages en éclaircissant
@@ -115,7 +126,16 @@ les sols proches de la hauteur du joueur. Les pièces sans plan de marche garden
 La carte utilise les limites et l'image du monde courant. Les lieux sont révélés par
 les quêtes (`ShowMap`) ou à proximité (rayon `XRDS`, à défaut une demi-cellule). Les parties
 `.reng` conservent les découvertes. Une ancienne partie ou un import `.fos` commence avec
-les lieux visibles du plugin. Pas encore de voyage rapide ni de gain d'XP à la découverte.
+les lieux visibles du plugin. Une découverte peut rapporter de l’expérience.
+
+**À pied.** Sur la carte du monde, désignez un lieu connu et appuyez sur **R**,
+**X** sur Xbox ou **Carré** sur PlayStation. La boussole indique le lieu ou la
+première porte pour le rejoindre. Ce repère reste distinct des objectifs de quête.
+Appuyez à nouveau sur le même lieu pour le retirer. Le chargement d’une partie
+l’efface. Le trajet ne tient pas compte des serrures.
+
+**Voyage rapide.** Validez un lieu avec **Entrée**, **A** ou **Croix**, ou cliquez
+sur son icône. Le jeu demande confirmation ou indique ce qui empêche le départ.
 
 ## Survie
 

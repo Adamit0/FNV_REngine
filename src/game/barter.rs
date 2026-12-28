@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use super::container::{ASK_ABOVE, Quantity, QuantityHit};
 use super::pipboy::{self, Line, List, Row};
 use super::talk::MessageView;
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
@@ -97,6 +97,7 @@ pub struct Barter {
     caps: [i32; 2],
     sides: [Vec<Entry>; 2],
     selected: [usize; 2],
+    hovering: bool,
     side: usize,
     amount: Option<i32>,
     question: Option<Question>,
@@ -110,6 +111,7 @@ impl Barter {
             caps: [0; 2],
             sides: Default::default(),
             selected: [0; 2],
+            hovering: false,
             side: 1,
             amount: None,
             question: None,
@@ -180,6 +182,7 @@ impl Barter {
         } else if self.amount.is_some() {
             self.adjust(-delta * 10);
         } else {
+            self.hovering = false;
             let last = self.sides[self.side].len().saturating_sub(1) as i32;
             let slot = &mut self.selected[self.side];
             *slot = (*slot as i32 + delta).clamp(0, last) as usize;
@@ -194,6 +197,7 @@ impl Barter {
         if self.amount.is_some() {
             return self.adjust(delta);
         }
+        self.hovering = false;
         let side = usize::from(delta > 0);
         if !self.sides[side].is_empty() {
             self.side = side;
@@ -266,11 +270,13 @@ impl Barter {
             question.view.selected = hit.min(question.view.buttons.len().saturating_sub(1));
         } else if hit >= FOCUS && self.amount.is_none() {
             self.turn(if hit == FOCUS { -1 } else { 1 });
+            self.hovering = true;
         } else if hit < ACCEPT && self.amount.is_none() {
             let side = usize::from(hit >= RIGHT);
             let row = hit - side * RIGHT;
             if row < self.sides[side].len() {
                 (self.side, self.selected[side]) = (side, row);
+                self.hovering = true;
             }
         }
     }
@@ -328,8 +334,8 @@ impl Panel {
             title: tiles.find(root, "bm_containertitle")?,
             halves: [tiles.find(root, "bm_items_focusrect")?, tiles.find(root, "bm_container_focusrect")?],
             flow: tiles.find(root, "bm_capsflow")?,
-            accept: tiles.find(root, "bm_buttonx")?,
-            exit: tiles.find(root, "bm_buttonb")?,
+            accept: tiles.button(root, "bm_buttonx", Button::X)?,
+            exit: tiles.button(root, "bm_buttonb", Button::B)?,
             data: tiles.find(root, "bm_itemdata"),
             icon: tiles.find(root, "bm_itemicon"),
             quantity: Quantity::build(tiles),
@@ -351,7 +357,7 @@ impl Panel {
                         .with("_isbarterselected", entry.moved)
                 })
                 .collect();
-            rows.fill(tiles, &lines, barter.selected[side]);
+            rows.select(tiles, &lines, barter.selected[side], barter.hovering);
             if side != barter.side {
                 rows.dim(tiles);
             }

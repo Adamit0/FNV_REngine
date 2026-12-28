@@ -2022,10 +2022,7 @@ impl App {
             .then(|| self.scene.contents.world_named(self.scene.here, &self.opts.world.worldspace))
             .flatten();
         let mut landmarks = if let Some(world) = world {
-            let at = match (self.player.mode, &self.renderer) {
-                (Mode::God, Some(r)) => r.camera().position,
-                _ => self.player.feet,
-            };
+            let at = self.map_origin();
             game::hud::Landmarks::nearby(
                 &self.scene.contents, &world, at, &self.hidden, &self.discoveries.visited,
             )
@@ -2033,6 +2030,9 @@ impl App {
             Default::default()
         };
         let mut enemy = self.hud_combat(&mut landmarks);
+        if let Some(at) = self.guide.waypoint {
+            landmarks.walk_from(self.map_origin(), at);
+        }
         if let Some(order) = self.playback.as_ref().and_then(|play| play.victim()) {
             let health = self.scene.machine.health_fraction(order.form);
             enemy = Some(game::hud::Enemy { name: order.name.clone(), health, aimed: true, alpha: 1. });
@@ -2141,6 +2141,9 @@ impl App {
         let mapping = self.world_loaded && self.menu.screen == Screen::Pipboy && self.menu.chart.is_none();
         let mapped = (mapping && self.menu.pipboy_view().map()).then(|| self.mapped_world());
         let goals = mapped.as_ref().map_or(Vec::new(), |&(_, world, feet)| self.goals_outside(world, feet));
+        if mapped.is_some() && self.guide.destination.is_some() {
+            self.guide.waypoint = self.walking_target();
+        }
         if self.world_loaded {
             self.menu.moment = (self.scene.machine.date(), self.scene.sky.days());
         }
@@ -2162,7 +2165,8 @@ impl App {
                 use game::pipboy::maps::local;
                 let marks: Vec<_> = self.guide.goals.iter().filter_map(|goal| goal.mark).collect();
                 let (chart, rgba) = local::survey(
-                    &self.scene.contents, &self.opts.world.worldspace, &self.scene.heights,
+                    &self.scene.contents, &self.opts.world.worldspace,
+                    self.scene.relief().unwrap_or(&self.scene.heights),
                     self.scene.here,
                     |form| !self.hidden.contains(&form) && self.scene.machine.is_present(form),
                     feet, &marks,
@@ -2172,6 +2176,9 @@ impl App {
             } else if let Some((world, _, at)) = &mapped {
                 let feet = if self.scene.here == 0 { feet } else { *at };
                 self.menu.chart = self.discoveries.world_map(&self.scene.contents, world, &self.hidden, feet, &goals);
+                if let Some(chart) = &mut self.menu.chart {
+                    chart.guide_to(self.guide.destination, self.guide.waypoint.is_some());
+                }
             }
             if let Some(chart) = self.menu.chart.as_mut() {
                 chart.face(renderer.camera().yaw);
@@ -2308,8 +2315,16 @@ impl App {
         self.start_loading();
     }
 
+    /// Espace et les touches de direction servent aussi dans les menus.
+    /// Attendre un nouvel appui avant de déplacer le joueur.
+    fn release_movement(&mut self) {
+        use KeyCode::*;
+        self.pressed.retain(|key| !matches!(key, Space | KeyW | KeyS | KeyA | KeyD | ShiftLeft | ControlLeft));
+    }
+
     /// Revient au jeu : plus de menu, et la souris repart à la visée.
     fn enter_game(&mut self) {
+        self.release_movement();
         self.menu.go_to(Screen::Playing);
         self.set_mouse_capture(true);
     }
@@ -2354,6 +2369,7 @@ impl App {
     /// Le monde est prêt et le renderer revenu : la partie commence, ou reprend.
     fn enter_world(&mut self, loaded: (Player, Scene), visible: bool) {
         (self.player, self.scene) = loaded;
+        self.guide = Default::default();
         self.scene.machine.set_dismemberment(self.menu.options.display.current.dismemberment);
         self.script_notices = game::hud::Notices::default();
         self.world_loaded = true;
@@ -2534,7 +2550,7 @@ impl App {
             return false;
         }
         if repeat {
-            return self.local_keys.get(&code) == Some(&true);
+            return code != CONSOLE_KEY && self.local_keys.get(&code) == Some(&true);
         }
         // Windows distingue le nouvel appui, mais peut rejouer Entrée pour
         // Entrée du pavé numérique. Le relâchement porte alors un autre code.
@@ -2548,11 +2564,19 @@ impl App {
     /// Ouvre ou ferme la console.
     fn toggle_console(&mut self) {
         if self.console.toggle() {
-            // Les touches encore enfoncées appartiennent au jeu, pas à la console : sans ce
-            // nettoyage, le personnage continuerait d'avancer pendant qu'on tape.
+            // Le relâchement peut arriver avant l'image suivante. Annuler le coup
+            // et les gestes commencés derrière le bandeau dès son ouverture.
             self.pressed.clear();
+            self.suspend_pad();
+            self.let_go();
+            self.drop_sights();
+            self.menu.options.release();
+            self.reflectron_release();
+            if let Some(chart) = &mut self.menu.chart {
+                chart.dragging = false;
+            }
             self.set_mouse_capture(false);
-        } else if self.menu.screen == Screen::Playing {
+        } else if self.menu.screen == Screen::Playing && !self.talk_menu_open() {
             self.set_mouse_capture(true);
         }
     }
@@ -2570,8 +2594,8 @@ impl App {
             KeyCode::Backspace => self.console.backspace(),
             KeyCode::ArrowUp => self.console.recall(-1),
             KeyCode::ArrowDown => self.console.recall(1),
-            KeyCode::PageUp => self.console.scroll_by(8),
-            KeyCode::PageDown => self.console.scroll_by(-8),
+            KeyCode::PageUp => self.console.scroll_by(8.),
+            KeyCode::PageDown => self.console.scroll_by(-8.),
             // La capture reste accessible : c'est souvent la console elle-même qu'on veut
             // montrer, ou l'effet qu'on vient d'y régler.
             KeyCode::F2 => self.screenshot(),
@@ -3561,6 +3585,7 @@ impl App {
     /// Une porte ou une téléportation réussie quitte le siège, comme un pas.
     /// C'est le décor du lieu d'arrivée qui porte désormais le joueur.
     fn relocate(&mut self, feet: [f32; 3]) {
+        self.cancel_blow();
         self.stand_up();
         self.player.feet = feet;
         self.player.vertical_speed = 0.0;
@@ -4168,6 +4193,15 @@ impl App {
         self.notice = Some((text.into(), Instant::now()));
     }
 
+    fn open_player_menu(&mut self, screen: Screen) {
+        // Le bouton peut être relâché dans le menu avant même l'image suivante.
+        self.suspend_pad();
+        self.let_go();
+        self.drop_sights();
+        self.set_mouse_capture(false);
+        self.menu.go_to(screen);
+    }
+
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
         if self.menu.vats.is_some() {
@@ -4232,8 +4266,9 @@ impl App {
                 KeyCode::PageUp | KeyCode::PageDown => {
                     let up = code == KeyCode::PageUp;
                     if self.menu.scroll_page(if up { -600. } else { 600. }) { return; }
+                    let row = self.menu.selection();
                     if let Some(chart) = &mut self.menu.chart {
-                        chart.zoom(if up { 1.0 } else { -1.0 });
+                        chart.zoom(row, if up { 1.0 } else { -1.0 });
                     } else {
                         self.menu.scroll_note(if up { -1. } else { 1. }, true);
                     }
@@ -4303,14 +4338,8 @@ impl App {
         }
 
         match code {
-            KeyCode::Escape => {
-                self.set_mouse_capture(false);
-                self.menu.go_to(Screen::Pause);
-            }
-            KeyCode::Tab => {
-                self.set_mouse_capture(false);
-                self.menu.go_to(Screen::Pipboy);
-            }
+            KeyCode::Escape => self.open_player_menu(Screen::Pause),
+            KeyCode::Tab => self.open_player_menu(Screen::Pipboy),
             KeyCode::KeyC => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.culling_enabled = !renderer.culling_enabled;
@@ -5074,6 +5103,11 @@ impl ApplicationHandler for App {
             }
             return;
         }
+        if self.menu.vats.is_none()
+            && matches!(&event, WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left | MouseButton::Right, .. })
+        {
+            self.keyboard_hints();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
@@ -5098,12 +5132,13 @@ impl ApplicationHandler for App {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let before = self.cursor;
                 self.cursor = ui::to_canvas((position.x, position.y), renderer.size.width, renderer.size.height);
+                if self.console.open { return; }
                 if let Some(view) = self.menu.vats.as_mut() {
                     view.hover(self.cursor);
                     return;
                 }
                 if self.menu.screen == Screen::Pipboy && !self.console.open
-                    && self.menu.chart.as_ref().is_none_or(|chart| !chart.dragging)
+                    && self.menu.chart.as_ref().is_none_or(|chart| chart.allows_hover(self.cursor != before))
                 {
                     self.pipboy_hover();
                 }
@@ -5144,7 +5179,7 @@ impl ApplicationHandler for App {
                 if state != ElementState::Pressed { return; }
                 match button {
                     MouseButton::Right => {
-                        self.vats_keyboard_hints();
+                        self.keyboard_hints();
                         self.vats_action(game::vats::Action::Back);
                     }
                     MouseButton::Left => self.vats_click(),
@@ -5168,6 +5203,7 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if self.console.open { return; }
                 if self.menu.screen == Screen::Pipboy && state == ElementState::Pressed && !self.console.open
                     && (self.menu.mending.is_some() || self.menu.dropping.is_some() || self.menu.ask.is_some() || self.menu.pipboy_at(self.cursor).is_some())
                 {
@@ -5189,9 +5225,6 @@ impl ApplicationHandler for App {
                     if !self.pad.firing() {
                         self.trigger(false);
                     }
-                    return;
-                }
-                if self.console.open {
                     return;
                 }
                 if self.menu.options.active() {
@@ -5223,20 +5256,23 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.saves.browsing() || self.menu.options.active() {
+                if self.console.open || self.saves.browsing() || self.menu.options.active() {
                     let y = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                     };
-                    if self.menu.options.active() {
-                        if !self.console.open && y != 0.0 {
-                            let step = y.signum() as i32;
-                            self.option_input(if self.menu.options.adjustable() {
-                                OptionInput::Adjust(step)
-                            } else {
-                                OptionInput::Move(-step)
-                            });
-                        }
+                    if !y.is_finite() || y == 0.0 {
+                        return;
+                    }
+                    if self.console.open {
+                        self.console.scroll_by(y);
+                    } else if self.menu.options.active() {
+                        let step = y.signum() as i32;
+                        self.option_input(if self.menu.options.adjustable() {
+                            OptionInput::Adjust(step)
+                        } else {
+                            OptionInput::Move(-step)
+                        });
                     } else {
                         self.saves.navigate(-y.signum() as i32);
                     }
@@ -5246,9 +5282,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
+                if amount != 0. && amount.is_finite() {
+                    self.keyboard_hints();
+                }
                 if self.menu.vats.is_some() {
                     if amount != 0. {
-                        if amount.is_finite() { self.vats_keyboard_hints(); }
                         self.vats_action(game::vats::Action::NextLimb(if amount > 0. { -1 } else { 1 }));
                     }
                     return;
@@ -5262,8 +5300,11 @@ impl ApplicationHandler for App {
                     _ = self.level_key(code) || self.talk_key(code);
                     return;
                 }
+                let row = self.menu.selection();
                 if !self.console.open && let Some(chart) = &mut self.menu.chart {
-                    chart.zoom(amount);
+                    if self.menu.ask.is_none() {
+                        chart.zoom(row, amount);
+                    }
                     return;
                 }
                 if !self.console.open {
@@ -5293,6 +5334,7 @@ impl ApplicationHandler for App {
                         } else if self.menu.options.active() {
                             self.option_key(code, event.repeat);
                         } else if !event.repeat {
+                            if !is_synthetic { self.keyboard_hints(); }
                             self.pressed.insert(code);
                             self.key_pressed(code, event_loop);
                         }
@@ -5311,14 +5353,14 @@ impl ApplicationHandler for App {
     /// est verrouillé au centre. C'est ce qui permet une visée continue façon FPS, là où
     /// `CursorMoved` s'arrêtait au bord de la fenêtre.
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = &event
+            && self.cursor_inside && self.loading.is_none()
+            && x.is_finite() && y.is_finite() && (*x != 0. || *y != 0.)
+        {
+            self.keyboard_hints();
+        }
         if self.menu.vats.is_some() {
-            // CursorMoved arrive aussi à la reprise du focus, sans geste du joueur.
-            if let DeviceEvent::MouseMotion { delta: (x, y) } = event
-                && self.cursor_inside && self.loading.is_none()
-                && x.is_finite() && y.is_finite() && (x != 0. || y != 0.)
-            {
-                self.vats_keyboard_hints();
-            }
             return;
         }
         if !self.mouse_captured || self.playback.is_some() {
@@ -5615,6 +5657,40 @@ mod opening_tests {
     }
 
     #[test]
+    fn menu_keys_cannot_jump_or_walk_on_returning_to_the_world() {
+        let mut app = App::new(Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(Screen::Pause);
+        app.pressed.extend([KeyCode::Space, KeyCode::KeyF]);
+        assert_eq!(app.menu.activate(&app.game_data), game::menu::Action::Resume);
+        app.enter_game();
+        assert!(!app.pressed.contains(&KeyCode::Space));
+        assert!(app.pressed.contains(&KeyCode::KeyF));
+
+        app.menu.go_to(Screen::Pipboy);
+        app.pressed.extend([KeyCode::KeyW, KeyCode::KeyD, KeyCode::ShiftLeft, KeyCode::ControlLeft]);
+        app.enter_game();
+        assert_eq!(app.axis(KeyCode::KeyW, KeyCode::KeyS), 0.);
+        assert_eq!(app.axis(KeyCode::KeyD, KeyCode::KeyA), 0.);
+        assert_eq!(app.pressed.len(), 1);
+        assert!(app.pressed.contains(&KeyCode::KeyF));
+    }
+
+    #[test]
+    fn cancelling_the_wait_panel_does_not_strafe() {
+        let mut app = App::new(Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(Screen::Playing);
+        app.menu.rest = Some(game::rest::Rest::new(0, false));
+        app.pressed.insert(KeyCode::KeyD);
+        assert!(app.rest_key(KeyCode::KeyD));
+        assert_eq!(app.menu.rest.as_ref().unwrap().hours, 2);
+        assert!(app.rest_key(KeyCode::Escape));
+        assert!(app.menu.rest.is_none());
+        assert_eq!(app.axis(KeyCode::KeyD, KeyCode::KeyA), 0.);
+    }
+
+    #[test]
     fn changing_places_leaves_the_seat_only_on_success() {
         let mut app = App::new(Options::default());
         let player = app.scene.machine.player_form();
@@ -5731,6 +5807,36 @@ mod opening_tests {
         assert!(app.local_press(KeyCode::Backspace, false, false));
         assert!(app.local_press(KeyCode::Backspace, true, false));
         assert_eq!(app.local_press(enter, false, false), cfg!(windows));
+    }
+
+    #[test]
+    fn opening_the_console_cancels_the_blow_before_mouse_release() {
+        let mut app = App::new(Options::default());
+        let mut data = esm::EsmContents::default();
+        data.weapons.insert(1, esm::Weapon { anim_type: 1, ..Default::default() });
+        app.scene.machine = game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        app.mouse_fire = true;
+        app.trigger(true);
+        assert!(app.brawling() && !app.striking());
+        app.toggle_console();
+        app.trigger(false);
+        assert!(!app.mouse_fire && !app.striking());
+        assert!(!app.unwind());
+    }
+
+    #[test]
+    fn holding_the_console_key_neither_closes_nor_reopens_it() {
+        let mut app = App::new(Options::default());
+        for _ in 0..2 {
+            assert!(app.local_press(CONSOLE_KEY, false, false));
+            app.toggle_console();
+            assert!(!app.local_press(CONSOLE_KEY, true, false));
+            app.local_keys.remove(&CONSOLE_KEY);
+        }
+        assert!(app.local_press(KeyCode::Backspace, false, false));
+        assert!(app.local_press(KeyCode::Backspace, true, false));
     }
 
     #[test]

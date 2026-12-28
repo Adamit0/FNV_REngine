@@ -392,7 +392,6 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
     let old_uvs: Vec<Vec<[f32; 2]>> = shapes.iter().map(|s| s.uvs.clone()).collect();
     // Chaque sommet du fichier suit son groupe. Un sommet que deux groupes se partagent se dédouble.
     let mut mine: HashMap<(u32, u32), usize> = HashMap::new();
-    let mut corner_of: HashMap<(u32, u32), u32> = HashMap::new();
     let mut order: Vec<u32> = (0..faces.len() as u32).collect();
     // La plus grande face d'un sommet dit le mieux comment sa texture s'étale.
     order.sort_unstable_by(|&a, &b| faces[b as usize].area.total_cmp(&faces[a as usize].area).then(a.cmp(&b)));
@@ -403,15 +402,13 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
         for (at, &id) in face.ids.iter().enumerate() {
             let vertex = face.corners[at];
             let group = corners.get(&id).filter(|c| c.width > 0.0).and_then(|c| c.group(number));
-            let Some(group) = group else {
-                corner_of.insert((number, id), vertex);
-                continue;
-            };
+            let Some(group) = group else { continue };
             let owner = *mine.entry((face.shape, vertex)).or_insert(group);
             let target = if owner == group { vertex } else {
                 *split.entry((face.shape, vertex, group)).or_insert_with(|| copy(s, vertex))
             };
-            corner_of.insert((number, id), target);
+            // Le triangle réserve déjà trois cases. Ses coins d'origine restent dans Face.
+            s.indices[3 * face.slot as usize + at] = target;
             let to = placed(points, corners, id, number);
             if s.positions[target as usize] == to {
                 continue;
@@ -425,10 +422,6 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
             }
         }
     }
-    for (number, face) in faces.iter().enumerate() {
-        let s = &mut shapes[face.shape as usize];
-        s.indices.as_chunks_mut::<3>().0[face.slot as usize] = face.ids.map(|id| corner_of[&(number as u32, id)]);
-    }
 
     // Les bandes, puis les petits polygones des coins.
     let mut sharp: Vec<(&Pair, &Edge)> = edges.iter().filter(|(_, e)| e.sharp).collect();
@@ -441,7 +434,7 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
             continue;
         }
         let shape = faces[f as usize].shape;
-        let mut corner = |id: u32, face: u32| seen(shapes, &old_uvs, faces, &corner_of, shape, (id, f), face);
+        let mut corner = |id: u32, face: u32| seen(shapes, &old_uvs, faces, shape, (id, f), face);
         // La face `f` va de a vers b : la bande la longe dans l'autre sens.
         let [af, bf, ag, bg] = [corner(a, f), corner(b, f), corner(a, g), corner(b, g)];
         let s = &mut shapes[shape as usize];
@@ -459,7 +452,7 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
         let Some(first) = apex((shapes, points, faces), corners, id, ring) else { continue };
         let start = ring[first];
         let shape = faces[start as usize].shape;
-        let at: Vec<u32> = ring.iter().cycle().skip(first).take(ring.len()).map(|&face| seen(shapes, &old_uvs, faces, &corner_of, shape, (id, start), face)).collect();
+        let at: Vec<u32> = ring.iter().cycle().skip(first).take(ring.len()).map(|&face| seen(shapes, &old_uvs, faces, shape, (id, start), face)).collect();
         for pair in at[1..].windows(2) {
             shapes[shape as usize].indices.extend([at[0], pair[0], pair[1]]);
         }
@@ -468,18 +461,16 @@ fn build(shapes: &mut [NifSubMesh], points: &[Point], faces: &[Face], edges: &Ha
 
 /// Le sommet que la face `face` a au point `id`, dans la forme `shape`. S'il vient d'ailleurs, ou d'un
 /// autre morceau de la texture, une copie prend la couleur qu'a la face de référence à cet endroit.
-#[allow(clippy::too_many_arguments)]
 fn seen(
     shapes: &mut [NifSubMesh], old_uvs: &[Vec<[f32; 2]>], faces: &[Face],
-    corner_of: &HashMap<(u32, u32), u32>, shape: u32, (id, from): (u32, u32), face: u32,
+    shape: u32, (id, from): (u32, u32), face: u32,
 ) -> u32 {
-    let vertex = corner_of[&(face, id)];
-    let original = |face: u32| {
-        let f = &faces[face as usize];
-        f.corners[f.ids.iter().position(|&i| i == id).unwrap_or(0)]
-    };
-    let there = faces[face as usize].shape;
-    let (reference, other) = (original(from), original(face));
+    let slot = |f: &Face| f.ids.iter().position(|&i| i == id).unwrap_or(0);
+    let (from, face) = (&faces[from as usize], &faces[face as usize]);
+    let at = slot(face);
+    let there = face.shape;
+    let vertex = shapes[there as usize].indices[3 * face.slot as usize + at];
+    let (reference, other) = (from.corners[slot(from)], face.corners[at]);
     let uv = old_uvs[shape as usize].get(reference as usize).copied();
     if there == shape && uv.is_none_or(|uv| {
         let own = old_uvs[shape as usize][other as usize];
@@ -564,6 +555,21 @@ mod tests {
             }
         }
         uses.values().filter(|&&n| n != 0).count()
+    }
+
+    #[test]
+    fn a_flat_triangle_keeps_its_place_before_the_beveled_faces() {
+        let mut s = crate_(30.0);
+        // Une face sans aire occupe sa place dans les indices, pas dans le réseau des arêtes.
+        let spare = s.positions.len() as u32;
+        s.positions.push([0.; 3]);
+        s.normals.push([0., 0., 1.]);
+        s.uvs.push([0.5; 2]);
+        s.indices.splice(..0, [spare; 3]);
+        shapes(std::slice::from_mut(&mut s), &[true], "box.nif");
+        assert_eq!(&s.indices[..3], &[spare; 3]);
+        assert_eq!(s.triangle_count(), 45);
+        assert_eq!(torn(&[s]), 0);
     }
 
     #[test]

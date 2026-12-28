@@ -75,6 +75,24 @@ impl App {
         Some((form, weapon))
     }
 
+    /// Si le dernier exemplaire a disparu, attendre la nouvelle liste avant de
+    /// reprendre un rang qui peut déjà désigner un autre objet.
+    pub(crate) fn bag_item(&mut self, kind: ItemKind, row: usize) -> Option<crate::game::pipboy::Line> {
+        let carried = crate::game::pipboy::Carried {
+            contents: &self.scene.contents,
+            player: self.scene.machine.player(),
+            quests: self.scene.machine.quests(),
+            followed: None,
+        };
+        let last = self.menu.last_items.get_mut(kind as usize)?;
+        if last.is_some_and(|form| !carried.player.inventory.contains_key(&form)) {
+            return None;
+        }
+        let line = carried.lines(kind).into_iter().nth(row)?;
+        *last = Some(line.form);
+        Some(line)
+    }
+
     /// Entrée sur une ligne de l'onglet « Objets » du Pip-Boy : une arme s'équipe, ou se range
     /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
@@ -92,13 +110,7 @@ impl App {
         if !matches!(kind, ItemKind::Weapon | ItemKind::Apparel | ItemKind::Aid) {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind).get(view.row).cloned() else { return false };
+        let Some(line) = self.bag_item(kind, view.row) else { return false };
         if kind == ItemKind::Aid {
             return self.take(line.form);
         }
@@ -400,6 +412,14 @@ impl App {
     fn sight(&self) -> Option<([f32; 3], [f32; 3])> {
         let camera = self.renderer.as_ref()?.camera();
         Some((camera.position, camera.forward()))
+    }
+
+    /// Le lieu d'arrivée ne doit pas recevoir un coup préparé ou lancé au départ.
+    /// Conserver le délai entre deux attaques et un éventuel rechargement.
+    pub(crate) fn cancel_blow(&mut self) {
+        self.unwind();
+        self.trigger.blow = None;
+        self.spent_force();
     }
 
     /// Un coup est parti, et le suivant attend.
@@ -732,6 +752,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn using_up_a_stack_cannot_take_the_next_aid_before_redraw() {
+        use std::sync::Arc;
+        let mut data = EsmContents::default();
+        for form in [7, 8] {
+            Arc::make_mut(&mut data.magic).consumables.insert(form, Default::default());
+            data.items.insert(form, crate::formats::esm::Item { kind: ItemKind::Aid, weight: 1., value: 1 });
+        }
+        let mut app = App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.scene.machine.give(7, 2);
+        app.scene.machine.give(8, 1);
+        app.menu.go_to(crate::game::menu::Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(2);
+        assert!(app.pipboy_use());
+        assert!(app.pipboy_use(), "on peut reprendre le même soin");
+        assert!(!app.pipboy_use());
+        assert_eq!(app.scene.machine.player().inventory.get(&8), Some(&1));
+    }
+
+    #[test]
     fn impact_prefers_the_bone_on_the_ray_even_when_the_arm_is_closer_to_the_eye() {
         let head = Part { name: String::new(), bone: String::new(), root: String::new(),
             kind: 1, value: 25, health: 20, chance: 30, absolute: false, ..Default::default() };
@@ -742,6 +785,31 @@ mod tests {
         assert_eq!(along_ray([1., 3., 1.], dir, &bones), Some(&arm));
         assert_eq!(along_ray([66., 1., 1.], dir, &bones), None);
         assert_eq!(along_ray([0.; 3], dir, &[]), None);
+    }
+
+    #[test]
+    fn a_melee_blow_started_before_a_door_cannot_land_on_the_other_side() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, Weapon { anim_type: 1, ..Default::default() });
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        let door = crate::formats::esm::Teleport { door: 2, position: [4096., 0., 0.], rotation: [0.; 3] };
+
+        app.trigger(true);
+        app.trigger(false);
+        assert!(app.trigger.blow.is_some());
+        let delay = app.trigger.cooldown;
+        app.land_at(door);
+        assert!(app.trigger.blow.is_none());
+        assert_eq!(app.trigger.cooldown, delay);
+
+        app.tick_weapon(delay);
+        app.trigger(true);
+        app.land_at(crate::formats::esm::Teleport { position: [0.; 3], ..door });
+        app.trigger(false);
+        assert!(app.trigger.blow.is_none());
     }
 
     #[test]

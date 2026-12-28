@@ -854,6 +854,33 @@ fn choosing_textures() -> Options {
 }
 
 #[test]
+fn holding_no_does_not_confirm_a_texture_transfer() {
+    use crate::KeyCode::{ArrowDown, Enter};
+    for stop in [false, true] {
+        let mut app = crate::App::new(crate::Options::default());
+        app.menu.options = choosing_textures();
+        if stop {
+            app.menu.options.display.current.set_textures(2);
+            app.menu.options.high_res.progress = Some(34);
+        }
+        app.option_input(Input::Adjust(if stop { -1 } else { 1 }));
+        assert!(app.local_press(ArrowDown, false, false));
+        app.option_key(ArrowDown, false);
+        assert_eq!(app.menu.options.question().unwrap().selected, 1);
+        if app.local_press(ArrowDown, true, false) {
+            app.option_key(ArrowDown, true);
+        }
+        app.option_key(Enter, false);
+        assert!(app.menu.options.question().is_none());
+        assert_eq!(app.menu.options.take_order(), None);
+        assert!(!app.local_press(ArrowDown, true, false));
+        app.local_keys.remove(&ArrowDown);
+        assert!(app.local_press(ArrowDown, false, false));
+        assert!(app.local_press(ArrowDown, true, false));
+    }
+}
+
+#[test]
 fn going_past_the_games_own_textures_offers_to_install_them() {
     let mut state = choosing_textures();
     state.input(Input::Adjust(-1));

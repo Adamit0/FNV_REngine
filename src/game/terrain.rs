@@ -17,6 +17,109 @@ use super::collision::{SurfaceHit, face_normal, ray_triangle};
 /// Pas de la grille de relief : 4096 unités divisées en 32 carreaux.
 pub(super) const STEP: f32 = CELL_SIZE / (LAND_GRID - 1) as f32;
 
+/// Carreau et fraction depuis le bord ouest ou sud de la cellule.
+/// Arrondir dans ce repère, même pour les sondes. Au bord opposé, garder
+/// le dernier carreau avec une fraction de 1 pour lire ses deux sommets.
+pub(super) fn local_tile(v: f32, origin: i32) -> (usize, f32) {
+    let t = (v - origin as f32 * CELL_SIZE) / STEP;
+    let index = (t.floor() as isize).clamp(0, LAND_GRID as isize - 2) as usize;
+    (index, (t - index as f32).clamp(0.0, 1.0))
+}
+
+/// Même interpolation pour les pieds et pour savoir si une sonde est enfouie.
+/// L'ordre des opérations compte si la sonde se trouve exactement au niveau du sol.
+pub(super) fn bilinear([sw, se, nw, ne]: [f32; 4], u: f32, v: f32) -> f32 {
+    let south = sw + (se - sw) * u;
+    let north = nw + (ne - nw) * u;
+    south + (north - south) * v
+}
+
+/// Un point sur un bord appartient aux deux cellules. Préférer celle qui
+/// commence ici, comme pour les sommets de la grille, puis l'ouest et le sud.
+pub(super) fn border(x: i32, y: i32, west: bool, south: bool, loaded: impl Fn(i32, i32) -> bool) -> (i32, i32) {
+    if (!west && !south) || loaded(x, y) {
+        return (x, y);
+    }
+    let (w, s) = (x.saturating_sub(1), y.saturating_sub(1));
+    if west && loaded(w, y) { (w, y) }
+    else if south && loaded(x, s) { (x, s) }
+    else if west && south && loaded(w, s) { (w, s) }
+    else { (x, y) }
+}
+
+/// Même marche de carreau en carreau pour un tir et pour un rayon de lumière.
+pub(super) struct Walk {
+    pub x: i32,
+    pub y: i32,
+    sx: i32,
+    sy: i32,
+    // Accumuler en double précision pour ne pas déplacer un croisement d'un
+    // flottant après quelques pas. Comparer à la précision du rayon.
+    tx: f64,
+    ty: f64,
+    dx: f64,
+    dy: f64,
+    other: bool,
+}
+
+impl Walk {
+    #[inline]
+    pub fn new(origin: [f32; 3], dir: [f32; 3], range: f32) -> Option<Self> {
+        if range < 0. || !range.is_finite() || origin.iter().chain(&dir).any(|x| !x.is_finite()) {
+            return None;
+        }
+        if origin[0].abs().max(origin[1].abs()) >= i32::MAX as f32 * STEP {
+            return None;
+        }
+        let axis = |p: f32, d: f32| {
+            let tile = (p / STEP).floor() as i32;
+            if d == 0. {
+                return (tile, 0, f64::INFINITY, f64::INFINITY);
+            }
+            let edge = f64::from(tile + i32::from(d > 0.)) * f64::from(STEP);
+            let inv = f64::from(d).recip();
+            let first = (edge - f64::from(p)) * inv;
+            (tile, if d > 0. { 1 } else { -1 }, first, f64::from(STEP) * inv.abs())
+        };
+        let (x, sx, tx, dx) = axis(origin[0], dir[0]);
+        let (y, sy, ty, dy) = axis(origin[1], dir[1]);
+        Some(Self { x, y, sx, sy, tx, ty, dx, dy, other: false })
+    }
+
+    pub fn edge(&self) -> f32 {
+        let (tx, ty) = (self.tx as f32, self.ty as f32);
+        if tx <= ty { tx } else { ty }
+    }
+
+    #[inline]
+    pub fn advance(&mut self) {
+        let (tx, ty) = (self.tx as f32, self.ty as f32);
+        if tx < ty {
+            self.x += self.sx;
+            self.tx += self.dx;
+        } else if tx > ty {
+            self.y += self.sy;
+            self.ty += self.dy;
+        } else if !self.try_other_side() {
+            // Les deux carreaux effleurés au sommet peuvent se trouver à des
+            // hauteurs différentes. Les visiter tous deux avant la diagonale.
+            self.x += self.sx;
+            self.other = true;
+        }
+    }
+
+    pub fn try_other_side(&mut self) -> bool {
+        if !self.other {
+            return false;
+        }
+        self.x -= self.sx;
+        self.y += self.sy;
+        self.ty += self.dy;
+        self.other = false;
+        true
+    }
+}
+
 /// Les hauteurs de terrain des cellules chargées, et ce dont ce sol est fait.
 /// Le rendu des pierres partage la grille avec la simulation après chargement.
 #[derive(Clone, Default)]
@@ -85,11 +188,18 @@ impl HeightField {
         soil.layers.insert(i, Paint { order, material, rect: rect.map(|v| v as u8), alpha });
     }
 
+    fn shared_cell(&self, (x, y): (i32, i32), west: bool, south: bool) -> (i32, i32) {
+        border(x, y, west, south, |i, j| self.cells.contains_key(&(i, j)))
+    }
+
+    fn cell_at(&self, x: f32, y: f32) -> (i32, i32) {
+        let grid = ((x / CELL_SIZE).floor() as i32, (y / CELL_SIZE).floor() as i32);
+        self.shared_cell(grid, x == grid.0 as f32 * CELL_SIZE, y == grid.1 as f32 * CELL_SIZE)
+    }
+
     /// Matière du sol sous `(x, y)`, ou `None` si la cellule n'en déclare pas.
     pub fn material_at(&self, x: f32, y: f32) -> Option<u8> {
-        let cell = |v: f32| (v / CELL_SIZE).floor() as i32;
-        let grid = (cell(x), cell(y));
-        self.material_in(grid, x, y)
+        self.material_in(self.cell_at(x, y), x, y)
     }
 
     fn material_in(&self, grid: (i32, i32), x: f32, y: f32) -> Option<u8> {
@@ -144,6 +254,17 @@ impl HeightField {
         soft
     }
 
+    /// Deux lignes de sommets à partir du bord sud-ouest du carreau, jusqu'au
+    /// bord est de sa cellule. Sur un raccord, chaque côté garde sa propre hauteur.
+    pub(super) fn rows(&self, x: i32, y: i32) -> Option<(&[f32], &[f32])> {
+        const SIDE: i32 = LAND_GRID as i32 - 1;
+        let heights = self.cells.get(&(x.div_euclid(SIDE), y.div_euclid(SIDE)))?;
+        let col = x.rem_euclid(SIDE) as usize;
+        let row = y.rem_euclid(SIDE) as usize;
+        let line = |r: usize| &heights[r * LAND_GRID + col..(r + 1) * LAND_GRID];
+        Some((line(row), line(row + 1)))
+    }
+
     /// Hauteur d'un point de la grille, compté en carreaux depuis l'origine du monde.
     pub(crate) fn corner(&self, x: i32, y: i32) -> Option<f32> {
         const SIDE: i32 = LAND_GRID as i32 - 1;
@@ -171,22 +292,16 @@ impl HeightField {
         if self.cells.is_empty() {
             return None;
         }
-        let axis = |p: f32, d: f32| {
-            let tile = (p / STEP).floor() as i32;
-            // À la verticale, les deux frontières sont à l'infini. On ne
-            // regarde alors que le carreau de départ, sans diviser par zéro.
-            if d == 0. {
-                return (tile, 0, f32::INFINITY, f32::INFINITY);
-            }
-            let side = if d > 0. { 1 } else { -1 };
-            let edge = (tile as f32 + f32::from(d > 0.)) * STEP;
-            (tile, side, (edge - p) / d, STEP / d.abs())
-        };
-        let (mut x, sx, mut tx, dx) = axis(origin[0], dir[0]);
-        let (mut y, sy, mut ty, dy) = axis(origin[1], dir[1]);
+        let mut walk = Walk::new(origin, dir, range)?;
+        let west = dir[0] == 0. && origin[0] == walk.x.div_euclid(SIDE) as f32 * CELL_SIZE;
+        let south = dir[1] == 0. && origin[1] == walk.y.div_euclid(SIDE) as f32 * CELL_SIZE;
         loop {
-            let grid = (x.div_euclid(SIDE), y.div_euclid(SIDE));
+            let (x, y) = (walk.x, walk.y);
+            let cell = (x.div_euclid(SIDE), y.div_euclid(SIDE));
+            let grid = self.shared_cell(cell, west, south);
             if let Some(heights) = self.cells.get(&grid) {
+                let x = x - i32::from(grid.0 != cell.0);
+                let y = y - i32::from(grid.1 != cell.1);
                 let col = x.rem_euclid(SIDE) as usize;
                 let row = y.rem_euclid(SIDE) as usize;
                 let corner = |i: usize, j: usize| {
@@ -212,16 +327,10 @@ impl HeightField {
                     return best;
                 }
             }
-            if tx.min(ty) > range {
+            if walk.edge() > range {
                 return None;
             }
-            if tx <= ty {
-                x += sx;
-                tx += dx;
-            } else {
-                y += sy;
-                ty += dy;
-            }
+            walk.advance();
         }
     }
 
@@ -240,19 +349,11 @@ impl HeightField {
     }
 
     fn interpolate(&self, x: f32, y: f32, triangles: bool) -> Option<f32> {
-        let grid = ((x / CELL_SIZE).floor() as i32, (y / CELL_SIZE).floor() as i32);
+        let grid = self.cell_at(x, y);
         let heights = self.cells.get(&grid)?;
 
-        // Position dans la cellule, exprimée en carreaux : 0 au bord ouest/sud, 32 au bord
-        // opposé. Le dernier carreau est borné à 31 pour que `+1` reste dans la grille — le
-        // point 32 est de toute façon partagé avec la cellule voisine.
-        let local = |v: f32, origin: i32| {
-            let t = (v - origin as f32 * CELL_SIZE) / STEP;
-            let index = (t.floor() as isize).clamp(0, LAND_GRID as isize - 2) as usize;
-            (index, (t - index as f32).clamp(0.0, 1.0))
-        };
-        let (col, tx) = local(x, grid.0);
-        let (row, ty) = local(y, grid.1);
+        let (col, tx) = local_tile(x, grid.0);
+        let (row, ty) = local_tile(y, grid.1);
 
         let at = |r: usize, c: usize| heights[r * LAND_GRID + c];
         if triangles {
@@ -266,9 +367,7 @@ impl HeightField {
                 ne + (nw - ne) * (1.0 - tx) + (se - ne) * (1.0 - ty)
             });
         }
-        let south = at(row, col) + (at(row, col + 1) - at(row, col)) * tx;
-        let north = at(row + 1, col) + (at(row + 1, col + 1) - at(row + 1, col)) * tx;
-        Some(south + (north - south) * ty)
+        Some(bilinear([at(row, col), at(row, col + 1), at(row + 1, col), at(row + 1, col + 1)], tx, ty))
     }
 }
 
@@ -425,6 +524,33 @@ mod tests {
         assert_eq!(field.material_at(ox + near, oy + far), Some(9), "nord-ouest");
         assert_eq!(field.material_at(ox + far, oy + far), Some(18), "nord-est");
         assert_eq!(field.material_at(0.0, 0.0), None, "cellule sans matière déclarée");
+    }
+
+    #[test]
+    fn the_last_loaded_edge_supports_steps_and_hits() {
+        let mut field = ramp((-1, -1));
+        field.set_materials((-1, -1), [2, 5, 9, 18]);
+        let mid = -CELL_SIZE + STEP * 0.5;
+        for (x, y, height, material) in [(0., mid, 37., 5), (mid, 0., 320.5, 9), (0., 0., 352., 18)] {
+            assert_eq!(field.height_at(x, y), Some(height));
+            assert_eq!(field.surface_at(x, y), Some(height));
+            assert_eq!(field.material_at(x, y), Some(material));
+            let hit = field.ray([x, y, height + 64.], [0., 0., -1.], 64.).unwrap();
+            assert_eq!((hit.0, hit.2), (64., Some(material)));
+        }
+        // Le tir passe d'une cellule vide à la pente qu'il longe par l'est.
+        let shot = field.ray([0., -CELL_SIZE - STEP, 37.], [0., 1., 0.], 2. * STEP).unwrap();
+        assert!((shot.0 - 1.5 * STEP).abs() < 0.001);
+        assert_eq!(field.height_at(0.01, mid), None);
+        assert_eq!(field.material_at(mid, 0.01), None);
+        assert!(field.ray([0.01, mid, 100.], [0., 0., -1.], 128.).is_none());
+
+        // Dès que la voisine existe, c'est elle qui fixe le raccord.
+        field.insert((0, -1), &[[77.; LAND_GRID]; LAND_GRID]);
+        field.set_materials((0, -1), [4; 4]);
+        assert_eq!(field.height_at(0., mid), Some(77.));
+        let hit = field.ray([0., mid, 100.], [0., 0., -1.], 64.).unwrap();
+        assert_eq!((hit.0, hit.2), (23., Some(4)));
     }
 
     /// Le bord est de la cellule est le dernier point de la grille, pas le début d'un carreau

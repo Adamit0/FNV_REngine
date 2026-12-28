@@ -247,6 +247,8 @@ pub struct Menu {
     pub barter: Option<super::barter::Barter>,
     pub bench: Option<super::craft::Bench>,
     pub mending: Option<super::mend::Mending>,
+    /// Une réparation a déjà consommé la pièce ou les capsules de cette image.
+    pub(crate) repair_pending: bool,
     /// Combien le joueur en jette, quand la question est posée.
     pub dropping: Option<super::container::Dropping>,
     /// La roue des ordres, ouverte sur un compagnon.
@@ -259,6 +261,8 @@ pub struct Menu {
     pub moment: ([i32; 3], f32),
     /// Ce que la souris désigne dans le Pip-Boy.
     pipboy_hot: Vec<(Rect, pipboy::Hit)>,
+    /// Dernier objet choisi dans chaque rubrique depuis le dessin du sac.
+    pub(crate) last_items: [Option<u32>; crate::formats::esm::ITEM_KINDS.len()],
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub casino: Option<(Game, super::casino::View)>,
@@ -270,6 +274,8 @@ pub struct Menu {
     pipboy_sub: [usize; PIPBOY_TABS],
     /// Ligne choisie dans la liste du sous-onglet courant.
     pipboy_row: usize,
+    /// Rubrique du sac où la souris a choisi une ligne.
+    hovered_inventory: Option<usize>,
     /// Longueur de cette liste à la dernière image : de quoi borner la sélection au clavier sans
     /// avoir à reconstruire la liste.
     pipboy_rows: usize,
@@ -319,12 +325,14 @@ impl Menu {
             barter: None,
             bench: None,
             mending: None,
+            repair_pending: false,
             dropping: None,
             wheel: None,
             rest: None,
             ask: None,
             moment: ([19, 9, 2281], 9.5 / 24.0),
             pipboy_hot: Vec::new(),
+            last_items: Default::default(),
             lockpick: None,
             casino: None,
             hack: None,
@@ -336,6 +344,7 @@ impl Menu {
             radio: super::radio::Radio::default(),
             tape: Default::default(),
             pipboy_row: 0,
+            hovered_inventory: None,
             pipboy_rows: 0,
             reputation: false,
             trials: false,
@@ -363,6 +372,12 @@ impl Menu {
 
     // --- État -------------------------------------------------------------------------------
 
+    pub(crate) fn button_hints(&mut self, pad: Option<&str>) {
+        if let Some(ui) = self.interface.as_mut() {
+            ui.tiles.button_hints(pad);
+        }
+    }
+
     pub fn vats_color(&self) -> Color {
         self.interface.as_ref().map_or(self.palette.pipboy, |ui| ui.colors.hud_main)
     }
@@ -374,6 +389,7 @@ impl Menu {
     pub fn go_to(&mut self, screen: Screen) {
         self.vats = None;
         self.ask = None;
+        self.last_items.fill(None);
         self.options.close();
         self.open_page(Page::Root);
         self.extras.elapsed = 0.;
@@ -381,6 +397,7 @@ impl Menu {
             self.pipboy_row = 0;
         }
         self.chart = None;
+        self.pipboy_hot.clear();
         self.loading_time = 0.;
         self.screen = screen;
         // La sélection part de la première entrée active.
@@ -486,6 +503,7 @@ impl Menu {
         // Le Pip-Boy n'a pas d'entrées mais des listes, et elles ne bouclent pas : arrivé en bas
         // de quarante objets, on ne veut pas se retrouver en haut d'un coup.
         if self.screen == Screen::Pipboy {
+            self.hovered_inventory = None;
             if let Some(chart) = self.chart.as_mut() {
                 chart.follow();
             }
@@ -571,6 +589,17 @@ impl Menu {
         self.interface.as_ref().is_some_and(|ui| ui.wheel.is_some())
     }
 
+    pub fn next_map_goal(&mut self) -> bool {
+        if self.ask.is_some() || !self.pipboy_view().map()
+            || !self.chart.as_mut().is_some_and(|chart| chart.next_goal())
+        {
+            return false;
+        }
+        // Les icônes du cadre précédent ne sont plus à leur place.
+        self.pipboy_hot.retain(|(_, hit)| !matches!(hit, pipboy::Hit::Place(_)));
+        true
+    }
+
     pub fn has_rest(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.rest.is_some())
     }
@@ -578,19 +607,48 @@ impl Menu {
     /// Ce que le Pip-Boy a sous ce point.
     pub fn pipboy_at(&self, position: [f32; 2]) -> Option<pipboy::Hit> {
         let mut under = self.pipboy_hot.iter().rev().filter(|(rect, _)| rect.contains(position));
-        under.next().map(|&(_, hit)| hit)
+        let &(rect, hit) = under.next()?;
+        let pipboy::Hit::Place(mut pin) = hit else { return Some(hit) };
+        // À faible zoom les icônes se chevauchent. Viser le centre visible
+        // le plus proche, et garder le choix courant en cas d'égalité.
+        let distance = |r: Rect| {
+            let dx = r.x + r.width * 0.5 - position[0];
+            let dy = r.y + r.height * 0.5 - position[1];
+            dx * dx + dy * dy
+        };
+        let current = self.chart.as_ref().and_then(|c| c.selected_pin(self.pipboy_row));
+        let mut best = distance(rect);
+        for &(rect, hit) in under {
+            let pipboy::Hit::Place(i) = hit else { break };
+            let d = distance(rect);
+            if d < best || (d == best && current == Some(i)) {
+                best = d;
+                pin = i;
+            }
+        }
+        Some(pipboy::Hit::Place(pin))
     }
 
     /// La souris choisit une ligne. Rend `true` si ce n'était pas déjà elle.
     pub fn point_row(&mut self, row: usize) -> bool {
+        self.hovered_inventory = (self.pipboy_tab == 1).then_some(self.pipboy_sub[1]);
         std::mem::replace(&mut self.pipboy_row, row) != row
     }
 
     pub fn open_sub_tab(&mut self, sub: usize) {
         if sub < pipboy::sub_tab_count(self.pipboy_tab) {
             self.chart = None;
+            // Un clic peut encore arriver avant le dessin de la nouvelle liste.
+            self.pipboy_hot.clear();
             self.pipboy_sub[self.pipboy_tab] = sub;
             self.pipboy_row = 0;
+        }
+    }
+
+    /// Si le dernier exemplaire disparaît, le même rang peut déjà désigner un autre objet.
+    pub fn after_removal(&mut self, player: &super::script::PlayerState, item: u32) {
+        if self.pipboy_tab == 1 && !player.inventory.contains_key(&item) {
+            self.pipboy_hot.retain(|(_, hit)| matches!(hit, pipboy::Hit::Sub(_)));
         }
     }
 
@@ -617,6 +675,10 @@ impl Menu {
     /// Ne pas appliquer un second clic aux lignes de l'écran précédent.
     pub fn clear_talk_hits(&mut self) {
         self.talk_hot.clear();
+        // Une vente ou une réparation peut aussi avoir décalé les lignes du sac.
+        if self.pipboy_tab == 1 {
+            self.pipboy_hot.clear();
+        }
     }
 
     /// L'onglet, le sous-onglet et la ligne choisis dans le Pip-Boy.
@@ -659,6 +721,7 @@ impl Menu {
 
     pub fn next_pipboy_tab(&mut self, delta: i32) {
         self.chart = None;
+        self.pipboy_hot.clear();
         self.pipboy_tab = (self.pipboy_tab as i32 + delta).rem_euclid(PIPBOY_TABS as i32) as usize;
         self.pipboy_row = 0;
     }
@@ -669,10 +732,8 @@ impl Menu {
         if count == 0 {
             return false;
         }
-        let sub = &mut self.pipboy_sub[self.pipboy_tab];
-        self.chart = None;
-        *sub = (*sub as i32 + delta).rem_euclid(count) as usize;
-        self.pipboy_row = 0;
+        let sub = (self.pipboy_sub[self.pipboy_tab] as i32 + delta).rem_euclid(count) as usize;
+        self.open_sub_tab(sub);
         true
     }
 
@@ -702,6 +763,9 @@ impl Menu {
         let selected = self.selected;
         let load_screen = self.load_screen.as_ref();
         let pipboy_view = self.pipboy_view();
+        if screen != Screen::Pipboy || pipboy_view.tab != 1 || self.pipboy_hot.is_empty() || self.hovered_inventory != Some(pipboy_view.sub) {
+            self.hovered_inventory = None;
+        }
 
         let Some(interface) = self.interface.as_mut() else { return };
         interface.tiles.set_screen(ScreenInfo { width, height, crop });
@@ -734,6 +798,7 @@ impl Menu {
                 }
                 if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, Placement::default());
+                    self.repair_pending = false;
                     return;
                 }
                 if let (Some(bench), Some(panel), Some(data)) = (&self.bench, &mut interface.bench, carried) {
@@ -900,6 +965,7 @@ impl Menu {
                 if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
                     let placement = pipboy::placement(width, height);
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, placement);
+                    self.repair_pending = false;
                     return;
                 }
                 if let (Some(dropping), Some(panel)) = (&self.dropping, &interface.container) {
@@ -913,16 +979,19 @@ impl Menu {
                         tape: Some(&self.tape),
                         reputation: self.reputation,
                         trials: self.trials,
+                        hovering_item: self.hovered_inventory.is_some(),
                         moment: (self.moment.0, self.moment.1.fract() * 24.0),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
                     let placement = pipboy::placement(width, height);
                     let hot = tiles.draw(shown.root, list, &colors, placement);
-                    self.pipboy_hot = pipboy.hits(tiles, pipboy_view, &hot);
+                    // En fermant la question, un autre clic peut arriver avant le dessin suivant.
+                    self.pipboy_hot = if self.ask.is_some() { Vec::new() } else { pipboy.hits(tiles, pipboy_view, &hot) };
                     // La liste a pu rétrécir depuis l'image précédente — un objet consommé, une
                     // quête achevée.
                     self.pipboy_row = shown.row;
                     self.pipboy_rows = shown.rows;
+                    self.last_items.fill(None);
                 }
                 if let (Some((_, view)), Some(message)) = (&self.ask, interface.message.as_mut()) {
                     message.update(tiles, view);
@@ -1143,6 +1212,18 @@ mod tests {
         assert_eq!(app.character.name, "Éloïse");
     }
 
+    #[test]
+    fn closing_a_transaction_discards_the_old_inventory_targets() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        let hit = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(1));
+        m.pipboy_hot.push(hit);
+        m.talk_hot.push((hit.0, 0));
+        m.clear_talk_hits();
+        assert_eq!(m.talk_at([50., 15.]), None);
+        assert_eq!(m.pipboy_at([50., 15.]), None);
+    }
+
     /// Les couleurs viennent de la configuration du jeu, avec celles de New Vegas en repli.
     #[test]
     fn the_palette_comes_from_the_configuration() {
@@ -1170,6 +1251,52 @@ mod tests {
         assert_eq!(p.pipboy, colors.pipboy);
         assert_eq!(p.wide, [42., 15.]);
         assert_eq!(p.safe_zone, [15., 15.]);
+    }
+
+    #[test]
+    fn hovering_over_a_scrolled_weapon_does_not_equip_another_one() {
+        use crate::formats::esm::{Item, ItemKind};
+        let mut files = crate::game::tile::Library::default();
+        files.add_file("inventory_menu.xml", br#"<menu name="InventoryMenu">
+            <rect name="im_inventorylist"><height>468</height><_scroll_delta>26</_scroll_delta>
+                <rect name="lb_scrollbar"><_current_value>0</_current_value></rect>
+            </rect>
+            <template name="IM_InventoryListTemplate"><hotrect name="item">
+                <target>&true;</target><width>120</width><_verticalspacing>20</_verticalspacing>
+                <y><copy src="sibling(lb_scrollbar)" trait="_current_value"/><mul>-26</mul><add src="me()" trait="_y"/></y>
+            </hotrect></template>
+        </menu>"#);
+        let mut app = crate::App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        for form in 0x800..0x80c {
+            data.items.insert(form, Item { kind: ItemKind::Weapon, weight: 1., value: 1 });
+            data.names.insert(form, format!("Arme {form}"));
+        }
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        for form in 0x800..0x80c { app.scene.machine.give(form, 1); }
+        app.world_loaded = true;
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &app.game_data));
+        app.menu.go_to(Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        let draw = |a: &mut crate::App| {
+            let bag = Carried {
+                contents: &a.scene.contents, player: a.scene.machine.player(),
+                quests: a.scene.machine.quests(), followed: None,
+            };
+            a.menu.draw(&mut Default::default(), (1024, 768), &a.game_data, &a.character, Some(&bag), &Default::default());
+        };
+        draw(&mut app);
+        app.menu.move_selection(11, &app.game_data);
+        draw(&mut app);
+        let r = app.menu.pipboy_hot.iter().find(|(_, hit)| *hit == pipboy::Hit::Row(4)).unwrap().0;
+        app.cursor = [r.x + r.width * 0.5, r.y + r.height * 0.5];
+        app.pipboy_hover();
+        assert_eq!(app.menu.selection(), 4);
+        draw(&mut app);
+        assert_eq!(app.pipboy_click(), Some(crate::KeyCode::Enter));
+        assert!(app.pipboy_use());
+        assert_eq!(app.scene.machine.player().weapon, 0x804);
     }
 
     /// La navigation saute les entrées éteintes, dans les deux sens, et boucle.
@@ -1218,6 +1345,41 @@ mod tests {
         assert_eq!(m.activate(&esm), Action::None);
     }
 
+    #[test]
+    fn using_the_last_aid_cannot_click_the_next_item_before_redraw() {
+        use crate::formats::esm::{Item, ItemKind, magic::Magic};
+        use std::sync::Arc;
+        let mut magic = Magic::default();
+        for form in [7, 8] {
+            magic.consumables.insert(form, Default::default());
+        }
+        let mut data = EsmContents { magic: Arc::new(magic), ..Default::default() };
+        for form in [7, 8] {
+            data.items.insert(form, Item { kind: ItemKind::Aid, weight: 1., value: 1 });
+        }
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.scene.machine.give(7, 2);
+        app.scene.machine.give(8, 1);
+        app.menu.go_to(Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(2);
+        app.cursor = [10., 10.];
+        let row = pipboy::Hit::Row(0);
+        app.menu.pipboy_hot.push((Rect::new(0., 0., 20., 20.), row));
+        assert!(app.pipboy_use());
+        assert_eq!(app.menu.pipboy_at(app.cursor), Some(row), "il en reste un");
+        assert!(app.pipboy_use());
+        assert!(!app.scene.machine.player().inventory.contains_key(&7));
+        if app.pipboy_click() == Some(crate::KeyCode::Enter) {
+            assert!(app.pipboy_use());
+        }
+        assert_eq!(app.scene.machine.player().inventory.get(&8), Some(&1));
+        assert_eq!(app.menu.pipboy_at(app.cursor), None, "le clic droit ne doit pas non plus jeter le second soin");
+    }
+
     /// Sans image dessinée, aucun cadre n'est connu : un clic ne peut rien atteindre.
     #[test]
     fn clicking_needs_a_drawn_frame() {
@@ -1225,6 +1387,21 @@ mod tests {
         let mut m = menu(Screen::Main);
         assert_eq!(m.click([500.0, 500.0], &esm), Action::None);
         assert_eq!(m.selected, 1);
+    }
+
+    #[test]
+    fn reopening_the_pipboy_ignores_rows_from_the_previous_visit() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        let hit = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(0));
+        m.pipboy_hot.push(hit);
+        let cursor = [50., 15.];
+        assert_eq!(m.pipboy_at(cursor), Some(hit.1));
+        m.go_to(Screen::Playing);
+        m.go_to(Screen::Pipboy); // Le sac a pu changer entre les deux ouvertures.
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(hit);
+        assert_eq!(m.pipboy_at(cursor), Some(hit.1));
     }
 
     /// Le jeu ne tourne que sans menu, et la souris n'est libérée que quand il y en a un.
@@ -1261,6 +1438,24 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_map_pins_do_not_steal_each_others_centres() {
+        use pipboy::Hit::{Place, Sub};
+        let mut m = menu(Screen::Pipboy);
+        m.pipboy_hot = vec![
+            (Rect::new(0., 0., 24., 24.), Place(0)),
+            (Rect::new(6., 0., 24., 24.), Place(1)),
+        ];
+        for _ in 0..2 {
+            assert_eq!(m.pipboy_at([12., 12.]), Some(Place(0)));
+            assert_eq!(m.pipboy_at([18., 12.]), Some(Place(1)));
+            assert_eq!(m.pipboy_at([15., 24.]), None);
+            m.pipboy_hot.reverse();
+        }
+        m.pipboy_hot.push((Rect::new(0., 0., 20., 20.), Sub(2)));
+        assert_eq!(m.pipboy_at([12., 12.]), Some(Sub(2)));
+    }
+
+    #[test]
     fn the_pipboy_tabs_wrap_around() {
         let mut m = menu(Screen::Pipboy);
         m.next_pipboy_tab(-1);
@@ -1271,6 +1466,25 @@ mod tests {
 
     /// Chaque onglet garde sa rubrique, et la sélection ne dépasse jamais la liste qu'on vient
     /// de dessiner.
+    #[test]
+    fn an_old_inventory_row_cannot_select_an_item_from_another_list() {
+        let mut m = menu(Screen::Pipboy);
+        m.next_pipboy_tab(1);
+        m.open_sub_tab(1);
+        let target = (Rect::new(0., 0., 100., 30.), pipboy::Hit::Row(1));
+        let cursor = [50., 15.];
+        m.pipboy_hot.push(target);
+        assert_eq!(m.pipboy_at(cursor), Some(target.1));
+        assert!(m.next_pipboy_sub_tab(1)); // Vêtements vers Aide, avant le prochain dessin.
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(target);
+        m.open_sub_tab(1);
+        assert_eq!(m.pipboy_at(cursor), None);
+        m.pipboy_hot.push(target);
+        m.next_pipboy_tab(-1);
+        assert_eq!(m.pipboy_at(cursor), None);
+    }
+
     #[test]
     fn the_pipboy_remembers_its_sections_and_bounds_its_list() {
         let mut m = menu(Screen::Pipboy);

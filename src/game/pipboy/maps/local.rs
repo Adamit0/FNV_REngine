@@ -52,9 +52,12 @@ pub fn survey(
     feet: [f32; 3],
     goals: &[[f32; 3]],
 ) -> (Chart, Vec<u8>) {
-    let outside = here == 0;
     let world = esm.worldspace_by_editor_id(world).map(|w| w.form_id);
     let room = esm.interiors.get(&here);
+    // Freeside et les mondes des extensions sont montés comme des pièces,
+    // mais restent des extérieurs. Leur numéro est celui du monde.
+    let outside = here == 0 || room.is_some_and(|r| r.open);
+    let terrain = if here == 0 { world } else { Some(here) };
     let title = match room {
         Some(r) => r.name.as_str(),
         None => world.and_then(|id| esm.names.get(&id)).map_or("", String::as_str),
@@ -65,10 +68,9 @@ pub fn survey(
         .iter()
         .filter(|m| {
             if !outside {
-                // Une pièce, ou un petit monde dont le plan porte le numéro.
-                return m.worldspace == here || (m.worldspace == 0 && m.cell == here);
+                return m.worldspace == 0 && m.cell == here;
             }
-            Some(m.worldspace) == world
+            Some(m.worldspace) == terrain
                 && m.grid.is_none_or(|(x, y)| {
                     let [u, v] =
                         current.project([(x as f32 + 0.5) * CELL_SIZE, (y as f32 + 0.5) * CELL_SIZE, 0.]);
@@ -85,7 +87,7 @@ pub fn survey(
                 return None;
             }
             if outside {
-                if Some(r.worldspace) != world
+                if Some(r.worldspace) != terrain
                     || current.project(r.position).iter().any(|p| !(0.0..=1.0).contains(p))
                 {
                     return None;
@@ -134,16 +136,18 @@ pub fn survey(
         angle: 0.,
         places,
         goals: goals.iter().map(|&at| area.project(at)).collect(),
+        destination: None,
         zoom: 1.,
         center: overview.then_some([0.5, 0.5]),
         dragging: false,
         pointed: None,
+        goal: None,
     };
     let mut floor = vec![0u8; N * N];
     for mesh in meshes {
         trace(&area, mesh, (!outside).then_some(feet[2]), &mut floor);
     }
-    let rgba = shade(&area, outside.then_some(heights), &floor);
+    let rgba = shade(&area, (outside && !heights.is_empty()).then_some(heights), &floor);
     (chart, rgba)
 }
 
@@ -239,6 +243,30 @@ mod tests {
         let pixels = shade(&area, Some(&heights), &vec![0; N * N]);
         assert_eq!(pixels.len(), N * N * 4);
         assert_eq!(&pixels[0..4], &[0, 0, 0, 255]);
+        assert!(pixels[(N * N / 2 + N / 2) * 4] > 0);
+    }
+
+    #[test]
+    fn another_exterior_shows_its_terrain_and_only_nearby_doors() {
+        let mut esm = EsmContents::default();
+        let door = |form_id, x| esm::Reference {
+            form_id,
+            worldspace: 21,
+            position: [x, 2048., 0.],
+            teleport: Some(esm::Teleport { door: 3, position: [0.; 3], rotation: [0.; 3] }),
+            ..Default::default()
+        };
+        let references = vec![door(5, 1024.), door(6, 8. * CELL_SIZE)];
+        esm.interiors.insert(21, Interior { open: true, references, ..Default::default() });
+        esm.interiors.insert(22, Interior { name: "Cour".into(), ..Default::default() });
+        esm.door_cells.insert(3, 22);
+        let mut heights = HeightField::default();
+        heights.insert((-1, 0), &[[42.; esm::LAND_GRID]; esm::LAND_GRID]);
+        let feet = [-2048., 2048., 0.];
+        let (chart, pixels) = survey(&esm, "", &heights, 21, |_| true, feet, &[]);
+        assert_eq!(chart.places.len(), 1);
+        assert_eq!(chart.places[0].at, [0.75, 0.5]);
+        assert_eq!(chart.player, [0.5, 0.5]);
         assert!(pixels[(N * N / 2 + N / 2) * 4] > 0);
     }
 

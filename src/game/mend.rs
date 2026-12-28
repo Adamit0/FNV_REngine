@@ -49,11 +49,12 @@ pub struct Mending {
     pub weapon: bool,
     entries: Vec<Entry>,
     selected: usize,
+    hovering: bool,
 }
 
 impl Mending {
     pub fn new(merchant: u32, item: u32, name: String) -> Self {
-        Self { merchant, item, name, state: 1.0, skill: 0.0, caps: 0, weapon: false, entries: Vec::new(), selected: 0 }
+        Self { merchant, item, name, state: 1.0, skill: 0.0, caps: 0, weapon: false, entries: Vec::new(), selected: 0, hovering: false }
     }
 
     pub fn fill(&mut self, entries: Vec<Entry>) {
@@ -74,6 +75,7 @@ impl Mending {
     }
 
     pub fn step(&mut self, delta: i32) {
+        self.hovering = false;
         let last = self.entries.len().saturating_sub(1) as i32;
         self.selected = (self.selected as i32 + delta).clamp(0, last) as usize;
     }
@@ -81,6 +83,7 @@ impl Mending {
     pub fn hover(&mut self, hit: usize) {
         if hit < self.entries.len() {
             self.selected = hit;
+            self.hovering = true;
         }
     }
 
@@ -110,6 +113,7 @@ struct Screen {
     act: TileId,
     exit: TileId,
     stats: Option<TileId>,
+    all: Option<TileId>,
 }
 
 impl Screen {
@@ -127,6 +131,7 @@ impl Screen {
             act: find("repairbutton")?,
             exit: find(exit)?,
             stats: find("statsdisplayrect"),
+            all: find("repairallbutton"),
             root,
         })
     }
@@ -136,7 +141,7 @@ impl Screen {
         placement: Placement,
     ) -> Vec<(Rect, usize)> {
         let rows: Vec<Row> = mending.entries.iter().map(|e| Row::new(pipboy::shorten(&e.name))).collect();
-        self.rows.fill(tiles, &rows, mending.selected);
+        self.rows.select(tiles, &rows, mending.selected, mending.hovering);
         for (&row, entry) in self.rows.items.iter().zip(&mending.entries) {
             if let Some(meter) = tiles.find(row, self.meter) {
                 tiles.set(meter, "width", 60.0 * entry.state);
@@ -173,13 +178,18 @@ impl Screen {
         if let Some(stats) = self.stats {
             tiles.set(stats, "visible", chosen.is_some());
         }
-        tiles.draw(self.root, list, colors, placement)
-            .iter()
+        // Chez le marchand, relever « Tout réparer » sur le même dessin que la liste.
+        let spots = tiles.draw(self.root, list, colors, placement);
+        let all = self.all.filter(|_| mending.merchant != 0)
+            .and_then(|tile| spots.iter().find(|spot| spot.tile == tile))
+            .and_then(|spot| spot.visible_rect());
+        spots.iter()
             .filter_map(|spot| {
                 let row = self.rows.items.iter().position(|&row| row == spot.tile);
                 let button = [(self.act, DO), (self.exit, EXIT)].into_iter().find(|(tile, _)| *tile == spot.tile);
-                Some((spot.rect, row.or(button.map(|(_, code)| code))?))
+                Some((spot.visible_rect()?, row.or(button.map(|(_, code)| code))?))
             })
+            .chain(all.map(|rect| (rect, ALL)))
             .collect()
     }
 }
@@ -215,7 +225,7 @@ impl Panel {
             vendor: tiles.find(service.root, "rsm_vendorskilllabel")?,
             caps: tiles.find(service.root, "rsm_capslabel")?,
             cost: tiles.find(service.root, "rsm_repaircosttext")?,
-            all: tiles.find(service.root, "rsm_repairallbutton")?,
+            all: service.all?,
             own,
             service,
         })
@@ -237,16 +247,10 @@ impl Panel {
         let price = |setting: &str, usual: &str, amount: i32| esm.text(setting, usual).replace("%d", &amount.to_string());
         let cost = mending.chosen().map_or(0, |entry| entry.cost);
         tiles.set(self.cost, "string", price("sRepairCost", "Coût : %d capsules", cost));
-        tiles.set(self.all, "string", price("sRepairAllItems", "Tout réparer (%d)", mending.total()));
-        tiles.set(self.all, "target", !mending.entries.is_empty() && mending.total() <= mending.caps);
-        let mut hits = self.service.draw(tiles, list, colors, esm, mending, placement);
-        // Le bouton « Tout réparer » n'existe que chez le marchand.
-        if let Some(rect) = tiles.draw(self.service.root, &mut DrawList::default(), colors, placement).iter()
-            .find(|spot| spot.tile == self.all).map(|spot| spot.rect)
-        {
-            hits.push((rect, ALL));
-        }
-        hits
+        let total = mending.total();
+        tiles.set(self.all, "string", price("sRepairAllItems", "Tout réparer (%d)", total));
+        tiles.set(self.all, "target", !mending.entries.is_empty() && total <= mending.caps);
+        self.service.draw(tiles, list, colors, esm, mending, placement)
     }
 }
 
@@ -266,10 +270,75 @@ mod tests {
     }
 
     #[test]
+    fn clipped_repair_rows_cannot_consume_a_spare_or_caps() {
+        let mut library = crate::game::tile::Library::default();
+        library.add_file("repair_menu.xml", br#"<menu name="Test">
+            <template name="part"><hotrect name="piece">
+                <target>&true;</target><clips>&true;</clips><width>100</width>
+                <_verticalspacing>9</_verticalspacing><y><copy src="me()" trait="_y"/></y>
+            </hotrect></template>
+            <rect name="r_repairlist"><clipwindow>&true;</clipwindow><width>100</width><height>60</height></rect>
+            <rect name="r_itemicon"/><rect name="r_repairbutton"/>
+            <rect name="r_brokenitemhealth"/><rect name="r_brokenitemstat"/>
+            <rect name="r_fixeditemhealth"/><rect name="r_fixeditemstat"/>
+            <rect name="r_healthimprovementtext"/><rect name="r_statimprovementtext"/>
+            <hotrect name="r_exit"><target>&true;</target><x>70</x><y>60</y><width>30</width><height>20</height></hotrect>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let mut screen = Screen::build(&mut tiles, "repair_menu.xml", "r", "part", ["meter", "marker"], "exit").unwrap();
+        for merchant in [0, 7] {
+            let mut m = Mending::new(merchant, 9, String::new());
+            m.caps = 100;
+            m.fill(vec![entry(1, 0.3, 10), entry(2, 0.4, 20), entry(3, 0.5, 30)]);
+            let mut list = DrawList::default();
+            let hits = screen.draw(&mut tiles, &mut list, &Default::default(), &EsmContents::default(), &m, Placement::default());
+            let hit = |x, y| hits.iter().find(|(rect, _)| rect.contains([x, y])).map(|(_, i)| *i);
+            assert_eq!(hit(50., 20.), Some(0));
+            assert_eq!(hit(50., 70.), None);
+            assert_eq!(hit(50., 90.), None);
+            assert_eq!(m.click(hit(80., 70.).unwrap()), Wish::Close);
+            assert_eq!(m.chosen().unwrap().form, 1);
+            assert_eq!(m.click(hit(50., 50.).unwrap()), Wish::Mend);
+            assert_eq!(m.chosen().unwrap().form, 2);
+        }
+    }
+
+    #[test]
     fn repairs_cost_what_the_item_regains() {
         assert_eq!(cost(100, 1.0, 2.0), 1);
         assert_eq!(cost(100, 0.0, 2.0), 200);
         assert!(cost(100, 0.5, 2.0) > cost(100, 0.8, 2.0));
+    }
+
+    #[test]
+    fn only_the_visible_part_of_repair_all_can_spend_caps() {
+        let mut library = crate::game::tile::Library::default();
+        for (prefix, file, exit) in [("rm", "repair_menu.xml", "cancelbutton"), ("rsm", "repair_services_menu.xml", "donebutton")] {
+            let xml = format!(r#"<menu name="{prefix}">
+                <rect name="{prefix}_repairlist"/><rect name="{prefix}_itemicon"/>
+                <rect name="{prefix}_brokenitemhealth"/><rect name="{prefix}_brokenitemstat"/>
+                <rect name="{prefix}_fixeditemhealth"/><rect name="{prefix}_fixeditemstat"/>
+                <rect name="{prefix}_healthimprovementtext"/><rect name="{prefix}_statimprovementtext"/>
+                <rect name="{prefix}_repairbutton"/><rect name="{prefix}_{exit}"/>
+                <rect name="rm_headline_playerskillinfo"/><rect name="rsm_vendorskilllabel"/>
+                <rect name="rsm_capslabel"/><rect name="rsm_repaircosttext"/>
+                <rect name="clip"><clipwindow>&true;</clipwindow><width>90</width><height>30</height>
+                    <hotrect name="rsm_repairallbutton"><clips>&true;</clips><width>90</width><height>80</height></hotrect>
+                </rect>
+            </menu>"#);
+            library.add_file(file, xml.as_bytes());
+        }
+        let mut tiles = Tiles::new(library);
+        let mut panel = Panel::build(&mut tiles).unwrap();
+        let mut m = Mending::new(1, 0, String::new());
+        m.fill(vec![entry(9, 0.3, 10)]);
+        for caps in [9, 10, 0] {
+            m.caps = caps;
+            let hits = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &EsmContents::default(), &m, Placement::default());
+            let all = |y| hits.iter().any(|(rect, code)| *code == ALL && rect.contains([40., y]));
+            assert_eq!(all(15.), caps >= 10);
+            assert!(!all(45.));
+        }
     }
 
     #[test]
@@ -304,6 +373,19 @@ mod tests {
             let hits = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &esm, &mending, Placement::default());
             let codes: std::collections::BTreeSet<usize> = hits.into_iter().map(|(_, code)| code).collect();
             assert_eq!(codes, expected.into_iter().collect(), "{merchant}");
+
+            // La souris passe de la dernière à l'avant-dernière ligne avant le clic.
+            mending.fill((1..=30).map(|i| entry(i, 0.5, 1)).collect());
+            mending.step(29);
+            let mut draw = |work: &Mending| panel.draw(
+                &mut tiles, &mut DrawList::default(), &Default::default(), &esm, work, Placement::default(),
+            );
+            let r = draw(&mending).into_iter().find(|&(_, i)| i == 28).unwrap().0;
+            let cursor = [r.x + r.width * 0.5, r.y + r.height * 0.5];
+            mending.hover(28);
+            let (_, hit) = draw(&mending).into_iter().find(|(rect, _)| rect.contains(cursor)).unwrap();
+            assert_eq!(mending.click(hit), Wish::Mend);
+            assert_eq!(mending.chosen().unwrap().form, 29);
         }
     }
 }

@@ -277,6 +277,25 @@ fn new_lines_find_their_place_in_a_topic() {
 }
 
 #[test]
+fn a_dlc_requested_by_path_keeps_its_rank_and_folder() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("rengine-dlc-path-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join("falloutnv.ESM"), header(&[]))?;
+    let item = record(b"GLOB", 0x0100_0001, 0, &[name("Zion"), sub(b"FLTV", &2.0f32.to_le_bytes())]);
+    let dlc = [header(&["FalloutNV.esm"]), group(b"GLOB", 0, &[item])].concat();
+    std::fs::write(dir.join("honestHEARTS.esm"), dlc)?;
+    let named = LoadOrder::find(&dir, "./HonestHearts.esm", false).load(None)?;
+    let all = LoadOrder::find(&dir, "./HonestHearts.esm", true).load(None)?;
+    std::fs::remove_dir_all(dir)?;
+    for esm in [named, all] {
+        assert_eq!(esm.plugins.len(), 2);
+        assert_eq!(esm.forms_by_name["zion"], 0x0200_0001);
+        assert_eq!(esm.filed_under(0x0200_0001), ("honesthearts.esm", 1));
+    }
+    Ok(())
+}
+
+#[test]
 fn finds_mixed_case_dlc_and_their_masters() {
     let dir = std::env::temp_dir().join(format!("rengine-case-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

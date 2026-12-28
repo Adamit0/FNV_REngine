@@ -1109,6 +1109,8 @@ impl TextureManager {
         let count = self.planned.take();
         self.scene = count.map(|planned| SceneImages { planned, ..Default::default() });
         self.adopt_quality(self.base_for(count.unwrap_or(0), self.next_side));
+        // Les vues des rayons retiennent les anciennes couleurs jusqu'au prochain tri.
+        self.sweep();
     }
 
     fn adopt_quality(&mut self, base: u32) {
@@ -1559,6 +1561,30 @@ mod tests {
         let actual = average(&PreparedTexture::Rgba8 { width: 2, height: 1, pixels }).unwrap();
         let expected = [(convert(10.0 / 255.0) + 1.0) * 0.5, convert(11.0 / 255.0) * 0.5, convert(128.0 / 255.0) * 0.5];
         assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-7));
+    }
+
+    #[test]
+    fn changing_scene_keeps_only_the_ray_views_still_in_use() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let mut t = TextureManager::new(&gpu.device, &gpu.queue, false, 1);
+        let mut image = |key| {
+            let (texture, group) = t.streamed(&gpu.device, key, 4, 4);
+            t.keep(key, group.clone());
+            // Même sans carte à rayons, enregistrer les vues comme le ferait bound.
+            let id = Arc::as_ptr(&group) as usize;
+            let views = [view_of(&texture, false), t.white.clone()];
+            t.painted.get_mut().unwrap().insert(id, (Arc::downgrade(&group), views));
+            (id, group)
+        };
+        let (wall_id, wall) = image("mur");
+        let (menu_id, menu) = image("menu");
+        drop(wall);
+        t.clear();
+        assert_eq!(t.views_of(&menu)[0].texture().width(), 4);
+        assert!(!t.painted.get_mut().unwrap().contains_key(&wall_id));
+        drop(menu);
+        t.clear();
+        assert!(!t.painted.get_mut().unwrap().contains_key(&menu_id));
     }
 
     #[test]

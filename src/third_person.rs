@@ -6,10 +6,12 @@
 
 use crate::formats::esm::{Actor, EsmContents};
 use crate::game::character::Character;
+use crate::game::collision::CollisionWorld;
 use crate::game::handling::Bearer;
 use crate::game::player::Mode;
 use crate::game::reflectron::Appearance;
 use crate::game::script::Machine;
+use crate::game::terrain::HeightField;
 use crate::App;
 
 /// Distance de la caméra au pivot, en unités : un peu plus d'un mètre et demi derrière la nuque.
@@ -38,6 +40,25 @@ fn dressed((appearance, worn): &Look, contents: &EsmContents) -> Option<Actor> {
     let mut actor = appearance.actor(contents)?;
     actor.inventory.splice(0..0, worn.iter().copied());
     Some(actor)
+}
+
+/// Limiter le recul à la première surface entre la nuque et la caméra, relief compris.
+fn camera_eye(solid: &CollisionWorld, ground: Option<&HeightField>, pivot: [f32; 3], wanted: [f32; 3]) -> [f32; 3] {
+    // Sur une crête, le sol interpolé des pieds peut placer la nuque sous
+    // le triangle dessiné. La caméra doit alors pouvoir en ressortir.
+    let ground = ground.filter(|f| f.surface_at(pivot[0], pivot[1]).is_none_or(|h| pivot[2] > h));
+    let length = wanted.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let direction: [f32; 3] = std::array::from_fn(|a| wanted[a] / length);
+    let mut reach = match solid.ray(pivot, direction, length) {
+        Some(hit) => (hit - WALL_MARGIN).max(0.0),
+        None => length,
+    };
+    // Prévoir la marge avant de toucher la pente évite un bond de douze
+    // unités au premier contact. Un mur plus proche reste prioritaire.
+    if let Some((hit, ..)) = ground.and_then(|f| f.ray(pivot, direction, reach + WALL_MARGIN)) {
+        reach = reach.min((hit - WALL_MARGIN).max(0.));
+    }
+    std::array::from_fn(|a| pivot[a] + direction[a] * reach)
 }
 
 impl App {
@@ -135,13 +156,7 @@ impl App {
         // entier dans l'image.
         let distance = if self.death.is_some() { DISTANCE * 2.0 } else { DISTANCE };
         let wanted: [f32; 3] = std::array::from_fn(|a| back[a] * distance + right[a] * SHOULDER);
-        let length = wanted.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let direction: [f32; 3] = std::array::from_fn(|a| wanted[a] / length);
-        let reach = match self.scene.solid().ray(pivot, direction, length) {
-            Some(hit) => (hit - WALL_MARGIN).max(0.0),
-            None => length,
-        };
-        let eye: [f32; 3] = std::array::from_fn(|a| pivot[a] + direction[a] * reach);
+        let eye = camera_eye(self.scene.solid(), self.scene.relief(), pivot, wanted);
         renderer.set_camera_position(eye);
         Some(eye)
     }
@@ -223,5 +238,50 @@ impl App {
         let (eye, yaw, pitch) = (camera.position, camera.yaw, camera.pitch);
         let (fovy, aspect) = (camera.fovy, camera.aspect);
         self.viewmodel.show(renderer, eye, yaw, pitch, fovy, aspect, loading);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::esm::LAND_GRID;
+
+    #[test]
+    fn the_shoulder_camera_stops_before_the_uphill_slope() {
+        let solid = CollisionWorld::default();
+        let mut field = HeightField::default();
+        // La pente monte d'une unité pour deux vers l'ouest. Le joueur regarde vers le haut.
+        let row = std::array::from_fn(|i| (4. - i as f32) * 64.);
+        field.insert((0, 0), &[row; LAND_GRID]);
+        let pivot = [512., 512., 110.4];
+        let back = [-DISTANCE * 0.5, -SHOULDER, -DISTANCE * 60f32.to_radians().sin()];
+        let depth = |[x, y, z]: [f32; 3]| z - field.surface_at(x, y).unwrap();
+        assert!(depth(camera_eye(&solid, None, pivot, back)) < 0.);
+        let eye = camera_eye(&solid, Some(&field), pivot, back);
+        assert!(depth(eye) > 0. && eye[2] < pivot[2]);
+
+        // Une rotation de 0,02° suffit à franchir le seuil du contact.
+        let at = |degrees: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            camera_eye(&solid, Some(&field), pivot, [-DISTANCE * cos, -SHOULDER, -DISTANCE * sin])
+        };
+        assert!((at(37.28)[2] - at(37.30)[2]).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_camera_can_leave_a_crest_above_the_pivot() {
+        let solid = CollisionWorld::default();
+        let mut field = HeightField::default();
+        let mut heights = [[0.; LAND_GRID]; LAND_GRID];
+        heights[2][3] = 320.;
+        heights[3][2] = 320.;
+        field.insert((0, 0), &heights);
+        // Au centre, les pieds sont à 160 mais la diagonale du terrain passe à 320.
+        let pivot = [320., 320., field.height_at(320., 320.).unwrap() + 110.4];
+        let back = [-DISTANCE, -SHOULDER, 0.];
+        for z in [pivot[2], 320.] {
+            let from = [pivot[0], pivot[1], z];
+            assert_eq!(camera_eye(&solid, Some(&field), from, back), camera_eye(&solid, None, from, back));
+        }
     }
 }

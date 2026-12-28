@@ -146,6 +146,15 @@ impl App {
             self.pad.test(options.controls.current.pad);
             return;
         }
+        // Une direction tenue dans la question ne doit plus régler la ligne en dessous.
+        if options.question().is_some() {
+            use KeyCode::*;
+            for (code, held) in &mut self.local_keys {
+                if matches!(code, ArrowUp | ArrowDown | ArrowLeft | ArrowRight | KeyW | KeyS | KeyA | KeyD) {
+                    *held = false;
+                }
+            }
+        }
         let previous = options.volumes.current;
         let mouse = options.controls.current;
         let display = options.display.current;
@@ -155,6 +164,11 @@ impl App {
         let preset = options.choosing_preset() && matches!(input, Input::Select | Input::Adjust(_));
         let restore = options.graphics_defaults(input);
         options.input(input);
+        // Rétablir les réglages peut couper les gâchettes sans quitter « Test manette ».
+        let pad = options.controls.current.pad;
+        if pad.adaptive != mouse.pad.adaptive || pad.rumble != mouse.pad.rumble {
+            self.pad.stop();
+        }
         if let Some(on) = options.hardcore.filter(|_| options.hardcore != hardcore) {
             self.scene.machine.set_hardcore(on);
             self.audio.play_interface("uimenuprevnext");
@@ -297,6 +311,7 @@ impl App {
 
     pub(crate) fn option_key(&mut self, code: KeyCode, repeat: bool) {
         let input = match code {
+            _ if repeat && self.menu.options.question().is_some() => return,
             KeyCode::ArrowUp | KeyCode::KeyW => Input::Move(-1),
             KeyCode::ArrowDown | KeyCode::KeyS => Input::Move(1),
             KeyCode::ArrowLeft | KeyCode::KeyA => Input::Adjust(-1),

@@ -351,6 +351,36 @@ fn sort_groups<T>(groups: &mut [T], parts: impl Fn(&T) -> (u16, Layer, BlendMode
 }
 
 #[test]
+fn short_shadow_boxes_are_reserved_for_grass_and_still_scenery() {
+    let Some(gpu) = Gpu::take() else { return };
+    let device = &gpu.device;
+    let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+    }));
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
+    let texture = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[] });
+    let mut group = DrawGroup::blank(part(), part(), 3, 3, Arc::new(texture), BlendMode::Opaque, Layer::Solid, 0);
+    assert!(group.trim_near_shadows(0, false));
+    assert!(!group.trim_near_shadows(1, false));
+    assert!(!group.trim_near_shadows(0, true));
+    group.mobile.push(0);
+    assert!(!group.trim_near_shadows(0, false));
+    group.mobile.clear();
+    group.cast = Some(1);
+    assert!(!group.trim_near_shadows(0, false));
+    group.cast = None;
+    for flags in [skin::SKIN, shaders::MATERIAL_SWAY] {
+        group.instances[0].flags = flags;
+        assert!(!group.trim_near_shadows(0, false));
+    }
+    group.grass = true;
+    assert!(group.trim_near_shadows(0, false));
+    group.grass = false;
+    group.instances.clear();
+    assert!(!group.trim_near_shadows(0, false));
+}
+
+#[test]
 fn shared_textures_sort_by_first_use_in_each_place_regardless_of_address() {
     for [a, b] in [[100, 500], [500, 100]] {
         let mut groups = [
@@ -501,6 +531,8 @@ struct DrawGroup {
     pieced: bool,
     /// De l'herbe : chaque touffe a sa portée. Voir [`world::grass::Lawn`].
     grass: bool,
+    /// Prise au vent maximale de cette herbe. Marge entière pour les autres lots.
+    grass_hold: u8,
     /// Un sol redessiné en plus fin autour de l'œil : ce qu'il couvre. Voir [`soil`].
     fine: Option<Box<soil::Cover>>,
     /// Les trois niveaux de feuillage suivent la taille de chaque arbre.
@@ -726,6 +758,7 @@ impl DrawGroup {
             fade_band: LOD_FADE_BAND,
             pieced: false,
             grass: false,
+            grass_hold: u8::MAX,
             fine: None,
             foliage: None,
             active: 0,
@@ -791,6 +824,15 @@ impl DrawGroup {
         matches!(self.layer, Layer::Solid | Layer::Cutout) && !self.unlit && self.fine.is_none()
     }
 
+    /// En plein air, le décor fixe peut partager les limites de l’herbe dans
+    /// le plan du soleil. Conserver toute la profondeur vers l’astre, même pour
+    /// les objets hors champ. Les vues séparées gardent leurs propres cartes.
+    fn trim_near_shadows(&self, here: u16, apart: bool) -> bool {
+        self.grass || (here == 0 && !apart && self.cast.is_none() && self.mobile.is_empty()
+            && self.animation.is_empty() && self.particles.is_none() && self.fabric.is_none()
+            && self.instances.first().is_some_and(|i| i.flags & (shaders::MATERIAL_SWAY | skin::SKIN) == 0))
+    }
+
     /// Ce lot est-il celui qui projette à cette distance ?
     ///
     /// Le fondu de niveau de détail dessine les deux versions à la fois sur toute la bande de
@@ -831,6 +873,36 @@ struct CascadeUniform {
     view_proj: camera::Mat4,
     /// xy = direction du vent, z = amplitude, w = temps en secondes.
     wind: [f32; 4],
+}
+
+/// Chaque vue garde le vent de son lieu. Le décor et les cartes d'ombre
+/// utilisent la même horloge, même depuis l'autre côté d'une vitre.
+fn view_wind(sky: &Atmosphere, scale: f32, elapsed: f32) -> [f32; 4] {
+    let [x, y, amplitude] = sky.wind;
+    [x, y, (amplitude * scale).max(0.0), elapsed]
+}
+
+fn shadow_wind(open_air: bool, here: &FrameUniform, beyond: Option<&FrameUniform>) -> [f32; 4] {
+    match beyond {
+        Some(view) if !open_air => view.wind,
+        _ => here.wind,
+    }
+}
+
+#[test]
+fn the_wind_outside_a_window_also_moves_the_shadows() {
+    let sky = Atmosphere { wind: [1., 0., 29.], ..Default::default() };
+    let room = Atmosphere::indoors(&Default::default());
+    let mut outside = FrameUniform::new();
+    let mut inside = FrameUniform::new();
+    outside.wind = view_wind(&sky, 2., 4.);
+    inside.wind = view_wind(&room, 2., 4.);
+    assert_eq!(inside.wind, [0., 0., 0., 4.]);
+    assert_eq!(outside.wind, [1., 0., 58., 4.]);
+    assert_eq!(shadow_wind(false, &inside, Some(&outside)), outside.wind);
+    assert_eq!(shadow_wind(true, &outside, Some(&inside)), outside.wind);
+    assert_eq!(shadow_wind(true, &outside, None), outside.wind);
+    assert_eq!(view_wind(&sky, 0., 5.), [1., 0., 0., 5.]);
 }
 
 /// Les cartes d'ombre, leurs pipelines de remplissage, et de quoi les relire.
@@ -2679,16 +2751,6 @@ impl Renderer {
         self.write_camera_uniform();
     }
 
-    /// Le vent tel que les deux passes le lisent : direction, amplitude, et l'horloge.
-    ///
-    /// La même valeur part dans l'uniforme d'image et dans celui de chaque cascade. C'est une
-    /// duplication, mais elle est la seule façon de garantir que l'ombre d'un buisson est bien
-    /// celle du buisson ployé — les deux passes n'ont aucun autre uniforme en commun.
-    fn wind_uniform(&self) -> [f32; 4] {
-        let [x, y, amplitude] = self.atmosphere.wind;
-        [x, y, (amplitude * self.wind_scale).max(0.0), self.elapsed]
-    }
-
     /// Exagère ou coupe le vent que la météo commande. `1` la laisse dire.
     pub fn set_wind(&mut self, scale: f32) {
         self.wind_scale = scale.clamp(0.0, 8.0);
@@ -2773,7 +2835,7 @@ impl Renderer {
         let exposure = self.exposure(sky, light);
         uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
         uniform.set_grade(&self.grade, sky.look.as_ref().filter(|_| self.tinted));
-        uniform.wind = self.wind_uniform();
+        uniform.wind = view_wind(sky, self.wind_scale, self.elapsed);
         self.temporal.write(&mut uniform, camera);
         let [tint, medium] = self.water.uniform(place, camera.position);
         let rings = if place == self.here { self.ripples.uniform() } else { [0.0; 4] };
@@ -3101,6 +3163,7 @@ impl Renderer {
             fade_band: upload.fade_band,
             pieced: false,
             grass: false,
+            grass_hold: u8::MAX,
             fine: None,
             foliage: None,
             location: upload.location,
@@ -3639,10 +3702,6 @@ impl Renderer {
 
     /// Les lots des lieux regardés qui ont quelque chose à portée, dans l'ordre du dessin.
     fn visit_groups(&mut self, here: [f32; 3], through: Option<[f32; 3]>) {
-        // Des emplacements de casting ont pu s'ajouter depuis le tri.
-        if self.first_reach.len() != self.groups.len() + 1 {
-            self.lay_reaches();
-        }
         for visit in self.visited.drain(..) {
             self.groups[visit.group as usize].unsee();
         }
@@ -3837,11 +3896,16 @@ impl Renderer {
     /// de chaque cascade d'ombre. Les faire séparément coûterait quatre parcours de toutes les
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
-    fn cull_and_upload_instances(&mut self, preview: bool) {
+    fn cull_and_upload_instances(&mut self, preview: bool, phase_margin: f32) {
         self.meshes.seal();
         self.slim_down(false);
         self.update_textures(false);
         self.trace_scene();
+        // Des lots ont pu s'ajouter depuis le tri. Refaire leurs portées invalide
+        // l'ombre du lointain, donc le faire avant de décider s'il faut la redessiner.
+        if self.first_reach.len() != self.groups.len() + 1 {
+            self.lay_reaches();
+        }
         self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
         self.shadow_frame = match (self.beyond.last(), &self.outlook) {
@@ -3924,6 +3988,16 @@ impl Renderer {
                     // Une maison vue par plusieurs fenêtres a un champ par passage : on garde
                     // ce que l'un d'eux voit.
                     if !frusta.iter().any(|f| f.intersects_sphere(cluster.center, cluster.radius)) {
+                        continue;
+                    }
+                    // La sphère reste celle du bloc pour le LOD. Cette boîte ne sert
+                    // qu'à la vue directe, jamais aux fenêtres ni aux ombres.
+                    if group.location == here
+                        && let [tile] = group.instances.as_slice()
+                        && tile.flags & !shaders::MATERIAL_BORDER == shaders::MATERIAL_GROUND
+                        && tile.model_matrix == InstanceRaw::default().model_matrix
+                        && !camera::ground_in_view(&lighting.view_proj, group.bounds, phase_margin)
+                    {
                         continue;
                     }
                     let distance = distance2(cluster.center, eye).sqrt();
@@ -4049,7 +4123,7 @@ impl Renderer {
                 continue;
             };
             let slices = match &grass_shadow {
-                Some(slices) if group.grass => slices,
+                Some(slices) if group.trim_near_shadows(here, self.shadows.apart) => slices,
                 _ => &frame.cascades.slices,
             };
             for list in &mut self.shadow_scratch {
@@ -4099,6 +4173,14 @@ impl Renderer {
                             continue;
                         }
                         let mut instance = group.instances[index];
+                        // Les lots de base du terrain sont déjà en coordonnées monde.
+                        if self.culling_enabled
+                            && instance.flags == shaders::MATERIAL_GROUND
+                            && instance.model_matrix == InstanceRaw::default().model_matrix
+                            && !cascade.overlaps_ground(group.bounds)
+                        {
+                            continue;
+                        }
                         // Pas de tramage dans une carte d'ombre : voir `casts_at`.
                         instance.lod_fade = 1.0;
                         if group.grass {
@@ -4143,7 +4225,7 @@ impl Renderer {
 
         // Les cascades recadrées pour cette image ont déjà alimenté l’uniforme de la scène.
         if let Some(frame) = shadows.as_ref() {
-            let wind = self.wind_uniform();
+            let wind = shadow_wind(self.open_air, &inside.2, through.as_ref().map(|view| &view.2));
             for (slot, cascade) in frame.cascades.slices.iter().enumerate() {
                 let uniform = CascadeUniform { view_proj: cascade.view_proj, wind };
                 self.queue.write_buffer(
@@ -4556,7 +4638,7 @@ impl Renderer {
     /// purement et simplement — le shader de composition sait alors qu'il ne doit pas lire un
     /// tampon d'occlusion périmé. Bloom éteint, sa pyramide saute de même, et la passe finale
     /// n'ajoutera rien puisque sa force est nulle.
-    fn encode_post(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, output: &wgpu::TextureView) -> u32 {
+    fn encode_post(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, output: Option<&wgpu::TextureView>) -> u32 {
         // (étiquette, pipeline, source, destination, ce qu'on fait de l'existant)
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let mut steps: Vec<(&str, &wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView, wgpu::LoadOp<wgpu::Color>)> =
@@ -4590,6 +4672,12 @@ impl Renderer {
             }
             calls += self.accumulate(encoder, targets, history);
         }
+        // Une phase intermédiaire de capture ne garde que son historique.
+        // Le bloom et le développement seraient écrasés par la phase suivante.
+        let Some(output) = output else {
+            debug_assert!(targets.history.is_some());
+            return calls;
+        };
 
         if self.bloom > 0.0 {
             // Descente : le seuil réduit l'image de moitié, puis chaque étage moyenne le
@@ -4777,7 +4865,7 @@ impl Renderer {
         }
         let anew = self.targets.get().is_none();
         self.begin_phase((self.config.width, self.config.height), anew);
-        self.cull_and_upload_instances(preview);
+        self.cull_and_upload_instances(preview, 0.0);
 
         let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| {
             self.lamps.not_drawn();
@@ -4793,7 +4881,7 @@ impl Renderer {
         let targets = self.targets.get_or_init(|| self.make_targets(self.config.width, self.config.height));
         self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&view));
         self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -4867,7 +4955,7 @@ impl Renderer {
         let run = |renderer: &mut Self| {
             let start = Instant::now();
             renderer.begin_phase((width, height), false);
-            renderer.cull_and_upload_instances(false);
+            renderer.cull_and_upload_instances(false, 0.0);
             let selected = Instant::now();
             let mut encoder = renderer
                 .device
@@ -4876,7 +4964,7 @@ impl Renderer {
             let shadow_calls = renderer.encode_shadows(&mut encoder);
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
-            renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, &color_view);
+            renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, Some(&color_view));
             let commands = encoder.finish();
             let encoded = Instant::now();
             renderer.queue.submit(std::iter::once(commands));
@@ -4957,8 +5045,9 @@ impl Renderer {
         let (width, height) = (width.max(1), height.max(1));
         self.outside_view(width, height, |r| {
             let settings = (r.scale, r.temporal.enabled, r.temporal.upscaling);
-            (r.scale, r.temporal.enabled, r.temporal.upscaling) = temporal::for_still(width, settings);
-            let phases = if r.temporal.enabled { r.temporal.still(r.scale.size(width, height).0, width) } else { 1 };
+            let shot = temporal::for_still(width, settings);
+            (r.scale, r.temporal.enabled, r.temporal.upscaling) = shot;
+            let phases = temporal::still_phases(width, height, shot);
             let targets = r.make_targets(width, height);
             let result = r.capture(width, height, &targets, phases, preview);
             (r.scale, r.temporal.enabled, r.temporal.upscaling) = settings;
@@ -4992,7 +5081,11 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let size = (width, height);
         self.begin_phase(size, false);
-        self.cull_and_upload_instances(preview);
+        // La sélection sert à toutes les phases de la capture. D'une phase à
+        // l'autre la projection peut glisser d'un pixel sur la cible interne.
+        let (w, h) = self.scale.size(width, height);
+        let margin = if phases > 1 { 2.0 / w.min(h) as f32 } else { 0.0 };
+        self.cull_and_upload_instances(preview, margin);
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
         // `write_texture` : on rembourre puis on retire le padding à la lecture.
@@ -5013,7 +5106,7 @@ impl Renderer {
         // La scène est figée : on la redessine à chaque phase, avec la même sélection.
         for _ in 1..phases {
             self.encode_scene(&mut encoder, targets);
-            self.encode_post(&mut encoder, targets, &color_view);
+            self.encode_post(&mut encoder, targets, None);
             self.queue.submit(std::iter::once(encoder.finish()));
             self.end_phase();
             self.begin_phase(size, false);
@@ -5026,7 +5119,7 @@ impl Renderer {
         }
         self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
-        self.stats.draw_calls += self.encode_post(&mut encoder, targets, &color_view);
+        self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&color_view));
         // Une capture doit montrer ce que le joueur voit, menus compris.
         self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
         encoder.copy_texture_to_buffer(

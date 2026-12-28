@@ -29,13 +29,7 @@ impl App {
         if self.menu.screen != Screen::Pipboy || view.tab != 1 || !self.world_loaded || self.menu.mending.is_some() {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind).get(view.row).cloned() else { return true };
+        let Some(line) = self.bag_item(kind, view.row) else { return true };
         if self.scene.machine.is_quest_item(line.form, self.scene.contents.trade.quest_items.contains(&line.form)) {
             self.tell(self.text("sDropQuestItemWarning", "Vous ne pouvez pas jeter un objet de quête."));
             self.audio.play_interface("uimenucancel");
@@ -98,6 +92,7 @@ impl App {
         let at = [eye[0] + cos * arm, eye[1] + sin * arm, eye[2]];
         let pose = [[sin, -cos, 0.0, 0.0], [cos, sin, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [at[0], at[1], at[2], 1.0]];
         let Some(form) = self.scene.machine.drop_item(item, count, self.scene.here, pose) else { return false };
+        self.menu.after_removal(self.scene.machine.player(), item);
         self.mount_stray(form, [cos * LET_GO, sin * LET_GO, 20.0]);
         self.item_sound(item);
         self.apply_script_effects();

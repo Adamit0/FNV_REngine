@@ -33,17 +33,23 @@ pub(super) enum Context {
     World,
     Wake,
     Menu,
+    StartMenu,
     Vats,
     Lock,
     Name,
+    TextureQuestion,
+    TravelQuestion,
+    TradeQuestion,
     Creation,
     Trade,
     // La répétition d'une direction dans la liste ne doit pas modifier la quantité.
     TradeAmount,
     RecipeAmount,
+    Companion,
     Casino,
     Pipboy,
     Options,
+    DropAmount,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -52,6 +58,7 @@ pub(super) struct Frame {
     pub movement: [f32; 2],
     pub look: [f32; 2],
     pub pan: [f32; 2],
+    pub wheel: [f32; 2],
     pub jump: bool,
     pub descend: bool,
     pub run: bool,
@@ -69,10 +76,12 @@ pub(super) struct Input {
     blocked: u32,
     vigor_ready: bool,
     wait: [bool; 2],
+    resume: Option<[bool; 2]>,
     direction: Option<KeyCode>,
     delay: f32,
     walk_hold: f32,
     pin: bool,
+    wait_pin: bool,
     mapping: (Layout, bool),
     aiming: bool,
     pub(super) sprinting: bool,
@@ -89,6 +98,12 @@ fn stick(x: i16, y: i16, dead: f32) -> [f32; 2] {
     }
     let gain = (len.min(1.) - dead) / ((1. - dead) * len);
     [x * gain, y * gain]
+}
+
+impl Sample {
+    fn sticks(self, dead: f32) -> [[f32; 2]; 2] {
+        [stick(self.axes[0], self.axes[1], dead), stick(self.axes[2], self.axes[3], dead)]
+    }
 }
 
 fn arrow(held: u32, [x, y]: [f32; 2]) -> Option<KeyCode> {
@@ -111,6 +126,10 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
     use Context::*;
     use KeyCode::*;
     let bindings: &[(u32, KeyCode)] = match context {
+        TextureQuestion => &[(B | START, Escape), (A, Enter)],
+        TravelQuestion => return action(Menu, pressed),
+        // Les épaules changent aussi de réponse, X valide comme A.
+        TradeQuestion => &[(B | START, Escape), (LB, PageUp), (RB, PageDown), (A, Enter), (X, KeyA)],
         World => &[
             (START, Escape),
             (B, Tab),
@@ -122,6 +141,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, KeyF),
         ],
         Wake => &[(START, Escape), (A, Enter)],
+        Context::StartMenu => return action(Menu, pressed),
         Vats => &[(START | RB, KeyV), (B, Backspace), (X | Y, KeyE), (A | RT, Enter)],
         Lock => &[(B | START, Escape), (X, KeyF)],
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
@@ -129,7 +149,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Trade | TradeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
         // Les six boutons que nomment les menus du casino.
         Casino => &[(A, KeyF), (Y, KeyW), (RT, KeyE), (LT, KeyQ), (X, KeyS), (B, KeyR), (START, Escape)],
-        Pipboy => &[
+        Pipboy | DropAmount => &[
             (B | START, Escape),
             (A, Enter),
             (X, KeyR),
@@ -141,7 +161,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
             (R3, Home),
         ],
         Options => &[(B | START, Escape), (A, Enter), (X, KeyR)],
-        Menu | RecipeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
+        Menu | RecipeAmount | Companion => &[(B | START, Escape), (A, Enter), (X, KeyA), (Y, KeyR), (LB | LT, PageUp), (RB | RT, PageDown)],
     };
     bindings.iter().find_map(|&(mask, key)| (pressed & mask != 0).then_some(key))
 }
@@ -215,6 +235,11 @@ fn in_world(layout: Layout, buttons: u32) -> u32 {
 }
 
 impl Input {
+    // A peut aussi tourner la serrure. Seul un appui réarmé sur R2 lui donne du poids.
+    pub(super) fn turning_with_trigger(&self) -> bool {
+        self.context == Some(Context::Lock) && self.last & !self.blocked & RT != 0
+    }
+
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
         let mapping = (pad.layout, pad.toggle_aim);
         let changed = self.context != Some(context) || (context == Context::World && self.mapping != mapping);
@@ -227,10 +252,7 @@ impl Input {
                 held |= flag;
             }
         }
-        let mut axes = [
-            stick(sample.axes[0], sample.axes[1], pad.dead_zone),
-            stick(sample.axes[2], sample.axes[3], pad.dead_zone),
-        ];
+        let mut axes = sample.sticks(pad.dead_zone);
         if changed {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
@@ -238,16 +260,24 @@ impl Input {
             self.sprinting = false;
             self.aiming = false;
             self.blocked = held;
-            self.wait = [true; 2];
+            self.wait = self.resume.take().filter(|_| context == Context::World).unwrap_or([true; 2]);
             self.direction = None;
             self.pin = false;
+            self.wait_pin = axes[0][0] != 0.;
         }
         self.blocked &= held;
         let pressed = held & !self.last & !self.blocked;
+        // R3 recentre la carte. Neutraliser aussi le léger décalage
+        // au relâchement du bouton, puis attendre le retour du stick.
+        if context == Context::Pipboy && (held | self.last) & R3 != 0 {
+            self.wait[1] = true;
+        }
+        let pan = context == Context::Pipboy && !self.wait[1];
         self.last = held;
         held &= !self.blocked;
         for (wait, axis) in self.wait.iter_mut().zip(&mut axes) {
-            *wait &= axis[0].abs().max(axis[1].abs()) > 0.15;
+            // Même rayon de reprise en diagonale que sur un axe, comme pour la zone morte.
+            *wait = *wait && axis[0].hypot(axis[1]) > 0.15;
             if *wait {
                 *axis = [0.; 2];
             }
@@ -263,6 +293,13 @@ impl Input {
         }
         let [left, right] = axes;
         let mut frame = Frame { key: action(context, pressed), ..Frame::default() };
+        // Une nouvelle direction et un tir ensemble : désigner d'abord,
+        // sans ajouter à la file un tir sur la cible ou le membre précédent.
+        if context == Context::Vats && frame.key == Some(KeyCode::Enter)
+            && arrow(held, left).is_some_and(|d| Some(d) != self.direction)
+        {
+            frame.key = None;
+        }
         match context {
             Context::World | Context::Wake => {
                 // Vitesse angulaire en radians par seconde, plus fine près du centre.
@@ -303,30 +340,92 @@ impl Input {
                 }
             }
             Context::Lock => {
-                // À l'arrêt, laisser la souris placer l'épingle.
-                if self.pin || left[0] != 0. {
-                    frame.pin = Some(left[0]);
+                let notch = match held & (LEFT | RIGHT) {
+                    LEFT => Some(KeyCode::PageUp),
+                    RIGHT => Some(KeyCode::PageDown),
+                    _ => None,
+                };
+                if notch.is_some() {
+                    self.delay -= dt;
+                    if notch != self.direction || self.delay <= 0. {
+                        frame.key = frame.key.or(notch);
+                        self.delay = if notch == self.direction { (self.delay + 0.095).max(0.) } else { 0.36 };
+                    }
                 }
-                self.pin = left[0] != 0.;
+                self.direction = notch;
+                // Après un cran, attendre le retour du stick puis un nouveau geste.
+                // Comme à l'ouverture, le repos du stick n'exige pas un zéro exact.
+                let tilted = left[0].abs() > 0.15;
+                if notch.is_some() {
+                    self.wait[0] |= tilted;
+                    self.wait_pin = true;
+                    self.pin = false;
+                } else if !self.wait_pin || tilted {
+                    self.wait_pin = false;
+                    if self.pin || left[0] != 0. {
+                        frame.pin = Some(left[0]);
+                    }
+                    self.pin = left[0] != 0.;
+                }
                 frame.turn_lock = held & (A | RT) != 0;
+            }
+            Context::TextureQuestion | Context::TravelQuestion | Context::TradeQuestion => {
+                // Une réponse par appui ou par mouvement du stick depuis le centre.
+                let dir = arrow(pressed, left);
+                self.wait[0] |= dir.is_some();
+                // Si le choix et la validation arrivent ensemble, ne pas valider l'ancienne réponse.
+                if frame.key != Some(KeyCode::Escape) {
+                    frame.key = dir.or(frame.key);
+                }
             }
             _ => {
                 if context == Context::Casino {
                     frame.bet = i32::from(held & RT != 0) - i32::from(held & LT != 0);
                 }
-                if context == Context::Pipboy {
+                if pan {
                     frame.pan = right.map(|v| -v * 450. * dt);
                 }
                 let dir = arrow(held, left);
+                if context == Context::Companion {
+                    // Une direction nouvelle déplace le choix sans valider le précédent.
+                    // Après une suspension, attendre aussi le repos du stick droit.
+                    let turning = pressed & (X | UP | DOWN | LEFT | RIGHT) != 0 || dir.is_some() && dir != self.direction;
+                    if frame.key == Some(KeyCode::Enter) && (self.wait[1] || turning) {
+                        frame.key = None;
+                    }
+                    // Les flèches et le stick gauche gardent le défilement d'une part
+                    // à l'autre. Leur laisser la main jusqu'au repos du stick droit.
+                    if dir.is_some() || held & X != 0 {
+                        self.wait[1] = true;
+                    } else if frame.key != Some(KeyCode::Escape) {
+                        frame.wheel = right;
+                    }
+                }
                 self.delay -= dt;
+                // Modifier d'abord la quantité si la validation tombe sur le même relevé.
+                if matches!(context, Context::TradeAmount | Context::RecipeAmount)
+                    && pressed & (A | X) != 0
+                    && (dir.is_some() && dir != self.direction || pressed & (LB | RB) != 0
+                        || context == Context::RecipeAmount && pressed & (LT | RT) != 0)
+                {
+                    frame.key = action(context, pressed & !(A | X));
+                }
                 if dir != self.direction || self.delay <= 0. {
                     frame.key = frame.key.or(dir);
-                    self.delay = if dir == self.direction { 0.095 } else { 0.36 };
+                    // Conserver la fraction d'image déjà écoulée après l'échéance.
+                    // Une direction nouvelle garde son délai et un à-coup ne cumule pas de retard.
+                    self.delay = if dir == self.direction { (self.delay + 0.095).max(0.) } else { 0.36 };
                     self.direction = dir;
                 }
             }
         }
         frame
+    }
+
+    // Un stick au repos à la fermeture du menu peut bouger dès l'image suivante.
+    // Les boutons et gâchettes restent soumis au réarmement habituel.
+    pub(super) fn resume_sticks(&mut self, sample: Sample, pad: Gamepad) {
+        self.resume = Some(sample.sticks(pad.dead_zone).map(|p| p != [0.; 2]));
     }
 
     /// À la revue, « suivant » valide le personnage. Le geste doit donc commencer
@@ -347,6 +446,18 @@ impl Input {
         }
         None
     }
+
+    pub(super) fn step_on_map(&mut self, sample: Sample, pad: Gamepad, dt: f32) -> Frame {
+        let focus = self.context == Some(Context::Pipboy) && sample.buttons & !self.last & VIEW != 0;
+        let mut frame = self.step(sample, Context::Pipboy, pad, dt);
+        // Un seul geste : ne pas valider le lieu précédent ni déplacer le nouveau cadre.
+        if focus && frame.key != Some(KeyCode::Escape) {
+            self.wait[1] |= frame.pan != [0.; 2];
+            frame.pan = [0.; 2];
+            frame.key = Some(KeyCode::End);
+        }
+        frame
+    }
 }
 
 #[cfg(test)]
@@ -357,6 +468,32 @@ mod tests {
 
     fn step(input: &mut Input, context: Context, buttons: u32, rt: i16) -> Frame {
         input.step(Sample { buttons, axes: [0, 0, 0, 0, 0, rt] }, context, Gamepad::default(), 0.05)
+    }
+
+    #[test]
+    fn the_dpad_adjusts_the_pick_without_recentering_it() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.start_picking(1, crate::formats::esm::Lock { level: 100, key: 0 }, 100);
+        app.tick_picking(crate::game::lockpick::ENTER);
+        let pad = Gamepad { dead_zone: 0., ..Gamepad::default() };
+        let mut read = |buttons, x| {
+            let sample = Sample { buttons, axes: [x, 0, 0, 0, 0, 0] };
+            app.pad.frame = app.pad.input.step(sample, Lock, pad, 0.05);
+            if let Some(key) = app.pad.frame.key {
+                assert!(app.picking_key(key));
+            }
+            app.tick_picking(0.05);
+            app.picking.as_ref().unwrap().state.pin
+        };
+        assert_eq!(read(RIGHT, 0), 0.);
+        assert_eq!(read(0, 0), 0.);
+        assert_eq!(read(0, i16::MAX), 90.);
+        assert_eq!(read(LEFT, i16::MAX), 87.);
+        assert_eq!(read(0, 8000), 87.);
+        assert_eq!(read(0, 1), 87.);
+        assert_eq!(read(RIGHT, 1), 90.);
+        assert_eq!(read(0, 1), 90.);
+        assert_eq!(read(0, -i16::MAX), -90.);
     }
 
     #[test]
@@ -413,6 +550,64 @@ mod tests {
             press(Pipboy, 0);
             assert_eq!(press(Pipboy, R3).key, Some(Home));
         }
+    }
+
+    #[test]
+    fn returning_to_the_title_with_up_held_does_not_select_quit() {
+        use crate::game::menu::{Action, Page, Screen};
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.has_saves = true;
+        app.menu.go_to(Screen::Pause);
+        app.menu.open_page(Page::Leave);
+        for buttons in [0, UP, 0, UP, UP | A] {
+            match step(&mut input, app.pad_context(), buttons, 0).key {
+                Some(ArrowUp) => app.menu.move_selection(-1, &app.game_data),
+                Some(Enter) => {
+                    assert_eq!(app.menu.activate(&app.game_data), Action::MainMenu);
+                    app.menu.go_to(Screen::Main);
+                }
+                _ => {}
+            }
+        }
+        assert!(app.menu.screen == Screen::Main);
+        for _ in 0..7 {
+            if step(&mut input, app.pad_context(), UP, 0).key == Some(ArrowUp) {
+                app.menu.move_selection(-1, &app.game_data);
+            }
+        }
+        assert_eq!(app.menu.activate(&app.game_data), Action::Continue);
+    }
+
+    #[test]
+    fn opening_the_quit_page_with_up_held_keeps_return_selected() {
+        use crate::game::menu::{Action, Page, Screen};
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.go_to(Screen::Pause);
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), UP, 0).key, Some(ArrowUp));
+        app.menu.move_selection(-1, &app.game_data);
+        assert_eq!(step(&mut input, app.pad_context(), UP | A, 0).key, Some(Enter));
+        assert_eq!(app.menu.activate(&app.game_data), Action::Page(Page::Leave));
+        app.menu.open_page(Page::Leave);
+
+        // Relâcher seulement A. Une seconde validation doit ramener à la pause.
+        for _ in 0..7 {
+            if step(&mut input, app.pad_context(), UP, 0).key == Some(ArrowUp) {
+                app.menu.move_selection(-1, &app.game_data);
+            }
+        }
+        assert_eq!(step(&mut input, app.pad_context(), UP | A, 0).key, Some(Enter));
+        assert_eq!(app.menu.activate(&app.game_data), Action::Page(Page::Root));
+
+        // Un nouvel appui sur Haut atteint bien « Quitter ».
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), UP, 0).key, Some(ArrowUp));
+        app.menu.move_selection(-1, &app.game_data);
+        assert_eq!(app.menu.activate(&app.game_data), Action::Quit);
     }
 
     #[test]
@@ -520,6 +715,18 @@ mod tests {
     }
 
     #[test]
+    fn changing_aim_in_vats_requires_a_new_attack_press() {
+        for (dir, button, trigger, arrow) in [(RIGHT, A, 0, ArrowRight), (DOWN, 0, 32767, ArrowDown)] {
+            let mut input = Input::default();
+            step(&mut input, Vats, 0, 0);
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, Some(arrow));
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, None);
+            step(&mut input, Vats, dir, 0);
+            assert_eq!(step(&mut input, Vats, dir | button, trigger).key, Some(Enter));
+        }
+    }
+
+    #[test]
     fn jumping_and_looking_can_share_a_frame_and_southpaw_swaps_only_world_sticks() {
         let mut input = Input::default();
         let mut pad = Gamepad { layout: Layout::Jumper, ..Default::default() };
@@ -590,6 +797,27 @@ mod tests {
     }
 
     #[test]
+    fn list_repeat_keeps_the_time_left_between_frames() {
+        for fps in [30, 32, 60, 120, 144, 240] {
+            let mut input = Input::default();
+            step(&mut input, Menu, 0, 0);
+            let held = Sample { buttons: DOWN, ..Default::default() };
+            // Appui à t=0, puis 49 répétitions de 360 ms à 4 920 ms incluses.
+            let mut moves = 0;
+            for _ in 0..=5 * fps {
+                let frame = input.step(held, Menu, Gamepad::default(), 1. / fps as f32);
+                moves += usize::from(frame.key == Some(ArrowDown));
+            }
+            assert_eq!(moves, 50, "{fps} Hz");
+            assert_eq!(step(&mut input, Menu, UP, 0).key, Some(ArrowUp));
+            for _ in 0..7 {
+                assert_eq!(step(&mut input, Menu, UP, 0).key, None);
+            }
+            assert_eq!(step(&mut input, Menu, UP, 0).key, Some(ArrowUp));
+        }
+    }
+
+    #[test]
     fn the_right_stick_turns_at_the_same_speed_at_30_and_144_fps() {
         let turn = |fps| {
             let mut input = Input::default();
@@ -602,6 +830,24 @@ mod tests {
         };
         assert!((turn(30) - turn(144)).abs() < 1e-5);
         assert!((turn(60) - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn closing_a_menu_only_waits_for_sticks_that_were_deflected() {
+        let pad = Gamepad::default();
+        let mut input = Input::default();
+        let mut sample = Sample { buttons: B, axes: [0, -32767, 0, 0, 0, 32767] };
+        input.resume_sticks(sample, pad);
+        sample.axes[2] = 32767;
+        for _ in 0..3 {
+            let frame = input.step(sample, World, pad, 1. / 60.);
+            assert!(frame.look[0] > 0.);
+            assert_eq!(frame.movement, [0.; 2]);
+            assert!(!frame.fire && frame.key.is_none());
+        }
+        input.step(Sample::default(), World, pad, 1. / 60.);
+        let frame = input.step(sample, World, pad, 1. / 60.);
+        assert!(frame.movement[1] > 0. && frame.fire);
     }
 
     #[test]
@@ -641,6 +887,36 @@ mod tests {
     }
 
     #[test]
+    fn holding_down_on_the_map_does_not_answer_the_travel_prompt() {
+        use crate::game::talk::MessageView;
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | A, 0).key, Some(Enter));
+        let buttons = vec!["Oui".into(), "Non".into()];
+        app.menu.ask = Some((1, MessageView { buttons, ..Default::default() }));
+        for _ in 0..15 {
+            if let Some(key) = step(&mut input, app.pad_context(), DOWN, 0).key {
+                assert!(app.voyage_key(key));
+            }
+        }
+        assert_eq!(app.menu.ask.as_ref().unwrap().1.selected, 0);
+        step(&mut input, app.pad_context(), 0, 0);
+        let key = step(&mut input, app.pad_context(), DOWN, 0).key.unwrap();
+        assert!(app.voyage_key(key));
+        assert_eq!(app.menu.ask.as_ref().unwrap().1.selected, 1);
+        app.menu.ask = None;
+        for _ in 0..15 {
+            assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+    }
+
+    #[test]
     fn only_directions_repeat_and_menu_entries_do_not_leak() {
         let mut input = Input::default();
         step(&mut input, Menu, 0, 0);
@@ -657,6 +933,47 @@ mod tests {
         assert_eq!(step(&mut input, World, RIGHT | A, 0).key, None);
         assert_eq!(step(&mut input, World, B, 0).key, Some(Tab));
         assert_eq!(step(&mut input, Pipboy, B, 0).key, None);
+    }
+
+    #[test]
+    fn changing_a_texture_answer_and_confirming_together_only_moves_the_selection() {
+        let mut input = Input::default();
+        step(&mut input, TextureQuestion, 0, 0);
+        // « Oui » est sélectionné à l'ouverture. Bas et A ne doivent pas l'accepter.
+        assert_eq!(step(&mut input, TextureQuestion, DOWN | A, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, TextureQuestion, DOWN, 0).key, None);
+        assert_eq!(step(&mut input, TextureQuestion, DOWN | A, 0).key, Some(Enter));
+        step(&mut input, TextureQuestion, 0, 0);
+        assert_eq!(step(&mut input, TextureQuestion, UP | B, 0).key, Some(Escape));
+    }
+
+    #[test]
+    fn a_held_direction_cannot_cross_the_texture_question() {
+        let mut app = crate::App::new(crate::Options::default());
+        assert!(app.menu.options.open(crate::game::menu::options::Section::Audio));
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
+        app.menu.options.report("essai");
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, Some(ArrowLeft));
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, None);
+        }
+        assert_eq!(step(&mut input, app.pad_context(), LEFT | A, 0).key, Some(Enter));
+        app.option_key(Enter, false);
+        for _ in 0..12 {
+            assert_eq!(step(&mut input, app.pad_context(), LEFT, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
+        for _ in 0..7 {
+            assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, None);
+        }
+        assert_eq!(step(&mut input, app.pad_context(), RIGHT, 0).key, Some(ArrowRight));
     }
 
     #[test]
@@ -708,6 +1025,29 @@ mod tests {
     }
 
     #[test]
+    fn holding_down_in_the_bag_does_not_change_the_drop_amount() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        let mut input = Input::default();
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | Y, 0).key, Some(Delete));
+        app.menu.dropping = Some(crate::game::container::Dropping::new(1, 30));
+        for buttons in [DOWN; 8] {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.dropping_key(key));
+            }
+        }
+        assert_eq!(app.menu.dropping.as_ref().unwrap().amount, 30);
+        step(&mut input, app.pad_context(), 0, 0);
+        let key = step(&mut input, app.pad_context(), DOWN, 0).key.unwrap();
+        assert!(app.dropping_key(key));
+        assert_eq!(app.menu.dropping.as_ref().unwrap().amount, 20);
+    }
+
+    #[test]
     fn holding_down_in_a_container_does_not_leave_ten_items_behind() {
         let mut app = stack_menu();
         let mut chest = crate::game::container::Exchange::new(9, String::new(), vec![(1, 1), (2, 30)], None);
@@ -716,6 +1056,25 @@ mod tests {
         app.menu.exchange = Some(chest);
         select_stack(&mut app);
         assert_eq!(app.scene.machine.player().inventory.get(&2), Some(&30));
+    }
+
+    #[test]
+    fn choosing_a_quantity_and_confirming_together_only_adjusts_it() {
+        for (page, button, direction, expected) in [
+            (TradeAmount, A, DOWN, ArrowDown),
+            (TradeAmount, X, LEFT, ArrowLeft),
+            (RecipeAmount, A, UP, ArrowUp),
+            (TradeAmount, A, RB, PageDown),
+            (RecipeAmount, X, LT, PageUp),
+        ] {
+            let mut input = Input::default();
+            step(&mut input, page, 0, 0);
+            assert_eq!(step(&mut input, page, direction | button, 0).key, Some(expected));
+            assert_eq!(step(&mut input, page, direction, 0).key, None);
+            let confirm = if button == A { Enter } else { KeyA };
+            assert_eq!(step(&mut input, page, direction | button, 0).key, Some(confirm));
+            assert_eq!(step(&mut input, page, direction | B, 0).key, Some(Escape));
+        }
     }
 
     #[test]
@@ -730,6 +1089,66 @@ mod tests {
         select_stack(&mut app);
         assert_eq!(app.menu.barter.as_ref().unwrap().deal.get(&2), Some(&30));
         assert!(!app.scene.machine.player().inventory.contains_key(&2));
+    }
+
+    #[test]
+    fn holding_down_in_a_trade_cannot_answer_the_cancellation_prompt() {
+        use crate::game::barter::{Barter, Rates};
+        let mut app = stack_menu();
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![(1, 2), (2, 1)], String::new(), 0, rates);
+        let stock = app.scene.machine.content(shop.chest, &shop.stock);
+        shop.refresh(&app.scene.contents, &Default::default(), stock, &[], 0xF, &|_, _| None);
+        app.menu.barter = Some(shop);
+        let mut input = Input::default();
+        for buttons in [0, A, 0, DOWN, DOWN | B].into_iter().chain([DOWN; 10]) {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.barter_key(key));
+            }
+        }
+        let shop = app.menu.barter.as_ref().unwrap();
+        assert_eq!(shop.deal.get(&1), Some(&1));
+        assert_eq!(shop.question().unwrap().selected, 0);
+        // Une nouvelle pression choisit « Non ». Au retour, elle ne déplace pas la liste.
+        for buttons in [0, DOWN, DOWN | A] {
+            if let Some(key) = step(&mut input, app.pad_context(), buttons, 0).key {
+                assert!(app.barter_key(key));
+            }
+        }
+        assert!(app.menu.barter.as_ref().unwrap().question().is_none());
+        for _ in 0..10 {
+            assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, None);
+        }
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN, 0).key, Some(ArrowDown));
+    }
+
+    #[test]
+    fn choosing_no_and_confirming_together_never_accepts_travel_or_drops_a_deal() {
+        use crate::game::barter::{Barter, Rates};
+        use crate::game::talk::MessageView;
+
+        let mut app = crate::App::new(crate::Options::default());
+        let mut input = Input::default();
+        app.menu.go_to(crate::Screen::Pipboy);
+        let buttons = vec!["Oui".into(), "Non".into()];
+        app.menu.ask = Some((1, MessageView { buttons, ..Default::default() }));
+        step(&mut input, app.pad_context(), 0, 0);
+        assert_eq!(step(&mut input, app.pad_context(), DOWN | A, 0).key, Some(ArrowDown));
+
+        app.menu.go_to(crate::Screen::Playing);
+        let rates = Rates::new(|_, usual| usual, 0.0, 0.0);
+        let mut shop = Barter::new(9, 8, vec![], String::new(), 0, rates);
+        shop.deal.insert(1, 1);
+        shop.back(&app.game_data);
+        app.menu.barter = Some(shop);
+        for button in [A, X] {
+            for (direction, key) in [(DOWN, ArrowDown), (RB, PageDown)] {
+                step(&mut input, app.pad_context(), 0, 0);
+                assert_eq!(step(&mut input, app.pad_context(), direction | button, 0).key, Some(key));
+                assert_eq!(step(&mut input, app.pad_context(), direction | B, 0).key, Some(Escape));
+            }
+        }
     }
 
     #[test]
@@ -767,6 +1186,26 @@ mod tests {
     }
 
     #[test]
+    fn viewing_a_map_goal_cannot_confirm_the_previous_pin() {
+        let mut input = Input::default();
+        let mut read = |buttons, x| {
+            let sample = Sample { buttons, axes: [0, 0, x, 0, 0, 0] };
+            input.step_on_map(sample, Gamepad::default(), 0.02)
+        };
+        assert_eq!(read(VIEW, 0).key, None);
+        read(0, 0);
+        let focus = read(VIEW | A, 30000);
+        assert_eq!(focus.key, Some(End));
+        assert_eq!(focus.pan, [0.; 2]);
+        assert_eq!(read(VIEW | A, 30000).key, None);
+        assert_eq!(read(0, 30000).pan, [0.; 2]);
+        read(0, 0);
+        assert_eq!(read(VIEW | B, 0).key, Some(Escape));
+        read(0, 0);
+        assert_eq!(read(A, 0).key, Some(Enter));
+    }
+
+    #[test]
     fn status_buttons_follow_the_row_and_leave_prompts_alone() {
         use crate::game::pipboy::status;
         let mut app = crate::App::new(crate::Options::default());
@@ -785,6 +1224,26 @@ mod tests {
     }
 
     #[test]
+    fn pressing_the_tilted_stick_recenters_without_panning_on_release() {
+        let mut input = Input::default();
+        let mut sample = |buttons, x| {
+            let pad = Sample { buttons, axes: [0, 0, x, 0, 0, 0] };
+            input.step(pad, Pipboy, Gamepad::default(), 1. / 60.)
+        };
+        sample(0, 0);
+        assert_eq!(sample(R3, 8000).pan, [0.; 2]);
+        assert_eq!(sample(0, 8000).pan, [0.; 2], "relâchement de R3");
+        sample(0, 0);
+        let click = sample(R3, i16::MAX);
+        assert_eq!(click.key, Some(Home));
+        assert_eq!(click.pan, [0.; 2]);
+        for x in [i16::MAX, 8000, 0] {
+            assert_eq!(sample(0, x).pan, [0.; 2]);
+        }
+        assert!(sample(0, i16::MAX).pan[0] < 0.);
+    }
+
+    #[test]
     fn the_map_uses_the_other_stick_without_moving_the_player() {
         let mut input = Input::default();
         step(&mut input, Pipboy, 0, 0);
@@ -795,6 +1254,28 @@ mod tests {
         assert_eq!(action(Pipboy, R3), Some(Home));
         let world = input.step(sample, World, Gamepad::default(), 0.1);
         assert_eq!(world.look, [0.; 2]);
+    }
+
+    #[test]
+    fn the_sticks_wait_for_the_same_radius_in_every_direction_after_resuming() {
+        let pad = Gamepad::default();
+        for (x, y) in [(10000, 0), (6000, 8000), (-8000, 6000)] {
+            let mut input = Input::default();
+            let held = Sample { axes: [x, y, x, y, 0, 0], buttons: 0 };
+            for context in [World, Pipboy] {
+                for _ in 0..2 {
+                    let frame = input.step(held, context, pad, 0.02);
+                    assert_eq!((frame.movement, frame.look, frame.pan), ([0.; 2], [0.; 2], [0.; 2]));
+                }
+                input.step(Sample::default(), context, pad, 0.02);
+                let frame = input.step(held, context, pad, 0.02);
+                if context == World {
+                    assert!(frame.movement != [0.; 2] && frame.look != [0.; 2]);
+                } else {
+                    assert_ne!(frame.pan, [0.; 2]);
+                }
+            }
+        }
     }
 
     #[test]
@@ -820,6 +1301,33 @@ mod tests {
         app.menu.ask = None;
         assert!(app.menu.toggle_trials());
         assert_eq!(app.pad_note_key(y), Delete);
+    }
+
+    #[test]
+    fn the_wheel_waits_for_neutral_and_keeps_both_navigation_methods_separate() {
+        let mut input = Input::default();
+        let mut push = |buttons, x| input.step(
+            Sample { buttons, axes: [0, 0, x, 0, 0, 0] }, Companion, Gamepad::default(), 0.05,
+        );
+        let held = push(A, 32767);
+        assert_eq!((held.key, held.wheel), (None, [0.; 2]));
+        push(0, 32767);
+        assert_eq!(push(A, 32767).key, None);
+        assert_eq!(push(0, 0).wheel, [0.; 2]);
+        assert_eq!(push(0, 4000).wheel, [0.; 2]);
+        // La roue reçoit maintenant la position continue jusqu'à la zone morte.
+        let soft = push(0, 8000).wheel;
+        assert!(soft[0] > 0. && soft[0] < 0.15 && soft[1] == 0.);
+        let confirm = push(A, 32767);
+        assert_eq!((confirm.key, confirm.wheel), (Some(Enter), [1., 0.]));
+        let dpad = push(LEFT, 32767);
+        assert_eq!((dpad.key, dpad.wheel), (Some(ArrowLeft), [0.; 2]));
+        assert_eq!(push(0, 32767).wheel, [0.; 2]);
+        assert_eq!(push(A | RIGHT, 32767).key, Some(ArrowRight));
+        push(RIGHT, 0);
+        assert_eq!(push(A | RIGHT, 0).key, Some(Enter));
+        push(0, 0);
+        assert_eq!(push(B, 32767).key, Some(Escape));
     }
 
     #[test]

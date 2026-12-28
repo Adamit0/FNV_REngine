@@ -793,7 +793,7 @@ pub struct Console {
     /// Position dans l'historique. `history.len()` désigne la ligne en cours de saisie.
     recall: usize,
     /// Lignes masquées sous le bas du journal, quand on remonte dedans.
-    scroll: usize,
+    scroll: f32,
     /// Temps écoulé, pour le clignotement du curseur.
     blink: f32,
 }
@@ -805,7 +805,7 @@ impl Console {
         if self.open && self.lines.is_empty() {
             self.print("Console REngine. Tapez aide pour la liste des commandes.");
         }
-        self.scroll = 0;
+        self.scroll = 0.;
         self.blink = 0.0;
         self.open
     }
@@ -820,7 +820,7 @@ impl Console {
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
         // Une nouvelle ligne ramène en bas : sinon le texte s'écrit hors de vue.
-        self.scroll = 0;
+        self.scroll = 0.;
     }
 
     /// Nombre de lignes écrites depuis le début de la session.
@@ -838,7 +838,7 @@ impl Console {
 
     pub fn clear_log(&mut self) {
         self.lines.clear();
-        self.scroll = 0;
+        self.scroll = 0.;
     }
 
     /// Ajoute au texte saisi les caractères que le clavier a produits.
@@ -885,9 +885,11 @@ impl Console {
     }
 
     /// Fait défiler le journal. Positif = vers le passé.
-    pub fn scroll_by(&mut self, delta: i32) {
-        let limit = self.lines.len().saturating_sub(1) as i32;
-        self.scroll = (self.scroll as i32 + delta).clamp(0, limit) as usize;
+    pub fn scroll_by(&mut self, delta: f32) {
+        // Garder les fractions de ligne d'un pavé tactile entre deux événements.
+        if delta.is_finite() {
+            self.scroll = (self.scroll + delta).clamp(0., self.lines.len().saturating_sub(1) as f32);
+        }
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -921,7 +923,7 @@ impl Console {
         // Le journal, du bas vers le haut : la ligne la plus récente est juste au-dessus de
         // l'invite, et remplir dans ce sens évite d'avoir à savoir combien de lignes tiennent.
         let mut y = prompt_y - LINE_HEIGHT;
-        let visible = self.lines.len().saturating_sub(self.scroll);
+        let visible = self.visible_count();
         for line in self.lines[..visible].iter().rev() {
             if y < top + PADDING {
                 break;
@@ -952,10 +954,11 @@ impl Console {
             Align::Left,
         );
 
-        if self.scroll > 0 {
+        let skipped = self.lines.len() - visible;
+        if skipped > 0 {
             list.text(
                 Rect::new(PADDING, top + 6.0, text_width, LINE_HEIGHT),
-                format!("^ {} ligne(s) plus bas", self.scroll),
+                format!("^ {skipped} ligne(s) plus bas"),
                 FontId::SMALL,
                 color.dim(0.55),
                 Align::Right,
@@ -965,7 +968,7 @@ impl Console {
 
     /// Nombre de lignes de journal que le bandeau doit loger, défilement compris.
     fn visible_count(&self) -> usize {
-        self.lines.len().saturating_sub(self.scroll)
+        self.lines.len().saturating_sub(self.scroll.round() as usize)
     }
 }
 
@@ -1248,6 +1251,28 @@ mod tests {
         console.recall(1);
         console.recall(1);
         assert_eq!(console.input, "", "tout en bas, la ligne est vierge");
+    }
+
+    #[test]
+    fn small_wheel_steps_move_the_log_and_stop_at_both_ends() {
+        let mut c = Console::default();
+        c.print("un\ndeux\ntrois\nquatre");
+        c.toggle();
+        for _ in 0..4 {
+            c.scroll_by(0.25);
+        }
+        assert_eq!(c.visible_count(), 3);
+        c.scroll_by(200.);
+        c.scroll_by(f32::NAN);
+        assert_eq!(c.visible_count(), 1);
+        c.scroll_by(-1.);
+        assert_eq!(c.visible_count(), 2);
+        c.print("cinq");
+        c.scroll_by(-1.);
+        assert_eq!(c.visible_count(), 5);
+        c.scroll_by(2.);
+        c.toggle();
+        assert_eq!(c.visible_count(), 5);
     }
 
     /// Le journal ne grandit pas indéfiniment.

@@ -189,7 +189,8 @@ impl Pane {
         if u.abs() >= 1.0 || v.abs() >= 1.0 {
             return false;
         }
-        let texel = |t: f32| ((t * 0.5 + 0.5) * PANE_SIDE as f32) as usize;
+        // Juste en deçà de 1, l'arrondi de la somme peut déjà donner 1.
+        let texel = |t: f32| (((t * 0.5 + 0.5) * PANE_SIDE as f32) as usize).min(PANE_SIDE - 1);
         far < reach[texel(v) * PANE_SIDE + texel(u)] + 6.0
     }
 }
@@ -986,6 +987,38 @@ mod tests {
         assert!(!lit(0.0, 30.0), "le meuble porte son ombre");
         assert!(!lit(0.0, -90.0), "à côté de la vitre");
         assert!(!lit(-250.0, -30.0), "sous la fenêtre");
+    }
+
+    fn square_pane() -> Pane {
+        let [a, b, c, d] = [[0.0, -64.0, -64.0], [0.0, 64.0, -64.0], [0.0, 64.0, 64.0], [0.0, -64.0, 64.0]];
+        let (windows, _) = bays(&[[a, b, c], [a, c, d]]);
+        let pane = Pane::new(&windows[0]).unwrap();
+        assert_eq!(pane.half, [64.0; 2]);
+        pane
+    }
+
+    #[test]
+    fn sunlight_just_below_the_top_stays_in_the_last_row() {
+        let pane = square_pane();
+        let mut reach = vec![40.0; PANE_SIDE * PANE_SIDE];
+        reach[(PANE_SIDE - 1) * PANE_SIDE + PANE_SIDE / 2] = 100.0;
+        // La vitre est à 80 unités le long de ce rayon, soit 48 plus haut.
+        let lit = |z| pane.lights(&reach, [-0.8, 0.0, 0.6], [64.0, 0.0, z - 48.0]);
+        assert!(!lit(64.0));
+        assert!(lit(64.0f32.next_down()));
+    }
+
+    #[test]
+    fn sunlight_at_the_right_does_not_read_the_next_row() {
+        let pane = square_pane();
+        let mut reach = vec![40.0; PANE_SIDE * PANE_SIDE];
+        let next = (PANE_SIDE / 2 + 1) * PANE_SIDE;
+        let edge = [64.0, 64.0f32.next_down(), -48.0];
+        let sun = [-0.8, 0.0, 0.6];
+        reach[next - 1] = 100.0;
+        assert!(pane.lights(&reach, sun, edge));
+        reach.swap(next - 1, next);
+        assert!(!pane.lights(&reach, sun, edge));
     }
 
     #[test]

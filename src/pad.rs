@@ -4,7 +4,7 @@
 mod input;
 mod sdl;
 
-use crate::game::controls::Gamepad;
+use crate::game::{controls::Gamepad, lockpick::Event as Pick};
 use crate::{ActiveEventLoop, App, KeyCode, Screen, game::vats::in_hand, render::camera::MOUSE_SENSITIVITY};
 use input::{Context, Frame, Input, Sample};
 use std::cell::OnceCell;
@@ -16,6 +16,7 @@ enum TriggerMode {
     Off,
     Ready,
     Aiming,
+    Jammed,
 }
 
 impl TriggerMode {
@@ -26,6 +27,7 @@ impl TriggerMode {
         packet[0] = 0x04 | 0x08;
         let (right, left) = match self {
             Self::Off => ([5, 0, 0], [5, 0, 0]),
+            Self::Jammed => ([1, 90, 64], [5, 0, 0]),
             Self::Ready => ([1, 48, 72], [1, 28, 36]),
             Self::Aiming => ([1, 48, 96], [1, 28, 36]),
         };
@@ -68,7 +70,7 @@ impl Pad {
         self.test_until = Some(Instant::now() + Duration::from_millis(850));
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.test_until = None;
         if let Some(Some(driver)) = self.driver.get_mut() {
             driver.stop();
@@ -81,6 +83,37 @@ impl Pad {
             && let Some(Some(driver)) = self.driver.get_mut()
         {
             driver.pulse((low as f32 * strength) as u16, (high as f32 * strength) as u16, ms);
+        }
+    }
+
+    // Suivre les trois événements déjà entendus. Déplacer l'épingle ne révèle rien.
+    fn pick_pulse(&self, event: Pick, level: f32) -> Option<(u16, u16, u32)> {
+        if self.input.context != Some(Context::Lock) || !self.frame.turn_lock || !level.is_finite() || level <= 0. {
+            return None;
+        }
+        let (low, high, ms) = match event {
+            Pick::Stopped => (16000., 0., 55),
+            Pick::PinBroke => (18000., 42000., 90),
+            Pick::Unlocked => (30000., 11000., 75),
+            _ => return None,
+        };
+        let level = level.min(1.);
+        Some(((low * level) as u16, (high * level) as u16, ms))
+    }
+
+    pub(super) fn pick_event(&mut self, event: Pick, level: f32) {
+        if let Some((low, high, ms)) = self.pick_pulse(event, level)
+            && let Some(Some(driver)) = self.driver.get_mut()
+        {
+            driver.pulse(low, high, ms);
+        }
+    }
+
+    fn pick_trigger(&self, adaptive: bool, strain: f32) -> TriggerMode {
+        if adaptive && self.input.turning_with_trigger() && strain > 0. {
+            TriggerMode::Jammed
+        } else {
+            TriggerMode::Off
         }
     }
 
@@ -120,6 +153,12 @@ impl Pad {
 }
 
 impl App {
+    pub(super) fn keyboard_hints(&mut self) {
+        if !self.console.open && self.window.as_ref().is_some_and(|w| w.has_focus()) {
+            self.menu.button_hints(None);
+        }
+    }
+
     fn pad_note_key(&self, key: KeyCode) -> KeyCode {
         // Y ou triangle affiche la transcription. Ne jamais valider une boîte par Espace.
         if key == KeyCode::Delete && self.menu.ask.is_none() && self.menu.mending.is_none()
@@ -131,18 +170,25 @@ impl App {
     }
 
     fn pad_context(&self) -> Context {
-        if self.menu.options.active() {
+        let panel = if self.menu.options.active() {
             Context::Options
+        } else if self.menu.screen == Screen::Pipboy && self.menu.ask.is_some() {
+            // Le défilement de la carte ne doit pas changer la réponse au voyage, ni l'inverse.
+            Context::Menu
         } else if self.menu.vats.is_some() {
             Context::Vats
         } else if self.saves.browsing() {
             Context::Menu
         } else if self.menu.screen == Screen::Pipboy {
-            Context::Pipboy
+            // Le déplacement dans le sac ne doit pas se répéter sur la quantité à jeter.
+            if self.menu.dropping.is_some() { Context::DropAmount } else { Context::Pipboy }
         } else if self.name_entry.is_some() {
             Context::Name
         } else if self.picking.is_some() {
             Context::Lock
+        } else if self.menu.start_menu_root() {
+            // Une direction maintenue ne passe pas des menus à leurs sous-pages, ni l'inverse.
+            Context::StartMenu
         } else if self.gambling.is_some() && self.message_box.is_none() {
             Context::Casino
         } else if self.choice.is_some() || self.levelup.is_some() || self.mirror.is_some() || self.vigor.is_some() {
@@ -153,6 +199,8 @@ impl App {
             Context::TradeAmount
         } else if self.menu.barter.is_some() || self.menu.exchange.is_some() {
             Context::Trade
+        } else if self.menu.screen == Screen::Playing && self.menu.wheel.is_some() {
+            Context::Companion
         } else if self.menu.screen == Screen::Playing && self.menu.bench.as_ref().is_some_and(|b| b.choosing_quantity()) {
             Context::RecipeAmount
         } else if self.menu.screen != Screen::Playing || self.talk_menu_open() || !self.world_loaded {
@@ -161,6 +209,13 @@ impl App {
             Context::World
         } else {
             Context::Wake
+        };
+        // Une direction tenue sur la carte ou dans une liste ne répond pas à la question.
+        match panel {
+            Context::Options if self.menu.options.question().is_some() => Context::TextureQuestion,
+            Context::Menu | Context::Pipboy if self.menu.ask.is_some() => Context::TravelQuestion,
+            Context::Trade if self.menu.barter.as_ref().is_some_and(|b| b.question().is_some()) => Context::TradeQuestion,
+            _ => panel,
         }
     }
 
@@ -206,9 +261,7 @@ impl App {
             return;
         }
         let Some((sample, name)) = self.pad.read() else {
-            if let Some(view) = self.menu.vats.as_mut() {
-                view.button_hints(None);
-            }
+            self.menu.button_hints(None);
             self.menu.options.pad_name = match self.pad.driver.get() {
                 Some(None) => Some("Sans SDL2"),
                 _ => None,
@@ -219,14 +272,27 @@ impl App {
         self.menu.options.pad_name = Some(name);
         let context = self.pad_context();
         let settings = self.menu.options.controls.current;
-        let mut frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let mut frame = if context == Context::Pipboy && self.menu.chart.is_some() && self.menu.ask.is_none() {
+            self.pad.input.step_on_map(sample, settings.pad, dt)
+        } else {
+            self.pad.input.step(sample, context, settings.pad, dt)
+        };
         let vigor = context == Context::Creation && self.menu.screen == Screen::Playing
             && self.vigor.is_some() && self.mirror.is_none() && self.levelup.is_none() && self.choice.is_none();
         frame.key = frame.key.or(self.pad.input.vigor_page(vigor, sample));
+        // Désigner avant de valider, y compris si les deux gestes arrivent ensemble.
+        if context == Context::Companion && let Some(wheel) = &mut self.menu.wheel
+            && wheel.point_stick(&mut frame.wheel, self.pad.frame.wheel)
+        {
+            self.audio.play_interface("uimenufocus");
+        }
         let was_firing = self.pad.firing();
         self.pad.frame = frame;
         if context != Context::World {
-            if !self.menu.options.testing_pad() || self.pad.test_until.is_none_or(|end| Instant::now() >= end) {
+            // Laisser finir la brève impulsion du barillet tant que le joueur force.
+            if !frame.turn_lock
+                && (!self.menu.options.testing_pad() || self.pad.test_until.is_none_or(|end| Instant::now() >= end))
+            {
                 self.pad.stop();
             }
             if was_firing && !self.mouse_fire {
@@ -234,6 +300,11 @@ impl App {
             }
         }
         if let Some(key) = frame.key {
+            let closing = match self.menu.screen {
+                Screen::Pause => matches!(key, KeyCode::Escape | KeyCode::Enter) && !self.saves.browsing(),
+                Screen::Pipboy => key == KeyCode::Escape, // Valider peut lancer un voyage.
+                _ => false,
+            };
             let key = self.pad_note_key(key);
             match context {
                 Context::Name if key == KeyCode::Enter => self.name_key(key, None, false),
@@ -250,32 +321,35 @@ impl App {
                         self.key_pressed(key, event_loop);
                     }
                 }
-                Context::Options => self.option_key(key, false),
+                Context::Options | Context::TextureQuestion => self.option_key(key, false),
                 Context::Casino => {
                     let key = self.table_button(key);
                     self.key_pressed(key, event_loop);
                 }
                 _ => self.key_pressed(key, event_loop),
             }
-            // Le bouton qui ouvre le V.A.T.S. vient de créer la vue.
-            if let Some(view) = self.menu.vats.as_mut() {
-                view.button_hints(Some(name));
-            }
+            // Un appui réel, y compris celui qui vient d'ouvrir le menu.
+            self.menu.button_hints(Some(name));
             if self.loading.is_some() || event_loop.exiting() || self.pad_context() != context {
                 if was_firing && !self.mouse_fire {
                     self.let_go();
                 }
-                return self.suspend_pad();
+                self.suspend_pad();
+                if closing && self.menu.screen == Screen::Playing && self.loading.is_none() && !event_loop.exiting() {
+                    self.pad.input.resume_sticks(sample, settings.pad);
+                }
+                return;
             }
         }
         if frame.pan != [0.; 2] && self.menu.ask.is_none() {
             let row = self.menu.selection();
             if let Some(chart) = self.menu.chart.as_mut().filter(|c| !c.dragging) {
                 chart.pan(row, frame.pan);
+                self.menu.button_hints(Some(name));
             }
         }
         if frame.look != [0.; 2] && (context == Context::World || self.wake.is_some()) {
-            let gain = self.aiming_gain();
+            let gain = if context == Context::World { self.stick_aiming_gain(dt) } else { self.aiming_gain() };
             let dx = frame.look[0] * gain;
             let dy = frame.look[1] * gain * if settings.invert_y { -1. } else { 1. };
             if let Some(wake) = &mut self.wake {
@@ -293,13 +367,19 @@ impl App {
         if self.pad.test_until.is_some() && !self.menu.options.testing_pad() {
             self.pad.stop();
         }
-        if self.pad.input.context != Some(Context::World) {
-            return;
-        }
-        if self.pad_context() != Context::World || self.loading.is_some() || self.console.open {
+        let Some(context @ (Context::World | Context::Lock)) = self.pad.input.context else { return };
+        if self.pad_context() != context || self.loading.is_some() || self.console.open {
             return self.suspend_pad();
         }
         let settings = self.menu.options.controls.current.pad;
+        if context == Context::Lock {
+            let strain = self.picking.as_ref().map_or(0., |p| p.state.strain());
+            let mode = self.pad.pick_trigger(settings.adaptive, strain);
+            if let Some(Some(driver)) = self.pad.driver.get_mut() {
+                driver.triggers(mode);
+            }
+            return;
+        }
         if self.character.health < before {
             self.pad.pulse(settings.rumble, 52000, 18000, 155);
         }
@@ -323,6 +403,53 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_turning_pad_feels_the_cylinder_stop_break_or_open() {
+        let mut pad = Pad::default();
+        let press = |pad: &mut Pad, buttons| {
+            pad.frame = pad.input.step(Sample { buttons, ..Sample::default() }, Context::Lock, Gamepad::default(), 0.05);
+        };
+        press(&mut pad, 0);
+        assert!(pad.pick_pulse(Pick::Stopped, 1.).is_none());
+        press(&mut pad, 1); // A ou Croix
+        assert!(pad.pick_trigger(true, 1.) == TriggerMode::Off);
+        assert!(pad.pick_pulse(Pick::PinMoved, 1.).is_none());
+        assert!(pad.pick_pulse(Pick::Turning, 1.).is_none());
+        assert!(pad.pick_pulse(Pick::Stopped, 0.).is_none());
+        assert_eq!(pad.pick_pulse(Pick::Stopped, 0.5), Some((8000, 0, 55)));
+        assert_eq!(pad.pick_pulse(Pick::PinBroke, 0.5), Some((9000, 21000, 90)));
+        assert_eq!(pad.pick_pulse(Pick::Unlocked, 0.5), Some((15000, 5500, 75)));
+        press(&mut pad, 0);
+        assert!(pad.pick_pulse(Pick::Unlocked, 1.).is_none());
+    }
+
+    #[test]
+    fn the_right_trigger_only_resists_after_the_pin_starts_to_shake() {
+        use crate::{formats::esm::Lock, game::lockpick::{ENTER, Lockpick}};
+        let mut pick = Lockpick::new(1, Lock { level: 50, key: 0 }, 50, 0.5);
+        pick.advance(ENTER, false);
+        pick.lean(-80.);
+        let mut app = App::new(crate::Options::default());
+        let press = |app: &mut App, rt| {
+            let mut s = Sample::default();
+            s.axes[5] = rt;
+            app.pad.frame = app.pad.input.step(s, Context::Lock, Gamepad::default(), 0.05);
+        };
+        press(&mut app, 32767); // R2 tenue à l'arrivée
+        assert!(app.pad.pick_trigger(true, 0.5) == TriggerMode::Off);
+        press(&mut app, 0);
+        press(&mut app, 32767);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+        assert_eq!(pick.advance(0.1, true), Some(Pick::Stopped));
+        assert!(app.pad.pick_trigger(false, pick.strain()) == TriggerMode::Off);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Jammed);
+        press(&mut app, 0);
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+        press(&mut app, 32767);
+        app.suspend_pad();
+        assert!(app.pad.pick_trigger(true, pick.strain()) == TriggerMode::Off);
+    }
 
     #[test]
     fn opening_the_workbench_cancels_a_wound_up_blow() {
@@ -353,9 +480,43 @@ mod tests {
     }
 
     #[test]
+    fn restoring_feedback_defaults_cancels_the_pad_test_on_its_own_row() {
+        use crate::game::{menu::{Interface, options}, tile::{Library, Tiles}};
+        let mut files = Library::default();
+        files.add_file("start_menu.xml", br#"<menu name="StartMenu">
+            <rect name="settings_container"/><rect name="options_container"/>
+            <rect name="main_back_button"/><rect name="main_defaults_button"/>
+            <template name="lb_item_template"><hotrect name="item"/></template>
+            <template name="lb_meter_template"><hotrect name="meter"/></template>
+            <template name="lb_toggle_template"><hotrect name="toggle"/></template>
+        </menu>"#);
+        let mut app = App::new(crate::Options::default());
+        app.menu.attach(Interface::new(Tiles::new(files), Default::default(), &Default::default()));
+        assert!(app.menu.options.open(options::Section::Controls));
+        app.menu.options.input(options::Input::Move(6));
+        assert!(app.menu.options.testing_pad());
+
+        for (rumble, adaptive) in [(0., true), (1., false)] {
+            let profile = &mut app.menu.options.controls;
+            profile.current.pad.rumble = 1.;
+            profile.current.pad.adaptive = true;
+            profile.defaults = profile.current;
+            profile.defaults.pad.rumble = rumble;
+            profile.defaults.pad.adaptive = adaptive;
+            // Une échéance suffit à représenter l'essai, sans charger SDL.
+            app.pad.test_until = Some(Instant::now() + Duration::from_secs(1));
+            app.option_key(KeyCode::KeyR, false);
+            assert!(app.menu.options.testing_pad());
+            assert_eq!(app.menu.options.controls.current, app.menu.options.controls.defaults);
+            assert!(app.pad.test_until.is_none());
+        }
+    }
+
+    #[test]
     fn trigger_packets_change_only_the_two_trigger_blocks() {
         for (mode, right, left) in [
             (TriggerMode::Off, [5, 0, 0], [5, 0, 0]),
+            (TriggerMode::Jammed, [1, 90, 64], [5, 0, 0]),
             (TriggerMode::Ready, [1, 48, 72], [1, 28, 36]),
             (TriggerMode::Aiming, [1, 48, 96], [1, 28, 36]),
         ] {
@@ -391,6 +552,24 @@ mod tests {
         app.scene.contents = std::sync::Arc::new(data);
         app.scene.machine.equip_weapon(1);
         app
+    }
+
+    #[test]
+    fn opening_pause_or_the_pipboy_cancels_the_blow_before_mouse_release() {
+        for screen in [Screen::Pause, Screen::Pipboy] {
+            let mut app = melee_player();
+            app.menu.go_to(Screen::Playing);
+            app.mouse_fire = true;
+            app.trigger(true);
+            app.open_player_menu(screen);
+            app.trigger(false);
+            assert!(!app.striking() && !app.mouse_fire, "{screen:?}");
+
+            app.enter_game();
+            app.trigger(true);
+            app.trigger(false);
+            assert!(app.striking());
+        }
     }
 
     #[test]

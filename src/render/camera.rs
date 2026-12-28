@@ -468,6 +468,27 @@ impl Default for FrameUniform {
     }
 }
 
+/// Les lots d'un bloc de terrain partagent leur distance de bascule, mais chaque
+/// maillage a sa propre boîte en coordonnées monde. Garder ce qui peut toucher
+/// l'écran, y compris si aucun des huit coins ne se trouve dans l'image.
+pub(super) fn ground_in_view(m: &Mat4, [lo, hi]: [[f32; 3]; 2], margin: f32) -> bool {
+    // Pour chaque plan, le coin le plus favorable se lit aux signes des coefficients.
+    // Ne jamais diviser par w : la boîte peut enjamber le plan de l'œil.
+    let reaches = |row: usize, side: f32| {
+        let width = if row == 3 { 0.0 } else { 1.0 + margin };
+        let (mut high, mut scale) = (0.0, 1.0);
+        for i in 0..4 {
+            let (x, y) = if i == 3 { (1.0, 1.0) } else { (lo[i], hi[i]) };
+            let (a, b) = (side * m[4 * i + row], width * m[4 * i + 3]);
+            high += (a + b) * if a + b < 0.0 { x } else { y };
+            // Marge d'arrondi avant les éventuelles compensations, loin de l'origine.
+            scale += (a.abs() + b.abs()) * x.abs().max(y.abs());
+        }
+        !(high < -32.0 * f32::EPSILON * scale)
+    };
+    reaches(3, 1.0) && (0..2).all(|row| reaches(row, 1.0) && reaches(row, -1.0))
+}
+
 /// Les six plans du frustum, en coordonnées monde. Sert au culling par instance.
 #[derive(Debug, Clone, Copy)]
 pub struct Frustum {
@@ -750,6 +771,21 @@ mod tests {
         cam.yaw = 0.0; // regarde vers +X
         cam.pitch = 0.0;
         cam
+    }
+
+    #[test]
+    fn ground_can_be_offscreen_while_its_block_is_visible() {
+        let camera = test_camera();
+        let m = camera.build_view_projection_matrix();
+        assert!(camera.frustum().intersects_sphere([-90.0, 0.0, 0.0], 120.0));
+        assert!(!ground_in_view(&m, [[-120.0, -10.0, 0.0], [-60.0, 10.0, 0.0]], 0.0));
+        assert!(!ground_in_view(&m, [[20.0, 200.0, 0.0], [100.0, 210.0, 0.0]], 0.0));
+        assert!(ground_in_view(&m, [[-50.0, -200.0, 0.0], [100.0, 200.0, 0.0]], 0.0));
+        // Une autre phase de la capture peut encore montrer une bande au bord.
+        let edge = 100.0 / m[4].abs();
+        let strip = [[90.0, edge * 1.0001, 0.0], [100.0, edge + 1.0, 0.0]];
+        assert!(!ground_in_view(&m, strip, 0.0));
+        assert!(ground_in_view(&m, strip, 2.0 / 1080.0));
     }
 
     #[test]

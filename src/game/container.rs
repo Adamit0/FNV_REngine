@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::pipboy::{self, Line, List, Row};
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
@@ -59,6 +59,7 @@ pub struct Exchange {
     /// Les deux colonnes : le sac, puis le coffre.
     sides: [Vec<Line>; 2],
     selected: [usize; 2],
+    hovering: bool,
     side: usize,
     /// Combien en déplacer, quand la question est posée.
     amount: Option<i32>,
@@ -77,6 +78,7 @@ impl Exchange {
             stolen: BTreeMap::new(),
             sides: Default::default(),
             selected: [0; 2],
+            hovering: false,
             side: 1,
             amount: None,
         }
@@ -125,6 +127,7 @@ impl Exchange {
         if self.amount.is_some() {
             return self.adjust(-delta * 10);
         }
+        self.hovering = false;
         let last = self.sides[self.side].len().saturating_sub(1) as i32;
         let slot = &mut self.selected[self.side];
         *slot = (*slot as i32 + delta).clamp(0, last) as usize;
@@ -135,6 +138,7 @@ impl Exchange {
         if self.amount.is_some() {
             return self.adjust(delta);
         }
+        self.hovering = false;
         let side = usize::from(delta > 0);
         if !self.sides[side].is_empty() {
             self.side = side;
@@ -187,6 +191,7 @@ impl Exchange {
             if row < self.sides[side].len() {
                 self.side = side;
                 self.selected[side] = row;
+                self.hovering = true;
             }
         }
     }
@@ -253,8 +258,8 @@ impl Panel {
             arrow: tiles.find(root, "cm_arrowicon"),
             data: tiles.find(root, "cm_itemdata"),
             icon: tiles.find(root, "cm_itemicon"),
-            take_all: tiles.find(root, "cm_takeallbutton")?,
-            exit: tiles.find(root, "cm_exitbutton")?,
+            take_all: tiles.button(root, "cm_takeallbutton", Button::X)?,
+            exit: tiles.button(root, "cm_exitbutton", Button::B)?,
             quantity: Quantity::build(tiles),
             root,
         })
@@ -266,7 +271,16 @@ impl Panel {
 
     /// La question seule, par-dessus un autre écran.
     pub fn ask(&self, tiles: &mut Tiles, list: &mut DrawList, colors: &SystemColors, dropping: &Dropping) -> Vec<(Rect, usize)> {
-        self.quantity.as_ref().map_or_else(Vec::new, |q| q.draw(tiles, list, colors, dropping.amount, dropping.held))
+        let Some(q) = &self.quantity else { return Vec::new() };
+        let mut draw = |t: &mut Tiles| q.draw(t, list, colors, dropping.amount, dropping.held);
+        // Dans le sac, A physique réduit la quantité. Dans un coffre, A et Q la valident.
+        let ok = q.buttons[2].0;
+        let hint = "_PCButtonText";
+        let key = tiles.get(ok, hint).text();
+        match key.trim().trim_matches(['(', ')']) {
+            "A" | "Q" | "sPCMenuHintA" => tiles.with_key(ok, hint, "sKBReturn", "Entrée", draw),
+            _ => draw(tiles),
+        }
     }
 
     pub fn draw(
@@ -284,7 +298,7 @@ impl Panel {
         }
         for (side, rows) in self.lists.iter_mut().enumerate() {
             let lines: Vec<Row> = exchange.sides[side].iter().map(pipboy::line_row).collect();
-            rows.fill(tiles, &lines, exchange.selected[side]);
+            rows.select(tiles, &lines, exchange.selected[side], exchange.hovering);
             // Une seule des deux colonnes a la main.
             if side != exchange.side {
                 rows.dim(tiles);
@@ -375,8 +389,8 @@ impl Quantity {
             buttons: [
                 (find("qm_decreasearrow")?, LESS),
                 (find("qm_increasearrow")?, MORE),
-                (find("qm_okbutton")?, ACCEPT),
-                (find("qm_cancelbutton")?, CANCEL),
+                (tiles.button(root, "qm_okbutton", Button::A)?, ACCEPT),
+                (tiles.button(root, "qm_cancelbutton", Button::B)?, CANCEL),
             ],
             root,
         })
@@ -392,7 +406,12 @@ impl Quantity {
     ) -> Vec<(Rect, usize)> {
         tiles.set(self.meter, "user0", held.max(1));
         tiles.set(self.meter, "user2", amount);
-        let hot = tiles.draw(self.root, list, colors, Placement::default());
+        // Le XML centre la boîte mais garde ses marges fixes. En portrait, réduire
+        // le dessin et les zones cliquables ensemble, autour du centre de la fenêtre.
+        let screen = tiles.screen();
+        let scale = (screen.width / screen.height).min(1.0);
+        let origin = [screen.width, screen.height].map(|size| size * (1.0 - scale) * 0.5);
+        let hot = tiles.draw(self.root, list, colors, Placement { origin, scale, alpha: 1.0 });
         let code = |tile| self.buttons.iter().find(|&&(button, _)| button == tile).map(|&(_, code)| code);
         hot.iter().filter_map(|spot| Some((spot.rect, code(spot.tile)?))).collect()
     }
@@ -413,6 +432,38 @@ mod tests {
     }
 
     #[test]
+    fn only_dropping_a_stack_needs_a_different_confirmation_key() {
+        let mut data = crate::game::tile::Library::default();
+        data.add_file("container_menu.xml", br#"<menu name="container">
+            <rect name="cm_items_inventorylist"/><rect name="cm_container_inventorylist"/>
+            <rect name="cm_containertitle"/><rect name="cm_takeallbutton"/><rect name="cm_exitbutton"/>
+        </menu>"#);
+        data.add_file("quantity_menu.xml", br#"<menu name="quantity">
+            <rect name="qm_amountmeter"/><rect name="qm_decreasearrow"/><rect name="qm_increasearrow"/>
+            <rect name="qm_cancelbutton"/><hotrect name="qm_okbutton">
+                <_PCButtonText><copy src="parent()" trait="_key"/></_PCButtonText>
+                <target><copy src="me()" trait="_PCButtonText"/><eq src="parent()" trait="_expected"/></target>
+            </hotrect>
+        </menu>"#);
+        let mut t = Tiles::new(data);
+        let panel = Panel::build(&mut t).unwrap();
+        let q = panel.quantity.as_ref().unwrap();
+        let mut draw = DrawList::default();
+        let colors = SystemColors::default();
+        for (key, label, expected) in [
+            ("(Q)", "", "(Entrée)"), ("(A)", "Enter", "(Enter)"),
+            ("(A)", "Eingabe", "(Eingabe)"), ("(Espace)", "Entrée", "(Espace)"),
+        ] {
+            t.library.add_string("sKBReturn", label);
+            t.set(q.root, "_key", key);
+            t.set(q.root, "_expected", expected);
+            assert_eq!(panel.ask(&mut t, &mut draw, &colors, &Dropping::new(1, 30)).first().map(|hit| hit.1), Some(ACCEPT));
+            t.set(q.root, "_expected", key);
+            assert_eq!(q.draw(&mut t, &mut draw, &colors, 30, 30).first().map(|hit| hit.1), Some(ACCEPT));
+        }
+    }
+
+    #[test]
     fn a_stack_asks_how_many_and_a_single_item_does_not() {
         let esm = contents();
         let mut x = Exchange::new(9, "Coffre".into(), Vec::new(), None);
@@ -430,6 +481,26 @@ mod tests {
         x.confirm();
         assert_eq!(x.click(ACCEPT), Wish::Take { item: 2, count: 30 });
         assert_eq!(x.back(), Wish::Close);
+    }
+
+    #[test]
+    fn quantity_buttons_stay_reachable_in_portrait() {
+        use crate::game::tile::{Library, ScreenInfo};
+        let mut data = Library::default();
+        data.add_file("quantity_menu.xml", br#"<menu name="quantity">
+            <rect name="qm_amountmeter"/><rect name="qm_decreasearrow"/><rect name="qm_increasearrow"/>
+            <rect name="qm_cancelbutton"/><hotrect name="qm_okbutton">
+                <x><copy src="screen()" trait="width"/><div>2</div><add>256</add></x>
+                <y>500</y><width>50</width><height>50</height><target>&true;</target>
+            </hotrect>
+        </menu>"#);
+        let mut t = Tiles::new(data);
+        let q = Quantity::build(&mut t).unwrap();
+        for (width, expected) in [(480., Rect::new(368., 490., 25., 25.)), (1280., Rect::new(896., 500., 50., 50.))] {
+            t.set_screen(ScreenInfo { width, ..Default::default() });
+            let hits = q.draw(&mut t, &mut DrawList::default(), &Default::default(), 5, 5);
+            assert_eq!(hits, [(expected, ACCEPT)]);
+        }
     }
 
     #[test]

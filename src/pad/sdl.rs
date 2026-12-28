@@ -7,6 +7,40 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::time::{Duration, Instant};
 
+// Une impulsion n'est terminée que lorsque SDL a accepté l'arrêt.
+// La durée nulle ne borne pas les moteurs dans SDL2.
+#[derive(Default)]
+enum Motors {
+    #[default]
+    Off,
+    Active,
+    Stopping(Instant),
+}
+
+impl Motors {
+    fn apply(&mut self, now: Instant, low: u16, high: u16, ms: u32, mut send: impl FnMut(u16, u16, u32) -> bool) {
+        if let Self::Stopping(at) = *self {
+            if now < at {
+                return;
+            }
+        } else {
+            if ms > 0 && (low != 0 || high != 0) && send(low, high, ms) {
+                *self = Self::Active;
+                return;
+            }
+            if matches!(self, Self::Off) {
+                return;
+            }
+        }
+        // Un effet refusé ne remplace pas forcément celui d'avant.
+        *self = if send(0, 0, 0) {
+            Self::Off
+        } else {
+            Self::Stopping(now + Duration::from_millis(100))
+        };
+    }
+}
+
 const GAMECONTROLLER: u32 = 0x2000;
 type Handle = *mut c_void;
 type State = unsafe extern "C" fn(c_int) -> c_int;
@@ -51,7 +85,7 @@ pub(super) struct Driver {
     next_scan: Instant,
     pub name: &'static str,
     resistance: Resistance,
-    vibrating: bool,
+    motors: Motors,
     update: unsafe extern "C" fn(),
     count: unsafe extern "C" fn() -> c_int,
     mapped: State,
@@ -66,6 +100,31 @@ pub(super) struct Driver {
     effect: Option<Effect>,
     quit: unsafe extern "C" fn(u32),
     _library: Library,
+}
+
+fn refresh(
+    connected: bool,
+    next_scan: &mut Instant,
+    now: impl Fn() -> Instant,
+    mut update: impl FnMut(),
+    scan: impl FnOnce() -> bool,
+) -> bool {
+    if !connected && now() < *next_scan {
+        return false;
+    }
+    update();
+    if connected {
+        return true;
+    }
+    if !scan() {
+        // Attendre après un échec, même si le pilote a mis du temps à répondre.
+        *next_scan = now() + Duration::from_millis(500);
+        return false;
+    }
+    // SDL remet les gâchettes à zéro à l'ouverture du profil. Relire leur
+    // état avant que le jeu ne filtre les appuis déjà tenus.
+    update();
+    true
 }
 
 impl Driver {
@@ -111,7 +170,7 @@ impl Driver {
                 next_scan: Instant::now(),
                 name: "Manette",
                 resistance: Resistance::Disabled,
-                vibrating: false,
+                motors: Motors::Off,
                 update,
                 count,
                 mapped,
@@ -131,15 +190,11 @@ impl Driver {
     }
 
     pub(super) fn read(&mut self) -> Option<Sample> {
-        if self.device.is_null() && Instant::now() < self.next_scan {
-            return None;
-        }
         // Toutes les lectures s'effectuent sur le fil de la fenêtre, entre
         // l'ouverture et la fermeture de la même manette.
         unsafe {
-            (self.update)();
-            if self.device.is_null() {
-                self.next_scan = Instant::now() + Duration::from_millis(500);
+            let connected = !self.device.is_null();
+            let scan = || {
                 for i in 0..(self.count)() {
                     if (self.mapped)(i) == 0 {
                         continue;
@@ -158,17 +213,21 @@ impl Driver {
                             _ => "Manette",
                         };
                         println!("[Manette] {} connectée.", self.name);
-                        break;
+                        return true;
                     }
                 }
-            }
-            if self.device.is_null() {
+                false
+            };
+            if !refresh(connected, &mut self.next_scan, Instant::now, || (self.update)(), scan) {
                 return None;
             }
             if (self.attached)(self.device) == 0 {
                 // Une manette retirée ne peut plus recevoir d'ordre de repos.
                 self.close_device();
                 return None;
+            }
+            if matches!(self.motors, Motors::Stopping(_)) {
+                self.pulse(0, 0, 0);
             }
             let mut buttons = 0;
             for i in 0..=20 {
@@ -184,9 +243,9 @@ impl Driver {
         if let Some(send) = self.rumble
             && !self.device.is_null()
         {
-            // SDL suit la durée. La pause, le changement d'écran et la perte
-            // de focus l'arrêtent aussi explicitement.
-            self.vibrating = unsafe { send(self.device, low, high, ms) } == 0 && ms > 0;
+            self.motors.apply(Instant::now(), low, high, ms, |l, h, duration| {
+                unsafe { send(self.device, l, h, duration) == 0 }
+            });
         }
     }
 
@@ -203,7 +262,7 @@ impl Driver {
     }
 
     pub(super) fn stop(&mut self) {
-        if self.vibrating {
+        if !matches!(self.motors, Motors::Off) {
             self.pulse(0, 0, 0);
         }
         self.triggers(TriggerMode::Off);
@@ -213,7 +272,7 @@ impl Driver {
         unsafe { (self.close)(self.device) };
         self.device = ptr::null_mut();
         self.resistance = Resistance::Disabled;
-        self.vibrating = false;
+        self.motors = Motors::Off;
     }
 }
 
@@ -222,6 +281,9 @@ impl Drop for Driver {
         if !self.device.is_null() {
             // Dernière chance, même si le délai de reprise n'est pas écoulé.
             if let Resistance::Releasing(at) = &mut self.resistance {
+                *at = Instant::now();
+            }
+            if let Motors::Stopping(at) = &mut self.motors {
                 *at = Instant::now();
             }
             self.stop();
@@ -234,6 +296,34 @@ impl Drop for Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_refreshes_held_triggers_and_only_failed_scans_wait() {
+        use std::cell::Cell;
+        let now = Cell::new(Instant::now());
+        let held = Cell::new(false);
+        let mut next = now.get();
+        let mut scans = 0;
+        let mut read = |connected: bool, found: bool| {
+            refresh(connected, &mut next, || now.get(), || held.set(true), || {
+                scans += 1;
+                assert!(held.replace(false)); // SDL ouvre le profil après le premier relevé
+                if !found {
+                    now.set(now.get() + Duration::from_secs(1));
+                }
+                found
+            })
+        };
+        assert!(read(false, true) && held.replace(false));
+        assert!(read(true, false) && held.replace(false)); // aucune recherche
+        assert!(read(false, true) && held.replace(false)); // relève immédiate
+        assert!(!read(false, false)); // retrait sans manette de réserve
+        now.set(now.get() + Duration::from_millis(499));
+        assert!(!read(false, true) && !held.get());
+        now.set(now.get() + Duration::from_millis(1));
+        assert!(read(false, true) && held.get());
+        assert_eq!(scans, 4);
+    }
 
     #[test]
     fn a_refused_reset_only_retries_release_until_acknowledged() {
@@ -256,5 +346,40 @@ mod tests {
         request(2000, Ready);
         assert!(sent == [(0, Ready), (1, Aiming), (1, Off), (501, Off), (1001, Off)]);
         assert!(matches!(state, Resistance::Disabled));
+    }
+}
+
+#[cfg(test)]
+mod motor_tests {
+    use super::*;
+
+    #[test]
+    fn zero_duration_never_starts_an_unbounded_rumble() {
+        let mut motors = Motors::default();
+        let mut sent = Vec::new();
+        for (low, high, ms) in [(12, 4, 0), (12, 0, 85), (8, 7, 0), (0, 0, 300)] {
+            motors.apply(Instant::now(), low, high, ms, |l, h, duration| {
+                sent.push((l, h, duration));
+                true
+            });
+        }
+        assert_eq!(sent, [(12, 0, 85), (0, 0, 0)]);
+    }
+
+    #[test]
+    fn refused_rumble_retries_only_the_stop_until_it_succeeds() {
+        let mut motors = Motors::default();
+        let now = Instant::now();
+        let mut sent = Vec::new();
+        for ms in [0, 1, 2, 100, 101, 102, 201, 202] {
+            motors.apply(now + Duration::from_millis(ms), 0, 7, 300, |l, h, duration| {
+                sent.push((ms, l, h, duration));
+                matches!(ms, 0 | 201 | 202)
+            });
+        }
+        assert_eq!(sent, [
+            (0, 0, 7, 300), (1, 0, 7, 300), (1, 0, 0, 0), (101, 0, 0, 0),
+            (201, 0, 0, 0), (202, 0, 7, 300),
+        ]);
     }
 }

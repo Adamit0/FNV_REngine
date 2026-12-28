@@ -59,9 +59,44 @@ pub(super) struct Shape {
     /// Ce qu'elle renvoie de lumière. Voir [`super::rays`].
     pub(super) paint: Paint,
     tree: OnceLock<Tree>,
+    blocks: OnceLock<Box<[FaceBlock]>>,
 }
 
+/// Bornes d'une suite de faces dans le repère du modèle.
+type FaceBlock = [[f32; 3]; 2];
+
 impl Shape {
+    /// Les triangles voisins dans le fichier forment souvent un mur, un escalier
+    /// ou un bout de sol. Garder leur ordre, y compris si deux appuis se valent.
+    fn near_faces(&self, low: [f32; 3], high: [f32; 3]) -> impl Iterator<Item = &[u32; 3]> {
+        const BATCH: usize = 16;
+        let blocks = self.blocks.get_or_init(|| {
+            self.triangles.chunks(BATCH).map(|faces| {
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                for &index in faces.iter().flatten() {
+                    let p = self.vertices[index as usize];
+                    for i in 0..3 {
+                        if p[i].is_finite() {
+                            min[i] = min[i].min(p[i]);
+                            max[i] = max[i].max(p[i]);
+                        } else {
+                            min[i] = f32::NEG_INFINITY;
+                            max[i] = f32::INFINITY;
+                        }
+                    }
+                }
+                [min, max]
+            }).collect()
+        });
+        self.triangles.chunks(BATCH).zip(blocks.iter()).filter_map(move |(faces, [min, max])| {
+            if (0..3).any(|i| max[i] < low[i] || min[i] > high[i]) {
+                return None;
+            }
+            Some(faces)
+        }).flatten()
+    }
+
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| Tree::new(&self.vertices, &self.triangles))
     }
@@ -110,6 +145,7 @@ impl CollisionWorld {
             radius,
             paint: Paint::default(),
             tree: OnceLock::new(),
+            blocks: OnceLock::new(),
         }));
         Some(self.shapes.len() - 1)
     }
@@ -146,7 +182,9 @@ impl CollisionWorld {
     pub fn place(&mut self, shape: usize, position: [f32; 3], rotation: [[f32; 3]; 3], scale: f32) -> u32 {
         let Some(source) = self.shapes.get(shape) else { return u32::MAX };
         let scale = if scale.abs() < 1e-4 { 1.0 } else { scale };
-        let radius = source.radius * scale.abs();
+        // La racine puis la mise à l'échelle peuvent arrondir le rayon vers
+        // le bas. Garder les coins dans la sphère, seuls les triangles tranchent.
+        let radius = source.radius * scale.abs() * (1.0 + 2.0 * f32::EPSILON);
         let index = self.bodies.len() as u32;
         self.revision += 1;
         self.bodies.push(Body { shape, position, rotation, scale, radius, absent: false });
@@ -220,6 +258,7 @@ impl CollisionWorld {
     pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
         let mut position = feet;
         let mut contact = Contact::default();
+        let mut vertical = true;
         if self.bodies.is_empty() {
             return Contact { position, ..contact };
         }
@@ -233,8 +272,10 @@ impl CollisionWorld {
             let mut touched = false;
             self.for_each_nearby(position, reach, |shape, body| {
                 let (a, b) = capsule_core(position, radius, height);
-                if let Some((normal, depth)) = penetration(shape, body, a, b, radius) {
+                if let Some((normal, depth)) = penetration::<false>(shape, body, a, b, radius) {
                     touched = true;
+                    // Une paroi à peine penchée pousse aussi un peu vers le bas.
+                    contact.ceiling |= normal[2] < -WALKABLE_NORMAL_Z;
                     if normal[2] > WALKABLE_NORMAL_Z {
                         contact.grounded = true;
                         // Sur une surface praticable, on ressort **à la verticale** au lieu de
@@ -252,6 +293,7 @@ impl CollisionWorld {
                             lift = rise;
                         }
                     } else {
+                        vertical = false;
                         for k in 0..3 {
                             push[k] += normal[k] * depth;
                         }
@@ -260,6 +302,16 @@ impl CollisionWorld {
             });
             if !touched {
                 break;
+            }
+            // Sur une arête, la normale change dès que les pieds remontent.
+            // Garder la distance horizontale au point qui les touche et retrouver
+            // la sphère par Pythagore. Les passes suivantes accompagnent le
+            // glissement du contact sur une pente. Garder la projection ordinaire
+            // si un mur ou un plafond a aussi déplacé le personnage.
+            if vertical && lift > deepest {
+                let z = (radius - deepest) * (deepest / lift);
+                let delta = deepest * (2. * radius - deepest);
+                lift = delta / ((z * z + delta).sqrt() + z);
             }
             push[2] += lift;
             for k in 0..3 {
@@ -282,9 +334,76 @@ impl CollisionWorld {
     /// renvoyé seul : c'est le solveur d'impulsions qui décide quoi en faire, car un rebond dépend
     /// de la vitesse au point de contact, que ce module ne connaît pas.
     pub fn sphere_contact(&self, at: [f32; 3], radius: f32) -> Option<([f32; 3], f32)> {
+        self.vertical_contact::<false>(at, radius, 0.)
+    }
+
+    const SUPPORT_EPSILON: f32 = 1.0 / 32.0;
+
+    /// Le terrain est à portée, mais une arête peut encore barrer la descente.
+    /// Vérifier la portion de capsule ajoutée entre les deux hauteurs du pied.
+    pub(super) fn land_support(&self, [x, y, z]: [f32; 3], floor: f32, radius: f32) -> Option<f32> {
+        let start = [x, y, floor + radius];
+        let Some(hit) = self.vertical_contact::<false>(start, radius, z - floor) else {
+            return Some(floor);
+        };
+        // Au ras d'un mur, le dégagement précédent peut être inférieur
+        // au pas des coordonnées. Ne pas faire perdre le sol pour cet arrondi.
+        if hit.1 <= Self::SUPPORT_EPSILON {
+            return Some(floor);
+        }
+        self.confirm_support([x, y, floor], radius, hit).filter(|&h| h >= floor)
+    }
+
+    /// En descente, seule la sphère au pied de la capsule cherche un appui.
+    /// La sonder un peu sous la hauteur trouvée confirme le contact et écarte
+    /// les bords qui la repousseraient sur le côté ou la laisseraient en l'air.
+    pub(super) fn support(&self, [x, y, bottom]: [f32; 3], radius: f32) -> Option<f32> {
+        let hit = self.vertical_contact::<true>([x, y, bottom + radius], radius, 0.)?;
+        self.confirm_support([x, y, bottom], radius, hit)
+    }
+
+    fn confirm_support(
+        &self, [x, y, bottom]: [f32; 3], radius: f32, (normal, depth): ([f32; 3], f32),
+    ) -> Option<f32> {
+        let check = Self::SUPPORT_EPSILON;
+        // Au bord d'une marche, la normale tourne pendant la remontée.
+        // Retrouver la sphère au point de contact par Pythagore. La hauteur
+        // proposée doit encore être confirmée par un appui praticable.
+        let edge = |up: f32, depth: f32| {
+            let z = (radius - depth) * up;
+            let delta = depth * (2. * radius - depth);
+            let above = (z * z + delta).sqrt();
+            (up > 0. && above > WALKABLE_NORMAL_Z * radius).then(|| delta / (above + z))
+        };
+        let contact = |z| self.sphere_contact([x, y, z + radius - check], radius);
+        let mut z = bottom + if normal[2] > WALKABLE_NORMAL_Z {
+            depth / normal[2]
+        } else {
+            edge(normal[2], depth)?
+        };
+        for pass in 1..RESOLVE_PASSES {
+            let mut probe = contact(z);
+            if pass == 1 && probe.is_none() && normal[2] > WALKABLE_NORMAL_Z && normal[2] < 1. {
+                // La projection sur le plan tangent a dépassé l'arête.
+                z = bottom + edge(normal[2], depth)?;
+                probe = contact(z);
+            }
+            let (normal, depth) = probe?;
+            if normal[2] > WALKABLE_NORMAL_Z && depth <= 2. * check * normal[2] {
+                return Some(z + (depth / normal[2] - check));
+            }
+            z += edge(normal[2], depth)? - check;
+        }
+        None
+    }
+
+    fn vertical_contact<const SUPPORT: bool>(
+        &self, at: [f32; 3], radius: f32, rise: f32,
+    ) -> Option<([f32; 3], f32)> {
+        let top = [at[0], at[1], at[2] + rise];
         let mut best: Option<([f32; 3], f32)> = None;
-        self.for_each_nearby(at, radius, |shape, body| {
-            if let Some((normal, depth)) = penetration(shape, body, at, at, radius) {
+        self.for_each_nearby(at, radius + rise, |shape, body| {
+            if let Some((normal, depth)) = penetration::<SUPPORT>(shape, body, at, top, radius) {
                 if best.is_none_or(|(_, d)| depth > d) {
                     best = Some((normal, depth));
                 }
@@ -426,6 +545,8 @@ pub struct Contact {
     pub position: [f32; 3],
     /// `true` si le personnage repose sur une surface assez plate pour s'y tenir.
     pub grounded: bool,
+    /// Une surface assez horizontale a rencontré la capsule par le haut.
+    pub ceiling: bool,
 }
 
 /// Le triangle touché n'est pas dégénéré. Une coque se tire des deux côtés,
@@ -487,7 +608,7 @@ fn cell_range(at: [f32; 3], radius: f32) -> ((i32, i32), (i32, i32)) {
 /// Quand plusieurs triangles touchent la capsule — un coin de mur, une arête — c'est le plus
 /// profond qui gagne. Sommer les dégagements les ferait se cumuler et éjecterait le personnage ;
 /// la boucle de `resolve` s'occupe des autres à la passe suivante.
-fn penetration(
+fn penetration<const SUPPORT: bool>(
     shape: &Shape,
     body: &Body,
     a: [f32; 3],
@@ -516,7 +637,7 @@ fn penetration(
     let low: [f32; 3] = std::array::from_fn(|i| la[i].min(lb[i]) - local_radius);
     let high: [f32; 3] = std::array::from_fn(|i| la[i].max(lb[i]) + local_radius);
     let mut best: Option<([f32; 3], f32)> = None;
-    for tri in &shape.triangles {
+    for tri in shape.near_faces(low, high) {
         let p = [
             shape.vertices[tri[0] as usize],
             shape.vertices[tri[1] as usize],
@@ -526,6 +647,11 @@ fn penetration(
             continue;
         }
         let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
+        // Une paroi de la même coque peut toucher davantage la sonde
+        // que le sol. Comparer les appuis seuls, dans le repère du monde.
+        if SUPPORT && dot(body.rotation[2], normal) <= WALKABLE_NORMAL_Z {
+            continue;
+        }
         if best.is_none_or(|(_, d)| depth > d) {
             best = Some((normal, depth));
         }
@@ -769,6 +895,63 @@ mod tests {
         world
     }
 
+    #[test]
+    fn whole_and_partial_blocks_are_built_on_first_contact() {
+        let v = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        for n in [1, 15, 16, 17] {
+            let mut world = CollisionWorld::default();
+            let id = world.add_shape(&v, &vec![[0, 1, 2]; n]).unwrap();
+            let shape = &world.shapes[id];
+            assert!(shape.blocks.get().is_none());
+            assert_eq!(shape.near_faces([2.; 3], [3.; 3]).count(), 0);
+            assert_eq!(shape.blocks.get().unwrap().len(), n.div_ceil(16));
+            assert_eq!(shape.near_faces([0.; 3], [0.; 3]).count(), n);
+        }
+    }
+
+    #[test]
+    fn contact_keeps_the_last_face_and_both_sides_of_a_joint() {
+        let mut world = CollisionWorld::default();
+        let mut points = Vec::new();
+        let mut faces = Vec::new();
+        for n in 0..97 {
+            let x = n as f32 * 128.;
+            let a = points.len() as u32;
+            points.extend([[x, -64., 0.], [x, 64., 0.], [x + 128., 0., 0.]]);
+            faces.push([a, a + 1, a + 2]);
+        }
+        let id = world.add_shape(&points, &faces).unwrap();
+        let shape = &world.shapes[id];
+        let x = 96. * 128.;
+        let seam = [x, 0., 0.];
+        let group: Vec<_> = shape.near_faces(seam, seam).copied().collect();
+        assert!(group.len() < faces.len());
+        assert!(faces.ends_with(&group));
+        assert!(group.ends_with(&faces[95..]));
+        world.place(id, [-x, 0., 0.], IDENTITY, 1.);
+        let (_, depth) = world.sphere_contact([32., 0., 5.], 8.).unwrap();
+        assert_eq!(depth, 3.);
+    }
+
+    #[test]
+    fn equal_contacts_keep_the_first_normal_even_across_blocks() {
+        let v = [
+            [1., -4., -4.], [1., 4., -4.], [1., 0., 4.],
+            [-4., 1., -4.], [4., 1., -4.], [0., 1., 4.], [80.; 3],
+        ];
+        let hit = |a, b| {
+            let mut t = vec![[6; 3]; 65];
+            t[15] = a;
+            t[64] = b;
+            let world = world_with((v.to_vec(), t), [0.; 3]);
+            world.sphere_contact([0.; 3], 2.)
+        };
+        let (x, y) = ([0, 1, 2], [3, 4, 5]);
+        assert_eq!(hit(x, y), Some(([-1., 0., 0.], 1.)));
+        assert_eq!(hit(y, x), Some(([0., -1., 0.], 1.)));
+        assert_eq!(hit([6; 3], y), Some(([0., -1., 0.], 1.)));
+    }
+
     /// Un mur posé à x = 500, tourné et grossi : le rayon le rencontre là où il est dans le monde,
     /// et pas derrière lui.
     #[test]
@@ -852,6 +1035,27 @@ mod tests {
 
     /// Une coque vide — la végétation du jeu — ne doit pas même occuper une place.
     #[test]
+    fn the_bounding_sphere_keeps_the_corners_of_a_square_wall() {
+        let wall = [[0., -32., -32.], [0., 32., -32.], [0., 32., 32.], [0., -32., 32.]];
+        let dir = [1., 0., 0.];
+        for scale in [0.5, 1., 2.] {
+            let mut world = CollisionWorld::default();
+            let shape = world.add_shape(&wall, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+            let body = world.place(shape, [128., 0., 0.], IDENTITY, scale);
+            let edge = 32. * scale;
+            for y in [-edge, edge] {
+                for z in [-edge, edge] {
+                    let from = [0., y, z];
+                    assert_eq!(world.ray_body(body, from, dir, 128.), Some(128.));
+                    assert_eq!(world.ray(from, dir, 128.), Some(128.));
+                    assert_eq!(world.ray(from, dir, 128f32.next_down()), None);
+                    assert_eq!(world.ray([0., y, z * 1.01], dir, 128.), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn vegetation_registers_no_shape() {
         let mut world = CollisionWorld::default();
         assert!(world.add_shape(&[], &[]).is_none());
@@ -871,6 +1075,18 @@ mod tests {
             contact.position[2]
         );
         assert!(contact.position[0].abs() < 0.01, "sans dérive latérale");
+    }
+
+    #[test]
+    fn resting_on_the_lip_of_a_step_does_not_bounce() {
+        let world = world_with(floor(400., 0.), [0.; 3]);
+        // Le pied repose sur l'arête à onze unités du bord.
+        let z = (RADIUS * RADIUS - 11. * 11.).sqrt() - RADIUS;
+        let contact = world.resolve([211., 13., z - 4.], RADIUS, HEIGHT);
+        assert!(contact.grounded);
+        assert_eq!(contact.position[..2], [211., 13.]);
+        assert!((contact.position[2] - z).abs() < 0.001, "{contact:?}");
+        assert!(world.resolve([211., 13., contact.position[2] - 0.0625], RADIUS, HEIGHT).grounded);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::formats::esm::{EsmContents, ITEM_KINDS, ItemKind, Note, challenges::{
 use super::character::{Character, SKILLS, SPECIAL};
 use super::script::{PlayerState, QuestState, alignment, standing_in, standing_title, xp_for};
 use super::tile::draw::HotSpot;
-use super::tile::{Placement, TileId, Tiles, Value};
+use super::tile::{Button, Placement, TileId, Tiles, Value};
 use crate::render::ui::Rect;
 
 pub mod maps;
@@ -371,6 +371,7 @@ pub struct DataView<'a> {
     /// La page « Général » de « Stats » montre les réputations.
     pub reputation: bool,
     pub trials: bool,
+    pub hovering_item: bool,
     /// Le jour, le mois compté depuis zéro, l'année, et l'heure.
     pub moment: ([i32; 3], f32),
 }
@@ -438,11 +439,14 @@ pub struct Shown {
 ///
 /// Ses trois menus sont mis en page dans un écran de 1024 × 768 (`_pipboy_width` et
 /// `_pipboy_height` dans `globals.xml`), celui de l'appareil au bras du personnage. Sans le
-/// modèle 3D du Pip-Boy, on pose cet écran à plat, à la hauteur du nôtre — 960 / 768, soit
-/// 1,25 — et centré : les côtés d'un écran large restent noirs.
+/// modèle 3D du Pip-Boy, on centre cet écran à plat, à la hauteur du nôtre, ou
+/// à sa largeur si la fenêtre est étroite.
 pub fn placement(width: f32, height: f32) -> Placement {
-    let scale = height / 768.0;
-    Placement { origin: [(width - 1024.0 * scale) / 2.0, 0.0], scale, alpha: 1.0 }
+    // Les raccourcis des soins dépassent un peu du cadre à droite, notamment
+    // « (Triangle) ». Garder huit unités de chaque côté quel que soit le périphérique.
+    let scale = (height / 768.0).min(width / 1040.0);
+    let origin = [(width - 1024.0 * scale) / 2.0, (height - 768.0 * scale) / 2.0];
+    Placement { origin, scale, alpha: 1.0 }
 }
 
 /// Les trois pages, une fois chargées.
@@ -498,7 +502,7 @@ impl PipboyScreens {
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             1 => match self.items.as_mut() {
-                Some(page) => (page.root, page.update(tiles, view, esm, character, carried)),
+                Some(page) => (page.root, page.update(tiles, view, esm, character, carried, data.hovering_item)),
                 None => return Shown { root: usize::MAX, row: 0, rows: 0 },
             },
             _ => match self.data.as_mut() {
@@ -617,6 +621,10 @@ impl List {
     /// Montre `rows`, la ligne `selected` mise en évidence. Rend la sélection ramenée dans la
     /// liste.
     pub(super) fn fill(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize) -> usize {
+        self.select(tiles, rows, selected, false)
+    }
+
+    pub(super) fn select(&mut self, tiles: &mut Tiles, rows: &[Row], selected: usize, hovering: bool) -> usize {
         if self.shown != rows {
             for item in self.items.drain(..) {
                 tiles.remove(item);
@@ -680,7 +688,15 @@ impl List {
         let delta = tiles.num(self.container, "_scroll_delta").max(1.0);
         let (top, height, shift) = rows.get(selected).copied().unwrap_or((0.0, 0.0, 0.0));
         // Le défilement minimal qui garde la ligne choisie entière à l'écran.
-        let steps = ((top + height + shift - view) / delta).ceil().max(0.0);
+        let mut steps = ((top + height + shift - view) / delta).ceil().max(0.0);
+        // Un survol ne doit pas faire défiler la ligne sous la souris, même à moitié visible.
+        if hovering && let Some(bar) = self.scrollbar {
+            let previous = tiles.num(bar, "_current_value");
+            let y = top - previous * delta;
+            if y < view && y + height > 0.0 {
+                steps = previous;
+            }
+        }
         let offset = steps * delta;
         let visible = rows.iter().filter(|(t, h, _)| *t - offset >= 0.0 && *t + *h - offset <= view).count();
 
@@ -810,16 +826,15 @@ const BODY: [(&str, &str); 7] = [
 impl StatsPage {
     fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("stats_menu.xml")?;
-        // Le modèle montre le libellé PC seul. Dans le jeu français, les
-        // raccourcis des soins ne fournissent que la parenthèse fermante.
-        for button in ["stats_stimpak_button", "stats_drbag_button", "stats_radaway_button", "stats_radx_button"] {
-            if let Some(tile) = tiles.find(root, button)
-                && let crate::game::tile::Value::Str(label) = tiles.get(tile, "_PCButtonText")
-                && label.ends_with(')') && !label.contains('(')
-            {
-                tiles.set(tile, "_PCButtonText", format!("({label}"));
-            }
+        // Les deux remèdes de chaque ligne sont sur X et Y, quel que soit
+        // le nom de la touche équivalente du clavier.
+        for (name, key) in [
+            ("stats_stimpak_button", Button::X), ("stats_drbag_button", Button::Y),
+            ("stats_radaway_button", Button::X), ("stats_radx_button", Button::Y),
+        ] {
+            let _ = tiles.button(root, name, key);
         }
+        let _ = tiles.button(root, "stats_genrep_button", Button::X);
         let template = "stats_list_template";
         Some(Self {
             root,
@@ -1081,11 +1096,14 @@ impl ItemsPage {
             tabs: Tabline::find(tiles, root, "im_tabline"),
             info: tiles.find(root, "im_iteminforect"),
             icon: tiles.find(root, "im_itemicon"),
-            repair: tiles.find(root, "im_repairbutton"),
+            repair: tiles.button(root, "im_repairbutton", Button::X),
         })
     }
 
-    fn update(&mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, character: &Character, carried: Option<&Carried>) -> usize {
+    fn update(
+        &mut self, tiles: &mut Tiles, view: View, esm: &EsmContents, character: &Character,
+        carried: Option<&Carried>, hovering: bool,
+    ) -> usize {
         let root = self.root;
         let kind = ITEM_KINDS[view.sub.min(ITEM_KINDS.len() - 1)];
 
@@ -1106,7 +1124,7 @@ impl ItemsPage {
             .iter()
             .map(line_row)
             .collect();
-        let selected = self.list.as_mut().map_or(0, |list| list.fill(tiles, &rows, view.row));
+        let selected = self.list.as_mut().map_or(0, |list| list.select(tiles, &rows, view.row, hovering));
 
         // La petite case pleine devant ce qu'on a en main ou sur soi (`IM_Template_ItemMarker`) : le
         // gabarit la crée cachée, et c'est au code de l'allumer.
@@ -1186,7 +1204,8 @@ impl DataPage {
             objectives,
             trials: List::find(tiles, root, "mm_challengelist", "MM_ListTemplate"),
             shared: ["mm_noteslist", "mm_challengelist"].map(|name| tiles.find(root, name)),
-            swap: tiles.find(root, "mm_buttony"),
+            // Le nom vient du XML. Le moteur bascule les défis par R, donc X.
+            swap: tiles.button(root, "mm_buttony", Button::X),
             data: tiles.find(root, "mm_datarect"),
             text: tiles.find(root, "mm_datatext"),
             image: tiles.find(root, "mm_dataimage"),
@@ -1261,7 +1280,7 @@ impl DataPage {
         }
 
         if let Some(label) = tiles.find(root, "mm_headline_locationinfo") {
-            let name = chart.map_or("", |c| c.heading(view.row));
+            let name = chart.map_or("", |c| c.caption(view.row, esm));
             // Le cartouche du lieu et la date sont tous deux alignés à droite. Avec certaines
             // polices, la date commence avant la fin prévue pour le lieu.
             if let (Some(title), Some(date)) = (
@@ -1477,6 +1496,35 @@ fn weight(w: f32) -> String {
 mod tests {
     use super::*;
     use crate::formats::esm::{Item, Quest, QuestLogEntry, QuestObjective, QuestStage};
+
+    #[test]
+    fn hovering_over_a_visible_row_keeps_it_under_the_pointer() {
+        let mut library = crate::game::tile::Library::default();
+        library.add_file("list.xml", br#"<menu name="Test">
+            <rect name="list"><height>468</height><_scroll_delta>26</_scroll_delta>
+                <rect name="lb_scrollbar"><_current_value>0</_current_value></rect>
+            </rect>
+            <template name="slot"><hotrect name="item"><_verticalspacing>20</_verticalspacing></hotrect></template>
+        </menu>"#);
+        let mut tiles = Tiles::new(library);
+        let root = tiles.load_menu("list.xml").unwrap();
+        let mut list = List::new(&tiles, tiles.find(root, "list").unwrap(), "slot");
+        let bar = list.scrollbar.unwrap();
+        let rows: Vec<_> = (0..12).map(|i| Row::new(i.to_string())).collect();
+        list.fill(&mut tiles, &rows, 11);
+        let scroll = tiles.num(bar, "_current_value");
+        assert!(scroll > 0.);
+        // Après la douzième, la cinquième est entière et la quatrième dépasse en haut.
+        for row in [4, 3] {
+            list.select(&mut tiles, &rows, row, true);
+            assert_eq!(tiles.num(bar, "_current_value"), scroll);
+        }
+        // Après le transfert du dernier exemplaire, son successeur prend sa place.
+        list.select(&mut tiles, &rows[..11], 3, true);
+        assert_eq!(tiles.num(bar, "_current_value"), scroll);
+        list.select(&mut tiles, &rows[..11], 0, false);
+        assert_eq!(tiles.num(bar, "_current_value"), 0.);
+    }
 
     #[test]
     fn pipboy_hits_follow_the_drawn_clip() {
@@ -1895,6 +1943,19 @@ mod tests {
         assert_eq!(sub_tab_count(2), 5);
         assert!(View { tab: 2, sub: 4, row: 0 }.radio());
         assert!(!View { tab: 1, sub: 4, row: 0 }.radio());
+    }
+
+    #[test]
+    fn narrow_screens_leave_room_for_the_last_pipboy_shortcut() {
+        for width in [1200., 1280.] {
+            let at = placement(width, 960.);
+            let [x, y] = at.origin;
+            assert!(x >= 0. && y >= 0.);
+            // La dernière parenthèse de « (Triangle) » finit à 1028 dans le menu.
+            assert!(x + 1028. * at.scale <= width);
+            assert!((x + 512. * at.scale - width / 2.).abs() < 0.001);
+            assert!((y + 384. * at.scale - 480.).abs() < 0.001);
+        }
     }
 
     /// L'écran de 1024 × 768 du Pip-Boy est mis à la hauteur du nôtre et centré.

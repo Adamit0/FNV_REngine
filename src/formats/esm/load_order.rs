@@ -93,12 +93,19 @@ impl LoadOrder {
 
     fn add(&mut self, data: &Path, name: &str, depth: usize, seen: &mut HashSet<String>) {
         const DEPTH: usize = 8;
+        let path = data.join(name);
+        // « --esm ./HonestHearts.esm » désigne le même plugin que son nom seul.
+        // Garder le chemin pour l'ouverture et le nom pour le rang, les voix et les visages.
+        let name = if depth == 0 && path.parent() == Some(data) {
+            path.file_name().and_then(|n| n.to_str()).unwrap_or(name)
+        } else {
+            name
+        };
         // Marquer le plugin dès la descente. Si deux maîtres se citent en
         // rond, aucun des deux ne figure encore dans la liste à cet instant.
         if depth > DEPTH || !seen.insert(name.to_ascii_lowercase()) {
             return;
         }
-        let path = data.join(name);
         // Le plugin demandé reste dans la liste même illisible : c'est à la lecture d'en faire une
         // erreur, avec son vrai motif.
         let masters = masters_of(&path).unwrap_or_default();
@@ -123,7 +130,7 @@ impl LoadOrder {
                 last.max(DLC.len() as u8) + 1
             }
         };
-        self.plugins.push(Plugin { path, name: name.to_string(), rank });
+        self.plugins.push(Plugin { name: name.to_string(), path, rank });
     }
 
     /// Un seul fichier, sans maître ni DLC : ses FormID restent ceux qu'il écrit.
