@@ -351,6 +351,36 @@ fn sort_groups<T>(groups: &mut [T], parts: impl Fn(&T) -> (u16, Layer, BlendMode
 }
 
 #[test]
+fn short_shadow_boxes_are_reserved_for_grass_and_still_scenery() {
+    let Some(gpu) = Gpu::take() else { return };
+    let device = &gpu.device;
+    let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+    }));
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
+    let texture = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[] });
+    let mut group = DrawGroup::blank(part(), part(), 3, 3, Arc::new(texture), BlendMode::Opaque, Layer::Solid, 0);
+    assert!(group.trim_near_shadows(0, false));
+    assert!(!group.trim_near_shadows(1, false));
+    assert!(!group.trim_near_shadows(0, true));
+    group.mobile.push(0);
+    assert!(!group.trim_near_shadows(0, false));
+    group.mobile.clear();
+    group.cast = Some(1);
+    assert!(!group.trim_near_shadows(0, false));
+    group.cast = None;
+    for flags in [skin::SKIN, shaders::MATERIAL_SWAY] {
+        group.instances[0].flags = flags;
+        assert!(!group.trim_near_shadows(0, false));
+    }
+    group.grass = true;
+    assert!(group.trim_near_shadows(0, false));
+    group.grass = false;
+    group.instances.clear();
+    assert!(!group.trim_near_shadows(0, false));
+}
+
+#[test]
 fn shared_textures_sort_by_first_use_in_each_place_regardless_of_address() {
     for [a, b] in [[100, 500], [500, 100]] {
         let mut groups = [
@@ -789,6 +819,15 @@ impl DrawGroup {
     /// lumière y couchait de longues traînées noires venues de nulle part.
     fn casts_shadow(&self) -> bool {
         matches!(self.layer, Layer::Solid | Layer::Cutout) && !self.unlit && self.fine.is_none()
+    }
+
+    /// En plein air, le décor fixe peut partager les limites de l’herbe dans
+    /// le plan du soleil. Conserver toute la profondeur vers l’astre, même pour
+    /// les objets hors champ. Les vues séparées gardent leurs propres cartes.
+    fn trim_near_shadows(&self, here: u16, apart: bool) -> bool {
+        self.grass || (here == 0 && !apart && self.cast.is_none() && self.mobile.is_empty()
+            && self.animation.is_empty() && self.particles.is_none() && self.fabric.is_none()
+            && self.instances.first().is_some_and(|i| i.flags & (shaders::MATERIAL_SWAY | skin::SKIN) == 0))
     }
 
     /// Ce lot est-il celui qui projette à cette distance ?
@@ -4049,7 +4088,7 @@ impl Renderer {
                 continue;
             };
             let slices = match &grass_shadow {
-                Some(slices) if group.grass => slices,
+                Some(slices) if group.trim_near_shadows(here, self.shadows.apart) => slices,
                 _ => &frame.cascades.slices,
             };
             for list in &mut self.shadow_scratch {
