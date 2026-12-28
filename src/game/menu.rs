@@ -247,6 +247,8 @@ pub struct Menu {
     pub barter: Option<super::barter::Barter>,
     pub bench: Option<super::craft::Bench>,
     pub mending: Option<super::mend::Mending>,
+    /// Une réparation a déjà consommé la pièce ou les capsules de cette image.
+    pub(crate) repair_pending: bool,
     /// Combien le joueur en jette, quand la question est posée.
     pub dropping: Option<super::container::Dropping>,
     /// La roue des ordres, ouverte sur un compagnon.
@@ -319,6 +321,7 @@ impl Menu {
             barter: None,
             bench: None,
             mending: None,
+            repair_pending: false,
             dropping: None,
             wheel: None,
             rest: None,
@@ -734,6 +737,7 @@ impl Menu {
                 }
                 if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, Placement::default());
+                    self.repair_pending = false;
                     return;
                 }
                 if let (Some(bench), Some(panel), Some(data)) = (&self.bench, &mut interface.bench, carried) {
@@ -900,6 +904,7 @@ impl Menu {
                 if let (Some(mending), Some(panel), Some(data)) = (&self.mending, &mut interface.mending, carried) {
                     let placement = pipboy::placement(width, height);
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, mending, placement);
+                    self.repair_pending = false;
                     return;
                 }
                 if let (Some(dropping), Some(panel)) = (&self.dropping, &interface.container) {
