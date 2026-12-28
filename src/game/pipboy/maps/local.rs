@@ -138,6 +138,7 @@ pub fn survey(
         center: overview.then_some([0.5, 0.5]),
         dragging: false,
         pointed: None,
+        goal: None,
     };
     let mut floor = vec![0u8; N * N];
     for mesh in meshes {

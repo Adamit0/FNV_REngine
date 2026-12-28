@@ -347,6 +347,18 @@ impl Input {
         }
         None
     }
+
+    pub(super) fn step_on_map(&mut self, sample: Sample, pad: Gamepad, dt: f32) -> Frame {
+        let focus = self.context == Some(Context::Pipboy) && sample.buttons & !self.last & VIEW != 0;
+        let mut frame = self.step(sample, Context::Pipboy, pad, dt);
+        // Un seul geste : ne pas valider le lieu précédent ni déplacer le nouveau cadre.
+        if focus && frame.key != Some(KeyCode::Escape) {
+            self.wait[1] |= frame.pan != [0.; 2];
+            frame.pan = [0.; 2];
+            frame.key = Some(KeyCode::End);
+        }
+        frame
+    }
 }
 
 #[cfg(test)]
@@ -764,6 +776,26 @@ mod tests {
             assert!(!key.is_some_and(|k| app.pipboy_body_key(k)), "LB ne doit pas prendre de remède");
             assert_eq!(app.menu.pipboy_view().sub, pipboy::GENERAL);
         }
+    }
+
+    #[test]
+    fn viewing_a_map_goal_cannot_confirm_the_previous_pin() {
+        let mut input = Input::default();
+        let mut read = |buttons, x| {
+            let sample = Sample { buttons, axes: [0, 0, x, 0, 0, 0] };
+            input.step_on_map(sample, Gamepad::default(), 0.02)
+        };
+        assert_eq!(read(VIEW, 0).key, None);
+        read(0, 0);
+        let focus = read(VIEW | A, 30000);
+        assert_eq!(focus.key, Some(End));
+        assert_eq!(focus.pan, [0.; 2]);
+        assert_eq!(read(VIEW | A, 30000).key, None);
+        assert_eq!(read(0, 30000).pan, [0.; 2]);
+        read(0, 0);
+        assert_eq!(read(VIEW | B, 0).key, Some(Escape));
+        read(0, 0);
+        assert_eq!(read(A, 0).key, Some(Enter));
     }
 
     #[test]

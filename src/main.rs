@@ -5103,7 +5103,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.menu.screen == Screen::Pipboy && !self.console.open
-                    && self.menu.chart.as_ref().is_none_or(|chart| !chart.dragging)
+                    && self.menu.chart.as_ref().is_none_or(|chart| chart.allows_hover(self.cursor != before))
                 {
                     self.pipboy_hover();
                 }

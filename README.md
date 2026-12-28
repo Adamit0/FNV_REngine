@@ -107,6 +107,10 @@ zoomez avec la molette ou **Page précédente / suivante**. Pour l'ouvrir au lan
 utilisez `--play --menu monde` ou `--play --menu locale`. Le nord est en haut des deux cartes
 et la flèche suit la direction du regard.
 
+Sur les deux cartes, appuyez sur **Fin**, **Affichage** (Xbox) ou **Partage / Création**
+(PlayStation) pour parcourir les objectifs de la quête suivie, sans changer de destination ni de zoom.
+Le plan local ne cadre que ceux qui se trouvent dans la zone dessinée.
+
 La **carte locale** montre le relief chargé, les surfaces praticables et les portes qui
 changent de zone. **↑/↓** parcourent ces portes. À l'extérieur, elle couvre la cellule
 du joueur et ses huit voisines. Dans un bâtiment, elle superpose les étages en éclaircissant

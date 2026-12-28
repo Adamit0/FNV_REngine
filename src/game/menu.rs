@@ -571,6 +571,17 @@ impl Menu {
         self.interface.as_ref().is_some_and(|ui| ui.wheel.is_some())
     }
 
+    pub fn next_map_goal(&mut self) -> bool {
+        if self.ask.is_some() || !self.pipboy_view().map()
+            || !self.chart.as_mut().is_some_and(|chart| chart.next_goal())
+        {
+            return false;
+        }
+        // Les icônes du cadre précédent ne sont plus à leur place.
+        self.pipboy_hot.retain(|(_, hit)| !matches!(hit, pipboy::Hit::Place(_)));
+        true
+    }
+
     pub fn has_rest(&self) -> bool {
         self.interface.as_ref().is_some_and(|ui| ui.rest.is_some())
     }

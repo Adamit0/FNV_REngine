@@ -131,6 +131,10 @@ impl App {
 
     /// La touche va à la question posée sur la carte, ou choisit un lieu.
     pub(crate) fn voyage_key(&mut self, code: KeyCode) -> bool {
+        if code == KeyCode::End && self.menu.next_map_goal() {
+            self.audio.play_interface("uipipboyscroll");
+            return true;
+        }
         let Some((_, view)) = self.menu.ask.as_mut() else {
             let confirm = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space);
             return confirm && self.world_loaded && self.menu.chart.is_some() && self.consider_travel();

@@ -101,6 +101,7 @@ impl Discoveries {
             center: None,
             dragging: false,
             pointed: None,
+            goal: None,
         })
     }
 }
@@ -154,6 +155,7 @@ pub struct Chart {
     pub dragging: bool,
     /// Le repère sous la souris ou visé au centre avec le stick droit.
     pub pointed: Option<usize>,
+    goal: Option<usize>,
 }
 
 impl Chart {
@@ -175,6 +177,41 @@ impl Chart {
         }
         let (title, _) = self.focus(row);
         if title.is_empty() { &self.title } else { title }
+    }
+
+    pub(super) fn caption<'a>(&'a self, row: usize, esm: &'a EsmContents) -> &'a str {
+        if self.goal.is_some() && self.pointed.is_none() {
+            esm.text("sCurrentObjective", "Objectif de quête")
+        } else {
+            self.heading(row)
+        }
+    }
+
+    /// Un événement au retour du focus peut répéter la position de la souris.
+    /// Ne pas désigner un lieu qui vient de passer dessous en cadrant un objectif.
+    pub fn allows_hover(&self, moved: bool) -> bool {
+        !self.dragging && (moved || self.goal.is_none())
+    }
+
+    /// Certains objectifs passent par la même porte. Ne la cadrer qu'une fois par tour.
+    pub fn next_goal(&mut self) -> bool {
+        if self.dragging {
+            return false;
+        }
+        let n = self.goals.len();
+        let start = self.goal.take().filter(|&i| i < n && self.center == Some(self.goals[i])).map_or(0, |i| i + 1);
+        let Some(i) = (start..n).chain(0..start).find(|&i| {
+            let at = self.goals[i];
+            // Le plan local est limité au relevé. Sur la carte du monde, des repères
+            // valides peuvent dépasser le fond (voir WorldMap::project).
+            (self.image != local::KEY || at.iter().all(|v| (0.0..=1.0).contains(v)))
+                && (0..2).all(|a| (at[a] * self.size[a] * 4.).is_finite())
+                && !self.goals[..i].contains(&at)
+        }) else { return false };
+        self.follow();
+        self.center = Some(self.goals[i]);
+        self.goal = Some(i);
+        true
     }
 
     fn focus(&self, row: usize) -> (&str, [f32; 2]) {
@@ -215,6 +252,7 @@ impl Chart {
     pub fn follow(&mut self) {
         self.dragging = false;
         self.pointed = None;
+        self.goal = None;
         self.center = None;
     }
 
@@ -227,6 +265,7 @@ impl Chart {
     /// Décaler la carte, au clic maintenu ou au stick droit.
     pub fn pan(&mut self, row: usize, delta: [f32; 2]) {
         if delta.iter().all(|d| d.is_finite()) {
+            self.goal = None;
             let (_, pos) = self.focus(row);
             self.center = Some(std::array::from_fn(|i| {
                 let next = pos[i] - delta[i] / (self.size[i] * self.zoom);
@@ -390,6 +429,37 @@ mod tests {
         assert!(found.known.is_empty() && hidden.contains(&12));
     }
 
+    #[test]
+    fn cycling_goals_keeps_the_zoom_and_never_targets_a_place() {
+        let mut app = crate::App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.menu.go_to(crate::Screen::Pipboy);
+        app.menu.next_pipboy_tab(-1);
+        app.menu.open_sub_tab(1);
+        let mut chart = chart_for_the_stick();
+        let door = chart.places[0].at;
+        let other = [0.8, 0.15];
+        chart.goals = vec![door, other, door];
+        chart.zoom = 2.;
+        chart.pointed = Some(1);
+        app.menu.chart = Some(chart);
+        for at in [door, other, door, other] {
+            assert!(app.voyage_key(crate::KeyCode::End));
+            let chart = app.menu.chart.as_ref().unwrap();
+            assert_eq!(chart.focus(1).1, at);
+            assert!(!chart.allows_hover(false));
+            assert!(chart.allows_hover(true));
+            assert_eq!(chart.zoom, 2.);
+            assert_eq!(chart.chosen(1), None);
+            assert!(!app.consider_travel());
+        }
+        let chart = app.menu.chart.as_mut().unwrap();
+        chart.image = local::KEY.into();
+        chart.goals = vec![[1.5, 0.2]];
+        app.voyage_key(crate::KeyCode::End);
+        assert_eq!(app.menu.chart.as_ref().unwrap().focus(1).1, other);
+    }
+
     fn chart_for_the_stick() -> Chart {
         Chart {
             title: "Carte".into(),
@@ -406,6 +476,7 @@ mod tests {
             center: None,
             dragging: false,
             pointed: None,
+            goal: None,
         }
     }
 
@@ -465,6 +536,7 @@ mod tests {
             center: None,
             dragging: true,
             pointed: None,
+            goal: None,
         };
         assert_eq!(chart.chosen(1), Some(("A", 7)));
         chart.drag(1, [200., -100.]);

@@ -1261,7 +1261,7 @@ impl DataPage {
         }
 
         if let Some(label) = tiles.find(root, "mm_headline_locationinfo") {
-            let name = chart.map_or("", |c| c.heading(view.row));
+            let name = chart.map_or("", |c| c.caption(view.row, esm));
             // Le cartouche du lieu et la date sont tous deux alignés à droite. Avec certaines
             // polices, la date commence avant la fin prévue pour le lieu.
             if let (Some(title), Some(date)) = (

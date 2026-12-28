@@ -219,7 +219,11 @@ impl App {
         self.menu.options.pad_name = Some(name);
         let context = self.pad_context();
         let settings = self.menu.options.controls.current;
-        let mut frame = self.pad.input.step(sample, context, settings.pad, dt);
+        let mut frame = if context == Context::Pipboy && self.menu.chart.is_some() && self.menu.ask.is_none() {
+            self.pad.input.step_on_map(sample, settings.pad, dt)
+        } else {
+            self.pad.input.step(sample, context, settings.pad, dt)
+        };
         let vigor = context == Context::Creation && self.menu.screen == Screen::Playing
             && self.vigor.is_some() && self.mirror.is_none() && self.levelup.is_none() && self.choice.is_none();
         frame.key = frame.key.or(self.pad.input.vigor_page(vigor, sample));
