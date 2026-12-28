@@ -155,35 +155,50 @@ fn walk(nodes: &[Node], origin: V3, direction: V3, mut range: f32, mut visit: im
     let inverse = direction.map(|d| 1.0 / if d.abs() < 1e-9 { 1e-9f32.copysign(d) } else { d });
     let mut stack = [(0u32, 0.0f32); 64];
     let mut depth = 0;
-    if let Some(root) = nodes.first() && let Some(t) = root.bounds.entry(origin, inverse, range) {
-        stack[0] = (0, t);
-        depth = 1;
+    if nodes.first().and_then(|n| n.bounds.entry(origin, inverse, range)).is_none() {
+        return;
     }
-    while depth > 0 {
-        depth -= 1;
-        let (at, entry) = stack[depth];
-        if entry > range {
-            continue;
-        }
+    // Descendre d'abord dans l'enfant le plus proche. Seul l'autre attend.
+    // Les partages médians de l'arbre imposent au plus 32 frères sur une branche.
+    let mut at = 0u32;
+    loop {
         let node = &nodes[at as usize];
         if node.count > 0 {
             range = visit(node.link as usize..(node.link + node.count) as usize, range);
             if range <= 0.0 {
                 return;
             }
-            continue;
-        }
-        let children = [at + 1, node.link];
-        let entries = children.map(|c| nodes[c as usize].bounds.entry(origin, inverse, range));
-        let order = match entries {
-            [Some(a), Some(b)] if a <= b => [1, 0],
-            _ => [0, 1],
-        };
-        for i in order {
-            if let Some(t) = entries[i] && depth < stack.len() {
-                stack[depth] = (children[i], t);
-                depth += 1;
+        } else {
+            let (left, right) = (at + 1, node.link);
+            let entry = |i: u32| nodes[i as usize].bounds.entry(origin, inverse, range);
+            let next = match (entry(left), entry(right)) {
+                (Some(a), Some(b)) => {
+                    let (first, later) = if a <= b { (left, (right, b)) } else { (right, (left, a)) };
+                    stack[depth] = later;
+                    depth += 1;
+                    Some(first)
+                }
+                (Some(_), None) => Some(left),
+                (None, Some(_)) => Some(right),
+                (None, None) => None,
+            };
+            if let Some(first) = next {
+                at = first;
+                continue;
             }
+        }
+        // Une feuille plus proche a pu raccourcir la portée entre-temps.
+        loop {
+            if depth == 0 {
+                return;
+            }
+            depth -= 1;
+            let (next, entry) = stack[depth];
+            if entry > range {
+                continue;
+            }
+            at = next;
+            break;
         }
     }
 }
@@ -475,6 +490,24 @@ mod tests {
     use super::*;
     use crate::formats::esm::{CELL_SIZE, LAND_GRID};
     use crate::game::collision::CollisionWorld;
+
+    #[test]
+    fn walk_keeps_equal_entries_and_skips_a_sibling_now_out_of_reach() {
+        let node = |x, link, count| Node { bounds: Bounds { low: [x, -1.0, -1.0], high: [8.0, 1.0, 1.0] }, link, count };
+        let nodes = [
+            node(1.0, 4, 0),
+            node(1.0, 3, 0),
+            node(2.0, 0, 1),
+            node(1.0, 1, 1),
+            node(1.0, 2, 1),
+        ];
+        let mut order = Vec::new();
+        walk(&nodes, [0.0; 3], [1.0, 0.0, 0.0], 8.0, |leaf, range| {
+            order.push((leaf.start, range));
+            1.0
+        });
+        assert_eq!(order, [(1, 8.0), (2, 1.0)]);
+    }
 
     /// Une suite pseudo-aléatoire, la même à chaque passage.
     fn dice(seed: &mut u32) -> f32 {
