@@ -198,7 +198,13 @@ impl Effect {
     }
 
     pub fn adjust(self, effects: &mut Effects, direction: Option<i32>) {
-        let n = step(self.steps(), self.number(*effects), direction);
+        let steps = self.steps();
+        let mut n = step(steps, self.number(*effects), direction);
+        // Valider au maximum reprend au premier cran. Pour les ombres, ce serait les éteindre d'une
+        // simple validation, sans que rien ne prévienne : seule la flèche de gauche le fait.
+        if self == Shadows && direction.is_none() && n == 0 {
+            n = steps[1];
+        }
         self.set(effects, n);
     }
 
@@ -318,7 +324,7 @@ mod tests {
                 assert_eq!(d, if arrows == 0 { before } else { next });
             }
             effect.adjust(&mut d.effects, None);
-            assert_eq!(effect.number(d.effects), steps[0]);
+            assert_eq!(effect.number(d.effects), if effect == Shadows { 512 } else { steps[0] });
         }
     }
 

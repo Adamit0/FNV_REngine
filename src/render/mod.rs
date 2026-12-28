@@ -4185,6 +4185,11 @@ impl Renderer {
                         instance.lod_fade = 1.0;
                         if group.grass {
                             self.trail.bend(&mut instance, surface);
+                            // Le jour passe entre les brins dès qu'on quitte le pied de la touffe. La prise
+                            // au vent de sa pointe va de 31 à 191 selon l'espèce : une limite fixe en
+                            // laissait la plupart pleines. Le reste du décor garde 1, jamais dépassé :
+                            // un yucca ploie aussi, mais sa couronne est dense.
+                            instance.lod_fade = f32::from(group.grass_hold) / 255.0 * 0.1;
                         }
                         // Une ombre n'a pas besoin d'être plus fine que sa carte, ni que l'objet à l'écran.
                         let allowed = (surface * slack).max(cascade.texel * coarse::TEXELS);
