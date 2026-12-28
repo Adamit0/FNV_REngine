@@ -3561,6 +3561,7 @@ impl App {
     /// Une porte ou une téléportation réussie quitte le siège, comme un pas.
     /// C'est le décor du lieu d'arrivée qui porte désormais le joueur.
     fn relocate(&mut self, feet: [f32; 3]) {
+        self.cancel_blow();
         self.stand_up();
         self.player.feet = feet;
         self.player.vertical_speed = 0.0;

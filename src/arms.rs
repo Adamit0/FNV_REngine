@@ -402,6 +402,14 @@ impl App {
         Some((camera.position, camera.forward()))
     }
 
+    /// Le lieu d'arrivée ne doit pas recevoir un coup préparé ou lancé au départ.
+    /// Conserver le délai entre deux attaques et un éventuel rechargement.
+    pub(crate) fn cancel_blow(&mut self) {
+        self.unwind();
+        self.trigger.blow = None;
+        self.spent_force();
+    }
+
     /// Un coup est parti, et le suivant attend.
     pub(crate) fn striking(&self) -> bool {
         self.trigger.cooldown > 0.0 || self.trigger.blow.is_some()
@@ -742,6 +750,31 @@ mod tests {
         assert_eq!(along_ray([1., 3., 1.], dir, &bones), Some(&arm));
         assert_eq!(along_ray([66., 1., 1.], dir, &bones), None);
         assert_eq!(along_ray([0.; 3], dir, &[]), None);
+    }
+
+    #[test]
+    fn a_melee_blow_started_before_a_door_cannot_land_on_the_other_side() {
+        let mut app = App::new(crate::Options::default());
+        let mut data = EsmContents::default();
+        data.weapons.insert(1, Weapon { anim_type: 1, ..Default::default() });
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = std::sync::Arc::new(data);
+        app.scene.machine.equip_weapon(1);
+        let door = crate::formats::esm::Teleport { door: 2, position: [4096., 0., 0.], rotation: [0.; 3] };
+
+        app.trigger(true);
+        app.trigger(false);
+        assert!(app.trigger.blow.is_some());
+        let delay = app.trigger.cooldown;
+        app.land_at(door);
+        assert!(app.trigger.blow.is_none());
+        assert_eq!(app.trigger.cooldown, delay);
+
+        app.tick_weapon(delay);
+        app.trigger(true);
+        app.land_at(crate::formats::esm::Teleport { position: [0.; 3], ..door });
+        app.trigger(false);
+        assert!(app.trigger.blow.is_none());
     }
 
     #[test]
