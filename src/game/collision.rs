@@ -233,8 +233,10 @@ impl CollisionWorld {
             let mut touched = false;
             self.for_each_nearby(position, reach, |shape, body| {
                 let (a, b) = capsule_core(position, radius, height);
-                if let Some((normal, depth)) = penetration(shape, body, a, b, radius) {
+                if let Some((normal, depth)) = penetration::<false>(shape, body, a, b, radius) {
                     touched = true;
+                    // Une paroi à peine penchée pousse aussi un peu vers le bas.
+                    contact.ceiling |= normal[2] < -WALKABLE_NORMAL_Z;
                     if normal[2] > WALKABLE_NORMAL_Z {
                         contact.grounded = true;
                         // Sur une surface praticable, on ressort **à la verticale** au lieu de
@@ -282,9 +284,76 @@ impl CollisionWorld {
     /// renvoyé seul : c'est le solveur d'impulsions qui décide quoi en faire, car un rebond dépend
     /// de la vitesse au point de contact, que ce module ne connaît pas.
     pub fn sphere_contact(&self, at: [f32; 3], radius: f32) -> Option<([f32; 3], f32)> {
+        self.vertical_contact::<false>(at, radius, 0.)
+    }
+
+    const SUPPORT_EPSILON: f32 = 1.0 / 32.0;
+
+    /// Le terrain est à portée, mais une arête peut encore barrer la descente.
+    /// Vérifier la portion de capsule ajoutée entre les deux hauteurs du pied.
+    pub(super) fn land_support(&self, [x, y, z]: [f32; 3], floor: f32, radius: f32) -> Option<f32> {
+        let start = [x, y, floor + radius];
+        let Some(hit) = self.vertical_contact::<false>(start, radius, z - floor) else {
+            return Some(floor);
+        };
+        // Au ras d'un mur, le dégagement précédent peut être inférieur
+        // au pas des coordonnées. Ne pas faire perdre le sol pour cet arrondi.
+        if hit.1 <= Self::SUPPORT_EPSILON {
+            return Some(floor);
+        }
+        self.confirm_support([x, y, floor], radius, hit).filter(|&h| h >= floor)
+    }
+
+    /// En descente, seule la sphère au pied de la capsule cherche un appui.
+    /// La sonder un peu sous la hauteur trouvée confirme le contact et écarte
+    /// les bords qui la repousseraient sur le côté ou la laisseraient en l'air.
+    pub(super) fn support(&self, [x, y, bottom]: [f32; 3], radius: f32) -> Option<f32> {
+        let hit = self.vertical_contact::<true>([x, y, bottom + radius], radius, 0.)?;
+        self.confirm_support([x, y, bottom], radius, hit)
+    }
+
+    fn confirm_support(
+        &self, [x, y, bottom]: [f32; 3], radius: f32, (normal, depth): ([f32; 3], f32),
+    ) -> Option<f32> {
+        let check = Self::SUPPORT_EPSILON;
+        // Au bord d'une marche, la normale tourne pendant la remontée.
+        // Retrouver la sphère au point de contact par Pythagore. La hauteur
+        // proposée doit encore être confirmée par un appui praticable.
+        let edge = |up: f32, depth: f32| {
+            let z = (radius - depth) * up;
+            let delta = depth * (2. * radius - depth);
+            let above = (z * z + delta).sqrt();
+            (up > 0. && above > WALKABLE_NORMAL_Z * radius).then(|| delta / (above + z))
+        };
+        let contact = |z| self.sphere_contact([x, y, z + radius - check], radius);
+        let mut z = bottom + if normal[2] > WALKABLE_NORMAL_Z {
+            depth / normal[2]
+        } else {
+            edge(normal[2], depth)?
+        };
+        for pass in 1..RESOLVE_PASSES {
+            let mut probe = contact(z);
+            if pass == 1 && probe.is_none() && normal[2] > WALKABLE_NORMAL_Z && normal[2] < 1. {
+                // La projection sur le plan tangent a dépassé l'arête.
+                z = bottom + edge(normal[2], depth)?;
+                probe = contact(z);
+            }
+            let (normal, depth) = probe?;
+            if normal[2] > WALKABLE_NORMAL_Z && depth <= 2. * check * normal[2] {
+                return Some(z + (depth / normal[2] - check));
+            }
+            z += edge(normal[2], depth)? - check;
+        }
+        None
+    }
+
+    fn vertical_contact<const SUPPORT: bool>(
+        &self, at: [f32; 3], radius: f32, rise: f32,
+    ) -> Option<([f32; 3], f32)> {
+        let top = [at[0], at[1], at[2] + rise];
         let mut best: Option<([f32; 3], f32)> = None;
-        self.for_each_nearby(at, radius, |shape, body| {
-            if let Some((normal, depth)) = penetration(shape, body, at, at, radius) {
+        self.for_each_nearby(at, radius + rise, |shape, body| {
+            if let Some((normal, depth)) = penetration::<SUPPORT>(shape, body, at, top, radius) {
                 if best.is_none_or(|(_, d)| depth > d) {
                     best = Some((normal, depth));
                 }
@@ -426,6 +495,8 @@ pub struct Contact {
     pub position: [f32; 3],
     /// `true` si le personnage repose sur une surface assez plate pour s'y tenir.
     pub grounded: bool,
+    /// Une surface assez horizontale a rencontré la capsule par le haut.
+    pub ceiling: bool,
 }
 
 /// Le triangle touché n'est pas dégénéré. Une coque se tire des deux côtés,
@@ -487,7 +558,7 @@ fn cell_range(at: [f32; 3], radius: f32) -> ((i32, i32), (i32, i32)) {
 /// Quand plusieurs triangles touchent la capsule — un coin de mur, une arête — c'est le plus
 /// profond qui gagne. Sommer les dégagements les ferait se cumuler et éjecterait le personnage ;
 /// la boucle de `resolve` s'occupe des autres à la passe suivante.
-fn penetration(
+fn penetration<const SUPPORT: bool>(
     shape: &Shape,
     body: &Body,
     a: [f32; 3],
@@ -526,6 +597,11 @@ fn penetration(
             continue;
         }
         let Some((normal, depth)) = capsule_triangle(la, lb, local_radius, &p) else { continue };
+        // Une paroi de la même coque peut toucher davantage la sonde
+        // que le sol. Comparer les appuis seuls, dans le repère du monde.
+        if SUPPORT && dot(body.rotation[2], normal) <= WALKABLE_NORMAL_Z {
+            continue;
+        }
         if best.is_none_or(|(_, d)| depth > d) {
             best = Some((normal, depth));
         }
