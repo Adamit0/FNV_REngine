@@ -1254,8 +1254,10 @@ pub struct Weapon {
     pub critical_multiplier: f32,
     /// Balles par chargeur.
     pub clip: u32,
-    /// La munition consommée (`NAM0`), ou 0 pour une arme qui n'en use pas.
+    /// Cartouche d'origine, ou 0 pour une arme qui n'en use pas.
     pub ammo: u32,
+    /// Liste de munitions donnée par NAM0, ou 0 si l'arme désigne directement la cartouche.
+    pub ammo_list: u32,
     /// Munitions consommées par tir (`DNAM`+14).
     pub ammo_use: u32,
     /// L'arme tire tant qu'on tient la détente (`DNAM`+12, bit 1).
@@ -1345,6 +1347,7 @@ fn parse_weapon(body: &[u8]) -> Weapon {
         critical_multiplier: critical.map(|d| f32_at(d, 4)).filter(|v| v.is_finite() && *v > 0.).unwrap_or(0.),
         clip: byte(data, 14) as u32,
         ammo: form(b"NAM0"),
+        ammo_list: 0,
         ammo_use: (byte(dnam, 14) as u32).max(1),
         automatic: byte(dnam, 12) & 0x02 != 0,
         embedded: byte(dnam, 12) & 0x20 != 0,
@@ -2033,6 +2036,30 @@ pub struct EsmContents {
 }
 
 impl EsmContents {
+    /// Cartouches proposées au joueur, dans l'ordre de la liste puis de ses ajouts en jeu.
+    /// Une arme qui désigne directement une cartouche n'hérite d'aucune liste.
+    pub fn ammo_options(&self, weapon: &Weapon, additions: &[u32]) -> Vec<u32> {
+        if !(3..=9).contains(&weapon.anim_type) || weapon.ammo == 0 {
+            return Vec::new();
+        }
+        let (base, extra) = if weapon.ammo_list == 0 {
+            (std::slice::from_ref(&weapon.ammo), &[][..])
+        } else {
+            let Some(list) = self.form_lists.get(&weapon.ammo_list) else { return Vec::new() };
+            (list.as_slice(), additions)
+        };
+        let mut options = Vec::new();
+        for &id in base.iter().chain(extra) {
+            if id != 0 && !self.concealed.contains(&id)
+                && self.items.get(&id).is_some_and(|item| item.kind == ItemKind::Ammo)
+                && !options.contains(&id)
+            {
+                options.push(id);
+            }
+        }
+        options
+    }
+
     /// Range les petits mondes parmi les lieux où l'on entre par une porte.
     ///
     /// New Vegas n'est pas dans la Mojave : Freeside, le Strip, le Fort et les ruines de Boulder
@@ -3560,8 +3587,11 @@ fn parse_sources(
     // celle du chargeur d'origine, et c'est elle qu'on charge.
     let lists = &out.form_lists;
     for weapon in out.weapons.values_mut() {
-        if let Some(&first) = lists.get(&weapon.ammo).and_then(|list| list.first()) {
-            weapon.ammo = first;
+        if let Some(list) = lists.get(&weapon.ammo) {
+            weapon.ammo_list = weapon.ammo;
+            if let Some(&first) = list.first() {
+                weapon.ammo = first;
+            }
         }
     }
 
@@ -4896,6 +4926,50 @@ mod tests {
         out.extend_from_slice(&form_id.to_le_bytes());
         out.extend_from_slice(&[0u8; 8]); // VCS + version
         out.extend_from_slice(body);
+    }
+
+    #[test]
+    fn weapons_with_the_same_default_round_can_have_different_choices() {
+        let mut file = Vec::new();
+        for (id, ammo) in [(1, 7u32), (2, 9)] {
+            let mut gun = Vec::new();
+            push_subrecord(&mut gun, b"DNAM", &[3]);
+            push_subrecord(&mut gun, b"NAM0", &ammo.to_le_bytes());
+            push_record(&mut file, b"WEAP", id, 0, &gun);
+        }
+        let mut list = Vec::new();
+        for id in [7u32, 8, 7, 0, 5, 6, 12] {
+            push_subrecord(&mut list, b"LNAM", &id.to_le_bytes());
+        }
+        push_record(&mut file, b"FLST", 9, 0, &list);
+        for id in [7, 8, 10] {
+            push_record(&mut file, b"AMMO", id, 0, &[]);
+        }
+        let mut hidden = Vec::new();
+        push_subrecord(&mut hidden, b"DATA", &[0, 0, 0, 0, 2]);
+        push_record(&mut file, b"AMMO", 6, 0, &hidden);
+        push_record(&mut file, b"MISC", 5, 0, &[]);
+        let esm = parse_groups(&file, None);
+        let (single, multiple) = (&esm.weapons[&1], &esm.weapons[&2]);
+        assert_eq!((single.ammo, multiple.ammo), (7, 7));
+        assert_eq!((single.ammo_list, multiple.ammo_list), (0, 9));
+        assert_eq!(esm.ammo_options(multiple, &[]), [7, 8]);
+        let added = [8, 10, 5, 6, 10];
+        assert_eq!(esm.ammo_options(single, &added), [7]);
+        assert_eq!(esm.ammo_options(multiple, &added), [7, 8, 10]);
+    }
+
+    #[test]
+    fn only_a_known_list_can_receive_more_rounds() {
+        let mut esm = EsmContents::default();
+        esm.items.insert(7, Item { kind: ItemKind::Ammo, weight: 0., value: 1 });
+        let mut weapon = Weapon { anim_type: 4, ammo: 9, ammo_list: 9, ..Weapon::default() };
+        assert!(esm.ammo_options(&weapon, &[7]).is_empty());
+        esm.form_lists.insert(9, Vec::new());
+        assert!(esm.ammo_options(&weapon, &[]).is_empty());
+        assert_eq!(esm.ammo_options(&weapon, &[7]), [7]);
+        weapon.anim_type = 10;
+        assert!(esm.ammo_options(&weapon, &[7]).is_empty());
     }
 
     #[test]
