@@ -69,6 +69,7 @@ pub(super) struct Input {
     blocked: u32,
     vigor_ready: bool,
     wait: [bool; 2],
+    resume: Option<[bool; 2]>,
     direction: Option<KeyCode>,
     delay: f32,
     walk_hold: f32,
@@ -89,6 +90,12 @@ fn stick(x: i16, y: i16, dead: f32) -> [f32; 2] {
     }
     let gain = (len.min(1.) - dead) / ((1. - dead) * len);
     [x * gain, y * gain]
+}
+
+impl Sample {
+    fn sticks(self, dead: f32) -> [[f32; 2]; 2] {
+        [stick(self.axes[0], self.axes[1], dead), stick(self.axes[2], self.axes[3], dead)]
+    }
 }
 
 fn arrow(held: u32, [x, y]: [f32; 2]) -> Option<KeyCode> {
@@ -227,10 +234,7 @@ impl Input {
                 held |= flag;
             }
         }
-        let mut axes = [
-            stick(sample.axes[0], sample.axes[1], pad.dead_zone),
-            stick(sample.axes[2], sample.axes[3], pad.dead_zone),
-        ];
+        let mut axes = sample.sticks(pad.dead_zone);
         if changed {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
@@ -238,7 +242,7 @@ impl Input {
             self.sprinting = false;
             self.aiming = false;
             self.blocked = held;
-            self.wait = [true; 2];
+            self.wait = self.resume.take().filter(|_| context == Context::World).unwrap_or([true; 2]);
             self.direction = None;
             self.pin = false;
         }
@@ -327,6 +331,12 @@ impl Input {
             }
         }
         frame
+    }
+
+    // Un stick au repos à la fermeture du menu peut bouger dès l'image suivante.
+    // Les boutons et gâchettes restent soumis au réarmement habituel.
+    pub(super) fn resume_sticks(&mut self, sample: Sample, pad: Gamepad) {
+        self.resume = Some(sample.sticks(pad.dead_zone).map(|p| p != [0.; 2]));
     }
 
     /// À la revue, « suivant » valide le personnage. Le geste doit donc commencer
@@ -602,6 +612,24 @@ mod tests {
         };
         assert!((turn(30) - turn(144)).abs() < 1e-5);
         assert!((turn(60) - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn closing_a_menu_only_waits_for_sticks_that_were_deflected() {
+        let pad = Gamepad::default();
+        let mut input = Input::default();
+        let mut sample = Sample { buttons: B, axes: [0, -32767, 0, 0, 0, 32767] };
+        input.resume_sticks(sample, pad);
+        sample.axes[2] = 32767;
+        for _ in 0..3 {
+            let frame = input.step(sample, World, pad, 1. / 60.);
+            assert!(frame.look[0] > 0.);
+            assert_eq!(frame.movement, [0.; 2]);
+            assert!(!frame.fire && frame.key.is_none());
+        }
+        input.step(Sample::default(), World, pad, 1. / 60.);
+        let frame = input.step(sample, World, pad, 1. / 60.);
+        assert!(frame.movement[1] > 0. && frame.fire);
     }
 
     #[test]

@@ -234,6 +234,11 @@ impl App {
             }
         }
         if let Some(key) = frame.key {
+            let closing = match self.menu.screen {
+                Screen::Pause => matches!(key, KeyCode::Escape | KeyCode::Enter) && !self.saves.browsing(),
+                Screen::Pipboy => key == KeyCode::Escape, // Valider peut lancer un voyage.
+                _ => false,
+            };
             let key = self.pad_note_key(key);
             match context {
                 Context::Name if key == KeyCode::Enter => self.name_key(key, None, false),
@@ -265,7 +270,11 @@ impl App {
                 if was_firing && !self.mouse_fire {
                     self.let_go();
                 }
-                return self.suspend_pad();
+                self.suspend_pad();
+                if closing && self.menu.screen == Screen::Playing && self.loading.is_none() && !event_loop.exiting() {
+                    self.pad.input.resume_sticks(sample, settings.pad);
+                }
+                return;
             }
         }
         if frame.pan != [0.; 2] && self.menu.ask.is_none() {
