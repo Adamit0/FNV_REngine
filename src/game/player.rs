@@ -355,7 +355,13 @@ impl Player {
                 // Un mur peut freiner la poussée, jamais l'inverser ni la renforcer.
                 let d = recoil[k];
                 let kept = (d + (origin[k] - start[k])).clamp(d.min(0.), d.max(0.));
-                self.push[k] = kept / dt * grip;
+                let next = kept / dt * grip;
+                // À grande coordonnée, l’arrondi peut annuler le freinage.
+                self.push[k] = if standing && next.abs() >= self.push[k].abs() {
+                    self.push[k] * grip
+                } else {
+                    next
+                };
             }
         }
 
@@ -786,6 +792,25 @@ mod tests {
             assert!(player.feet[2] >= -movement.gravity * dt * dt, "{:?}", player.feet);
             player.step(Ground::Solid, &solid, 0., Input { jump: true, ..Input::default() }, &movement, DT);
             assert!(!player.on_ground && player.vertical_speed < 0.);
+        }
+    }
+
+    #[test]
+    fn a_push_dies_away_far_from_the_origin() {
+        for hz in [60, 144, 240] {
+            let (mut player, movement, solid) = walker(0.);
+            player.feet[0] = -70_000.;
+            player.throw([225., 0., 78.75]);
+            let mut run = || {
+                for _ in 0..hz {
+                    player.step(Ground::Terrain(0.), &solid, 0., Input::default(), &movement, 1. / hz as f32);
+                }
+                player.feet[0]
+            };
+            run();
+            let x = run();
+            assert!(x > -69_950.);
+            assert_eq!(run(), x, "glissade à {hz} Hz");
         }
     }
 
