@@ -339,8 +339,7 @@ impl Machine {
                 true => self.learn_note(item),
                 false => {
                     self.give(item, taken);
-                    let states: Vec<f32> = (0..taken as u32).map(|rank| self.state_in(form, item, rank)).collect();
-                    self.receive(item, taken, |rank| states[rank as usize]);
+                    self.receive_from(form, item, taken);
                 }
             }
         }
