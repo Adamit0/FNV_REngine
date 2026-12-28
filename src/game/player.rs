@@ -332,7 +332,8 @@ impl Player {
                 self.vertical_speed = -movement.gravity * dt * (1. - t);
                 dz = self.vertical_speed * dt;
                 origin[2] = self.feet[2] - dz * t;
-            } else if i < steps && standing && follow && self.vertical_speed < 0. && !contact.grounded {
+            } else if i < steps && follow && self.vertical_speed < 0. && !contact.grounded {
+                // Suivre également la rampe si l'appui vient d’être retrouvé.
                 // Une rampe peut descendre de plus d'un rayon en une image,
                 // même si chaque pas a toujours un appui à portée des pieds.
                 let [x, y, z] = self.feet;
@@ -592,6 +593,22 @@ mod tests {
         assert!(falling < 0.);
         player.step(Ground::Terrain(0.), &solid, 0., Input { jump: true, ..Input::default() }, &movement, DT);
         assert!(player.vertical_speed < falling && !player.on_ground, "saut dans le vide");
+    }
+
+    #[test]
+    fn a_landing_mid_stride_follows_the_rest_of_the_ramp() {
+        let (mut player, movement, mut solid) = walker(BODY_RADIUS * 0.25 + 1.);
+        let ramp = [[-512., -512., 384.], [512., -512., -384.], [0., 512., 0.]];
+        let id = solid.add_shape(&ramp, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        player.vertical_speed = -1440.;
+        let run = Input { forward: 1., sprint: true, ..Input::default() };
+        // Il touche la rampe dès le premier des quatre sous-pas.
+        player.step(Ground::Solid, &solid, 0., run, &movement, 1. / 30.);
+        let z = BODY_RADIUS * 0.25 - 0.75 * player.feet[0];
+        assert!((player.feet[2] - z).abs() < 0.01 && player.on_ground, "{:?} au lieu de {z}", player.feet);
+        player.step(Ground::Solid, &solid, 0., Input { jump: true, ..run }, &movement, 1. / 30.);
+        assert!(player.vertical_speed > 0. && !player.on_ground);
     }
 
     #[test]
