@@ -25,6 +25,7 @@ use std::io::Read;
 use std::{io, path::Path};
 use std::sync::Arc;
 
+pub mod ammo;
 pub mod auras;
 pub mod combat_style;
 pub mod casino;
@@ -1817,6 +1818,8 @@ pub struct EsmContents {
     /// Ce que les armes (`WEAP`) disent de leur tir, par FormID. Leur prix et leur poids sont
     /// dans [`EsmContents::items`], comme ceux de tout objet.
     pub weapons: HashMap<u32, Weapon>,
+    /// Projectiles et effets de munitions (AMMO et AMEF).
+    pub ballistics: ammo::Ballistics,
     /// Paramètres de vol par FormID du projectile.
     pub projectiles: HashMap<u32, Projectile>,
     /// Les explosions (`EXPL`), et les projectiles qui en portent une, par FormID.
@@ -2741,6 +2744,7 @@ fn parse_sources(
             }
         }
 
+        out.ballistics.read(sig, form_id, body);
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
         if sig == b"CSNO" {
@@ -4929,6 +4933,55 @@ mod tests {
         let mut body = Vec::new();
         push_subrecord(&mut body, b"DATA", &data);
         assert_eq!(parse_projectile(&body), None);
+    }
+
+    #[test]
+    fn a_slug_replaces_the_pellets_without_changing_the_weapon() {
+        use ammo::Adjust::{Add, Keep, Scale};
+        let mut file = Vec::new();
+        let mut round = Vec::new();
+        push_subrecord(&mut round, b"DAT2", &[1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
+        for id in [3u32, 4] {
+            push_subrecord(&mut round, b"RCIL", &id.to_le_bytes());
+        }
+        push_record(&mut file, b"AMMO", 1, 0, &round);
+        push_record(&mut file, b"AMMO", 2, 0, &[]);
+        let mut projectile = Vec::new();
+        let data = [0f32, 0., 1200., 8000.].map(f32::to_le_bytes).concat();
+        push_subrecord(&mut projectile, b"DATA", &data);
+        push_record(&mut file, b"PROJ", 9, 0, &projectile);
+        for (id, kind, op, value) in [(3, 0u32, 1u32, 1.5f32), (4, 2, 2, 10.)] {
+            let mut effect = Vec::new();
+            let data = [kind.to_le_bytes(), op.to_le_bytes(), value.to_le_bytes()].concat();
+            push_subrecord(&mut effect, b"DATA", &data);
+            push_record(&mut file, b"AMEF", id, 0, &effect);
+        }
+        let esm = parse_groups(&file, None);
+        let gun = Weapon { projectile: 8, projectiles: 7, ..Weapon::default() };
+        let slug = esm.shot(&gun, 1).unwrap();
+        assert_eq!((slug.projectile, slug.projectiles), (9, 1));
+        assert_eq!((slug.damage, slug.threshold), (Scale(1.5), Add(-10.)));
+        let plain = esm.shot(&gun, 2).unwrap();
+        assert_eq!((plain.projectile, plain.projectiles, plain.damage), (8, 7, Keep));
+    }
+
+    #[test]
+    fn incomplete_or_conflicting_ammo_effects_do_not_make_a_partial_profile() {
+        let mut file = Vec::new();
+        let mut effect = Vec::new();
+        push_subrecord(&mut effect, b"DATA", &[0; 12]);
+        push_record(&mut file, b"AMEF", 7, 0, &effect);
+        for (id, other) in [(1, 7u32), (2, 8)] {
+            let mut round = Vec::new();
+            for entry in [7, other] {
+                push_subrecord(&mut round, b"RCIL", &entry.to_le_bytes());
+            }
+            push_record(&mut file, b"AMMO", id, 0, &round);
+        }
+        let esm = parse_groups(&file, None);
+        for id in [1, 2] {
+            assert!(esm.shot(&Weapon::default(), id).is_none());
+        }
     }
 
     /// Un GRUP dont on fournit déjà le contenu sérialisé.
