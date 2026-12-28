@@ -160,6 +160,8 @@ pub struct Player {
     drift: [f32; 3],
     /// Ce qui le projette, à l'horizontale.
     push: [f32; 2],
+    /// La montée a commencé par un saut à pied, sans autre impulsion depuis.
+    jumping: bool,
 }
 
 /// Ce que le sol retient par seconde de qui est projeté : il s'arrête en une demi-seconde.
@@ -167,7 +169,7 @@ const SCRAPE: f32 = 6.0;
 
 impl Player {
     pub fn new(feet: [f32; 3], mode: Mode) -> Self {
-        Self { feet, vertical_speed: 0.0, on_ground: false, mode, swimming: false, drift: [0.0; 3], push: [0.0; 2] }
+        Self { feet, vertical_speed: 0.0, on_ground: false, mode, swimming: false, drift: [0.0; 3], push: [0.0; 2], jumping: false }
     }
 
     /// Position de la caméra : les yeux, au-dessus des pieds.
@@ -193,6 +195,7 @@ impl Player {
             return false;
         }
         self.mode = mode;
+        self.jumping = false;
         self.swimming = false;
         self.feet = [eye[0], eye[1], eye[2] - movement.eye_height];
         self.vertical_speed = 0.0;
@@ -215,6 +218,7 @@ impl Player {
 
     /// Le projette à cette vitesse, en unités par seconde.
     pub fn throw(&mut self, velocity: [f32; 3]) {
+        self.jumping = false;
         self.push = [velocity[0], velocity[1]];
         self.vertical_speed = self.vertical_speed.max(velocity[2]);
         self.on_ground = false;
@@ -241,6 +245,7 @@ impl Player {
             self.drift = [0.0, 0.0, self.vertical_speed * 0.4];
         }
         if let (true, Some(level)) = (self.swimming && depth > 0.0, input.water) {
+            self.jumping = false;
             return self.stroke(level, ground, solid, yaw, input, movement, dt);
         }
         self.swimming = false;
@@ -260,12 +265,18 @@ impl Player {
         // Une diagonale qui franchit une pente ne la touche pas forcément.
         let standing = self.on_ground;
         let lift = input.jump && standing;
+        self.jumping = lift || (self.jumping && !standing && self.vertical_speed > 0.);
         let mut follow = standing && !lift;
         self.vertical_speed = match ground {
             Ground::Void => 0.0,
             _ => (if lift { movement.jump_speed } else { self.vertical_speed }) - movement.gravity * dt,
         };
         let mut dz = self.vertical_speed * dt;
+        // Pendant la montée d'un saut, employer la vitesse moyenne du pas.
+        // Celle de fin de pas raccourcit le saut, surtout à basse cadence.
+        if self.jumping && ground != Ground::Void {
+            dz += 0.5 * movement.gravity * dt * dt;
+        }
         // Une unité de marge pour l'arrondi des coordonnées loin de l'origine.
         const STRIDE: f32 = BODY_RADIUS - 1.;
         // La poussée suit la chute ou le saut. Conserver les arrondis des
@@ -376,6 +387,7 @@ impl Player {
             }
         }
 
+        self.jumping &= self.vertical_speed > 0.;
         self.eye(movement)
     }
 
@@ -524,6 +536,58 @@ mod tests {
         let landed = go(120);
         assert!((60.0..500.0).contains(&landed), "{landed}");
         assert!(go(60) - landed < 1.0);
+    }
+
+    #[test]
+    fn a_vertical_blow_ends_the_running_jump() {
+        let (mut player, movement, solid) = walker(0.);
+        player.on_ground = true;
+        let dt = 1. / 30.;
+        let jump = Input { jump: true, ..Input::default() };
+        player.step(Ground::Terrain(0.), &solid, 0., jump, &movement, dt);
+        // Une poussée purement verticale peut avoir la vitesse d'un saut.
+        player.throw([0., 0., movement.jump_speed]);
+        let z = player.feet[2];
+        player.step(Ground::Terrain(0.), &solid, 0., Input::default(), &movement, dt);
+        assert_eq!(player.feet[2], z + (movement.jump_speed - movement.gravity * dt) * dt);
+    }
+
+    #[test]
+    fn a_leap_out_of_water_keeps_the_swimming_impulse() {
+        let (mut player, movement, solid) = walker(0.);
+        player.swimming = true;
+        let level = movement.eye_height - AFLOAT;
+        let rise = Input { rise: 1., water: Some(level), ..Input::default() };
+        let dt = 1. / 30.;
+        player.step(Ground::Terrain(0.), &solid, 0., rise, &movement, dt);
+        assert!(!player.swimming && player.vertical_speed == movement.leap);
+        player.step(Ground::Terrain(0.), &solid, 0., Input::default(), &movement, dt);
+        assert_eq!(player.feet[2], (movement.leap - movement.gravity * dt) * dt);
+    }
+
+    #[test]
+    fn a_running_jump_reaches_the_same_ledge_on_slow_and_fast_frames() {
+        for h in [90., 98.] {
+            // Le bout arrondi du corps peut finir de franchir le premier bord.
+            let ledge = [
+                [160., -256., 0.], [160., 256., 0.], [160., 256., h], [160., -256., h],
+                [672., -256., h], [672., 256., h],
+            ];
+            let mut solid = CollisionWorld::default();
+            let id = solid.add_shape(&ledge, &[[0, 1, 2], [0, 2, 3], [3, 2, 5], [3, 5, 4]]).unwrap();
+            solid.place(id, [0.; 3], IDENTITY, 1.);
+            for fps in [30, 60, 90, 120, 144, 240] {
+                let (mut player, movement, _) = walker(0.);
+                player.on_ground = true;
+                for i in 0..fps {
+                    let go = Input { forward: 1., jump: i == 0, ..Input::default() };
+                    player.step(Ground::Terrain(0.), &solid, 0., go, &movement, 1. / fps as f32);
+                }
+                let [x, _, z] = player.feet;
+                let reached = x > 160. + BODY_RADIUS && (z - h).abs() < 0.01;
+                assert!(player.on_ground && reached == (h == 90.), "{fps} Hz, bord à {h}, pieds {:?}", player.feet);
+            }
+        }
     }
 
     #[test]
