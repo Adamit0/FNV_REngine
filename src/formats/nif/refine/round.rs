@@ -186,7 +186,8 @@ impl Lines<'_> {
 
 /// Arrondit d'un cran les formes que `open` autorise. Les autres retiennent leurs bords.
 fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
-    let mut known: HashMap<[i32; 3], u32> = HashMap::new();
+    let count = shapes.iter().map(|s| s.positions.len()).sum::<usize>();
+    let mut known: HashMap<[i32; 3], u32> = HashMap::with_capacity((count / 2).min(16_384));
     let mut points: Vec<Point> = Vec::new();
     let ids: Vec<Vec<u32>> = shapes
         .iter()
@@ -201,13 +202,23 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
         })
         .collect();
 
+    drop(known);
+
     // Ce que chaque face dit de ses arêtes, et par point, les courbures qui en partent.
-    let mut edges: HashMap<Pair, Edge> = HashMap::new();
-    let mut leaving: Vec<Vec<(Point, Point, f32)>> = vec![Vec::new(); points.len()];
-    for ((s, ids), &open) in shapes.iter().zip(&ids).zip(open) {
-        if s.normals.len() != s.positions.len() || s.indices.iter().any(|&i| i as usize >= ids.len()) {
-            continue;
+    // Une surface fermée triangulée présente environ trois arêtes par point.
+    let faces = shapes.iter().map(|s| s.indices.len() / 3).sum::<usize>();
+    let mut edges: HashMap<Pair, Edge> = HashMap::with_capacity((3 * points.len()).min(2 * faces).min(16_384));
+    let mut visits = vec![0usize; points.len()];
+    let parts: Vec<_> = shapes.iter().zip(&ids).zip(open).filter(|((s, ids), _)| {
+        s.normals.len() == s.positions.len() && s.indices.iter().all(|&i| (i as usize) < ids.len())
+    }).collect();
+    for ((s, ids), _) in &parts {
+        for &i in &s.indices {
+            visits[ids[i as usize] as usize] += 1;
         }
+    }
+    let mut leaving: Vec<Vec<(Point, Point, f32)>> = visits.into_iter().map(|n| Vec::with_capacity((2 * n).min(16))).collect();
+    for ((s, ids), &open) in parts {
         for face in s.indices.as_chunks::<3>().0 {
             for (i, j) in [(0, 1), (1, 2), (2, 0)] {
                 let (mut a, mut b) = (face[i] as usize, face[j] as usize);
@@ -234,6 +245,9 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
                     }
                     Reading::Curved(side) => {
                         if !entry.curves.iter().any(|o| dot(o.normal, side.normal) > 0.999) {
+                            if entry.curves.is_empty() {
+                                entry.curves.reserve_exact(1);
+                            }
                             entry.curves.push(side);
                             leaving[ids[a] as usize].push((d, unit(s.normals[a]), side.radius));
                             leaving[ids[b] as usize].push((d.map(|v| -v), unit(s.normals[b]), side.radius));
@@ -242,6 +256,9 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
                     }
                 };
                 if !entry.faces.iter().any(|o| dot(o.0, normal) > 0.999) {
+                    if entry.faces.is_empty() {
+                        entry.faces.reserve_exact(2);
+                    }
                     entry.faces.push((normal, height));
                 }
             }
@@ -284,7 +301,8 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
         }
         verdict.1
     };
-    let mut next: Vec<Vec<u32>> = vec![Vec::new(); points.len()];
+    // Chaque voisin a déjà fourni une direction, parfois une sur chacune de ses faces.
+    let mut next: Vec<Vec<u32>> = leaving.iter().map(|l| Vec::with_capacity(l.len().min(8))).collect();
     for &[a, b] in edges.keys() {
         next[a as usize].push(b);
         next[b as usize].push(a);
@@ -325,6 +343,10 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
         }
     }
 
+    if cuts.is_empty() {
+        return false;
+    }
+
     // Entre deux longs côtés qui se courbent ensemble, la diagonale les suit. Et une bande plus
     // étroite que la courbe se courbe tout entière, de proche en proche : le rail des montagnes
     // russes de Primm a douze unités de large pour une flèche de dix, un flanc resté droit le
@@ -335,14 +357,19 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
             for face in s.indices.as_chunks::<3>().0 {
                 let f = face.map(|t| ids[t as usize]);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| ordered(f[i], f[j]));
-                if pairs.iter().all(|pair| !cuts.contains_key(pair)) {
+                let shifts = pairs.map(|p| cuts.get(&p));
+                if shifts.iter().all(Option::is_none) {
                     continue;
                 }
                 let along = |[a, b]: Pair| sub(points[b as usize], points[a as usize]);
-                for &pair in pairs.iter().filter(|pair| !cuts.contains_key(*pair) && !edges.get(*pair).is_none_or(|e| e.held)) {
+                for (i, &pair) in pairs.iter().enumerate() {
+                    if shifts[i].is_some() || edges.get(&pair).is_none_or(|e| e.held) {
+                        continue;
+                    }
                     let d = along(pair);
-                    for beside in pairs.iter().filter(|o| cuts.contains_key(*o)) {
-                        let (e, shift) = (along(*beside), cuts[beside]);
+                    for (beside, &shift) in pairs.iter().zip(&shifts) {
+                        let Some(&shift) = shift else { continue };
+                        let e = along(*beside);
                         if dot(unit(d), unit(e)).abs() < 0.9 || !(0.6..1.6).contains(&(dot(d, d) / dot(e, e))) {
                             continue;
                         }
@@ -385,12 +412,13 @@ fn pass(shapes: &mut [NifSubMesh], open: &[bool]) -> bool {
             for face in s.indices.as_chunks::<3>().0 {
                 let f = face.map(|t| ids[t as usize]);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| ordered(f[i], f[j]));
-                if !pairs.iter().any(|pair| cuts.contains_key(pair)) {
+                let shifts = pairs.map(|p| cuts.get(&p));
+                if shifts.iter().all(Option::is_none) {
                     continue;
                 }
                 let p = f.map(|t| points[t as usize]);
                 let mid: [Point; 3] = std::array::from_fn(|i| {
-                    let shift = cuts.get(&pairs[i]).copied().unwrap_or_default();
+                    let shift = shifts[i].copied().unwrap_or_default();
                     std::array::from_fn(|k| 0.5 * (p[i][k] + p[(i + 1) % 3][k]) + shift[k])
                 });
                 let area = |a: Point, b: Point, c: Point| cross(sub(b, a), sub(c, a));
@@ -479,6 +507,27 @@ mod tests {
         lines.next[0].reverse();
         lines.next[1].reverse();
         assert_eq!(lines.arc([0, 1]), Some(shift));
+    }
+
+    #[test]
+    fn the_lid_keeps_its_own_normals_and_uvs_in_the_same_shape() {
+        let [mut side, lid] = drum(8, 20.0);
+        let rim = side.positions.len();
+        side.positions.extend(lid.positions);
+        side.normals.extend(lid.normals);
+        side.indices.extend(lid.indices.iter().map(|&i| i + rim as u32));
+        side.uvs = (0..side.positions.len()).map(|i| [if i < rim { 0.0 } else { 1.0 }, 0.0]).collect();
+        let original = side.positions.len();
+        shapes(std::slice::from_mut(&mut side), &[1]);
+        let mut added = [0; 2];
+        for i in original..side.positions.len() {
+            if side.positions[i][2] == 40.0 {
+                let top = side.uvs[i][0];
+                assert_eq!(side.normals[i][2], top);
+                added[top as usize] += 1;
+            }
+        }
+        assert_eq!(added, [8, 8]);
     }
 
     #[test]
@@ -615,6 +664,26 @@ mod tests {
             s.indices.extend([i, i + 2, i + 1, i + 2, i + 3, i + 1]);
         }
         s
+    }
+
+    #[test]
+    fn each_cut_follows_its_edge_when_the_face_starts_elsewhere() {
+        let mut positions = Vec::new();
+        for start in 0..3 {
+            let mut rail = track(|_| 4.5f32.to_radians());
+            for face in rail.indices.chunks_exact_mut(3) {
+                face.rotate_left(start);
+            }
+            shapes(std::slice::from_mut(&mut rail), &[1]);
+            assert_eq!(rail.positions.len(), 27);
+            let mut points: Vec<_> = rail.positions.iter().map(|p| p.map(f32::to_bits)).collect();
+            points.sort_unstable();
+            if start == 0 {
+                positions = points;
+            } else {
+                assert_eq!(points, positions);
+            }
+        }
     }
 
     #[test]
