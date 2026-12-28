@@ -394,6 +394,24 @@ mod tests {
     }
 
     #[test]
+    fn opening_pause_or_the_pipboy_cancels_the_blow_before_mouse_release() {
+        for screen in [Screen::Pause, Screen::Pipboy] {
+            let mut app = melee_player();
+            app.menu.go_to(Screen::Playing);
+            app.mouse_fire = true;
+            app.trigger(true);
+            app.open_player_menu(screen);
+            app.trigger(false);
+            assert!(!app.striking() && !app.mouse_fire, "{screen:?}");
+
+            app.enter_game();
+            app.trigger(true);
+            app.trigger(false);
+            assert!(app.striking());
+        }
+    }
+
+    #[test]
     fn charged_blows_follow_the_same_stick_and_keys_as_walking() {
         for (movement, key, damage) in [
             ([0.0, 0.6], None, 2.0),

@@ -4168,6 +4168,15 @@ impl App {
         self.notice = Some((text.into(), Instant::now()));
     }
 
+    fn open_player_menu(&mut self, screen: Screen) {
+        // Le bouton peut être relâché dans le menu avant même l'image suivante.
+        self.suspend_pad();
+        self.let_go();
+        self.drop_sights();
+        self.set_mouse_capture(false);
+        self.menu.go_to(screen);
+    }
+
     /// Une touche vient d'être enfoncée. Tant qu'un écran est ouvert, elle lui appartient.
     fn key_pressed(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
         if self.menu.vats.is_some() {
@@ -4303,14 +4312,8 @@ impl App {
         }
 
         match code {
-            KeyCode::Escape => {
-                self.set_mouse_capture(false);
-                self.menu.go_to(Screen::Pause);
-            }
-            KeyCode::Tab => {
-                self.set_mouse_capture(false);
-                self.menu.go_to(Screen::Pipboy);
-            }
+            KeyCode::Escape => self.open_player_menu(Screen::Pause),
+            KeyCode::Tab => self.open_player_menu(Screen::Pipboy),
             KeyCode::KeyC => {
                 let Some(renderer) = self.renderer.as_mut() else { return };
                 renderer.culling_enabled = !renderer.culling_enabled;
