@@ -337,7 +337,7 @@ impl CollisionWorld {
         self.vertical_contact::<false>(at, radius, 0.)
     }
 
-    const SUPPORT_EPSILON: f32 = 1.0 / 32.0;
+    pub(super) const SUPPORT_EPSILON: f32 = 1.0 / 32.0;
 
     /// Le terrain est à portée, mais une arête peut encore barrer la descente.
     /// Vérifier la portion de capsule ajoutée entre les deux hauteurs du pied.

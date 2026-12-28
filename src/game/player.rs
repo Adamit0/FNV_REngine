@@ -369,8 +369,12 @@ impl Player {
                 Ground::Terrain(h) if bottom < h => solid.land_support(self.feet, h, BODY_RADIUS),
                 _ => solid.support([x, y, bottom], BODY_RADIUS),
             };
-            if let Some(height) = height && bottom < height && height <= z {
-                self.feet[2] = height;
+            // Deux sondes du même plan peuvent différer d’un arrondi.
+            // Garder l’appui déjà acquis, sans remonter le personnage.
+            if let Some(height) = height && bottom < height
+                && (height <= z || standing && height - z <= CollisionWorld::SUPPORT_EPSILON)
+            {
+                self.feet[2] = height.min(z);
                 self.vertical_speed = 0.;
                 self.on_ground = true;
             }
@@ -610,6 +614,25 @@ mod tests {
         assert!((player.feet[2] - z).abs() < 0.01 && player.on_ground, "{:?} au lieu de {z}", player.feet);
         player.step(Ground::Solid, &solid, 0., Input { jump: true, ..run }, &movement, dt);
         assert!(player.vertical_speed > 0. && !player.on_ground);
+    }
+
+    #[test]
+    fn inching_down_a_ramp_keeps_its_footing() {
+        let (mut player, movement, mut solid) = walker(BODY_RADIUS * (1.25_f32.sqrt() - 1.));
+        let ramp = [[-512., -512., 256.], [512., -512., -256.], [0., 512., 0.]];
+        let id = solid.add_shape(&ramp, &[[0, 1, 2]]).unwrap();
+        solid.place(id, [0.; 3], IDENTITY, 1.);
+        let dt = 1. / 144.;
+        player.step(Ground::Solid, &solid, 0., Input::default(), &movement, dt);
+        assert!(player.on_ground);
+        // La pente descend autant que la gravité fait baisser les pieds.
+        let forward = 2. * movement.gravity * dt / movement.run;
+        let creep = Input { forward, ..Input::default() };
+        for _ in 0..144 {
+            player.step(Ground::Solid, &solid, 0., creep, &movement, dt);
+            assert!(player.on_ground, "appui perdu à {:?}", player.feet);
+        }
+        assert!(player.feet[0] > 9.);
     }
 
     #[test]
