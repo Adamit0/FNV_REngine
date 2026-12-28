@@ -179,6 +179,8 @@ impl App {
             Context::Vats
         } else if self.saves.browsing() {
             Context::Menu
+        } else if let Some(repair) = &self.menu.mending {
+            Context::Repair { merchant: repair.merchant != 0 }
         } else if self.menu.screen == Screen::Pipboy {
             // Le déplacement dans le sac ne doit pas se répéter sur la quantité à jeter.
             if self.menu.dropping.is_some() { Context::DropAmount } else { Context::Pipboy }
