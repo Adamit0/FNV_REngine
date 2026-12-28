@@ -4,7 +4,7 @@
 //! [`Mending`] ne touche à rien : l'application lit la machine, remplit les lignes, et fait ce qui est demandé.
 
 use super::pipboy::{self, List, Row};
-use super::tile::{Placement, SystemColors, TileId, Tiles};
+use super::tile::{Button, Placement, SystemColors, TileId, Tiles};
 use crate::formats::esm::EsmContents;
 use crate::render::ui::{DrawList, Rect};
 
@@ -213,6 +213,9 @@ impl Panel {
         let service = Screen::build(
             tiles, "repair_services_menu.xml", "rsm", "RSM_RepairListTemplate", ["rsm_template_meter", "rsm_template_itemmarker"], "donebutton",
         )?;
+        tiles.button(own.root, "rm_cancelbutton", Button::B);
+        tiles.button(service.root, "rsm_donebutton", Button::B);
+        tiles.button(service.root, "rsm_repairallbutton", Button::X);
         // Les crochets encadrent, dans la liste complète du jeu, l'objet que l'on répare. La nôtre ne montre
         // que ce qui peut servir : il est au-dessus de la fiche, avec son image.
         for name in ["rm_leftbracket", "rm_rightbracket"] {
@@ -242,6 +245,17 @@ impl Panel {
             }
             return self.own.draw(tiles, list, colors, esm, mending, placement);
         }
+        // Les deux boutons du marchand gardent les marges du cadre 1280 × 960.
+        // Réduire ensemble le dessin et les cibles autour du centre du menu.
+        let screen = tiles.screen();
+        let scale = (screen.width / 1280.0).min(1.0);
+        let margin = placement.scale * (1.0 - scale) * 0.5;
+        let [x, y] = placement.origin;
+        let placement = Placement {
+            origin: [x + screen.width * margin, y + screen.height * margin],
+            scale: placement.scale * scale,
+            ..placement
+        };
         tiles.set(self.vendor, "string", pipboy::shorten(&mending.name));
         tiles.set(self.caps, "string", format!("{} {}", esm.text("sInventoryCaps", "Caps."), mending.caps));
         let price = |setting: &str, usual: &str, amount: i32| esm.text(setting, usual).replace("%d", &amount.to_string());
@@ -366,10 +380,29 @@ mod tests {
         let esm = EsmContents::default();
         let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
         let mut panel = Panel::build(&mut tiles).unwrap();
+        for (device, expected) in [
+            (Some("Xbox"), ["(B)", "(B)", "(X)"]),
+            (Some("DualSense"), ["(Rond)", "(Rond)", "(Carré)"]),
+            (None, ["(E)", "(E)", "(A)"]),
+        ] {
+            tiles.button_hints(device);
+            let buttons = [panel.own.exit, panel.service.exit, panel.all];
+            assert_eq!(buttons.map(|id| tiles.get(id, "_PCButtonText").text()), expected);
+        }
         for (merchant, expected) in [(0, vec![0, 1, DO, EXIT]), (7, vec![0, 1, ALL, EXIT])] {
             let mut mending = Mending::new(merchant, 9, "Pistolet".into());
             mending.caps = 100;
             mending.fill(vec![entry(1, 0.5, 20), entry(2, 0.4, 30)]);
+            if merchant != 0 {
+                let screen = tiles.screen();
+                tiles.set_screen(crate::game::tile::ScreenInfo { width: 540.0, ..screen });
+                let narrow = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &esm, &mending, Placement::default());
+                for button in [ALL, EXIT] {
+                    let rect = narrow.iter().find(|&&(_, id)| id == button).unwrap().0;
+                    assert!(rect.x >= 0.0 && rect.right() <= 540.0);
+                }
+                tiles.set_screen(screen);
+            }
             let hits = panel.draw(&mut tiles, &mut DrawList::default(), &Default::default(), &esm, &mending, Placement::default());
             let codes: std::collections::BTreeSet<usize> = hits.into_iter().map(|(_, code)| code).collect();
             assert_eq!(codes, expected.into_iter().collect(), "{merchant}");
