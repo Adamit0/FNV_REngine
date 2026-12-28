@@ -30,6 +30,7 @@ const RT: u32 = 1 << 22;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Context {
+    Repair { merchant: bool },
     World,
     Wake,
     Menu,
@@ -144,6 +145,7 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Context::StartMenu => return action(Menu, pressed),
         Vats => &[(START | RB, KeyV), (B, Backspace), (X | Y, KeyE), (A | RT, Enter)],
         Lock => &[(B | START, Escape), (X, KeyF)],
+        Repair { merchant } => return action(if merchant { Menu } else { Pipboy }, pressed),
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
         Creation => &[(START | RB, Tab), (B, Escape), (A, Enter), (X, KeyR), (LB, Backspace)],
         Trade | TradeAmount => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
@@ -379,6 +381,16 @@ impl Input {
                 }
             }
             _ => {
+                // Choisir avant de sacrifier une pièce ou de payer le marchand.
+                if let Context::Repair { merchant } = context
+                    && (frame.key == Some(KeyCode::Enter) || merchant && frame.key == Some(KeyCode::KeyA))
+                {
+                    let pages = if merchant { LB | RB | LT | RT } else { LT | RT };
+                    let row = arrow(held, left).filter(|&key| {
+                        matches!(key, KeyCode::ArrowUp | KeyCode::ArrowDown) && Some(key) != self.direction
+                    });
+                    frame.key = action(context, pressed & pages).or(row).or(frame.key);
+                }
                 if context == Context::Casino {
                     frame.bet = i32::from(held & RT != 0) - i32::from(held & LT != 0);
                 }
@@ -525,6 +537,30 @@ mod tests {
         assert_eq!(read(true, 0, 0, 22000), None);
         read(false, 0, 0, 0);
         assert_eq!(read(false, 0, 0, 22000), None);
+    }
+
+    #[test]
+    fn a_repair_waits_for_the_chosen_spare_or_price() {
+        for (shop, screen, before) in [(0, crate::Screen::Pipboy, Pipboy), (1, crate::Screen::Playing, Menu)] {
+            let mut app = crate::App::new(crate::Options::default());
+            app.world_loaded = true;
+            app.menu.go_to(screen);
+            app.menu.mending = Some(crate::game::mend::Mending::new(shop, 7, String::new()));
+            let repair = app.pad_context();
+            let mut input = Input::default();
+            step(&mut input, before, 0, 0);
+            step(&mut input, before, DOWN, 0);
+            for _ in 0..10 {
+                assert_eq!(step(&mut input, repair, DOWN, 0).key, None);
+            }
+            step(&mut input, repair, 0, 0);
+            assert_eq!(step(&mut input, repair, DOWN | A, 0).key, Some(ArrowDown));
+            step(&mut input, repair, DOWN, 0);
+            assert_eq!(step(&mut input, repair, DOWN | A, 0).key, Some(Enter));
+            step(&mut input, repair, 0, 0);
+            let confirm = if shop == 0 { A } else { X };
+            assert_eq!(step(&mut input, repair, confirm, 24000).key, Some(PageDown));
+        }
     }
 
     #[test]

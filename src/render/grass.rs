@@ -13,6 +13,9 @@ use super::*;
 #[derive(Default)]
 pub(in crate::render) struct Trail {
     steps: std::collections::VecDeque<Step>,
+    // Un bit par case, sur 32 lignes qui se répètent. Une case cochée
+    // demande seulement de vérifier la distance exacte aux pas.
+    near: [u32; 32],
 }
 
 struct Step {
@@ -43,12 +46,32 @@ impl Trail {
         self.steps.push_back(Step { at, along: [vx / speed, vy / speed], age: 0., strength: 0. });
     }
 
+    const RADIUS: f32 = 64.;
+
+    fn band(value: f32) -> usize {
+        // La troncature élargit la case qui traverse zéro. Deux positions
+        // à moins d'un rayon restent dans la même bande ou deux voisines.
+        (value / Self::RADIUS) as i32 as usize & 31
+    }
+
     pub(in crate::render) fn advance(&mut self, dt: f32) {
+        self.near = [0; 32];
         self.steps.retain_mut(|step| {
             step.age += dt;
             // Le brin cède en 80 ms, puis remonte en une seconde sans coup sec à la fin.
             let t = (1.08 - step.age).clamp(0., 1.);
             step.strength = (step.age / 0.08).min(1.) * t * t * (3. - 2. * t);
+            if t > 0. {
+                // Seule cette case et ses huit voisines peuvent contenir un
+                // brin à moins d'un rayon. Les nouveaux pas gardent un
+                // poids nul jusqu'à ce premier passage.
+                let y = Self::band(step.at[1]);
+                let bit = 1u32 << Self::band(step.at[0]);
+                let span = bit | bit.rotate_left(1) | bit.rotate_right(1);
+                for row in [y + 31, y, y + 1] {
+                    self.near[row & 31] |= span;
+                }
+            }
             t > 0.
         });
     }
@@ -61,12 +84,15 @@ impl Trail {
         }
         let matrix = &mut blade.model_matrix;
         let [x, y, z, _] = matrix[3];
+        if self.near[Self::band(y)] & (1 << Self::band(x)) == 0 {
+            return;
+        }
         let (mut dx, mut dy, mut total, mut peak) = (0., 0., 0., 0.0f32);
         for step in &self.steps {
             let [a, b, h] = step.at;
             // La touffe s'étale autour de son pied. Le seuil vertical évite de coucher
             // le champ sous un pont quand on marche sur le tablier.
-            let q = ((x - a).powi(2) + (y - b).powi(2)) / (64. * 64.) + ((z - h) / 42.).powi(2);
+            let q = ((x - a).powi(2) + (y - b).powi(2)) / (Self::RADIUS * Self::RADIUS) + ((z - h) / 42.).powi(2);
             if q >= 1. {
                 continue;
             }
@@ -477,6 +503,28 @@ mod tests {
         trail.advance(1.);
         trail.bend(&mut blade, 0.);
         assert_eq!(blade.model_matrix, shaders::InstanceRaw::default().model_matrix);
+    }
+
+    #[test]
+    fn a_step_reaches_across_the_corner_of_a_grass_square() {
+        let mut trail = Trail::default();
+        for x in [320., 410., 500., 590.] {
+            trail.touch([x, 0., 0.], [180., 0., 0.]);
+        }
+        // Tester les coins du motif et la bande centrale plus large.
+        for edge in [-2048., 0., 2048.] {
+            trail.touch([edge - 1., edge - 1., 0.], [180., 0., 0.]);
+            trail.advance(0.1);
+            let blade = shaders::create_instance_raw([edge + 1., edge + 1., 0.], [0.; 3], 1., 0.5, 0);
+            let mut here = blade;
+            trail.bend(&mut here, 30.);
+            assert!(here.model_matrix[2][0] > 0.8);
+            assert_eq!(here.model_matrix[3], blade.model_matrix[3]);
+            let mut far = blade;
+            far.model_matrix[3][0] += 2048.;
+            trail.bend(&mut far, 30.);
+            assert_eq!(far.model_matrix[2], blade.model_matrix[2]);
+        }
     }
 
     #[test]
