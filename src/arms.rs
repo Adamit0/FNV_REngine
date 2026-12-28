@@ -718,7 +718,8 @@ impl App {
             return None;
         }
         let player = self.scene.machine.player();
-        let reserve = player.inventory.get(&weapon.ammo).copied().unwrap_or(0).max(0);
+        let ammo = self.scene.machine.current_ammo();
+        let reserve = player.inventory.get(&ammo).copied().unwrap_or(0).max(0);
         Some(format!("{}/{}", player.clip, reserve))
     }
 }

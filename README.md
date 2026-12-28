@@ -116,6 +116,14 @@ une demi-seconde reste réservé à la marche lente.
 
 Les raccourcis sont enregistrés avec la partie.
 
+## Changer de munitions
+
+Arme en main, appuyez sur **2** au-dessus des lettres ou relâchez **Haut**
+sur la croix. L’arme passe au type compatible suivant dont vous avez
+assez de cartouches pour tirer. Le contenu du chargeur retourne dans
+le sac avant le rechargement. Le compteur affiche la réserve du type
+choisi et la fiche de l’arme équipée en indique le nom.
+
 ## DLC
 
 Les DLC installés se chargent avec le jeu, sans option. `--sans-dlc` garde le jeu de base

@@ -3455,6 +3455,15 @@ impl App {
             self.console.print(format!("{label} figure dans les notes du Pip-Boy."));
             return;
         }
+        // Même les balles déjà chargées doivent pouvoir retourner dans le sac.
+        let machine = &self.scene.machine;
+        let player = machine.player();
+        let held = player.inventory.get(&form).copied().unwrap_or(0);
+        let clip = if machine.current_ammo() == form { player.clip } else { 0 };
+        if count == i32::MIN || i64::from(held) + i64::from(count) + i64::from(clip) > i64::from(i32::MAX) {
+            self.console.print("Quantité trop grande pour le sac.");
+            return;
+        }
         self.scene.machine.give(form, count);
         let held = self.scene.machine.player().inventory.get(&form).copied().unwrap_or(0);
         self.console.print(format!("{label} : {held} dans le sac."));
