@@ -97,6 +97,25 @@ Avec les gâchettes adaptatives activées sur DualSense, **R2** résiste lorsque
 l’épingle tremble contre la butée. Relâcher R2 enlève cette résistance.
 Tourner avec **A / Croix** laisse les deux gâchettes libres.
 
+## Raccourcis d’objets
+
+Dans **Pip-Boy → Objets**, sélectionnez une arme ou un produit de soin.
+Appuyez sur **1** ou **3 à 8** au-dessus des lettres pour lui attribuer une
+place. À la manette, maintenez le **clic du stick droit**, choisissez une
+direction sur la croix, puis relâchez la direction avant le stick.
+Refaire le même geste sur le même objet retire le raccourci.
+
+En jeu, appuyez sur le chiffre pour utiliser l’objet ou équiper l’arme.
+À la manette, maintenez la direction pour voir le choix et relâchez-la
+pour valider. Pour **Bas**, faites un appui bref. Le maintien pendant
+une demi-seconde reste réservé à la marche lente.
+
+| Chiffre | 1 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Croix | ↖ | ↗ | ← | → | ↙ | ↓ | ↘ |
+
+Les associations restent en mémoire jusqu’au chargement d’une partie.
+
 ## DLC
 
 Les DLC installés se chargent avec le jeu, sans option. `--sans-dlc` garde le jeu de base

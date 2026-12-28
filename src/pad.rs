@@ -143,6 +143,14 @@ impl Pad {
         self.frame.bet
     }
 
+    pub fn binding_hotkey(&self) -> bool {
+        self.frame.binding
+    }
+
+    pub fn pointed_hotkey(&self) -> Option<KeyCode> {
+        self.frame.pointed
+    }
+
     pub fn firing(&self) -> bool {
         self.frame.fire
     }
@@ -167,6 +175,32 @@ impl App {
             return KeyCode::Space;
         }
         key
+    }
+
+    // Un pilote peut transmettre un chiffre au clavier et la même croix à SDL.
+    // L'appui a déjà servi, son relâchement ne doit pas servir une seconde fois.
+    pub(crate) fn guard_pad_hotkey(&mut self) {
+        if self.pressed.iter().any(|&k| crate::quick::slot(k).is_some() || k == KeyCode::KeyR) {
+            self.pad.input.cancel_hotkey();
+            self.pad.frame.pointed = None;
+            self.pad.frame.binding = false;
+        }
+    }
+
+    // À la liaison, ne pas utiliser l'objet sous le curseur. Se fier aux
+    // touches tenues : la roue peut rester dessinée après le relâchement.
+    pub(crate) fn interrupt_binding(&mut self) -> bool {
+        let view = self.menu.pipboy_view();
+        let binding = self.menu.quick.seen.is_some_and(|(v, _)| (v.tab, v.sub) == (view.tab, view.sub))
+            && (self.pad.binding_hotkey() || self.pressed.iter().any(|&k| crate::quick::slot(k).is_some()));
+        if binding {
+            self.pad.input.cancel_hotkey();
+        }
+        binding
+    }
+
+    pub(crate) fn can_use_quick_item(&self) -> bool {
+        self.menu.screen == Screen::Playing && self.pad_context() == Context::World
     }
 
     fn pad_context(&self) -> Context {
@@ -270,7 +304,12 @@ impl App {
             return;
         };
         self.menu.options.pad_name = Some(name);
+        self.guard_pad_hotkey();
         let context = self.pad_context();
+        let view = self.menu.pipboy_view();
+        self.pad.input.item = (context == Context::Pipboy && self.world_loaded && view.tab == 1
+            && self.menu.ask.is_none() && self.menu.mending.is_none() && self.menu.dropping.is_none())
+            .then(|| (view.sub, view.row, self.menu.quick.visible_form(view)));
         let settings = self.menu.options.controls.current;
         let mut frame = if context == Context::Pipboy && self.menu.chart.is_some() && self.menu.ask.is_none() {
             self.pad.input.step_on_map(sample, settings.pad, dt)

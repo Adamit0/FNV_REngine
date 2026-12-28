@@ -226,6 +226,7 @@ fn yes(b: bool) -> &'static str {
 }
 
 pub struct Menu {
+    pub(crate) quick: crate::quick::Wheel,
     pub options: options::Options,
     pub has_saves: bool,
     pub screen: Screen,
@@ -337,6 +338,7 @@ impl Menu {
             casino: None,
             hack: None,
             levelup: None,
+            quick: Default::default(),
             pipboy_tab: 0,
             pipboy_sub: [0, 0, pipboy::QUESTS],
             chart: None,
@@ -387,6 +389,9 @@ impl Menu {
     }
 
     pub fn go_to(&mut self, screen: Screen) {
+        self.quick.seen = None;
+        self.quick.open = false;
+        self.quick.focus = None;
         self.vats = None;
         self.ask = None;
         self.last_items.fill(None);
@@ -763,6 +768,7 @@ impl Menu {
         let selected = self.selected;
         let load_screen = self.load_screen.as_ref();
         let pipboy_view = self.pipboy_view();
+        self.quick.seen = None;
         if screen != Screen::Pipboy || pipboy_view.tab != 1 || self.pipboy_hot.is_empty() || self.hovered_inventory != Some(pipboy_view.sub) {
             self.hovered_inventory = None;
         }
@@ -846,6 +852,13 @@ impl Menu {
                     let placement = Placement { alpha: self.palette.opacity, ..Placement::default() };
                     list.with_hud(self.palette.hud_fx, |list| {
                         tiles.draw(hud.root, list, &colors, placement);
+                        if self.quick.focus.is_some() && !hud_state.hide_reticle && !hud_state.staged
+                            && hud_state.message_box.is_none() && hud_state.name_entry.is_none()
+                            && hud_state.scope.is_none() && let Some(bag) = carried
+                            && let Some((wheel, at)) = self.quick.preview(tiles, hud.root, bag)
+                        {
+                            tiles.draw(wheel, list, &colors, Placement { alpha: placement.alpha, ..at });
+                        }
                         if let Some(air) = hud_state.air {
                             let tint = Color { a: colors.hud_main.a * placement.alpha, ..colors.hud_main };
                             crate::swim::dial(list, [canvas.width * 0.5, canvas.height - 110.0], air, tint);
@@ -983,6 +996,10 @@ impl Menu {
                         moment: (self.moment.0, self.moment.1.fract() * 24.0),
                     };
                     let shown = pipboy.update(tiles, pipboy_view, esm, character, carried, data);
+                    if pipboy_view.tab == 1 && shown.root != usize::MAX && let Some(bag) = carried {
+                        self.quick.seen = pipboy.quick_item().map(|form| (pipboy::View { row: shown.row, ..pipboy_view }, form));
+                        self.quick.display(tiles, shown.root, bag);
+                    }
                     let placement = pipboy::placement(width, height);
                     let hot = tiles.draw(shown.root, list, &colors, placement);
                     // En fermant la question, un autre clic peut arriver avant le dessin suivant.

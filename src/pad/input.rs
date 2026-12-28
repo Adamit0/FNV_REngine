@@ -55,6 +55,8 @@ pub(super) enum Context {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Frame {
     pub key: Option<KeyCode>,
+    pub binding: bool,
+    pub pointed: Option<KeyCode>,
     pub movement: [f32; 2],
     pub look: [f32; 2],
     pub pan: [f32; 2],
@@ -74,6 +76,8 @@ pub(super) struct Input {
     pub context: Option<Context>,
     last: u32,
     blocked: u32,
+    pub(super) item: Option<(usize, usize, u32)>,
+    shortcut: Shortcut,
     vigor_ready: bool,
     wait: [bool; 2],
     resume: Option<[bool; 2]>,
@@ -85,6 +89,91 @@ pub(super) struct Input {
     mapping: (Layout, bool),
     aiming: bool,
     pub(super) sprinting: bool,
+}
+
+#[derive(Default)]
+enum Shortcut {
+    #[default]
+    Ready,
+    // Après une annulation ou une affectation, exiger un retour au repos.
+    Wait,
+    Closing,
+    Held { chord: u32, item: Option<(usize, usize, u32)> },
+}
+
+// Ordre des hk_item_N de hotkeys.xml. Haut (2) est réservé aux munitions.
+fn hotkey(chord: u32) -> Option<KeyCode> {
+    use KeyCode::*;
+    [
+        (UP | LEFT, Digit1), (UP | RIGHT, Digit3), (LEFT, Digit4), (RIGHT, Digit5),
+        (DOWN | LEFT, Digit6), (DOWN, Digit7), (DOWN | RIGHT, Digit8),
+    ].into_iter().find(|&(d, _)| d == chord).map(|(_, key)| key)
+}
+
+impl Input {
+    pub(super) fn cancel_hotkey(&mut self) {
+        use Shortcut::*;
+        self.shortcut = match self.shortcut {
+            Closing | Held { item: Some(_), .. } => Closing,
+            _ => Wait,
+        };
+    }
+
+    fn shortcut(&mut self, frame: &mut Frame, left: [f32; 2]) {
+        use Shortcut::*;
+        let held = self.last;
+        let d = held & (UP | DOWN | LEFT | RIGHT);
+        let moving = self.item.is_some() && (self.wait[0] || arrow(0, left).is_some());
+        let old = std::mem::replace(&mut self.shortcut, if held == 0 && !moving { Ready } else { Wait });
+        let item = if self.context == Some(Context::World) {
+            // Une autre commande, dont la marche lente après un Bas long, a priorité.
+            if held != d || frame.key.is_some() || frame.run || frame.aim || self.blocked != 0 {
+                return;
+            }
+            None
+        } else if self.context == Some(Context::Pipboy) && self.item.is_some() {
+            if held & R3 == 0 && !matches!(old, Closing | Held { item: Some(_), .. }) {
+                return;
+            }
+            // Ne pas faire défiler la liste, prendre l'objet, ni recommencer
+            // si R3 est relâché avant la dernière branche d'une diagonale.
+            frame.key = frame.key.filter(|&k| k == KeyCode::Escape);
+            self.blocked |= d;
+            self.direction = None;
+            if held != 0 { self.shortcut = Closing; }
+            if held != (R3 | d) || self.blocked & R3 != 0 || moving {
+                return;
+            }
+            self.item
+        } else {
+            return;
+        };
+
+        // La croix ne revient pas forcément au centre en une seule image.
+        // Garder les deux branches observées ensemble jusqu'au relâchement.
+        let chord = match old {
+            Ready if item.is_some() && d == 0 => 0,
+            Ready if item.is_none() && d != 0 => d,
+            Held { chord, item: before } if before == item => {
+                if chord != 0 && d == 0 {
+                    frame.key = hotkey(chord);
+                    return;
+                }
+                if chord != 0 && chord & d == 0 {
+                    return;
+                }
+                chord | d
+            }
+            _ => return,
+        };
+        let key = hotkey(chord);
+        if chord != 0 && chord != UP && key.is_none() {
+            return;
+        }
+        frame.binding = item.is_some();
+        frame.pointed = key;
+        self.shortcut = Held { chord, item };
+    }
 }
 
 // La zone morte est un disque. En sortir lentement doit faire avancer au pas.
@@ -242,7 +331,7 @@ impl Input {
 
     pub fn step(&mut self, sample: Sample, context: Context, pad: Gamepad, dt: f32) -> Frame {
         let mapping = (pad.layout, pad.toggle_aim);
-        let changed = self.context != Some(context) || (context == Context::World && self.mapping != mapping);
+        let changed = self.context != Some(context) || (matches!(context, Context::World | Context::Pipboy) && self.mapping != mapping);
         let mut held = sample.buttons;
         for (flag, value) in [(LT, sample.axes[4]), (RT, sample.axes[5])] {
             // À la reprise, une gâchette entre les deux seuils peut être encore tenue.
@@ -257,6 +346,7 @@ impl Input {
             // Un changement de menu, de fenêtre ou de manette n'est jamais un appui.
             self.context = Some(context);
             self.mapping = mapping;
+            self.shortcut = Shortcut::Ready;
             self.sprinting = false;
             self.aiming = false;
             self.blocked = held;
@@ -320,6 +410,11 @@ impl Input {
                     // Bas seul pendant une demi-seconde. Une diagonale annule
                     // le geste jusqu'au prochain appui, comme un changement de menu.
                     if held != DOWN || self.blocked != 0 {
+                        // Si le relâchement tombe sur le seuil de marche lente,
+                        // le joueur peut avoir tenu Bas une demi-seconde entière.
+                        if held == 0 && self.walk_hold > 0. && self.walk_hold <= dt + 1e-5 {
+                            self.shortcut = Shortcut::Wait;
+                        }
                         self.walk_hold = 0.;
                     } else if pressed == DOWN {
                         self.walk_hold = 0.5;
@@ -419,6 +514,7 @@ impl Input {
                 }
             }
         }
+        self.shortcut(&mut frame, left);
         frame
     }
 
@@ -759,6 +855,84 @@ mod tests {
         assert!(stick(5000, 0, 0.15)[0] < 0.005);
         let [x, y] = stick(32767, -32767, 0.15);
         assert!((x - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && x == -y);
+    }
+
+    #[test]
+    fn diagonals_keep_their_slot_until_the_pad_returns_to_rest() {
+        let mut input = Input::default();
+        step(&mut input, World, 0, 0);
+        for (vertical, side, key) in [
+            (UP, LEFT, Digit1), (UP, RIGHT, Digit3), (DOWN, LEFT, Digit6), (DOWN, RIGHT, Digit8),
+        ] {
+            for first in [vertical, side] {
+                for last in [vertical, side] {
+                    for d in [first, vertical | side, last, last] {
+                        assert_eq!(step(&mut input, World, d, 0).key, None);
+                    }
+                    assert_eq!(step(&mut input, World, 0, 0).key, Some(key));
+                    assert_eq!(step(&mut input, World, 0, 0).key, None);
+                }
+            }
+        }
+        for (d, key) in [(UP, None), (DOWN, Some(Digit7)), (LEFT, Some(Digit4)), (RIGHT, Some(Digit5))] {
+            step(&mut input, World, d, 0);
+            assert_eq!(step(&mut input, World, 0, 0).key, key);
+        }
+        for n in [10, 15] {
+            for _ in 0..n { step(&mut input, World, DOWN, 0); }
+            assert_eq!(step(&mut input, World, 0, 0).key, None);
+        }
+    }
+
+    #[test]
+    fn a_binding_starts_with_r3_alone_and_never_uses_the_item() {
+        let mut input = Input::default();
+        input.item = Some((2, 4, 17));
+        step(&mut input, Pipboy, 0, 0);
+        for buttons in [R3 | A, A, LEFT, R3 | Y] {
+            for held in [R3, R3 | LEFT, buttons, LEFT | A, 0] {
+                assert_eq!(step(&mut input, Pipboy, held, 0).key, None);
+            }
+        }
+        assert!(step(&mut input, Pipboy, R3, 0).binding);
+        let frame = step(&mut input, Pipboy, R3 | LEFT, 0);
+        assert_eq!((frame.key, frame.pointed), (None, Some(Digit4)));
+        assert_eq!(step(&mut input, Pipboy, R3, 0).key, Some(Digit4));
+        assert_eq!(step(&mut input, Pipboy, R3, 0).key, None);
+    }
+
+    #[test]
+    fn one_gesture_cannot_bind_and_take_or_use_a_shortcut_twice() {
+        let mut a = crate::quick::tests::items();
+        a.scene.machine.give(3000, 2);
+        a.menu.quick.seen = Some((a.menu.pipboy_view(), 3000));
+        a.pad.input.item = Some((2, 0, 3000));
+        for action in [crate::App::pipboy_use, crate::App::consider_drop] {
+            for buttons in [0, R3, R3 | UP | LEFT] {
+                a.pad.frame = step(&mut a.pad.input, Pipboy, buttons, 0);
+            }
+            assert_eq!(a.pad.frame.pointed, Some(Digit1));
+            assert!(action(&mut a));
+            assert_eq!(step(&mut a.pad.input, Pipboy, R3, 0).key, None);
+            a.pad.frame = step(&mut a.pad.input, Pipboy, 0, 0);
+        }
+        a.pressed.insert(Digit1);
+        assert!(a.quick_key(Digit1));
+        assert!(a.pipboy_use());
+        assert_eq!(a.scene.machine.player().inventory[&3000], 3);
+        a.pressed.remove(&Digit1);
+        assert!(a.pipboy_use());
+        assert_eq!(a.scene.machine.player().inventory[&3000], 2);
+
+        a.menu.go_to(crate::Screen::Playing);
+        a.pad.input.item = None;
+        step(&mut a.pad.input, World, 0, 0);
+        step(&mut a.pad.input, World, UP | LEFT, 0);
+        a.pressed.insert(Digit1);
+        assert!(a.quick_key(Digit1));
+        a.pressed.remove(&Digit1);
+        assert_eq!(step(&mut a.pad.input, World, 0, 0).key, None);
+        assert_eq!(a.scene.machine.player().inventory[&3000], 1);
     }
 
     #[test]

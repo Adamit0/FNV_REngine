@@ -113,6 +113,7 @@ mod crash;
 mod preferences;
 mod saves;
 mod score;
+mod quick;
 mod sights;
 mod sparring;
 mod stealth;
@@ -2130,6 +2131,7 @@ impl App {
     /// Redessine l'écran courant dans la liste de commandes de l'interface.
     fn refresh_interface(&mut self) {
         self.highlight_vats();
+        self.prepare_wheel();
         self.menu.can_save = self.menu.screen == Screen::Pause && self.can_save_here();
         // Le HUD — jauges, boussole, réticule et ce qu'il désigne — n'est dessiné qu'en jeu.
         let hud = self.hud_state();
@@ -2368,6 +2370,7 @@ impl App {
 
     /// Le monde est prêt et le renderer revenu : la partie commence, ou reprend.
     fn enter_world(&mut self, loaded: (Player, Scene), visible: bool) {
+        self.menu.quick = Default::default();
         (self.player, self.scene) = loaded;
         self.guide = Default::default();
         self.scene.machine.set_dismemberment(self.menu.options.display.current.dismemberment);
@@ -4255,6 +4258,7 @@ impl App {
         if self.menu.screen == Screen::Playing && self.talk_key(code) {
             return;
         }
+        if self.quick_key(code) { return; }
         if self.menu.screen.wants_cursor() {
             match code {
                 KeyCode::Escape | KeyCode::Tab if self.menu.back_page() => {

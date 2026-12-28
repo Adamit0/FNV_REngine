@@ -96,6 +96,9 @@ impl App {
     /// Entrée sur une ligne de l'onglet « Objets » du Pip-Boy : une arme s'équipe, ou se range
     /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
+        if self.interrupt_binding() {
+            return true;
+        }
         let view = self.menu.pipboy_view();
         if !self.world_loaded {
             return false;
@@ -111,6 +114,10 @@ impl App {
             return false;
         }
         let Some(line) = self.bag_item(kind, view.row) else { return false };
+        self.use_line(kind, line)
+    }
+
+    pub(crate) fn use_line(&mut self, kind: ItemKind, line: crate::game::pipboy::Line) -> bool {
         if kind == ItemKind::Aid {
             return self.take(line.form);
         }

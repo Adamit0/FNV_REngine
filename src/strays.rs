@@ -24,6 +24,9 @@ const LET_GO: f32 = 70.0;
 impl App {
     /// La touche Suppr ou le clic droit sur une ligne du sac. Rend `true` si l'onglet montre des objets.
     pub(crate) fn consider_drop(&mut self) -> bool {
+        if self.interrupt_binding() {
+            return true;
+        }
         let view = self.menu.pipboy_view();
         let Some(&kind) = ITEM_KINDS.get(view.sub) else { return false };
         if self.menu.screen != Screen::Pipboy || view.tab != 1 || !self.world_loaded || self.menu.mending.is_some() {
