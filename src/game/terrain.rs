@@ -250,6 +250,11 @@ impl HeightField {
                 soft[2] += 0.25 * weights[ROCK];
                 soft[1] += 0.25 * EARTH.iter().map(|&m| weights[m]).sum::<f32>();
             }
+            // Hors des raccords, les quatre points sont identiques.
+            // Garder les mêmes additions, sans relire toutes les couches.
+            if columns[0] == columns[1] && rows[0] == rows[1] {
+                return soft.map(|v| v + v + v + v);
+            }
         }
         soft
     }
@@ -403,6 +408,18 @@ mod tests {
             let hit = field.ray([x - 24., y, 32.], [0.6, 0., -0.8], 50.).unwrap();
             assert_eq!(hit.2, Some(expected));
         }
+    }
+
+    #[test]
+    fn softness_keeps_all_four_contributions_at_an_open_corner() {
+        let mut field = HeightField::default();
+        field.set_materials((-1, -1), [18; 4]);
+        field.set_materials((0, -1), [2; 4]);
+        field.set_materials((-1, 0), [10; 4]);
+        assert_eq!(field.softness(-1, -1), [1., 0., 0.]);
+        assert_eq!(field.softness(0, -1), [0.5, 0.5, 0.]);
+        assert_eq!(field.softness(-1, 0), [0.5, 0., 0.5]);
+        assert_eq!(field.softness(0, 0), [0.25; 3]);
     }
 
     #[test]
