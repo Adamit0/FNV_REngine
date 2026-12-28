@@ -29,13 +29,7 @@ impl App {
         if self.menu.screen != Screen::Pipboy || view.tab != 1 || !self.world_loaded || self.menu.mending.is_some() {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind).get(view.row).cloned() else { return true };
+        let Some(line) = self.bag_item(kind, view.row) else { return true };
         if self.scene.machine.is_quest_item(line.form, self.scene.contents.trade.quest_items.contains(&line.form)) {
             self.tell(self.text("sDropQuestItemWarning", "Vous ne pouvez pas jeter un objet de quête."));
             self.audio.play_interface("uimenucancel");

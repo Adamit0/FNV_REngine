@@ -75,6 +75,24 @@ impl App {
         Some((form, weapon))
     }
 
+    /// Si le dernier exemplaire a disparu, attendre la nouvelle liste avant de
+    /// reprendre un rang qui peut déjà désigner un autre objet.
+    pub(crate) fn bag_item(&mut self, kind: ItemKind, row: usize) -> Option<crate::game::pipboy::Line> {
+        let carried = crate::game::pipboy::Carried {
+            contents: &self.scene.contents,
+            player: self.scene.machine.player(),
+            quests: self.scene.machine.quests(),
+            followed: None,
+        };
+        let last = self.menu.last_items.get_mut(kind as usize)?;
+        if last.is_some_and(|form| !carried.player.inventory.contains_key(&form)) {
+            return None;
+        }
+        let line = carried.lines(kind).into_iter().nth(row)?;
+        *last = Some(line.form);
+        Some(line)
+    }
+
     /// Entrée sur une ligne de l'onglet « Objets » du Pip-Boy : une arme s'équipe, ou se range
     /// si on la tenait déjà ; un remède, de la nourriture ou un livre se prend. Rend `true` si la touche a servi.
     pub(crate) fn pipboy_use(&mut self) -> bool {
@@ -92,13 +110,7 @@ impl App {
         if !matches!(kind, ItemKind::Weapon | ItemKind::Apparel | ItemKind::Aid) {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind).get(view.row).cloned() else { return false };
+        let Some(line) = self.bag_item(kind, view.row) else { return false };
         if kind == ItemKind::Aid {
             return self.take(line.form);
         }
@@ -730,6 +742,29 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn using_up_a_stack_cannot_take_the_next_aid_before_redraw() {
+        use std::sync::Arc;
+        let mut data = EsmContents::default();
+        for form in [7, 8] {
+            Arc::make_mut(&mut data.magic).consumables.insert(form, Default::default());
+            data.items.insert(form, crate::formats::esm::Item { kind: ItemKind::Aid, weight: 1., value: 1 });
+        }
+        let mut app = App::new(crate::Options::default());
+        app.world_loaded = true;
+        app.scene.machine = crate::game::script::Machine::load(&data);
+        app.scene.contents = Arc::new(data);
+        app.scene.machine.give(7, 2);
+        app.scene.machine.give(8, 1);
+        app.menu.go_to(crate::game::menu::Screen::Pipboy);
+        app.menu.next_pipboy_tab(1);
+        app.menu.open_sub_tab(2);
+        assert!(app.pipboy_use());
+        assert!(app.pipboy_use(), "on peut reprendre le même soin");
+        assert!(!app.pipboy_use());
+        assert_eq!(app.scene.machine.player().inventory.get(&8), Some(&1));
+    }
 
     #[test]
     fn impact_prefers_the_bone_on_the_ray_even_when_the_arm_is_closer_to_the_eye() {

@@ -28,13 +28,7 @@ impl App {
         if self.menu.screen != Screen::Pipboy || view.tab != 1 || !matches!(kind, Some(ItemKind::Weapon | ItemKind::Apparel)) {
             return false;
         }
-        let carried = crate::game::pipboy::Carried {
-            contents: &self.scene.contents,
-            player: self.scene.machine.player(),
-            quests: self.scene.machine.quests(),
-            followed: None,
-        };
-        let Some(line) = carried.lines(kind.unwrap_or(ItemKind::Weapon)).get(view.row).cloned() else { return true };
+        let Some(line) = self.bag_item(kind.unwrap_or(ItemKind::Weapon), view.row) else { return true };
         // Le jeu l'interdit en pleine bagarre.
         let refusal = match self.hindrance() {
             Some(crate::voyage::Hindrance::Fighting) => Some(("sNoRepairInCombat", "Impossible de réparer des objets au combat.")),

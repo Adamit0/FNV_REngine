@@ -259,6 +259,8 @@ pub struct Menu {
     pub moment: ([i32; 3], f32),
     /// Ce que la souris désigne dans le Pip-Boy.
     pipboy_hot: Vec<(Rect, pipboy::Hit)>,
+    /// Dernier objet choisi dans chaque rubrique depuis le dessin du sac.
+    pub(crate) last_items: [Option<u32>; crate::formats::esm::ITEM_KINDS.len()],
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
     pub casino: Option<(Game, super::casino::View)>,
@@ -325,6 +327,7 @@ impl Menu {
             ask: None,
             moment: ([19, 9, 2281], 9.5 / 24.0),
             pipboy_hot: Vec::new(),
+            last_items: Default::default(),
             lockpick: None,
             casino: None,
             hack: None,
@@ -374,6 +377,7 @@ impl Menu {
     pub fn go_to(&mut self, screen: Screen) {
         self.vats = None;
         self.ask = None;
+        self.last_items.fill(None);
         self.options.close();
         self.open_page(Page::Root);
         self.extras.elapsed = 0.;
@@ -923,6 +927,7 @@ impl Menu {
                     // quête achevée.
                     self.pipboy_row = shown.row;
                     self.pipboy_rows = shown.rows;
+                    self.last_items.fill(None);
                 }
                 if let (Some((_, view)), Some(message)) = (&self.ask, interface.message.as_mut()) {
                     message.update(tiles, view);
