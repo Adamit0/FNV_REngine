@@ -4129,6 +4129,13 @@ impl Renderer {
             for list in &mut self.shadow_scratch {
                 list.clear();
             }
+            // Comme dans wanted, un bit par carte. Seule la première ne
+            // peut pas partager le début de la plage de sa voisine.
+            let mut shares = if group.grass && !slims {
+                (1..shadow::CASCADES).fold(0u32, |mask, i| mask | (1 << i))
+            } else {
+                0
+            };
             for cluster in at_reach.iter().map(|&rank| &group.clusters[rank as usize]) {
                 let last = cluster.range.end.min(group.active);
                 if cluster.range.start >= last {
@@ -4168,11 +4175,14 @@ impl Renderer {
                         continue;
                     }
                     let at = frame.cascades.to_light(center);
+                    // Déterminer les cartes avant de préparer la copie. Le vent et les
+                    // pas plient la même touffe de la même façon pour chacune d'elles.
+                    let mut hit = 0u32;
+                    let mut instance = group.instances[index];
                     for (slot, cascade) in slices.iter().enumerate() {
                         if wanted & (1 << slot) == 0 || !cascade.accepts(at, radius) {
                             continue;
                         }
-                        let mut instance = group.instances[index];
                         // Les lots de base du terrain sont déjà en coordonnées monde.
                         if self.culling_enabled
                             && instance.flags == shaders::MATERIAL_GROUND
@@ -4181,16 +4191,26 @@ impl Renderer {
                         {
                             continue;
                         }
-                        // Pas de tramage dans une carte d'ombre : voir `casts_at`.
-                        instance.lod_fade = 1.0;
-                        if group.grass {
-                            self.trail.bend(&mut instance, surface);
-                            // Le jour passe entre les brins dès qu'on quitte le pied de la touffe. La prise
-                            // au vent de sa pointe va de 31 à 191 selon l'espèce : une limite fixe en
-                            // laissait la plupart pleines. Le reste du décor garde 1, jamais dépassé :
-                            // un yucca ploie aussi, mais sa couronne est dense.
-                            instance.lod_fade = f32::from(group.grass_hold) / 255.0 * 0.1;
+                        hit |= 1 << slot;
+                    }
+                    if hit == 0 {
+                        continue;
+                    }
+                    if group.grass {
+                        self.trail.bend_shadow(&mut instance, surface, group.grass_hold);
+                        if !slims {
+                            world::grass::cast(&mut self.shadow_scratch, &mut shares, hit, instance);
+                            continue;
                         }
+                    } else {
+                        instance.lod_fade = 1.0;
+                    }
+                    // Le décor et les éventuels détails réduits gardent des plages
+                    // séparées. Parcourir les bits dans l'ordre des cartes.
+                    while hit != 0 {
+                        let slot = hit.trailing_zeros() as usize;
+                        hit &= hit - 1;
+                        let cascade = &slices[slot];
                         // Une ombre n'a pas besoin d'être plus fine que sa carte, ni que l'objet à l'écran.
                         let allowed = (surface * slack).max(cascade.texel * coarse::TEXELS);
                         let version = if slims { group.coarse.pick(&instance.model_matrix, allowed) } else { 0 };
@@ -4201,8 +4221,11 @@ impl Renderer {
                     }
                 }
             }
+            let mut start = self.visible_scratch.len() as u32;
             for (slot, list) in self.shadow_scratch.iter().enumerate() {
-                let start = self.visible_scratch.len() as u32;
+                if shares & (1 << slot) == 0 {
+                    start = self.visible_scratch.len() as u32;
+                }
                 self.visible_scratch.extend_from_slice(list);
                 group.cuts[1 + slot] = coarse::append(&mut self.visible_scratch, &mut self.slim_shadows[slot]);
                 group.ranges[1 + slot] = start..self.visible_scratch.len() as u32;

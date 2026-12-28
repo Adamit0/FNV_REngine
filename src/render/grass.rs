@@ -113,6 +113,14 @@ impl Trail {
             matrix[2] = [height * a, height * b, height * (1. - a * a - b * b).max(0.).sqrt(), 0.];
         }
     }
+
+    /// Le jour passe entre les brins dès qu'on quitte le pied de la touffe. La prise
+    /// au vent de sa pointe va de 31 à 191 selon l'espèce. Le seuil de la carte
+    /// dépend de cette prise, même si aucun pas ne plie la touffe.
+    pub(in crate::render) fn bend_shadow(&self, blade: &mut shaders::InstanceRaw, distance: f32, hold: u8) {
+        self.bend(blade, distance);
+        blade.lod_fade = f32::from(hold) / 255.0 * 0.1;
+    }
 }
 
 impl Renderer {
@@ -120,6 +128,43 @@ impl Renderer {
         if self.here == 0 {
             self.trail.touch(feet, velocity);
         }
+    }
+}
+
+/// La carte i reprend la plage de i−1 tant qu'elle en reçoit toutes les
+/// touffes. L'ordre est indifférent dans une carte qui ne garde que la
+/// profondeur minimale.
+pub(in crate::render) fn cast<const N: usize>(
+    lists: &mut [Vec<shaders::InstanceRaw>; N],
+    shares: &mut u32,
+    hit: u32,
+    blade: shaders::InstanceRaw,
+) {
+    // Le bit i de shares indique que la carte i reprend la plage de i−1.
+    // Lui ajouter la touffe serait un doublon si la précédente la prend.
+    let inherited = *shares & (hit << 1);
+    let broken = inherited & !hit;
+    if broken != 0 {
+        // Première exception dans le lot. Rendre à chaque carte concernée
+        // son ancien préfixe avant d'inscrire la nouvelle touffe.
+        for slot in (1..N).rev() {
+            if broken & (1 << slot) == 0 {
+                continue;
+            }
+            let (before, here) = lists.split_at_mut(slot);
+            for i in (0..slot).rev() {
+                here[0].extend_from_slice(&before[i]);
+                if *shares & (1 << i) == 0 {
+                    break;
+                }
+            }
+        }
+        *shares &= !broken;
+    }
+    let mut own = hit & !inherited;
+    while own != 0 {
+        lists[own.trailing_zeros() as usize].push(blade);
+        own &= own - 1;
     }
 }
 
@@ -482,6 +527,39 @@ impl GrassRng {
 mod tests {
     use super::super::tests::flat_land;
     use super::*;
+
+    #[test]
+    fn grass_shadow_copies_keep_the_opening_even_without_a_footstep() {
+        let trail = Trail::default();
+        for hold in 0..=u8::MAX {
+            let mut blade = shaders::InstanceRaw { lod_fade: -0.5, ..Default::default() };
+            trail.bend_shadow(&mut blade, Trail::REACH + 1.0, hold);
+            assert_eq!(blade.lod_fade.to_bits(), (f32::from(hold) / 255.0 * 0.1).to_bits());
+        }
+    }
+
+    #[test]
+    fn grass_maps_keep_their_earlier_blades_when_a_late_one_breaks_the_chain() {
+        let mut lists: [_; 3] = std::array::from_fn(|_| Vec::new());
+        let mut shares = 0b110;
+        let mut push = |id, hit| {
+            let blade = shaders::InstanceRaw { flags: id, ..Default::default() };
+            cast(&mut lists, &mut shares, hit, blade);
+        };
+        // Le bit de poids faible représente la première carte.
+        push(1, 0b111);
+        push(2, 0b110);
+        push(3, 0b100);
+        // La dernière carte refuse cette touffe. Elle doit récupérer les
+        // deux premières, dont une partagée avec la première carte.
+        push(4, 0b011);
+        assert_eq!(shares, 0b010);
+        assert_eq!(lists[0].len(), 2);
+        assert_eq!(lists[1].len(), 1);
+        let mut last: Vec<_> = lists[2].iter().map(|b| b.flags).collect();
+        last.sort_unstable();
+        assert_eq!(last, [1, 2, 3]);
+    }
 
     #[test]
     fn a_passage_parts_the_grass_without_uprooting_it_then_fades() {
