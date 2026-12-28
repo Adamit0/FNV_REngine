@@ -4520,12 +4520,11 @@ impl App {
         let right = self.axis(KeyCode::KeyD, KeyCode::KeyA) + x;
         let space = self.pressed.contains(&KeyCode::Space);
         let up = self.pad.rise(space, self.pressed.contains(&KeyCode::ControlLeft));
-        let sprint = self.pressed.contains(&KeyCode::ShiftLeft) || pad_run;
+        let fast = self.pressed.contains(&KeyCode::ShiftLeft) || pad_run;
         let jump = space || pad_jump;
-        // On ne court pas l'arme à l'œil, ni la garde levée.
-        let busy = self.sights.level.max(self.brawl.guard) > 0.5;
-        let walk = self.strolling || busy;
-        let sprint = sprint && !busy;
+        let sight = self.sights.level;
+        let guard = self.brawl.guard;
+        let mut sprint = fast && sight.max(guard) <= 0.5;
 
         // On normalise le plan horizontal pour ne pas aller plus vite en diagonale.
         let (mut f, mut r) = (forward, right);
@@ -4615,7 +4614,14 @@ impl App {
                     let ground = self.scene.ground_under(feet);
                     let water = renderer.water_height_at(feet[0], feet[1]);
                     let pitch = renderer.camera().pitch;
-                    let input = player::Input { forward: f, right: r, jump, sprint, walk, rise: up, pitch, water };
+                    // On ne court pas l'arme à l'œil, ni la garde levée.
+                    let raised = player::raised_fraction(sight, self.sights.level)
+                        .max(player::raised_fraction(guard, self.brawl.guard));
+                    // Pour le son du pas, retenir l'allure majoritaire de cette image.
+                    sprint = fast && raised < 0.5;
+                    let input = player::Input {
+                        forward: f, right: r, jump, sprint: fast, walk: self.strolling, raised, rise: up, pitch, water,
+                    };
                     // Drogues et aptitudes : la vitesse est la caractéristique 21, en pour cent.
                     let haste = 1.0 + self.applied.get(21) / 100.0;
                     let haste = self.scene.machine.through_perks(game::script::point::RUN_SPEED, haste, 0, 0);
