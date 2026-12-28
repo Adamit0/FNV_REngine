@@ -575,6 +575,7 @@ pub(super) fn read(b: &[u8], esm: &EsmContents) -> Result<State> {
         world: "WastelandNV".into(),
         esm: "FalloutNV.esm".into(),
         choice: None,
+        hotkeys: Default::default(),
     };
     state.validate()?;
     Ok(state)

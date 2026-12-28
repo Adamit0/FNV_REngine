@@ -358,6 +358,10 @@ pub struct PlayerState {
     /// Les balles dans le chargeur de l'arme équipée. Elles ont quitté le sac en y entrant.
     #[serde(default)]
     pub clip: u32,
+    /// La cartouche choisie pour l'arme équipée, ou 0 : celle que l'arme désigne d'elle-même. Les
+    /// balles du chargeur sont de cette sorte. Une arme change, le choix tombe.
+    #[serde(default)]
+    pub ammo: u32,
     /// Les vêtements et armures portés, par FormID d'`ARMO`, le dernier enfilé d'abord.
     #[serde(default)]
     pub worn: Vec<u32>,

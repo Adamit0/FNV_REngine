@@ -116,6 +116,9 @@ struct State {
     esm: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choice: Option<ChoiceSave>,
+    /// Les raccourcis d'objets, vides dans une partie d'avant eux.
+    #[serde(default)]
+    hotkeys: crate::quick::Hotkeys,
 }
 
 /// Les cases ne passent sur la fiche qu'à la validation. La liste et les
@@ -571,9 +574,70 @@ mod tests {
                 focus: Some(4),
                 quest: true,
             }),
+            hotkeys: crate::quick::Hotkeys { forms: [Some(0xf), None, None, Some(21), None, None, Some(22)] },
         };
         state.character.health = 12.;
         state
+    }
+
+    #[test]
+    fn shortcuts_belong_to_the_game_that_is_loaded() {
+        let mut app = App::new(crate::Options::default());
+        app.menu.quick.keys.forms = [Some(99); 7];
+        let mut state = example_save(&app.scene.contents);
+        state.cell = 0;
+        state.machine = app.scene.machine.snapshot();
+        let wanted = state.hotkeys;
+        let mut text = serde_json::to_value(&state).unwrap();
+        app.saves.pending = Some(Loaded { state: serde_json::from_value(text.clone()).unwrap(), base: None });
+        app.begin_restore();
+        assert!(app.restore_save());
+        assert_eq!(app.menu.quick.keys, wanted);
+        // Une partie d'avant les raccourcis efface ceux de la partie quittée.
+        assert!(text.as_object_mut().unwrap().remove("hotkeys").is_some());
+        app.saves.pending = Some(Loaded { state: serde_json::from_value(text).unwrap(), base: None });
+        app.begin_restore();
+        assert!(app.restore_save());
+        assert_eq!(app.menu.quick.keys, Default::default());
+    }
+
+    #[test]
+    fn a_chosen_round_survives_only_while_its_weapon_still_accepts_it() {
+        use crate::esm::{Item, ItemKind, Weapon};
+        let (gun, list, plain, added) = (1, 9, 7, 8);
+        let mut data = EsmContents::default();
+        data.weapons.insert(gun, Weapon { anim_type: 3, ammo: plain, ammo_list: list, clip: 6, ..Default::default() });
+        data.form_lists.insert(list, vec![plain]);
+        for id in [plain, added] {
+            data.items.insert(id, Item { kind: ItemKind::Ammo, weight: 0., value: 1 });
+        }
+        let mut machine = script::Machine::load(&data);
+        machine.equip_weapon(gun);
+        let mut saved = serde_json::to_value(machine.snapshot()).unwrap();
+        saved["player"]["ammo"] = added.into();
+        saved["player"]["clip"] = 4.into();
+        saved["lists"] = serde_json::json!({ "9": [added] });
+        let load = |saved: &serde_json::Value| {
+            let mut machine = script::Machine::load(&data);
+            machine.restore(serde_json::from_value(saved.clone()).unwrap());
+            machine.check_ammo(&data);
+            machine
+        };
+        // Ajoutée par un script, et plus une seule dans le sac.
+        let mut kept = load(&saved);
+        assert_eq!((kept.player().ammo, kept.player().clip), (added, 4));
+        kept.equip_weapon(0);
+        assert_eq!(kept.player().ammo, 0);
+        // Sans la liste du DLC, ses balles ne deviennent pas des balles ordinaires.
+        saved["lists"] = serde_json::json!({});
+        let mut lost = load(&saved);
+        assert_eq!((lost.player().ammo, lost.player().clip), (0, 0));
+        lost.equip_weapon(0);
+        assert_eq!(lost.player().inventory.get(&plain), None);
+        // Une partie d'avant ce choix garde son chargeur.
+        saved["player"].as_object_mut().unwrap().remove("ammo");
+        let old = load(&saved);
+        assert_eq!((old.player().ammo, old.player().clip), (0, 4));
     }
 
     #[test]
@@ -1226,6 +1290,7 @@ impl App {
             world: self.opts.world.worldspace.clone(),
             esm: self.opts.esm.clone(),
             choice: self.choice.as_ref().map(ChoiceSave::capture),
+            hotkeys: self.menu.quick.keys,
         };
         state.validate()?;
         renderer.set_interface(&ui::DrawList::default());
@@ -1433,6 +1498,7 @@ impl App {
         self.script_notices = s.notices.restored();
         self.hidden = s.hidden;
         self.greeted = s.greeted;
+        self.menu.quick.keys = s.hotkeys;
         if s.radio.is_none() {
             self.hidden.extend(self.scene.contents.stations.iter().filter(|s| s.disabled).map(|s| s.form));
         }
@@ -1463,6 +1529,7 @@ impl App {
             return true;
         }
         self.scene.machine.restore(s.machine);
+        self.scene.machine.check_ammo(&self.scene.contents);
         self.settle_weather();
         if let Some(renderer) = self.renderer.as_mut() {
             self.scene.settle_all_fixtures(renderer);

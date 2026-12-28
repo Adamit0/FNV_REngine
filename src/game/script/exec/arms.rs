@@ -11,6 +11,7 @@ use super::Value;
 use super::super::parse::Event;
 use super::Machine;
 use super::bag::Fate;
+use crate::formats::esm::EsmContents;
 
 impl Machine {
     /// Équipe une arme du sac, ou range celle qu'on tient avec 0.
@@ -24,6 +25,7 @@ impl Machine {
         }
         let before = std::mem::replace(&mut self.player.weapon, weapon);
         if before != weapon {
+            self.player.ammo = 0;
             self.note_item(Fate::Unequipped, before, self.player_form, 1);
             self.note_item(Fate::Equipped, weapon, self.player_form, 1);
         }
@@ -86,6 +88,29 @@ impl Machine {
         let ammo = self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.1);
         if clip > 0 && ammo != 0 {
             self.give(ammo, clip as i32);
+        }
+    }
+
+    /// Ce que les scripts ont ajouté à cette liste de munitions. Les DLC y versent les leurs en jeu.
+    pub fn ammo_additions(&self, list: u32) -> &[u32] {
+        self.talk.form_lists.added.get(&list).map_or(&[], Vec::as_slice)
+    }
+
+    /// Vérifie, au chargement d'une partie, la cartouche choisie : un mod retiré peut l'emporter.
+    ///
+    /// À n'appeler qu'une fois les listes reprises. Il n'est pas exigé d'en avoir encore dans le sac,
+    /// puisque les dernières peuvent être dans l'arme. Si la sorte n'existe plus, ses balles partent
+    /// avec elle : les garder en ferait des balles ordinaires, que le joueur n'a jamais eues.
+    pub fn check_ammo(&mut self, esm: &EsmContents) {
+        let chosen = self.player.ammo;
+        if chosen == 0 {
+            return;
+        }
+        let known = esm.weapons.get(&self.player.weapon)
+            .is_some_and(|gun| esm.ammo_options(gun, self.ammo_additions(gun.ammo_list)).contains(&chosen));
+        if !known {
+            self.player.ammo = 0;
+            self.player.clip = 0;
         }
     }
 
