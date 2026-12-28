@@ -2651,7 +2651,6 @@ impl Renderer {
 
     pub fn rotate_camera(&mut self, dx: f32, dy: f32) {
         self.camera.look_from_mouse(dx, dy);
-        self.write_camera_uniform();
     }
 
     /// La molette règle la vitesse de déplacement : l'échelle d'une carte Fallout NV n'a rien
@@ -2666,7 +2665,6 @@ impl Renderer {
         }
         let speed = self.camera.move_speed * if boost { 6.0 } else { 1.0 };
         self.camera.move_by(forward * speed * dt, right * speed * dt, up * speed * dt);
-        self.write_camera_uniform();
     }
 
     /// Déplace la caméra sans toucher à son orientation.
@@ -2675,14 +2673,12 @@ impl Renderer {
     /// position au personnage.
     pub fn set_camera_position(&mut self, position: [f32; 3]) {
         self.camera.position = position;
-        self.write_camera_uniform();
     }
 
     /// Cadre la caméra sur une sphère englobante (mode démo, un seul modèle).
     pub fn frame_camera(&mut self, center: [f32; 3], radius: f32) {
         let aspect = self.config.width as f32 / self.config.height as f32;
         self.camera = Camera::framing(center, radius, aspect);
-        self.write_camera_uniform();
     }
 
     /// Place la caméra à une position et une orientation précises (option `--camera`).
@@ -2696,7 +2692,6 @@ impl Renderer {
             -std::f32::consts::FRAC_PI_2 + 0.01,
             std::f32::consts::FRAC_PI_2 - 0.01,
         );
-        self.write_camera_uniform();
     }
 
     /// Place la caméra comme une tête qui se penche : `up` est le haut du crâne. Seules les scènes
@@ -2706,14 +2701,12 @@ impl Renderer {
         self.camera.yaw = forward[1].atan2(forward[0]);
         self.camera.pitch = forward[2].clamp(-1.0, 1.0).asin();
         self.camera.up = up;
-        self.write_camera_uniform();
     }
 
     /// Change le champ de vision vertical, en degrés, et rend l'ancien.
     pub fn set_field_of_view(&mut self, degrees: f32) -> f32 {
         let before = self.camera.fovy.to_degrees();
         self.camera.fovy = degrees.clamp(5.0, 120.0).to_radians();
-        self.write_camera_uniform();
         before
     }
 
@@ -2728,7 +2721,6 @@ impl Renderer {
         let mut cam = Camera::spawn([center[0], center[1], height], aspect, radius);
         cam.pitch = -0.45;
         self.camera = cam;
-        self.write_camera_uniform();
     }
 
     // --- Ciel -------------------------------------------------------------------------------
@@ -2748,7 +2740,6 @@ impl Renderer {
         let outdoors = self.outlook.as_ref().filter(|outlook| outlook.place == 0);
         let phase = outdoors.map_or(atmosphere.moon_phase, |o| o.atmosphere.moon_phase);
         self.sky_textures.set_phase(&self.device, phase);
-        self.write_camera_uniform();
     }
 
     /// Exagère ou coupe le vent que la météo commande. `1` la laisse dire.
@@ -3527,8 +3518,6 @@ impl Renderer {
         if dt <= 0.0 {
             return;
         }
-        // Le temps de l'image sert aussi à faire dériver la poussière en suspension : il vit dans
-        // l'uniforme, donc il faut le réécrire même quand ni la caméra ni le ciel n'ont bougé.
         self.elapsed += dt;
         self.beat = self.beat.wrapping_add(1);
         self.effects.bursts.advance(dt);
@@ -3536,9 +3525,6 @@ impl Renderer {
         self.trail.advance(dt);
         let outdoors = self.outlook.as_ref().filter(|_| !self.open_air).map_or(&self.atmosphere, |outlook| &outlook.atmosphere);
         self.clouds.advance(dt, outdoors);
-        if remaining == 0 {
-            self.write_camera_uniform();
-        }
 
         // Chaque lieu se simule autour de l'œil qui le regarde ; un lieu que personne ne regarde
         // attend. Les repères se recouvrent : juger le désert depuis le saloon n'aurait pas de sens.
@@ -3919,6 +3905,8 @@ impl Renderer {
         self.prepare_lamps();
         self.prepare_clouds(preview);
         self.lay_soil(self.camera.position);
+        // Les mouvements, le temps et le ciel peuvent changer plusieurs fois entre deux images.
+        // Préparer les lumières et envoyer la vue ici, quand la dernière pose est connue.
         let inside = (vec![self.camera.frustum()], self.camera.position, self.write_camera_uniform());
         let through = self
             .write_beyond_uniforms()
